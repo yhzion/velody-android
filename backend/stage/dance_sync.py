@@ -31,13 +31,13 @@ DRIFT_MS = 30.0  # by which picture and song may part from one end to the other
 
 
 def wave(path: str | Path) -> np.ndarray:
-    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"], capture_output=True, check=True).stdout
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"], stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=300).stdout
     return np.frombuffer(raw, np.float32)
 
 
 def begins(path: str | Path, kind: str) -> float:
     """The second at which the sound ("a") or the pictures ("v") of a file begin; players keep to that, and who only decodes it does not hear of it."""
-    said = subprocess.run(["ffprobe", "-v", "error", "-select_streams", f"{kind}:0", "-show_entries", "stream=start_time", "-of", "csv=p=0", str(path)], capture_output=True, text=True).stdout.split()
+    said = subprocess.run(["ffprobe", "-v", "error", "-select_streams", f"{kind}:0", "-show_entries", "stream=start_time", "-of", "csv=p=0", str(path)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60).stdout.split()
     try:
         return float(said[0])
     except (IndexError, ValueError):

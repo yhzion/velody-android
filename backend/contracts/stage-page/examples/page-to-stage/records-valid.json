@@ -1,0 +1,6 @@
+{
+  "type": "records",
+  "after": 1,
+  "do": "list",
+  "value": "made-up-value"
+}

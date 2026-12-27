@@ -51,5 +51,6 @@ systemctl --user daemon-reload
 cat <<'TEXT'
 Ready. To start, now and at every boot:
   systemctl --user enable --now velody-images velody-vectors velody-songs velody-stage velody-tidy.timer velody-dances.timer
+A picture of a thing into 3D: tools/solids/install.sh
 Then: python3 tools/stage/health.py
 TEXT

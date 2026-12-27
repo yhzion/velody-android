@@ -59,7 +59,7 @@ class ReturnTest(StageTest):
         async def day() -> list[str]:
             await self.s.send({"type": "moment"})
             await self.s.send({"type": "data", "key": "music", "value": {"id": "abc"}})
-            await self.s.send({"type": "dance", "id": "abc", "plan": {}})
+            await self.s.send({"type": "dance", "id": "abc", "plan": {"point": None}})
             page = Page()
             self.s.pages.append(page)
             await self.s.arrive(page, {**HELLO, "have": {}})
@@ -527,6 +527,7 @@ globalThis.addEventListener = (name, fn) => { pageListeners[name] = fn; };
 let resized = null; // the card's own size observer
 globalThis.ResizeObserver = class { constructor(cb) { resized = cb; } observe() {} };
 const APP = true;
+const transport = null;
 const tell = (m) => told.push(m);
 let innerWidth = 411, innerHeight = 960;
 let V = { safe: {} };

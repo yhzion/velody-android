@@ -11,7 +11,6 @@ import numpy as np
 
 backend = sys.argv[1]
 sys.path.insert(0, backend)
-import voice_gateway  # noqa: E402
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE  # noqa: E402
 from voice_gateway import Deps, PhoneSession  # noqa: E402
 

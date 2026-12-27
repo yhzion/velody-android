@@ -5,7 +5,7 @@ from unittest import mock
 
 from PIL import Image
 from test_stage_lookup import PHOTO, Staged
-from test_stage_sandbox import StageTest, common, lookup, painter
+from test_stage_sandbox import StageTest, common, painter
 from test_stage_walls import HELLO, SessionCase
 
 import streams

@@ -17,6 +17,7 @@ import voice_gateway
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, Frame, f32_to_pcm16
 import phrases
 from voice_gateway import Deps, Gateway, HearingGate, TurnClock, VadSegmenter, build_card, rms, without_velody_words
+from waits import settled
 
 
 def tone(seconds: float, amp: float = 0.2) -> np.ndarray:
@@ -61,6 +62,13 @@ class VadTest(unittest.TestCase):
         vad = VadSegmenter()
         audio = np.concatenate([np.zeros(SAMPLE_RATE, np.float32), tone(0.3), np.zeros(SAMPLE_RATE, np.float32)])
         self.assertEqual([s for f in frames(audio) for s in vad.feed(f)], [])
+
+    def test_a_word_as_short_as_stop_is_an_utterance(self) -> None:
+        """"멈춰" said alone is about 0.65 s of voice. When it took longer than that to begin, he was not heard and the music went on."""
+        vad = VadSegmenter()
+        quiet, voice = np.zeros(8 * FRAME_SAMPLES, np.float32), tone(5 * FRAME_SAMPLES / SAMPLE_RATE)  # whole frames, as the phone sends them
+        out = [s for f in frames(np.concatenate([quiet, voice, quiet])) for s in vad.feed(f)]
+        self.assertEqual(len(out), 1)
 
     def test_click_is_not_an_utterance(self) -> None:
         vad = VadSegmenter()
@@ -204,6 +212,17 @@ class CardTest(unittest.TestCase):
         self.assertEqual(without_velody_words(history),
                          "보스: 작업 현황 보고해 줘\n벨로디: (대답함)\n보스: 날씨 어때?\n벨로디: (대답함)\n보스: 고마워")
 
+
+
+class DepsTest(unittest.TestCase):
+    def deps(self, haru_url: str) -> Deps:
+        import actions
+        with mock.patch.object(voice_gateway, "HARU_URL", haru_url), mock.patch.object(actions, "install"), mock.patch.dict(sys.modules, {"memory": mock.Mock(), "roles": mock.Mock()}):
+            return voice_gateway.make_deps()
+
+    def test_no_server_for_the_voice_conversation_is_no_conversation_to_open(self) -> None:
+        self.assertIsNone(self.deps("").haru_factory, "a conversation that is opened against nothing shows 'the voice engine cannot be reached' every time")
+        self.assertIsNotNone(self.deps("ws://127.0.0.1:1/").haru_factory)
 
 
 class FakeHaru:
@@ -396,7 +415,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "idle", "wake": False}))
             await ws.send(json.dumps({"type": "set_mode", "mode": "tap", "reason": "tap"}))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 5, np.float32)]))
             await self.listen(ws, 6.0)
 
@@ -420,7 +439,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
             holder["deps"].haru_factory = None
             await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "idle", "wake": False}))
             await ws.send(json.dumps({"type": "set_mode", "mode": "tap", "reason": "tap"}))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 2, np.float32)]))
             await self.listen(ws, 1.0)
 
@@ -447,7 +466,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "tap", "reason": "tap"}))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 5, np.float32)]))
             await asyncio.sleep(1.0)
 
@@ -456,20 +475,28 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
         self.assertEqual(seen, [("오늘 날씨 어때?", True, True, True)], "Haru is muted, not closed, before the request is dispatched")
         self.assertEqual(len(FakeHaru.opened), 1, "the early hold keeps the one session")
 
-    def test_an_early_stop_is_released_when_nothing_follows(self):
-        holder = {}
+    def test_an_early_hold_that_no_request_follows_is_let_go_in_a_tap_exchange(self):
+        """A hold taken for words that may need checking is lifted when nothing comes of them: the phone is not left on "thinking".
+        In an open conversation such words are not held at all."""
+        holder, seen = {}, {}
 
         async def script(ws):
-            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.2)
-            await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 4, np.float32)]))
-            await asyncio.sleep(6.5)
+            await ws.send(json.dumps({"type": "set_mode", "mode": "tap", "reason": "tap"}))
+            await settled(0.2)
             session = next(iter(holder["gw"].sessions.values()))
-            holder["held"] = (session.held, session.early_held, session.haru is not None)
+            await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 3, np.float32)]))
+            async with asyncio.timeout(5):
+                while not session.early_held:
+                    await settled(0.02)
+                seen["held"] = session.state
+                while session.early_held:
+                    await settled(0.02)
+            await settled(0.2)
+            seen["after"] = (session.held, session.state)
 
-        self.run_gateway_with_holder(script, None, holder, is_check=lambda text: "날씨" in text,
-                                     scripted=["오늘 날씨", ""])
-        self.assertEqual(holder["held"], (False, False, True), "the conversation resumes")
+        with mock.patch.object(voice_gateway, "EARLY_HOLD_S", 0.5):
+            self.run_gateway_with_holder(script, None, holder, is_check=lambda text: "날씨" in text, scripted=["오늘 날씨", ""])
+        self.assertEqual(seen, {"held": "thinking", "after": (False, "listening")}, "she thinks while it is held, and listens again when nothing follows")
 
     def test_request_spoken_with_the_wake_call_is_routed(self):
         heard = []
@@ -498,7 +525,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             next(iter(holder["gw"].sessions.values())).aecho = True  # the phone cancels her voice with its reference
             pause = np.zeros(int(SAMPLE_RATE * 0.8), np.float32)
             await self.stream(ws, np.concatenate([tone(1.0), pause, tone(1.0), np.zeros(SAMPLE_RATE * 2, np.float32)]))
@@ -516,7 +543,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 2, np.float32)]))
             await asyncio.sleep(2.0)
 
@@ -528,7 +555,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
         """2026-12-22, 10:45 to 11:00: "완료했어요", "오늘 날씨는 어때요?" to a room where nobody had spoken."""
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await self.stream(ws, tone(1.0))
             await self.listen(ws, 2.5)
 
@@ -572,11 +599,11 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             session = next(iter(holder["gw"].sessions.values()))
             holder["gw"].deps.on_user_text = on_user_text
             long = asyncio.create_task(session.report("아주 긴 보고예요."))
-            await asyncio.sleep(0.4)
+            await settled(0.4)
             await ws.send(json.dumps({"type": "say", "text": "그만하고 시간 알려 줘"}))
             await asyncio.wait_for(long, 1.0)
             await asyncio.sleep(0.8)
@@ -597,7 +624,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             session = next(iter(holder["gw"].sessions.values()))
             await session.report("이슈 #41 부탁하신 정리가 다 끝났어요. 이제 남은 일은 하나뿐이에요.")
             await session.report("부탁하신 정리가 다 끝났어요. 이제 남은 일은 하나뿐이에요. 이건 새 소식이에요.")
@@ -616,10 +643,10 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             session = next(iter(holder["gw"].sessions.values()))
             await self.stream(ws, tone(1.0))
-            await asyncio.sleep(0.05)
+            await settled(0.05)
             self.assertTrue(session.vad.active)
             report = asyncio.create_task(session.report("다 됐어요."))
             await asyncio.sleep(0.2)
@@ -656,7 +683,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
             try:
                 async with websockets.connect(f"ws://127.0.0.1:{port}/v1/voice?token=secret") as ws:
                     await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-                    await asyncio.sleep(0.2)
+                    await settled(0.2)
                     next(iter(gw.sessions.values())).aecho = True  # Haru's answer to the first words has only just been played
                     await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE, np.float32)]))
                     await asyncio.sleep(2.0)
@@ -681,7 +708,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 3, np.float32)]))
             await asyncio.sleep(2.0)
 
@@ -691,7 +718,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
     def test_stop_phrase_returns_to_idle_after_goodbye(self):
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 4, np.float32)]))
             await self.listen(ws, 3.5)
 
@@ -708,7 +735,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 2, np.float32)]))
             await asyncio.sleep(2.5)
 
@@ -730,7 +757,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "hello", "device": "t", "mode": "idle", "wake": False}))
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             # trigger a proactive report on the server side
             gw_sessions = holder["gw"].sessions
             session = next(iter(gw_sessions.values()))
@@ -800,7 +827,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
                     task = asyncio.create_task(reader())
                     await phone.send(json.dumps({"type": "hello", "device": "t", "mode": "idle", "wake": False}))
-                    await asyncio.sleep(0.2)
+                    await settled(0.2)
                     async with websockets.connect(f"ws://127.0.0.1:{port}/v1/operator?token=secret") as op:
                         await op.send(json.dumps({"type": "inject", "text": "오늘 날씨 어때?"}))
                         reply = json.loads(await op.recv())
@@ -825,7 +852,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 2, np.float32)]))
             await self.listen(ws, 5.0)
 
@@ -841,7 +868,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 2, np.float32)]))
             await self.listen(ws, 6.0)
             session = next(iter(holder["gw"].sessions.values()))
@@ -868,7 +895,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             session = next(iter(holder["gw"].sessions.values()))
             first = session.haru
             await session.hold_haru()
@@ -886,7 +913,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
             self.assertIs(session.haru, first, "the result is followed by the same conversation, listening again")
             self.assertFalse(session.quiet)
             self.assertEqual(len(FakeHaru.opened), 1, "hold, clips and release keep the one session")
-            await asyncio.sleep(0.3)
+            await settled(0.3)
 
         events = self.run_gateway_with_holder(script, synthesize, holder)
         self.assertEqual(spoken, ["네, 확인해 볼게요.", "결과는 세 개예요."])
@@ -908,12 +935,12 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             session = next(iter(holder["gw"].sessions.values()))
             first = session.haru
             self.assertIsNotNone(first)
             await ws.send(self.playback(True))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             self.assertIs(session.haru, first)
             self.assertFalse(first.closed)
             self.assertTrue(session.quiet)
@@ -921,7 +948,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
             self.assertTrue(session.quiet, "a spoken clip does not unmute the conversation while music plays")
             self.assertEqual(len(FakeHaru.opened), 1)
             await ws.send(self.playback(False))  # between two songs the phone reports a stop
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             await ws.send(self.playback(True, "b"))
             await asyncio.sleep(voice_gateway.MUSIC_GAP_S + 0.2)
             self.assertIs(session.haru, first)
@@ -943,7 +970,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             session = next(iter(holder["gw"].sessions.values()))
             first = session.haru
             await ws.send(json.dumps({"type": "video", "playing": True}))
@@ -953,7 +980,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
             self.assertTrue(session.quiet, "the song has ended, the video has not")
             self.assertIs(session.haru, first)
             await ws.send(json.dumps({"type": "video", "playing": False}))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             self.assertIs(session.haru, first)
             self.assertFalse(session.quiet)
             self.assertEqual(len(FakeHaru.opened), 1)
@@ -966,7 +993,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             session = next(iter(holder["gw"].sessions.values()))
             first = session.haru
             await session.music_requested()
@@ -987,11 +1014,11 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             session = next(iter(holder["gw"].sessions.values()))
             first = session.haru
             await self.listen(ws, 6.5)  # a frame is FRAME_SECONDS long; the rollover needs 40 of them
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             holder["rolled"] = (first.closed, first.index, session.haru is not first, session.haru is not None)
 
         with mock.patch.object(voice_gateway, "ROLLOVER_FRAMES", 40):
@@ -1006,7 +1033,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             session = next(iter(holder["gw"].sessions.values()))
             haru = session.haru
 
@@ -1042,9 +1069,9 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "idle", "wake": True}))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await ws.send(self.playback(True))
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE, np.float32)]))
             await asyncio.sleep(1.2)
             session = next(iter(holder["gw"].sessions.values()))
@@ -1064,7 +1091,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             session = next(iter(holder["gw"].sessions.values()))
             await session.on_user_text("멜로디가 흐르는 밤")
             holder["lyric"] = session.addressed()
@@ -1080,9 +1107,9 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await ws.send(self.playback(True))
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 2, np.float32)]))
             await asyncio.sleep(1.5)
 
@@ -1100,10 +1127,10 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             session = next(iter(holder["gw"].sessions.values()))
             await ws.send(self.playback(True))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             speaking = asyncio.create_task(session.report("오늘은 맑고 영하 3도예요."))
             await asyncio.sleep(0.05)
             await ws.send(self.playback(False))
@@ -1111,7 +1138,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
             self.assertTrue(session.clip_playing)
             self.assertTrue(session.quiet, "the conversation waits for the clip to end")
             await speaking
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             self.assertFalse(session.quiet)
             self.assertEqual(len(FakeHaru.opened), 1, "the song and the clip did not rebuild the session")
 
@@ -1152,7 +1179,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             session = await self.continuous(ws, holder)
             first = session.haru
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             self.assertIs(session.haru, first, "the question does not close Haru")
             self.assertFalse(first.closed)
             self.assertTrue(session.quiet, "Haru is muted while the question waits")
@@ -1162,7 +1189,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             self.assertIsNone(session.question)
             self.assertFalse(session.quiet, "the same conversation listens again")
             self.assertEqual(len(FakeHaru.opened), 1)
-            await asyncio.sleep(0.2)
+            await settled(0.2)
 
         events = self.run_gateway_with_holder(script, None, holder, to_stage=stage.append)
         shown = self.questions(events)
@@ -1179,7 +1206,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             session = await self.continuous(ws, holder)
             task = asyncio.create_task(self.ask(session, ttl_s=0.3))
-            await asyncio.sleep(0.6)
+            await settled(0.6)
             self.assertIsNone(await asyncio.wait_for(task, 0.1))
             self.assertIsNone(session.question)
             self.assertFalse(session.quiet)
@@ -1194,11 +1221,11 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             session = await self.continuous(ws, holder)
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await ws.send(json.dumps({"type": "set_mode", "mode": "idle", "reason": "orb_tap"}))
             self.assertIsNone(await asyncio.wait_for(task, 1.0))
             self.assertIsNone(session.question)
-            await asyncio.sleep(0.2)
+            await settled(0.2)
 
         events = self.run_gateway_with_holder(script, None, holder)
         self.assertEqual(self.questions(events)[-1].get("done"), True)
@@ -1209,13 +1236,13 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             session = await self.continuous(ws, holder)
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await ws.send(json.dumps({"type": "say", "text": "그만"}))
             self.assertIsNone(await asyncio.wait_for(task, 1.0))
             for _ in range(30):  # the goodbye is said first
                 if session.mode == "idle":
                     break
-                await asyncio.sleep(0.1)
+                await settled(0.1)
             self.assertEqual(session.mode, "idle")
 
         self.run_gateway_with_holder(script, lambda text: asyncio.sleep(0, tone(0.2)), holder, match_stop=lambda t: "그만" in t)
@@ -1226,7 +1253,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             session = await self.continuous(ws, holder)
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await ws.close()
             self.assertIsNone(await asyncio.wait_for(task, 1.0))
             self.assertTrue(session.closed)
@@ -1239,12 +1266,12 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             session = await self.continuous(ws, holder)
             first = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             old_id = session.question.id
             await ws.send(json.dumps({"type": "answer", "id": old_id, "answer": "네 하세요"}))
             self.assertEqual(await asyncio.wait_for(first, 1.0), "네 하세요")
             second = asyncio.create_task(self.ask(session, "이번엔 얘기할까요?"))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await ws.send(json.dumps({"type": "answer", "id": old_id, "answer": "아니요 하지 마세요"}))
             await asyncio.sleep(0.3)
             self.assertFalse(second.done(), "the answer to the ended question does not answer the new one")
@@ -1260,7 +1287,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             session = await self.continuous(ws, holder)
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await ws.send(json.dumps({"type": "answer", "id": session.question.id, "answer": "다른 일 해 줘"}))
             await asyncio.sleep(0.2)
             self.assertFalse(task.done(), "a touch only ever presses a button of the question")
@@ -1278,10 +1305,10 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             session = await self.continuous(ws, holder)
             first = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             second = asyncio.create_task(self.ask(session, "다른 걸 할까요?"))
             self.assertIsNone(await asyncio.wait_for(first, 1.0), "the first question ends without an answer")
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await ws.send(json.dumps({"type": "answer", "id": session.question.id, "answer": "네 하세요"}))
             self.assertEqual(await asyncio.wait_for(second, 1.0), "네 하세요")
             self.assertEqual(len(FakeHaru.opened), 1)
@@ -1296,9 +1323,9 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             session = await self.continuous(ws, holder)
             first = session.haru
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await self.listen(ws, 3.0)  # the rollover needs ROLLOVER_FRAMES of a quiet conversation
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             second = session.haru
             self.assertTrue(first.closed, "the rollover moved the conversation")
             self.assertIsNotNone(second, "a waiting question must not leave Haru closed for good")
@@ -1321,14 +1348,14 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             session = await self.continuous(ws, holder)
             first = session.haru
             task = asyncio.create_task(self.ask(session, ttl_s=5.0))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             playback = lambda playing: json.dumps({"type": "playback", "track_id": "a", "position_ms": 0, "playing": playing})
             await ws.send(playback(True))
             await ws.send(playback(False))
-            await asyncio.sleep(0.6)  # the song's end releases its own hold
+            await settled(0.6)  # the song's end releases its own hold
             await session.ack("네, 보스.")
             await session.release_haru(action_done=False)  # an acknowledgement after a clip
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             self.assertIs(session.haru, first)
             self.assertTrue(session.quiet, "a song ending, an acknowledgement and another action's release leave the mute")
             await ws.send(json.dumps({"type": "answer", "id": session.question.id, "answer": "네 하세요"}))
@@ -1350,15 +1377,15 @@ class QuestionTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "continuous", "wake": False}))
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             session = next(iter(holder["gw"].sessions.values()))
             first = session.haru
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             # A report spoken by Haru itself rebuilds the session while the question waits.
             holder["gw"].deps.haru_factory = Slow
             telling = asyncio.create_task(session.report("확인해 봤어요."))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             self.assertTrue(session._opening, "a session is being opened under the question")
             self.assertTrue(first.closed)
             await ws.send(json.dumps({"type": "answer", "id": session.question.id, "answer": "네 하세요"}))
@@ -1366,7 +1393,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             self.assertTrue(session._opening, "its release waits for the opening")
             gate.set()
             await asyncio.wait_for(telling, 3.0)
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             self.assertFalse(session._opening)
             self.assertFalse(session.quiet, "nothing holds the conversation any more once both are over")
             self.assertIsNot(session.haru, first)
@@ -1382,7 +1409,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             self.assertIsNone(await asyncio.wait_for(a, 1.0))
             done = await asyncio.wait_for(asyncio.gather(b, c), 3.0)
             self.assertEqual(sorted(str(x) for x in done), ["None", "None"], "the replaced one and the expired one both end")
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             self.assertIsNone(session.question, "no question is left that nobody holds")
             self.assertFalse(session.quiet, "and the conversation is not left muted")
             self.assertEqual(session.busy_actions, 0)
@@ -1408,13 +1435,13 @@ class QuestionTest(GatewayCase, unittest.TestCase):
 
             session.send_json = send_json
             a = asyncio.create_task(self.ask(session, "A?"))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             b = asyncio.create_task(self.ask(session, "B?", ttl_s=5.0))
             await asyncio.sleep(0.005)  # B is still ending A
             await ws.send(json.dumps({"type": "set_mode", "mode": "idle", "reason": "orb_tap"}))
             self.assertIsNone(await asyncio.wait_for(a, 1.0))
             self.assertIsNone(await asyncio.wait_for(b, 1.0), "nothing waits on in an idle conversation")
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             self.assertIsNone(session.question)
             self.assertIsNone(session.haru)
 
@@ -1427,11 +1454,11 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             session = await self.continuous(ws, holder)
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await task
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             self.assertIsNone(session.question)
             self.assertFalse(session.quiet)
 
@@ -1457,7 +1484,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
 
             session.deps.transcribe = slowly
             session.enqueue_segment(tone(1.0))  # "네 좋아요" is said, and recognised only after she has asked
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             task = asyncio.create_task(self.ask(session, "전부 삭제할까요?"))
             await asyncio.sleep(1.6)
             self.assertFalse(task.done(), "a yes said before the question was asked is not its answer")
@@ -1479,9 +1506,9 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             session = await self.continuous(ws, holder)
             session.aecho = True
             await ws.send(self.playback(True))
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             session._voiced_since = session._voiced_at = session.deps.clock()
             session.enqueue_segment(tone(1.0))  # the microphone hears the song
             await asyncio.sleep(1.3)
@@ -1499,7 +1526,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             session = await self.continuous(ws, holder)
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             session.assistant_last_voice = -math.inf
             session._voiced_since = session._voiced_at = session.deps.clock()
             session.enqueue_segment(tone(1.0))
@@ -1513,7 +1540,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             session = await self.continuous(ws, holder)
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             holder["gw"].deps.synthesize = None
             await session.report("결과는 세 개예요.")
             await self.listen(ws, 3.0)  # the phone keeps streaming its silent microphone: Haru's empty text frames arrive
@@ -1529,13 +1556,13 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             session = await self.continuous(ws, holder)
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             holder["gw"].deps.synthesize = None
             await session.report("늦게 시작하는 보고예요.")
             await asyncio.sleep(2.4)  # Haru takes its time to begin
             self.assertFalse(session.quiet, "a report that has not begun is not cut")
             await self.listen(ws, 1.0)  # it speaks
-            await asyncio.sleep(0.6)
+            await settled(0.6)
             self.assertFalse(session.quiet, "nor while it is being said")
             await asyncio.sleep(1.2)
             self.assertTrue(session.quiet, "and the question mutes the conversation again after it")
@@ -1550,7 +1577,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             session = await self.continuous(ws, holder)
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             holder["gw"].deps.synthesize = None
             await session.report("안 나오는 보고예요.")
             await asyncio.sleep(1.1)  # nothing is sent to Haru, so it never begins: given up after REPORT_START_S
@@ -1581,7 +1608,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
                 # and the gate for real (his frames carry it once she has words to say).
                 session.invited_at = session.deps.clock()
                 session.haru.speak_frames = 8
-                await asyncio.sleep(0.5)
+                await settled(0.5)
                 holder.setdefault("haru", []).append(session._haru_voice_at)
                 await speaking
                 await asyncio.sleep(2.5)
@@ -1597,7 +1624,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             session = next(iter(holder["gw"].sessions.values()))
             self.assertFalse(session.aecho)
             stt = holder["gw"].deps.transcribe
@@ -1652,7 +1679,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             session = await self.continuous(ws, holder)
             session.aecho = True
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             speaking = asyncio.create_task(self.speak(ws, 1.5, quiet=1.5))  # his answer, a second and a half
             await asyncio.sleep(0.4)
             await ws.send(json.dumps({"type": "video", "playing": True}))  # a fifth of a second of video
@@ -1670,7 +1697,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             session = await self.continuous(ws, holder)
             session.aecho = True
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             speaking = asyncio.create_task(self.speak(ws, 1.5, quiet=1.5))
             await asyncio.sleep(0.4)
             await ws.send(json.dumps({"type": "video", "playing": True}))  # longer than a second over his words
@@ -1689,7 +1716,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             async def script(ws):
                 session = await self.continuous(ws, holder)
                 task = asyncio.create_task(self.ask(session))
-                await asyncio.sleep(0.2)
+                await settled(0.2)
                 holder["gw"].deps.synthesize = None
                 await session.report("첫 번째 보고예요.")
                 if first_begins:
@@ -1725,14 +1752,14 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             session = await self.continuous(ws, holder)
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             holder["gw"].deps.synthesize = None
             await session.report("결과는 세 개예요.")
             await self.listen(ws, 1.0)
             for i in range(25):  # a phantom word on every fourth silent frame
                 await self.her_frame(session, voiced=False, text="방가" if i % 4 == 0 else "")
-                await asyncio.sleep(0.1)
-            await asyncio.sleep(0.5)
+                await settled(0.1)
+            await settled(0.5)
             self.assertTrue(session.quiet, "muted a sentence pause after the report, whatever stray words follow")
             await ws.send(json.dumps({"type": "answer", "id": session.question.id, "answer": "네 하세요"}))
             await asyncio.wait_for(task, 1.0)
@@ -1751,7 +1778,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             session = await self.continuous(ws, holder)
             session.aecho = True
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             session._voiced_since = session._voiced_at = session.deps.clock()
             session.enqueue_segment(tone(1.0))
             await asyncio.sleep(1.3)
@@ -1772,18 +1799,18 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             session = await self.continuous(ws, holder)
             old = asyncio.create_task(self.ask(session, "예전 질문?"))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
 
             async def newer():  # the newer action drops the old one and asks with nothing awaited in between
                 old.cancel()
                 return await self.ask(session, "새 질문?")
 
             new = asyncio.create_task(newer())
-            await asyncio.sleep(0.05)
+            await settled(0.05)
             self.assertEqual(session.question.text if session.question else None, "새 질문?", "the new question is pending")
             with self.assertRaises(asyncio.CancelledError):
                 await old
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             self.assertEqual(session.question.text, "새 질문?", "the old asker's end does not take the new question down")
             self.assertFalse(new.done())
             await ws.send(json.dumps({"type": "answer", "id": session.question.id, "answer": "네 하세요"}))
@@ -1804,13 +1831,13 @@ class QuestionTest(GatewayCase, unittest.TestCase):
 
             session.send_json = send_json
             a = asyncio.create_task(self.ask(session, "A?"))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             b = asyncio.create_task(self.ask(session, "B?", ttl_s=5.0))
             await asyncio.sleep(0.005)  # B is still putting A down
             await ws.send(json.dumps({"type": "set_mode", "mode": "idle", "reason": "orb_tap"}))
             await asyncio.wait_for(a, 1.0)
             self.assertIsNone(await asyncio.wait_for(b, 1.0))
-            await asyncio.sleep(0.1)
+            await settled(0.1)
 
         events = self.run_gateway_with_holder(script, None, holder, to_stage=stage.append)
         for shown in (self.questions(events), stage):
@@ -1824,10 +1851,10 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             session = await self.continuous(ws, holder)
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             holder["gw"].deps.synthesize = None  # Haru says the report itself
             await session.report("첫 문장입니다. 두 번째 문장입니다.")
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             session.assistant_last_voice = session.deps.clock()  # the second sentence begins after a short pause
             await asyncio.sleep(0.8)
             self.assertTrue(session.question_waits())
@@ -1854,9 +1881,9 @@ class QuestionTest(GatewayCase, unittest.TestCase):
                 if mode == "continuous":
                     session.called_at = session.deps.clock()  # he said "벨로디" a moment ago
                 await ws.send(self.playback(True))
-                await asyncio.sleep(0.1)
+                await settled(0.1)
                 task = asyncio.create_task(self.ask(session))
-                await asyncio.sleep(0.2)
+                await settled(0.2)
                 session._voiced_since = session._voiced_at = session.deps.clock()
                 session.enqueue_segment(tone(1.0))  # the microphone hears the song
                 await asyncio.sleep(1.3)
@@ -1880,7 +1907,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             session = next(iter(holder["gw"].sessions.values()))
             self.assertFalse(session.aecho)
             speaking = asyncio.create_task(self.speak_with_echo(ws))
@@ -1905,7 +1932,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             session = await self.continuous(ws, holder)
             session.aecho = True
             await ws.send(json.dumps({"type": "video", "playing": True}))
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             task = asyncio.create_task(self.ask(session))
             await asyncio.sleep(0.2)
             speaking = asyncio.create_task(self.speak(ws, 1.4))  # "네 그렇게 하겠습니다", then quiet
@@ -1930,7 +1957,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
                 session = await self.continuous(ws, holder)
                 session.aecho = True
                 await ws.send(json.dumps({"type": "video", "playing": True}))
-                await asyncio.sleep(0.1)
+                await settled(0.1)
                 task = asyncio.create_task(self.ask(session))
                 await asyncio.sleep(0.2)
                 speaking = asyncio.create_task(self.speak(ws, seconds))
@@ -1953,9 +1980,9 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             session = await self.continuous(ws, holder, mode="tap")  # where a stop phrase is not a stop
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             await ws.send(self.playback(True))  # music plays: only a button may end it
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             session._voiced_since = session._voiced_at = session.deps.clock()
             session.enqueue_segment(tone(1.0))
             await asyncio.sleep(1.3)
@@ -1979,12 +2006,12 @@ class QuestionTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             session = await self.continuous(ws, holder)
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             session.assistant_last_voice = -math.inf
             session._voiced_since = session._voiced_at = session.deps.clock()  # he begins after the question was posted
             session.enqueue_segment(tone(1.0))
             self.assertEqual(await asyncio.wait_for(task, 1.5), "음, 내일 하자")
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             holder["transcript"] = list(session.transcript)
 
         events = self.run_gateway_with_holder(script, None, holder, scripted=["음, 내일 하자"], on_user_text=on_user_text)
@@ -2078,13 +2105,13 @@ class CarTest(GatewayCase, unittest.TestCase):
                 session = await self.in_car(ws, holder, known)
                 answer = asyncio.create_task(session.report("내일은 하루 종일 맑고 바람도 없어요."))
                 while not session.clip_playing:
-                    await asyncio.sleep(0.02)
+                    await settled(0.02)
                 await ws.send(json.dumps({"type": "set_mode", "mode": "tap", "reason": "orb_hold"}))
                 await asyncio.sleep(0.2)
                 if not known:
                     self.assertTrue(session.clip_playing)
                     await ws.send(json.dumps({"type": "aecho", "aecho": True, "mic": "bt_sco", "output": "bt_sco", "car": True}))
-                    await asyncio.sleep(0.2)
+                    await settled(0.2)
                 with mock.patch.object(session, "send_audio", side_effect=lambda pcm: heard.append(known) or asyncio.sleep(0)):
                     await asyncio.sleep(0.6)
                     await ws.send(json.dumps({"type": "release"}))
@@ -2149,11 +2176,11 @@ class EchoRuleTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "idle", "wake": True, "aecho": True}))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             session = next(iter(holder["gw"].sessions.values()))
             holder["gw"].deps.match_wake = lambda t: "벨로디" in t
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "wake"}))  # as the gateway does on "헤이 벨로디"
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             self.assertEqual(session.mode, "continuous")
             self.assertTrue(session.aecho, "the phone's reference does not depend on who opened the conversation")
             session.assistant_recent = "보스, 세션은 세 개예요."
@@ -2171,7 +2198,7 @@ class EchoRuleTest(GatewayCase, unittest.TestCase):
         async def script(ws):
             session = await self.continuous(ws, holder)
             task = asyncio.create_task(self.ask(session))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             holder["gw"].deps.synthesize = None  # no synthesis: Haru says the report itself
             await session.report("확인해 봤어요. 결과는 세 개예요.")
             await self.listen(ws, 2.5)  # the microphone stays open: Haru speaks, then its silent frames arrive
@@ -2193,7 +2220,7 @@ class EchoRuleTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             session = next(iter(holder["gw"].sessions.values()))
             self.assertFalse(session.aecho)
 
@@ -2232,7 +2259,7 @@ class EchoRuleTest(GatewayCase, unittest.TestCase):
 
             async def script(ws):
                 await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-                await asyncio.sleep(0.3)
+                await settled(0.3)
                 session = next(iter(holder["gw"].sessions.values()))
                 if hers == "before":
                     self.velody_speaks(session)  # her voice is in the microphone; what follows is it coming back
@@ -2255,14 +2282,14 @@ class EchoRuleTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "idle", "wake": True, "aecho": True}))
-            await asyncio.sleep(0.15)
+            await settled(0.15)
             session = next(iter(holder["gw"].sessions.values()))
             self.assertTrue(session.aecho, "declared for a conversation")
             await ws.send(json.dumps({"type": "aecho", "aecho": False}))  # its canceller did not attach
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             self.assertFalse(session.aecho)
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "wake", "aecho": True}))
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             self.assertFalse(session.aecho, "a declared value does not overwrite what the phone reported")
 
         self.run_gateway_with_holder(script, None, holder)
@@ -2272,13 +2299,13 @@ class EchoRuleTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             session = next(iter(holder["gw"].sessions.values()))
             await ws.send(json.dumps({"type": "aecho", "aecho": True}))
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             self.assertTrue(session.aecho, "the gateway believes what the phone's audio session really has")
             await ws.send(json.dumps({"type": "aecho", "aecho": False}))
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             self.assertFalse(session.aecho)
 
         self.run_gateway_with_holder(script, None, holder)

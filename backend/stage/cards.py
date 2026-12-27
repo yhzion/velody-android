@@ -31,6 +31,7 @@ WITH_BUTTONS_S, ASKED_S = 40.0, 45.0
 UNCHECKED = "웹에서 확인하지 못했어요"  # stands where the sources stand, under what a model only believes
 READ = {"web", "encyclopedia", "encyclopedia_en"}  # texts that somebody has to find the answer in; what else is found is the answer
 REPLY = "reply"  # the card of an answer to what he said while a song was on the stage
+DAY_ROW = ("id", "began", "last", "situation", "title", "first", "said")  # what the page of a day shows of each of its records
 
 DRAW = """You make one small card for the phone of a Korean man who sits in a conversation. He glances at it for two seconds while people talk. It explains one thing.
 You get what the card is about, what was said, the facts that were found, and pictures by number. Choose the form that shows it best and fill it in. Answer with JSON only:
@@ -258,10 +259,11 @@ class Table:
         self.state: dict | None = None
         self.jobs: list[dict] | None = None
         self.live: dict[str, tuple[dict, float]] = {}  # id -> what the page was told, and when
+        self.way: dict | None = None  # the way he is on: its route and where he was last
 
-    async def send(self, msg: dict) -> None:
-        if self.session.pages:
-            await self.session._pass_on(self.session.pages[-1], msg)
+    async def send(self, msg: dict) -> bool:
+        """Whether a page has taken it."""
+        return bool(self.session.pages) and await self.session._pass_on(self.session.pages[-1], msg)
     def support(self, state: dict) -> None:
         self.state = state
         self.session.spawn(self.send({"type": "support", "state": state}))
@@ -274,12 +276,31 @@ class Table:
         self.jobs = jobs
         self.session.spawn(self.send({"type": "queue", "jobs": jobs}))
 
+    def navigation(self, msg: dict) -> None:
+        """The way he is on, told by the gateway (``navigation.py``): the route, where he is on it, its arrival or end. A page that comes
+        back finds the way as it stands. It goes to the phone's page alone, as it tells where he is."""
+        told = {k: msg[k] for k in ("route", "at", "arrived", "off") if k in msg}
+        if "route" in told:
+            self.way = told
+        elif self.way is None:
+            return
+        else:
+            self.way = {**self.way, **told} if "at" in told else None
+        self.session.spawn(self.send({"type": "navigation", **told}))
+
+    def scene(self, seen: dict) -> None:
+        """What the camera sees on the way (``eyes.py``). It is of the moment alone: nothing of it is kept for a page that comes back."""
+        if self.way is not None:
+            self.session.spawn(self.send({"type": "navigation", "scene": seen}))
+
     async def arrive(self, page) -> None:
         """Everything for a page that has just opened, or says that it is there again."""
         if self.state is not None:
             await self.session._pass_on(page, {"type": "support", "state": self.state})
         if self.jobs is not None:
             await self.session._pass_on(page, {"type": "queue", "jobs": self.jobs})
+        if self.way is not None:
+            await self.session._pass_on(page, {"type": "navigation", **self.way})
         now = time.monotonic()
         for card, (msg, at) in list(self.live.items()):
             if msg["life"] is not None and not msg["pending"] and now - at > msg["life"]:
@@ -296,7 +317,10 @@ class Table:
         self.live[card["id"]] = (msg, time.monotonic())
         while len(self.live) > 6:
             del self.live[next(iter(self.live))]
-        await self.send({**msg, "age": 0})
+        there = bool(self.session.pages)
+        sent = await self.send({**msg, "age": 0})
+        log.info("card %s %s laid as %s%s: %s", card["id"], card["kind"], form["form"], ", still looked up" if pending else "",
+                 "sent to the page" if sent else "the page did not take it" if there else "no page is open")
 
     async def away(self, id: str | None = None, kind: str = "") -> None:
         """Takes a card off, all of them, or all of one kind."""
@@ -379,6 +403,8 @@ class Table:
                 self.live.pop(str(msg.get("id")), None)
             elif (held := self.live.get(str(msg.get("id")))) is not None:
                 self.live[held[0]["id"]] = ({**held[0], "life": None}, held[1])
+            if do in ("away", "read"):  # the gateway lays some of them again after a restart, but none he is done with
+                await self.session.tell({"type": "support", "device": self.session.device, "do": f"card_{do}", "value": str(msg.get("id"))})
             if do in ("kept", "away", "read"):
                 await asyncio.to_thread(store().outcome, str(msg.get("id")), do)
         elif msg["type"] == "support":
@@ -386,7 +412,8 @@ class Table:
         elif msg["type"] == "archive":
             await self.session._pass_on(page, {"type": "archive", "do": do, "value": value, **await asyncio.to_thread(self.archive, do, value, msg.get("n"))})
         else:
-            await self.session._pass_on(page, {"type": "records", "do": do, "value": value, **await asyncio.to_thread(self.records, do, value, msg)})
+            head = {"type": "day", "value": value} if do == "day" else {"type": "records", "do": do, "value": value}
+            await self.session._pass_on(page, {**head, **await asyncio.to_thread(self.records, do, value, msg)})
 
     def archive(self, do: str, value: str, n: object = None) -> dict:
         """His archive, for the page. Only its opening takes what is new in it as seen. A document is asked for by its task and its number there."""
@@ -400,8 +427,11 @@ class Table:
 
     def records(self, do: str, value: str, msg: dict) -> dict:
         """What was said around him, for the page. Only what this phone has heard."""
+        if do == "day":
+            day = store().day(self.session.device, float(value))
+            return {**day, "records": [{key: record[key] for key in DAY_ROW} for record in day["records"]]}
         if do == "list":
-            return {"records": store().records(self.session.device, value)}
+            return {"records": store().records(self.session.device, value, before=msg.get("before"))}
         record = store().record(value, int(msg.get("after") or 0))
         if record is None or record["device"] != self.session.device:
             return {"record": None}

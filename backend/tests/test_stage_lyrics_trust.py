@@ -196,6 +196,25 @@ class AlignHearTest(unittest.TestCase):
         self.assertFalse(self.listen(request, follow=([], 0.19, 1.16))[0][-1]["fits"])
         self.assertTrue(self.listen({**request, "agreed": True}, follow=([], 0.19, 1.16))[0][-1]["fits"])
 
+    def test_a_song_that_repeats_its_hook_is_held_against_words_and_not_against_its_own_lines_in_another_order(self) -> None:
+        """2026-12-25, Billie Jean: its lines in another order are nearly the same lines, so the right words fitted no better than the shuffled ones and were refused."""
+        texts = ["사랑해 사랑해 오늘도", "사랑해 사랑해 오늘도", "사랑해 사랑해 내일도", "사랑해 사랑해 오늘도", "사랑해 사랑해 내일도", "너만 보고 싶어 오늘도"]
+        asked = []
+
+        def place(p, step, lines, unsung=False):
+            asked.append(list(lines))
+            return [{"chars": [float(n)], "sure": 0.5} for n, _ in enumerate(lines)]
+
+        ear = self.align.Ear.__new__(self.align.Ear)
+        ear.place = place
+        ear.near = mock.Mock(return_value=None)
+        ear.follow(None, 0.02, [{"text": text, "n": n} for n, text in enumerate(texts)], None)
+        others = [lines for lines in asked if lines != texts]
+        self.assertEqual(len(others), 2)
+        for lines in others:
+            self.assertEqual(len(lines), len(texts))
+            self.assertTrue(any(line not in texts for line in lines), "these are the song's own lines, only in another order")
+
     def test_words_nobody_confirms_are_placed_by_the_wave_when_asked_to_settle(self) -> None:
         """2026-12-26: "확인 안 되는 가사도 늦게라도 보여 줘", "gracefully 가사를 맞춰. 파형 분석을 통해서"."""
         placed, glided = [{"chars": [2.0], "sure": 0.1}], [{"n": 0, "t": 2.0, "end": 5.0, "text": "첫 줄", "chars": [2.0]}]

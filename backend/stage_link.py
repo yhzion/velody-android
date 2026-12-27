@@ -47,6 +47,7 @@ class StageLink:
         self.on_support = on_support
         self.connected = False
         self._connect = connect
+        # guard: no-bound: _send keeps it to MAX_OUTBOX, and tells whoever waits for what it drops
         self._outbox: deque[tuple[float, dict]] = deque()
         self._wake = asyncio.Event()
         self._lookups: dict[str, asyncio.Future] = {}
@@ -180,6 +181,12 @@ class StageLink:
         """He is done with the cards that lie there, or with the one that is named."""
         self._send({"type": "card_away", "device": device, "id": id})
 
+    def navigation(self, device: str, message: dict) -> None:
+        """The way he is on (``navigation.py``): its route, where he is on it, its arrival or end. Nothing of it waits for a stage that
+        is away: the whole way is told again when the stage is back."""
+        if self.connected:
+            self._send({"type": "navigation", "device": device, **message})
+
     def clear(self, device: str, anew: bool = False, song: bool = False) -> None:
         """Nothing is left on the screen. ``anew``: he has asked for it, and what he has wished for the looks of songs is taken back with it. ``song``: one goes on, and its stage, too."""
         self._send({"type": "clear", "device": device, "anew": anew, "song": song})
@@ -205,6 +212,7 @@ class StageLink:
             obsolete = {message["type"]} if message["type"] != "clear" else set()
             if message["type"] == "clear" and not message.get("song"):
                 obsolete.update(("perform", "prepare"))
+            # guard: no-bound: less than was there
             self._outbox = deque((at, old) for at, old in self._outbox
                                  if old.get("device") != message.get("device") or old["type"] not in obsolete)
         while self._outbox and (now - self._outbox[0][0] >= FRESH_S or len(self._outbox) >= MAX_OUTBOX):

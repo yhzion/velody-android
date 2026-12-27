@@ -13,8 +13,12 @@ sys.path[:0] = [str(BACKEND), str(BACKEND / "stage")]
 import cards
 import finder
 from support_store import Store
+from waits import settled
 
 PHOTOS = [{"key": "a.jpg", "of": "가", "source": "위키백과"}, {"key": "b.jpg", "of": "나", "source": "Commons"}]
+SUPPORT_STATE = {"on": True, "listening": False, "situation": "", "label": "", "hint": "", "record": "",
+                 "situations": {"worship": "예배", "meeting": "회의", "lecture": "강의",
+                                "singing": "노래하는 자리", "driving": "차 안", "talk": "대화"}}
 
 
 class FormTest(unittest.TestCase):
@@ -83,6 +87,7 @@ class Phone:
 
     async def _pass_on(self, page, msg):
         page.got.append(json.loads(json.dumps(msg)))
+        return True
 
     async def tell(self, msg):
         self.told.append(msg)
@@ -122,6 +127,27 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
     @property
     def kept(self):
         return self.store.record(self.record)["cards"]
+
+    async def test_the_log_tells_whether_a_card_was_sent_to_a_page_and_names_no_word_of_it(self):
+        import director
+
+        class Line:
+            gone = False
+
+            async def send(line, raw):
+                if line.gone:
+                    raise director.ConnectionClosed(None, None)
+
+        line, form = Line(), {"form": "word", "title": "비밀 이야기", "text": ""}
+        self.phone._pass_on, self.phone.pages = director.Session._pass_on, [line]
+        with self.assertLogs("cards", "INFO") as logs:
+            await self.table.lay({"id": "c1", "kind": "term"}, form, True)
+            line.gone = True
+            await self.table.lay({"id": "c2", "kind": "point"}, form, False)
+            self.phone.pages.clear()
+            await self.table.lay({"id": "c3", "kind": "point"}, form, False)
+        self.assertEqual([record.getMessage() for record in logs.records],
+                         ["card c1 term laid as word, still looked up: sent to the page", "card c2 point laid as word: the page did not take it", "card c3 point laid as word: no page is open"])
 
     async def test_what_nobody_has_asked_for_comes_when_it_is_confirmed(self):
         got = await self.put(self.card(text="찾은 글로 답해요."), facts={"web": ["RAG"]}, form={"source": "RAG", "form": "facts", "title": "RAG", "facts": [["뜻", "검색증강생성"]]})
@@ -226,14 +252,14 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
 
         with mock.patch.object(cards.lookup, "look_up", look_up), mock.patch.object(cards.models, "complete", return_value=answer):
             putting = asyncio.ensure_future(self.table.put(card, "m"))
-            await asyncio.sleep(0.05)
+            await settled(0.05)
             await self.table.touched(self.phone.pages[0], {"type": "card", "id": "c", "do": "away"})
             await putting
         self.assertEqual(len(self.phone.pages[0].got), 1)
         self.assertEqual((self.kept[0]["outcome"], self.kept[0]["form"]["text"]), ("away", "긴 뜻이에요."))
 
     async def test_a_page_that_comes_back_finds_what_still_lies_there(self):
-        self.table.support({"on": True})
+        self.table.support(dict(SUPPORT_STATE))
         await self.table.lay(self.card(id="old"), {"form": "word", "title": "가", "text": "나"}, False)
         await self.table.lay(self.card(id="kept"), {"form": "word", "title": "다", "text": "라"}, False)
         await self.table.touched(self.phone.pages[0], {"type": "card", "id": "kept", "do": "kept"})
@@ -255,7 +281,7 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
 
         phone = director.session("videos")
         self.addCleanup(director.SESSIONS.pop, "videos")
-        phone.table.state = {"on": True}
+        phone.table.state = dict(SUPPORT_STATE)
         await phone.send({"type": "cue", "stream": "s", "xml": '<cue id="film" layer="art"><figure data-material="yt-x"></figure></cue>'})
         line = Line()
         await director.page_link(line, "videos")
@@ -277,9 +303,34 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
         await self.table.touched(page, {"type": "records", "do": "list"})
         self.assertEqual([r["id"] for r in page.got[-1]["records"]], [self.record])
 
+    async def test_a_day_is_shown_with_what_this_phone_heard_in_it_the_first_first(self):
+        later = self.store.begin("p", 50000.0)
+        self.store.line(later, 50000.0, "저녁에는 책을 읽었습니다")
+        foreign = self.store.begin("q", 2.0)
+        self.store.line(foreign, 2.0, "비밀")
+        self.store.keep_day("p", 0.0, 1, {"title": "하루", "overview": "병원에 다녀왔습니다.", "points": [], "details": [], "next": []}, [self.record])
+        page = self.phone.pages[0]
+        await self.table.touched(page, {"type": "records", "do": "day", "value": "0"})
+        got = page.got[-1]
+        self.assertEqual((got["type"], got["value"], got["summary"]["overview"], got["stale"]), ("day", "0", "병원에 다녀왔습니다.", False))
+        self.assertEqual([r["id"] for r in got["records"]], [self.record, later])
+
+    async def test_older_records_are_listed_after_the_oldest_one_shown(self):
+        older = self.store.begin("p", 0.5)
+        self.store.line(older, 0.5, "먼저 한 말")
+        page = self.phone.pages[0]
+        await self.table.touched(page, {"type": "records", "do": "list", "value": "", "before": 1.0})
+        self.assertEqual([r["id"] for r in page.got[-1]["records"]], [older])
+
     async def test_the_switch_goes_to_the_gateway(self):
         await self.table.touched(self.phone.pages[0], {"type": "support", "do": "off", "value": "메일 보내 줘"})
         self.assertEqual(self.phone.told, [{"type": "support", "device": "p", "do": "off", "value": "메일 보내 줘"}])
+
+    async def test_a_card_he_puts_away_is_told_to_the_gateway(self):
+        """It lays the ones he has not put away again after a restart (``Actions._lay_kept``)."""
+        for do in ("kept", "away", "read"):
+            await self.table.touched(self.phone.pages[0], {"type": "card", "id": "dev-t1", "do": do})
+        self.assertEqual(self.phone.told, [{"type": "support", "device": "p", "do": f"card_{do}", "value": "dev-t1"} for do in ("away", "read")])
 
     async def test_the_queue_is_told_to_the_page_and_found_again_by_one_that_comes_back(self):
         """2026-12-25 07:42: five sub-tasks were made within 107 seconds, and nothing on the screen said what became of his words."""

@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import actions
 import coordinator
-from test_actions import ActionsCase, FakeAgent, FakeDevLoop, run
+from test_actions import ActionsCase, FakeAgent, FakeDevLoop, run, settled
 
 
 def task(id, request="보관함 만들어 줘", stage="implementing", number=1):
@@ -93,7 +93,7 @@ class PlaceTest(ActionsCase):
     def placed(self, answer, loop):
         a = self.make(devloop=loop)
         session = self.phone(a, held=False)
-        a.watch_dev = lambda device: None
+        a.watch_dev = lambda: None
 
         async def think(prompt, most=300):
             return "title"
@@ -120,7 +120,7 @@ class PlaceTest(ActionsCase):
 
             async def flow():
                 await a._start_dev(session, "아이콘도 옮겨 줘")
-                await asyncio.sleep(0.05)
+                await self.question_is_up(session)
                 self.assertEqual((loop.added, loop.started), ([], []), "nothing is done before he has said")
                 await self.press(session, answer["answer"])
 
@@ -133,9 +133,9 @@ class PlaceTest(ActionsCase):
 
         async def flow():
             await a._start_dev(session, "아이콘도 옮겨 줘")
-            await asyncio.sleep(0.05)
+            await settled(0.05)
             await a.decline(session)
-            await asyncio.sleep(0.05)
+            await settled(0.05)
 
         run(flow())
         self.assertEqual((loop.added, loop.started, loop.asked.request), ([], [], "아이콘도 옮겨 줘"))
@@ -166,7 +166,7 @@ class PlaceTest(ActionsCase):
         async def flow():
             await a.refresh_changes()
             await a.decide_waiting(session, "dev_ask", "t1")
-            await asyncio.sleep(0.05)
+            await self.question_is_up(session)
             self.assertIn("맡긴 일 모아 두기", session.question.text)
             loop.task.twins = ["t2", "t3"]  # found while the question stands
             go = threading.Event()
@@ -174,7 +174,7 @@ class PlaceTest(ActionsCase):
             await self.press(session, actions.APPLY["answer"])
             self.assertEqual([t.id for t in a.decisions()], ["t3"], "what is closed with it is no decision any more")
             go.set()
-            await asyncio.sleep(0.1)
+            await self.until(lambda: closed)
 
         run(flow())
         self.assertEqual(closed, ["t2"])
@@ -191,28 +191,61 @@ class PlaceTest(ActionsCase):
         async def flow():
             await a.refresh_changes()
             a.on_support(session.device, {"do": a.change_pills()[0]["do"], "value": "0"})
-            await asyncio.sleep(0.05)
+            await self.until(lambda: a.stage.of("card"))
             card = a.stage.of("card")[-1][-1]
             self.assertEqual((card["title"], card["rows"]), ("결정해야 할 것 3건", True))
             self.assertEqual([(b["label"], b["do"], b["value"]) for b in card["buttons"]],
                              [("보관함을 만들었습니다.", "dev_ask", "t1"), ("음성으로도 승인하게 해 줘", "dev_ask", "t2"), ("아이콘도 옮겨 줘", "dev_next", "q1")])
             a.on_support(session.device, {"do": "dev_next", "value": "gone"})
-            await asyncio.sleep(0.05)
+            await self.until(lambda: len(a.stage.of("card")) == 2)
             self.assertTrue(a.stage.of("card")[-1][-1].get("rows"), "one that has been settled meanwhile brings the list, and no other")
             a.on_support(session.device, {"do": "dev_next", "value": "q1"})
-            await asyncio.sleep(0.05)
+            await self.until(lambda: len(a.stage.of("card")) == 3)
             self.assertEqual([b["do"] for b in a.stage.of("card")[-1][-1]["buttons"]], ["dev_join", "dev_apart", "dev_drop", "dev_list"], "where it belongs is a choice of its own")
             a.on_support(session.device, {"do": "dev_ask", "value": "t1"})
-            await asyncio.sleep(0)
-            for _ in range(20):
-                await asyncio.sleep(0.01)
-                if session.question:
-                    break
+            await self.question_is_up(session)
             self.assertEqual([c[-1]["id"] for c in a.stage.of("card")][-1], "dev-asking", "he sees that his press has been taken, before the question is there")
             self.assertEqual(a.stage.of("card_away")[-1][-1], "dev-asking")
             self.assertEqual(loop.decisions, [], "nothing is applied by looking")
 
         run(flow())
+
+    def test_work_is_read_only_and_tracks_the_count_until_dismissed(self):
+        loop = Loop(stage="awaiting_approval")
+        work = [task(f"w{i}", f"작업 {i}", stage) for i, stage in enumerate(
+            ("queued", "implementing", "reviewing", "applying", "queued", "implementing"))]
+        loop.open_tasks = lambda prs: [loop.task, *work]
+        a, session = self.placed({}, loop)
+        a.agent = FakeAgent()
+        run(a.refresh_changes())
+        decision, pill = a.change_pills()
+        self.assertEqual((decision["do"], pill["t"]), ("dev_list", "앱 작업 6건"))
+        a.on_support(session.device, {"do": pill["do"], "value": "0"})
+        card = a.stage.of("card")[-1][-1]
+        self.assertEqual(card["title"], pill["t"])
+        self.assertEqual(card["text"].splitlines(), [f"{actions.CHANGE_STATES[t.stage]} · {t.request}" for t in work])
+        self.assertNotIn("buttons", card)
+        self.assertEqual((loop.decisions, loop.started, session.question), ([], [], None))
+        session.closed = True
+        a._queue(session.device)
+        self.assertFalse(a.stage.of("card_away"))
+        session.closed = False
+        work.pop()
+        work[0].stage = "reviewing"
+        run(a.refresh_changes())
+        a._queue(session.device)
+        updated = a.stage.of("card")[-1][-1]
+        self.assertEqual(updated["title"], "앱 작업 5건")
+        self.assertTrue(updated["text"].startswith("검토하는 중"))
+        a.on_support(session.device, {"do": "card_away", "value": card["id"]})
+        a._queue(session.device)
+        self.assertIs(a.stage.of("card")[-1][-1], updated)
+        a.on_support(session.device, {"do": pill["do"], "value": "0"})
+        work.clear()
+        run(a.refresh_changes())
+        a._queue(session.device)
+        self.assertEqual(a.stage.of("card_away")[-1][-1], "dev-work")
+        self.assertEqual(a.change_pills(), [decision])
 
     def test_the_count_is_there_again_as_soon_as_the_screen_is(self):
         a, session = self.placed({}, Loop(stage="awaiting_approval"))
@@ -236,12 +269,50 @@ class PlaceTest(ActionsCase):
         a, session = self.placed({}, loop)
 
         async def flow():
-            watch = asyncio.ensure_future(a._dev_loop(session.device))
-            await asyncio.sleep(0.1)
+            watch = asyncio.ensure_future(a._dev_loop())
+            await settled(0.1)
             watch.cancel()
 
         run(flow())
         self.assertEqual(went, [("t1", ["t2"])])
+
+    def test_a_change_under_review_is_work_and_no_question_yet(self):
+        loop = Loop(stage="reviewing")
+        a, session = self.placed({}, loop)
+
+        async def flow():
+            await a.refresh_changes()
+            await a.announce_dev(session.device, loop.task)
+            await settled(0.02)
+
+        run(flow())
+        self.assertEqual(([pill["t"] for pill in a.change_pills()], a.decisions(), session.question), (["앱 작업 1건"], [], None))
+        self.assertIn("검토", actions.CHANGE_STATES["reviewing"])
+        self.assertIn("reviewing", coordinator.STATES)
+
+    def test_he_is_told_when_nobody_could_review_it(self):
+        loop = Loop(stage="awaiting_approval")
+        a, session = self.placed({}, loop)
+        self.assertNotIn("검토", a.dev_question(loop.task).text)
+        loop.task.unchecked = True
+        self.assertTrue(a.dev_question(loop.task).text.startswith("검토하지 못한 변경이에요."))
+        self.assertIn("검토하지 못한 변경이에요.", coordinator.card_text(loop.task, [], ""))
+
+    def test_he_is_told_what_was_found_and_not_mended(self):
+        loop = Loop(stage="awaiting_approval")
+        a, session = self.placed({}, loop)
+        loop.task.twins, loop.task.summary, loop.task.error = [], "보관함을 만들었어요.", ""
+        loop.task.left = ["아이콘 색은 부탁 밖이에요.", "느린 망은 재현되지 않았어요."]
+        self.assertTrue(a.dev_question(loop.task).text.startswith("검토에서 나온 지적 2개는 고치지 않았어요. "))
+        self.assertTrue(actions.by_word(a.dev_question(loop.task)))
+        card = coordinator.card_text(loop.task, [], "")
+        for one in loop.task.left:
+            self.assertIn(one, card)
+        loop.task.left, loop.task.unaccounted = [], True
+        self.assertIn("고쳤는지는 확인하지 못했어요", a.dev_question(loop.task).text)
+        self.assertIn("고쳤는지는 확인하지 못했어요", coordinator.card_text(loop.task, [], ""))
+        loop.task.unaccounted = False
+        self.assertNotIn("검토", a.dev_question(loop.task).text + coordinator.card_text(loop.task, [], ""))
 
     def test_the_pills_do_not_say_what_he_has_asked_for(self):
         loop = Loop()
@@ -258,10 +329,10 @@ class PlaceTest(ActionsCase):
             pill = a.change_pills()[0]
             self.assertEqual(pill["t"], "결정해야 할 것 1건")
             a.on_support(session.device, {"do": pill["do"], "value": "0"})  # as the page tells his press on it
-            await asyncio.sleep(0.05)
+            await self.until(lambda: a.stage.of("card"))
             self.assertEqual(a.stage.of("card")[-1][-1]["id"], "dev-inbox")
             a.on_support(session.device, {"do": "dev_ask", "value": "t1"})
-            await asyncio.sleep(0.1)
+            await self.question_is_up(session)
             self.assertEqual(loop.decisions, [], "the card's button only brings the question")
             await self.press(session, actions.APPLY["answer"])
 
@@ -275,7 +346,7 @@ class PlaceTest(ActionsCase):
         async def flow():
             await a.refresh_changes()
             await a.decide_waiting(session, "dev_ask", "t1")
-            await asyncio.sleep(0.05)
+            await settled(0.05)
 
         run(flow())
         self.assertEqual(loop.added, [("t1", "main과 충돌해요")])
@@ -294,7 +365,7 @@ class PlaceTest(ActionsCase):
                 async def flow():
                     await a.refresh_changes()
                     a.spawn(a.decide_waiting(session, "dev_ask", "t1"))
-                    await asyncio.sleep(0.1)
+                    await self.question_is_up(session)
                     self.assertNotIn(actions.APPLY, session.question.buttons)
                     self.assertEqual(loop.task.stage, stage)
                     told, deliver = [], a.deliver
@@ -303,11 +374,19 @@ class PlaceTest(ActionsCase):
                     a.deliver = deliver
                     self.assertEqual(told, [], "nor is it offered beside that question")
                     await self.press(session, button["answer"])
-                    await asyncio.sleep(0.05)
+                    await settled(0.05)
 
                 with self.subTest(stage, button=button["label"]):
                     run(flow())
                     self.assertEqual((loop.decisions, read), (decided, []), "no button of it is read as his words")
+
+    def test_the_spoken_word_is_a_yes_and_never_sends_a_change_back(self):
+        """"벨로디, 승인" presses the first button: of "돌려보낼까요?" that would have been the end of the change."""
+        a, session = self.placed({}, Loop(stage="awaiting_approval"))
+        self.assertTrue(actions.by_word(a.dev_question(a.devloop.task)))
+        self.assertFalse(actions.by_word(a.unfit_question(a.devloop.task)))
+        three = actions.Question("'노래 카드 없애 줘' 작업에 더할까요?", [actions.JOIN, actions.APART, actions.DROP], [None, None, None], None, kind="build")
+        self.assertFalse(actions.by_word(three), "he picks one of three")
 
     def test_a_change_taken_up_again_is_asked_about_once(self):
         loop = Loop(stage="failed")
@@ -317,7 +396,7 @@ class PlaceTest(ActionsCase):
         async def flow():
             await a.refresh_changes()
             a.spawn(a.decide_waiting(session, "dev_ask", "t1"))
-            await asyncio.sleep(0.1)
+            await self.question_is_up(session)
             self.assertIn(actions.APPLY, session.question.buttons)
             told = []
             a.deliver = lambda device, news: told.append(news) or asyncio.sleep(0)
@@ -334,7 +413,7 @@ class PlaceTest(ActionsCase):
         async def flow():
             await a.refresh_changes()
             a.spawn(a.decide_waiting(session, "dev_ask", "t1"))
-            await asyncio.sleep(0.1)
+            await self.question_is_up(session)
             self.assertIn(actions.APPLY, session.question.buttons)
 
         run(flow())

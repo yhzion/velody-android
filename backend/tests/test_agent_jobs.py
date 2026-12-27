@@ -1,7 +1,6 @@
 """The boss's agent as jobs of its own (``agent_jobs.py``), and what the conversation does with them. No agent and no model is started."""
 
 import asyncio
-import contextlib
 import json
 import subprocess
 import sys
@@ -21,8 +20,7 @@ import agent_jobs
 import answer
 import means
 import memory
-import protocol
-from test_actions import ActionsCase, FakeAgent, FakeMemory, run
+from test_actions import ActionsCase, FakeAgent, FakeMemory, run, settled, until
 
 PRIVATE = "하나은행에서 카드 대금 안내가 왔어요."
 
@@ -441,7 +439,7 @@ class HandOverTest(JobsCase, ActionsCase):
             self.assertEqual(a.stage.of("queue")[-1][1], running, "and once its turn has come: running")
             for task in list(a._background):
                 task.cancel()
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             return mail
 
         mail = run(flow())
@@ -480,7 +478,7 @@ class EntrustedTest(ActionsCase):
             first.at_ = time.monotonic() + 60
             a.roles.plan = {"template": "agent", "action": {"order": "메모리 얼마나 남았어?"}, "say": "네, 볼게요."}
             await self.say(a, session, "메모리 얼마나 남았어?")
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             self.assertEqual([job.state for job in agent.jobs], ["working", "done"])
             self.assertTrue(agent.jobs[1].told)
             for task in list(a._background):
@@ -501,7 +499,7 @@ class EntrustedTest(ActionsCase):
             self.assertEqual(session.reports[-1], "사진을 날짜별로 나눴고, 아직 하고 있어요.", "nothing was stopped, and that is not said")
             a.roles.plan = {"template": "job", "action": {"stop": 1}, "say": "네, 멈췄어요."}
             await self.say(a, session, "그거 그만해")
-            await asyncio.sleep(0.05)
+            await settled(0.05)
             self.assertEqual((agent.jobs[0].state, session.reports[-1]), ("stopped", "네, 멈췄어요."))
 
         with mock.patch.object(actions, "JOB_LOOK_S", 0.01):
@@ -578,18 +576,32 @@ class EntrustedTest(ActionsCase):
             a.roles.plan = {"template": "reject", "action": {"target": "pending"}, "say": "네."}
             await self.say(a, session, "아니 하지 마")
             session.finish(None)
-            await asyncio.sleep(0.05)
+            await settled(0.05)
             self.assertEqual(agent.settled, [(1, False, "보스가 고르지 않았다. 하지 않았다")])
 
         for does in (picks, says_no):
             self.assertEqual(self.proposed(does, self.CHOICE)[0], [], "nothing is done outside")
+
+    def test_the_spoken_word_allows_what_was_asked_and_picks_nothing(self):
+        def by_word(act):
+            seen = []
+
+            async def looks(a, session, agent):
+                seen.append((actions.by_word(a.live_offers(session)["action"]["again"]), session.by_word))
+                session.finish(None)
+
+            self.proposed(looks, act)
+            return seen[0]
+
+        self.assertEqual(by_word(self.MAIL), (True, True))
+        self.assertEqual(by_word(self.CHOICE), (False, False), "it would have been the first of them, whatever that is")
 
     def test_a_choice_may_be_said_as_it_was_read_to_him(self):
         for words in ("2번", "두 번째 걸로 해 줘", "2026년 계약서"):
             async def says(a, session, agent):
                 a.roles.plan = {"template": "agent", "action": {"order": "2026년 계약서 보내 줘"}, "say": "네, 볼게요."}
                 await self.say(a, session, words)
-                await asyncio.sleep(0.05)
+                await settled(0.05)
                 self.assertEqual(agent.settled, [(1, True, "보스가 고른 것: 2026년 계약서")], words)
                 self.assertEqual(len(agent.jobs), 1, "it begins no other job")
 
@@ -603,7 +615,7 @@ class EntrustedTest(ActionsCase):
                 for words in ("2번", "2026년 계약서", "2번 2026년 계약서"):
                     a.live_offers(session)["action"]["again"].read = False  # she is at it
                     await self.say(a, session, words)
-                    await asyncio.sleep(0.02)
+                    await settled(0.02)
                     self.assertEqual((agent.settled, len(agent.jobs)), ([], 1), words)
 
         self.proposed(hears_herself, self.CHOICE)
@@ -612,7 +624,7 @@ class EntrustedTest(ActionsCase):
             a.live_offers(session)["action"]["again"].read = True
             with mock.patch.object(type(session), "velody_spoke_around", lambda self, at: True):  # within a second of her last word
                 await self.say(a, session, "2번")
-                await asyncio.sleep(0.02)
+                await settled(0.02)
             self.assertEqual(agent.settled, [(1, True, "보스가 고른 것: 2026년 계약서")])
 
         self.proposed(answers_at_once, self.CHOICE)
@@ -645,7 +657,7 @@ class EntrustedTest(ActionsCase):
                         break
                     await asyncio.sleep(0.01)
                 await self.press(session, answer)
-                await asyncio.sleep(0.05)  # what he agreed to is being done
+                await settled(0.05)  # what he agreed to is being done
                 agent.running = False
                 for _ in range(200):
                     if agent.jobs[0].told:
@@ -680,12 +692,12 @@ class EntrustedTest(ActionsCase):
             await self.say(a, session, "김 대리한테 못 간다고 메일 두 통 보내 줘")
             agent.propose(agent.jobs[0], self.MAIL)
             agent.propose(agent.jobs[0], {**self.MAIL, "subject": "모레"})
-            for count, answer in enumerate(("네, 메일 보내기", actions.NO["answer"]), 1):
+            for count, press in enumerate(("네, 메일 보내기", actions.NO["answer"]), 1):
                 for _ in range(100):
                     if session.question is not None:
                         break
                     await asyncio.sleep(0.01)
-                await self.press(session, answer)
+                await self.press(session, press)
                 for _ in range(300):  # what he pressed for is done beside the talk
                     if len(agent.settled) >= count and a.stage.of("facts"):
                         break
@@ -847,7 +859,7 @@ class EntrustedTest(ActionsCase):
             for _ in range(3):
                 agent.propose(job, {"kind": "tab_say", "tab": tabs[0], "body": "테스트 돌려 줘"})
             waiting = [asyncio.ensure_future(a._outside(job, number)) for number in job.acts]
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             self.assertEqual((len(done), len(session.questions)), (1, 1), "the second is put to him")
             for task in [*waiting, *a._background]:
                 task.cancel()
@@ -959,7 +971,7 @@ class EntrustedTest(ActionsCase):
 
         async def flow():
             await self.say(a, session, "새 메일 알려 줘")
-            await asyncio.sleep(0.1)
+            await settled(0.1)
 
         run(flow())
         self.assertEqual((agent.jobs[0].told, session.questions), (True, []))
@@ -989,7 +1001,7 @@ class EntrustedTest(ActionsCase):
             await a.follow(job)
             self.assertFalse(job.told)
             a.phone_arrived(session)
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             self.assertTrue(job.told)
             self.assertTrue(session.reports)
 
@@ -1002,7 +1014,7 @@ class EntrustedTest(ActionsCase):
             a, session, agent = self.entrusted("새 메일 알려 줘", PRIVATE, memory_=store)
             async def flow():
                 await self.say(a, session, "새 메일 알려 줘")
-                await asyncio.sleep(0.1)
+                await until(lambda: PRIVATE in str(a.roles.minds))
 
             run(flow())
             self.assertTrue(agent.jobs[0].private)
@@ -1041,7 +1053,7 @@ class EntrustedTest(ActionsCase):
 
         async def flow():
             await self.say(a, session, "설정 파일 읽어 줘")
-            await asyncio.sleep(0.1)
+            await settled(0.1)
 
         run(flow())
         self.assertNotIn("hunter2", str(a.roles.minds) + str(a.stage.sent) + str(session.context.get("research")))
@@ -1119,7 +1131,7 @@ class EntrustedTest(ActionsCase):
             await self.say(a, session, "새 메일 알려 줘")
             self.assertEqual(a.stage.of("queue")[-1][1][-1], {"id": "j2", "t": "새 메일", "s": "wait", "p": True}, "told as soon as it is handed over: waiting for its turn")
             a.stage.sent.clear()
-            await asyncio.sleep(0.05)
+            await settled(0.05)
             self.assertEqual([m for m in a.stage.of("queue") if m[0] == session.device], [], "and not again while nothing changes: nothing of another phone is told to this one")
             a.stage.sent.clear()
             a.stage_is_back()
@@ -1127,7 +1139,7 @@ class EntrustedTest(ActionsCase):
                                                                 "tablet": [{"id": "j1", "t": "다른 폰의 일", "s": "run", "p": False}]},
                              "each phone is told what runs and what waits for its turn there, and nothing of another phone")
             agent.running = False
-            await asyncio.sleep(0.1)
+            await settled(0.1)
 
         with mock.patch.object(actions, "JOB_LOOK_S", 0.01):
             run(flow())
@@ -1142,6 +1154,20 @@ class SystemctlTest(unittest.TestCase):
                 self.assertEqual(agent_jobs._systemctl("is-active", "x"), says)
         with mock.patch.object(agent_jobs.subprocess, "run", side_effect=subprocess.TimeoutExpired("systemctl", 5)):
             self.assertIsNone(agent_jobs._systemctl("is-active", "x"))
+
+
+class LaunchTest(unittest.TestCase):
+    launch = staticmethod(agent_jobs._launch)  # as it is written: the cases above put something else there
+
+    def test_a_run_is_a_unit_of_the_users_systemd_and_no_child_of_the_gateway(self):
+        """2026-12-23: the agent lived in the service of the gateway and went with it at every restart. A unit of its own outlives the restart and can be found by its name."""
+        job = agent_jobs.Job("1224-0000-ab12", "일")
+        with mock.patch.object(agent_jobs.subprocess, "run") as run:
+            self.launch(job)
+        (command,), _ = run.call_args
+        self.assertEqual(command[:2], ["systemd-run", "--user"])
+        self.assertEqual(command[command.index("--unit") + 1], job.unit)
+        self.assertEqual(command[-1], str(job.folder), "what it runs is given its folder")
 
 
 class MeansTest(unittest.TestCase):

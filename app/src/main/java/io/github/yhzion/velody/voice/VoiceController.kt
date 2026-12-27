@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
 import android.os.Handler
@@ -56,6 +57,10 @@ class VoiceController(
     @Volatile private var powered = prefs.getBoolean(KEY_POWER, true)
     private var locating: Job? = null
     private var fix: CancellationSignal? = null
+
+    /** Hears of every move while he is on a way ([navigate]); null otherwise. */
+    @Volatile
+    private var follow: LocationListener? = null
     private val machine = InteractionMachine()
     internal val audioThread = AudioThread()
     private val audio = DuplexAudio(appContext, audioThread)
@@ -77,11 +82,16 @@ class VoiceController(
     private var signedIn: Pair<Map<String, String>, Long>? = null
     private val lastLevelUiAt = AtomicLong(0L)
 
+    /** When her last word came or her voice last sounded, whether it was heard or not. */
+    @Volatile
+    private var herAt = 0L
+
     private var listening = false
     private var songOn = false
-    private var serviceFor: Pair<Boolean, Boolean>? = null
+    private var serviceFor: Triple<Boolean, Boolean, Boolean>? = null
 
     private val main = Handler(Looper.getMainLooper())
+    private val giveUpWay = Runnable { navigate(false) } // the gateway has been away too long to guide him
     private val letGo = Runnable {
         if (!powered) return@Runnable
         // Whatever has become of the mode meanwhile: the gateway keeps an exchange open for as long as he holds.
@@ -96,7 +106,10 @@ class VoiceController(
             connection = Connection.OFFLINE,
             needsPermission = !hasMicPermission(),
             powered = powered,
+            voiceMode = prefs.getString(KEY_VOICE_MODE, null).let { kept -> VoiceMode.entries.firstOrNull { it.name == kept } }
+                ?: VoiceMode.ALWAYS,
         )
+        audio.setVoiceMode(_ui.value.voiceMode)
 
         socket = linkFactory(
             VoiceLinkHooks(
@@ -106,6 +119,8 @@ class VoiceController(
                 onConnection = { connection ->
                     if (!powered) return@VoiceLinkHooks
                     _ui.update { it.linked(connection) }
+                    main.removeCallbacks(giveUpWay)
+                    if (connection != Connection.ONLINE) main.postDelayed(giveUpWay, WAY_LOST_MS)
                     // The link coming back is handled by ``handleConnected``: hello first, then the audio.
                     if (connection != Connection.ONLINE) {
                         musicPlayer.endTurn()
@@ -121,15 +136,19 @@ class VoiceController(
             ),
         )
 
+        // A way (#349) is gone by car when the phone is connected to one: it says where it is again as soon as that changes.
+        audio.onCar = { main.post { requestLocationAndSend() } }
+
         musicPlayer = MusicPlayer(
             context = appContext,
             thread = audioThread,
             baseUrl = { VoiceEndpoint.httpBase(settings.serverHost.ifBlank { DEFAULT_HOST }) ?: "" },
             sendMessage = { json -> if (powered) socket.sendText(json) },
-            voiceLevel = { audio.voiceLevel },
+            voiceLevel = { audio.audibleVoiceLevel },
             heSpeaks = { audio.heSpeaks && !heSings },
             onState = { musicState ->
                 if (!powered) return@MusicPlayer
+                audio.setOwnSound(musicState.playing || videoPlaying)
                 _ui.update { it.copy(music = musicState) }
                 (musicState.current != null).let { if (it != songOn) syncService(songOn = it) }
             },
@@ -140,6 +159,11 @@ class VoiceController(
             override fun onAudioInUse(now: AudioInUse) {
                 // What the phone really has now, told whenever an audio session starts or ends or its sound moves.
                 if (powered) socket.sendText(WireCodec.aecho(now))
+            }
+
+            override fun onHeardNow(heard: Boolean) {
+                val quiet = quietMs()
+                _ui.update { it.copy(heardNow = heard, words = if (heard) it.words else it.words.unheard(quiet)) }
             }
 
             override fun onCapture(samples: ShortArray) {
@@ -154,13 +178,14 @@ class VoiceController(
                 voiceWave: FloatArray,
             ) {
                 if (!powered) return
+                if (voiceLevel > SOUNDING) herAt = SystemClock.elapsedRealtime()
                 val now = SystemClock.elapsedRealtime()
                 val reset = micLevel == 0f && voiceLevel == 0f
                 val previous = lastLevelUiAt.get()
                 if (!reset && now - previous < LEVEL_UI_INTERVAL_MS) return
                 if (!reset && !lastLevelUiAt.compareAndSet(previous, now)) return
                 lastLevelUiAt.set(now)
-                musicPlayer.onVoiceLevel(voiceLevel)
+                musicPlayer.onVoiceLevel(audio.audibleVoiceLevel)
                 _ui.update {
                     it.copy(
                         micLevel = micLevel,
@@ -172,6 +197,9 @@ class VoiceController(
                 }
             }
         }
+
+        // Read only now that a change is told: a headset is looked for on a thread of its own.
+        _ui.update { it.copy(heardNow = audio.heardNow) }
 
         if (powered) start()
     }
@@ -198,12 +226,14 @@ class VoiceController(
             return
         }
         main.removeCallbacks(letGo)
+        navigate(false)
         locating?.cancel()
         fix?.cancel()
         modelsWait?.cancel()
         signedIn = null
         videoPlaying = false
         heSings = false
+        audio.setOwnSound(false)
         machine.onEvent(InteractionMachine.Event.Stop)
         machine.onEvent(InteractionMachine.Event.Disconnected)
         audio.setCaptureMode(CaptureMode.OFF)
@@ -214,12 +244,25 @@ class VoiceController(
         socket.sendText(WireCodec.setMode(Mode.IDLE, "power_off", false))
         socket.sendText("""{"type":"location","off":true}""")
         socket.disconnect()
-        _ui.value = UiState(settings = settings, powered = false)
+        _ui.value = UiState(settings = settings, powered = false, voiceMode = _ui.value.voiceMode, heardNow = audio.heardNow)
     }
 
     override fun onOrbTap() = changeMode(InteractionMachine.Event.OrbTap)
 
     override fun toggleMute() = askToBeHeard(InteractionMachine.Event.MuteToggle)
+
+    @Synchronized
+    override fun nextVoiceMode() {
+        val mode = _ui.value.voiceMode.next()
+        prefs.edit().putString(KEY_VOICE_MODE, mode.name).apply()
+        _ui.update { it.copy(voiceMode = mode) }
+        audio.setVoiceMode(mode)
+        musicPlayer.onVoiceLevel(audio.audibleVoiceLevel)
+    }
+
+    override fun putWordsAway() = _ui.update { it.copy(words = it.words.putAway()) }
+
+    private fun quietMs() = SystemClock.elapsedRealtime() - herAt
 
     override fun onHold() {
         main.removeCallbacks(letGo)
@@ -265,6 +308,7 @@ class VoiceController(
     override fun video(playing: Boolean) {
         if (!powered || playing == videoPlaying) return
         videoPlaying = playing
+        audio.setOwnSound(playing || _ui.value.music.playing)
         socket.sendText(WireCodec.video(playing))
     }
 
@@ -378,12 +422,17 @@ class VoiceController(
         if (!powered) return
         val granted = hasMicPermission()
         _ui.update { it.copy(needsPermission = !granted) }
+        audio.lookForHeadset() // without the Bluetooth permission none is known
         applyCapture()
         requestLocationAndSend()
     }
 
     /** Called by the foreground service stop action: stop listening and return to idle. */
     fun stopFromService() {
+        if (follow != null) {
+            socket.sendText(WireCodec.endNavigation())
+            navigate(false)
+        }
         if (machine.mode != Mode.IDLE) changeMode(InteractionMachine.Event.Stop)
         musicPlayer.stop()
         syncService(listening = false, songOn = false)
@@ -431,11 +480,12 @@ class VoiceController(
         if (!powered && (listening || songOn)) return
         this.listening = listening
         this.songOn = songOn
-        val purpose = if (listening || songOn) listening to songOn else null
+        val navigating = follow != null
+        val purpose = if (listening || songOn || navigating) Triple(listening, songOn, navigating) else null
         if (purpose == serviceFor) return
         serviceFor = purpose
         try {
-            if (purpose != null) VelodyService.start(appContext, listening, songOn) else VelodyService.stop(appContext)
+            if (purpose != null) VelodyService.start(appContext, listening, songOn, navigating) else VelodyService.stop(appContext)
         } catch (e: Exception) {
             Log.w(TAG, "foreground service update failed", e)
             serviceFor = null
@@ -457,6 +507,7 @@ class VoiceController(
                 mode = machine.mode,
                 location = payload,
                 aecho = audio.declaredEchoReference, // the conversation the gateway may open from here
+                navigating = follow != null,
             ),
         )
         synchronized(this) {
@@ -484,12 +535,19 @@ class VoiceController(
                 musicPlayer.onServerMusic(event.action, event.track, event.tracks)
             }
 
+            is ServerEvent.AssistantText -> {
+                val quiet = quietMs()
+                herAt = SystemClock.elapsedRealtime()
+                _ui.update { it.copy(words = it.words.said(event.delta, quiet, speaking = it.state == VoiceState.SPEAKING)) }
+            }
             is ServerEvent.UserText -> {
                 if (machine.mode == Mode.CONTINUOUS) musicPlayer.extendTurn(CONTINUOUS_TURN_MS)
                 _ui.update { it.after(event) }
             }
 
             is ServerEvent.AppUpdate -> installUpdate()
+
+            is ServerEvent.Navigation -> navigate(event.on)
 
             else -> _ui.update { it.after(event) }
         }
@@ -575,7 +633,7 @@ class VoiceController(
     @Synchronized
     @SuppressLint("MissingPermission")
     private fun requestLocationAndSend() {
-        if (!powered || !socket.isOnline) return
+        if (!powered || !socket.isOnline || follow != null) return // on a way every move is reported anyway
         fix?.cancel()
         fix = null
         val lm = locationManager()
@@ -606,6 +664,36 @@ class VoiceController(
         }
     }
 
+    /** On a way the phone says where it is about once a second, also with the app behind another; then no longer. */
+    @Synchronized
+    @SuppressLint("MissingPermission")
+    private fun navigate(on: Boolean) {
+        val lm = locationManager() ?: return
+        val following = follow
+        if (!on) {
+            if (following == null) return
+            follow = null
+            lm.removeUpdates(following)
+        } else {
+            if (following != null) return
+            val provider = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+                .firstOrNull { hasLocationPermission() && lm.isLocationEnabled && lm.isProviderEnabled(it) }
+                ?: return unavailable(null)
+            fix?.cancel()
+            val listener = LocationListener { if (follow != null) sendLocation(it) }
+            try {
+                lm.requestLocationUpdates(provider, WAY_INTERVAL_MS, 0f, appContext.mainExecutor, listener)
+            } catch (e: Exception) {
+                Log.w(TAG, "location updates failed", e)
+                return unavailable(null)
+            }
+            follow = listener
+            lastKnownLocationNow()?.let(::sendLocation)
+        }
+        _ui.update { it.copy(navigating = on) }
+        syncService()
+    }
+
     private fun unavailable(recent: Location?) {
         if (recent == null && powered && socket.isOnline) socket.sendText("""{"type":"location","off":true}""")
     }
@@ -614,7 +702,14 @@ class VoiceController(
     private fun sendLocation(location: Location) {
         if (!powered || !socket.isOnline) return
         if (!hasLocationPermission() || locationManager()?.isLocationEnabled != true) return unavailable(null)
-        socket.sendText(WireCodec.location(location.latitude, location.longitude, location.accuracy.toDouble()))
+        socket.sendText(
+            WireCodec.location(
+                location.latitude, location.longitude, location.accuracy.toDouble(),
+                speed = if (location.hasSpeed()) location.speed.toDouble() else null,
+                heading = if (location.hasBearing()) location.bearing.toDouble() else null,
+                car = audio.inACar,
+            ),
+        )
     }
 
     // ---- Settings / permissions ----
@@ -644,7 +739,13 @@ class VoiceController(
         private const val KEY_KEEP_SCREEN = "keep_screen_on"
         private const val KEY_SHOW_CLOCK = "show_clock"
         private const val KEY_POWER = "powered"
+        private const val KEY_VOICE_MODE = "voice_mode"
+
+        /** A voice level above this is her voice, not the silence she sends between words. */
+        private const val SOUNDING = 0.02f
         private const val LOCATION_INTERVAL_MS = 7 * 60_000L
+        private const val WAY_INTERVAL_MS = 1_000L
+        private const val WAY_LOST_MS = 10 * 60_000L
         private const val LEVEL_UI_INTERVAL_MS = 33L
         private const val LAST_SOUND_MS = 250L
 

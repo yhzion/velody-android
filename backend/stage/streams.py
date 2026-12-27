@@ -13,7 +13,8 @@ import charts
 import model_choice
 import models
 import prompts
-from common import DATA, IN_3D
+from common import DATA
+from phrases import in_3d
 from cues import FULL, Box, CueParser, attr, box, clean, free_room, outline, spot, with_attr, within, words, yield_room
 from models import AHEAD, HANDS, RICHER  # noqa: F401 - the ranks belong to a stream's interface
 from prompts import is_look
@@ -133,7 +134,7 @@ class Answer(Stream):
                  past: str = "", rank: int = HANDS):
         super().__init__(sid, model, "", situation, rank=rank)
         self.ask, self.data, self.hello, self.before = ask, data or {}, hello, before
-        self.in_3d = IN_3D.search(ask) is not None  # he wants the thing itself, whatever else is known of it
+        self.in_3d = in_3d(ask)  # he wants the thing itself, whatever else is known of it
         self.facts = facts  # awaited for them; None when they are all here
         self.private = False  # it shows what stands in his files: nothing is looked up from it later
         self.choices, self.optional, self.past = list(choices or ()), optional, past

@@ -33,9 +33,12 @@ from websockets.http11 import Response
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))  # model_choice is shared with the gateway
 import access
+import basemap
 
 import cast
+import eyes
 import painter
+import solids
 import vectors
 import cards
 import paper
@@ -46,6 +49,7 @@ import song_concept
 from common import DATA, DEFAULT_MODEL, MATERIALS, PORT, RECORDINGS, SONGS, TILES, TOKEN_FILE, WEB
 from cues import FULL, TAG, attr, box, into, outline, share, spot, with_attr
 from streams import AHEAD, Answer, is_look
+from phrases import in_3d
 
 log = logging.getLogger("director")
 TOGETHER_S = 8  # requests this close together are answered side by side
@@ -57,6 +61,7 @@ PAGE_S = 8  # a phone that is just opening its page has a screen by then
 TOUCHED_CHARS = 120  # a question that a big screen passes on is no longer than this
 LINE_S = 3  # a socket that takes nothing for so long belongs to nobody any more
 START = int(time.time())  # numbers begin here, so that a page never takes what a new server says for what it already has
+PICTURED = re.compile(r'data-material="(cut-(?:real-)?[0-9a-f]{12}\.webp|[0-9a-f]{12}\.(?:jpg|png|webp)|3d-[0-9a-f]{12}\.glb)"')  # a cut-out, a photograph or a thing in 3D; painted scenes and maps are no things
 
 
 def _chosen(slot: str) -> str:
@@ -100,6 +105,13 @@ def _large(name: str, text: str, size: float, place: str, shade: float = 1.0) ->
     """A few words to be read from some way off."""
     return (f'<cue id="{name}" layer="text" place="{place}" align="center middle"><p style="margin:0;text-align:center;text-wrap:balance;word-break:keep-all;opacity:{shade};'
             f'font:700 {size}em/1.25 \'Gowun Dodum\',\'Noto Sans KR\'">{escape(text[:40])}</p></cue>')
+
+
+def on_screen(board: dict[tuple, dict]) -> list[str]:
+    """The pictures of things that stand on the screen, the great one first and then the newest: what he means by "this"."""
+    cues = [msg["xml"] for msg in reversed(board.values()) if msg["type"] == "cue"]
+    cues.sort(key=lambda cue: attr(cue, "id") != "thing")
+    return list(dict.fromkeys(key for cue in cues for key in PICTURED.findall(cue)))
 
 
 class Session:
@@ -297,8 +309,8 @@ class Session:
         self.keep_question()
 
     @staticmethod
-    async def _pass_on(link, msg: dict):
-        """A phone that has gone without a word holds nobody up: its line is cut, and it gets everything when it is back."""
+    async def _pass_on(link, msg: dict) -> bool:
+        """A phone that has gone without a word holds nobody up: its line is cut, and it gets everything when it is back. Returns whether the line has taken it."""
         try:
             async with asyncio.timeout(LINE_S):
                 await link.send(json.dumps(msg, ensure_ascii=False))
@@ -306,6 +318,9 @@ class Session:
             link.transport.abort()
         except ConnectionClosed:
             pass
+        else:
+            return True
+        return False
 
     async def tell(self, msg: dict):
         """To the gateway."""
@@ -496,10 +511,12 @@ class Session:
             return await self.teach(ask, req)
         if req.get("optional") and (self.lecture and self.lecture.begun and not self.lecture.over or self.singing() or any(not (x.done.is_set() or x.optional) for x in self.answers)):
             return  # the voice says it; he is looking at what he asked for
+        shown = on_screen(self.board)  # before anything of it leaves
         model = req.get("model") or screen_model()
         self.n += 1
         a = Answer(f"q{self.n}", model, ask, req.get("data"), self.hello, choices=req.get("choices"), optional=bool(req.get("optional")),
                    past=self.past)
+        # guard: no-bound: the cues of one answer, which goes with it
         a.req, a.begun, a.held, a.private = req.get("id") or a.id, False, deque(), bool(req.get("private"))
         a.guests = bool(req.get("guests"))
         a.task = asyncio.current_task()
@@ -520,11 +537,11 @@ class Session:
             a.sure = asyncio.Event()  # that this answer is needed, and nothing prepared takes its place; or that nobody waits for it now
             a.task.add_done_callback(lambda _, sure=a.sure: sure.set())
             a.facts = asyncio.get_running_loop().create_future()
-            a.looking = self.spawn(self._look(a, a.facts))  # beside the search for a prepared answer, which takes a second
+            a.looking = self.spawn(self._look(a, a.facts, shown))  # beside the search for a prepared answer, which takes a second
         else:
             await asyncio.sleep(0.12)  # what was said in one breath arrives together, and then shares the screen from the start
         store().tidy(self.location)  # what was prepared elsewhere is not true here
-        async with store().answering(ask if req.get("look_up") and a.room == FULL else "", self.hello) as ready:
+        async with store().answering(ask if req.get("look_up") and a.room == FULL and not a.in_3d else "", self.hello) as ready:
             if ready:
                 a = await self._instead(a, ready)
             elif req.get("look_up"):
@@ -549,7 +566,7 @@ class Session:
             return self.data
         await lecture.prepare(ask, req, look)
 
-    async def _look(self, a: Answer, first: asyncio.Future):
+    async def _look(self, a: Answer, first: asyncio.Future, shown: list[str]):
         """Looks up what is true. The drawing begins with the first facts that are there. The voice gets all of them at once, but
         waits for no picture: that appears on the screen by itself."""
         from lookup import look_up_stream
@@ -557,7 +574,8 @@ class Session:
         told = False
         found: dict = {}
         try:
-            async for found in look_up_stream(a.ask, a.model, self.data, self.location, self.said, a.guests):
+            have = {**self.data, "on_screen": shown} if a.in_3d else self.data
+            async for found in look_up_stream(a.ask, a.model, have, self.location, self.said, a.guests):
                 if first.done() and (materials := found.get("materials")):
                     a.see(materials)
                 pending = found.get("pending") or ()
@@ -612,6 +630,7 @@ class Session:
         if b.pop is not None:
             b.pop.answer = b
         b.before = a.before
+        # guard: no-bound: the cues of one answer, which goes with it
         b.id, b.req, b.begun, b.held, b.task, b.asked = a.id, a.req, False, deque(), a.task, a.asked
         self.answers = [b if x is a else x for x in self.answers]
         return b
@@ -772,6 +791,7 @@ class Session:
     async def answer(self, sid: str, ask: str, data: dict, model: str, situation: str):
         """One answer in the course of something else, a song that is being recorded for instance."""
         a = Answer(sid, model, ask, data, self.hello, situation, list(self.screen.values()), past=self.past)
+        # guard: no-bound: the cues of one answer, which goes with it
         a.req, a.begun, a.held = sid, False, deque()
         self.answers = [a]
         a.task = self.spawn(self._perform(a))
@@ -829,12 +849,14 @@ def present() -> list[Session]:
 
 
 async def produce(ask: str, hello: dict) -> Answer | None:
+    if in_3d(ask):  # making a thing takes a good part of a card: only when he asks for it
+        return None
     from lookup import look_up
     s = next((s for s in present() if s.hello is hello and s.watched()), None)
     if not s:
         return None
-    data = await asyncio.to_thread(look_up, ask, screen_model(), s.data, s.location, s.said)
-    if data.get("song") or prompts.the_map(data):  # where he is, is true only at the moment he asks
+    data = await asyncio.to_thread(look_up, ask, screen_model(), s.data, s.location, s.said, ahead=True)
+    if data.get("song") or "map" in data or prompts.the_map(data):  # where he is, is true only at the moment he asks
         return None
     s.n += 1
     a = Answer(f"p{s.n}", screen_model(), ask, data, hello, past=s.past, rank=AHEAD)
@@ -963,7 +985,8 @@ async def control_link(ws):
         async for raw in ws:
             msg = json.loads(raw)
             kind, device = msg.get("type"), msg.get("device")
-            log.info("control %s %s %s", kind, device or msg.get("id"), str(msg.get("ask") or "")[:80])
+            if "at" not in msg:  # where he is on the way comes every second
+                log.info("control %s %s %s", kind, device or msg.get("id"), str(msg.get("ask") or "")[:80])
             if kind == "show":
                 s = session(device)
                 s.spawn(s.ask(msg))
@@ -975,6 +998,8 @@ async def control_link(ws):
                 session(device).table.support(msg["state"])
             elif kind == "queue":
                 session(device).table.queue(msg["jobs"])
+            elif kind == "navigation":
+                session(device).table.navigation(msg)
             elif kind == "card":
                 s = session(device)
                 s.spawn(s.table.put(msg["card"], cards_model()))
@@ -1027,9 +1052,10 @@ async def control_link(ws):
                 await s.clear(song=bool(msg.get("song")))
     finally:
         CONTROLS.discard(ws)
-        if not CONTROLS:  # nobody is left to tell of the sub-tasks of his agent: what stood there may be over since long
+        if not CONTROLS:  # nobody is left to tell of the sub-tasks of his agent, or of the way: what stood there may be over since long
             for s in SESSIONS.values():
                 s.table.queue([])
+                s.table.navigation({"off": True})
 
 
 async def ws_handler(ws):
@@ -1039,6 +1065,8 @@ async def ws_handler(ws):
         await control_link(ws)
     elif url.path == "/cast":
         await cast_link(ws, asked)
+    elif url.path == "/eyes":
+        await eyes.link(ws, session(asked.get("device", ["browser"])[0]))
     elif "watch" in parse_qs(url.query, keep_blank_values=True):  # an empty name is still no phone's page
         await watch_link(ws, asked.get("watch", [""])[0])
     else:
@@ -1112,7 +1140,7 @@ def welcome(connection, request) -> bool:
     here = connection.remote_address[0] in LOOPBACK and urlsplit(f"//{host}").hostname in (*LOOPBACK, "localhost")
     if path == "/control":
         return here and origin is None
-    named = access.trusted(connection.remote_address[0]) and by_address(host) and (path in ("/", "/ws", "/cast") or has_pass(request))
+    named = access.trusted(connection.remote_address[0]) and by_address(host) and (path in ("/", "/ws", "/cast", "/eyes") or has_pass(request))
     return (origin is None or urlsplit(origin).netloc == host) and (here or named or bool(token_of(request)))
 
 
@@ -1136,7 +1164,7 @@ def squeezed(f: Path, changed: int) -> bytes:
 
 async def being_made(f: Path):
     """A picture, drawing or 3D thing that is still being made is worth waiting for."""
-    job = painter.job(f) or vectors.job(f)
+    job = painter.job(f) or vectors.job(f) or solids.job(f)
     if job:
         shared = f.parent == TILES.resolve()
         try:
@@ -1181,12 +1209,21 @@ async def process_request(connection, request):
         return connection.respond(403, "forbidden\n")
     if path == "/" and (there := beside_the_phone(request)):
         return Response(302, "Found", Headers([("Location", there), ("Cache-Control", "no-store"), ("Content-Length", "0")]), b"")
-    if path == "/cast":  # pictures and sound are packed already, and the loop is shared with every page
+    if path in ("/cast", "/eyes"):  # pictures and sound are packed already, and the loop is shared with every page
         with contextlib.suppress(KeyError):
             del request.headers["Sec-WebSocket-Extensions"]
         return None
     if path in ("/ws", "/control"):
         return None
+    if path.startswith("/ofm/"):
+        try:
+            body, headers = await asyncio.to_thread(basemap.get, path.removeprefix("/ofm/"), "gzip" in request.headers.get("Accept-Encoding", ""))
+        except LookupError:
+            return connection.respond(404, "not found\n")
+        except Exception as exc:  # noqa: BLE001 - the map does without this piece
+            log.info("no streets: %s", repr(exc)[:160])
+            return connection.respond(502, "not there\n")
+        return Response(200, "OK", Headers(headers), body)
     if path == "/cover":
         found = await cover(parse_qs(urlsplit(request.path).query)), "private, max-age=3600"
         if not found[0]:
@@ -1220,7 +1257,7 @@ async def process_request(connection, request):
             headers["Set-Cookie"] = f"{kept}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000"
     if request.headers.get("If-None-Match") == tag and f.suffix != ".m3u8":
         return Response(304, "Not Modified", headers, b"")
-    if f.suffix in (".js", ".css", ".html", ".json", ".svg") and "gzip" in request.headers.get("Accept-Encoding", ""):
+    if f.suffix in (".js", ".mjs", ".css", ".html", ".json", ".svg") and "gzip" in request.headers.get("Accept-Encoding", ""):
         body = squeezed(f, stat.st_mtime_ns)
         headers["Content-Encoding"] = "gzip"
         headers["Vary"] = "Accept-Encoding"

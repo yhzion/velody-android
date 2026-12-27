@@ -35,6 +35,7 @@ import coordinator
 import growth
 import handover
 import means
+import navigation
 import phrases
 import podcast
 import podcast_media
@@ -46,6 +47,7 @@ from memory import is_secret, period
 from music import _NOISE_RE, _called, _named_alike, MusicError, SignInRequired
 import teaching
 from answer import NO_MODEL, Answer, Question, Ready, Refused, Turn, as_facts, history, merged, tell_about, told_about
+from spared import spared
 
 log = logging.getLogger("velody.actions")
 
@@ -61,9 +63,9 @@ SCRAP_S = 180.0  # a scrap of an order belongs to the last one for this long
 ORDER_CHARS = 120  # an order longer than this is no short question
 # What a button may ask for by itself. The model that writes the buttons reads web pages, so whatever changes something or reaches
 # the agent has to be said aloud, unless the gateway itself put that choice on the screen.
-TOUCHABLE = {"none", "chat", "recall", "research", "explain", "weather", "schedule", "time", "rex_status", "music", "song", "screen", "clear", "unable"}
+TOUCHABLE = {"none", "chat", "recall", "research", "explain", "weather", "schedule", "time", "rex_status", "music", "song", "screen", "clear", "unable", "navigate"}
 PRIVATE = {"schedule", "rex_status", "agent", "job", "allow", "dev", "memory", "archive", "approve", "reject"}  # not before other people, who hear the answer and may be the ones who ask
-REDONE = {"recall", "research", "explain", "weather", "schedule", "time", "rex_status", "music", "screen", "agent"}  # done again when he corrects a word of it; the rest cannot be taken back
+REDONE = {"recall", "research", "explain", "weather", "schedule", "time", "rex_status", "music", "screen", "agent", "navigate"}  # done again when he corrects a word of it; the rest cannot be taken back
 ORDERS = {"agent", "job", "allow", "dev", "memory", "approve", "reject"}  # not given up when the boss says something else instead
 LOOKUP_S = 25.0  # what is found later is on the screen, but no news for the voice any more
 JOB_LOOK_S = 0.5
@@ -77,6 +79,8 @@ PRIVATE_S = 3600.0  # so long after news from his mail, his calendar or his file
 _NEAR_RE = re.compile(r"근처|주변|가까|여기|동네|날씨|위치|맛집|가는\s*길|길\s*찾|어디\s*있")
 _GOOGLE_RE = re.compile(r"구글|google|지메일|gmail", re.I)  # the account that is his own and not the company's
 TURNS_BEFORE = 6  # a company he has named in these may be looked up when she is to speak to its people
+DEV_NEWS = ("awaiting_approval", "released", "failed")  # the stages of a change that he hears of
+WATCH_S = 15.0  # between two looks at the changes of the app that are under way
 LATE_S = 1800.0  # a result that finds no phone is still told when the phone comes back within this time
 HANDED_S = 60.0  # a command for the phone, a song to start for instance, is stale after this
 MAX_COMMANDS = 64
@@ -166,7 +170,7 @@ LATER = {"label": "나중에", "answer": "업데이트를 나중에 하기"}
 JOIN = {"label": "더하기", "answer": "하던 작업에 더하기"}
 APART = {"label": "따로 하기", "answer": "따로 새로 하기"}
 DROP = {"label": "하지 않기", "answer": "이 일은 하지 않기"}
-CHANGE_STATES = {"asked": "어디에 넣을지 물어 둔 말", "queued": "앞 작업을 기다리는 중", "implementing": "만드는 중", "applying": "적용하는 중", "awaiting_approval": "보스의 결정을 기다림", "failed": "막혔고 보스가 정할 일"}
+CHANGE_STATES = {"asked": "어디에 넣을지 물어 둔 말", "queued": "앞 작업을 기다리는 중", "implementing": "만드는 중", "reviewing": "검토하는 중", "applying": "적용하는 중", "awaiting_approval": "보스의 결정을 기다림", "failed": "막혔고 보스가 정할 일"}
 
 TAB_STATES = {"working": "하는 중", "waiting_user": "보스를 기다리는 중", "waiting_external": "다른 일을 기다리는 중", "blocked": "막힘",
               "idle": "쉬는 중", "done": "끝남", "failed": "실패"}
@@ -195,8 +199,9 @@ def came_of(state: str, outcomes: list[str]) -> str:
 
 
 def load_state() -> dict:
-    with contextlib.suppress(Exception):
-        return json.loads(STATE_FILE.read_text())
+    if STATE_FILE.exists():
+        with spared("what was kept from the last time"):
+            return json.loads(STATE_FILE.read_text())
     return {}
 
 
@@ -208,13 +213,27 @@ def save_state(state: dict) -> None:
     tmp.replace(STATE_FILE)
 
 
+def night() -> bool:
+    """Whether news of the app's work that comes by itself makes no sound (2026-12-27 01:38: it spoke and asked beside him)."""
+    hour = datetime.now().hour
+    return hour >= 23 or hour < 8
+
+
 def first_asks(say: str) -> bool:
     """Whether she asks him, in the very answer that would carry the order out, if she should."""
     return any(sentence.endswith("?") for sentence in phrases.sentences(say))
 
 
-PRESS = "화면의 버튼을 눌러 주세요."
+PRESS = "화면의 버튼을 누르거나, 제 이름을 부르고 승인이라고 해 주세요."
+TOUCH_ONLY = "화면의 버튼을 눌러 주세요."  # where the word does not count: over a song, or when the first button is no yes
 PICK = "번호로 말씀하시거나 화면의 버튼을 눌러 주세요."
+
+
+def by_word(question: Question) -> bool:
+    """Whether ``consent.APPROVAL`` presses its first button: a question of the code's own whose first button is the yes to it. Where he picks one of several
+    things, or the first button sends something back, the word says nothing; so it is with any button that is not known here."""
+    first = question.buttons[0]["answer"]
+    return (question.button or bool(question.kind)) and len(question.buttons) == 2 and (first.startswith("네, ") or first in (b["answer"] for b in (ALLOW, APPLY, UPDATE)))
 
 
 def pressed_for(proof: Any) -> None:
@@ -378,6 +397,7 @@ class Actions:
         self.observer = observer
         self.devloop = devloop
         self.repairs = growth.Repairs()
+        self.navigator = navigation.Navigator(self)
         self.agent = agent
         self.models = models
         self.state = load_state()
@@ -389,9 +409,11 @@ class Actions:
         self._drains: dict[str, asyncio.Lock] = {}
         self._dev_watch: asyncio.Task | None = None
         self._dev_announced: set[tuple[str, str]] = set()  # told, or waiting for the phone to be back
+        self._dev_telling: set[str] = set()  # he hears of these right now
         self._dev_applying: dict[str, tuple[str, ...]] = {}  # what he has agreed to, and the changes that are closed with it
         self._dev_order = asyncio.Lock()  # one new wish at a time is sorted into the list of changes
         self._changes: list = []  # the changes of the app that are not over (``coordinator.py``), as last looked
+        self._work_open: set[str] = set()
         self._prs: dict[int, dict] = {}  # the pull requests that are open, as last asked
         self._twinned: frozenset[str] = frozenset()  # the undecided ones that have been compared with each other
         self._songs_due: dict[str, asyncio.Event] = {}  # set when the song will not come
@@ -514,7 +536,11 @@ class Actions:
         if session.device in self._commands or session.device in self._late:
             self.spawn(self._catch_up(session))
         if self.devloop is not None:
-            self.watch_dev(session.device)
+            self.watch_dev()
+            if self.state.get("dev_kept"):
+                self.spawn(self._lay_kept(session.device))
+            if self.state.get("dev_owed"):
+                self.spawn(self._tell_owed())
 
     async def _catch_up(self, session) -> None:
         device = session.device
@@ -727,7 +753,7 @@ class Actions:
         the mind reads his words like any others. ``on``: the question on the screen that they answer."""
         pair = None
         if self.deps.memory is not None:
-            with contextlib.suppress(Exception):
+            with spared("what her memory knows of corrections"):
                 pair = self.deps.memory.detect_correction(said)
         for older in reversed([*session.context.get("answered", []), *session.context.get("working", [])]):
             if older.ended and time.time() - older.ended > handover.CORRECTS_S or older.corrected or older.touched or older.reply_to:
@@ -912,10 +938,10 @@ class Actions:
             return {"People are here": session.context["guests"].for_mind(), "Waiting for him": "nothing"}
         about = ""
         if self.deps.memory is not None:
-            with contextlib.suppress(Exception):
+            with spared("her memory of him"):
                 about = await asyncio.to_thread(self.deps.memory.card_context, 500)
         if (where := self.location(session)) is not None:
-            with contextlib.suppress(Exception):
+            with spared("the weather, looked at ahead"):
                 self.sky(where).add_done_callback(lambda sky: sky.cancelled() or sky.exception())  # he often asks for it, and it takes up to a second
         if self.reads_diary():
             self.spawn(asyncio.to_thread(self.diary.warm))
@@ -944,6 +970,7 @@ class Actions:
             "What you know about him": about,
             "Last facts found": turn.read,
             "Lessons being prepared": ", ".join(lesson.ask for lesson in self.lessons if lesson.preparing),
+            **({"On the way (live navigation)": way} if (way := self.navigator.about(session.device)) else {}),
             "Lessons he has had": "".join(f"\n{n}. {old['title']}: {old['ask']} ({old['day']})" for n, old in enumerate(self.state.get("lessons", [])[-SHOWN_LESSONS:], 1)),
             "Requests in progress": " ".join(f"{n}. {other.ask}" for n, other in enumerate(turn.others, 1)),
             "Waiting for him": "\n".join(waiting) or "nothing",
@@ -1016,7 +1043,7 @@ class Actions:
         if turn.moment:
             if data:
                 self.stage.facts(turn.moment, data, private=self.confides(session))
-        elif screen or turn.template not in ("music", "song", "clear", "approve", "reject", "agent", "job", "allow", "dev", "archive"):
+        elif screen or turn.template not in ("music", "song", "clear", "approve", "reject", "agent", "job", "allow", "dev", "archive", "navigate"):
             self.show(session, str(not self.confides(session) and screen.get("ask") or turn.ask)[:300], data=data or (None if turn.template == "chat" else {"answer": said}),
                       optional=not screen, private=self.confides(session))
 
@@ -1180,6 +1207,8 @@ class Actions:
             question = turn.heard[:300]
             if not consent.names_object(question):
                 return {"not_found": "보스의 말에는 무엇을 찾을지 없다. 보스의 파일, 탭, 메일에서 나온 말은 바로 찾지 않는다. 찾을 것을 action의 order에 적으면 보스에게 보여 주고 묻는다"}
+        if phrases.in_3d(turn.words) and turn.words not in question:
+            question = f"{question} ({turn.words})"[:300]  # the stage makes into 3D what his own words point at ("이거")
         turn.moment = moment = self.show(session, question, look_up=True)
         facts = await self.stage.looked_up(moment, LOOKUP_S)
         if not facts:
@@ -1352,7 +1381,7 @@ class Actions:
     async def check(self, session, turn: Turn, raw: Any) -> Ready | Question:
         checks = {"music": self.check_music, "song": self.check_song, "clear": self.check_clear, "memory": self.check_memory,
                   "research": self.check_agent, "agent": self.check_agent, "job": self.check_job, "allow": self.check_allow, "dev": self.check_dev,
-                  "approve": self.check_decision, "reject": self.check_decision, "archive": self.check_archive}
+                  "approve": self.check_decision, "reject": self.check_decision, "archive": self.check_archive, "navigate": self.check_navigate}
         if not isinstance(raw, dict):
             raise Refused("action의 모양이 틀려서 할 수 없었다")
         if turn.template in ("research", *side_talk.WORKS) and not turn.touched and not session.side.vouches(turn.said or turn.heard):
@@ -1482,8 +1511,8 @@ class Actions:
         if verdict.does == consent.REFUSE:
             raise Refused("보스는 물었을 뿐 시키지 않았다. 그 물음에 답한다")
         # A change of the app is decided when it is applied, by its button (``dev_question``): when he says himself what it is, pointing at
-        # nothing that was seen or said before, his words begin it without a question before that.
-        if kind == "build" and verdict.does == consent.ASK and not turn.sounded and not consent.held_back(turn.words) and (his := consent.own_words(turn.words, raw.strip())) and not consent.points(his):
+        # nothing that was seen or said before, his words begin it without a question before that. Not two orders at once: one may not be meant for the app.
+        if kind == "build" and verdict.does == consent.ASK and not turn.sounded and not consent.held_back(turn.words) and not consent.several(turn.words) and (his := consent.own_words(turn.words, raw.strip())) and not consent.points(his):
             verdict = consent.Verdict(consent.RUN, his)
         told = verdict.order if verdict.does == consent.RUN else phrases.spoken(verdict.order).rstrip(" .!")
         if verdict.does != consent.RUN and kind == "order" and not turn.touched and (not consent.says_all(told) or consent.points(told)):
@@ -1656,8 +1685,32 @@ class Actions:
 
         return self.own(session, turn, raw.get("remember"), remember, "memory", "이걸 기억할까요?")
 
+    async def check_navigate(self, session, turn: Turn, raw: dict) -> Ready:
+        if raw.get("do") == "stop":
+            async def end(phone) -> None:
+                if not self.navigator.stop(phone.device):
+                    raise Refused("지금 하고 있는 길 안내가 없다")
+
+            return Ready(end)
+        to = raw.get("to")
+        if not isinstance(to, str) or not to.strip():
+            raise Refused("어디로 갈지 적히지 않아서 안내할 수 없었다")
+        if self.location(session) is None:
+            raise Refused("지금 계신 곳을 알 수 없어서 길을 안내할 수 없다. 휴대폰의 위치를 켜 달라고 한다")
+
+        async def go(phone) -> None:
+            try:
+                mode = "walk" if raw.get("walk") is True else "drive" if raw.get("drive") is True else ""
+                turn.say = await self.navigator.start(phone, to.strip()[:ORDER_CHARS], raw.get("nearest") is True, mode)
+                turn.quiet = not turn.say
+            except navigation.NoWay as exc:
+                raise Refused(str(exc)) from exc
+
+        return Ready(go)
+
     async def check_clear(self, session, turn: Turn, raw: dict) -> Ready:
         async def clear(phone) -> None:
+            self.navigator.stop(phone.device)
             if not turn.sings:  # the song he asked for in the same breath has the screen already, and would be lost with it
                 self.clear_stage(phone, anew=True, song=phone.music_playing)
 
@@ -1844,7 +1897,8 @@ class Actions:
         if question.waits == "action":
             del session.context["offers"]["action"]
         if on_screen and (question.button or turn.unsure):  # how to decide it, once
-            hint, silent = PRESS, question.hint == PRESS
+            hint = PICK if question.counted else PRESS if by_word(question) and not turn.sounded else TOUCH_ONLY
+            silent = question.hint in (PICK, PRESS, TOUCH_ONLY)
         else:  # said once more, and then it only stays
             hint, silent = "", question.repeated and on_screen
         again = dataclasses.replace(question, hint=hint, repeated=question.repeated or not hint, heard=question.text if silent else "", voice=None, read=False, readings=0 if hint else question.readings,
@@ -2013,9 +2067,10 @@ class Actions:
             return offers.get(question.waits, {}).get("again") is question
         return offer is None or offers.get("action") is offer
 
-    async def _ask(self, phone, shown: asyncio.Event, turn: Turn | None, question: Question) -> bool:
+    async def _ask(self, phone, shown: asyncio.Event, turn: Turn | None, question: Question, quiet: Callable[[], bool] | None = None) -> bool:
         """Put one question and carry its answer out. An order is on the screen when she begins to read it aloud, which is when nobody else has her voice;
-        a press silences her, and words count once he has heard it. True when he has stopped it or left."""
+        a press silences her, and words count once he has heard it. True when he has stopped it or left. ``quiet``: looked at whenever it would be put or read; then it is ``hushed``."""
+        question.quiet, question.hushed = quiet, False
         question.read, reading, appeared, pointed = not question.kind or bool(question.heard), None, 0.0, False
         try:
             if self.to_read(question) and (phone := await self._take_the_floor(phone, question)) is None:
@@ -2023,14 +2078,19 @@ class Actions:
             offer = self.offer_for(phone, turn, question)
             question.until = question.until or time.monotonic() + answer.QUESTION_TTL_S + (0.0 if question.read else answer.READING_S)
             while (left := question.until - time.monotonic()) > 0 and self.undecided(phone, question, offer):
-                self._let_go(phone)
+                kept = self._let_go(phone)
                 if question.voice is not None and phone.mode == "idle":  # nothing can be asked before her voice has opened the conversation
                     question.voice.go.set()
                     await asyncio.sleep(0)
                     if phone.mode == "idle":
                         await question.voice.done()
                         phone = self.phone(phone)
-                asking = asyncio.ensure_future(phone.ask(question.text, question.buttons, left))
+                if quiet is not None and quiet():
+                    question.hushed = True
+                    if kept is not None:
+                        await kept.release_haru()
+                    return False
+                asking = asyncio.ensure_future(phone.ask(question.text, question.buttons, left, by_word=by_word(question)))
                 await asyncio.sleep(0)  # now the question waits, and has its id
                 shown.set()
                 question.shown_as, appeared = getattr(phone.question, "id", None), appeared or time.monotonic()
@@ -2080,7 +2140,7 @@ class Actions:
                     if not question.read and consent.agrees(reply):  # a yes to something else: she reads on, and his yes after it counts
                         if question.readings >= READINGS and not phone.clip_playing and not pointed:  # she does not read it a third time, and what he has not heard he can only press
                             pointed = True
-                            self.spawn(self.tell(phone, PRESS, passing=True))
+                            self.spawn(self.tell(phone, PRESS if by_word(question) else TOUCH_ONLY, passing=True))
                         continue
                 if reading is not None:
                     reading.cancel()
@@ -2110,7 +2170,7 @@ class Actions:
         return None
 
     def reader(self, phone, question: Question) -> answer.Voice:
-        voice = answer.Voice(self, phone, passing=True, keep=False, waits=True)
+        voice = answer.Voice(self, phone, passing=True, keep=False, waits=True, quiet=question.quiet)
         for sentence in phrases.sentences(question.hint or question.text):
             voice.add(sentence)
         voice.close()
@@ -2304,6 +2364,8 @@ class Actions:
         changes = self.change_pills()
         for device in dict.fromkeys(device for device in devices if device):
             self.stage.queue(device, changes + queue_of([job for job in working if job.device == device]))
+            if device in self._work_open:
+                self._show_work(device)
 
     async def _outside(self, job, number: int, moment: str = "") -> None:
         """Something a job wants to have done outside its box, frozen when it was proposed. What is new in his own folders is done at once, and so
@@ -2394,7 +2456,7 @@ class Actions:
         if act["kind"].startswith("cal_") and self.diary is not None:
             self.diary.forget()  # what she tells him of his day next is what stands there now
         await asyncio.to_thread(self.agent.settle, job, number, good, text, note=note)
-        if moment and act["kind"] != "web":  # the screen still reads that nothing has been done, and the job may go on long, or be stopped
+        if moment and act["kind"] not in ("web", "phone_use"):  # the screen still reads that nothing has been done, and the job may go on long, or be stopped
             self.stage.facts(moment, {"state": came_of(job.state, self.agent.outcomes(job))}, private=job.private or self.holds_his(job))
 
     @staticmethod
@@ -2459,7 +2521,7 @@ class Actions:
         if done := [f"{job.order} -> {job.result[:600]}" for job in self.agent.recent()[-3:] if job.result and job.id not in self._replaced and not job.private and (read or not job.read)]:
             quoted["앞서 한 일"] = done
         if self.deps.memory is not None:
-            with contextlib.suppress(Exception):
+            with spared("her memory of him, for a job"):
                 quoted["보스에 대해 기억하는 것"] = self.deps.memory.agent_context(2000)
         context = [f"현재 시각: {datetime.now():%Y-%m-%d %H:%M}"]
         if _NEAR_RE.search(order) and (loc := self.location(session)):
@@ -2525,7 +2587,7 @@ class Actions:
         played = [f"{t['artist']} - {t['title']}" for t in [*self.state.get("played", [])[-30:], *declined]]
         taste = ""
         if self.deps.memory is not None:
-            with contextlib.suppress(Exception):
+            with spared("her memory of his taste"):
                 taste = self.deps.memory.card_context(400)
         worded = asyncio.create_task(self._search(f"{query} 가사", 8))
         hits = await self._search(query, 8)
@@ -2944,7 +3006,7 @@ class Actions:
             if playlist != self._playlist:
                 return  # another playlist took over while this song was downloading
 
-            async def enqueue(phone, item={**ready, "playlist": token}):
+            async def enqueue(phone, item={**ready, "playlist": token}):  # noqa: B006  the song of this round, not of the last
                 if playlist == self._playlist:
                     return await phone.send_json(protocol.msg("music", action="queue", track=item, tracks=[item]))
             await self.hand(session, enqueue, keep=QUEUED_S, key=f"queue:{ready['id']}")
@@ -3039,6 +3101,9 @@ class Actions:
                 self.stage.outside(session.device, session.location)
             if getattr(session, "support", None) is not None:
                 session.support.tell_stage()
+            if self.devloop is not None and self.state.get("dev_kept"):
+                self.spawn(self._lay_kept(session.device))
+        self.navigator.stage_is_back()
         if self.agent is not None:
             self._queue(*self.phones, *{job.device for job in self.agent.recent() if job.state == "working"})  # what waits or runs on each phone is shown again
 
@@ -3061,7 +3126,25 @@ class Actions:
 
     def on_support(self, device: str, message: dict) -> None:
         """What he has touched on the screen about conversation support, or about a repair."""
+        if message.get("do") == "nav_stop":
+            self.navigator.stop(device)
+            return
+        if message.get("do") == "nav_mode":
+            self.navigator.set_mode(device, str(message.get("value") or ""))
+            return
+        if message.get("do") in ("card_away", "card_read"):  # he has put a card away: one that is kept for him is not laid again
+            if message.get("value") == "dev-work":
+                self._work_open.discard(device)
+                return
+            if self.state.get("dev_kept", {}).pop(str(message.get("value") or "").removeprefix("dev-"), None):
+                save_state(self.state)
+            return
         session = self.phones.get(device)
+        if message.get("do") == "dev_work":
+            if session is not None and not session.closed and self.devloop is not None:
+                self._work_open.add(device)
+                self._show_work(device)
+            return
         if session is not None and self.devloop is not None and message.get("do") in ("dev_list", "dev_ask", "dev_next", "dev_join", "dev_apart", "dev_drop"):
             self.spawn(self.decide_waiting(session, message["do"], str(message.get("value") or "")))
             return
@@ -3197,14 +3280,14 @@ class Actions:
 
     async def _new_dev(self, session, order: str, after: str = "") -> None:
         title = order
-        with contextlib.suppress(Exception):
+        with spared("a title of its own for the change"):
             title = (await self.think("Write a concise English GitHub issue title (max 70 chars) for this Korean request. "
                                       f"Title only.\n\n{order}", 60)).strip('"')[:80]
         task = await asyncio.to_thread(self.devloop.start, order, title, after)
         if task.stage == "failed":
-            self.spawn(self.announce_dev(session.device, task))
+            self.spawn(self.announce_dev(session.device, task, reply=True))
         else:
-            self.watch_dev(session.device)
+            self.watch_dev()
             if task.stage == "queued":
                 self._tell_change(session.device, order, {"state": "같은 곳을 고치는 앞 작업이 끝나면 시작한다"}, "앞의 작업이 끝나면 시작할게요.")
         await self.refresh_changes()
@@ -3217,9 +3300,9 @@ class Actions:
         self._forget_dev(task.id)
         await self.refresh_changes()
         if task.stage == "failed":
-            self.spawn(self.announce_dev(session.device, task))
+            self.spawn(self.announce_dev(session.device, task, reply=True))
             return
-        self.watch_dev(session.device)
+        self.watch_dev()
         self._tell_change(session.device, order, {"state": "하던 같은 작업에 더했다. 새 작업을 따로 만들지 않았다", "task": phrases.spoken(task.request)[:80]},
                                 "하던 작업에 더했어요.")
 
@@ -3252,12 +3335,17 @@ class Actions:
         await self.refresh_changes()
         self._queue(*self.phones)
 
-    def _tell_change(self, device: str, about: str, facts: dict, plain: str) -> None:
-        """Said when he is alone, which may take an hour: nobody waits for it."""
+    def _tell_change(self, device: str, about: str, facts: dict, plain: str, by_itself=None) -> None:
+        """Said when he is alone, which may take an hour: nobody waits for it. ``by_itself``: the change, when this is no reply to him; by night only its card is laid."""
+        quiet = (lambda: False) if by_itself is None else night
+
         async def tell(session, shown: asyncio.Event) -> bool:
             await self.alone(session)
-            if not await tell_about(self, session, about, facts, "한 문장만. 묻지 않는다.", plain, keep=False):
-                await self.deliver(device, news)
+            if quiet() or not await tell_about(self, session, about, facts, "한 문장만. 묻지 않는다.", plain, keep=False, quiet=quiet):
+                if quiet():
+                    await self.lay_news(session, by_itself)
+                else:
+                    await self.deliver(device, news)
             return False
 
         async def news(session) -> None:
@@ -3268,7 +3356,8 @@ class Actions:
     def _forget_dev(self, task_id: str) -> None:
         """A change that is worked on again is news again when it is done, and nothing asked about it stands."""
         self._dev_announced -= {told for told in self._dev_announced if told[0] == task_id}
-        self.state.get("dev_told", {}).pop(task_id, None)
+        if self.state.get("dev_told", {}).pop(task_id, None):
+            save_state(self.state)
         for session in self.phones.values():
             if self.live_offers(session).get("dev", {}).get("task_id") == task_id:
                 self.live_offers(session).pop("dev")
@@ -3286,8 +3375,29 @@ class Actions:
 
     def change_pills(self) -> list[dict]:
         """How many changes of the app wait for his decision and how many are worked on. Not their words: somebody may look at the screen with him."""
-        heads, work = self.decisions(), [t for t in self._changes if t.stage in ("implementing", "queued", "applying")]
-        return [{"id": "dev-inbox", "t": f"결정해야 할 것 {len(heads)}건", "s": "ask", "p": False, "do": "dev_list"}] * bool(heads) + [{"id": "dev-work", "t": f"앱 작업 {len(work)}건", "s": "run", "p": False}] * bool(work)
+        heads, work = self.decisions(), self._work()
+        pills = []
+        if heads:
+            pills.append({"id": "dev-inbox", "t": f"결정해야 할 것 {len(heads)}건", "s": "ask", "p": False, "do": "dev_list"})
+        if work:
+            pills.append({"id": "dev-work", "t": f"앱 작업 {len(work)}건", "s": "run", "p": False, "do": "dev_work"})
+        return pills
+
+    def _work(self) -> list:
+        return [t for t in self._changes if t.stage in ("implementing", "reviewing", "queued", "applying")]
+
+    def _show_work(self, device: str) -> None:
+        assert self.stage is not None  # it is where he has pressed
+        work = self._work()
+        if not work:
+            self._work_open.discard(device)
+            self.stage.card_away(device, "dev-work")
+            return
+        if self.phones[device].closed:
+            return
+        lines = [f'{CHANGE_STATES[t.stage]} · {" ".join(coordinator.line(t).split())}' for t in work]
+        self.stage.card(device, {"id": "dev-work", "at": time.time(), "kind": "repair", "title": f"앱 작업 {len(work)}건",
+                                 "text": "\n".join(lines), "asked": True})
 
     def show_decisions(self, device: str) -> None:
         """All that he has to decide, a line each: a touch goes on to that one. What is the only one stands there whole at once."""
@@ -3343,9 +3453,9 @@ class Actions:
         if why := await self._unfit(task):
             if (sent := await asyncio.to_thread(self.devloop.repair, task, why)) is not None:
                 self._forget_dev(task.id)
-                self.watch_dev(device)
+                self.watch_dev()
                 if sent.stage == "failed":
-                    await self.announce_dev(device, sent)
+                    await self.announce_dev(device, sent, reply=True)
                 else:
                     self._tell_change(device, task.request, {"state": f"{why}. 다시 손보고 있고 끝나면 적용할지 묻는다"}, "다시 손보고 나서 여쭐게요.")
                 self.stage.card_away(device, "dev-asking")
@@ -3355,7 +3465,8 @@ class Actions:
                 self.stage.card_away(device, "dev-asking")
                 return
             self._forget_dev(task.id)
-        self._dev_announced.add((task.id, task.stage))  # the question below tells him
+        self._dev_announced.add((task.id, task.stage))
+        self._record_told(device, task)  # the question below tells him
         question = self.unfit_question(task) if why else self.dev_question(task)
 
         async def ask(phone, shown: asyncio.Event) -> bool:
@@ -3389,8 +3500,7 @@ class Actions:
             except Exception:
                 log.exception("the changes that wait were not compared")  # the next round tries again; the rest goes on
             await self.refresh_changes()
-        device = next(iter(self.phones), "")
-        busy = any(t.stage in ("implementing", "queued", "applying") for t in self._changes)
+        busy = any(t.stage in ("implementing", "reviewing", "queued", "applying") for t in self._changes)
         for task in self.decisions() if prs is not None else ():  # only the first one is made ready: every other is stale again once it is applied
             if task.stage == "asked":
                 continue
@@ -3400,8 +3510,8 @@ class Actions:
                 self._forget_dev(task.id)
                 await self.refresh_changes()
                 break
-        if device and await asyncio.to_thread(self.devloop.active):
-            self.watch_dev(device)
+        if await asyncio.to_thread(self.devloop.active):
+            self.watch_dev()
         self._queue(*self.phones)
 
     async def coordinate(self, every: float = 120.0) -> None:
@@ -3412,33 +3522,40 @@ class Actions:
                 log.exception("the coordinator's round failed")
             await asyncio.sleep(every)
 
-    def watch_dev(self, device: str) -> None:
+    def watch_dev(self) -> None:
         if self._dev_watch is None or self._dev_watch.done():
-            self._dev_watch = self.spawn(self._dev_loop(device))
+            self._dev_watch = self.spawn(self._dev_loop())
 
-    async def _dev_loop(self, device: str) -> None:
+    def _his_phone(self) -> str:
+        """The phone he used last of those that are connected; "" when there is none."""
+        there = [phone for phone in self.phones.values() if not phone.closed]
+        return max(there, key=lambda phone: phone.last_active).device if there else ""
+
+    async def _dev_loop(self) -> None:
+        """The changes go on whether a phone is connected or not, and whether he can be told now or not."""
         while tasks := await asyncio.to_thread(self.devloop.active):
+            self._owe(*(task.id for task in tasks))
             for task in tasks:
                 step = self.devloop.release_status if task.stage == "merged" else self.devloop.poll
                 if task.id in self._dev_applying:
                     continue
                 if task.stage == "applying":  # he has agreed to it, and then this gateway was restarted
                     self._dev_applying[task.id] = tuple(task.closes)
-                    self.spawn(self._apply_dev(device, task, task.closes))
+                    self.spawn(self._apply_dev(self._his_phone(), task, task.closes))
                     continue
                 try:
                     task = await asyncio.to_thread(step, task)
                     if task.stage == "implementing":
                         self._forget_dev(task.id)
-                    if self.state.get("dev_told", {}).get(task.id) != task.stage:
-                        await self.announce_dev(device, task)
+                    if self._untold(task):
+                        self.spawn(self.announce_dev(self._his_phone(), task))
                     elif task.stage == "awaiting_approval":
-                        self.reoffer_dev(device, task)
+                        self.reoffer_dev(self._his_phone(), task)
                 except Exception:
                     log.exception("watching %s failed", task.id)
             await self.refresh_changes()
             self._queue(*self.phones)
-            await asyncio.sleep(15)
+            await asyncio.sleep(WATCH_S)
 
     def reoffer_dev(self, device: str, task) -> None:
         """A decision outlives a restart of this gateway, though it was announced before it."""
@@ -3452,7 +3569,8 @@ class Actions:
         same = [t for t in self._changes if t.id in task.twins and t.stage in ("awaiting_approval", "failed")]
         does = "적용하고, 같은 일을 한 " + ", ".join(f"'{phrases.spoken(t.request)[:30]}'" for t in same) + " 변경은 닫을까요?" if same else "적용할까요?"
         settle = partial(self.settle_dev, task=task, closes=tuple(t.id for t in same))
-        return Question(f"'{phrases.spoken(task.request)[:40]}' 바꾼 것을 {does}", [APPLY, SEND_BACK], [partial(settle, approved=True), partial(settle, approved=False)],
+        said = ("검토하지 못한 변경이에요. " if getattr(task, "unchecked", False) else "") + coordinator.what_is_left(task)
+        return Question(f"{said}'{phrases.spoken(task.request)[:40]}' 바꾼 것을 {does}", [APPLY, SEND_BACK], [partial(settle, approved=True), partial(settle, approved=False)],
                         waits="dev", kind="change", told=phrases.spoken(task.request)[:40], button=True)
 
     def unfit_question(self, task) -> Question:
@@ -3467,19 +3585,99 @@ class Actions:
         name = phrases.spoken(task.request)[:40]
         return Question(f"'{name}' 바꾼 것은 지금은 적용할 수 없어요. 돌려보낼까요?", [SEND_BACK, KEEP], [send_back, keep], kind="change", told=name, button=True)
 
-    async def announce_dev(self, device: str, task) -> None:
-        """What the boss sees and hears when his request reaches a stage that matters to him."""
+    def _owe(self, *ids: str) -> None:
+        """He is to hear what comes of these changes. It is on record before their next step is taken, so that no restart loses the news."""
+        owed = self.state.get("dev_owed", [])
+        if new := [id for id in ids if id not in owed]:
+            self.state["dev_owed"] = [*owed, *new]
+            save_state(self.state)
+
+    def _untold(self, task) -> bool:
+        return task.stage in DEV_NEWS and self.state.get("dev_told", {}).get(task.id) != task.stage
+
+    async def _tell_owed(self) -> None:
+        """A phone is there: he hears now what came while there was none, or was lost with its line or with this gateway."""
+        tasks = {task.id: task for task in await asyncio.to_thread(self.devloop.all) if task.stage != "closed"}
+        owed = [id for id in self.state.get("dev_owed", []) if id in tasks]
+        if owed != self.state.get("dev_owed"):
+            self.state["dev_owed"] = owed
+            save_state(self.state)
+        for id in owed:
+            if self._untold(tasks[id]):
+                self._dev_announced.discard((id, tasks[id].stage))
+                await self.announce_dev(self._his_phone(), tasks[id])
+
+    def _record_told(self, device: str, task, card: bool = False) -> None:
+        """He has been told of this stage, aloud or by night with a card. ``card``: one that no pill stands for, kept until he has put it away, as the
+        stage forgets its cards when it is started anew. Newer news of a change takes the place of the older."""
+        if task.stage != "implementing":  # that is no end: it is news again when it is done
+            told = {**self.state.get("dev_told", {}), task.id: task.stage}
+            last, owed = list(told)[-20:], self.state.get("dev_owed", [])
+            self.state["dev_told"] = {id: stage for id, stage in told.items() if id in last or id in owed}  # a decision may wait for longer than twenty others
+        kept = self.state.get("dev_kept", {})
+        if kept.pop(task.id, None) and not card:
+            self.stage.card_away(device, f"dev-{task.id}")
+        if card:
+            self.state["dev_kept"] = dict([*kept.items(), (task.id, task.stage)][-20:])
+        if task.stage in ("released", "failed"):  # nothing more comes of it, unless he has it taken up again
+            self.state["dev_owed"] = [id for id in self.state.get("dev_owed", []) if id != task.id]
+        save_state(self.state)
+
+    def _own_card(self, device: str, task) -> None:
+        """A change that he has nothing to decide about."""
+        title, text = {"failed": ("끝내지 못함", task.error),
+                       "released": ("새 버전이 나왔어요", f"v{task.version}\n받으려면 설정에서 확인하거나 \"업데이트 해 줘\"라고 말해 주세요."),
+                       "implementing": ("다시 손보는 중", "적용하려니 걸리는 것이 있어서 다시 손보고 있어요. 끝나면 적용할지 다시 여쭐게요.")}[task.stage]
+        self.stage.card(device, {"id": f"dev-{task.id}", "at": time.time(), "kind": "repair", "title": title, "text": f"'{task.request[:80]}'\n{text}", "asked": False})
+
+    async def lay_news(self, session, task, question: Question | None = None) -> None:
+        """News of a change by night: its card and no sound. ``question``: what he would be asked by day; it is only offered."""
+        await self.refresh_changes()
+        decides = task.stage == "awaiting_approval" or any(t.id == task.id for t in self.decisions())
+        self._record_told(session.device, task, card=not decides)  # before the card goes out: one that is lost on its way is laid again
+        if question is not None:
+            self.offer(self.phone(session), question.waits, task_id=task.id, version=task.version, request=task.request, question=None, again=question)
+        if decides:
+            self.show_decision(session.device, task)
+        else:
+            self._own_card(session.device, task)
+
+    async def _lay_kept(self, device: str) -> None:
+        """The stage or this gateway was started anew: the cards of the night that he has not put away lie there again."""
+        await self.alone(self.phones[device])
+        tasks = {task.id: task for task in await asyncio.to_thread(self.devloop.all)}
+        kept = self.state.get("dev_kept", {})
+        still = {id: stage for id, stage in kept.items() if id in tasks and tasks[id].stage == stage}
+        if still != kept:
+            self.state["dev_kept"] = still
+            save_state(self.state)
+        for id in still:
+            self._own_card(device, tasks[id])
+
+    async def announce_dev(self, device: str, task, reply: bool = False) -> None:
+        """What the boss sees and hears when his request reaches a stage that matters to him. By night he only sees it, unless it is the ``reply`` to what he has just said or pressed."""
         if (task.id, task.stage) in self._dev_announced:
             return
         self._dev_announced.add((task.id, task.stage))
-        if task.stage not in ("awaiting_approval", "released", "failed"):
+        if task.stage not in DEV_NEWS:
             return
+        self._owe(task.id)
+        quiet = (lambda: False) if reply else night  # looked at again whenever she would begin to speak or ask: news may wait for hours before that
 
         async def news(session) -> None:
-            await self.in_line(session, [(None, tell)])
+            await self.in_line(session, [(None, partial(self._tell_dev, task, news, quiet))])
 
-        async def tell(session, shown: asyncio.Event) -> bool:
-            await self.alone(session)
+        if device:  # else ``_tell_owed`` brings it when a phone arrives
+            await self.deliver(device, news)
+
+    async def _tell_dev(self, task, news: Callable[[Any], Awaitable[None]], quiet: Callable[[], bool], session, shown: asyncio.Event) -> bool:
+        """Tells what has come of a change: what is so by now, and only once, however many ways the news took."""
+        await self.alone(session)
+        task = await asyncio.to_thread(self.devloop.load, task.id) or task
+        if not self._untold(task) or task.id in self._dev_telling:
+            return False
+        self._dev_telling.add(task.id)
+        try:
             facts = {"request": task.request, "done": phrases.spoken(task.summary), "problem": phrases.spoken(task.error)}
             question = None
             if task.stage == "failed":
@@ -3492,20 +3690,24 @@ class Actions:
                 note = "부탁한 변경이 든 새 버전이 나왔다고만 한 문장으로 말한다. 묻지 않는다. 지금 받을지는 이어서 따로 묻는다."
             self.show(session, APP_NEWS, data={"state": {"failed": "끝내지 못함", "awaiting_approval": "적용할지 보스의 결정을 기다림"}.get(task.stage, "새 버전이 나옴")}, optional=session.music_playing)
             plain = phrases.brief(facts["problem"] if task.stage == "failed" else facts["done"])
-            if not await tell_about(self, session, task.request, facts, note, plain or ("부탁하신 일이 다 됐어요." if question else NO_MODEL),
-                                    keep=False, asks=question is None):
-                await self.deliver(device, news)
+            if quiet() or not await tell_about(self, session, task.request, facts, note, plain or ("부탁하신 일이 다 됐어요." if question else NO_MODEL),
+                                               keep=False, asks=question is None, quiet=quiet):
+                if quiet():
+                    await self.lay_news(session, task, question)
+                else:
+                    await self.deliver(session.device, news)
                 return False
-            self.state["dev_told"] = dict([*self.state.get("dev_told", {}).items(), (task.id, task.stage)][-20:])
-            save_state(self.state)
+            self._record_told(session.device, task)
             if question is None:
                 return False
             # Asked in the code's own words: they name the change, so a yes to anything else is never taken for a yes to it.
-            kind = "dev" if task.stage == "awaiting_approval" else "update"
-            self.offer(session, kind, task_id=task.id, version=task.version, request=task.request, question=question.text, again=question)
-            return await self._ask(session, shown, None, question)
-
-        await self.deliver(device, news)
+            self.offer(session, question.waits, task_id=task.id, version=task.version, request=task.request, question=question.text, again=question)
+            stopped = await self._ask(session, shown, None, question, quiet)
+            if question.hushed:
+                await self.lay_news(session, task, question)
+            return stopped
+        finally:
+            self._dev_telling.discard(task.id)
 
     async def waiting_change(self, task_id: str):
         """The change with this id, as long as it waits for his decision."""
@@ -3541,12 +3743,17 @@ class Actions:
             task = await asyncio.to_thread(self.devloop.approve, task, closes)
         finally:
             self._dev_applying.pop(task.id, None)
+        if (phone := self.phones.get(device)) is None or phone.closed:  # that took minutes
+            device = self._his_phone()
         if task.stage == "failed":
             await self.announce_dev(device, task)
+        elif task.stage == "implementing" and not device:
+            self._forget_dev(task.id)
+            self._record_told(device, task, card=True)  # it lies there when he comes
         elif task.stage == "implementing":  # it could not be applied as it was: the implementer is back at it
             self._forget_dev(task.id)
-            self._tell_change(device, task.request, {"state": "적용하려니 걸리는 것이 있어서 다시 손보고 있다. 끝나면 다시 묻는다"}, "다시 손보고 나서 여쭐게요.")
-        self.watch_dev(device)
+            self._tell_change(device, task.request, {"state": "적용하려니 걸리는 것이 있어서 다시 손보고 있다. 끝나면 다시 묻는다"}, "다시 손보고 나서 여쭐게요.", by_itself=task)
+        self.watch_dev()
 
     # ------------------------------------------------------------- phone
 
@@ -3563,8 +3770,14 @@ class Actions:
         if kind == "hello":
             self.phone_arrived(session)
             self.outside(session, "location" in data and not session.location)
+            self.navigator.phone_arrived(session, data)
         elif kind == "location":
-            self.outside(session, bool(data.get("off")))
+            if data.get("off") or session.device not in self.navigator.trips:  # on the way the map covers the sky
+                self.outside(session, bool(data.get("off")))
+            self.navigator.position(session, data)
+        elif kind == "navigation":
+            if not data.get("on") and self.phones.get(session.device, session) is session:
+                self.navigator.stop(session.device)
         elif kind == "playback":
             if self.phones.get(session.device, session) is not session:
                 return
@@ -3629,13 +3842,13 @@ def install(deps) -> Actions:
     import weather
 
     observer = None
-    with contextlib.suppress(Exception):
+    with spared("the observer of his tabs"):
         import rex_observer
 
         observer = rex_observer.RexObserver()
         observer.run_forever(30)
     devloop = None
-    with contextlib.suppress(Exception):
+    with spared("the development loop"):
         import dev_loop
 
         devloop = dev_loop.DevLoop()

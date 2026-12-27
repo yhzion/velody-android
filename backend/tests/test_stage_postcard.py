@@ -83,6 +83,29 @@ class PostcardTest(StageTest):
         self.assertEqual([attr(c, 'place') for c in scene.cues if attr(c, 'op') == 'velody'], ['perch left high'])
         self.assertEqual([attr(c, 'place') for c in scene.cues if attr(c, 'layer') == 'back'], ['full'])
 
+    def test_the_landscape_that_is_asked_for_comes_without_the_mat_of_paper(self):
+        """1.2.22: the painter put a white mat round the picture; what the screen asks the painter for must be finished by cutting it away."""
+        store = foresight.Store(common.DATA / 'mat.json')
+        store.worlds = [foresight.World('winter', 'old', foresight.shape(dict(w=475, h=751)), time.time(), ['<cue/>'])]
+        finishes = []
+
+        async def landscape(stream):
+            stream.cues = ['<cue picture="Dawn over a harbour" side="left"></cue>']
+            return True
+
+        def paint(key, prompt, size, finish=None):
+            finishes.append(finish)
+            (common.MATERIALS / key).write_bytes(b'landscape')
+
+        async def show():
+            with mock.patch.object(store, 'draw', landscape), mock.patch.object(foresight, 'moment', return_value=dict(kind='winter', light='night')), mock.patch.object(painter, 'paint', side_effect=paint):
+                await foresight.ambient(dict(w=475, h=751), None, store, 'test')
+
+        asyncio.run(show())
+        self.assertEqual(len(finishes), 1)
+        self.assertTrue(callable(finishes[0]), 'nobody has the last hand in the picture')
+        self.assertEqual(postcard.mat(finishes[0](Image.fromarray(matted()))), (0, 0, 0, 0))
+
     def test_a_failed_picture_does_not_erase_the_last_landscape(self):
         store = foresight.Store(common.DATA / 'failed.json')
         old = foresight.World('day', '', None, 0, ['<cue/>'])

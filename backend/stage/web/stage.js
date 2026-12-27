@@ -18,6 +18,7 @@ import { Records } from './records.js';
 import { Archive } from './archive.js';
 import { Player } from './player.js';
 import { Outside } from './outside.js';
+import { Way } from './nav.js';
 
 const Q = new URLSearchParams(location.search);
 const WATCH = Q.has('watch'); // a big screen that shows what the phone shows: everything comes from there, nothing goes back
@@ -106,7 +107,10 @@ const media = { audio: null, data: null }; // the song being staged; `audio` onl
 const song = { id: null, at: 0, when: 0, playing: false }; // the app's player, as last heard
 let playback = null;
 function controls() {
-  if (transport) transport.update(media.data?.id === playback?.id ? media.data : playback, playback);
+  if (!transport) return;
+  const hidden = transport.root.hidden;
+  transport.update(media.data?.id === playback?.id ? media.data : playback, playback);
+  if (question && hidden !== transport.root.hidden) place();
 }
 const songTime = () => song.at + (song.playing ? wall() - song.when : 0);
 const staged = () => media.data && (!media.data.id || song.id === media.data.id); // the app plays what is on stage
@@ -735,6 +739,8 @@ class Cue {
     this.wrap();
     // A cue whose only content is one drawing or one material is artwork: it fills its box instead of being text-fitted.
     this.isArt = !this.words.some((w) => w.parentElement === this.body) && this.body.children.length === 1 && this.body.firstElementChild.matches('svg, [data-material]');
+    this.backdrop = this.layer === 'back' && (this.isArt && this.body.firstElementChild.matches('[data-material^="pic-"]')
+      || this.body.matches(':has(> div:only-child > [data-material^="pic-"])'));
     this.root.classList.toggle('v-art', this.isArt);
     this.stretches = this.isArt && this.body.firstElementChild.getAttribute('preserveAspectRatio') === 'none';
     this.root.classList.toggle('v-lasting', this.stretches);
@@ -889,14 +895,17 @@ class Cue {
 
   layout() {
     const b = (this.box = this.laid = box(this.place, this.layer));
+    const world = b.full && this.backdrop;
+    this.root.classList.toggle('v-world', world);
+    if (world) this.body.style.zoom = '';
     if (this.stretches) this.root.style.translate = this.root.style.scale = '';
     const [ax, ay] = this.align;
     const [w, h] = b.full ? ['100%', '100%'] : [`${b.w}px`, `${b.h}px`]; // the screen is a fraction of a pixel larger than its size in whole ones
     Object.assign(this.root.style, { left: `${b.x}px`, top: `${b.y}px`, width: w, height: h, justifyContent: HALVES[ax] ?? 'center', alignItems: HALVES[ay] ?? 'center' });
     const body = this.body.style;
     body.textAlign = HALVES[ax] === 'flex-start' ? 'left' : HALVES[ax] === 'flex-end' ? 'right' : 'center';
-    if (!this.isArt && this.fit === 'none') body.fontSize = `${Math.round(Math.min(b.h, b.w) * 0.12)}px`;
-    else if (!this.isArt) this.fill(b, body);
+    if (!world && !this.isArt && this.fit === 'none') body.fontSize = `${Math.round(Math.min(b.h, b.w) * 0.12)}px`;
+    else if (!world && !this.isArt) this.fill(b, body);
     if (b.full) this.clear();
   }
 
@@ -2451,7 +2460,7 @@ function refold() {
   const k = Math.min(1, V.w / was.w, V.h / was.h);
   const [dx, dy] = [(V.w - was.w * k) / 2, (V.h - was.h * k) / 2];
   for (const c of [...cues.values()]) {
-    if (c.stream === 'rest' && (c.box.full || c.place.startsWith('perch '))) {
+    if ((c.box.full && (c.backdrop || c.stream === 'rest')) || (c.stream === 'rest' && c.place.startsWith('perch '))) {
       c.layout();
       continue;
     }
@@ -2470,9 +2479,9 @@ function refold() {
     if (v === base && resting() && v.placeExpr?.startsWith('perch ')) {
       const { x, y, r } = given(v.placeExpr);
       v.place(x, y, r, true);
-    } else if (v.placeExpr) seat(v);
+    } else if (v === base && cues.size) giveWay();
+    else if (v.placeExpr) seat(v);
     else if (v !== base) v.place(v.target.x * k + dx, v.target.y * k + dy, v.target.r * k);
-    else if (cues.size) giveWay();
     else base.place(...middle());
   }
   if (video) Object.assign(video.at, { x: video.at.x * k + dx, y: video.at.y * k + dy, w: video.at.w * k });
@@ -2796,18 +2805,20 @@ function ask(m) {
 
 /** The card takes a place of its own so nothing it covers is blocked: under a portrait screen it sits above the
  *  gesture area, and the caption and the follow-ups step above it; on a wide screen it is a column at the right,
- *  away from Velody and out of the screen's safe area. Pure: `questionPlace(w, h, cardW, cardH, app)`. */
-function questionPlace(w, h, cardW, cardH, app) {
-  const lift = app ? 120 : 92; // the app's own mode switch, or the page's follow-ups
-  if (w > h) return { side: true, x: w - cardW - 12, y: Math.max(84, Math.round((h - cardH) / 2)), w: cardW, h: cardH, lift: 0 }; // under the two rows at the top: the app's clock and gear, and the signs
+ *  away from Velody and out of the screen's safe area. */
+function questionPlace(w, h, cardW, cardH, lift) {
+  if (w > h) return { side: true, x: w - cardW - 12, y: Math.max(84, Math.min(h - lift - 8 - cardH, Math.round((h - cardH) / 2))), w: cardW, h: cardH, lift };
   return { side: false, x: Math.round((w - cardW) / 2), y: h - lift - cardH, w: cardW, h: cardH, lift };
 }
 /** The room a waiting question has. Portrait: a strip above the gesture area that never covers Velody's body and is
  * at most a quarter of the screen (the caption melts by itself; it is not moved for the card). Wide: a column at the right. */
-function questionRoom(w, h, app) {
-  const lift = app ? 120 : 92; // the app's own mode switch, or the page's follow-ups
+function questionRoom(w, h, app, controlsTop = h) {
+  const lift = Math.max(app ? 120 : 92, h - controlsTop + 8);
   const orbBottom = h * 0.46 + Math.min(w, h) * 0.13; // her body, not her touch area
-  if (w > h) return { lift: 0, maxHeight: h - 84 - 8 }; // under the two rows at the top
+  if (w > h) {
+    const bottom = Math.max(0, h - controlsTop);
+    return { lift: bottom, maxHeight: Math.max(0, h - bottom - 84 - 8) };
+  }
   return { lift, maxHeight: Math.max(0, Math.min(h * 0.25, h - lift - 8 - orbBottom)) };
 }
 /** The caption's letters are made to fit the room they have (26 % of the height alone, a row above the follow-ups otherwise). */
@@ -2831,12 +2842,14 @@ function place() {
     const W = innerWidth, H = innerHeight;
     // The card never covers Velody's body, whatever it has to say: beyond its room it scrolls, and says so.
     const at = words?.box;
-    const room = at ? { maxHeight: at.h * 1.9 } : questionRoom(W, H, APP);
+    const controlsTop = !at && transport && !transport.root.hidden
+      ? transport.root.querySelector('.transport').getBoundingClientRect().top : H;
+    const room = at ? { maxHeight: at.h * 1.9 } : questionRoom(W, H, APP, controlsTop);
     box.style.maxHeight = `${room.maxHeight}px`;
     const cardW = at ? Math.min(520, at.w) : Math.min(side ? 300 : 520, side ? Math.round(W * 0.34) : W - 24);
     box.style.width = `${cardW}px`;
     const cardH = Math.min(box.offsetHeight, room.maxHeight);
-    const p = at ? { x: at.x, y: at.y + at.h - cardH } : questionPlace(W, H, cardW, cardH, APP);
+    const p = at ? { x: at.x, y: at.y + at.h - cardH } : questionPlace(W, H, cardW, cardH, room.lift);
     Object.assign(box.style, { left: `${p.x}px`, top: `${p.y}px` });
     placedHeight = box.offsetHeight;
     showMore();
@@ -2945,6 +2958,7 @@ const archive = new Archive({ send });
 if (WATCH) archive.sign.remove();
 const cards = new Cards({ send, open: (record) => records.open(record) });
 const subTasks = new Queue({ change: () => measure(), send: WATCH ? null : send }); // the sub-tasks of his agent that wait or run, as pills; what is drawn from now on leaves their row free
+const way = new Way({ send: WATCH ? null : send });
 
 // Whether the big screens at a talk may show this page. Only he turns it on; it is kept while the app lives, and said again to a server
 // that has started anew.
@@ -3110,8 +3124,9 @@ function takeIn(msg) {
     records.sign.inert = document.body.classList.contains('scenery') && !records.now.on;
   }
   else if (msg.type === 'queue') subTasks.take(msg.jobs);
+  else if (msg.type === 'navigation') way.take(msg);
   else if (msg.type === 'card') cards.take(msg);
-  else if (msg.type === 'records') records.take(msg);
+  else if (msg.type === 'records' || msg.type === 'day') records.take(msg);
   else if (msg.type === 'archive') archive.take(msg);
   else if (msg.type === 'clear') {
     screenId = msg.id ?? screenId;
@@ -3294,7 +3309,8 @@ function loop(ts) {
   const dt = clamp((ts - last) / 1000, 0.001, 0.05);
   last = ts;
   frames++;
-  if (outside.until) outside.frame(dt, !media.data && (!streams.size || resting()), !!media.data);
+  const covered = way.shown; // the map of the way lies over the stage: nothing under it is drawn
+  if (outside.until && !covered) outside.frame(dt, !media.data && (!streams.size || resting()), !!media.data);
   const t = now();
   // Everything that measures comes first, while the page is still laid out from the last frame.
   let at = performance.now();
@@ -3326,7 +3342,8 @@ function loop(ts) {
     else goIn(t);
   }
   if (asks !== (inside && playing() && take.asks(t))) tell({ type: 'sing', on: (asks = !asks) }); // his voice does not turn the song down then
-  if ((media.data && pace.hot) || frames % pace.has.rate === 0) { // of half as many frames each has its own
+  if (covered) owed = 0;
+  else if ((media.data && pace.hot) || frames % pace.has.rate === 0) { // of half as many frames each has its own
     for (const [id, v] of velodies) {
       if (!v.frame(wall(), owed, sig) && id !== 'velody') {
         v.dispose();
@@ -3339,7 +3356,7 @@ function loop(ts) {
   }
   done('Velody');
   if (base.dancer.queue?.length && performance.now() - ts < 6) base.dancer.prepare();
-  if (inside) {
+  if (inside && !covered) {
     const drawn = take.frame(t, dt, sig, pace.has, base, pace.step);
     done('space');
     if (drawn) showSpace(true);

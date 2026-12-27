@@ -1,0 +1,14 @@
+{
+  "type": "archive",
+  "do": "list",
+  "fresh": 1,
+  "talks": [
+    {
+      "at": 1.5,
+      "boss": "made-up",
+      "id": 1,
+      "velody": "made-up"
+    }
+  ],
+  "value": "made-up-value"
+}

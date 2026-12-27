@@ -41,7 +41,7 @@ def _get(path: str, **asked) -> object:
 def room() -> dict:
     """What this machine has left, in bytes: on the disk and on its best card."""
     try:
-        cards = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10).stdout.split()
+        cards = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10).stdout.split()
     except (OSError, subprocess.SubprocessError):
         cards = []
     return {"disk": shutil.disk_usage(os.path.expanduser("~")).free, "card": max((int(free) * 2**20 for free in cards), default=0)}
@@ -96,7 +96,7 @@ def bring(id: str, at: str = "", get=_get, left: dict | None = None) -> dict:
     if (size := sum(int(f.get("size") or 0) for f in model["siblings"] if f["rfilename"] in wanted)) > HEAVIEST:
         raise ValueError(f"{id}: {size / 1e9:.0f} GB are too much to be brought without asking him")
     began = time.monotonic()
-    folder = subprocess.run(["uvx", "--from", "huggingface_hub", "hf", "download", id, "--revision", model["sha"], *wanted], capture_output=True, text=True, timeout=7200)
+    folder = subprocess.run(["uvx", "--from", "huggingface_hub", "hf", "download", id, "--revision", model["sha"], *wanted], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=7200)
     if folder.returncode:
         raise ValueError(f"{id} did not come: {folder.stderr.strip()[-300:]}")
     return {"id": id, "at": model["sha"], "folder": folder.stdout.strip().splitlines()[-1].removeprefix("path="), "gigabytes": round(size / 1e9, 1), "seconds": round(time.monotonic() - began), "licence": about["licence"], "against": about["against"]}

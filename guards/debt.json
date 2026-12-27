@@ -1,0 +1,15 @@
+{
+ "fixed-wait backend/tests/test_company_read.py": 1,
+ "fixed-wait backend/tests/test_gateway_faults.py": 9,
+ "fixed-wait backend/tests/test_question_first.py": 3,
+ "fixed-wait backend/tests/test_rt5_handover.py": 5,
+ "fixed-wait backend/tests/test_side_talk.py": 1,
+ "fixed-wait backend/tests/test_stage_late_lyrics.py": 11,
+ "fixed-wait backend/tests/test_stage_premium_play.py": 1,
+ "fixed-wait backend/tests/test_stage_song_concept.py": 1,
+ "fixed-wait backend/tests/test_stage_taste.py": 2,
+ "fixed-wait backend/tests/test_stage_walls.py": 1,
+ "fixed-wait backend/tests/test_stage_wishes.py": 5,
+ "fixed-wait backend/tests/test_teaching.py": 1,
+ "fixed-wait backend/tests/test_voice_gateway.py": 13
+}

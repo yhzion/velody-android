@@ -20,7 +20,7 @@ class SolidScreenTest(SessionCase):
                 async def come():
                     await a.told.wait()
                     a.see(late)
-                asyncio.create_task(come())
+                a.coming = asyncio.create_task(come())
             await a.run()
             return a
         return asyncio.run(day())
@@ -31,6 +31,10 @@ class SolidScreenTest(SessionCase):
                 a = self.drawn(ask, {**WEB, "materials": [VIDEO, PHOTO, SOLID]})
                 self.assertIn(SOLID["key"], a.now.get("thing", ""))
                 self.assertNotIn("main", a.now)
+
+    def test_a_product_that_is_asked_for_in_3d_is_not_left_a_photo(self) -> None:
+        a = self.drawn("뮤 인형을 3D로 보여줘", {**WEB, "goods": ["뮤"], "materials": [PHOTO, SOLID]})
+        self.assertIn(SOLID["key"], a.now.get("thing", ""))
 
     def test_it_takes_its_place_when_it_comes_late(self) -> None:
         a = self.drawn("뮤를 3D로 보여줘", {**WEB, "pending": ["뮤 3D 모델"]}, late=[PHOTO, SOLID])

@@ -49,6 +49,15 @@ class AudioRouteTest {
     }
 
     @Test
+    fun `a phone that is connected to a car is in one, whether or not anything is said or played`() {
+        assertEquals("the car's music", true, connectedToCar(listOf(speaker, music(Device.AUDIO_VIDEO_CAR_AUDIO))))
+        assertEquals("a car kit", true, connectedToCar(listOf(speaker, calls(Device.AUDIO_VIDEO_HANDSFREE))))
+        for (other in listOf(Device.AUDIO_VIDEO_WEARABLE_HEADSET, Device.AUDIO_VIDEO_HEADPHONES, Device.AUDIO_VIDEO_LOUDSPEAKER, null)) {
+            assertEquals("class $other", false, connectedToCar(listOf(speaker, music(other), calls(other))))
+        }
+    }
+
+    @Test
     fun `a loudspeaker with its calls switched off and headphones without a microphone keep the phone's microphone`() {
         assertEquals(AudioRoute.LOUDSPEAKER, chooseRoute(listOf(speaker), music(Device.AUDIO_VIDEO_LOUDSPEAKER)).route)
         assertEquals(AudioRoute.LOUDSPEAKER, chooseRoute(listOf(speaker), music(Device.AUDIO_VIDEO_CAR_AUDIO)).route)

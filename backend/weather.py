@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
+import logging
 import re
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +12,9 @@ from datetime import date, timedelta
 from urllib.parse import urlencode
 
 from phrases import hour_ko
+from spared import spared
+
+log = logging.getLogger("velody.weather")
 
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 AIR_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
@@ -366,7 +369,8 @@ def place_name(lat: float, lon: float, fetch=None) -> str | None:
 def _town(fetch, lat: float, lon: float) -> str | None:
     try:
         data = fetch(_reverse_url(lat, lon))
-    except Exception:
+    except (OSError, ValueError) as exc:
+        log.info("no name for the place: %s", type(exc).__name__)
         return None
     if not isinstance(data, dict):
         return None
@@ -436,7 +440,7 @@ def look(lat: float, lon: float, place: str | None = None, fetch=None) -> dict:
         except Exception as exc:
             raise WeatherError(f"weather request failed: {exc}") from exc
         where = place or named.result() or "여기"
-        with contextlib.suppress(Exception):  # the weather is worth telling without the dust
+        with spared("the dust in the air", often=True):  # the weather is worth telling without the dust
             data["air"] = dust.result(timeout=DUST_WAIT_S)
     finally:
         pool.shutdown(wait=False)

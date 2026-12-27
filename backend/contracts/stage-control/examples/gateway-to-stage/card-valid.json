@@ -1,0 +1,1 @@
+{"type":"card","device":"test-phone","card":{"id":"card-1","at":1234567890,"kind":"note","title":"Made up card","text":"made up text","asked":false,"rows":true,"situation":"talk","said":["made up"],"location":{"lat":10.5,"lon":20.5,"accuracy":5},"buttons":[{"label":"Made up","do":"leave","value":"card-1"}]}}

@@ -1,6 +1,7 @@
 """The page of the stage is JavaScript that no test in Python runs: every module is at least parsed as what the page loads it as, an ES module, and what decides
 the layout of the pills is run in node (``fit.js`` touches nothing of the page)."""
 
+import json
 import shutil
 import subprocess
 import unittest
@@ -103,14 +104,66 @@ const [inbox, job] = queue.pills;
 assert.deepEqual([inbox.tag, job.tag], ['button', 'span']);
 inbox.heard.click();
 assert.deepEqual(sent, [{ type: 'support', do: 'dev_list', value: '0' }]);
+queue.take([{ id: 'dev-work', t: '앱 작업 6건', s: 'run', p: false, do: 'dev_work' }]);
+assert.equal(queue.pills[0].tag, 'button');
+queue.pills[0].heard.click();
+assert.deepEqual(sent.slice(1), [{ type: 'support', do: 'dev_work', value: '0' }]);
+queue.take(jobs);
+const draws = queue.row.drawn;
 const words = (e) => (typeof e === 'string' ? e : (e.textContent ?? '') + e.children.map(words).join(''));
 assert.equal(words(inbox), '결정해야 할 것 6건', 'its own words say what it is for');
 queue.take(structuredClone(jobs));
-assert.equal(queue.row.drawn, 1, 'told the same again it draws nothing anew: a finger may lie on it');
+assert.equal(queue.row.drawn, draws, 'told the same again it draws nothing anew: a finger may lie on it');
 const watched = Object.assign(new Queue(), { place() {} });
 watched.take(jobs);
 assert.equal(watched.pills[0].tag, 'span', 'on a big screen nobody can press it');
 """)
+
+
+class PlaylistTest(unittest.TestCase):
+    """The rows of the playlist, drawn by player.js in node with the page faked: what he sees of each song."""
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_every_song_of_the_list_shows_its_cover_or_asks_the_stage_for_it(self):
+        """2026-12-25: only a song that had been played had its album cover in the list; the others stood there without one."""
+        done = subprocess.run([NODE, "--input-type=module", "-"], input="""
+import assert from 'node:assert/strict';
+class Element {
+  constructor(tag) { Object.assign(this, { tag, dataset: {}, style: { setProperty() {} }, kids: {}, children: [], classList: { toggle() {} } }); }
+  querySelector(q) { return (this.kids[q] ??= new Element(q)); }
+  querySelectorAll() { return []; }
+  get firstElementChild() { return (this.kids.first ??= new Element('first')); }
+  get lastElementChild() { return (this.kids.last ??= new Element('last')); }
+  replaceChildren(...now) { this.children = now; }
+  before() {}
+  cloneNode() { return new Element('copy'); }
+  addEventListener() {}
+  setAttribute() {}
+  removeAttribute() {}
+  focus() {}
+}
+globalThis.matchMedia = () => ({ matches: false });
+globalThis.addEventListener = () => {};
+globalThis.document = { createElement: (tag) => new Element(tag), activeElement: null };
+const { Player } = await import('./player.js');
+const player = new Player(new Element('root'), () => {});
+const entries = [
+  { key: 'a', id: 'vid0aaaaaaa', title: 'Super Shy', artist: 'NewJeans' },
+  { key: 'b', id: 'vid0bbbbbbb', title: 'Hype Boy', artist: 'NewJeans' },
+  { key: 'c', id: 'vid0ccccccc', title: 'Left & Right', artist: 'Seventeen' },
+  { key: 'd', id: 'velody-episode', title: 'Podcast', artist: 'Velody' },
+];
+Object.assign(player, { entries, index: 0, current: null });
+player.covers.set('vid0bbbbbbb', '/media/heard/0123456789ab-cover.webp');
+player.render();
+const shown = player.songs.children.map((row) => row.firstElementChild.querySelector('img').src);
+assert.equal(shown[1], '/media/heard/0123456789ab-cover.webp', 'what is known is shown');
+assert.equal(new URL(shown[0], 'http://stage').searchParams.get('title'), 'Super Shy', 'a song that has not been played asks for its cover');
+assert.equal(new URL(shown[2], 'http://stage').pathname, '/cover');
+assert.equal(new URL(shown[2], 'http://stage').searchParams.get('artist'), 'Seventeen');
+assert.equal(shown[3], undefined, 'what the stage has no catalogue for is left without');
+""", capture_output=True, text=True, cwd=WEB, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[-600:])
 
 
 class TopRowTest(unittest.TestCase):
@@ -182,6 +235,42 @@ measure();
 assert.equal(room.safe, V.safe, 'and again after a change');
 assert.equal(room.safe.y, HUD_H + 4);
 """)
+
+
+class AskButtonsTest(unittest.TestCase):
+    """The buttons that offer what he may say next (``showAsk``), run in node with a dock of paper."""
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def standing(self, app: bool, width: int, keys: int) -> list[list[str]]:
+        """What stands in the dock after ``keys`` buttons were offered: for each of them its classes."""
+        source = (WEB / "stage.js").read_text()
+        shown = source[source.index("function showAsk(key, ask) {"):]
+        shown = shown[:shown.index("\n}\n") + 3]
+        fake = f"""
+const APP = {str(app).lower()};
+const V = {{ w: {width} }};
+const stood = [];
+const dock = {{ append: (b) => stood.push(b), querySelectorAll: () => stood.filter((b) => !b.classList.contains('gone')) }};
+const document = {{ createElement: () => {{
+  const names = new Set();
+  const b = {{ dataset: {{}}, classList: {{ add: (n) => names.add(n), contains: (n) => names.has(n), toggle: (n, on) => (on ? names.add(n) : names.delete(n)) }}, addEventListener() {{}} }};
+  Object.defineProperty(b, 'className', {{ set: (v) => v.split(' ').forEach((n) => names.add(n)) }});
+  b.names = names;
+  return b;
+}} }};
+const requestAnimationFrame = (f) => f();
+const tell = () => {{}}, open = () => {{}};
+"""
+        story = f"for (let n = 1; n <= {keys}; n += 1) showAsk('key' + n, 'say ' + n);\nconsole.log(JSON.stringify(stood.map((b) => [...b.names].sort())));"
+        done = subprocess.run([NODE, "-e", fake + shown + story], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[-700:])
+        return json.loads(done.stdout.strip().splitlines()[-1])
+
+    def test_in_the_app_two_choices_stand_apart_beside_the_mode_switch(self):
+        """2026-12-23: the buttons that offer his next words lay over the button of push to talk. In the app the first stands on one side and the second on the other, and no third."""
+        self.assertEqual(self.standing(True, 475, 3), [["ask", "on"], ["ask", "on", "right"]])
+        self.assertEqual(self.standing(True, 1000, 3), [["ask", "on"], ["ask", "on", "right"]], "a wide screen of the app is no wider than its mode switch")
+        self.assertEqual(len(self.standing(False, 1000, 4)), 3, "the page on a big screen keeps its three")
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ import websockets
 
 import stage_link
 from stage_link import StageLink
+from waits import settled
 
 
 class Stage:
@@ -70,7 +71,7 @@ class StageLinkTest(unittest.IsolatedAsyncioTestCase):
         link = StageLink("")
         with mock.patch.object(stage_link, "MAX_OUTBOX", 2):
             first = link.show("fold", "old", look_up=True)
-            link.perform("fold", {"id": "old"})
+            link.perform("fold", {"id": "old", "artist": "가", "title": "나", "duration_ms": 1000, "lyrics": [], "path": "p", "url": "u"})
             link.queue("fold", [])
             self.assertIsNone(await asyncio.wait_for(link.looked_up(first, 2), 0.5))
             link.clear("fold")
@@ -89,16 +90,16 @@ class StageLinkTest(unittest.IsolatedAsyncioTestCase):
         moment = self.link.show("fold", "날씨 어때?", data={"temp": 3}, choices=[{"label": "가", "say": "나"}],
                                 location={"lat": 1.0, "lon": 2.0, "accuracy": 30})
         self.link.facts(moment, {"more": 1})
-        self.link.perform("fold", {"id": "a"})
-        self.link.prepare("fold", {"id": "b"})
+        self.link.perform("fold", {"id": "a", "artist": "가", "title": "나", "duration_ms": 1000, "lyrics": [], "path": "p", "url": "u"})
+        self.link.prepare("fold", {"id": "b", "artist": "가", "title": "다", "duration_ms": 1000, "lyrics": [], "path": "p", "url": "u"})
         self.link.clear("fold")
         await until(lambda: len(self.stage.heard) == 5)
         self.assertEqual(self.stage.heard, [
             {"type": "show", "id": moment, "device": "fold", "ask": "날씨 어때?", "data": {"temp": 3}, "look_up": False,
              "choices": [{"label": "가", "say": "나"}], "optional": False, "location": {"lat": 1.0, "lon": 2.0}, "private": False, "guests": False},
             {"type": "facts", "id": moment, "data": {"more": 1}, "private": False},
-            {"type": "perform", "device": "fold", "track": {"id": "a"}},
-            {"type": "prepare", "device": "fold", "track": {"id": "b"}},
+            {"type": "perform", "device": "fold", "track": {"id": "a", "artist": "가", "title": "나", "duration_ms": 1000, "lyrics": [], "path": "p", "url": "u"}},
+            {"type": "prepare", "device": "fold", "track": {"id": "b", "artist": "가", "title": "다", "duration_ms": 1000, "lyrics": [], "path": "p", "url": "u"}},
             {"type": "clear", "device": "fold", "anew": False, "song": False}])
 
     async def test_outside_uses_a_neighbourhood_or_forgets_it(self):
@@ -124,7 +125,7 @@ class StageLinkTest(unittest.IsolatedAsyncioTestCase):
         link.queue("fold", [{"id": "a", "t": "새 메일", "s": "run", "p": True}])
         try:
             with mock.patch.object(stage_link, "FRESH_S", 0.05):
-                await asyncio.sleep(0.2)  # the list grew stale while there was no line
+                await settled(0.2)  # the list grew stale while there was no line
                 await self.stage.up()
                 await until(lambda: back.called)
             back.assert_called_once_with()  # so what still stands is asked for again
@@ -192,7 +193,7 @@ class StageLinkTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(stage_link, "FRESH_S", 0.05):
             stale = self.link.show("fold", "옛 물음", look_up=True)
             self.assertIsNone(await self.link.looked_up(stale, 2.0))
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             await self.stage.up()
             self.link.show("fold", "새 물음")
             await until(lambda: self.stage.heard)
@@ -219,10 +220,10 @@ class StageLinkTest(unittest.IsolatedAsyncioTestCase):
         link.start()
         with mock.patch.object(stage_link, "FRESH_S", 0.05):
             stale = link.show("fold", "옛 물음", look_up=True)
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             opened.set()
             await until(lambda: link.connected)
-            await asyncio.sleep(0.05)
+            await settled(0.05)
             self.assertIsNone(await asyncio.wait_for(link.looked_up(stale, 30), 1), "it was never asked")
         await link.close()
 

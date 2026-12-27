@@ -11,6 +11,9 @@ sealed interface ServerEvent {
     data class ModeChanged(val mode: Mode, val reason: String) : ServerEvent
     data class StateChanged(val state: VoiceState) : ServerEvent
     data class UserText(val text: String, val sentence: Long?) : ServerEvent
+
+    /** What she is saying, piece by piece as it is spoken. */
+    data class AssistantText(val delta: String) : ServerEvent
     data class Models(val catalog: ModelCatalog) : ServerEvent
     data class Connectors(val items: List<Connector>) : ServerEvent
     data class SignIn(val url: String) : ServerEvent
@@ -18,6 +21,9 @@ sealed interface ServerEvent {
     data class Error(val code: String, val message: String) : ServerEvent
     data class Pong(val t: Long) : ServerEvent
     data class AppUpdate(val version: String) : ServerEvent
+
+    /** Where the phone is, is to be reported as it moves ([on]), or no longer. */
+    data class Navigation(val on: Boolean) : ServerEvent
 
     /** A question with its buttons, or with [done] the end of the question [id]. */
     data class Question(val id: String, val text: String, val buttons: List<Choice>, val done: Boolean) : ServerEvent
@@ -37,6 +43,7 @@ object WireCodec {
         mode: Mode,
         location: LocationPayload?,
         aecho: Boolean = false,
+        navigating: Boolean = false,
     ): String {
         val obj = JSONObject()
             .put("type", "hello")
@@ -45,6 +52,8 @@ object WireCodec {
             .put("mode", mode.wire)
             .put("wake", false) // a phone that says nothing of it waits for "헤이 벨로디"; this one is muted or in a conversation
             .put("aecho", aecho)
+            .put("navigation", true) // this phone can report where it is as it moves
+            .put("navigating", navigating)
             .put(
                 "location",
                 if (location == null) JSONObject.NULL
@@ -75,8 +84,13 @@ object WireCodec {
     fun answer(id: String, answer: String): String =
         JSONObject().put("type", "answer").put("id", id).put("answer", answer).toString()
 
-    fun location(lat: Double, lon: Double, accuracy: Double): String =
-        JSONObject().put("type", "location").put("lat", lat).put("lon", lon).put("accuracy", accuracy).toString()
+    /** [speed] in m/s and [heading] in degrees from north, where the fix has them. */
+    fun location(lat: Double, lon: Double, accuracy: Double, speed: Double? = null, heading: Double? = null, car: Boolean = false): String =
+        JSONObject().put("type", "location").put("lat", lat).put("lon", lon).put("accuracy", accuracy)
+            .putOpt("speed", speed).putOpt("heading", heading).apply { if (car) put("car", true) }.toString()
+
+    /** He has ended the way on the phone itself. */
+    fun endNavigation(): String = JSONObject().put("type", "navigation").put("on", false).toString()
 
     fun say(text: String): String = JSONObject().put("type", "say").put("text", text).toString()
 
@@ -133,6 +147,8 @@ object WireCodec {
 
             "state" -> ServerEvent.StateChanged(VoiceState.of(obj.optText("state")))
 
+            "assistant_text" -> obj.optText("delta").takeIf { it.isNotEmpty() }?.let { ServerEvent.AssistantText(it) }
+
             "user_text" -> ServerEvent.UserText(
                 text = obj.optText("text"),
                 sentence = if (obj.has("seq")) obj.getLong("seq") else null,
@@ -159,6 +175,8 @@ object WireCodec {
             )
 
             "app_update" -> ServerEvent.AppUpdate(obj.optText("version"))
+
+            "navigation" -> ServerEvent.Navigation(obj.optBoolean("on", false))
 
             "models" -> {
                 val current = obj.optJSONObject("current")

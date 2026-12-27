@@ -1,0 +1,6 @@
+torch==2.14.1
+transformers==5.27.1
+onnxruntime==1.32.0
+numpy
+pillow
+huggingface_hub

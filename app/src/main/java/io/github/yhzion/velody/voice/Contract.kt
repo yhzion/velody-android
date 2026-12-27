@@ -161,13 +161,34 @@ data class UiState(
     /** The question that waits; null when none does. */
     val question: Question? = null,
     val powered: Boolean = true,
+    /** He is on a way: the screen stays on, and where the phone is, is reported as it moves. */
+    val navigating: Boolean = false,
+    val voiceMode: VoiceMode = VoiceMode.ALWAYS,
+    /** Her voice is really heard now: by [voiceMode] and, for a headset only, by where the phone plays it. */
+    val heardNow: Boolean = true,
+    /** What she says, written; shown while [heardNow] is not. */
+    val words: HerWords = HerWords(),
 )
+
+/** When her voice is heard. A touch of its button goes to the next one. */
+enum class VoiceMode {
+    ALWAYS,
+
+    /** Only while it plays on a Bluetooth headset. */
+    HEADSET,
+    MUTED;
+
+    fun next(): VoiceMode = entries[(ordinal + 1) % entries.size]
+}
 
 /** The state after [event], for the events that only change what is shown. */
 fun UiState.after(event: ServerEvent): UiState = when (event) {
     is ServerEvent.Welcome -> copy(error = null)
-    is ServerEvent.StateChanged -> copy(state = event.state)
-    is ServerEvent.UserText -> copy(heard = heard.then(event.text, event.sentence))
+    is ServerEvent.StateChanged -> copy(state = event.state, words = if (event.state == VoiceState.SPEAKING) words else words.pause())
+    is ServerEvent.UserText -> heard.then(event.text, event.sentence).let { said ->
+        // A sentence of his that is new: her answer to the one before has had its turn.
+        copy(heard = said, words = if (said.seq == heard.seq) words else words.heSpoke())
+    }
     is ServerEvent.Models -> copy(models = models.answer(event.catalog))
     is ServerEvent.Connectors -> copy(connectors = event.items)
     is ServerEvent.SignIn -> copy(signIn = event.url)
@@ -181,7 +202,7 @@ fun UiState.after(event: ServerEvent): UiState = when (event) {
 /** The state after the gateway link changed. The conversation ends with the link: a new session begins idle and says nothing of it. */
 fun UiState.linked(connection: Connection): UiState = when (connection) {
     Connection.ONLINE -> copy(connection = connection, error = null, heard = heard.copy(sentence = null))
-    else -> copy(connection = connection, state = VoiceState.IDLE, question = null)
+    else -> copy(connection = connection, state = VoiceState.IDLE, question = null, words = words.copy(over = true, paused = true))
 }
 
 /** What the screen may ask of the controller. */
@@ -194,6 +215,10 @@ interface VoiceControllerApi {
 
     /** The microphone is muted or not. Unmuted, the conversation is continuous. */
     fun toggleMute()
+    fun nextVoiceMode()
+
+    /** He has put her written words away, or has had the time to read them. */
+    fun putWordsAway()
 
     /** While the microphone is muted he is heard from [onHold] to [onRelease]. */
     fun onHold()
@@ -248,6 +273,11 @@ open class PreviewVoiceController(initial: UiState = UiState()) : VoiceControlle
     override fun power(on: Boolean) { state.value = state.value.copy(powered = on) }
     override fun onOrbTap() {}
     override fun toggleMute() {}
+    override fun nextVoiceMode() {
+        val mode = state.value.voiceMode.next()
+        state.value = state.value.copy(voiceMode = mode, heardNow = mode == VoiceMode.ALWAYS)
+    }
+    override fun putWordsAway() { state.value = state.value.copy(words = state.value.words.putAway()) }
     override fun onHold() {}
     override fun onRelease() {}
     override fun say(text: String) {}

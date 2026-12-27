@@ -67,7 +67,7 @@ def answers(url: str):
 
 
 def songs() -> str:
-    state = json.loads(subprocess.run(["acemusic", "ps", "--json"], capture_output=True, text=True, timeout=PATIENCE, check=True).stdout)
+    state = json.loads(subprocess.run(["acemusic", "ps", "--json"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PATIENCE, check=True).stdout)
     if state.get("readiness") != "ready":
         raise RuntimeError(state.get("readiness") or "꺼져 있음")
     return "부르는 중" if state["busy"] else "쉬는 중"
@@ -115,6 +115,7 @@ PARTS = [
     ("화면", stage, "화면이 비어 있습니다"),
     ("그림", painter, "그림이 나오지 않습니다"),
     ("살아 있는 삽화", answers("http://127.0.0.1:8192/health"), ""),
+    ("3D 만들기", answers("http://127.0.0.1:8189/system_stats"), ""),
     ("노래", songs, "새 노래를 부르지 못합니다"),
     ("목소리", speech, "준비된 말을 하지 못합니다"),
     ("받아쓰기", transcription, "말을 글로 옮기지 못합니다"),
@@ -165,8 +166,8 @@ def main() -> int:
         print(("●" if ok else "✕" if loss else "○"), cell(name, 13), cell(speed, 9), note if ok else " · ".join(filter(None, (loss, note))))
         broken |= not ok and bool(loss)
     print()
-    gpus = subprocess.run(["nvidia-smi", "--query-gpu=index,memory.used,memory.total,utilization.gpu", "--format=csv,noheader,nounits"],
-                          capture_output=True, text=True, check=True).stdout
+    gpus = subprocess.run(["nvidia-smi", "--query-gpu=index,memory.used,memory.total,utilization.gpu", "--format=csv,noheader,nounits"], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, check=True, timeout=PATIENCE).stdout
     for line in gpus.splitlines():
         index, used, total, load = map(int, line.split(","))
         print(" ", cell(f"GPU {index}", 13), f"{used / 1024:.0f} / {total / 1024:.0f} GB, {load}% 사용 중")

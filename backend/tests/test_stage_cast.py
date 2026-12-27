@@ -11,6 +11,7 @@ from websockets.asyncio.client import connect
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "stage"))
 import cast  # noqa: E402
+from waits import settled
 
 
 def packet(kind: int, at: int, body: bytes = b"x") -> bytes:
@@ -131,7 +132,7 @@ class Casting(unittest.IsolatedAsyncioTestCase):
             await self.say(app, packet(3, i, bytes(1_000_000)))
         await self.say(app, packet(2, 9))
         slow.free()
-        await asyncio.sleep(0.05)
+        await settled(0.05)
         self.assertEqual(slow.pictures()[-1], packet(2, 9))
         self.assertLess(len(slow.pictures()), 6)
         self.assertEqual(len(quick.pictures()), 6)
@@ -158,7 +159,7 @@ class Casting(unittest.IsolatedAsyncioTestCase):
             await self.say(app, packet(3, i, bytes(1_000_000)))
         await self.say(app, packet(2, 9))
         slow.free()
-        await asyncio.sleep(0.05)
+        await settled(0.05)
         kinds = [m[0] for m in slow.got if isinstance(m, bytes)]
         self.assertEqual(kinds[-3:], [1, 4, 2])
 
@@ -232,17 +233,18 @@ class Casting(unittest.IsolatedAsyncioTestCase):
                 await self.say(new, packet(2, 1))
                 self.assertEqual([m for m in big.got if isinstance(m, bytes)], [packet(2, 1)])
                 self.assertEqual(old.closed_with, 1000)
-                await asyncio.sleep(0.1)
+                await settled(0.1)
                 self.assertTrue(old.aborted)
                 self.assertIs(relay.tool if tool else relay.app, relay.active)
 
     async def test_a_tool_that_comes_while_the_old_one_is_closing_keeps_what_it_sent(self):
         with mock.patch.object(cast, "CLOSE_S", 0.05):
-            app, big = await self.sender(dead=True), await self.receiver()
+            await self.sender(dead=True)
+            await self.receiver()
             await self.sender()
             tool = await self.sender(tool=True)
             await self.say(tool, packet(1, 0))
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             self.assertEqual([m for m in (await self.receiver()).got if isinstance(m, bytes)], [packet(1, 0)])
 
     async def test_receivers_that_stay_are_told_that_the_quiet_of_a_sender_that_goes_is_over(self):
@@ -282,7 +284,7 @@ class Casting(unittest.IsolatedAsyncioTestCase):
         await self.say(app, packet(2, 9, bytes(1_100_000)))
         await self.say(app, packet(3, 10))
         slow.free()
-        await asyncio.sleep(0.05)
+        await settled(0.05)
         kinds = [m[0] for m in slow.got if isinstance(m, bytes)]
         self.assertEqual(kinds[-4:], [1, 4, 2, 3])
         self.assertEqual(slow.pictures()[-2], packet(2, 9, bytes(1_100_000)))
@@ -297,7 +299,7 @@ class Casting(unittest.IsolatedAsyncioTestCase):
         await self.say(app, {"type": "quiet", "on": False, "at": 2})
         await self.say(slow, {"type": "hears", "on": True, "pad": "x" * 5000})
         slow.free()
-        await asyncio.sleep(0.05)
+        await settled(0.05)
         self.assertEqual([m for m in slow.got if isinstance(m, dict)], [{"type": "state", "on": False}, {"type": "quiet", "on": False, "at": 2}])
         self.assertEqual([m for m in app.got if m["type"] == "hears"], [])
 
@@ -307,7 +309,7 @@ class Casting(unittest.IsolatedAsyncioTestCase):
         for i in range(100):
             await app.says.put(json.dumps({"type": "clock", "id": i, "at": i}))
         slow.free()
-        await asyncio.sleep(0.05)
+        await settled(0.05)
         self.assertEqual([m["id"] for m in slow.news("clock")], list(range(100 - cast.CLOCKS, 100)))
 
 
@@ -364,7 +366,7 @@ class Casting(unittest.IsolatedAsyncioTestCase):
         new = await self.sender()
         await self.say(new, {"type": "state", "on": True})
         slow.free()
-        await asyncio.sleep(0.05)
+        await settled(0.05)
         self.assertEqual([m["on"] for m in slow.news("state")], [False, True])
 
 

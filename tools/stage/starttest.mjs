@@ -4,10 +4,11 @@
 import assert from 'assert/strict';
 import fs from 'fs';
 import { open } from './page.mjs';
+import { fit, init } from './programs.mjs';
 import { KEYS, read, table } from '../../backend/stage/web/moves.js';
 
 const rows = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const { page, close, said } = await open({ w: 821, h: 1088, args: ['--use-angle=gl-egl', '--ignore-gpu-blocklist', '--enable-gpu-rasterization', '--mute-audio'], ...(process.argv[3] ? { web: process.argv[3] } : {}) });
+const { page, close, said } = await open({ w: 821, h: 1088, init, args: ['--use-angle=gl-egl', '--ignore-gpu-blocklist', '--enable-gpu-rasterization', '--mute-audio'], ...(process.argv[3] ? { web: process.argv[3] } : {}) });
 const LEAST = 0.3; // of her or of the space that can be seen through the other
 
 /** Runs in the page: begins the song `id` and writes down in every frame how much is to be seen of her on the stage, and of the space. */
@@ -56,6 +57,7 @@ for (const id of ['first', 'second']) {
   assert.ok(least >= LEAST, `the screen is empty in ${seen.filter((q) => Math.max(...q) < LEAST).length} frames of the ${id} song`);
   assert.deepEqual(seen.at(-1), [0, 1], 'she is twice there');
 }
+await fit(page, 5);
 // Nobody has seen a dance to this song, and she has arms, legs and fingers all the same, also while he has stopped it.
 assert.deepEqual(await limbs(1500), [1, 1, 1], 'she has no limbs in a song');
 await page.evaluate(() => velody.receive({ type: 'music', id: 'second', position: 3000, playing: false }));

@@ -39,6 +39,7 @@ import music
 import skeleton
 import song_library
 from common import DATA
+from spared import spared
 
 log = logging.getLogger("point_dance")
 DANCES = DATA / "dances"  # one skeleton a song; tidying leaves them alone, for they are small and dear
@@ -260,7 +261,7 @@ def _alone(videos: list[Video], watcher: "Watcher", folder: Path) -> None:
     names = [(v, n, folder / f"{v.id}-{n}.jpg") for v in videos for n in (1, 2, 3)]
 
     def get(one) -> None:
-        with contextlib.suppress(Exception):
+        with spared("a preview of a video", often=True):
             one[2].write_bytes(finder.fetch(f"https://i.ytimg.com/vi/{one[0].id}/hq{one[1]}.jpg", 4, 2_000_000))
     with ThreadPoolExecutor(12) as pool:
         list(pool.map(get, names))
@@ -279,7 +280,7 @@ def words(title: str, artist: str) -> str:
     """What people say about the dance."""
     said = []
     for q in (f"{artist} {title} 포인트 안무 춤 이름 동작", f"{artist} {title} point choreography signature move"):
-        with contextlib.suppress(Exception):
+        with spared("what people say about the dance", often=True):
             for page in lookup._pages(q)[:6]:
                 text = lookup._passages(page["text"], f"{title} 포인트 안무 춤 동작 손 point choreography dance move hands", 420)
                 if re.search(r"안무|춤|댄스|dance|choreo", text, re.I):
@@ -557,7 +558,7 @@ class Watcher:
         if not python.is_file():
             raise Unlearned(f"the watcher is not installed ({python})", 0)
         try:
-            free = subprocess.run(["nvidia-smi", f"--id={CARD}", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=20).stdout.strip()
+            free = subprocess.run(["nvidia-smi", f"--id={CARD}", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20).stdout.strip()
         except subprocess.TimeoutExpired as why:
             raise Unlearned("the graphics card did not answer", 0) from why
         if not free.isdigit() or int(free) < ROOM_MB + 3000:
@@ -775,7 +776,7 @@ class _Study:
 
     def drop(self, v: Video) -> None:
         """Its pictures are not needed any more; if they are after all, they are fetched again."""
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(Exception):  # guard: silent-except: there is nothing to drop when it never came
             self.files.pop(v.id).result(0).unlink()
 
     def surveyed(self, videos: list[Video], parts: list[tuple[float, float]] | None = None) -> list[Video]:

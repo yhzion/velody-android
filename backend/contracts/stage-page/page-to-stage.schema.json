@@ -1,0 +1,654 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "stage-page: page-to-stage",
+  "$defs": {
+    "archive": {
+      "type": "object",
+      "required": [
+        "type",
+        "do"
+      ],
+      "properties": {
+        "type": {
+          "const": "archive"
+        },
+        "do": {
+          "type": "string",
+          "enum": [
+            "count",
+            "list",
+            "open",
+            "show"
+          ]
+        },
+        "n": {
+          "type": "integer",
+          "description": "Absent except when opening a document with Archive.paper; Table.touched passes msg.get('n') through and Table.archive uses it only when it is an int."
+        },
+        "value": {
+          "type": "string",
+          "description": "Absent on 'count' sends from the interval, the connect handler and setOnAir; Table.touched substitutes '' for a missing value."
+        }
+      },
+      "additionalProperties": false
+    },
+    "card": {
+      "type": "object",
+      "required": [
+        "type",
+        "do",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "card"
+        },
+        "do": {
+          "type": "string",
+          "enum": [
+            "away",
+            "kept",
+            "read"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string",
+          "description": "No sender in the tree sends it; the receiver reads it when it is there."
+        }
+      },
+      "additionalProperties": false
+    },
+    "cleared": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "cleared"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
+    "clock": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "playing",
+        "t"
+      ],
+      "properties": {
+        "type": {
+          "const": "clock"
+        },
+        "id": {
+          "type": "string"
+        },
+        "playing": {
+          "type": "boolean"
+        },
+        "t": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
+    "hello": {
+      "type": "object",
+      "required": [
+        "type",
+        "app",
+        "device",
+        "dpr",
+        "h",
+        "have",
+        "moment",
+        "onair",
+        "postcardMinutes",
+        "safe",
+        "seen",
+        "version",
+        "w"
+      ],
+      "properties": {
+        "type": {
+          "const": "hello"
+        },
+        "app": {
+          "type": "boolean"
+        },
+        "device": {
+          "type": "string"
+        },
+        "dpr": {
+          "type": "number"
+        },
+        "h": {
+          "type": "integer"
+        },
+        "have": {
+          "type": "object"
+        },
+        "moment": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "onair": {
+          "type": "boolean"
+        },
+        "postcardMinutes": {
+          "type": "number"
+        },
+        "safe": {
+          "type": "object",
+          "required": [
+            "h",
+            "w",
+            "x",
+            "y"
+          ],
+          "properties": {
+            "h": {
+              "type": "integer"
+            },
+            "w": {
+              "type": "integer"
+            },
+            "x": {
+              "type": "integer"
+            },
+            "y": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
+        },
+        "seen": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string",
+          "const": "cuestream/1"
+        },
+        "w": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "onair": {
+      "type": "object",
+      "required": [
+        "type",
+        "on"
+      ],
+      "properties": {
+        "type": {
+          "const": "onair"
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "open": {
+      "type": "object",
+      "required": [
+        "type",
+        "ask",
+        "model"
+      ],
+      "properties": {
+        "type": {
+          "const": "open"
+        },
+        "ask": {
+          "type": "string"
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "No sender in the tree sends it; the receiver reads it when it is there."
+        },
+        "data": {
+          "type": "object",
+          "description": "No sender in the tree sends it; the receiver reads it when it is there."
+        },
+        "guests": {
+          "type": "boolean",
+          "description": "No sender in the tree sends it; the receiver reads it when it is there."
+        },
+        "id": {
+          "type": "string",
+          "description": "No sender in the tree sends it; the receiver reads it when it is there."
+        },
+        "key": {
+          "type": "string",
+          "description": "Absent except for a predicted follow-up button; Session.ask uses the ask text, falling back to the ready answer for key only when ask is empty."
+        },
+        "lesson": {
+          "type": "boolean",
+          "description": "No sender in the tree sends it; the receiver reads it when it is there."
+        },
+        "location": {
+          "type": "string",
+          "description": "No sender in the tree sends it; the receiver reads it when it is there."
+        },
+        "look_up": {
+          "type": "boolean",
+          "description": "No sender in the tree sends it; the receiver reads it when it is there."
+        },
+        "model": {
+          "type": "string"
+        },
+        "optional": {
+          "type": "boolean",
+          "description": "No sender in the tree sends it; the receiver reads it when it is there."
+        },
+        "private": {
+          "type": "boolean",
+          "description": "No sender in the tree sends it; the receiver reads it when it is there."
+        }
+      },
+      "additionalProperties": false
+    },
+    "pace": {
+      "type": "object",
+      "required": [
+        "type",
+        "at",
+        "beat",
+        "dpr",
+        "drops",
+        "frames",
+        "h",
+        "heat",
+        "high",
+        "late",
+        "low",
+        "mostly",
+        "over33",
+        "own",
+        "p99",
+        "rises",
+        "slow",
+        "song",
+        "step",
+        "w",
+        "without",
+        "worst"
+      ],
+      "properties": {
+        "type": {
+          "const": "pace"
+        },
+        "at": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "beat": {
+          "type": "number"
+        },
+        "dpr": {
+          "type": "number"
+        },
+        "drops": {
+          "type": "integer"
+        },
+        "frames": {
+          "type": "integer"
+        },
+        "h": {
+          "type": "integer"
+        },
+        "heat": {
+          "type": "integer"
+        },
+        "high": {
+          "type": "integer"
+        },
+        "late": {
+          "type": "integer"
+        },
+        "low": {
+          "type": "integer"
+        },
+        "mostly": {
+          "type": "integer"
+        },
+        "over33": {
+          "type": "integer"
+        },
+        "own": {
+          "type": "integer"
+        },
+        "p99": {
+          "type": "integer"
+        },
+        "rises": {
+          "type": "integer"
+        },
+        "slow": {
+          "type": "integer"
+        },
+        "song": {
+          "type": "string"
+        },
+        "step": {
+          "type": "integer"
+        },
+        "w": {
+          "type": "integer"
+        },
+        "without": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "worst": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "minItems": 3,
+            "maxItems": 3
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "records": {
+      "type": "object",
+      "required": [
+        "type",
+        "do",
+        "value"
+      ],
+      "properties": {
+        "type": {
+          "const": "records"
+        },
+        "after": {
+          "type": "integer",
+          "description": "Absent except when following a live record; Table.records defaults it to 0 with int(msg.get('after') or 0)."
+        },
+        "before": {
+          "type": "number",
+          "description": "Absent except when asking for the records older than the oldest one listed; Table.records then lists the latest."
+        },
+        "do": {
+          "type": "string",
+          "enum": [
+            "day",
+            "forget",
+            "list",
+            "open"
+          ]
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "rest": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "rest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
+    "say": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "say"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "show": {
+      "type": "object",
+      "required": [
+        "type",
+        "m"
+      ],
+      "properties": {
+        "type": {
+          "const": "show"
+        },
+        "m": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "signal": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "signal"
+        },
+        "seen": {
+          "type": "boolean",
+          "description": "Absent in this shape: the voice state changes."
+        },
+        "voice": {
+          "type": "string",
+          "enum": [
+            "idle",
+            "listening",
+            "speaking",
+            "thinking"
+          ],
+          "description": "Absent in this shape: visibility changes."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "type",
+            "seen"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "voice"
+          ]
+        }
+      ],
+      "if": {
+        "required": [
+          "type",
+          "seen"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "required": [
+          "type",
+          "seen"
+        ],
+        "properties": {
+          "type": {
+            "const": "signal"
+          },
+          "seen": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "else": {
+        "type": "object",
+        "required": [
+          "type",
+          "voice"
+        ],
+        "properties": {
+          "type": {
+            "const": "signal"
+          },
+          "voice": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "listening",
+              "speaking",
+              "thinking"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "steer": {
+      "type": "object",
+      "required": [
+        "type",
+        "do"
+      ],
+      "properties": {
+        "type": {
+          "const": "steer"
+        },
+        "do": {
+          "type": "string",
+          "enum": [
+            "back",
+            "next",
+            "pause"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "support": {
+      "type": "object",
+      "required": [
+        "type",
+        "do"
+      ],
+      "properties": {
+        "type": {
+          "const": "support"
+        },
+        "do": {
+          "type": "string",
+          "enum": [
+            "ask",
+            "day",
+            "dev_apart",
+            "dev_ask",
+            "dev_drop",
+            "dev_join",
+            "dev_list",
+            "dev_next",
+            "dev_work",
+            "hint",
+            "leave",
+            "nav_mode",
+            "nav_stop",
+            "off",
+            "on",
+            "repair",
+            "situation",
+            "summary"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "description": "Absent for on, off, summary and nav_stop, or when a card button has no value; Table.touched substitutes ''. For nav_mode: walk or drive."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/archive"
+    },
+    {
+      "$ref": "#/$defs/card"
+    },
+    {
+      "$ref": "#/$defs/cleared"
+    },
+    {
+      "$ref": "#/$defs/clock"
+    },
+    {
+      "$ref": "#/$defs/hello"
+    },
+    {
+      "$ref": "#/$defs/onair"
+    },
+    {
+      "$ref": "#/$defs/open"
+    },
+    {
+      "$ref": "#/$defs/pace"
+    },
+    {
+      "$ref": "#/$defs/records"
+    },
+    {
+      "$ref": "#/$defs/rest"
+    },
+    {
+      "$ref": "#/$defs/say"
+    },
+    {
+      "$ref": "#/$defs/show"
+    },
+    {
+      "$ref": "#/$defs/signal"
+    },
+    {
+      "$ref": "#/$defs/steer"
+    },
+    {
+      "$ref": "#/$defs/support"
+    }
+  ],
+  "unevaluatedProperties": false
+}

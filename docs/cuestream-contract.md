@@ -19,6 +19,7 @@ mention ids, file names, issue numbers or tool names.
 | Stage server (screens) | `backend/stage/director.py` | `:8122` |
 | Pictures (ComfyUI, NVFP4 FLUX.2-klein-4B) | `backend/stage/painter.py` is its client | `127.0.0.1:8188` |
 | Pictures to living vectors (SAM 3.1) | `tools/stage/vectors/server.py`, `backend/stage/vectors.py` client | `127.0.0.1:8192` |
+| A thing in a picture to 3D (a second ComfyUI, Pixal3D, GPU 1) | `backend/stage/solids.py` is its client, `tools/solids/` | `127.0.0.1:8189` |
 | Song model (`acemusic` CLI), speech `:18765`, transcription `:8130`, language models `127.0.0.1:10100/v1` | | |
 
 Both servers require the token in `~/.config/velody/gateway.token` (`?token=`). Being on the tailnet is not enough.
@@ -36,27 +37,7 @@ The app shows `http://<host>:8122/?app=1&device=<device>&token=<token>` in a ful
 own clock, gear, ask box. Native keeps only: clock and battery, gear and settings, permission notice, update notice, and the
 native orb until the page has said `ready` (then a cross-fade; back to the native orb when the page is lost).
 
-Page -> app, by `androidx.webkit` WebMessageListener named `velodyNative`, allowed only for the stage origin and main frame;
-each message is a JSON string:
-
-- `{"type":"ready"}` first frame drawn
-- `{"type":"tap"}` Velody was tapped, `{"type":"hold"}` Velody was pressed for 450 ms (for apps up to 1.1.6; later ones hear a hold themselves, anywhere on the screen, and take the touch from the page while the microphone is muted)
-- `{"type":"say","text":str}` the boss touched something that speaks for him (a follow-up, a choice)
-- `{"type":"answer","id":str,"answer":str}` the boss touched a button of the question with that `id`; the app sends it on as `answer`, never as speech
-- `{"type":"music","action":"pause"|"resume"|"next"|"stop"}`
-- `{"type":"video","playing":bool}` a video with sound started or stopped on the page
-- `{"type":"ink","color":"#rrggbb"}` the colour the native clock and gear take on
-
-App -> page, by `window.velody.receive(obj)`:
-
-- `{"type":"voice","state":"idle"|"listening"|"thinking"|"speaking","mode":"idle"|"tap"|"continuous","mic":0..1,"voice":0..1,"micWave":[32],"voiceWave":[32]}` about 30 times a second while anything moves
-- `{"type":"heard","text":str,"seq":int}` the boss's words, corrected in place while seq stays the same
-- `{"type":"question","id":str,"text":str,"buttons":[{"label":str,"answer":str}]}` a question waits for the boss (#86); the page keeps it above whatever the screen shows until
-  `{"type":"question","id":str,"done":true}`. A button's touch is `{"type":"answer",...}` to the app. Until the page is ready the app shows the question itself
-- `{"type":"music","id":str,"position":ms,"playing":bool}` about 4 times a second, `"id":""` when no song is loaded; the page interpolates. The app plays all
-  music natively; the page never plays a song itself when `app=1`
-- `{"type":"link","online":bool}`, `{"type":"visible","on":bool}`
-- `window.velody.back()` returns true when the page used the back gesture
+The messages of this line are in `backend/contracts/page-app` (schemas, examples and README). No message is listed here.
 
 A cue may contain `<button data-say="words">...</button>`: touching it says these words for the boss. The model that writes them has read web pages, so such
 words only ask and show. What approves, changes or orders something is asked with `session.ask` (below), and only the buttons of that question or, for what is harmless, the boss's
@@ -90,6 +71,10 @@ always enough for the thing it was shown for. A finished change (6 h) or a new v
 - Only his touch in the settings begins a sign-in or switches something on there: the page cannot send these messages, and the mind has no action for them; his words go through the template `allow`. What proves
   the sign-in stays in the gateway (`backend/microsoft.py`); its `state` counts once, for 15 min, and only from the phone that began. The code is held in memory by a phone whose line is away, and written nowhere;
   tokens never leave the workstation
+- Navigation (#349): gateway -> phone `{"type":"navigation","on":bool}`. While on, the phone sends `location` about once a second, with `speed` and `heading` where the fix
+  has them, from a foreground service of type location so that it goes on behind another app; the microphone is not opened for it. `hello` carries `"navigation":true`
+  (this phone can follow) and `"navigating"`; `location` carries `"car":true` while the phone is connected to a car, and is sent again when that changes; a phone that still follows a way the gateway does not know is told `on:false`. phone -> gateway `{"type":"navigation","on":false}`:
+  he has ended it from the notification
 - `user_text` carries `"seq"`: a correction of the same words keeps its number, and so does the whole sentence that takes the place of its first half
 - `hello` and `set_mode` carry `"aecho": bool`: whether the phone cancels Velody's own voice with its playback reference
   (the call audio mode's echo canceller, fed by her voice track; #90). With it the gateway drops nothing by timing. Without it the gateway drops
@@ -172,6 +157,12 @@ gateway -> stage
   Several `show` close together are answered side by side (child Velodys), not one after the other.
   `private`: it may hold what stands in his files. It is drawn, but not kept as what a later look-up starts from.
   `guests`: other people see it (#177), so the log of his work is not looked at.
+- `{"type":"navigation","device":str, ...}` the way he is on (`backend/navigation.py`), one of: `"route":{"line":[[lon,lat]],"to":{"name","lat","lon"},"walk":bool,"length":m,"seconds":s,"steps":[{"at":m,"icon","label","road","point":[lon,lat]}]}`;
+  `"at":{"lat","lon","heading","along":m,"left_m","left_s","step":int,"to_step":m}`, about once a second; `"arrived":{"name"}`; `"off":true`. The stage passes it to the phone's page alone
+  (`stage/web/nav.js`), gives a page that comes back the route with the last `at`, and takes the way down when the gateway's line is gone; `stage_is_back` draws it again.
+  The page's end button is `{"type":"support","do":"nav_stop"}`, its switch between car and feet `{"type":"support","do":"nav_mode","value":"walk"|"drive"}`.
+  While on a way and in front, the phone sends the back camera on `ws://…:8122/eyes?device=&token=` (binary: 4 bytes big-endian header length, JSON `{"focal","turn"}`, JPEG; the newest only is
+  read). `stage/eyes.py` has `tools/eyes` (127.0.0.1:8132) look at it and tells the page `{"type":"navigation","scene":{objects,lanes,thumb}}` or `{"scene":{"away":true}}`; nothing of it is kept. The map's streets come through the stage at `/ofm/...` (`stage/basemap.py`, OpenFreeMap), so the page loads nothing foreign
 - `{"type":"facts","id":str,"data":obj,"private":bool}` more true data for a moment that is already on screen: it transforms, it does not restart
 - `{"type":"perform","device":str,"track":Track}` stage this song (native playback starts by itself; the page follows its clock)
 - `{"type":"prepare","device":str,"track":Track}` get the next song's performance ready

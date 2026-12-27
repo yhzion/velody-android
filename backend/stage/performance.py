@@ -11,9 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import functools
 import hashlib
-import html
 import json
 import logging
 import time
@@ -278,9 +276,9 @@ class Performance:
         await self._tell_all()
 
     async def _color(self) -> None:
-        """The colours of the release, as soon as they are known: what is not built yet stands in them."""
+        """The colours and the hand of the song, as soon as they are known: what is not built yet stands in them, also without a sheet."""
         await self.concept.seen.wait()
-        if self.concept.sheet and self.scenes:
+        if self.scenes:
             self._lay()
             await self._tell_all()
 

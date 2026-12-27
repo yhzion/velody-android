@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -24,6 +25,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from context_monitor import COMPACT_INTERVAL_S, ContextMonitor
+
+log = logging.getLogger("velody.rex")
 
 MAX_TIMELINE_EVENTS = 2000
 MAX_DOC_CHARS = 3000
@@ -89,7 +92,7 @@ def _parse_ts(value: Any) -> int:
         return number // 1000 if number > 1_000_000_000_000 else number
     try:
         return int(datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp())
-    except Exception:
+    except (ValueError, OverflowError, OSError):  # no time, or one no clock has
         return 0
 
 
@@ -102,7 +105,7 @@ def _parse_ms_ts(value: Any) -> int:
 def _read_json(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
+    except (OSError, ValueError):
         return None
 
 
@@ -149,7 +152,7 @@ def _default_rex(argv: list[str]) -> str:
     env["NO_COLOR"] = "1"
     try:
         proc = subprocess.run(
-            [rex_bin, *argv], capture_output=True, text=True, timeout=REX_TIMEOUT_S, env=env
+            [rex_bin, *argv], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=REX_TIMEOUT_S, env=env
         )
     except FileNotFoundError as exc:
         raise RuntimeError(f"rex CLI not found: {rex_bin}") from exc
@@ -351,8 +354,8 @@ class RexObserver:
                         owner_pid = int(owner.get("pid"))
                     except (TypeError, ValueError):
                         owner_pid = None
-        except Exception:
-            pass
+        except Exception as exc:
+            log.info("a pane without its title: %s", type(exc).__name__)
         try:
             out = self._rex_json(["block", "call", "-s", session_id, "-b", block_id, "program_status", "{}"])
             if isinstance(out, dict):
@@ -367,8 +370,8 @@ class RexObserver:
                             owner_pid = int(owner.get("pid"))
                         except (TypeError, ValueError):
                             pass
-        except Exception:
-            pass
+        except Exception as exc:
+            log.info("a pane without its state: %s", type(exc).__name__)
 
         flow_state = None
         if owner_pid:
@@ -420,7 +423,8 @@ class RexObserver:
                 continue
             try:
                 block_data = self._rex_json(["block", "ls", "-s", sid, "--json"])
-            except Exception:
+            except Exception as exc:
+                log.info("a tab without its panes: %s", type(exc).__name__)
                 block_data = None
             blocks = block_data.get("blocks") if isinstance(block_data, dict) else None
             if not isinstance(blocks, list):

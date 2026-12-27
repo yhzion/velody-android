@@ -1,7 +1,9 @@
 """Whether something may be done that the boss has to want.
 
 What cannot be undone is done by a button only (``button_only``): applying or sending back a change of the app, a new version, and an
-order to a tab that is not known to be harmless. No words carry it out; there is no path from here to it (``Actions.by_button``).
+order to a tab that is not known to be harmless. No yes in words carries it out (``Actions.by_button``). The one exception is her name
+with "승인" (``approves_aloud``), which the boss asked for on 2026-12-26: the gateway takes it for a press of the first button of the
+question on the screen.
 
 An order whose every act is harmless leaves on his own words when every part of it is known (``known``): a finished form of telling or
 doing, a tab by a name that exists now, harmless acts, and no word besides that is not known either. Otherwise it is put to him, and a
@@ -287,12 +289,26 @@ def wonders(words: str) -> bool:
     return asks(words) or _WONDERS_RE.search(words) is not None
 
 
-_HELD_BACK_RE = re.compile(r"(?:지\s?마(?:라|세요|요)?|필요\s?없(?:어요?|는데|겠다)|[줘래]\s*말고|수\s?있(?:어|나|니|어요|나요)|모르겠(?:어요?|네|다))[\s.,!?]*$")
+_HELD_BACK_RE = re.compile(r"(?:지\s?마(?:라|세요|요)?|필요\s?없(?:어요?|는데|겠다)|[줘래]\s*말고|수\s?있(?:어|나|니|어요|나요)|모르겠(?:어요?|네|다)|취소\s?해(?:\s?줘|\s?주세요)?)[\s.,!?]*$")
+_LATER_RE = re.compile(r"(?:^|\s)(?:내일|이따가?|나중에|다음에)(?:\s*(?:다시|할게|하자|할래|해|해\s?줘))?요?[\s.,!?]*$")
+_NOT_NOW_RE = re.compile(r"\s*(?:나중에|다음에|이따가?)\s+([가-힣]+)")
+_PLEASE_RE = re.compile(r"[가-힣]*(?:줘요?|주세요|줄래요?)")
+_DO_IT_RE = re.compile(r"[가-힣]*(?:지워|비워|없애|꺼|켜|돌려|보내|열어|닫아|옮겨|바꿔|해|해라|해봐)")
 
 
 def held_back(words: str) -> bool:
-    """Whether he takes a wish back or weighs it, in any part of what he says: "하지 마", "근데 괜찮을까", "할 수 있어"."""
-    return words.rstrip(" .,!?").endswith("말고") or any(wonders(part) or _HELD_BACK_RE.search(part) for part in [words, *parts(words)])
+    """Whether he takes a wish back, puts it off or weighs it, in any part of what he says: "하지 마", "취소", "나중에", "근데 괜찮을까", "할 수 있어"."""
+    put_off = _NOT_NOW_RE.match(words)
+    if put_off and (ord(put_off[1][-1]) - 0xAC00) % 28 != 8:  # "나중에 글씨 키워 줘", not "나중에 볼 글을 모아 줘"
+        return True
+    return words.rstrip(" .,!?").endswith("말고") or phrases.takes_back(words) or any(
+        wonders(part) or _HELD_BACK_RE.search(part) or refuses(part) or _LATER_RE.search(part) for part in [words, *parts(words)])
+
+
+def several(words: str) -> bool:
+    """Whether he orders more than one thing in one breath, with or without a pause: "글씨 키워 줘 다운로드 폴더 지워"."""
+    said = [word.strip(".,!?") for word in words.split()]
+    return sum(_PLEASE_RE.fullmatch(word) is not None or n == len(said) - 1 and _DO_IT_RE.fullmatch(word) is not None for n, word in enumerate(said)) > 1
 
 
 _MORE_RE = re.compile(r"[\s,.]+(?:그리고|또)\s")
@@ -321,6 +337,22 @@ def refuses(words: str) -> bool:
     """Whether all he says is a no."""
     rest = _all_of_it(words)
     return bool(rest) and set(rest) <= _NOS and rest != ["해"]
+
+
+# Her name has to be in it: "승인" alone is said by people who are there, in films, and by her when she asks.
+APPROVAL = "벨로디, 승인"
+_APPROVES = {"승인", "승인해", "승인해줘"}
+
+
+def approves_aloud(words: str) -> bool:
+    """Whether all he says is ``APPROVAL``: her name and "승인", and no question."""
+    said = unicodedata.normalize("NFC", words)
+    return phrases.called(said) and not said.rstrip().endswith("?") and phrases.normalize(phrases.without_call(said)) in _APPROVES
+
+
+def quotes_approval(text: str) -> bool:
+    """Whether ``text``, read aloud, could be heard as ``APPROVAL``."""
+    return phrases.normalize(APPROVAL) in phrases.normalize(text)
 
 
 # ------------------------------------------------------------ whose order it is

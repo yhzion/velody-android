@@ -1,0 +1,6 @@
+{
+  "type": "records",
+  "do": "forget",
+  "forgotten": true,
+  "value": "made-up-value"
+}

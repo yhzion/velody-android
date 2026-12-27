@@ -8,7 +8,6 @@ import asyncio
 import sys
 import time
 import wave
-from pathlib import Path
 
 import numpy as np
 
@@ -34,10 +33,11 @@ async def main():
     voiced = total = 0
     i = 0
     end = time.time() + secs
-    while len(audio) < int(secs * SAMPLE_RATE) + FRAME_SAMPLES:  # Haru must be driven for the whole run: repeat the speech
-        audio = np.concatenate([audio, audio])
+    said = audio
+    while len(said) < int(secs * SAMPLE_RATE) + FRAME_SAMPLES:  # Haru must be driven for the whole run: repeat the speech
+        said = np.concatenate([said, said])
     while time.time() < end:
-        frame = audio[(i * FRAME_SAMPLES) % len(audio):((i * FRAME_SAMPLES) % len(audio)) + FRAME_SAMPLES]
+        frame = said[(i * FRAME_SAMPLES) % len(said):((i * FRAME_SAMPLES) % len(said)) + FRAME_SAMPLES]
         i += 1
         out = await asyncio.wait_for(session.step(frame), 20)
         total += 1

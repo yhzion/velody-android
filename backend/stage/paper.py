@@ -80,7 +80,7 @@ def _drawn(path: Path, kind: str, what: str) -> dict:
         making = Path(tempfile.mkdtemp(dir=SHOWN, prefix=".making-"))
         try:
             if kind == ".pdf":
-                subprocess.run(["pdftoppm", "-jpeg", "-scale-to-x", str(WIDTH), "-scale-to-y", "-1", "-l", str(PAGES + 1), str(path), str(making / "p")],
+                subprocess.run(["pdftoppm", "-jpeg", "-scale-to-x", str(WIDTH), "-scale-to-y", "-1", "-l", str(PAGES + 1), str(path), str(making / "p")], stdin=subprocess.DEVNULL,
                                check=True, capture_output=True, timeout=60)
             else:
                 shutil.copyfile(path, making / f"doc{kind}")

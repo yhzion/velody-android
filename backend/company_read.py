@@ -475,4 +475,4 @@ if __name__ == "__main__":
         print(f"회사 일정을 읽었습니다. 오늘부터 이레 동안 {len(events(today, today + timedelta(days=7)))}개입니다.")
     except Unread as exc:
         print(f"읽지 못했습니다. {exc}.")
-        raise SystemExit(1)
+        raise SystemExit(1) from None

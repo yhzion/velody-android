@@ -1,0 +1,6 @@
+{"guards": "Without the right token the gateway opens no line, while health and an unknown path are answered without one.", "line": "phone",
+ "links": {"none": {"line": "phone", "token": false, "status": 401},
+           "wrong": {"line": "phone", "token": "not-the-token", "status": 401},
+           "health": {"line": "phone", "token": false, "path": "/health", "status": 200},
+           "nope": {"line": "phone", "token": false, "path": "/nope", "status": 404}},
+ "steps": []}

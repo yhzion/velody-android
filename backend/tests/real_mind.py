@@ -204,13 +204,13 @@ class Timed(FakeSession):
         return await super().report(text, again)
 
 
-async def one(text, music_playing=False, working=(), talk=(), songs=None, context=None, found={"web": "자료"}):
+async def one(text, music_playing=False, working=(), talk=(), songs=None, context=None, found={"web": "자료"}):  # noqa: B006  it is only read
     """``found``: what the search for facts brings; empty for nothing."""
     done = []
     agent = FakeAgent(heard=done)
     a = actions.Actions(SimpleNamespace(memory=FakeMemory(), recall=None), roles=Real(songs=SNOW, named="스노우맨" in text), weather=FakeWeather(), stage=FakeStage(found), music=songs or FakeMusic(),
                         agent=agent, devloop=FakeDevLoop())
-    a.watch_dev = lambda device: None
+    a.watch_dev = lambda: None
     a.spoken_to = []
 
     async def speak_to(session, turn):
@@ -541,7 +541,7 @@ async def in_the_room(words, holds=False, cold=False):
     deps = voice_gateway.Deps(haru_factory=Away, reference_wav=lambda: b"", transcribe=transcribe, match_wake=phrases.match_wake, match_stop=phrases.match_stop, strip_wake=phrases.strip_wake,
                               synthesize=synthesize, is_check=phrases.needs_checking, for_her=side_talk.ask_ear)
     a = actions.Actions(SimpleNamespace(memory=FakeMemory(), recall=None, synthesize=synthesize), roles=Real(songs=SNOW), weather=FakeWeather(), stage=FakeStage({"web": "자료"}), music=FakeMusic(), agent=FakeAgent(), devloop=FakeDevLoop())
-    a.watch_dev = lambda device: None
+    a.watch_dev = lambda: None
 
     async def on_user_text(session, text):
         read.append(text)

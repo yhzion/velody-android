@@ -1,0 +1,1 @@
+{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"Binary frame descriptor","type":"object","required":["encoding","sample_rate","channels"],"properties":{"encoding":{"enum":["pcm_s16le"]},"sample_rate":{"const":24000},"channels":{"const":1}},"additionalProperties":false}

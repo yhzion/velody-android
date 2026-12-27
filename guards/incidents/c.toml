@@ -1,0 +1,226 @@
+[[incident]]
+fixed = "1.1.3"
+says = "처음 듣는 노래는 말을 마친 뒤 약 15초에서 11초로"
+cause = "a song was fetched only after the model had written its whole pick and the lyrics had been looked for, so 15 s passed from his words to the sound; the likely first song is now fetched while the pick is still being written (02a9f6b)"
+kind = "slow"
+guards = ["test:test_actions.SoonerTest.test_the_likely_song_is_fetched_before_the_model_has_written_a_single_one"]
+[incident.replant]
+file = "backend/actions.py"
+old = '''            self.spawn(self._fetch_early(likely["id"]))'''
+new = '''            pass'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "무엇을 들을지 말하지 않으면"
+cause = "'노래 틀어 줘' names no song, but the model said that he had named one and a song nobody knew began to play; words that name nothing are now proposed whatever the model says (02a9f6b)"
+kind = "meaning"
+guards = ["test:test_actions.SoonerTest.test_what_he_has_not_named_is_proposed_whatever_the_model_says"]
+[incident.replant]
+file = "backend/actions.py"
+old = '''            return _ANY_SONG_RE.fullmatch(text) is None or _ANY_SONG_RE.fullmatch(query) is None and _norm(_bare(song["title"])) in talk'''
+new = '''            return True'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "받은 소리를 다른 형식으로 바꾸지 않고"
+cause = "yt-dlp was not told which format to take and turned every download into m4a, which cost 4 to 6 s a song; the format is now taken as it comes (58d76fd)"
+kind = "slow"
+guards = ["test:test_music.PrepareTest.test_downloads_and_converts_to_m4a"]
+[incident.replant]
+file = "backend/music.py"
+old = '''FORMAT = "bestaudio[ext=m4a]/bestaudio"'''
+new = '''FORMAT = "bestaudio/best"'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "Bunker Flash 모델로 바꾼 뒤"
+cause = "Bunker Flash asked with reasoning effort low thinks for up to 7 s before its first word, and the mind asked every turn that way; the first look now asks with effort none and only the second look thinks (a795c3e)"
+kind = "slow"
+guards = ["test:test_roles.StreamTest.test_the_eager_model_thinks_only_where_it_is_asked_to"]
+[incident.replant]
+file = "backend/roles.py"
+old = '''if slot == "mind" and entry["model"] == EAGER and entry.get("reasoning_effort") == "low":'''
+new = '''if slot == "mind" and entry["model"] == EAGER and entry.get("reasoning_effort") == "never":'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "전날부터 기다리던 다른 앱 변경"
+cause = "the agent's report ended with a question ('고칠까요?') that had no button of its own, so his '응' went to the oldest change of the app that was waiting and approved it; the question now has its own button that goes to the agent (a00c28a)"
+kind = "consent"
+guards = ["test:test_actions.AgentAsksTest.test_a_yes_to_the_agent_s_question_is_for_the_agent"]
+[incident.replant]
+file = "backend/actions.py"
+old = '''            await self.agent_asks(session, last, moment, job)'''
+new = '''            pass'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "이미 닫은 탭을 보스의 결정을"
+cause = "a tab that Rex no longer lists stayed in the table of tabs, so the work report still named it as waiting for him; the report now lists only tabs that are not closed (cae62d5)"
+kind = "lost-state"
+guards = ["test:test_rex_observer.RexObserverTest.test_a_closed_tab_no_longer_waits_for_the_boss"]
+[incident.replant]
+file = "backend/rex_observer.py"
+old = '''                " FROM rex_tabs WHERE status != 'closed'"'''
+new = '''                " FROM rex_tabs"'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "맡아 하던 일이 중간에 사라지던"
+cause = "the agent ran in the service of the gateway and was killed with its work at every restart of the gateway; it now runs as a unit of the user's systemd of its own (cae62d5)"
+kind = "lost-state"
+guards = ["test:test_agent_jobs.LaunchTest.test_a_run_is_a_unit_of_the_users_systemd_and_no_child_of_the_gateway"]
+[incident.replant]
+file = "backend/agent_jobs.py"
+old = '''"systemd-run", "--user", "--collect", "--quiet", "--unit", job.unit,'''
+new = '''"nohup",'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "한 장면에 4개, 모두 합쳐 7개"
+cause = "the browser painted whole layers anew sixty times a second because nothing told it which parts of a style sheet are moved by the music, and the fold flickered; the page also kept the painted ornaments to 4 a cue and 7 in all, which went with the painted worlds in 6be41ac (b0de1a8)"
+kind = "slow"
+guards = ["test:test_stage_smooth.SmoothTest.test_the_page_keeps_within_what_a_phone_can_carry"]
+[incident.replant]
+file = "backend/stage/web/stage.js"
+old = '''        steady(r.style);'''
+new = ''''''
+
+[[incident]]
+fixed = "1.1.3"
+says = "끊김 없는 화면이 효과보다 먼저입니다"
+cause = "the page never gave anything up when frames came late, so the fold stuttered while every effect went on; pace.js takes something away in a fixed order within half a second of overload (d0a78d3)"
+kind = "slow"
+guards = ["test:test_stage_smooth.SmoothTest.test_the_page_keeps_within_what_a_phone_can_carry"]
+[incident.replant]
+file = "backend/stage/web/pace.js"
+old = '''if (ts >= this.deaf && n >= 2 && (most'''
+new = '''if (ts >= this.deaf && n >= 2000 && (most'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "화면 전체를 다시 찍어"
+cause = "every new line or effect made the page draw the whole screen into an image to see whether the words stand out, 50 to 370 ms on the main thread; in a song the words now carry the ground's colour and the page never looks (d0a78d3)"
+kind = "slow"
+guards = ["test:test_stage_smooth.SmoothTest.test_the_page_keeps_within_what_a_phone_can_carry"]
+[incident.replant]
+file = "backend/stage/web/stage.js"
+old = '''  if (!cues.size || looking || blind() || wall() < grounded) return;'''
+new = '''  if (!cues.size || looking || wall() < grounded) return;'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "박자에 맞춰 커졌다 작아지는 그림을 매 프레임 새로 그리지 않고 한 번만 그려서 움직입니다."
+cause = "what the music moves was drawn anew in every frame, because nothing told the browser that it moves; transform, translate, scale and rotate that read a signal now get will-change: transform (b0de1a8)"
+kind = "slow"
+guards = ["test:test_stage_smooth.SmoothTest.test_the_page_keeps_within_what_a_phone_can_carry"]
+[incident.replant]
+file = "backend/stage/web/stage.js"
+old = '''  if (MOVES.some((p) => style.getPropertyValue(p).includes('var(--'))) style.setProperty('will-change', 'transform');'''
+new = ''''''
+
+[[incident]]
+fixed = "1.1.3"
+says = "통화용 마이크로 듣고 있었습니다"
+cause = "a Bluetooth loudspeaker offers a hands-free link and the conversation took it, so Velody listened with the loudspeaker's own microphone beside the music and the call audio mode took the music off it; now only a device that says it is worn or built into a car is talked through, and one that says nothing counts as a loudspeaker (b0de1a8)"
+kind = "sound"
+guards = ["app:DuplexAudioTest.aBluetoothLoudspeakerKeepsTheMusicAndThePhoneListensWithItsOwnMicrophone", "app:DuplexAudioTest.aBluetoothDeviceThatDoesNotSayWhatItIsIsTakenForALoudspeaker"]
+[incident.replant]
+file = "app/src/main/java/io/github/yhzion/velody/voice/AudioRoute.kt"
+old = '''AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> bluetoothClass in HEADSET_CLASSES'''
+new = '''AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> true'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "스피커에서 나온 벨로디 목소리를 보스의 말로 여기지 않습니다"
+cause = "with a loudspeaker and no echo canceller the microphone carries her own voice, and it went to the gateway as if he had spoken; while her voice can sound in the room the phone now sends silence in its place (b0de1a8)"
+kind = "sound"
+guards = ["app:DuplexAudioTest.herVoiceFromALoudspeakerDoesNotReachTheGatewayAndHisVoiceBeforeAndAfterDoes"]
+[incident.replant]
+file = "app/src/main/java/io/github/yhzion/velody/voice/Uplink.kt"
+old = '''        if (open && herVoice) {'''
+new = '''        if (open && herVoice && music < 0f) {'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "노래보다 뚜렷하게 큰 말만"
+cause = "everything the microphone heard went to the gateway while a song played, and steady music never lets the quiet come in which the gateway finds the end of a sentence; over music only what stands out from it passes now, and his speaking lowers the song again (b0de1a8)"
+kind = "sound"
+guards = ["app:UplinkTest.steady music from a loudspeaker does not reach the gateway but his words over it do"]
+[incident.replant]
+file = "app/src/main/java/io/github/yhzion/velody/voice/Uplink.kt"
+old = '''        if (music == 0f) {'''
+new = '''        if (music == 0f || open) {'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "스피커를 끄거나 헤드셋을 쓰거나 전화가 오면"
+cause = "the microphone and the sound were chosen once when the conversation opened; the phone now listens to the audio devices that come and go and chooses again within the conversation (b0de1a8)"
+kind = "sound"
+guards = ["app:DuplexAudioTest.aLoudspeakerSwitchedOffDuringAConversationLeavesItToThePhoneAndItsCanceller", "app:DuplexAudioTest.aHeadsetPutOnDuringAConversationTakesOverFromTheLoudspeaker"]
+[incident.replant]
+file = "app/src/main/java/io/github/yhzion/velody/voice/DuplexAudio.kt"
+old = '''            audioManager.registerAudioDeviceCallback(outputs, thread.handler)'''
+new = ''''''
+
+[[incident]]
+fixed = "1.1.3"
+says = "구슬을 누를 때 노래 화면이 잠깐 멈추던"
+cause = "opening the call streams, changing the route and closing them ran on the main thread, took up to 463 ms there and stopped the page that is drawn through it; all of it runs on one thread of its own now (a795c3e)"
+kind = "slow"
+guards = ["app:AudioOffMainThreadTest.nothingTheMainThreadDoesCallsTheAudioSystem", "app:AudioOffMainThreadTest.theOrbAnswersWhileTheAudioSystemIsStillBusy"]
+[incident.replant]
+file = "app/src/main/java/io/github/yhzion/velody/voice/AudioThread.kt"
+old = '''        if (Looper.myLooper() == looper) block() else handler.post(block)'''
+new = '''        block()'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "드물게 벨로디가 듣지 못하거나"
+cause = "the capture and playback threads were started before the field that names them was set, and a thread that checks that it is the session's own thread ended at once when it was quicker; they are named before they start (a795c3e)"
+kind = "order"
+guards = ["check:threads"]
+[incident.replant]
+file = "app/src/main/java/io/github/yhzion/velody/voice/DuplexAudio.kt"
+old = '''            Thread({ audioThread("velody-playback") { playbackLoop() } }, "velody-playback").also { playbackThread = it }.start()'''
+new = '''            playbackThread =
+                Thread({ audioThread("velody-playback") { playbackLoop() } }, "velody-playback").apply { start() }'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "구슬을 누르거나 길게 누르거나 부르면 노래가 곧바로 15%로"
+cause = "the song went down only when her voice sounded or he was heard, so the first words of a turn were spoken over full music; it goes to 15 % the moment the orb is pressed, held or her name is heard, and comes back 1 s after the turn (b0de1a8)"
+kind = "sound"
+guards = ["app:VoiceControllerTest.theMusicGoesDownTheMomentHeHoldsTheScreenAndComesBackASecondAfterTheTurn"]
+[incident.replant]
+file = "app/src/main/java/io/github/yhzion/velody/voice/MusicPlayer.kt"
+old = '''        private const val TURN_VOLUME = 0.15f'''
+new = '''        private const val TURN_VOLUME = 1f'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "아무 일도 없이 멈춰 있던 시간"
+cause = "while nobody sang, the picture of a song stood still for seconds; Performance._fill_silence moved her every few bars and the compositor let the world drift (5d5980a), and all of that went with the painted worlds when the song became one take through one space (6be41ac)"
+kind = "picture"
+unguarded = "how a quiet moment of a song looks cannot be measured from outside, and the code that filled it is gone for good: the one-take space has its own camera and its own place for her while nobody sings"
+
+[[incident]]
+fixed = "1.1.3"
+says = "가사 뒤에 생기던 어두운 얼룩"
+cause = "the shade behind a sung line was a round gradient that ended beside the words and showed as a stain; it became a band over the full width that fades out softly (5d5980a); the painted worlds and their shade went in 6be41ac"
+kind = "picture"
+unguarded = "how a shade looks is no measure the tests have, and the code that drew it is gone for good with the painted worlds (6be41ac)"
+
+[[incident]]
+fixed = "1.1.3"
+says = "사진과 그림에 붙던 짧은 글"
+cause = "the beats of a song laid a short caption over its photos and pictures, which lay under the lyrics and could not be read; the captions were taken out (5d5980a), and with the painted worlds that carried them they are gone for good (6be41ac)"
+kind = "layout"
+unguarded = "the code that laid the captions is gone for good with the painted worlds (6be41ac); nothing of a song's space has a caption"
+
+[[incident]]
+fixed = "1.1.3"
+says = "장면이 그려질 차례를 오래 기다리다"
+cause = "scenes of a song waited for a free stream to an Anthropic model (6 at a time) and two spare models never answered, so scenes came late; the stream limit was raised to 16 and the spare models were changed (74c9e9b)"
+kind = "outside"
+unguarded = "how many streams a provider serves at full speed and which spare models answer are measured against the live providers; no test without them can know, and the painted scenes it was about are gone (6be41ac)"

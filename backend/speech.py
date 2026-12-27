@@ -21,7 +21,7 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from difflib import SequenceMatcher
@@ -355,6 +355,7 @@ class Monologue:
 
     def __init__(self, haru):
         self.haru = haru
+        # guard: no-bound: whoever fills it waits while there are AHEAD of them
         self.frames: deque[tuple[np.ndarray, bool, int]] = deque()  # the sound, whether it is voice, and how long the text was then
         self.text = ""
         self.over = False

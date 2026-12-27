@@ -10,6 +10,7 @@ from unittest import mock
 from test_stage_late_lyrics import LENGTH, LateCase, checked, settle, until
 
 import director
+import foresight
 import model_choice
 import models
 import performance
@@ -158,9 +159,10 @@ class LooksTest(WishCase):
     def test_a_wish_for_the_looks_reaches_whoever_describes_the_space(self) -> None:
         async def story(session, page):
             await self.begin(session)
+            await until(self.described)
             self.assertNotIn("파란 바다", self.described()[-1])
             performance.wish(session, {"text": "배경은 파란 바다로"})
-            await settle()
+            await until(lambda: "파란 바다" in self.described()[-1])
             self.assertIn("배경은 파란 바다로", self.described()[-1])
         self.play(story)
 
@@ -281,6 +283,22 @@ class ClearTest(WishCase):
             await self.begin(session)
             await self.ask_to_clear(session, False)
             self.assertEqual((page.got[-1]["type"], session.board, session.play), ("clear", {}, None))
+        self.play(story)
+
+    def test_a_song_that_begins_while_the_screen_is_cleared_is_not_covered_by_her_world(self) -> None:
+        """2026-12-24: he cleared the screen and asked for a song at once; her resting world was drawn over its stage."""
+        async def story(session, page):
+            world = foresight.World("k", "a", 0.0, 0.0, ['<cue id="world" layer="back" place="full"><div></div></cue>'])
+            session.world = lambda: world
+            away = session.table.away
+
+            async def meanwhile(*a, **k):
+                session.perform(self.song("second"))
+                return await away(*a, **k)
+            session.table.away = meanwhile
+            await session.clear()
+            await settle()
+            self.assertEqual([m for m in page.got if m.get("stream") == "rest"], [])
         self.play(story)
 
     def test_nothing_that_was_on_its_way_comes_after_it(self) -> None:

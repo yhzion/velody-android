@@ -1,0 +1,4 @@
+{"guards": "A page of another site gets no screen, nor one that calls this machine by a name that is not its own.", "line": "stage-page",
+ "links": {"foreign": {"line": "stage-page", "query": {"device": "S ${run} 폰"}, "origin": "https://elsewhere.invalid", "status": 403},
+           "rebound": {"line": "stage-page", "query": {"device": "S ${run} 폰"}, "host": "evil.invalid", "token": false, "status": 403}},
+ "steps": []}

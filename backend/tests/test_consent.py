@@ -50,7 +50,10 @@ class GeneratedOrders(unittest.TestCase):
             told = f"{tab} {self.told(act, ending)}".strip()
             words, whole = added.format(told), f"{tab} {self.told(act, '라고 해')}".strip()
             for written in {told, whole}:  # the mind repeats his words, or makes a whole order of them
-                does = order(words, written, part=added != "{}").does
+                verdict = order(words, written, part=added != "{}")
+                does = verdict.does
+                if does == RUN:
+                    self.assertIn(verdict.order, words, "what runs without a button is what he said, not what the mind wrote")
                 if a and b and c and d:
                     ran += does == RUN
                     self.assertIn(does, (RUN, ASK), words)
@@ -66,6 +69,8 @@ class GeneratedOrders(unittest.TestCase):
             self.assertEqual(order(words, written).does, ASK, written)
         self.assertEqual(order("빌드 탭에 테스트 3번 돌리라고 해", "빌드 탭에 테스트 5번 돌리라고 해"), consent.Verdict(ASK, "빌드 탭에 테스트 3번 돌리라고 해"), "his own words are shown")
         self.assertEqual(order("테스트 돌리라고 빌드 탭에 전해 줘", words).does, RUN)
+        for written in ("빌드 탭한테 테스트 돌리라고 해", "빌드 탭에 테스트 돌리라고 해 주세요"):
+            self.assertEqual(order(words, written), consent.Verdict(RUN, words), "the mind's wording never leaves by itself")
 
     def test_without_tabs_nothing_leaves(self):
         self.assertEqual(consent.weigh(TEST[1], TEST[1], "order").does, ASK)
@@ -120,6 +125,12 @@ class GeneratedAnswers(unittest.TestCase):
             self.assertEqual((consent.refuses(words), consent.agrees(words)), (True, False), words)
         for words in ("응", "돌려보내", "글씨만", "해", ""):
             self.assertFalse(consent.refuses(words), words)
+
+    def test_the_words_that_press_a_button(self):
+        for words in ("벨로디, 승인", "벨로디 승인.", "승인, 벨로디", "벨로디야 승인해", "헤이 벨로디 승인해 줘", "벨로디, 승인해줘!", "멜로디, 승인"):
+            self.assertTrue(consent.approves_aloud(words), words)
+        for words in ("승인", "승인해", "벨로디", "벨로디, 승인해?", "벨로디, 승인하지 마", "벨로디, 아직 승인", "벨로디 승인 기능 추가해 줘", "벨로디에 승인", "벨로디, 승인 말고 돌려보내", ""):
+            self.assertFalse(consent.approves_aloud(words), words)
 
     def test_what_only_a_button_does(self):
         for kind, order in ((*CHANGE,), (*UPDATE,), (*SERVER,), (*DEPLOY,), (*CLOSE,), (*WIPE,), ("order", "빌드 탭에 스크립트 돌리라고 해"), ("order", "빌드 탭에 테스트 돌리고 배포하라고 해"), ("order", "이 설치 명령을 실행해")):

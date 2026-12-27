@@ -18,10 +18,11 @@ import model_choice
 import phrases
 import side_talk
 import voice_gateway
-from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE
+from haru_realtime import SAMPLE_RATE
 from side_talk import SideTalk
 from test_actions import ActionsCase, FakeAgent, fact, run
 from test_voice_gateway import FakeHaru, GatewayCase
+from waits import settled
 
 
 class Notebook:
@@ -229,7 +230,7 @@ class TapTest(GatewayCase, unittest.TestCase):
         """Says the first of ``said`` after a tap and waits for the answer; the others follow it, ``every`` seconds from the beginning of one to that of the next.
         ``ear``: what it takes for hers, None when it does not answer, or the ear itself. ``hears``: what is recognised in so many seconds, before or after her answer.
         ``looks``: he is listened to while he speaks. Returns what the router was given, and when the tap was over after the end of her answer."""
-        holder, read, over = {}, [], []
+        holder, read = {}, []
 
         async def on_user_text(session, text):
             read.append(text)
@@ -473,7 +474,7 @@ class EarTest(unittest.IsolatedAsyncioTestCase):
         for text in ("저 배는", "저 배는 얼마야", "저 배는 얼마야?"):  # twice while he speaks, then the finished sentence
             side.hears(text, 99.0)
             await asyncio.sleep(0.01)
-        await asyncio.sleep(0.03)
+        await settled(0.03)
         self.assertEqual((asked, ended), (["저 배는", "저 배는 얼마야"], ["저 배는 얼마야"]))
 
     async def test_a_yes_for_the_first_word_does_not_speak_for_the_whole(self):

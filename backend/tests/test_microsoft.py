@@ -33,7 +33,7 @@ import private_read
 import protocol
 import voice_gateway
 from agent_reach import Refused
-from test_actions import ActionsCase, FakeAgent, FakeMemory, fact, run
+from test_actions import ActionsCase, FakeAgent, FakeMemory, run
 from test_company_read import FROM, PLAN, TO, TODAY, WORDS, Played, Told, letter, quiet, today
 
 CLIENT, TENANT, BOSS = "12345678-1234-1234-1234-123456789abc", "company.example", "boss@company.example"
