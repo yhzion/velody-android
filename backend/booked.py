@@ -82,9 +82,9 @@ def read(raw: Any, now: datetime) -> dict:
         clock = start.hour * 60 + start.minute
     repeats = bool(weekdays or monthdays)
     if not repeats and first is None and last is None and clock is None and until is None:
-        if later is None and every is None:
+        if (wait := later or every) is None:
             raise ValueError(NO_TIME)
-        start = now.timestamp() + (later or every) * 60
+        start = now.timestamp() + wait * 60
         if not every:
             return {"once": start}
         return {"anchor": start, "every": every, **({"first": True} if later and later != every else {})}
@@ -93,7 +93,7 @@ def read(raw: Any, now: datetime) -> dict:
     spec = {"date": first.isoformat() if first else "", "end": last.isoformat() if last else "", "days": weekdays, "monthdays": monthdays,
             "time": clock or 0, "until": until, "every": every or 0}
     if not repeats:
-        if first is None and last is None and every is None:  # the next time the clock shows it
+        if first is None and last is None and every is None and clock is not None:  # the next time the clock shows it
             start = datetime.combine(now.date(), datetime.min.time()) + timedelta(minutes=clock)
             return {"once": (start if start > now else start + timedelta(days=1)).timestamp()}
         if first is None:  # hours of one day, and no word which: the one that still has some
@@ -167,9 +167,9 @@ def said(spec: dict, now: datetime) -> str:
         begins = f"{moment(spec['anchor'], now)}부터 " if spec.get("first") and spec["anchor"] > now.timestamp() else ""
         return f"{begins}{_span(spec['every'])}마다"
     words = []
-    first, last = (date.fromisoformat(spec[key]) if spec[key] else None for key in ("date", "end"))
     days, monthdays = spec["days"], spec["monthdays"]
     if days or monthdays:
+        first, last = (date.fromisoformat(spec[key]) if spec[key] else None for key in ("date", "end"))
         if first and first > now.date():
             words.append(f"{_day(first, now.date())}부터")
         if last:
@@ -179,10 +179,9 @@ def said(spec: dict, now: datetime) -> str:
         if days:
             group = next((name for name, of in _GROUPS.items() if list(of) == days), "")
             words.append(("매일" if group == "매일" else f"{group}마다") if group else f"매주 {', '.join(f'{_WEEKDAYS[day]}요일' for day in days)}")
-    elif first == last:
-        words.append(_day(first, now.date()))
     else:
-        words.append(f"{_day(first, now.date())}부터 {_day(last, now.date())}까지 매일")
+        first, last = date.fromisoformat(spec["date"]), date.fromisoformat(spec["end"])  # ``read`` gives both
+        words.append(_day(first, now.date()) if first == last else f"{_day(first, now.date())}부터 {_day(last, now.date())}까지 매일")
     if not spec["every"]:
         words.append(f"{_hour(spec['time'])}에")
     else:

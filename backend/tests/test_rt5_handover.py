@@ -24,7 +24,6 @@ import actions
 import answer
 import navigation
 import consent
-import handover
 import means
 import phrases
 import voice_gateway
@@ -1508,7 +1507,7 @@ class HaruTest(HandoverCase):
             waiting = max(0.0, waiting - (at - last) / FRAME_S) + 1
             most, last = max(most, waiting), at
         self.assertLessEqual(most, 8, "nothing of it is dropped on the phone")
-        first = next(at for at, loud in arrivals if loud)
+        self.assertTrue(any(loud for _, loud in arrivals))
         self.assertGreater(most, 3, "it was withheld, and is sent a little ahead of its playing")
 
     async def test_small_talk_in_a_tap_turn_is_answered_by_her_when_haru_is_silent(self):

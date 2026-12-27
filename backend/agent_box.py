@@ -325,6 +325,7 @@ def main(folder: Path) -> int:
     os.write(writing, no_keyring())
     os.close(writing)
     with open(memory / "prompt.txt", "rb") as prompt, open(memory / "out.part", "wb") as out, open(os.devnull if spec["private"] else folder / "err.txt", "ab") as err:
+        # guard: child-timeout: systemd ends the whole unit after LONGEST_S (agent_jobs.py)
         code = subprocess.run(["bwrap", "--args", str(reading), "--seccomp", str(filtering), "/usr/bin/python3", "/opt/velody/agent_inside.py", *spec["models"]], stdin=prompt, stdout=out, stderr=err, pass_fds=(reading, filtering),
                               env={"PATH": os.environ["PATH"]}).returncode  # the box can read the surroundings of bwrap itself
     broker.shutdown()

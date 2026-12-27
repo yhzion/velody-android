@@ -63,7 +63,7 @@ def voice(lines: list[list[str]], out: Path) -> int:
             duration = round(file.getnframes() / file.getframerate() * 1000)
         part = out.with_suffix(".part.m4a")
         try:
-            subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(spoken), "-af", FILTERS, "-c:a", "aac", "-b:a", "96k", str(part)],
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(spoken), "-af", FILTERS, "-c:a", "aac", "-b:a", "96k", str(part)], stdin=subprocess.DEVNULL,
                            check=True, capture_output=True, timeout=SPEAK_S)
             part.replace(out)
         finally:

@@ -204,7 +204,7 @@ class Timed(FakeSession):
         return await super().report(text, again)
 
 
-async def one(text, music_playing=False, working=(), talk=(), songs=None, context=None, found={"web": "자료"}):
+async def one(text, music_playing=False, working=(), talk=(), songs=None, context=None, found={"web": "자료"}):  # noqa: B006  it is only read
     """``found``: what the search for facts brings; empty for nothing."""
     done = []
     agent = FakeAgent(heard=done)

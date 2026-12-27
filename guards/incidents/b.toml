@@ -1,0 +1,306 @@
+[[incident]]
+fixed = "1.1.3"
+says = "노래가 나오는 동안 화면의 질문에"
+cause = "over a song a spoken no was held to be 'mixed into the music' and not an answer, and decline() left the question on the screen; the order stayed asked for ever (69099d3)"
+kind = "stuck"
+guards = ["test:test_actions.QuestionTest.test_a_no_by_voice_takes_an_order_back"]
+[incident.replant]
+file = "backend/actions.py"
+old = '''        if not approved and question.kind != "change" and not consent.agrees(turn.words):  # over a song, too: a no that was none changes nothing'''
+new = '''        if not approved and question.kind != "change" and heard and not consent.agrees(turn.words):  # over a song, too: a no that was none changes nothing'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "파일 내용은 모두 합쳐 8,000자까지"
+cause = "the question for moving or placing files printed every text whole, so that twenty thousand characters stood under one button (69099d3)"
+kind = "unbounded"
+guards = ["test:test_agent_box.ActsTest.test_a_long_text_is_named_and_not_poured_over_the_question"]
+[incident.replant]
+file = "backend/agent_acts.py"
+old = '''        elif len(file["text"]) > room:'''
+new = '''        elif False:'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "지금 돌고 있는 벨로디 자신의 코드를"
+cause = "a job could place or delete files in the code she runs from; half a change there broke her at once (69099d3)"
+kind = "consent"
+guards = ["test:test_agent_box.ActsTest.test_the_code_she_runs_from_is_not_changed_by_a_job"]
+[incident.replant]
+file = "backend/agent_acts.py"
+old = '''    if HERSELF in (place, *place.parents):  # half a change there breaks her at once, and nobody has tried it'''
+new = '''    if False:  # half a change there breaks her at once, and nobody has tried it'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "노래 제목이나 가수 이름을 잘못 알아들어도"
+cause = "a song he named with a wish ('노래로 틀어 줘', two songs of one name) was weighed by his own words alone, so that the song of the talk was lost and the question of two songs was never put; what he named was looked up as a thing to know and no song played (c899481)"
+kind = "meaning"
+guards = ["test:test_actions.SoonerTest.test_a_wish_that_names_no_song_means_the_one_they_talk_about", "test:test_actions.SoonerTest.test_of_two_songs_that_he_may_mean_he_chooses_with_a_button"]
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''            return _ANY_SONG_RE.fullmatch(text) is None or _ANY_SONG_RE.fullmatch(query) is None and _norm(_bare(song["title"])) in talk'''
+new = '''            return _ANY_SONG_RE.fullmatch(text) is None'''
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''                if either and len(tracks) == 2:
+                    return "", EITHER, tracks'''
+new = '''                if either and len(tracks) == 2:
+                    return "", True, tracks[:1]'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "노래의 안무를 보여 달라거나 가르쳐 달라고 하면"
+cause = "what the stage knows of a dance was never asked before the song was played, so the mind was not told 'not known yet, learned while it plays' and did not say so, and in a live talk the sentence was steered away (c899481)"
+kind = "meaning"
+guards = ["test:test_actions.SoonerTest.test_the_dance_of_a_song_is_the_song_played_and_the_stage_asked_to_dance_it", "test:test_actions.SoonerTest.test_he_hears_that_she_does_not_know_the_dance_yet_in_a_live_talk_too"]
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''            found["dance"] = DANCES[dance]'''
+new = '''            found["dance"] = DANCES["known"]'''
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''        return Ready(play, after_words=True, propose=propose, aloud=turn.dance)'''
+new = '''        return Ready(play, after_words=True, propose=propose)'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "노래를 여러 곡 함께 준비할 때 한 곡만"
+cause = "ffmpeg inherited the helper's stdin and ate the next request, and select() on stdin waited for rows that lay in a buffer already: of four songs asked about in one breath one was analysed (390e054)"
+kind = "order"
+guards = ["rule:child-stdin", "rule:buffered-select"]
+[[incident.replant]]
+file = "backend/stage/helper.py"
+old = '''    return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=300).stdout'''
+new = '''    return subprocess.run(command, capture_output=True, check=True, timeout=300).stdout'''
+[[incident.replant]]
+file = "backend/stage/helper.py"
+old = '''        # guard: buffered-select: os.read takes what is there, and no reader with a buffer touches it
+        if not select.select([source], [], [], idle)[0] or not (more := os.read(source, 1 << 16)):
+            return
+        waiting += more'''
+new = '''        if not select.select([sys.stdin], [], [], idle)[0] or not (row := sys.stdin.buffer.readline()):
+            return
+        waiting += row'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "포인트 안무는 지금 듣는 노래부터 배웁니다"
+cause = "a dance was learned for whichever song asked first, a song begun anew lost the learning that was under way when its old performance ended a moment before, and every proposal paid two of the few web searches (390e054)"
+kind = "order"
+guards = ["test:test_stage_point_dance.PreparedTest.test_the_song_he_hears_goes_before_one_that_is_only_prepared", "test:test_stage_point_dance.PreparedTest.test_a_song_that_is_begun_anew_goes_on_being_learned", "test:test_stage_point_dance.PreparedTest.test_a_song_that_is_only_proposed_costs_no_search_of_the_web"]
+[[incident.replant]]
+file = "backend/stage/point_dance.py"
+old = '''        return self.awaited() and (self.played() or not any(other.played() for other in list(self.under_way.values()) if other is not self))'''
+new = '''        return self.awaited()'''
+[[incident.replant]]
+file = "backend/stage/point_dance.py"
+old = '''        return bool(self.waiting) or time.monotonic() - self.left < GRACE_S'''
+new = '''        return bool(self.waiting)'''
+[[incident.replant]]
+file = "backend/stage/point_dance.py"
+old = '''    if learning and said is None:'''
+new = '''    if said is None:'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "답을 말하는 중에 자료가 더해지면"
+cause = "what a model wrote as 'materials' into the data of an answer was taken for pictures and given to the page, which could not draw it and stayed as it was (390e054)"
+kind = "model-words"
+guards = ["test:test_stage_walls.SessionTest.test_what_a_model_calls_materials_is_no_picture"]
+[incident.replant]
+file = "backend/stage/director.py"
+old = '''            told = {k: v for k, v in (req.get("data") or {}).items() if k != "materials"}  # those are found here; what a model calls so is none'''
+new = '''            told = dict(req.get("data") or {})'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "버튼 없이 바로 맡기는 일에는 보스가 직접 하신 말만"
+cause = "the order that went to an agent without a button was the mind's own wording, so that words a page had put into the mind's reading (other scripts, a verb glued on) went along with his and were carried out unseen (9ad041e)"
+kind = "consent"
+guards = ["test:test_actions.BareOrderTest.test_what_he_has_not_said_reaches_no_agent_without_a_button", "test:test_consent.GeneratedOrders.test_what_the_mind_makes_of_it_must_say_the_same"]
+[[incident.replant]]
+file = "backend/consent.py"
+old = '''            return Verdict(RUN, clause)
+        if order_of is not None and mine.tab'''
+new = '''            return Verdict(RUN, order)
+        if order_of is not None and mine.tab'''
+[[incident.replant]]
+file = "backend/consent.py"
+old = '''    if not _PLAIN_RE.fullmatch(order):
+        return False  # nothing below reads other writing, but an agent does'''
+new = '''    if False:
+        return False  # nothing below reads other writing, but an agent does'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "조사해 달라고 한 일을"
+cause = "an order to look something up, given in his own words, was put to him as a question ('이걸 더 알아볼까요?') and a search that was under way was handed over once more when he repeated it (7e4b6fe)"
+kind = "meaning"
+guards = ["test:test_actions.BareOrderTest.test_what_he_tells_her_to_look_up_is_looked_up_without_a_question", "test:test_actions.BareOrderTest.test_work_under_way_is_known_and_not_given_twice"]
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''        search = consent.own_search(turn.words, order, turn.turns, hers=not self.confides(session))'''
+new = '''        search = ""'''
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''        if {_norm(order), _norm(told)} & set(map(_norm, at_work)) or search and any(consent.same_search(said, before) for before in at_work for said in (search, order)):'''
+new = '''        if False:'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "맡긴 일을 하는 에이전트가 켜지지 않으면"
+cause = "the agent was started on the tmux server that somebody else had started, with another home and its sign-in screen, and an order was pasted into it and waited for for five minutes; today the start of a job is one call to systemd-run, which must have a timeout (7e4b6fe)"
+kind = "stuck"
+guards = ["rule:child-timeout"]
+[incident.replant]
+file = "backend/agent_jobs.py"
+old = '''check=True, capture_output=True, text=True, timeout=20)'''
+new = '''check=True, capture_output=True, text=True)'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "궁금해서 물은 말을 옆 사람과"
+cause = "the ear's verdict 'talk with somebody beside him' overruled the mind for a question about the world (prices, food), and the first words long after the orb were weighed as side talk; he had to ask again (7e4b6fe)"
+kind = "meaning"
+guards = ["test:test_side_talk.SideTalkTest.test_a_question_about_the_world_is_his_even_when_the_ear_takes_it_for_kitchen_talk", "test:test_side_talk.EvidenceTest.test_what_counts_without_a_model"]
+[[incident.replant]]
+file = "backend/side_talk.py"
+old = '''                             or kind in LOOKED_UP and not (phrases.needs_checking(words.text) or ASKS_RE.search(phrases.normalize(words.text)) or self._goes_on_about(words))):'''
+new = '''                             or kind in LOOKED_UP):'''
+[[incident.replant]]
+file = "backend/side_talk.py"
+old = '''OPENED_S = 60.0'''
+new = '''OPENED_S = 0.0'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "상시 대화에서 부르지 않고 물은 질문에"
+cause = "the look ahead often reads a whole sentence 0.3 s before it is over, and the ear was asked about the same words again: the first question, almost answered, was cancelled and the wait began anew (11794ce)"
+kind = "slow"
+guards = ["test:test_side_talk.EarTest.test_the_ear_is_asked_again_only_when_there_are_more_words"]
+[incident.replant]
+file = "backend/side_talk.py"
+old = '''            if phrases.normalize(text) == phrases.normalize(words.asked_about):
+                return  # the look ahead has read the whole sentence already: asking again would only start the wait anew
+'''
+new = ''''''
+
+[[incident]]
+fixed = "1.1.3"
+says = "노래가 나올 때나 주변이 시끄러울 때"
+cause = "faster-whisper by default tries again up to five times at a higher temperature on whatever is no clear speech (a song, a noisy room); one recognition took up to 4 s and his next words waited behind it (3647716)"
+kind = "slow"
+guards = ["test:test_rt6_stt.VoiceServiceTest.test_whisper_tries_once_on_sounds_that_are_no_clear_speech"]
+[incident.replant]
+file = "backend/voice_service.py"
+old = '''        temperature=0.0,  # one try: by itself it tries five times more on whatever is no clear speech, up to 4 s in which his next words wait (#89)
+'''
+new = ''''''
+
+[[incident]]
+fixed = "1.1.3"
+says = "다음에 하실 말을 고르는 버튼이"
+cause = "the buttons that offer his next words were laid in the middle of the dock, over the app's own push-to-talk switch; now the middle is the switch's and each choice has a side, and a choice that is not told its side lies over the first one (1fa353d)"
+kind = "layout"
+guards = ["test:test_stage_web.AskButtonsTest.test_in_the_app_two_choices_stand_apart_beside_the_mode_switch"]
+[incident.replant]
+file = "backend/stage/web/stage.js"
+old = '''  b.classList.toggle('right', there.some((other) => !other.classList.contains('right')));
+'''
+new = ''''''
+
+[[incident]]
+fixed = "1.1.3"
+says = "찾아본 답을 버리고 엉뚱한 말로"
+cause = "the mind often writes an empty action ({}) when there is nothing to do; it was taken for an order without words and refused, and the answer that had been looked up was thrown away (1fa353d)"
+kind = "model-words"
+guards = ["test:test_actions.SaidAndDoneTest.test_an_empty_action_is_none"]
+[incident.replant]
+file = "backend/answer.py"
+old = '''                setattr(step, key, value or None)  # it often writes an empty action when there is nothing to do'''
+new = '''                setattr(step, key, value)  # it often writes an empty action when there is nothing to do'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "오전에만 비가 오는 날을"
+cause = "a day was named by the code that most of its hours had, so a wet morning of a mostly dry day was told as clear; and rain of hours that had passed was told for today (8f4ada6)"
+kind = "meaning"
+guards = ["test:test_weather.LookTest.test_a_wet_morning_of_a_dry_day_is_told_and_rain_that_is_over_is_not"]
+[[incident.replant]]
+file = "backend/weather.py"
+old = '''    if falls := _falls([hour for hour in hours if hour[0] >= since]):'''
+new = '''    if False:'''
+[[incident.replant]]
+file = "backend/weather.py"
+old = '''max((point for point in points if int(point.hour[:-1]) >= since), key=lambda point: point.precip_prob, default=points[-1])'''
+new = '''max(points, key=lambda point: point.precip_prob)'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "짓던 노래가 취소되던 문제"
+cause = "'clear the screen' in the same breath as 'write a song' cleared the stage that the song being made was due on, and the song was cancelled with it; clear_stage() drops the due song (6f75d9c)"
+kind = "order"
+guards = ["test:test_actions.SongTest.test_clearing_the_screen_in_the_same_breath_does_not_lose_the_song"]
+[incident.replant]
+file = "backend/actions.py"
+old = '''            if not turn.sings:  # the song he asked for in the same breath has the screen already, and would be lost with it'''
+new = '''            if True:  # the song he asked for in the same breath has the screen already, and would be lost with it'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "컴퓨터에서 가장 큰 폴더를 물으면"
+cause = "a look that was cut short (a folder whose du timed out, a walk that ran out of time, the first 60 lines, the first 60 repositories) left out what it had not seen without a word, so that the biggest folder could be missing from 'the biggest folder is' (507ae8f)"
+kind = "silent"
+guards = ["test:test_agent_box.ReachTest.test_a_folder_that_could_not_be_measured_is_named_and_not_left_out", "test:test_agent_box.ReachTest.test_what_a_look_leaves_out_is_said"]
+[[incident.replant]]
+file = "backend/agent_reach.py"
+old = '''    if missed:
+        lines.append(f"(재지 못한 폴더'''
+new = '''    if False:
+        lines.append(f"(재지 못한 폴더'''
+[[incident.replant]]
+file = "backend/agent_reach.py"
+old = '''        if top.is_dir() and time.monotonic() > until:'''
+new = '''        if False:'''
+[[incident.replant]]
+file = "backend/agent_reach.py"
+old = '''(f"\n({len(lines)}줄 가운데 앞의 60줄)" if len(lines) > 60 else "")'''
+new = '''""'''
+[[incident.replant]]
+file = "backend/agent_reach.py"
+old = '''(f"\n(보지 못한 저장소 {len(missed)}개: {', '.join(missed[:20])})" if missed else "")'''
+new = '''""'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "맡겼던 일을 같은 말로 다시 부탁하면"
+cause = "an order given again in the same words was handed over as the continuation of the job before it, so that the agent went on from what it had seen then (wrong, or changed since) and repeated the old answer (9b12dcf)"
+kind = "meaning"
+guards = ["test:test_actions.ButtonOnlyTest.test_the_same_order_again_does_not_go_on_with_what_was_seen_before"]
+[incident.replant]
+file = "backend/actions.py"
+old = '''after=None if asked_again else after)'''
+new = '''after=after)'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "곡 이름을 말했는데 찾아보지도"
+cause = "the mind chose 'play song 1' of songs that nobody had looked for, and the gateway answered that there is no such song instead of searching for what he named (74ed59c)"
+kind = "meaning"
+guards = ["test:test_actions.SaidAndDoneTest.test_a_song_chosen_before_anybody_looked_is_looked_for"]
+[incident.replant]
+file = "backend/answer.py"
+old = '''step.action.get("do") == "play" and not step.found \'''
+new = '''step.action.get("do") == "play" and not step.found and False \'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "서버를 다시 시작해도 나오던 노래의 화면이"
+cause = "the list that played was kept only in the memory of the gateway, and the stage forgot what it showed when it was restarted: after a restart the phone played on and the screen stood still (58d76fd)"
+kind = "lost-state"
+guards = ["test:test_actions.SongTest.test_a_song_goes_on_on_the_screen_after_a_restart"]
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''        if "playlist" not in session.context and kept.get("device") == session.device:  # this gateway was restarted, the phone plays on'''
+new = '''        if False:  # this gateway was restarted, the phone plays on'''

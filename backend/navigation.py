@@ -297,7 +297,7 @@ class Guide:
 
     def _snap(self, here: tuple[float, float], stray: float) -> tuple[float, float, int]:
         """(metres along, metres beside, segment) of the closest place of the way: near where he was, or anywhere when that is far."""
-        line, along = self.route.line, self.route.along
+        line = self.route.line
         near = range(*self._window(self.along - 50, self.along + 600))
         best = self._closest(here, near)
         if best[1] > stray:

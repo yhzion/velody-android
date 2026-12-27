@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import voice_gateway
 import voice_service
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, Frame
-from voice_gateway import EARLY_EVERY_FRAMES, EARLY_FIRST_FRAMES, WITHHELD_FRAMES, Deps, PhoneSession, VadSegmenter, wav_bytes
+from voice_gateway import EARLY_EVERY_FRAMES, EARLY_FIRST_FRAMES, WITHHELD_FRAMES, Deps, PhoneSession
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_voice_gateway
@@ -165,6 +165,19 @@ class VoiceServiceTest(unittest.TestCase):
             voice_service.load_models()
         self.assertEqual(opened, [1, 0])
         self.assertEqual(voice_service._whisper_runtime, "cuda:0:float16")
+
+    def test_whisper_tries_once_on_sounds_that_are_no_clear_speech(self) -> None:
+        """Left to itself it tries again up to five times at a higher temperature on a song or a noisy room, and for up to 4 s his next words wait (#89)."""
+        seen: dict = {}
+
+        class Whisper:
+            def transcribe(self, data, **how):
+                seen.update(how)
+                return [], types.SimpleNamespace(language="ko", language_probability=0.9)
+
+        with mock.patch.object(voice_service, "_whisper", Whisper()):
+            voice_service._run(np.zeros(16000, np.float32), "ko")
+        self.assertIsInstance(seen.get("temperature"), (int, float), "a list of temperatures is a list of tries")
 
     def test_a_confident_korean_pass_is_not_repeated_when_it_heard_nothing(self) -> None:
         calls: list[str | None] = []

@@ -1,9 +1,7 @@
 """Work he books for later (#350): when it is due, what she does then, and how he sees and cancels it."""
 
 import asyncio
-import json
 import sys
-import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -12,9 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import actions
-import answer
 import booked
-from test_actions import ActionsCase, FakeAgent, FakeMemory, run
+from test_actions import ActionsCase, FakeAgent, run
 
 NOW = datetime(2026, 12, 27, 10, 46)  # a Sunday
 

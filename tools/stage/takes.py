@@ -12,7 +12,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[2] / "backend"
 sys.path[:0] = [str(HERE), str(HERE / "stage")]
-import glyphs  # noqa: E402
 import sing_along  # noqa: E402
 import song_concept  # noqa: E402
 import song_space  # noqa: E402

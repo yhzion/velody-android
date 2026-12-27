@@ -1,0 +1,16 @@
+# What a linter can see of what has gone wrong here before. guards/incidents says which rule would have stopped what.
+target-version = "py314"
+line-length = 200
+extend-exclude = ["backend/stage/web/vendor"]
+
+[lint]
+select = [
+  "F",       # a name that is not there: 1c4d103, no picture was painted for half a day
+  "E9", "PLE",
+  "RUF006",  # a task nobody holds vanishes while it runs
+  "ASYNC100", "ASYNC105", "ASYNC109", "ASYNC115", "ASYNC116", "ASYNC210", "ASYNC220", "ASYNC221", "ASYNC222", "ASYNC230", "ASYNC251",  # what holds up the loop holds up her voice
+  "B002", "B003", "B005", "B006", "B009", "B010", "B012", "B015", "B016", "B017", "B018", "B021", "B022", "B025", "B026", "B029", "B030", "B031", "B032", "B033", "B035", "B039", "B904",
+  "PLW0120", "PLW0127", "PLW0128", "PLW0129", "PLW0131", "PLW0133", "PLW0245", "PLW0406", "PLW0602", "PLW0604", "PLW0711", "PLW1501", "PLW1508", "PLW1509",
+  "G", "LOG", "DTZ003", "DTZ004",
+  "T100",    # a breakpoint left in
+]

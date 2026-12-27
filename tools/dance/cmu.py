@@ -45,7 +45,7 @@ def bvh(name: str) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], float]
         CACHE.mkdir(parents=True, exist_ok=True)
         urllib.request.urlretrieve(URL.format(s=name.split("_")[0].zfill(3), n=name), file)
     head, _, tail = file.read_text().partition("MOTION")
-    joints, stack, ends = [], [], 0
+    joints, stack = [], []
     for line in head.splitlines():
         w = line.split()
         if not w:

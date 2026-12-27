@@ -49,6 +49,7 @@ from memory import is_secret, period
 from music import _NOISE_RE, _called, _named_alike, MusicError, SignInRequired
 import teaching
 from answer import NO_MODEL, Answer, Question, Ready, Refused, Turn, as_facts, history, merged, tell_about, told_about
+from spared import spared
 
 log = logging.getLogger("velody.actions")
 
@@ -201,8 +202,9 @@ def came_of(state: str, outcomes: list[str]) -> str:
 
 
 def load_state() -> dict:
-    with contextlib.suppress(Exception):
-        return json.loads(STATE_FILE.read_text())
+    if STATE_FILE.exists():
+        with spared("what was kept from the last time"):
+            return json.loads(STATE_FILE.read_text())
     return {}
 
 
@@ -758,7 +760,7 @@ class Actions:
         the mind reads his words like any others. ``on``: the question on the screen that they answer."""
         pair = None
         if self.deps.memory is not None:
-            with contextlib.suppress(Exception):
+            with spared("what her memory knows of corrections"):
                 pair = self.deps.memory.detect_correction(said)
         for older in reversed([*session.context.get("answered", []), *session.context.get("working", [])]):
             if older.ended and time.time() - older.ended > handover.CORRECTS_S or older.corrected or older.touched or older.reply_to:
@@ -943,10 +945,10 @@ class Actions:
             return {"People are here": session.context["guests"].for_mind(), "Waiting for him": "nothing"}
         about = ""
         if self.deps.memory is not None:
-            with contextlib.suppress(Exception):
+            with spared("her memory of him"):
                 about = await asyncio.to_thread(self.deps.memory.card_context, 500)
         if (where := self.location(session)) is not None:
-            with contextlib.suppress(Exception):
+            with spared("the weather, looked at ahead"):
                 self.sky(where).add_done_callback(lambda sky: sky.cancelled() or sky.exception())  # he often asks for it, and it takes up to a second
         if self.reads_diary():
             self.spawn(asyncio.to_thread(self.diary.warm))
@@ -2465,8 +2467,11 @@ class Actions:
             phone = self.phones.get(entry["device"])
             if remind and not missed and (phone is None or phone.closed):
                 continue
-            working = not remind and any(job.id == entry.get("job") and job.state == "working" for job in self.agent.recent())
-            if not (remind or missed or working) and self.agent.full():
+            agent = None if remind else self.agent
+            if agent is None and not remind:
+                continue  # nothing here can do work
+            working = agent is not None and any(job.id == entry.get("job") and job.state == "working" for job in agent.recent())
+            if agent is not None and not (missed or working) and agent.full():
                 continue
             # It is moved on before it is done: nothing is done twice.
             if (following := booked.next_after(entry["spec"], now)) is None:
@@ -2478,12 +2483,12 @@ class Actions:
                 log.info("booked %s was missed by %.0f s", entry["id"], now - due)
                 if following is None:
                     self._tell_booked(entry["device"], f"{booked.moment(due, datetime.now())}에 예약하신 '{entry['what'][:40]}' 일은 제때 하지 못했어요.")
-            elif remind:
+            elif agent is None:
                 self.spawn(self._remind(entry, due))
             elif working:
                 log.info("booked %s is left out: the run before has not ended", entry["id"])
             else:
-                await self._run_booked(entry)
+                await self._run_booked(agent, entry)
 
     def _tell_booked(self, device: str, text: str) -> None:
         async def news(session) -> None:
@@ -2504,7 +2509,7 @@ class Actions:
 
         await self.deliver(entry["device"], news, JOB_NEWS_S)
 
-    async def _run_booked(self, entry: dict) -> None:
+    async def _run_booked(self, agent, entry: dict) -> None:
         order, device, name = entry["order"], entry["device"], entry["what"][:40]
         needs = None if entry["tab"] else means.private(order)
         if needs is not None and barred(needs, order):
@@ -2512,7 +2517,7 @@ class Actions:
             return
         try:
             prompt = self.agent_prompt(self.phones.get(device), order, more=BOOKED_NOTE)
-            job = await asyncio.to_thread(partial(self.agent.start, order, prompt, device=device, tabs=entry["tab"], agreed=entry["agreed"], private=needs is not None))
+            job = await asyncio.to_thread(partial(agent.start, order, prompt, device=device, tabs=entry["tab"], agreed=entry["agreed"], private=needs is not None))
         except Exception:
             log.exception("booked %s did not start", entry["id"])
             self._tell_booked(device, f"예약하신 '{name}' 일을 시작하지 못했어요.")
@@ -2719,7 +2724,7 @@ class Actions:
         if done := [f"{job.order} -> {job.result[:600]}" for job in self.agent.recent()[-3:] if job.result and job.id not in self._replaced and not job.private and (read or not job.read)]:
             quoted["앞서 한 일"] = done
         if self.deps.memory is not None:
-            with contextlib.suppress(Exception):
+            with spared("her memory of him, for a job"):
                 quoted["보스에 대해 기억하는 것"] = self.deps.memory.agent_context(2000)
         context = [f"현재 시각: {datetime.now():%Y-%m-%d %H:%M}"]
         if _NEAR_RE.search(order) and (loc := self.state.get("location") if session is None else self.location(session)):
@@ -2785,7 +2790,7 @@ class Actions:
         played = [f"{t['artist']} - {t['title']}" for t in [*self.state.get("played", [])[-30:], *declined]]
         taste = ""
         if self.deps.memory is not None:
-            with contextlib.suppress(Exception):
+            with spared("her memory of his taste"):
                 taste = self.deps.memory.card_context(400)
         worded = asyncio.create_task(self._search(f"{query} 가사", 8))
         hits = await self._search(query, 8)
@@ -3204,7 +3209,7 @@ class Actions:
             if playlist != self._playlist:
                 return  # another playlist took over while this song was downloading
 
-            async def enqueue(phone, item={**ready, "playlist": token}):
+            async def enqueue(phone, item={**ready, "playlist": token}):  # noqa: B006  the song of this round, not of the last
                 if playlist == self._playlist:
                     return await phone.send_json(protocol.msg("music", action="queue", track=item, tracks=[item]))
             await self.hand(session, enqueue, keep=QUEUED_S, key=f"queue:{ready['id']}")
@@ -3470,7 +3475,7 @@ class Actions:
 
     async def _new_dev(self, session, order: str, after: str = "") -> None:
         title = order
-        with contextlib.suppress(Exception):
+        with spared("a title of its own for the change"):
             title = (await self.think("Write a concise English GitHub issue title (max 70 chars) for this Korean request. "
                                       f"Title only.\n\n{order}", 60)).strip('"')[:80]
         task = await asyncio.to_thread(self.devloop.start, order, title, after)
@@ -4011,13 +4016,13 @@ def install(deps) -> Actions:
     import weather
 
     observer = None
-    with contextlib.suppress(Exception):
+    with spared("the observer of his tabs"):
         import rex_observer
 
         observer = rex_observer.RexObserver()
         observer.run_forever(30)
     devloop = None
-    with contextlib.suppress(Exception):
+    with spared("the development loop"):
         import dev_loop
 
         devloop = dev_loop.DevLoop()

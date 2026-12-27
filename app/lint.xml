@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What Lint finds and once cost him something here stops the build; guards/incidents says what. What it only advises stays advice. -->
+<lint>
+    <!-- a call from the wrong thread held up the picture of a song for half a second (a795c3e) -->
+    <issue id="WrongThread" severity="error" />
+    <!-- a new version of a library is no fault of the change that is being looked at -->
+    <issue id="NewerVersionAvailable" severity="ignore" />
+    <issue id="GradleDependency" severity="ignore" />
+    <issue id="AndroidGradlePluginVersion" severity="ignore" />
+</lint>

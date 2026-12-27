@@ -28,13 +28,15 @@ ONCOMING_MS = -3.0  # its own speed along his way, from which it is coming towar
 
 def place(seen: dict, focal: float) -> tuple[list[dict], list[list[list[float]]]]:
     """(things, lane lines) around him: x metres to the right, z metres ahead, from what the service found in one picture."""
-    width = seen["size"][0]
+    width, height = seen["size"]
 
     def at(u: float, depth: float) -> float:
         return round((u - width / 2) * depth / focal, 1)
 
     found: list[dict] = []
     for o in sorted(seen.get("objects") or (), key=lambda o: -o["score"]):
+        if o["kind"] in VEHICLES and _own(o["box"], width, height):
+            continue
         if NEAR_M <= o["depth"] <= FAR_M and not (o["kind"] in VEHICLES and any(f["kind"] in VEHICLES and _covers(f["box"], o["box"]) > 0.7 for f in found)):
             found.append(o)
     riders = set()
@@ -48,6 +50,12 @@ def place(seen: dict, focal: float) -> tuple[list[dict], list[list[list[float]]]
                **{k: o[k] for k in ("light", "rider") if o.get(k)}} for n, o in enumerate(found) if n not in riders]
     lanes = [[[at(u, depth), round(depth, 1)] for u, _, depth in line if NEAR_M <= depth <= FAR_M] for line in seen.get("lanes") or ()]
     return things, [line for line in lanes if len(line) > 1]
+
+
+def _own(box: list[float], width: float, height: float) -> bool:
+    """Whether a vehicle is the bonnet of his own car: from side to side along the foot of the picture, and all of it below the middle. One
+    that stands close before him reaches higher."""
+    return box[3] > 0.95 * height and box[2] - box[0] > 0.8 * width and box[1] > 0.5 * height
 
 
 def _covers(a: list[float], b: list[float]) -> float:

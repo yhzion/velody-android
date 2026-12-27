@@ -14,6 +14,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  guards:
+    runs-on: [self-hosted, linux, x64, velody]
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-tags: true
+          fetch-depth: 0
+
+      - name: What can be seen without running her (guards/README.md)
+        run: python3 guards/run.py
+
   test:
     runs-on: [self-hosted, linux, x64, velody]
     timeout-minutes: 30
@@ -60,6 +73,29 @@ jobs:
           python3 ../../contracts/check.py examples > /tmp/examples-python.txt
           diff /tmp/examples-python.txt /tmp/examples-rust.txt
 
-      - name: Android unit tests and debug build
+      - name: Android unit tests, Lint and debug build
         shell: bash
-        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon --console=plain
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon --console=plain
+
+  # Every past failure is put back and has to be stopped again: only where the guards themselves have changed, and on request.
+  prove:
+    needs: guards
+    runs-on: [self-hosted, linux, x64, velody]
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Put the past failures back
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && git cat-file -e "$BASE^{commit}" 2>/dev/null && git diff --quiet "$BASE" HEAD -- guards backend/tests ruff.toml pyrightconfig.json; then
+            echo "No guard has changed."
+            exit 0
+          fi
+          python3 guards/prove.py

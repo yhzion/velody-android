@@ -516,6 +516,7 @@ class Session:
         self.n += 1
         a = Answer(f"q{self.n}", model, ask, req.get("data"), self.hello, choices=req.get("choices"), optional=bool(req.get("optional")),
                    past=self.past)
+        # guard: no-bound: the cues of one answer, which goes with it
         a.req, a.begun, a.held, a.private = req.get("id") or a.id, False, deque(), bool(req.get("private"))
         a.guests = bool(req.get("guests"))
         a.task = asyncio.current_task()
@@ -629,6 +630,7 @@ class Session:
         if b.pop is not None:
             b.pop.answer = b
         b.before = a.before
+        # guard: no-bound: the cues of one answer, which goes with it
         b.id, b.req, b.begun, b.held, b.task, b.asked = a.id, a.req, False, deque(), a.task, a.asked
         self.answers = [b if x is a else x for x in self.answers]
         return b
@@ -789,6 +791,7 @@ class Session:
     async def answer(self, sid: str, ask: str, data: dict, model: str, situation: str):
         """One answer in the course of something else, a song that is being recorded for instance."""
         a = Answer(sid, model, ask, data, self.hello, situation, list(self.screen.values()), past=self.past)
+        # guard: no-bound: the cues of one answer, which goes with it
         a.req, a.begun, a.held = sid, False, deque()
         self.answers = [a]
         a.task = self.spawn(self._perform(a))

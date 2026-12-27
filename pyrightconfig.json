@@ -1,0 +1,14 @@
+{
+  "include": ["backend", "tools", "deploy", "guards"],
+  "exclude": ["backend/tests", "**/node_modules", "app", "build"],
+  "extraPaths": ["backend", "backend/stage"],
+  "pythonVersion": "3.14",
+  "typeCheckingMode": "basic",
+  "useLibraryCodeForTypes": false,
+  "reportMissingImports": "none",
+  "reportMissingModuleSource": "none",
+  "reportUnnecessaryComparison": "error",
+  "reportUnnecessaryContains": "error",
+  "reportMatchNotExhaustive": "error",
+  "reportUnusedExpression": "none"
+}

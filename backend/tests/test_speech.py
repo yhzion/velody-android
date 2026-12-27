@@ -12,7 +12,6 @@ import numpy as np
 from test_gateway_faults import FaultCase, tone
 
 import actions
-import answer
 import speech
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, Frame
 

@@ -310,6 +310,12 @@ class PhotoTest(FinderTest):
         self.assertRegex(free, r"^cut-real-\w+\.webp$")
         self.assertRegex(whole, r"^\w+\.jpg$")
 
+    def test_a_page_title_with_a_percent_sign_loses_no_photo(self) -> None:
+        """1.2.0: "100% ..." was read as a format of the question to the model, and all photos of that thing were lost."""
+        self.put("web", mock.Mock(return_value=[{"url": u, "thumb": u, "title": "치타 100% 순종 %d %s", "source": "photos.example"} for u in self.shots]))
+        self.assertEqual(len(finder.photos("Cheetah", "치타")), 3)
+        self.assertIn("치타 100% 순종 %d %s", self.asked.call_args_list[0].args[0])
+
     def test_only_what_is_shown_is_cut(self) -> None:
         self.answers["watermark over"] = {"marked": [1]}
         self.assertEqual(len(finder.photos("Cheetah", "치타", 2)), 2)
@@ -465,6 +471,30 @@ class MemeTest(FinderTest):
         self.page = '<a class="iusc" href="#" m="{broken"></a>'
         self.assertEqual(finder.memes("강동원", ""), [])
         self.assertEqual(finder.memes(), [])
+
+
+class WebTest(FinderTest):
+    """Pictures of the web: Naver's search is asked first, because Bing answers this machine with pictures of something else for Korean names (measured 2026-12-25)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.urls: list[str] = []
+        self.naver_knows = True
+        self.put("fetch", self.fetch)
+
+    def fetch(self, url: str, *_args) -> bytes:
+        self.urls.append(url)
+        if "search.naver.com" in url:
+            entry = {"type": "image", "originalUrl": "https://photos.example/n.jpg", "thumb332": "https://photos.example/n-t.jpg", "title": "<b>치타</b> 달리는 모습", "source": "웹", "link": "https://www.photos.example/p"}
+            return b"<html>" + (json.dumps(entry).encode() if self.naver_knows else b"") + b"</html>"
+        m = {"murl": "https://photos.example/b.jpg", "t": "치타 사진", "purl": "https://example.com/b", "turl": "https://photos.example/b-t.jpg"}
+        return f'<a class="iusc" href="#" m="{html.escape(json.dumps(m))}"></a>'.encode()
+
+    def test_a_korean_name_is_looked_for_at_naver_and_at_bing_only_when_naver_knows_none(self) -> None:
+        self.assertEqual([p["url"] for p in finder.web("치타")], ["https://photos.example/n.jpg"])
+        self.assertEqual(len(self.urls), 1, "Bing was asked although Naver knew the pictures")
+        self.naver_knows = False
+        self.assertEqual([p["url"] for p in finder.web("치타")], ["https://photos.example/b.jpg"])
 
 
 if __name__ == "__main__":

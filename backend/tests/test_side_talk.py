@@ -18,7 +18,7 @@ import model_choice
 import phrases
 import side_talk
 import voice_gateway
-from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE
+from haru_realtime import SAMPLE_RATE
 from side_talk import SideTalk
 from test_actions import ActionsCase, FakeAgent, fact, run
 from test_voice_gateway import FakeHaru, GatewayCase
@@ -229,7 +229,7 @@ class TapTest(GatewayCase, unittest.TestCase):
         """Says the first of ``said`` after a tap and waits for the answer; the others follow it, ``every`` seconds from the beginning of one to that of the next.
         ``ear``: what it takes for hers, None when it does not answer, or the ear itself. ``hears``: what is recognised in so many seconds, before or after her answer.
         ``looks``: he is listened to while he speaks. Returns what the router was given, and when the tap was over after the end of her answer."""
-        holder, read, over = {}, [], []
+        holder, read = {}, []
 
         async def on_user_text(session, text):
             read.append(text)

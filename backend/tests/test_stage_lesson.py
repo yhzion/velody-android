@@ -1,5 +1,4 @@
 """A lesson is checked before it is performed: what is not so never reaches him."""
-import asyncio
 import copy
 import tempfile
 import unittest

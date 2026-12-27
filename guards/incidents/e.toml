@@ -1,0 +1,344 @@
+# Lot e: the lines of CHANGELOG.md 1.1.5 to 1.1.12.
+
+[[incident]]
+fixed = "1.1.12"
+says = 'A2O & A2O LITE'
+cause = "a song of several named together (\"A2O & A2O LITE\") was looked up as one name that is no group, so catalog.members() said 1 and the song was danced by a single Velody (facdfc6)"
+kind = "outside"
+guards = ["test:test_dance_catalog.CatalogTest.test_members_by_any_name_of_a_group"]
+[incident.replant]
+file = "backend/stage/catalog.py"
+old = 'return _group(artist) or max(map(_group, _TOGETHER.split(artist))) or 1'
+new = 'return _group(artist) or 1'
+
+[[incident]]
+fixed = "1.1.10"
+says = '아무것도 없는 기간을 물으면'
+cause = "the connector answers a search that finds nothing with 'completed with no output', which was read as a remark of unknown size, so an empty period was 'could not be reached' instead of an empty day (7ec541e)"
+kind = "outside"
+guards = ["test:test_company_read.CalendarTest.test_no_entry_is_an_empty_day_and_a_failure_is_none"]
+[incident.replant]
+file = "backend/company_read.py"
+old = 'isinstance(part.get("totalResultCount"), int)), None if pages[0] else 0)'
+new = 'isinstance(part.get("totalResultCount"), int)), None)'
+
+[[incident]]
+fixed = "1.1.9"
+says = '벨로디 목소리 엔진에 연결하지 못했어요'
+cause = "Haru was taken from the workstation but its address stayed the default, so make_deps still gave every session a conversation to open and the phone showed the error each time (14efecf)"
+kind = "dead-name"
+guards = ["test:test_voice_gateway.DepsTest.test_no_server_for_the_voice_conversation_is_no_conversation_to_open"]
+[incident.replant]
+file = "backend/voice_gateway.py"
+old = 'haru_factory=(lambda: HaruSession(HARU_URL)) if HARU_URL else None,'
+new = 'haru_factory=lambda: HaruSession(HARU_URL or "ws://127.0.0.1:8110/v1/realtime?duplex=1"),'
+
+[[incident]]
+fixed = "1.1.8"
+says = '첫 장면이 나올 때까지 1~2초'
+cause = "she was put into the space of the song at once, which hides her on the stage, while that space stays unseen until its first scene is built: the screen was empty for up to 1.4 s (16966d8)"
+kind = "layout"
+guards = ["test:test_stage_start.StartTest.test_the_screen_is_never_empty_when_a_song_begins"]
+[incident.replant]
+file = "backend/stage/web/stage.js"
+old = '''  if (inside && (inSpace || take.stands(t))) {
+    if (base.painter === take.painter) take.seat(base, t, sig);
+    else goIn(t);
+  }'''
+new = '''  if (inside) take.seat(base, t, sig);'''
+
+[[incident]]
+fixed = "1.1.8"
+says = '드럼, 기타, 밴드 커버 영상'
+cause = "a video was taken for a dance whenever a person was seen in it; a drummer, a guitarist or a band is seen without the feet, which only a dancer's video shows in 60 % of its pictures (01300ed)"
+kind = "meaning"
+guards = ["test:test_stage_dance_sync.JudgeTest.test_one_from_the_front_who_stands_free_is_worth_most_and_who_plays_an_instrument_nothing"]
+[incident.replant]
+file = "backend/stage/dance_judge.py"
+old = '''    if seen["whole"] < WHOLE:
+        return f"feet and all in {seen['whole']:.0%} of the looks only"
+'''
+new = ''
+
+[[incident]]
+fixed = "1.1.8"
+says = '상시 대화의 잠담이 침묵으로 끝나지 않습니다'
+cause = "with Haru gone, small talk in the open conversation was left to 'the conversation, which answers' and nothing answered it; a session without a conversation must hold and let the mind answer (3a0f81c)"
+kind = "silent"
+guards = ["test:test_actions.AnswerTest.test_small_talk_is_answered_by_the_mind_when_no_voice_conversation_runs"]
+[incident.replant]
+file = "backend/actions.py"
+old = '''        elif turn.template == "chat" and not session.held and not turn.unheard and getattr(session, "haru", None) is None:
+            await session.hold_haru()  # no conversation is running to answer it: the mind answers instead of silence
+'''
+new = ''
+
+[[incident]]
+fixed = "1.1.8"
+says = '아이브의 After LIKE'
+cause = "a chapter of an official video in which no colours were read left its scenes without a look, and the space of the song stopped being built there; scenes of which nothing was seen now stand in the colours of the nearest one (0ec2691)"
+kind = "outside"
+guards = ["test:test_stage_space.DescriptionTest.test_the_chapters_are_those_of_the_video"]
+[incident.replant]
+file = "backend/stage/song_space.py"
+old = '''    nearest = [min(known, key=lambda j: abs(j - k)) for k in range(len(scenes))]  # a scene of which nothing was seen stands in the colours beside it
+    rows, shown = [rows[k] for k in nearest], [shown[k] for k in nearest]
+'''
+new = ''
+
+[[incident]]
+fixed = "1.1.8"
+says = '차의 스피커로 나온 벨로디의 말이'
+cause = "in a car her voice comes back through its microphone in spite of the phone's echo canceller and was taken for his words; the gateway did not know it was a car and did not silence her while he holds the screen (0ec2691)"
+kind = "sound"
+guards = ["test:test_voice_gateway.CarTest.test_her_sentence_that_comes_back_is_dropped", "test:test_voice_gateway.CarTest.test_she_falls_silent_when_he_holds_the_screen"]
+[[incident.replant]]
+file = "backend/voice_gateway.py"
+old = 'return self.in_car and self.speech is None and not self.side.held(began) and'
+new = 'return False and self.in_car and self.speech is None and not self.side.held(began) and'
+[[incident.replant]]
+file = "backend/voice_gateway.py"
+old = 'return bool(self.turn.held) and (not self.aecho or self.in_car)'
+new = 'return bool(self.turn.held) and not self.aecho'
+
+[[incident]]
+fixed = "1.1.6"
+says = '앞에서 하던 답이나 끝난 설명'
+cause = "a song took the screen only by drawing over it: the cues of an answer, a finished lesson or her own world stayed until its stream ended, and after a clear her resting world was still drawn over a song that began meanwhile (6a94a12)"
+kind = "layout"
+guards = ["test:test_stage_stays.StaysTest.test_nothing_of_before_stands_over_a_song", "test:test_stage_wishes.ClearTest.test_a_song_that_begins_while_the_screen_is_cleared_is_not_covered_by_her_world"]
+[[incident.replant]]
+file = "backend/stage/web/stage.js"
+old = '''    yieldAll();
+'''
+new = ''
+[[incident.replant]]
+file = "backend/stage/director.py"
+old = 'if self.resting and self.hello and (world := self.world()):'
+new = 'if self.hello and (world := self.world()):'
+
+[[incident]]
+fixed = "1.1.6"
+says = '더 키워 달라는 말로 알아듣지 않습니다'
+unguarded = "a complaint ('글자가 너무 커졌어') is read as a wish for less by the mind from the SONG_SCREEN prompt; the old code that read 커졌 as 'larger' (wishes.sized) is gone, and what is left is the model's judgement, which only backend/tests/real_mind.py checks, with the real model and outside CI"
+cause = "wishes.sized() took 커졌 for a request for larger letters, so a complaint made them larger still; the reading is now the mind's and is told in its prompt that a complaint is a wish against it (6a94a12)"
+kind = "meaning"
+
+[[incident]]
+fixed = "1.1.6"
+says = '벨로디 앱을 고치는 소식이 와도'
+cause = "the news that the app is being changed was shown without 'optional', so over a song it was drawn as a picture on the stage and stayed for two minutes (6a94a12)"
+kind = "layout"
+guards = ["test:test_actions.BareOrderTest.test_the_news_of_a_change_to_the_app_does_not_take_the_stage_of_a_song"]
+[incident.replant]
+file = "backend/actions.py"
+old = 'self.show(phone, APP_NEWS, data={"state": "만들기 시작함"}, optional=phone.music_playing)'
+new = 'self.show(phone, APP_NEWS, data={"state": "만들기 시작함"})'
+
+[[incident]]
+fixed = "1.1.6"
+says = '할 수 없는 일을 했다고 말하지 않고'
+cause = "her sentence for a wish about the song's screen was spoken before the stage had answered, so 'I made the letters larger' was said when they were as large as they go or the screen cannot do it at all (6a94a12)"
+kind = "silent"
+guards = ["test:test_actions.SongScreenTest.test_what_the_stage_cannot_do_is_not_said_to_be_done", "test:test_actions.SongScreenTest.test_what_no_deed_can_do_is_said_to_be_impossible"]
+[incident.replant]
+file = "backend/actions.py"
+old = '''            if told or cannot:
+                raise Refused(". ".join([*told, *cannot, *(["나머지는 말한 대로 했다"] if len(wish) > len(told) else [])]))
+'''
+new = ''
+
+[[incident]]
+fixed = "1.1.6"
+says = '이미 떠 있던 번역도'
+cause = "taking the translation back removed it only from the lines still to come: the page ignored the 'remove' cue of a song line while its space was up, so the sheets already laid stayed (6a94a12)"
+kind = "layout"
+guards = ["test:test_stage_translation.TranslationRemovedTest.test_a_translation_that_is_taken_back_goes_from_the_lines_that_are_there"]
+[incident.replant]
+file = "backend/stage/web/stage.js"
+old = '''  const [, line, korean] = /^l(\d+)(-ko)?$/.exec(op === 'remove' && stream === 'song' ? id : '') ?? [];
+  if (line && take?.able) return take.verse(+line, { words: [] }, !!korean);
+'''
+new = ''
+
+[[incident]]
+fixed = "1.1.6"
+says = '한 가지 부탁만 받습니다'
+cause = "a tap went on counting every sound as his: whatever the people beside him said kept the tap open and drew an answer and a screen for it; only the first sentence of a tap is his without a doubt (6a94a12)"
+kind = "meaning"
+guards = ["test:test_side_talk.TapTest.test_talk_among_people_starts_nothing_and_does_not_keep_the_tap_open"]
+[incident.replant]
+file = "backend/side_talk.py"
+old = 'if not self.one_request or self.session.has_guests():'
+new = 'if True:'
+
+[[incident]]
+fixed = "1.1.6"
+says = '그 말이 끝나기를 기다리지 않고'
+cause = "his answer waited for a pause in the talk of others; where they never pause (a car with a family in it) a request that was whole by itself was never answered (6a94a12)"
+kind = "stuck"
+guards = ["test:test_side_talk.TapTest.test_talk_that_begins_with_his_request_does_not_put_its_answer_off_for_ever"]
+[[incident.replant]]
+file = "backend/voice_gateway.py"
+old = 'and self.deps.clock() - self._whole_since[1] > GOES_ON_S \'
+new = 'and self.deps.clock() - self._whole_since[1] > 1e9 \'
+[[incident.replant]]
+file = "backend/voice_gateway.py"
+old = 'self.unsettled(but=handover.current())) and not self.side.others_talk:'
+new = 'self.unsettled(but=handover.current())):'
+
+[[incident]]
+fixed = "1.1.6"
+says = '질문으로 알아듣고 찾아보는 일이 줄었습니다'
+cause = "words that the ear had refused but the router read as a question to look up were answered as hers; only a question by its form, or one that names what was just talked about, is hers then (6a94a12)"
+kind = "meaning"
+guards = ["test:test_side_talk.MindTest.test_questions_by_their_form_and_what_was_just_talked_about_are_his"]
+[incident.replant]
+file = "backend/side_talk.py"
+old = '''                             or kind in LOOKED_UP and not (phrases.needs_checking(words.text) or ASKS_RE.search(phrases.normalize(words.text)) or self._goes_on_about(words))):'''
+new = '''                             ):'''
+
+[[incident]]
+fixed = "1.1.6"
+says = '에이전트에게 일을 맡기지 않고'
+cause = "a job of the agent, and the question that asks his leave for a command, were started on the router's word alone for words the ear had refused: a scrap of talk became a job of 17 minutes that asked him three times to allow a command (6a94a12)"
+kind = "consent"
+guards = ["test:test_side_talk.MindTest.test_words_that_only_the_router_calls_his_start_no_job_and_ask_him_for_nothing"]
+[incident.replant]
+file = "backend/actions.py"
+old = '''        if turn.template in ("research", *side_talk.WORKS) and not turn.touched and not session.side.vouches(turn.said or turn.heard):
+            raise Refused("벨로디에게 한 부탁인지 분명하지 않아서 맡지 않았다. 찾아본 것이 있으면 그것만 짧게 말하고, 더 알아보겠다고 하지 않는다")  # he would be asked for his leave without having asked for anything
+'''
+new = ''
+
+[[incident]]
+fixed = "1.1.6"
+says = '수업을 하는 동안 옆 사람의 말이'
+cause = "during a lesson, which he follows by touch, any voice cut her sentence short and she began it again; words that are not for her now leave it alone and only her name or an order stops it (6a94a12)"
+kind = "sound"
+guards = ["test:test_side_talk.TapTest.test_a_yes_to_somebody_else_does_not_cut_a_lesson"]
+[incident.replant]
+file = "backend/voice_gateway.py"
+old = 'noisy = self.out_of_patience() or self.side.others_talk or self.on_clip is not None'
+new = 'noisy = self.out_of_patience() or self.side.others_talk'
+
+[[incident]]
+fixed = "1.1.6"
+says = '이름을 부르지 않고 화면을 두고 한 말도'
+cause = "side talk over a song was told from words about the screen by a word list that knew only 'make it larger'; 'you cover the screen' and 'too large' were taken for talk among people (6a94a12)"
+kind = "meaning"
+guards = ["test:test_side_talk.MindTest.test_wishes_about_the_screen_of_a_song"]
+[incident.replant]
+file = "backend/side_talk.py"
+old = '|보여(?:줘|달|줄)|너무(?:커|크|작|많|진|흐)|커졌|커서|작아|(?:해|으로|만)써?(?:줘|달)|치워|지워|초기화|가리|가려)"'
+new = ')"'
+
+[[incident]]
+fixed = "1.1.5"
+says = '이번에는 파이리 보여 줘'
+cause = "the pictures of the question before were kept for a follow-up about another thing, and the screen shows the first thing it is given: the Snorlax from before stood in the place of the Charmander he asked for (845c75f)"
+kind = "lost-state"
+guards = ["test:test_stage_lookup.LookUpTest.test_a_follow_up_about_another_thing_never_shows_the_one_before", "test:test_stage_lookup.LookUpTest.test_another_thing_in_3d_takes_the_place_of_the_one_before"]
+[incident.replant]
+file = "backend/stage/lookup.py"
+old = '''        if kept := _still_meant(data.pop("materials", []), plan["see"], in_3d):
+            data["materials"] = kept
+'''
+new = ''
+
+[[incident]]
+fixed = "1.1.5"
+says = '뮤를 3D로 만들어서 보여 줘'
+cause = "the 3D model came as one picture among others, and a photo or a film kept from the question about its height or price took the great place; and nobody was told when no public model was found (845c75f)"
+kind = "meaning"
+guards = ["test:test_stage_solids.SolidScreenTest.test_it_is_the_great_picture_beside_facts_and_films", "test:test_stage_lookup.LookUpTest.test_who_asks_for_3d_hears_when_there_is_none"]
+[[incident.replant]]
+file = "backend/stage/streams.py"
+old = 'key=lambda m: (self.in_3d and m["kind"] != "solid", real and m["kind"] == "solid", KINDS.index(m["kind"])), default=None)'
+new = 'key=lambda m: (real and m["kind"] == "solid", KINDS.index(m["kind"])), default=None)'
+[[incident.replant]]
+file = "backend/stage/lookup.py"
+old = '''        if in_3d:
+            jobs.append((f"{names[0] or names[1]} 3D 모델", partial(three, ask, names, have, shown, pictures)))'''
+new = '''        if False:
+            jobs.append((f"{names[0] or names[1]} 3D 모델", partial(three, ask, names, have, shown, pictures)))'''
+
+[[incident]]
+fixed = "1.1.5"
+says = '몸이 까맣게 변하던 문제'
+cause = "the liquid form of her outline read one row past its array when a drawing reached the end of the grid, which turned her black; the work is now done in core.wasm (form.rs) with a row of nothing on either side (845c75f)"
+kind = "picture"
+guards = ["test:test_stage_letters.PageTest.test_the_fields_are_what_they_were"]
+unproven = "the fault lived in JavaScript that is gone: the field is now worked out by core.wasm, a binary built from backend/stage/core/src/form.rs and committed, so a change of the source text puts nothing back until it is compiled; the guard (fieldtest.mjs 'a drawing may reach the end of the grid') runs against the binary"
+
+[[incident]]
+fixed = "1.1.5"
+says = '블루투스 이어폰을 끼고 오브를 누른 뒤'
+cause = "the phone's recorder was closed and the headset's opened (half a second, two with Bluetooth) in the first words after the touch: the first word of a request was lost; one recorder now listens from the touch and the next takes over at the same sample in a pause (845c75f)"
+kind = "sound"
+guards = ["app:FirstWordsTest.everyWordIsHeardOnceWhenTheHeadsetsMicrophoneComesLate", "app:MicRelayTest.a Bluetooth microphone that comes late and is behind takes over in a pause and no word is lost, cut or said twice"]
+[[incident.replant]]
+file = "app/src/main/java/io/github/yhzion/velody/voice/DuplexAudio.kt"
+old = '''            if (microphones.heard == null) openMicrophone(call = false, AudioDeviceInfo.TYPE_BUILTIN_MIC)
+'''
+new = ''
+[[incident.replant]]
+file = "app/src/main/java/io/github/yhzion/velody/voice/DuplexAudio.kt"
+old = '''        } else if (otherPlace && pause.isOpen && waited < PATIENCE) {
+            return
+        }'''
+new = '''        }'''
+
+[[incident]]
+fixed = "1.1.5"
+says = '손에 든 폰의 마이크로 듣습니다'
+cause = "a touch for one request chose the headset's microphone and the call audio mode like a conversation, which took the music in the earphones down to call quality and delayed the first words by two seconds (845c75f)"
+kind = "sound"
+guards = ["app:VoiceControllerTest.aHoldKeepsThePhonesMicrophoneForOneRequestAndUnmutingAsksForTheEarphones"]
+[incident.replant]
+file = "app/src/main/java/io/github/yhzion/velody/voice/DuplexAudio.kt"
+old = 'if (inHand && choice.route == AudioRoute.HEADSET) {'
+new = 'if (false && inHand && choice.route == AudioRoute.HEADSET) {'
+
+[[incident]]
+fixed = "1.1.5"
+says = '여린 소리로 시작하는 말의 첫소리가'
+cause = "the voice detector kept as lead-in only the quiet frames that came after voiced ones, so a soft first sound (ㅎ, ㅅ), too little for a frame to count as voiced, was cut off; up to 0.1 s of a word was lost (845c75f)"
+kind = "sound"
+guards = ["test:test_voice_gateway.VadTest.test_the_soft_beginning_of_a_word_is_kept_and_an_older_sound_is_not"]
+[incident.replant]
+file = "backend/voice_gateway.py"
+old = '''            self._voiced_run = self._voiced_run + 1 if voiced else 0
+            self._recent = [*self._recent, frame][-(self.preroll + self._voiced_run):]
+            if self._voiced_run >= self.start_frames:'''
+new = '''            if voiced:
+                self._voiced_run += 1
+                self._recent.append(frame)
+            else:
+                self._voiced_run = 0
+                self._recent = list(self._recent[-self.preroll:])
+            if self._voiced_run >= self.start_frames:'''
+
+[[incident]]
+fixed = "1.1.5"
+says = '홍영주 말고 송영주'
+cause = "a name he corrected was only remembered for the next time: the request it was in had been answered with the wrong name, and he had to ask again; now an older request of the last two minutes is taken back and done again with the right word (845c75f)"
+kind = "meaning"
+guards = ["test:test_actions.CorrectionTest.test_the_request_is_done_again_with_the_right_name_and_the_older_one_is_silent"]
+[incident.replant]
+file = "backend/actions.py"
+old = '''            return (older, fixed) if await self._changes_nothing(older) else None
+        return None'''
+new = '''            return None
+        return None'''
+
+[[incident]]
+fixed = "1.1.5"
+says = '노래 제목 같은 소리가 섞여도'
+cause = "words that the ear had refused (talk in a cinema: '키모트 들어가죠') were taken to the router, which hears the name of a song in anything, and a song was played; without a clear wish for music they are no request (845c75f)"
+kind = "meaning"
+guards = ["test:test_side_talk.MindTest.test_talk_in_a_cinema_plays_no_song_unless_it_asks_for_one"]
+[incident.replant]
+file = "backend/side_talk.py"
+old = '        return not song or not (words.denied and not words.followed or self.aside_at is not None)'
+new = '        return True'

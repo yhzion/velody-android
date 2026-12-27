@@ -17,7 +17,6 @@ import logging
 import os
 import re
 import threading
-import time
 import urllib.request
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -30,6 +29,7 @@ import speech
 from handover import sentence_over
 from roles import RoleError
 from consent import TIME_RE, TURNS_READ, about_tabs, requests_in, wonders
+from spared import spared
 
 log = logging.getLogger("velody.answer")
 
@@ -601,7 +601,7 @@ class Voice:
 
     async def _get_ready(self, words: str) -> None:
         if (synthesize := getattr(self.actions.deps, "synthesize", None)) is not None:
-            with contextlib.suppress(Exception):  # then Haru says it
+            with spared("the voice of the first words, made ahead"):  # then Haru says it
                 await synthesize(phrases.breaths(phrases.spoken(words))[0])
         await self.actions.phone(self.session).let_boss_finish()
 

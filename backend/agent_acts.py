@@ -764,13 +764,13 @@ def do_delete(act: dict, folder: Path, before: Path) -> str:
         place = _place(item["path"])
         if str(place) != item["path"] or not os.path.lexists(place) or _state(place) != {key: item[key] for key in ("folder", "files", "size", "sha")}:
             raise Changed(f"{told(place)}: 그 사이 달라졌다")
-    subprocess.run(["gio", "trash", "--", *(item["path"] for item in act["paths"])], check=True, capture_output=True, text=True, timeout=600)
+    subprocess.run(["gio", "trash", "--", *(item["path"] for item in act["paths"])], stdin=subprocess.DEVNULL, check=True, capture_output=True, text=True, timeout=600)
     return "휴지통으로 옮겼다: " + ", ".join(told(Path(item["path"])) for item in act["paths"])
 
 
 def _login_env(*names: str) -> dict[str, str]:
     """What his login shell sets and a service does not know."""
-    out = subprocess.run(["bash", "-lc", 'for n in "$@"; do printf "%s\\0" "${!n}"; done', "-", *names], capture_output=True, text=True, timeout=20).stdout
+    out = subprocess.run(["bash", "-lc", 'for n in "$@"; do printf "%s\\0" "${!n}"; done', "-", *names], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20).stdout
     return dict(zip(names, out.split("\0")))
 
 

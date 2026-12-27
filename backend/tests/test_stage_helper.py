@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -33,6 +34,9 @@ class HelperTest(unittest.TestCase):
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
         self.addCleanup(p.stdin.close)
+        end = threading.Timer(20, p.kill)  # an answer that never comes is a test that fails, not one that waits for ever
+        end.start()
+        self.addCleanup(end.cancel)
         self.assertEqual(p.stdout.readline(), "ready\n")
         return p
 

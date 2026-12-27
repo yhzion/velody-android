@@ -119,7 +119,7 @@ async def worlds(out: Path, names: list[str]) -> None:
 
 
 def shoot(out: Path) -> None:
-    subprocess.run(["node", "-e", SHOOT, str(out), str(PORT)], check=True)
+    subprocess.run(["node", "-e", SHOOT, str(out), str(PORT)], stdin=subprocess.DEVNULL, check=True, timeout=600)
 
 
 async def guesses() -> None:

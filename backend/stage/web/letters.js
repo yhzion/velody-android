@@ -130,8 +130,12 @@ export class Letters extends Case {
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       this.ink = null;
+      canvas.style.visibility = 'hidden'; // what has lost its graphics is painted white, over everything beneath it
     });
-    canvas.addEventListener('webglcontextrestored', () => this.revive());
+    canvas.addEventListener('webglcontextrestored', () => {
+      this.revive();
+      canvas.style.visibility = '';
+    });
     this.type = new Type();
     this.types = [this.type];
     this.room = { w: 400, h: 800, floor: 800, safe: { x: 0, y: 0, w: 400, h: 800 }, dpr: 1 };

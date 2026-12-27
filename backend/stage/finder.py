@@ -48,6 +48,7 @@ import model_choice
 import painter
 from common import DATA, MATERIALS, WEB
 from models import API_KEY, CHAT_URL, EFFORT, provider
+from spared import spared
 
 log = logging.getLogger("finder")
 FINDER = DATA / "finder"
@@ -281,8 +282,8 @@ def prepare_tools() -> None:
     (BIN / "gltfpack").chmod(0o755)
     (BIN / "undraco.mjs").write_text(UNDRACO)
     bin_dir = Path(node()).parent
-    subprocess.run([str(bin_dir / "npm"), "install", "--silent", "--prefix", str(BIN), "@gltf-transform/core@4", "@gltf-transform/extensions@4", "draco3dgltf@1"],
-                   check=True, env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"})
+    subprocess.run([str(bin_dir / "npm"), "install", "--silent", "--prefix", str(BIN), "@gltf-transform/core@4", "@gltf-transform/extensions@4", "draco3dgltf@1"], stdin=subprocess.DEVNULL,
+                   check=True, timeout=600, env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"})
 
 
 def prepare() -> None:
@@ -442,7 +443,7 @@ def lighten(raw: Path) -> bytes:
     if raw.suffix == ".glb":
         tree, rest = split_glb(raw.read_bytes())
         if "KHR_draco_mesh_compression" in tree.get("extensionsUsed", []):
-            subprocess.run([node(), str(BIN / "undraco.mjs"), str(raw), str(raw)], check=True, timeout=20, capture_output=True)
+            subprocess.run([node(), str(BIN / "undraco.mjs"), str(raw), str(raw)], stdin=subprocess.DEVNULL, check=True, timeout=20, capture_output=True)
             tree, rest = split_glb(raw.read_bytes())
         textures = len(tree.get("images", []))
         index = tree.get("accessors", [])
@@ -462,7 +463,7 @@ def lighten(raw: Path) -> bytes:
         raw.write_bytes(join_glb(tree, rest))
     out = raw.with_name("light.glb")
     subprocess.run([str(BIN / "gltfpack"), "-i", str(raw), "-o", str(out), "-cc", "-tw", "-tj", "12", "-tq", "7", "-tl", "2048" if textures <= 5 else "1024",
-                    *(["-si", f"{300_000 / faces:.3f}"] if faces > 300_000 else [])], check=True, timeout=30, capture_output=True)
+                    *(["-si", f"{300_000 / faces:.3f}"] if faces > 300_000 else [])], stdin=subprocess.DEVNULL, check=True, timeout=30, capture_output=True)
     return out.read_bytes()
 
 
@@ -624,7 +625,7 @@ class Studio:
         self.browser = subprocess.Popen(["setpriv", "--pdeathsig", "KILL",  # it must not outlive a server that is killed
                                          program("velody-chrome", ".cache/ms-playwright/chromium-*/chrome-linux64/chrome"), "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={home}", "--no-first-run",
                                          "--use-angle=gl-egl", "--ignore-gpu-blocklist", "--enable-gpu-rasterization",
-                                         "--allow-file-access-from-files", page.as_uri()], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                                         "--allow-file-access-from-files", page.as_uri()], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         deadline = time.monotonic() + 15
         port = Path(home) / "DevToolsActivePort"
         while not port.is_file() or "\n" not in port.read_text():
@@ -904,7 +905,7 @@ def keep_photo(photo: dict) -> str | None:
         for ready in (key + ".jpg", key + ".png", key + ".webp"):
             if (MATERIALS / ready).is_file():
                 return ready
-        with contextlib.suppress(Exception):
+        with spared("a photo of the web", often=True):
             data = fetch(one, 3, 25_000_000)
             picture = opened(data)
             if max(picture.size) < 420:
@@ -1050,7 +1051,7 @@ def memes(name_ko: str = "", name_en: str = "", n: int = 2, query: str = "") -> 
         for p, bringing in zip(tries, coming):
             if len(out) >= n:
                 break
-            with contextlib.suppress(Exception):
+            with spared("a picture of the web", often=True):
                 if bringing.done() and (key := bringing.result()):
                     out.append({"key": key, "of": name_ko or name_en, "source": p["source"], "kind": "meme"})
         return out

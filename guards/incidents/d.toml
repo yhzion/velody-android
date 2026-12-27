@@ -1,0 +1,240 @@
+# Lot d: the lines of version 1.1.3 that tell of the Fold's frames, the page renewing itself, the mind's replies and the lyrics.
+
+[[incident]]
+fixed = "1.1.3"
+says = "프레임 시간을 재고"
+cause = "the page drew everything it was given whatever the phone could carry and nobody measured the time between frames, so a song flickered and stuttered on the Fold; web/pace.js now watches the gaps and takes things away in a fixed order within half a second (d0a78d3)"
+kind = "slow"
+guards = ["test:test_stage_smooth.SmoothTest.test_the_page_keeps_within_what_a_phone_can_carry"]
+[incident.replant]
+file = "backend/stage/web/pace.js"
+old = '''if (ts >= this.deaf && n >= 2 && (most'''
+new = '''if (false && (most'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "늘 중간 단계에서"
+cause = "a song began at the richest step and had to drop down through several late frames before the picture was bearable, and a page that was once poor stayed poor; every song now starts in the middle and gets effects back one at a time (d0a78d3)"
+kind = "slow"
+guards = ["test:test_stage_smooth.SmoothTest.test_the_page_keeps_within_what_a_phone_can_carry"]
+[incident.replant]
+file = "backend/stage/web/pace.js"
+old = '''start(now, step = MIDDLE) {'''
+new = '''start(now, step = 0) {'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "120Hz 화면에서도"
+cause = "on a 120 Hz screen the page drew every tick, twice as many frames as anything on it brought and as many as the Fold could not carry; pace.js lets every other tick go (d0a78d3)"
+kind = "slow"
+guards = ["test:test_stage_smooth.SmoothTest.test_the_page_keeps_within_what_a_phone_can_carry"]
+[incident.replant]
+file = "backend/stage/web/pace.js"
+old = '''const FRAME = 1000 / 60;'''
+new = '''const FRAME = 1000 / 120;'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "화면 밖에서 하나씩"
+cause = "a line or a scene was built at the moment it was due, on the beat, so the frame in which it came was a long one; the stage now sets the next one out of sight ahead of its time, one thing after another, and a scene that is past is not even asked for its picture (d0a78d3)"
+kind = "slow"
+guards = ["test:test_stage_smooth.SmoothTest.test_the_page_keeps_within_what_a_phone_can_carry"]
+[incident.replant]
+file = "backend/stage/web/stage.js"
+old = '''due(q) < FORESIGHT);'''
+new = '''due(q) < 0);'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "폰이 뜨거워지면"
+cause = "a hot phone throttled and the page went on asking for the same, so the song stuttered worse; the page now takes the thermal status into account at once and keeps its top steps away (a795c3e). The app's request for 60 Hz is a setting of the web view that no test can see"
+kind = "slow"
+guards = ["test:test_stage_smooth.SmoothTest.test_the_page_keeps_within_what_a_phone_can_carry"]
+[incident.replant]
+file = "backend/stage/web/pace.js"
+old = '''status >= 3 ? MIDDLE : '''
+new = ''''''
+
+[[incident]]
+fixed = "1.1.3"
+says = "앱을 껐다 켜지 않아도"
+cause = "a page lives as long as the app, so a restarted stage kept talking to an old page; at every reconnect the page now compares the ETags of its files and reloads, but only while it is quiet: no song, nobody speaking, no question, nothing to read (28a49e2)"
+kind = "release"
+guards = ["test:test_stage_smooth.SmoothTest.test_the_page_keeps_within_what_a_phone_can_carry"]
+[incident.replant]
+file = "backend/stage/web/stage.js"
+old = '''const idle = () => !playing() && ('''
+new = '''const idle = () => ('''
+
+[[incident]]
+fixed = "1.1.3"
+says = "줄이 바뀔 때마다 새로"
+cause = "the gradients of a drawing stood inside the cue, where a signal written on the cue reached them, and everything they fill was painted anew in every frame; gradients() takes them out to a place beside the stage so that the shade behind a line is painted once and only moved (dbd636c)"
+kind = "slow"
+guards = ["test:test_stage_smooth.SmoothTest.test_the_page_keeps_within_what_a_phone_can_carry"]
+[incident.replant]
+file = "backend/stage/web/stage.js"
+old = '''this.paints = [gradients(this.body, this.root.className, xml)];'''
+new = '''this.paints = [null];'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "서버 기록에 한 줄로"
+no_failure = "it only adds a line to the log that tells how a song went, to measure the other lines of this release by; nothing was wrong before"
+
+[[incident]]
+fixed = "1.1.3"
+says = "껐다 켜야만"
+cause = "the page asks for its own address every 2 s to renew itself, and the app refused it like every navigation without a touch, so new files came only with a restart of the app; isPage() lets that one through (7c0c0b5)"
+kind = "release"
+guards = ["app:StageLinkTest.only the page's own whole address means that it begins anew"]
+[incident.replant]
+file = "app/src/main/java/io/github/yhzion/velody/ui/StageLink.kt"
+old = '''fun isPage(url: String): Boolean = url.toHttpUrlOrNull() == page'''
+new = '''fun isPage(url: String): Boolean = false'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "아주 빨리 답하면"
+cause = "the end of a model whose thread was done before the loop looked at it was put in line directly while its words went through call_soon_threadsafe, so the end overtook the words and speak() returned nothing; this also made test_stage_eager flaky (c6fe2e2)"
+kind = "order"
+guards = ["test:test_stage_eager.EagerTest.test_a_model_that_is_done_at_once_is_heard_whole"]
+[incident.replant]
+file = "backend/stage/models.py"
+old = '''tell(heard.put_nowait, (self, self.END))'''
+new = '''heard.put_nowait((self, self.END))'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "그 그룹이야"
+cause = "what he said while an order was carried out was read as a correction that replaces it, so the order was dropped for good; words that only say more about it now leave it going, and a song already found counts when the added words find none (a9eb1d5)"
+kind = "meaning"
+guards = ["test:test_rt5_handover.SaysMoreTest.test_more_about_an_order_does_not_end_it"]
+[incident.replant]
+file = "backend/actions.py"
+old = '''return phrases.withdraws(turn.heard) or turn.template not in ("chat", "memory") and not (turn.template == "music" and Actions.adds(turn))'''
+new = '''return True'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "에어컨"
+cause = "the old router decided by words that 틀어 줘 is a song, and the mind that took its place (a00c28a) reads the same words from its prompt: whether 에어컨 틀어 줘 is music or something she cannot do is the live model's choice (f2520a8)"
+kind = "meaning"
+unguarded = "whether 에어컨 틀어 줘 is music or something she cannot do is chosen by the live mind from the prompt in answer.py; since the rules of the router were taken out (f2520a8, a00c28a) no code looks at it, and the replay that checks it (backend/tests/real_mind.py everyday) needs the model"
+
+[[incident]]
+fixed = "1.1.3"
+says = '짧은 말("멈춰")'
+cause = "the energy VAD needed three voiced frames to open an utterance, so a word as short as 멈춰 (about five frames) was heard one time in 32 and the music went on; it opens after two (f2520a8)"
+kind = "sound"
+guards = ["test:test_voice_gateway.VadTest.test_a_word_as_short_as_stop_is_an_utterance"]
+[incident.replant]
+file = "backend/voice_gateway.py"
+old = '''start_frames: int = 2,'''
+new = '''start_frames: int = 3,'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "가사가 전혀 나오지 않던"
+cause = "lyrics that took 8.8 s came after the 6.5 s a song waited and were thrown away, so the song stayed without lines; they now go on to the stage as lyrics whenever they come, and a performance shows them from the present position on (97aec25). That the next play had them at once was dropped on 2026-12-25 (lyrics are looked for anew in every play)"
+kind = "order"
+guards = ["test:test_actions.MusicTest.test_lyrics_that_come_after_the_song_has_begun_are_handed_on"]
+[incident.replant]
+file = "backend/actions.py"
+old = '''self.stage.lyrics(track)'''
+new = '''pass'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "한꺼번에 찾아서"
+cause = "the stores were asked one after the other (8 to 10 s), and an entry with Latin letters ended the look-up when its English lines made it look English, so a Hangul song came romanised (NEON, 72 lines); every way of calling the song is asked at once and the song's own script wins over its romanisation (97aec25)"
+kind = "outside"
+guards = ["test:test_music.SourcesTest.test_every_look_up_goes_out_at_once", "test:test_music.SourcesTest.test_the_songs_own_script_comes_before_its_romanisation"]
+[[incident.replant]]
+file = "backend/music.py"
+old = '''ThreadPoolExecutor(len(asked), "lyrics")'''
+new = '''ThreadPoolExecutor(1, "lyrics")'''
+[[incident.replant]]
+file = "backend/music.py"
+old = '''versions = [v for v in versions if v.own == native]'''
+new = '''versions = list(versions)'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "확인된 것만"
+cause = "one entry of LRCLIB was shown as the words of the song although it was another song's or only a translation; a version counts as confirmed only when a second hand wrote the same, and each line is as most hands have it (6936771)"
+kind = "outside"
+guards = ["test:test_music.SourcesTest.test_two_hands_confirm_and_copies_count_once", "test:test_music.SourcesTest.test_every_line_is_as_most_have_it"]
+[[incident.replant]]
+file = "backend/music.py"
+old = '''"confirmed": len(alike) > 1,'''
+new = '''"confirmed": len(alike) > 0,'''
+[[incident.replant]]
+file = "backend/music.py"
+old = '''if most > count[own]:'''
+new = '''if False:'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "영상의 설명과 자막"
+cause = "lyrics that the voice does not sing were dropped and nothing else was tried, so the song stayed without lines; the video's own description and subtitles and what is known under its own title are looked at, and the wrong ones are taken back from the page first (97aec25)"
+kind = "outside"
+guards = ["test:test_music.OtherLyricsTest.test_the_videos_own_words_and_name_are_looked_up", "test:test_stage_late_lyrics.ConfirmedTest.test_when_the_voice_sings_something_else_another_source_is_tried"]
+[[incident.replant]]
+file = "backend/music.py"
+old = '''"the video": [pool.submit(_video, track["id"], runner, fetch)],'''
+new = '''"the video": [],'''
+[[incident.replant]]
+file = "backend/stage/songs.py"
+old = '''yield {"lines": [], **({"lyrics": []} if check.get("confirmed") else {})}'''
+new = '''pass'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "[Verse 1]"
+cause = "lyrics of the store and the web carry section labels in brackets, and a line like [Intro] was shown as sung; _lyric() drops what is a label, a credit or only a sign (97aec25)"
+kind = "outside"
+guards = ["test:test_music.SourcesTest.test_labels_and_markup_are_not_lyrics"]
+[incident.replant]
+file = "backend/music.py"
+old = '''or _BRACKETED_RE.match(text) or _LABEL_RE.match(text)'''
+new = '''or _LABEL_RE.match(text)'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "준비되기 전에도"
+cause = "a song waited for its curtain, the first idea of its look, before any line was shown; lyrics that come with times begin at once as a rough first account (self.rough) and the ear makes the times better later (97aec25)"
+kind = "slow"
+guards = ["test:test_stage_late_lyrics.LateLyricsTest.test_the_first_lines_are_on_the_screen_before_the_ear_has_heard_the_song"]
+[incident.replant]
+file = "backend/stage/performance.py"
+old = '''if known and not self.sung and len(known) == len(self.text):'''
+new = '''if False and known and not self.sung and len(known) == len(self.text):'''
+
+[[incident]]
+fixed = "1.1.3"
+says = "이름만 비슷한"
+cause = "of the videos found for a named song the first that had its title was played whoever sang it (ILLIT's Alfie brought Oh! Alfie's RUN-AWAY!), and when none fitted the next song of the list was played instead; fitting() wants the singer named unless he asked for anyone, and a named song that is not found ends the list (97aec25)"
+kind = "meaning"
+guards = ["test:test_music.FittingTest.test_another_song_or_another_artist_is_not", "test:test_actions.MusicTest.test_the_song_he_named_is_played_or_nothing_is"]
+[[incident.replant]]
+file = "backend/music.py"
+old = '''and (sure or by_anyone) and'''
+new = '''and'''
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''            elif asked:
+                break  # what would follow is not what he asked for
+'''
+new = ''''''
+
+[[incident]]
+fixed = "1.1.3"
+says = "앞부분이 잘린"
+cause = "Haru's answer was withheld until recognition had found his words and then sent in one burst, and the phone keeps only 1.2 s of audio and drops the oldest, so the answer began in the middle; withheld frames now go at the pace they are played, a little ahead (a9eb1d5)"
+kind = "sound"
+guards = ["test:test_rt5_handover.HaruTest.test_an_answer_withheld_during_a_slow_recognition_is_heard_from_its_first_word"]
+[incident.replant]
+file = "backend/voice_gateway.py"
+old = '''while self._waiting and self._ahead < AHEAD_FRAMES:'''
+new = '''while self._waiting:'''

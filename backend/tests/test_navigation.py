@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from test_actions import ActionsCase, FakeStage
 from test_gateway_faults import FaultCase
+from test_support import until
 
 import navigation
 
@@ -207,7 +208,7 @@ class NavigateTest(Navigating):
             a, session = await self.began()
             for north in (200, 250, 300):
                 await a.on_control(session, {"type": "location", "lat": at(north, -200)[0], "lon": at(north, -200)[1], "accuracy": 8.0})
-            await asyncio.sleep(0.1)
+            await until(lambda: session.reports[-1:] == ["길을 벗어나서 새 길로 안내할게요."])
             self.assertEqual(self.fetch.call_args.args[0], at(300, -200))
             self.assertEqual(session.reports[-1], "길을 벗어나서 새 길로 안내할게요.")
             self.assertEqual([m for m in a.stage.shown() if "route" in m][1:], [a.stage.shown()[0]])
@@ -281,7 +282,7 @@ class NavigateTest(Navigating):
             await self.say(a, session, "아니 서울역까지 안내해 줘")
             gate.set()
             await first
-            await asyncio.sleep(0.1)
+            await until(lambda: "fold" in a.navigator.trips and session.reports)
             self.assertEqual(a.navigator.trips["fold"].goal["name"], "서울역")
             self.assertEqual(session.reports, ["서울역까지 1.5킬로미터, 차로 약 3분 걸리는 길로 안내할게요."])
         asyncio.run(day())
@@ -292,7 +293,7 @@ class NavigateTest(Navigating):
             a = self.make(stage=Stage())
             session = self.phone(a, location=HERE)
             first = asyncio.create_task(a.navigator.start(session, "서울역", False, ""))
-            await asyncio.sleep(0.05)
+            await until(lambda: "fold" in a.navigator._asked)
             self.assertTrue(a.navigator.stop("fold"))
             gate.set()
             self.assertEqual((await first, a.navigator.trips, a.stage.shown()), ("", {}, []))
@@ -313,7 +314,7 @@ class NavigateTest(Navigating):
             a = self.make(stage=Stage())
             session = self.phone(a)
             await a.on_control(session, {"type": "hello", "device": "fold", "navigation": True, "navigating": True})
-            await asyncio.sleep(0.05)
+            await until(lambda: self.told(session))
             self.assertEqual(self.told(session), [{"type": "navigation", "on": False}])
         asyncio.run(day())
 
