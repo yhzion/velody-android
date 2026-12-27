@@ -9,6 +9,11 @@ const lasted = (r) => {
   const minutes = Math.round((r.last - r.began) / 60);
   return minutes < 1 ? '1분 미만' : minutes < 60 ? `${minutes}분` : `${Math.floor(minutes / 60)}시간${minutes % 60 ? ` ${minutes % 60}분` : ''}`;
 };
+const AT_ONCE = 60; // records that the server lists at once (support_store.py)
+const LATE_MS = 100_000; // the account of a day is not there after this long: he may ask again
+const summed = (title, s) => el('section', 'r-summary', el('h2', '', title), el('p', '', s.overview), s.points.length ? el('ul', '', s.points.map((p) => el('li', '', p))) : null,
+  s.next.length ? [el('h3', '', '할 일'), el('ul', '', s.next.map((p) => el('li', '', p)))] : null,
+  s.details.map((d) => [d.topic ? el('h3', '', d.topic) : null, el('p', '', d.text)]));
 
 export const button = (cls, label, press) => {
   const b = Object.assign(el('button', cls, label), { type: 'button' });
@@ -77,7 +82,7 @@ export class Records {
   /** The back gesture: from a record to the list, from there to the stage. */
   back() {
     if (!this.isOpen) return false;
-    if (this.shown) this.home();
+    if (this.shown) this.out();
     else this.close();
     return true;
   }
@@ -130,50 +135,126 @@ export class Records {
 
   ask(words) {
     this.words = words;
+    this.older = false;
     this.send({ type: 'records', do: 'list', value: words });
   }
 
+  row(r, from) {
+    const running = r.id === this.now.record && this.now.on;
+    const row = button('r-row', '', () => this.read(r.id, from));
+    row.replaceChildren(el('b', '', r.title || r.first),
+      el('small', '', [running ? '기록 중' : null, at(r.began), lasted(r), this.now.situations?.[r.situation], `${r.said}마디`].filter(Boolean).join(' · ')));
+    row.classList.toggle('on', !!running);
+    return row;
+  }
+
+  /** The records under the days they began in; a day opens its own page. */
   rows(records) {
     if (!records.length) return [el('p', 'r-none', this.words ? '그 말이 나온 기록이 없어요.' : '아직 기록이 없어요.')];
     let last = '';
     return records.flatMap((r) => {
       const date = day.format(new Date(r.began * 1000));
-      const running = r.id === this.now.record && this.now.on;
-      const row = button('r-row', '', () => this.read(r.id));
-      row.replaceChildren(el('b', '', r.title || r.first),
-        el('small', '', [running ? '기록 중' : null, at(r.began), lasted(r), this.now.situations?.[r.situation], `${r.said}마디`].filter(Boolean).join(' · ')));
-      row.classList.toggle('on', !!running);
-      const head = date === last ? [] : [el('h3', '', date)];
+      const head = [];
+      if (date !== last) {
+        const open = button('r-day', el('span', '', date), () => this.openDay(new Date(r.began * 1000).setHours(0, 0, 0, 0) / 1000));
+        open.append(el('small', '', '하루 요약 ›'));
+        head.push(el('h3', '', open));
+      }
       last = date;
-      return [...head, row];
+      return [...head, this.row(r)];
     });
+  }
+
+  // ---------------------------------------------------------------- one day
+
+  /** What happened on the day that begins at `since`, midnight here, and the records it happened in. */
+  openDay(since) {
+    this.shown = { day: String(since) };
+    this.panel.replaceChildren(el('header', 'r-head', this.leave(), el('h1', '', day.format(new Date(since * 1000)))), el('p', 'r-none', '불러오는 중이에요.'));
+    this.askDay();
+  }
+
+  askDay() {
+    this.send({ type: 'records', do: 'day', value: this.shown.day });
+  }
+
+  /** Has the account of the day written. The server keeps it, and it is asked for until it is there. */
+  sumDay() {
+    const { shown } = this;
+    Object.assign(shown, { asked: performance.now(), made: shown.got.summary?.at });
+    this.send({ type: 'support', do: 'day', value: shown.day });
+  }
+
+  takeDay(m) {
+    const { shown } = this;
+    if (shown?.day !== m.value) return;
+    const first = !shown.got;
+    shown.got = m;
+    if (first && m.stale) this.sumDay(); // it is written when he looks, not before
+    else if (shown.asked && m.summary?.at !== shown.made) shown.asked = 0;
+    const late = shown.asked > 0 && performance.now() - shown.asked > LATE_MS;
+    const drawn = JSON.stringify([m.records, m.summary, m.stale, !!shown.asked, late]);
+    if (drawn === shown.drawn) return;
+    shown.drawn = drawn;
+    const { scrollTop } = this.panel;
+    this.dayPage(shown, late);
+    this.panel.scrollTop = first ? 0 : scrollTop;
+  }
+
+  dayPage({ day: since, got, asked }, late) {
+    const { records, summary, stale, worth } = got;
+    const writing = asked && !late;
+    this.panel.replaceChildren(...[
+      el('header', 'r-head', this.leave(), el('h1', '', day.format(new Date(since * 1000)))),
+      el('p', 'r-about', records.length ? `기록 ${records.length}개 · ${records.reduce((n, r) => n + r.said, 0)}마디` : '그날의 기록이 없어요.'),
+      summary && summed('하루 요약', summary),
+      !summary && !worth && records.length > 0 && el('p', 'r-none', '하루를 요약할 만큼 오간 말이 없어요.'),
+      writing && el('p', 'r-none', '요약하는 중이에요.'),
+      late && el('p', 'r-none', '아직 요약하지 못했어요.'),
+      stale && !writing && button('r-wide', summary ? '새로 나눈 말까지 다시 요약' : '다시 요약', (e) => {
+        e.target.disabled = true;
+        this.sumDay();
+      }),
+      records.length > 0 && el('section', 'r-records', el('h2', '', '있었던 일'), records.map((r) => this.row(r, since))),
+    ].filter(Boolean));
   }
 
   // ---------------------------------------------------------------- one record
 
-  read(id) {
-    this.shown = { id, after: 0, lines: [] };
+  /** `from`: the day he came from, where "back" leads. */
+  read(id, from) {
+    this.shown = { id, from, after: 0, lines: [] };
     this.panel.replaceChildren(el('header', 'r-head', this.leave(), el('h1', '', '기록')), el('p', 'r-none', '불러오는 중이에요.'));
     this.send({ type: 'records', do: 'open', value: id });
   }
 
   leave() {
-    const b = button('r-x r-back', '‹', () => this.home());
-    b.setAttribute('aria-label', '기록 목록으로');
+    const b = button('r-x r-back', '‹', () => this.out());
+    b.setAttribute('aria-label', this.shown?.from ? '그날의 요약으로' : '기록 목록으로');
     return b;
   }
 
-  /** While it goes on, what is said now comes in as well. */
+  /** One step back: from a record to its day if he came from there, else to the list. */
+  out() {
+    const from = this.shown?.from;
+    if (from) this.openDay(from);
+    else this.home();
+  }
+
+  /** While it goes on, what is said now comes in as well; and the account of a day, when it has been written. */
   follow() {
-    if (this.shown && this.shown.id === this.now.record && this.now.on) this.send({ type: 'records', do: 'open', value: this.shown.id, after: this.shown.after });
+    const { shown } = this;
+    if (shown?.asked) this.askDay();
+    else if (shown?.id && shown.id === this.now.record && this.now.on) this.send({ type: 'records', do: 'open', value: shown.id, after: shown.after });
   }
 
   /** What the server has found. */
   take(m) {
     if (!this.isOpen) return;
-    if (m.do === 'list') return !this.shown && m.value === this.words && this.list?.replaceChildren(...this.rows(m.records));
+    if (m.type === 'day') return this.takeDay(m);
+    if (m.do === 'list') return this.takeList(m);
     if (this.shown?.id !== m.value) return;
-    if (m.do === 'forget') return this.home();
+    if (m.do === 'forget') return this.out();
     if (!m.record) return this.panel.lastElementChild.replaceWith(el('p', 'r-none', '이 기록은 지워졌어요.'));
     const { shown } = this;
     const first = !shown.record;
@@ -186,6 +267,18 @@ export class Records {
     const { scrollTop } = this.panel;
     this.page(shown);
     this.panel.scrollTop = first ? 0 : atEnd ? this.panel.scrollHeight : scrollTop;
+  }
+
+  takeList(m) {
+    if (this.shown || m.value !== this.words || !this.list) return;
+    this.found = this.older ? [...this.found, ...m.records] : m.records;
+    this.older = false;
+    const more = m.records.length === AT_ONCE && button('r-wide', '이전 기록 더 보기', () => {
+      more.disabled = true;
+      this.older = true;
+      this.send({ type: 'records', do: 'list', value: this.words, before: this.found.at(-1).last });
+    });
+    this.list.replaceChildren(...[this.rows(this.found), more].flat().filter(Boolean));
   }
 
   page({ record: r, lines }) {
@@ -202,9 +295,7 @@ export class Records {
     this.panel.replaceChildren(...[
       el('header', 'r-head', this.leave(), el('h1', '', r.title || '기록')),
       el('p', 'r-about', [day.format(new Date(r.began * 1000)), `${at(r.began)}부터 ${lasted(r)}`, this.now.situations?.[r.situation], running ? '기록 중' : null].filter(Boolean).join(' · ')),
-      s && el('section', 'r-summary', el('h2', '', '요약'), el('p', '', s.overview), s.points.length ? el('ul', '', s.points.map((p) => el('li', '', p))) : null,
-        s.next.length ? [el('h3', '', '할 일'), el('ul', '', s.next.map((p) => el('li', '', p)))] : null,
-        s.details.map((d) => [d.topic ? el('h3', '', d.topic) : null, el('p', '', d.text)])),
+      s && summed('요약', s),
       running && button('r-wide', s ? '지금까지 다시 요약' : '지금까지 요약', (e) => {
         e.target.disabled = true;
         e.target.textContent = '요약하는 중이에요';

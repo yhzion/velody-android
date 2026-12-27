@@ -1,0 +1,319 @@
+# Lot f: the Fixed lines of 1.2.0 to 1.2.10.
+
+[[incident]]
+fixed = "1.2.10"
+says = "끊겼던 Google Calendar를"
+cause = "readable() looked at his own calendar only while its state had never been looked at, so a connector that had failed once stayed gone for the conflict check of a new entry after he connected it again (e752f72)"
+kind = "lost-state"
+guards = ["test:test_company_read.ChangeTest.test_a_calendar_he_has_connected_again_is_looked_at_again"]
+[incident.replant]
+file = "backend/calendars.py"
+old = '''    cr.look(cr.GOOGLE)  # never looked at, or he may have connected it again since; ``look`` itself lets a failure rest
+'''
+new = '''    if cr.state(cr.GOOGLE)["state"] == "":  # whether it is there has not been looked at yet
+        cr.look(cr.GOOGLE)
+'''
+
+[[incident]]
+fixed = "1.2.8"
+says = "그거 지워"
+cause = "what went on with a change to his calendar was a job that could neither read nor change it, because the next job was private only if the one before was; it put in a second event and said one never made still stood there (858abc4)"
+kind = "meaning"
+guards = [
+    "test:test_agent_jobs.EntrustedTest.test_what_goes_on_with_a_change_to_his_calendar_is_a_job_that_reads_it",
+    "test:test_agent_jobs.EntrustedTest.test_his_yes_to_an_offer_about_his_calendar_goes_to_a_job_that_reads_it",
+]
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''        return job.private or any(kind in agent_acts.PRIVATE_ACTS for kind in self.agent.wanted(job))'''
+new = '''        return job.private'''
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''                               self.about_his(job) or means.private(asked) is not None)'''
+new = '''                               job.private)'''
+
+[[incident]]
+fixed = "1.2.8"
+says = "최근 대화만으로 보스의 일정에"
+cause = "the means told to a job that cannot read his calendar did not say that it knows nothing of what stands there, so it said an event was there or was made and offered to change it (858abc4)"
+kind = "model-words"
+guards = ["test:test_agent_jobs.MeansTest.test_a_job_that_cannot_read_his_calendar_is_told_not_to_say_what_is_on_it"]
+[incident.replant]
+file = "backend/means.py"
+old = ''' 최근 대화만으로 보스의 일정이나 메일에 무엇이 있는지 알지 못한다. 그래서 있다고, 없다고, 해 두었다고 말하지 않고, 보스의 일정이나 메일을 고치자고 제안하지 않는다.'''
+new = ''''''
+
+[[incident]]
+fixed = "1.2.7"
+says = "펠리스 나비다 틀어 줘"
+cause = "a night of learning dances asked YouTube without a pause until 07:00, so YouTube refused this computer from 06:02 to 08:03 and the song he asked for at breakfast could not be had; the night now leaves YouTube alone for the two hours before the morning (18613ed)"
+kind = "outside"
+guards = ["test:test_dance_catalog.NightTest.test_youtube_is_asked_nothing_before_his_morning"]
+[incident.replant]
+file = "tools/dance/learn.py"
+old = '''    return end - music.REFUSED_S if end else float("inf")'''
+new = '''    return end if end else float("inf")'''
+
+[[incident]]
+fixed = "1.2.7"
+says = "받아 올 길을 만들었습니다"
+cause = "when YouTube refused the computer as anybody, prepare() never asked as him: the cookie file he exported was not used, so no song could be had for as long as the refusal lasted (18613ed)"
+kind = "outside"
+guards = ["test:test_music.RefusedTest.test_with_his_cookies_the_song_is_asked_for_signed_in_and_so_is_the_next"]
+[incident.replant]
+file = "backend/music.py"
+old = '''    if sign_in:
+        yield from _sign_ins()'''
+new = '''    if False:
+        yield from _sign_ins()'''
+
+[[incident]]
+fixed = "1.2.7"
+says = "받아 오다가 막혔다"
+cause = "a refusal of YouTube was caught like any failed fetch, so he was told that she was stuck while fetching, answered 'fetch with yt-dlp' (which she does), and the command line asked the same song again after the helper was refused (18613ed)"
+kind = "model-words"
+guards = [
+    "test:test_actions.ClearWishTest.test_when_youtube_refuses_this_computer_he_hears_that_and_not_that_she_is_stuck",
+    "test:test_actions.AgainTest.test_when_youtube_refuses_this_computer_that_is_what_he_hears",
+    "test:test_music.RefusedTest.test_what_the_helper_is_refused_the_command_line_is_not_asked",
+]
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''                why = youtube_refusal(refused)'''
+new = '''                why = "곡을 받아 오다가 막혔다"'''
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''                        raise Refused(youtube_refusal(refused)) from None'''
+new = '''                        raise Refused("그 노래를 다시 받아 오다가 막혔다") from None'''
+[[incident.replant]]
+file = "backend/music.py"
+old = '''        except SignInRequired:
+            raise
+        except MusicError as exc:
+            log.warning("fetch of %s without the helper: %s", track_id, exc)'''
+new = '''        except MusicError as exc:
+            log.warning("fetch of %s without the helper: %s", track_id, exc)'''
+
+[[incident]]
+fixed = "1.2.7"
+says = "밤의 안무 학습이 유튜브의 거절을"
+cause = "the night's learning did not look at music.refused(): it went on asking after YouTube had refused, and wrote the songs it could not hear because of the refusal down as unlearned for days (18613ed)"
+kind = "outside"
+guards = [
+    "test:test_dance_catalog.NightTest.test_a_night_that_youtube_has_refused_is_over_and_no_song_is_blamed",
+    "test:test_dance_catalog.NightTest.test_a_refusal_in_a_song_that_could_still_be_learned_ends_the_night",
+]
+[[incident.replant]]
+file = "tools/dance/learn.py"
+old = '''        if music.refused():  # also when the song in which it was refused could be learned, or was put back'''
+new = '''        if False:  # also when the song in which it was refused could be learned, or was put back'''
+[[incident.replant]]
+file = "tools/dance/learn.py"
+old = '''            if music.refused():  # it is not about the song: it is tried another night'''
+new = '''            if False:  # it is not about the song: it is tried another night'''
+
+[[incident]]
+fixed = "1.2.7"
+says = "쿠키 파일에 yt-dlp가 읽지 못하는 줄이"
+cause = "_run_ytdlp put the whole stderr of yt-dlp into the MusicError, and yt-dlp quotes a line of a cookie file it cannot read, so a cookie value reached the log (18613ed)"
+kind = "leak"
+guards = ["test:test_music.RefusedTest.test_a_line_of_his_cookie_file_is_never_repeated_and_a_refusal_far_down_is_still_seen"]
+[incident.replant]
+file = "backend/music.py"
+old = '''            if "--cookies" in args:  # yt-dlp quotes'''
+new = '''            if False:  # yt-dlp quotes'''
+
+[[incident]]
+fixed = "1.2.6"
+says = "모델의 기억만으로 적는 일이 없게"
+cause = "a card of the kinds person, thing, answer and song stood on what a fast model believed: _shaped let the model's own search=false stand, and Glimmer is sure of false things (8274c1d)"
+kind = "model-words"
+guards = ["test:test_support.CardsTest.test_what_the_model_only_believes_is_looked_up"]
+[incident.replant]
+file = "backend/support.py"
+old = '''LOOKED_UP = ("answer", "term", "person", "thing", "number", "song")'''
+new = '''LOOKED_UP = ()'''
+
+[[incident]]
+fixed = "1.2.6"
+says = "자기 이름을 찾아보던"
+unguarded = "the repair is a sentence in the instruction to the model (her name is hers, 그거 is the last thing named); what a model makes of it is measured only by backend/tests/real_support.py with a real model, which CI must not run"
+cause = "the instruction for a question put to her did not say that 벨로디 is her own name, so a model took it for the thing asked about and looked up her name (8274c1d)"
+kind = "model-words"
+
+[[incident]]
+fixed = "1.2.5"
+says = "곡 전체 안무를 추는 동안"
+unguarded = "the page moved her to the foot of the screen so that the group stayed in view and the lyrics lay above her (stepOut, Take.raise, Dancer.whole); 1.2.14 (05847af) removed all of it: she dances alone inside the space now, so the failure cannot happen as it did, and what a dance looks like on a screen has no test that sees it"
+cause = "while she danced a whole learned song her group stood in the 3D space of the song and was carried out of the picture by its camera; the page now has her dance alone inside it (4cd49f4, 05847af)"
+kind = "layout"
+
+[[incident]]
+fixed = "1.2.5"
+says = "노래 도중에 화면이 새로 열리면"
+cause = "the director kept data and play messages on the board for a page that comes back but not the dance message, so a page opened anew in the middle of a song showed her without her dance (4cd49f4)"
+kind = "lost-state"
+guards = ["test:test_stage_crowd.ReturnTest.test_a_page_that_is_opened_anew_in_a_song_gets_what_she_dances"]
+[incident.replant]
+file = "backend/stage/director.py"
+old = '''kind in ("data", "play", "dance"):'''
+new = '''kind in ("data", "play"):'''
+
+[[incident]]
+fixed = "1.2.4"
+says = "노래가 나오는 동안 다른 것을 물으면"
+cause = "Session.ask treated every question alike: it ended the performance and turned the screen to the answer's own scene, which could not go back to the music video; now an answer during a song is a card (cards.Popup) and the cards of a cleared screen or of the next song are taken off (43b809a)"
+kind = "stuck"
+guards = [
+    "test:test_stage_popup.PopupTest.test_an_answer_during_a_song_lies_above_it_and_the_song_goes_on",
+    "test:test_stage_popup.PopupTest.test_clearing_the_screen_takes_the_cards_off",
+    "test:test_stage_popup.PopupTest.test_a_song_that_begins_takes_the_cards_of_before_off",
+]
+[[incident.replant]]
+file = "backend/stage/director.py"
+old = '''        elif not a.optional and self.performing():  # a song is on the stage'''
+new = '''        elif False:  # a song is on the stage'''
+[[incident.replant]]
+file = "backend/stage/director.py"
+old = '''        await self.table.away(kind=cards.REPLY)  # what he asked while a song was on'''
+new = ''''''
+[[incident.replant]]
+file = "backend/stage/director.py"
+old = '''        self.spawn(self.table.away(kind=cards.REPLY))  # what he asked while the song before was on'''
+new = '''        pass'''
+
+[[incident]]
+fixed = "1.2.2"
+says = "일정을 넣지 말라고"
+cause = "the screen writer was told only that the job was under way or over, so after his no it wrote that the entry had been made, and before any yes it wrote that it was being added; the screen now gets what became of each act (came_of) and a hand-over text that claims nothing (92014db)"
+kind = "silent"
+guards = [
+    "test:test_agent_jobs.EntrustedTest.test_the_screen_is_told_what_came_of_it_and_never_what_it_was",
+    "test:test_agent_jobs.EntrustedTest.test_while_one_of_two_things_still_waits_the_screen_claims_neither_of_all",
+]
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''            state = came_of(job.state, await asyncio.to_thread(self.agent.outcomes, job))'''
+new = '''            state = "끝났다"'''
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''HANDED_OVER = "맡아서 준비하는 중. 아직 바꾸거나 보낸 것은 없다"'''
+new = '''HANDED_OVER = "하는 중"'''
+
+[[incident]]
+fixed = "1.2.2"
+says = "옆 사람끼리"
+cause = "the ear's yes for the first words (\"고마워.\") was kept as the verdict for the whole sentence that came on, so she cut in on two people talking about the dishes; a verdict is now dropped when the words grow, and what she had begun to say waits (92014db)"
+kind = "meaning"
+guards = ["test:test_side_talk.EarTest.test_a_yes_for_the_first_word_does_not_speak_for_the_whole"]
+[incident.replant]
+file = "backend/side_talk.py"
+old = '''        if words.why == THE_EAR and phrases.normalize(text) != phrases.normalize(words.asked_about):'''
+new = '''        if False:'''
+
+[[incident]]
+fixed = "1.2.2"
+says = "방금 말한 직후면 대꾸할 때가"
+cause = "the evidence 'right after her answer' was counted again when the whole sentence was handed over, also for words the ear had refused, so she answered words that were not for her just because she had spoken a moment before (92014db)"
+kind = "meaning"
+guards = ["test:test_side_talk.EarTest.test_a_no_that_comes_before_the_sentence_is_handed_over_still_holds_right_after_her_answer"]
+[incident.replant]
+file = "backend/side_talk.py"
+old = '''        if words.denied and why.startswith(FOLLOWS) and phrases.normalize(text) == phrases.normalize(words.asked_about):'''
+new = '''        if False:'''
+
+[[incident]]
+fixed = "1.2.1"
+says = "배터리 표시와 겹치던"
+cause = "the sign of conversation support stood at top 0 beside the clock, where the app's own clock and battery reach as far as the camera while it is charged; it now has a row of its own below the first 44px (1031e8f)"
+kind = "layout"
+guards = ["test:test_stage_start.StartTest.test_standby_keeps_active_controls_reachable_without_starting_a_broadcast"]
+[incident.replant]
+file = "backend/stage/web/cards.css"
+old = '''#sign { left: 6px; }'''
+new = '''#sign { left: 66px; top: 0; }'''
+
+[[incident]]
+fixed = "1.2.1"
+says = "카드의 표에서 값이"
+cause = "each line of a table in a card was a flex row whose label had only a minimum width, so the value began where its own label ended, at a different place in every line (1031e8f)"
+kind = "layout"
+guards = ["test:test_guard_cards.CardsOnTheScreenTest.test_every_form_of_card_lies_whole_on_the_screen_clear_of_the_signs_and_its_table_in_line"]
+[[incident.replant]]
+file = "backend/stage/web/cards.css"
+old = '''.k-facts { margin: 6px 0 0; display: grid; grid-template-columns: fit-content(42%) 1fr; column-gap: 14px; } /* all values begin at one line */'''
+new = '''.k-facts { margin: 6px 0 0; }'''
+[[incident.replant]]
+file = "backend/stage/web/cards.css"
+old = '''.k-facts > div { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; padding: 5px 0; border-top: 1px solid var(--k-line); }'''
+new = '''.k-facts > div { display: flex; gap: 12px; padding: 5px 0; border-top: 1px solid var(--k-line); }'''
+[[incident.replant]]
+file = "backend/stage/web/cards.css"
+old = '''.k-facts dt { color: var(--k-quiet); }'''
+new = '''.k-facts dt { flex: none; min-width: 58px; color: var(--k-quiet); }'''
+
+[[incident]]
+fixed = "1.2.1"
+says = "되풀이되는 오류를 고칠지 묻는"
+cause = "1.2.0 laid the mistakes of hers that came again and again into a table that nothing offered to him, and nothing started a loop that asks about them; the repair is now a card in a quiet moment, once a day, in words of kind and place only (1031e8f)"
+kind = "silent"
+guards = [
+    "test:test_guard_start.StartTest.test_every_loop_of_the_actions_is_started_by_somebody",
+    "test:test_support.GrowthTest.test_it_is_laid_ready_once_and_asked_once_a_day",
+    "test:test_support.GrowthTest.test_he_is_asked_by_a_card_in_a_quiet_moment_and_only_his_button_starts_it",
+    "test:test_support.GrowthTest.test_a_mistake_is_named_by_its_place_and_never_by_words_that_may_be_his",
+]
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''        actions.spawn(actions.offer_repairs())
+'''
+new = ''''''
+[[incident.replant]]
+file = "backend/growth.py"
+old = '''            if not kept["waiting"] or now - kept["asked_at"] < ASK_AGAIN_S:'''
+new = '''            if not kept["waiting"]:'''
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''if not s.closed and s.mode == "idle" and not s.busy() and not s.silent'''
+new = '''if not s.closed and not s.silent'''
+[[incident.replant]]
+file = "backend/growth.py"
+old = '''                found[f"{service}: {kind[1]} in {place}"] += 1'''
+new = '''                found[f"{service}: {line} in {place}"] += 1'''
+
+[[incident]]
+fixed = "1.2.1"
+says = "연결이 막 끊긴 순간에"
+cause = "send_json swallowed ConnectionClosed and reported success, so what was sent in the moment a line had just died was lost: the next song never reached the phone and the music ended after one song (1031e8f)"
+kind = "lost-state"
+guards = ["test:test_gateway_faults.DroppedPhoneTest.test_what_was_sent_to_a_line_that_had_just_died_is_sent_again"]
+[incident.replant]
+file = "backend/voice_gateway.py"
+old = '''            except ConnectionClosed:
+                return False
+        return True
+
+    async def send_audio'''
+new = '''            except ConnectionClosed:
+                return True
+        return True
+
+    async def send_audio'''
+
+[[incident]]
+fixed = "1.2.0"
+says = "사진 설명에 % 기호가"
+cause = "the question to the model that chooses photos was an f-string joined to a literal and then formatted with % (n + 2), so a page title with a percent sign in it was read as a format and every photo of that thing was lost (256f823)"
+kind = "silent"
+guards = [
+    "test:test_stage_finder.PhotoTest.test_a_page_title_with_a_percent_sign_loses_no_photo",
+    "test:test_stage_finder.WebTest.test_a_korean_name_is_looked_for_at_naver_and_at_bing_only_when_naver_knows_none",
+]
+[[incident.replant]]
+file = "backend/stage/finder.py"
+old = '''f'Answer with JSON only: {{"best": [up to {n + 2} numbers, best first], "whole": [numbers]}}, or {{"best": []}} if none is right.', sheet('''
+new = ''''Answer with JSON only: {"best": [up to %d numbers, best first], "whole": [numbers]}, or {"best": []} if none is right.' % (n + 2), sheet('''
+[[incident.replant]]
+file = "backend/stage/finder.py"
+old = '''        if found := [p for p in naver(query or name) if alike(name, p["title"])'''
+new = '''        if found := [p for p in () if alike(name, p["title"])'''

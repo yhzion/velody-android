@@ -17,7 +17,7 @@ for part in parts:
     for n, l in enumerate(song["lyrics"]):
         at = min((l.get("chars") or [l["end"] - 0.3])[-1] + 0.1, l["end"])
         if start + 0.5 < l["t"] and at < start + length - 0.2:
-            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{begun + at - start:.3f}", "-i", film, "-frames:v", "1", "-q:v", "2", str(folder / f"{n}.jpg")], check=True)
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{begun + at - start:.3f}", "-i", film, "-frames:v", "1", "-q:v", "2", str(folder / f"{n}.jpg")], stdin=subprocess.DEVNULL, check=True, timeout=60)
             lines.append({"n": n, "text": l["text"]})
     (folder / "lines.json").write_text(json.dumps(lines, ensure_ascii=False))
     print(folder, len(lines), "lines")

@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from PIL import Image
 
-from test_stage_sandbox import StageTest, common, director, lookup, painter
+from test_stage_sandbox import StageTest, common, lookup, painter
 from test_stage_walls import Page, SessionCase
 
 import finder
@@ -245,6 +245,24 @@ class AskedTest(StageTest):
         with mock.patch.multiple(lookup, DEADLINE=0.1, LEAST=0.1, PHOTO_PATIENCE=0.2, photos=late):
             data = self.look("에어 조던 1을 3D로 보여줘")
         self.assertIn("3d-made.glb", self.keys(data))
+        self.assertNotIn("not_found", data)
+
+    def test_the_photo_is_waited_for_when_the_3d_made_from_it_is_there_first(self) -> None:
+        """1.2.39: both are handed in by jobs of their own. When the 3D model came first, the photo it was made from was told as missing."""
+        self.plan, submit, made = self.see, lookup.JOBS.submit, threading.Event()
+
+        def in_this_order(run, label: str = "", *work):
+            def after():
+                made.wait(10)
+                time.sleep(0.5)  # longer than a photo has
+                return work[0]()
+            job = submit(run, label, after) if label.endswith("사진") else submit(run, *([label, *work] if work else []))
+            if label.endswith("3D 모델"):
+                job.add_done_callback(lambda _: made.set())
+            return job
+        with mock.patch.multiple(lookup, DEADLINE=0.1, LEAST=0.1, PHOTO_PATIENCE=0.2), mock.patch.object(lookup, "JOBS", mock.Mock(submit=in_this_order)):
+            data = self.look("에어 조던 1을 3D로 보여줘")
+        self.assertEqual(self.keys(data), {"222222222222.jpg", "3d-made.glb"})
         self.assertNotIn("not_found", data)
 
     def test_what_he_points_at_is_waited_for_as_long(self) -> None:

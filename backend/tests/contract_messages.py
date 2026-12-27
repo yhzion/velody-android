@@ -424,7 +424,7 @@ class _Reader:
                     and ast.unparse(arg.func.value) == "json":
                 arg = arg.args[0]  # ws.send(json.dumps({...})): the dict is what the message is
             field = None
-            if isinstance(arg, ast.Dict) and (kind := _typed_dict(arg)) is not None:
+            if isinstance(arg, ast.Dict) and _typed_dict(arg) is not None:
                 field = self._literal_field(arg)
             elif isinstance(arg, ast.Name) and isinstance(held.get(arg.id), _Field):
                 field = held[arg.id]

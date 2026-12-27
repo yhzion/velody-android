@@ -50,7 +50,10 @@ class GeneratedOrders(unittest.TestCase):
             told = f"{tab} {self.told(act, ending)}".strip()
             words, whole = added.format(told), f"{tab} {self.told(act, '라고 해')}".strip()
             for written in {told, whole}:  # the mind repeats his words, or makes a whole order of them
-                does = order(words, written, part=added != "{}").does
+                verdict = order(words, written, part=added != "{}")
+                does = verdict.does
+                if does == RUN:
+                    self.assertIn(verdict.order, words, "what runs without a button is what he said, not what the mind wrote")
                 if a and b and c and d:
                     ran += does == RUN
                     self.assertIn(does, (RUN, ASK), words)
@@ -66,6 +69,8 @@ class GeneratedOrders(unittest.TestCase):
             self.assertEqual(order(words, written).does, ASK, written)
         self.assertEqual(order("빌드 탭에 테스트 3번 돌리라고 해", "빌드 탭에 테스트 5번 돌리라고 해"), consent.Verdict(ASK, "빌드 탭에 테스트 3번 돌리라고 해"), "his own words are shown")
         self.assertEqual(order("테스트 돌리라고 빌드 탭에 전해 줘", words).does, RUN)
+        for written in ("빌드 탭한테 테스트 돌리라고 해", "빌드 탭에 테스트 돌리라고 해 주세요"):
+            self.assertEqual(order(words, written), consent.Verdict(RUN, words), "the mind's wording never leaves by itself")
 
     def test_without_tabs_nothing_leaves(self):
         self.assertEqual(consent.weigh(TEST[1], TEST[1], "order").does, ASK)

@@ -269,8 +269,8 @@ def make(photo: Path, stem: str, poster: Future, thing: Future) -> None:
 def fetch() -> None:
     """Downloads the pinned models and hangs them where the service looks."""
     for place, (repo, revision, file) in MODELS.items():
-        said = subprocess.run(["uvx", "--from", "huggingface_hub", "hf", "download", repo, "--revision", revision, file], check=True,
-                              capture_output=True, text=True).stdout.strip().splitlines()[-1].removeprefix("path=")
+        said = subprocess.run(["uvx", "--from", "huggingface_hub", "hf", "download", repo, "--revision", revision, file], stdin=subprocess.DEVNULL, check=True,
+                              capture_output=True, text=True, timeout=7200).stdout.strip().splitlines()[-1].removeprefix("path=")
         link = HOUSE / "models" / place
         link.parent.mkdir(parents=True, exist_ok=True)
         link.unlink(missing_ok=True)

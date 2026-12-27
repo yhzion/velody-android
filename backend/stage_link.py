@@ -47,6 +47,7 @@ class StageLink:
         self.on_support = on_support
         self.connected = False
         self._connect = connect
+        # guard: no-bound: _send keeps it to MAX_OUTBOX, and tells whoever waits for what it drops
         self._outbox: deque[tuple[float, dict]] = deque()
         self._wake = asyncio.Event()
         self._lookups: dict[str, asyncio.Future] = {}
@@ -211,6 +212,7 @@ class StageLink:
             obsolete = {message["type"]} if message["type"] != "clear" else set()
             if message["type"] == "clear" and not message.get("song"):
                 obsolete.update(("perform", "prepare"))
+            # guard: no-bound: less than was there
             self._outbox = deque((at, old) for at, old in self._outbox
                                  if old.get("device") != message.get("device") or old["type"] not in obsolete)
         while self._outbox and (now - self._outbox[0][0] >= FRESH_S or len(self._outbox) >= MAX_OUTBOX):

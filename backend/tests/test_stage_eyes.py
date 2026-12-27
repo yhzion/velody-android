@@ -38,6 +38,12 @@ class PlaceTest(unittest.TestCase):
         objects, _ = eyes.place(seen(found("car", 320, 200), found("car", 320, 0.3)), 400)
         self.assertEqual(objects, [])
 
+    def test_the_bonnet_of_his_own_car_is_no_car_before_him(self):
+        """As the camera behind the windscreen has it, upright and lying; one that fills the way close before him is still there."""
+        for size, bonnet, close in (([480, 640], [1, 478, 480, 635], [20, 210, 470, 630]), ([640, 480], [0, 400, 640, 478], [40, 120, 600, 475])):
+            picture = {**seen(found("car", 0, 3.2) | {"box": bonnet}, found("bus", 0, 4) | {"box": close}), "size": size}
+            self.assertEqual([(o["kind"], o["z"]) for o in eyes.place(picture, 460)[0]], [("bus", 4)])
+
     def test_one_thing_seen_as_two_kinds_of_vehicle_is_the_surer_one(self):
         objects, _ = eyes.place(seen(found("truck", 320, 15, score=0.6), found("car", 320, 15, score=0.8)), 400)
         self.assertEqual([o["kind"] for o in objects], ["car"])

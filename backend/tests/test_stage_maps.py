@@ -113,7 +113,7 @@ class MapScreenTest(SessionCase):
                 async def come():
                     await a.told.wait()
                     a.see(late["materials"])
-                asyncio.create_task(come())
+                a.coming = asyncio.create_task(come())
             await a.run()
             return a
         return asyncio.run(day())

@@ -1,0 +1,120 @@
+# Repaired in a commit that the changelog does not tell of: failures of the machinery around her, and tests that failed for no fault of the code.
+
+[[incident]]
+fixed = "621622e"
+cause = "messages for a stage that was away waited without end and were all played when it came back, commands he had long replaced among them"
+kind = "unbounded"
+guards = ["test:test_gateway_stage_link.StageLinkTest.test_disconnected_stage_drops_old_playback_and_settles_evicted_lookups"]
+[incident.replant]
+file = "backend/stage_link.py"
+old = "or len(self._outbox) >= MAX_OUTBOX):"
+new = "and False):"
+
+[[incident]]
+fixed = "45bea0f"
+cause = "models of one maker refuse the effort none, so that every quick request was sent twice"
+kind = "outside"
+guards = ["test:test_model_choice.ShapedTest.test_anthropic_accepts_the_first_request_without_downgrading_other_efforts"]
+[incident.replant]
+file = "backend/model_choice.py"
+old = '''if payload.get("reasoning_effort") == "none" and payload["model"].startswith("anthropic/"):'''
+new = '''if payload.get("reasoning_effort") == "none" and payload["model"].startswith("nobody/"):'''
+
+[[incident]]
+fixed = "83cfdc3"
+cause = "the recording of a screen kept the address of the song with the key in it"
+kind = "leak"
+guards = ["test:test_stage_crowd.RecordingTest.test_a_recording_can_be_replayed_but_opens_no_door"]
+[incident.replant]
+file = "backend/stage/director.py"
+old = '''re.sub(r"([?&]token=)[\w-]+", r"\1", line) + "\n"'''
+new = '''line + "\n"'''
+
+[[incident]]
+fixed = "58071b3"
+cause = "the client for trials told the gateway a fixed place, which was kept as the place where he is"
+kind = "leak"
+guards = ["rule:known-place"]
+[incident.replant]
+file = "backend/phone_sim.py"
+old = '''{"location": dict(zip(("lat", "lon"), args.at), accuracy=30)} if args.at else {}'''
+new = '''{"location": {"lat": 1.5, "lon": 2.5, "accuracy": 30}}'''
+
+[[incident]]
+fixed = "46b700b"
+cause = "a release had the count that a preview of it had already, so that phones with the preview did not take it"
+kind = "release"
+guards = ["check:release", "test:test_guards.ReleaseTest.test_what_a_phone_would_not_take_is_told"]
+unproven = "it needs the tags of what is out, which a copy does not have; the test asks the check for this very case"
+
+[[incident]]
+fixed = "ddd64ea"
+cause = "a test left to chance which of two messages came first; a release failed twice"
+kind = "flaky"
+guards = ["rule:fixed-wait"]
+[incident.replant]
+file = "backend/tests/test_stage_taste.py"
+old = '''                await until(lambda: len(self.told(page)) == 2)
+'''
+new = '''                await settle()
+                self.assertEqual(len(self.told(page)), 2)
+'''
+
+[[incident]]
+fixed = "4860185"
+cause = "a test gave the space of a song a tenth of a second, which a busy machine needed longer for"
+kind = "flaky"
+guards = ["rule:fixed-wait"]
+[incident.replant]
+file = "backend/tests/test_stage_space.py"
+old = '''                await until(lambda: self.scenes(page)[-1:] == [[(0.0, ""), (30.0, "")]])
+'''
+new = '''                await settle()
+                self.assertEqual(self.scenes(page)[-1:], [[(0.0, ""), (30.0, "")]])
+'''
+
+[[incident]]
+fixed = "5931894"
+cause = "a test waited 0.1 s for the songs that follow; it failed one time in 25"
+kind = "flaky"
+guards = ["rule:fixed-wait"]
+[incident.replant]
+file = "backend/tests/test_actions.py"
+old = '''            for _ in range(500):  # the songs that follow are fetched and queued one by one; a busy machine takes longer
+'''
+new = '''            await asyncio.sleep(0.1)
+            self.assertEqual(len([m for m in session.of("music") if m["action"] == "queue"]), 2)
+            for _ in range(500):
+'''
+
+[[incident]]
+fixed = "d1fe6e5"
+cause = "all pictures of a long dance were held at once: 12 GB of memory"
+kind = "unbounded"
+unguarded = "it shows only with the networks on the graphics card and a long video; no machine of CI may be filled for it"
+
+[[incident]]
+fixed = "ade059b"
+cause = "the program that paints a crowd had 261 uniforms and a phone promises room for 224: she was not painted there"
+kind = "outside"
+guards = ["test:test_stage_start.StartTest.test_the_screen_is_never_empty_when_a_song_begins"]
+[[incident.replant]]
+file = "backend/stage/web/velody.js"
+old = "uniform float uHead; // how near her head is"
+new = "uniform vec4 uMany[180]; uniform float uHead; // how near her head is"
+[[incident.replant]]
+file = "backend/stage/web/velody.js"
+old = "float front = uHead + R"
+new = "float front = uHead + uMany[int(abs(m.x) * 100.) % 180].x + R"
+
+[[incident]]
+fixed = "1115d1f"
+cause = "the room for dances was reckoned for songs without their keypoints: the catalogue would have pushed itself out"
+kind = "unbounded"
+unguarded = "a number that was too small for a new purpose; nothing in the code says which is right"
+
+[[incident]]
+fixed = "31e0dc2"
+cause = "the night's learning began at 04:40 and had too little of the night"
+kind = "slow"
+unguarded = "a wish about the hour, not a contradiction that a check could see"

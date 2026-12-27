@@ -394,9 +394,14 @@
           "type": "integer",
           "description": "Absent except when following a live record; Table.records defaults it to 0 with int(msg.get('after') or 0)."
         },
+        "before": {
+          "type": "number",
+          "description": "Absent except when asking for the records older than the oldest one listed; Table.records then lists the latest."
+        },
         "do": {
           "type": "string",
           "enum": [
+            "day",
             "forget",
             "list",
             "open"
@@ -571,6 +576,7 @@
           "type": "string",
           "enum": [
             "ask",
+            "day",
             "dev_apart",
             "dev_ask",
             "dev_drop",

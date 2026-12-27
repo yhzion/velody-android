@@ -8,6 +8,7 @@ even when nobody asked a question at the moment the work happened.
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 import threading
@@ -15,6 +16,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator
+
+log = logging.getLogger("velody.rex")
 
 ACTIVE_STATES = ("working", "waiting_user", "waiting_external", "blocked", "failed")
 CAPTURE_INTERVAL_S = 30.0
@@ -156,7 +159,8 @@ class ContextMonitor:
                         continue
                     try:
                         text = _clean(self.capture_fn(sid, bid, MAX_CAPTURE_CHARS))
-                    except Exception:
+                    except Exception as exc:
+                        log.info("a pane that cannot be read: %s", type(exc).__name__)
                         continue
                     if not text:
                         continue

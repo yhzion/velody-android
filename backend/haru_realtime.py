@@ -225,11 +225,11 @@ class HaruSession:
         if self._socket is not None:
             try:
                 await self._socket.send(json.dumps({"type": "session.close"}))
-            except Exception:
+            except Exception:  # noqa: BLE001  the line is given up anyway
                 pass
             try:
                 await self._socket.close()
-            except Exception:
+            except Exception:  # noqa: BLE001  the line is given up anyway
                 pass
         if self._reader is not None:
             self._reader.cancel()

@@ -18,7 +18,6 @@ import finder
 import model_choice
 import music
 import painter
-import performance
 import song_concept
 import song_styles
 

@@ -9,16 +9,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
 
 import growth
-import phrases
 import scripture
 import support
-from haru_realtime import SAMPLE_RATE
 from support import Support
 from support_store import Store
 from test_voice_gateway import FakeHaru, GatewayCase, tone
@@ -333,7 +330,7 @@ class CardsTest(Room):
             if before:
                 before(session.support)
             for text in said:
-                asked, was = len(self.model.asked), len(self.screen.cards)
+                asked = len(self.model.asked)
                 await session.support.heard(text, time.time(), sounds=sounds)
                 await asyncio.sleep(0.35)
                 self.looks.append(len(self.model.asked) - asked)
@@ -554,6 +551,73 @@ class LogTest(Room):
         self.assertIn("conversation support goes on (it was on before)", self.logged(script, heard=["두 번째 이야기입니다"], on=False))
 
 
+class DayTest(Room):
+    """His day: what was said from one midnight to the next, however many records it fell into, written as one account that he can read later."""
+
+    SINCE = 1_790_000_000.0  # a midnight where the phone is, long ago: nothing of it is picked up by itself
+
+    def said(self, hours, *lines, device="test", kind="said"):
+        at = self.SINCE + hours * 3600
+        record = self.store.begin(device, at)
+        for n, line in enumerate(lines):
+            self.store.line(record, at + n, line, kind)
+        self.store.end(record)  # it is long over: nothing of it is still being picked up
+        return record
+
+    def of_the_day(self, day=None):
+        return self.store.day("test", self.SINCE if day is None else day)
+
+    def asked_for(self, times=1):
+        async def script(ws, session):
+            for _ in range(times):
+                await session.support.touched("day", str(int(self.SINCE)))
+
+        self.room(script, on=False)
+        return [user for role, _, user in self.model.asked if role == "notes"]
+
+    def test_it_is_written_from_the_minutes_of_its_records_and_the_words_of_those_that_have_none(self):
+        meeting = self.said(9, "제안서는 팀장님이 다음 주까지 다시 쓰기로 했고 예산은 그대로 가기로 했습니다")
+        self.store.summarise(meeting, "제안 회의", {"title": "제안 회의", "overview": "제안서를 다시 쓰기로 했습니다.", "points": ["예산은 그대로입니다."], "details": [], "next": ["팀장: 제안서"]},
+                             self.store.lines(meeting)[-1]["id"])
+        self.said(12, "점심은 국수로 하고 오후에는 도서관에 들러서 빌린 책을 돌려주고 새 책도 몇 권 빌려 오겠습니다")
+        self.said(13, "후렴만 되풀이되는 노래 가사입니다", kind="song")
+        self.said(25, "다음 날의 이야기입니다")
+        self.said(10, "남의 폰에서 들은 이야기입니다", device="other")
+
+        (user,) = self.asked_for()
+        for part in ("제안서를 다시 쓰기로 했습니다.", "예산은 그대로입니다.", "팀장: 제안서", "점심은 국수로 하고"):
+            self.assertIn(part, user)
+        for part in ("다시 쓰기로 했고", "후렴만", "다음 날", "남의 폰"):  # the words that the minutes stand for, songs, another day, another phone
+            self.assertNotIn(part, user)
+        self.assertLess(user.index("제안서를"), user.index("점심은"))
+        day = self.of_the_day()
+        self.assertEqual((day["summary"]["overview"], day["stale"]), ("예산을 정했습니다.", False))
+
+    def test_it_is_written_once_and_again_only_when_more_has_been_said(self):
+        record = self.said(9, "오늘은 아침부터 병원에 들러서 검사를 받고 결과는 다음 주 화요일에 다시 와서 듣기로 했습니다 그리고 약국에도 갔습니다")
+        self.assertEqual(len(self.asked_for(times=2)), 1)
+        self.assertEqual(len(self.asked_for()), 1)
+        self.store.line(record, self.SINCE + 40000, "저녁에는 가족과 밥을 먹었습니다")
+        self.assertTrue(self.of_the_day()["stale"])
+        self.assertIn("저녁에는 가족과", self.asked_for()[-1])
+        self.assertFalse(self.of_the_day()["stale"])
+
+    def test_of_a_day_on_which_hardly_anything_was_said_nothing_is_made_up(self):
+        self.said(9, "안녕하세요")
+        self.assertEqual(self.asked_for(), [])
+        day = self.of_the_day()
+        self.assertEqual((day["summary"], day["stale"], day["worth"], len(day["records"])), (None, False, False, 1))
+
+    def test_when_nobody_can_write_it_the_words_stay_and_it_can_be_asked_again(self):
+        self.said(9, "오늘은 아침부터 병원에 들러서 검사를 받고 결과는 다음 주 화요일에 다시 와서 듣기로 했습니다 그리고 약국에도 갔습니다")
+        written, self.model.notes = self.model.notes, {"nothing": "here"}
+        self.asked_for()
+        self.assertEqual((self.of_the_day()["summary"], self.of_the_day()["stale"]), (None, True))
+        self.model.notes = written
+        self.asked_for()
+        self.assertEqual(self.of_the_day()["summary"]["title"], "예산 회의")
+
+
 class StoreTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -581,6 +645,29 @@ class StoreTest(unittest.TestCase):
         self.assertIsNone(self.store.record(record))
         self.assertEqual(self.store.newer_lines(0), [])
         self.assertFalse(self.store.forget(record))
+
+    def test_what_is_forgotten_is_gone_from_the_account_of_its_day(self):
+        notes = {"title": "하루", "overview": "비밀을 들었습니다.", "points": [], "details": [], "next": []}
+        secret, plain, later = self.store.begin("a", 1000.0), self.store.begin("a", 2000.0), self.store.begin("a", 90000.0)
+        for record in (secret, plain, later):
+            self.store.line(record, 1000.0, "비밀 이야기를 길게 나누었습니다")
+        self.assertTrue(self.store.keep_day("a", 0.0, 2, notes, [secret, plain]))
+        self.assertTrue(self.store.keep_day("a", 86400.0, 3, notes, [later]))
+        self.store.forget(secret)
+        self.assertIsNone(self.store.day("a", 0.0)["summary"])
+        self.assertIsNotNone(self.store.day("a", 86400.0)["summary"])
+        # written while he was forgetting one of its records: it is not kept
+        self.assertFalse(self.store.keep_day("a", 0.0, 2, notes, [secret, plain]))
+        self.assertIsNone(self.store.day("a", 0.0)["summary"])
+
+    def test_older_records_are_reached_from_the_last_one_shown(self):
+        ids = []
+        for n in range(5):
+            ids.append(self.store.begin("a", 100.0 * n))
+            self.store.line(ids[-1], 100.0 * n, "이야기")
+        first = self.store.records("a", limit=2)
+        self.assertEqual([r["id"] for r in first], [ids[4], ids[3]])
+        self.assertEqual([r["id"] for r in self.store.records("a", limit=2, before=first[-1]["last"])], [ids[2], ids[1]])
 
     def test_what_he_did_with_a_card_is_not_overwritten_by_its_end(self):
         self.store.card("r", {"id": "c", "at": 5.0, "kind": "term", "title": "x"})
@@ -613,6 +700,12 @@ class GrowthTest(unittest.TestCase):
 
     def test_a_mistake_is_named_by_its_place_and_never_by_words_that_may_be_his(self):
         self.assertEqual(growth.errors("velody-gateway", self.LOG * 3), Counter({"velody-gateway: JSONDecodeError in backend/actions.py, find": 3}))
+
+    def test_an_error_counts_whatever_it_is_called(self):
+        place = ["Traceback (most recent call last):", '  File "/home/x/yhzion/velody-android/backend/music.py", line 12, in ask', "    work()"]
+        for said in ("music.SignInRequired: 김 대리의 노래", "websockets.exceptions.InvalidUpgrade: 김 대리", "KeyboardInterrupt", "app.Gone"):
+            name = said.partition(":")[0].rpartition(".")[2]
+            self.assertEqual(growth.errors("s", [*place, said]), Counter({f"s: {name} in backend/music.py, ask": 1}))
 
     def test_what_happens_in_code_of_others_is_not_hers_to_repair(self):
         self.assertEqual(growth.errors("s", ["Traceback (most recent call last):", '  File "/usr/lib/python3.14/x.py", line 3, in y', "EOFError: z"]), Counter())

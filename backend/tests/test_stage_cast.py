@@ -238,7 +238,8 @@ class Casting(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_tool_that_comes_while_the_old_one_is_closing_keeps_what_it_sent(self):
         with mock.patch.object(cast, "CLOSE_S", 0.05):
-            app, big = await self.sender(dead=True), await self.receiver()
+            await self.sender(dead=True)
+            await self.receiver()
             await self.sender()
             tool = await self.sender(tool=True)
             await self.say(tool, packet(1, 0))

@@ -142,7 +142,7 @@ def said(value, limit=300):
 class Link:
     def __init__(self, name, spec, address, token):
         self.name, self.line, self.spec, self.address = name, spec["line"], spec, address
-        self.ws, self.queue, self.reader, self.held = None, asyncio.Queue(), None, None
+        self.ws, self.queue, self.reader, self.held = None, asyncio.Queue(), None, None  # guard: no-bound: it lives as long as one conversation of a file, and size and LIMIT end that
         self.sent, self.got = {}, {}  # the last message of each type on the present connection
         self.query = dict(spec.get("query", {}))
         if spec.get("token") is not False and (given := spec.get("token", token)):
@@ -159,7 +159,7 @@ class Link:
             url, to = f"ws://{name}:{port}{path}", {"host": host, "port": int(port)}
         self.ws = await websockets.connect(url, origin=fill(self.spec.get("origin"), known), proxy=None,
                                            max_size=LIMIT, open_timeout=5, **to)
-        self.queue, self.held, self.sent, self.got = asyncio.Queue(), None, {}, {}
+        self.queue, self.held, self.sent, self.got = asyncio.Queue(), None, {}, {}  # guard: no-bound: it lives as long as one conversation of a file, and size and LIMIT end that
         self.reader = asyncio.create_task(self.read(self.ws, self.queue))
 
     async def read(self, ws, queue):

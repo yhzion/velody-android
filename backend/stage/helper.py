@@ -17,6 +17,7 @@ def requests(idle: float) -> Iterator[bytes]:
     while True:
         *rows, waiting = waiting.split(b"\n")
         yield from rows
+        # guard: buffered-select: os.read takes what is there, and no reader with a buffer touches it
         if not select.select([source], [], [], idle)[0] or not (more := os.read(source, 1 << 16)):
             return
         waiting += more
@@ -24,4 +25,4 @@ def requests(idle: float) -> Iterator[bytes]:
 
 def output(command: list[str]) -> bytes:
     """What a program writes. It gets no stdin: ffmpeg reads whatever is there, and that would be the next request."""
-    return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, check=True).stdout
+    return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=300).stdout

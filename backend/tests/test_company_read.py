@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -26,7 +26,6 @@ import calendars
 import company
 import company_calendar as cc
 import company_read as cr
-import connectors
 import google_read
 import mails
 import means
@@ -34,7 +33,7 @@ import memory
 import microsoft
 import private_read
 from agent_reach import Refused
-from test_actions import ActionsCase, FakeAgent, FakeMemory, FakeRoles, fact, run
+from test_actions import ActionsCase, FakeAgent, FakeRoles, fact, run
 from test_agent_jobs import JobsCase
 
 # What Claude Code does with the options it is given: the tools that are not denied, the one that is allowed, pages, and all that can go wrong.

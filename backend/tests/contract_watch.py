@@ -2,7 +2,7 @@
 through a narrow place is held against the $def of its type, and a refusal
 is recorded, not raised. No product code changes: wrappers only, installed
 on the classes and modules already imported (or imported here, after the
-test module, which ``_run_one.py`` imports first, so that tests set their
+test module, which ``run.py`` imports first, so that tests set their
 environment before the wrappers go on).
 
 A refusal is excused only by a line in ``contract_excused.json`` naming
@@ -27,7 +27,7 @@ _spec = importlib.util.spec_from_file_location("contract_check_watch", ROOT / "b
 check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check)
 
-TEST = ""  # test file stem, set by _run_one before the suite runs
+TEST = ""  # test file stem, set by run.py before the suite runs
 INSTALLED = False
 REFUSALS = []  # unexcused: (direction, type, path, place)
 USED_EXCUSES = set()  # indices into EXCUSES that matched in this file

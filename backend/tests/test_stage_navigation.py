@@ -5,7 +5,7 @@ import json
 import unittest
 from unittest import mock
 
-from test_stage_sandbox import HOME, TOKEN, director
+from test_stage_sandbox import TOKEN, director
 from test_stage_walls import Page, SessionCase
 from websockets.datastructures import Headers
 from websockets.http11 import Request
