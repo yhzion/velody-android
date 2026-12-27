@@ -2244,7 +2244,7 @@ class OverMusicTest(ActionsCase):
     def test_a_line_of_the_song_is_still_dropped_and_ends_nothing_after_it(self):
         a, session = self.playing([{"template": "memory"}, {"action": {"remember": "나를 기억해"}, "say": "기억할게요."}, {"template": "clear"}, {"action": {"do": "clear"}, "say": "화면 치웠어요."}])
         run(self.say(a, session, "나를 기억해 줘 화면 치워 줘"))
-        self.assertEqual((a.deps.memory.recorded, session.reports), ([], ["처음 화면으로 들어갈게요."]))
+        self.assertEqual((a.deps.memory.recorded, session.reports), ([], ["네, 노래 화면을 처음처럼 돌려놨어요."]))
 
     def test_a_bare_stop_stops_the_music_whatever_the_mind_calls_it(self):
         for template in ("chat", "none"):
@@ -2531,7 +2531,18 @@ class ActionTableTest(ActionsCase):
             session = self.phone(a, music_playing=playing, called=True)
             run(self.say(a, session, "화면 좀 치워줘"))
             self.assertEqual(a.stage.of("clear"), [("fold", {"anew": True, "song": playing})])
-            self.assertEqual(session.reports, ["처음 화면으로 들어갈게요."])
+            said = "네, 노래 화면을 처음처럼 돌려놨어요." if playing else "처음 화면으로 들어갈게요."  # over a song its screen stays
+            self.assertEqual(session.reports, [said])
+
+    def test_clearing_the_screen_after_the_music_is_stopped_in_the_same_breath_goes_to_the_first_screen(self):
+        stop = [{"template": "music"}, {"action": {"do": "stop"}, "say": "음악 껐어요."}]
+        clear = [{"template": "clear"}, {"action": {"do": "clear"}, "say": "화면도 치웠어요."}]
+        a = self.make()
+        a.roles.write = lambda messages: [{"requests": 2, **stop[0]}, stop[1], *clear]
+        session = self.phone(a, music_playing=True, called=True)  # the phone has not yet said that it stopped
+        run(self.say(a, session, "음악 끄고 화면도 치워 줘"))
+        self.assertEqual(a.stage.of("clear")[-1], ("fold", {"anew": True, "song": False}))
+        self.assertEqual(session.reports, ["음악 껐어요.", "처음 화면으로 들어갈게요."])
 
 
 SNOW = [{"title": "Snowman", "artist": "Sia"}, {"title": "겨울잠", "artist": "아이유"}, {"title": "없는노래", "artist": "Nobody"}]

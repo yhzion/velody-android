@@ -1715,8 +1715,10 @@ class Actions:
             if turn.sings:  # the song he asked for in the same breath has the screen already, and would be lost with it
                 turn.quiet = True  # nothing is cleared, so nothing says it was
             else:
-                self.clear_stage(phone, anew=True, song=phone.music_playing)
-                turn.say = CLEARED  # in his words, whatever the mind wrote
+                song = phone.music_playing and not turn.stops
+                self.clear_stage(phone, anew=True, song=song)
+                # In set words, whatever the mind wrote. Over a song its screen stays, so it is not the first one she goes to.
+                turn.say = _CARRIED_OUT["usual"][True] if song else CLEARED
 
         return Ready(clear)
 
@@ -1759,7 +1761,11 @@ class Actions:
     async def check_music(self, session, turn: Turn, raw: dict) -> Ready:
         do = raw.get("do")
         if do == "stop":
-            return Ready(self.stop_music)
+            async def stop(phone) -> None:
+                await self.stop_music(phone)
+                turn.stops.append(True)
+
+            return Ready(stop)
         if do in ("pause", "resume", "next"):
             generation = self._generation.get(session.device, 0)
             async def control(phone) -> None:

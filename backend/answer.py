@@ -262,6 +262,7 @@ class Turn:
     on: Question | None = None  # the question on the screen that these words answer
     sent: list = field(default_factory=list)  # the orders of this utterance so far, whichever request they came from
     sings: list = field(default_factory=list)  # and the songs she is making for it
+    stops: list = field(default_factory=list)  # and whether one of them has stopped the music: the phone says so only later
     given: list = field(default_factory=list)  # and the agent's jobs that came of it, one future each
     lessons: list = field(default_factory=list)  # and the lessons, with the task that prepares each
     asked: list = field(default_factory=list)  # and the questions it has put to him
