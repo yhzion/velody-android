@@ -296,6 +296,7 @@ class Table:
         self.live[card["id"]] = (msg, time.monotonic())
         while len(self.live) > 6:
             del self.live[next(iter(self.live))]
+        log.info("card %s %s laid as %s%s: %s", card["id"], card["kind"], form["form"], ", still looked up" if pending else "", "a page is open" if self.session.pages else "no page is open")
         await self.send({**msg, "age": 0})
 
     async def away(self, id: str | None = None, kind: str = "") -> None:

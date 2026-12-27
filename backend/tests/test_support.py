@@ -459,6 +459,46 @@ class CardsTest(Room):
         self.assertEqual(self.store.record(record)["title"], "예산 회의")
 
 
+class LogTest(Room):
+    """What he can read afterwards to see whether the mode works: every step of it, and not one word that was said."""
+
+    def logged(self, script, **more):
+        with self.assertLogs("velody.support", "INFO") as logs:
+            self.room(script, **more)
+        return "\n".join(logs.output)
+
+    def test_every_step_is_in_the_log_and_no_word_that_was_said(self):
+        self.model.cues = [cue(term="노바엣지", situation="meeting", sure=0.8), cue(term="노바엣지"), OSError("away")]
+
+        async def script(ws, session):
+            await session.support.touched("on", "")
+            for count in (1, 2, 3):
+                await self.speak(ws, 1.2, quiet=1.0)
+                await until(lambda: len(self.model.asked) == count)
+            await self.speak(ws, 1.2, quiet=1.0)
+            await session.support.touched("off", "")
+            await until(lambda: not session.support.record and any(role == "notes" for role, *_ in self.model.asked))
+            await asyncio.sleep(0.1)
+
+        log = self.logged(script, on=False, heard=["노바엣지 제안서를 다시 검토해 보도록 합시다 예산은 삼백만 원입니다", "노바엣지 담당은 김 대리가 맡기로 합시다",
+                                                    "그러면 다음 주 금요일까지 정리해서 다시 모이는 것으로 합시다", "뚝 뚝 뚝"])
+        for step in ("touched on", "conversation support on", "sound from the microphone arrives", "of sound understood in", "line written (said,",
+                     "looked at 1 new line(s)", ": card of kind term (situation meeting 0.80)", " card term ", "card of kind term held back: it was explained a short while ago",
+                     "nobody could look", "not written down (a phrase the recogniser makes up)", "touched off", "conversation support off after",
+                     "3 lines written, 1 not written down, 3 looks (1 failed), 1 cards", "summary of record"):
+            self.assertIn(step, log)
+        for word in ("노바엣지", "예산", "김 대리", "금요일", "뚝"):
+            self.assertNotIn(word, log)
+
+    def test_a_mode_that_stays_on_is_told_when_the_phone_leaves_and_comes_back(self):
+        async def script(ws, session):
+            await self.speak(ws, 1.2, quiet=1.0)
+            await until(lambda: self.store.records("test"))
+
+        self.assertIn("conversation support still on, the phone has gone after", self.logged(script, heard=["첫 번째 이야기입니다"]))
+        self.assertIn("conversation support goes on (it was on before)", self.logged(script, heard=["두 번째 이야기입니다"], on=False))
+
+
 class StoreTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

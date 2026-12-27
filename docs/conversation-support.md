@@ -37,6 +37,28 @@
 
 곁에 있는 사람들의 말이 글로 남으므로, 녹취가 문제 될 수 있는 자리에서는 먼저 알리고 켜 주세요.
 
+## 잘 동작하는지 확인하는 방법
+
+모드를 켜고 말해 본 뒤 워크스테이션에서 다음을 실행합니다.
+
+```bash
+journalctl --user -u velody-gateway -u velody-stage --since today -o cat | grep -E ' (velody\.support|cards) '
+```
+
+로그에는 길이, 개수, 종류, 걸린 시간만 남고 들은 말과 카드 내용은 남지 않습니다. 순서대로 다음 줄이 보이면 그 단계까지는 동작한 것입니다.
+
+| 로그 | 뜻 |
+|---|---|
+| `conversation support on` | 모드가 켜졌습니다 |
+| `sound from the microphone arrives` | 마이크 소리가 서버에 들어옵니다 |
+| `of sound understood in` / `not written down (…)` | 말을 글로 옮겼습니다. 버렸으면 괄호에 이유가 나옵니다 |
+| `line written` | 기록에 한 줄을 적었습니다 |
+| `looked at … new line(s)` | 언어 모델이 카드를 골랐습니다. 고른 종류와 알아차린 자리가 나옵니다 |
+| `card of kind … held back: …` | 고른 카드를 내지 않은 이유입니다 |
+| `card <종류> <번호>` | 카드를 화면 서버로 보냈습니다 |
+| `card <번호> … laid as …` | 화면 서버가 카드를 화면에 올렸습니다. 열린 화면이 없으면 `no page is open`입니다 |
+| `conversation support off after …` | 끌 때까지의 소리 길이, 적은 줄, 버린 말, 고른 횟수와 실패, 카드 수를 한 줄로 셉니다 |
+
 ## 어떤 자리인지 아는 방법
 
 말의 내용과 소리(말, 노래, 설교, 회의, 차 안)를 함께 봅니다. 모델이 두 번 이어서 같은 자리로 볼 때만 바꿉니다. 확실하지 않으면 카드로 한 번 묻습니다. 직접 고르거나 말해 주면 그것이 우선합니다.
