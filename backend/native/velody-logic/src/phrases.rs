@@ -133,7 +133,7 @@ impl Patterns {
             unspeakable: unspeakable.iter().map(|p| re(p)).collect::<Result<_, _>>()?,
             number: re(r"\d[\d,]*(?:[십백천만억][\d,십백천만억]*)?|[영공일이삼사오육륙칠팔구십백천만억]+")?,
             count: re(&format!("(열|스물|서른|마흔|쉰)?({})", sorted_counts().join("|")))?,
-            stop_full: re(r"^(?:나는|난|저는|전|오늘은|그럼)*이만(?:갈게|잘게|끊을게|들어갈게|가볼게)요?$")?,
+            stop_full: re(r"(?:나는|난|저는|전|오늘은|그럼)*이만(?:갈게|잘게|끊을게|들어갈게|가볼게)요?")?,
         })
     }
 }
@@ -346,7 +346,7 @@ impl Patterns {
     pub fn is_hallucination(&self, text: &str) -> bool {
         let n = self.normalize(text);
         let words: Vec<String> = text::split(text).iter().map(|w| self.normalize(w)).collect();
-        let digit_count = n.chars().filter(|c| c.is_numeric()).count();
+        let digit_count = n.chars().filter(|c| text::is_digit(*c)).count();
         PHANTOMS.contains(&n.as_str())
             || hit(&self.subtitle, &n)
             || hit(&self.moan, &n)
@@ -409,7 +409,7 @@ impl Patterns {
         if core.contains("이제됐어고마워") {
             return true;
         }
-        if hit(&self.stop_full, core) {
+        if self.stop_full.fullmatch(core).is_ok_and(|m| m.is_some()) {
             return true;
         }
         if core == "잘자" || core.ends_with("잘자") {
@@ -696,7 +696,7 @@ impl Patterns {
             }
             let piece =
                 pieces && run_cs.len() == 2 && known.iter().any(|n| *n > 99 && format!("{n}").contains(&format!("{}", value(&run))));
-            let first_is_digit = run_cs.first().is_some_and(|c| c.is_ascii_digit());
+            let first_is_digit = run_cs.first().is_some_and(|c| text::is_digit(*c));
             if (first_is_digit || run_cs.len() > 2 || piece) && read.is_disjoint(&known) {
                 return true;
             }
@@ -719,7 +719,7 @@ fn clean_unit_space(said: &str) -> String {
             while j < cs.len() && text::is_space(at(&cs, j)) {
                 j = j.saturating_add(1);
             }
-            if j < cs.len() && cs.get(j).is_some_and(|c| c.is_ascii_digit()) {
+            if j < cs.len() && cs.get(j).is_some_and(|c| text::decimal_digit(*c).is_some()) {
                 i = j;
                 continue;
             }

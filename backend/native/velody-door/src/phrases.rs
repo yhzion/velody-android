@@ -110,7 +110,13 @@ pub fn call(name: &str, args: &Args) -> Answer {
             Err(error) => Answer::NotAsked(error.0),
         },
         "numbers_in" => match args.text(0, "text") {
-            Ok(text) => got(Value::Array(p.numbers_in(&text).into_iter().map(num128).collect())),
+            Ok(text) => {
+                let numbers = p.numbers_in(&text);
+                if numbers.contains(&i128::MAX) {
+                    return Answer::NotAsked("a number of more than 38 digits".to_owned());
+                }
+                got(Value::Array(numbers.into_iter().map(num128).collect()))
+            }
             Err(error) => Answer::NotAsked(error.0),
         },
         "misquotes" => match (args.text(0, "said"), args.text(1, "words"), args.flag(2, "pieces", true)) {

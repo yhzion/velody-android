@@ -1,15 +1,32 @@
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
+use velody_logic::py::re::ReError;
 
 /// Why a call cannot be asked through the door: an argument no typed
 /// Rust caller could pass.
 pub struct NotAsked(pub String);
 
+/// What a part answers: `?` turns an argument that does not fit, or a pattern that failed, into `not_asked`.
+pub type Asked = Result<Answer, NotAsked>;
+
+impl From<ReError> for NotAsked {
+    fn from(wrong: ReError) -> Self {
+        NotAsked(format!("pattern failed: {wrong}"))
+    }
+}
+
+pub fn value(of: impl Serialize) -> Result<Value, NotAsked> {
+    serde_json::to_value(of).map_err(|wrong| NotAsked(wrong.to_string()))
+}
+
+pub fn got(of: impl Serialize) -> Asked {
+    value(of).map(Answer::Got)
+}
+
 pub enum Answer {
     Got(Value),
     /// What came back, and the arguments that a caller sees changed afterwards: by their place, an object
     /// with all its fields (`{"0": {...}}` is the object a method was called on).
-    #[allow(dead_code, reason = "the first part with objects of its own takes this away")]
     After(Value, Map<String, Value>),
     Raises(&'static str),
     /// An exception class of our own, with its words.
@@ -55,7 +72,6 @@ impl Args {
     }
 
     /// The argument as the Rust type it has; `default` when the case omits it.
-    #[allow(dead_code, reason = "the first part with objects of its own takes this away")]
     pub fn read<T: DeserializeOwned>(&self, place: usize, name: &str, default: Option<T>) -> Result<T, NotAsked> {
         match self.arg(place, name, None) {
             Some(value) => serde_json::from_value(value.clone()).map_err(|wrong| NotAsked(format!("{name}: {wrong}"))),

@@ -1,4 +1,5 @@
 mod args;
+mod cues;
 mod figures;
 mod phrases;
 mod pil;
@@ -21,6 +22,7 @@ fn main() -> ExitCode {
             Ok(case) => {
                 let call = case.get("call").and_then(serde_json::Value::as_str).unwrap_or("");
                 match call.split_once('.') {
+                    Some(("cues", name)) => cues::call(name, &Args::from_line(&case)).unwrap_or_else(|no| Answer::NotAsked(no.0)),
                     Some(("figures", name)) => figures::call(name, &Args::tagged(&case)),
                     Some(("phrases", name)) => phrases::call(name, &Args::from_line(&case)),
                     Some(("pil", name)) => pil::call(name, &Args::from_line(&case)),
