@@ -1,0 +1,22 @@
+{"guards": "Every change of mode is answered with the mode and reason asked, also when nothing changes, before what was sent after it.", "line": "phone",
+ "steps": [
+  {"expect": "welcome"},
+  {"expect": "idle"},
+  {"send": "set"},
+  {"expect": [{"type": "state", "state": "listening"}, {"type": "mode", "mode": "tap", "reason": "orb_tap"}]},
+  {"raw": "{\"type\":\"set_mode\",\"mode\":\"nothing-of-ours\",\"reason\":\"orb_tap\",\"aecho\":false}"},
+  {"send": "ping"},
+  {"expect": "pong"},
+  {"send": "set", "with": {"mode": "continuous"}},
+  {"send": "ping", "with": {"t": 2}},
+  {"expect": {"type": "mode", "mode": "continuous", "reason": "orb_tap"}},
+  {"expect": "pong", "with": {"t": 2}},
+  {"send": "set", "with": {"mode": "continuous"}},
+  {"send": "ping", "with": {"t": 3}},
+  {"expect": {"type": "mode", "mode": "continuous", "reason": "orb_tap"}},
+  {"expect": "pong", "with": {"t": 3}},
+  {"send": "set", "with": {"mode": "idle"}},
+  {"expect": [{"type": "state", "state": "idle"}, {"type": "mode", "mode": "idle", "reason": "orb_tap"}]},
+  {"send": "ping"},
+  {"expect": "pong"}
+ ]}

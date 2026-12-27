@@ -1,0 +1,169 @@
+"""Every conversation of backend/contracts/play against the Python gateway, stage and bridge, each on a free port with a home
+of its own. Conversations share a server and are played side by side, but for those marked ``alone``. Run with
+``--serve HIS_HOME SCRIPT`` this file starts one server that can call nobody, start no program and open nothing of his."""
+import json
+import os
+import pwd
+import runpy
+import secrets
+import shutil
+import site
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+BACKEND = Path(__file__).resolve().parents[1]
+PLAY = BACKEND / "contracts" / "play"
+SCRIPTS = {"gateway": "voice_gateway.py", "stage": "stage/director.py", "bridge": "server.py"}
+# what each says in its log once it listens: a port that answers may be another process's
+LISTENS = {"gateway": "velody gateway on ", "stage": "stage on :", "bridge": "velody bridge listening on "}
+THIS_MACHINE = (None, "", "0.0.0.0", "::", "127.0.0.1", "::1", "localhost")
+ENDS_WITH_STDIN = "PLAY_ENDS_WITH_STDIN"
+SWEEP = """import os, shutil, sys, time
+sys.stdin.read()
+for _ in range(50):
+    time.sleep(0.2)  # the servers end at the same moment and may still write
+    shutil.rmtree(sys.argv[1], ignore_errors=True)
+    if not os.path.exists(sys.argv[1]):
+        break
+"""
+
+
+def serve(his_home: str, script: str) -> None:
+    closed = tuple({os.path.realpath(home) + os.sep for home in (his_home, pwd.getpwuid(os.getuid()).pw_dir)})
+    # what a server reads that may lie under his home: the code it is and runs on, and the home made for it
+    opened = tuple(os.path.realpath(path) + os.sep for path in (BACKEND, sys.prefix, sys.base_prefix, site.getusersitepackages(), os.environ["HOME"]))
+
+    def shut(event, args):
+        if event in ("open", "sqlite3.connect"):
+            if isinstance(args[0], (str, bytes, os.PathLike)):
+                path = os.path.realpath(os.fsdecode(args[0]))
+                if path.startswith(closed) and not path.startswith(opened):
+                    raise PermissionError(f"a server under test opens nothing of his: {path}")
+        elif event in ("socket.connect", "socket.sendto", "socket.sendmsg"):
+            raise ConnectionRefusedError("a server under test calls nobody")
+        elif event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr"):
+            host = args[0].decode() if isinstance(args[0], bytes) else args[0]
+            if host not in THIS_MACHINE:
+                raise socket.gaierror("a server under test looks up no other machine")
+        elif event in ("subprocess.Popen", "os.system", "os.posix_spawn", "os.spawn", "os.fork", "os.forkpty", "os.exec"):
+            raise FileNotFoundError("a server under test starts no program")
+    sys.addaudithook(shut)
+    sys.path.insert(0, str((BACKEND / script).parent))
+    sys.argv = [script]
+    if os.environ.get(ENDS_WITH_STDIN):
+        threading.Thread(target=end_with_stdin, daemon=True).start()
+    runpy.run_path(str(BACKEND / script), run_name="__main__")
+
+
+def end_with_stdin() -> None:
+    """The test holds the other end: when it is gone, whatever killed it, so is this server."""
+    while os.read(0, 4096):
+        pass
+    os._exit(0)
+
+
+class Server:
+    """One Python server, with a home that holds what the conversations expect of it."""
+
+    def __init__(self, kind: str, token: str, folder: str):
+        self.kind, self.port, self.process = kind, 0, None
+        self.home = Path(tempfile.mkdtemp(dir=folder))
+        shutil.copytree(PLAY / "home", self.home / ".local/share/velody")
+        (self.home / ".config/velody").mkdir(parents=True)
+        (self.home / ".config/velody/gateway.token").write_text(token + "\n")
+
+    def start(self) -> None:
+        keep = self.port  # after a restart it is found where it was
+        for _ in range(8):
+            if not keep:
+                with socket.socket() as s:
+                    s.bind(("127.0.0.1", 0))
+                    self.port = s.getsockname()[1]
+            env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONUSERBASE": site.getuserbase(), "PYTHONDONTWRITEBYTECODE": "1",
+                   "CUE_DATA": str(self.home / "stage"), "CUE_PORT": str(self.port), "VELODY_GATEWAY_PORT": str(self.port),
+                   "VELODY_STAGE_WS": "ws://127.0.0.1:9/control", "VELODY_HOST": "127.0.0.1", "VELODY_PORT": str(self.port), ENDS_WITH_STDIN: "1"}
+            with open(self.home / "server.log", "wb") as log:
+                self.process = subprocess.Popen([sys.executable, __file__, "--serve", str(Path.home()), SCRIPTS[self.kind]],
+                                                cwd=BACKEND, env=env, stdin=subprocess.PIPE, stdout=log, stderr=log)
+            deadline = time.monotonic() + 60
+            while True:
+                ended = self.process.poll() is not None
+                said = (self.home / "server.log").read_text(errors="replace")
+                if LISTENS[self.kind] in said:
+                    return
+                if ended or time.monotonic() > deadline:
+                    break
+                time.sleep(0.02)
+            if "address already in use" not in said.lower():  # else another took the port meanwhile
+                break
+            self.kill()
+            if keep:
+                time.sleep(0.5)  # after a restart no other port will do: whoever took it may let it go
+        raise RuntimeError(f"{self.kind} did not start: {said[-800:]}")
+
+    def kill(self) -> None:
+        if self.process:
+            self.process.kill()
+            self.process.wait()
+            self.process.stdin.close()
+
+
+class ContractPlayTest(unittest.TestCase):
+    def test_every_conversation(self) -> None:
+        files = sorted(PLAY.glob("conversations/*/*.json"))
+        self.assertTrue(files)
+        server_of = runpy.run_path(str(PLAY / "__main__.py"))["SERVER_OF"]
+        folder = tempfile.mkdtemp(prefix="velody-play-")  # every home is in it
+        # it goes when this process is gone, however it went: the pipe to the sweeper ends then
+        sweeper = subprocess.Popen([sys.executable, "-c", SWEEP, folder], stdin=subprocess.PIPE, start_new_session=True)
+        self.addCleanup(sweeper.communicate)
+        token = secrets.token_hex(16)
+        servers: dict = {}  # a kind that is shared, or the file that has its server alone
+        of_file = {}
+        for file in files:
+            document = json.loads(file.read_text())
+            kind = server_of[file.parent.name]
+            key = file if document.get("alone") or any("restart" in step for step in document["steps"]) else kind
+            if key not in servers:
+                servers[key] = Server(kind, token, folder)
+                self.addCleanup(servers[key].kill)
+            of_file[file] = servers[key]
+
+        def play(file: Path) -> tuple[int, str]:
+            server = of_file[file]
+            up[server].result()  # its conversations begin when it is up, whatever the others still need
+            command = [sys.executable, str(PLAY), f"127.0.0.1:{server.port}", file.parent.name, str(file), "--token", token]
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as runner:
+                patience = threading.Timer(90, runner.kill)  # the runner itself gives up after 60 s
+                patience.start()
+                said = []
+                for line in runner.stdout:
+                    said.append(line)
+                    if line == "restart\n":
+                        server.kill()
+                        server.start()
+                        runner.stdin.write("\n")
+                        runner.stdin.flush()
+                runner.wait()
+                patience.cancel()
+            return runner.returncode, "".join(said)
+
+        with ThreadPoolExecutor(len(servers)) as boot, ThreadPoolExecutor(12) as pool:
+            up = {server: boot.submit(server.start) for server in servers.values()}
+            for file, (code, said) in zip(files, pool.map(play, files)):
+                with self.subTest(f"{file.parent.name}/{file.stem}"):
+                    self.assertEqual(code, 0, said)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--serve"]:
+        serve(*sys.argv[2:4])
+    else:
+        unittest.main()

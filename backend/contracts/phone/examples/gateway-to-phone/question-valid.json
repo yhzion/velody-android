@@ -1,0 +1,11 @@
+{
+  "type": "question",
+  "id": "q-1",
+  "text": "Test question?",
+  "buttons": [
+    {
+      "label": "Yes",
+      "answer": "yes"
+    }
+  ]
+}

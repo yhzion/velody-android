@@ -15,6 +15,9 @@ import finder
 from support_store import Store
 
 PHOTOS = [{"key": "a.jpg", "of": "가", "source": "위키백과"}, {"key": "b.jpg", "of": "나", "source": "Commons"}]
+SUPPORT_STATE = {"on": True, "listening": False, "situation": "", "label": "", "hint": "", "record": "",
+                 "situations": {"worship": "예배", "meeting": "회의", "lecture": "강의",
+                                "singing": "노래하는 자리", "driving": "차 안", "talk": "대화"}}
 
 
 class FormTest(unittest.TestCase):
@@ -233,7 +236,7 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.kept[0]["outcome"], self.kept[0]["form"]["text"]), ("away", "긴 뜻이에요."))
 
     async def test_a_page_that_comes_back_finds_what_still_lies_there(self):
-        self.table.support({"on": True})
+        self.table.support(dict(SUPPORT_STATE))
         await self.table.lay(self.card(id="old"), {"form": "word", "title": "가", "text": "나"}, False)
         await self.table.lay(self.card(id="kept"), {"form": "word", "title": "다", "text": "라"}, False)
         await self.table.touched(self.phone.pages[0], {"type": "card", "id": "kept", "do": "kept"})
@@ -255,7 +258,7 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
 
         phone = director.session("videos")
         self.addCleanup(director.SESSIONS.pop, "videos")
-        phone.table.state = {"on": True}
+        phone.table.state = dict(SUPPORT_STATE)
         await phone.send({"type": "cue", "stream": "s", "xml": '<cue id="film" layer="art"><figure data-material="yt-x"></figure></cue>'})
         line = Line()
         await director.page_link(line, "videos")
@@ -280,6 +283,12 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
     async def test_the_switch_goes_to_the_gateway(self):
         await self.table.touched(self.phone.pages[0], {"type": "support", "do": "off", "value": "메일 보내 줘"})
         self.assertEqual(self.phone.told, [{"type": "support", "device": "p", "do": "off", "value": "메일 보내 줘"}])
+
+    async def test_a_card_he_puts_away_is_told_to_the_gateway(self):
+        """It lays the ones he has not put away again after a restart (``Actions._lay_kept``)."""
+        for do in ("kept", "away", "read"):
+            await self.table.touched(self.phone.pages[0], {"type": "card", "id": "dev-t1", "do": do})
+        self.assertEqual(self.phone.told, [{"type": "support", "device": "p", "do": f"card_{do}", "value": "dev-t1"} for do in ("away", "read")])
 
     async def test_the_queue_is_told_to_the_page_and_found_again_by_one_that_comes_back(self):
         """2026-12-25 07:42: five sub-tasks were made within 107 seconds, and nothing on the screen said what became of his words."""

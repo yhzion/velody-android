@@ -1,0 +1,22 @@
+{
+  "type": "music",
+  "action": "play",
+  "track": {
+    "id": "track-1",
+    "title": "Test Tune",
+    "artist": "Test Artist",
+    "duration_ms": 200000,
+    "url": "https://example.invalid/media/track-1",
+    "playlist": "list-1"
+  },
+  "tracks": [
+    {
+      "id": "track-1",
+      "title": "Test Tune",
+      "artist": "Test Artist",
+      "duration_ms": 200000,
+      "url": "https://example.invalid/media/track-1",
+      "playlist": "list-1"
+    }
+  ]
+}

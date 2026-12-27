@@ -1,0 +1,20 @@
+{
+  "type": "card",
+  "age": 1.5,
+  "asked": false,
+  "form": {
+    "form": "scripture",
+    "text": "",
+    "title": "Made Up Title",
+    "verses": [
+      [
+        "1",
+        "Made up words"
+      ]
+    ]
+  },
+  "id": "s-1",
+  "kind": "scripture",
+  "life": 600,
+  "pending": false
+}

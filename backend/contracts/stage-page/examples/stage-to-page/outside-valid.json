@@ -1,0 +1,8 @@
+{
+  "type": "outside",
+  "effect": "clear",
+  "rise": 1,
+  "set": 1,
+  "ttl": 1.5,
+  "wind": 1.5
+}

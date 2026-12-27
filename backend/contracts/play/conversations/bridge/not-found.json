@@ -1,0 +1,7 @@
+{"guards": "What the bridge does not serve is a JSON 404, for GET and for every POST.", "line": "bridge",
+ "steps": [
+  {"send": {"method": "GET", "path": "/sessions"}},
+  {"expect": {"status": 404, "body": {"ok": false}}},
+  {"send": {"method": "POST", "path": "/health"}},
+  {"expect": {"status": 404, "body": {"ok": false}}}
+ ]}

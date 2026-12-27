@@ -157,8 +157,12 @@ class SilenceTest(Room):
         await session.ack("찾아볼게요.")
         await session.open_haru(greeting=True)
         await session.open_haru(farewell=True)
-        await session.send_json(json.dumps({"type": "music", "action": "play", "track": {"id": "a"}}))
-        await session.send_json(json.dumps({"type": "music", "action": "offer", "track": {"id": "a"}}))
+        await session.send_json(json.dumps({"type": "music", "action": "play",
+                                            "track": {"id": "a", "artist": "가", "title": "나", "duration_ms": 1000, "url": "http://x/a.mp3"},
+                                            "tracks": [{"id": "a", "artist": "가", "title": "나", "duration_ms": 1000}]}))
+        await session.send_json(json.dumps({"type": "music", "action": "offer",
+                                            "track": {"id": "a", "artist": "가", "title": "나", "duration_ms": 1000, "url": "http://x/a.mp3"},
+                                            "tracks": [{"id": "a", "artist": "가", "title": "나", "duration_ms": 1000}]}))
         await self.listen(ws, 2.0)
 
     def test_nothing_sounds_while_it_is_on(self):

@@ -1,0 +1,24 @@
+{
+  "type": "card",
+  "age": 1.5,
+  "asked": false,
+  "form": {
+    "facts": [
+      [
+        "Made up label",
+        "Made up value"
+      ],
+      [
+        "Made up label again",
+        "Made up value again"
+      ]
+    ],
+    "form": "facts",
+    "text": "Made up text.",
+    "title": "Made Up Title"
+  },
+  "id": "s-1",
+  "kind": "thing",
+  "life": 10,
+  "pending": false
+}

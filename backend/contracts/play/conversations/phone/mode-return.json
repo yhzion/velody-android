@@ -1,0 +1,17 @@
+{"guards": "A line that returns starts idle, and takes up again the mode its hello says, with his place in it or not.", "line": "phone",
+ "steps": [
+  {"expect": "welcome"},
+  {"expect": "idle"},
+  {"send": "set"},
+  {"expect": [{"type": "state", "state": "listening"}, {"type": "mode", "mode": "tap"}]},
+  {"send": "ping"},
+  {"expect": "pong"},
+  {"drop": true},
+  {"return": true},
+  {"expect": "welcome"},
+  {"expect": "idle"},
+  {"send": "hello", "with": {"mode": "continuous", "location": {"lat": 0.5, "lon": 0.5, "accuracy": 12.5}}},
+  {"expect": [{"type": "state", "state": "listening"}, {"type": "mode", "mode": "continuous"}]},
+  {"send": "ping", "with": {"t": 7}},
+  {"expect": "pong", "with": {"t": 7}}
+ ]}

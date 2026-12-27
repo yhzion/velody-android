@@ -8,7 +8,7 @@ import tempfile
 import time
 import unittest
 from collections import Counter
-from datetime import date
+from datetime import date, datetime
 from functools import cached_property, partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,6 +36,11 @@ from actions import Actions
 
 means.PATH = Path(tempfile.mkdtemp()) / "means.json"  # nothing he has allowed or refused is seen or changed here
 company_read.STATE, company_read.CLAUDE, microsoft.FOLDER = means.PATH.with_name("company.json"), "/nowhere/claude", means.PATH.parent  # and nothing of his company is read
+
+
+def track(**over):
+    """A whole track, as the search finds it; what a run adds (url, path, lyrics) is given on top."""
+    return {"id": "vid0aaaa", "artist": "가", "title": "곡0", "duration_ms": 200000, **over}
 
 
 class FakeSession:
@@ -561,7 +566,8 @@ class ActionsCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        for module, name, value in ((actions, "STATE_FILE", Path(self.tmp.name) / "state.json"), (actions, "TOUCH_S", 0.0), (answer, "WAIT_S", 0.05)):
+        for module, name, value in ((actions, "STATE_FILE", Path(self.tmp.name) / "state.json"), (actions, "TOUCH_S", 0.0), (answer, "WAIT_S", 0.05),
+                                    (actions, "datetime", SimpleNamespace(now=lambda: datetime(2026, 12, 27, 14)))):  # by night news makes no sound
             patch = mock.patch.object(module, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -581,7 +587,10 @@ class ActionsCase(unittest.TestCase):
         return session
 
     async def press(self, session, answer, settle=0.05):
-        """He touches a button of the question that waits."""
+        """He touches a button of the question that waits, once it is there: on a busy computer it takes longer than ``say`` settles."""
+        until = time.monotonic() + 2
+        while session.question is None and time.monotonic() < until:
+            await asyncio.sleep(0.01)
         self.assertIn(answer, [b["answer"] for b in session.question.buttons])
         session.transcript.append(("user", answer))
         session.finish(protocol.Pressed(answer, session.question.id))
@@ -1136,7 +1145,7 @@ class ConversationTest(ActionsCase):
             gone = self.phone(a, closed=True)
             await a.deliver(gone.device, lambda phone: phone.report("완료"), actions.JOB_NEWS_S)
             for command in ("resume", "pause", "resume", "next", "next"):
-                await a.send(gone, protocol.msg("music", action=command))
+                await a.send(gone, protocol.msg("music", action=command, track=None, tracks=[]))
             back = self.phone(a)
             await asyncio.gather(a._catch_up(back), a._catch_up(back))
             self.assertEqual([m["action"] for m in back.of("music")], ["resume", "next"])
@@ -1148,8 +1157,8 @@ class ConversationTest(ActionsCase):
             a = self.make()
             gone = self.phone(a, closed=True)
             await a.deliver(gone.device, lambda phone: phone.report("완료"), actions.JOB_NEWS_S)
-            await a.play(gone, [{"id": "vid0aaaa", "title": "곡0"}], "음악")
-            await a.send(gone, protocol.msg("music", action="resume"))
+            await a.play(gone, [track()], "음악")
+            await a.send(gone, protocol.msg("music", action="resume", track=None, tracks=[]))
             if event == "stop":
                 await a.stop_music(gone)
             else:
@@ -1167,7 +1176,7 @@ class ConversationTest(ActionsCase):
         async def flow():
             a = self.make()
             gone = self.phone(a, closed=True)
-            await a.send(gone, protocol.msg("music", action="resume"), keep=5)
+            await a.send(gone, protocol.msg("music", action="resume", track=None, tracks=[]), keep=5)
             await a.deliver(gone.device, lambda phone: phone.report("만료"), keep=5)
             first = self.phone(a)
             first.send_json = mock.AsyncMock(return_value=False)
@@ -1188,10 +1197,11 @@ class ConversationTest(ActionsCase):
             a = self.make()
             gone = self.phone(a, closed=True)
             other = self.phone(a, device="tablet", closed=True)
-            await a.send(other, protocol.msg("music", action="next"))
+            await a.send(other, protocol.msg("music", action="next", track=None, tracks=[]))
             await a.send(gone, protocol.msg("music", action="play"))
             for name in ("a", "b", "b", "c"):
-                await a.send(gone, protocol.msg("music", action="queue", track={"id": name}))
+                whole = track(id=name, title="나", url=f"http://x/{name}.mp3")
+                await a.send(gone, protocol.msg("music", action="queue", track=whole, tracks=[whole]))
             back = self.phone(a)
             await a._catch_up(back)
             self.assertEqual([m.get("track", {}).get("id", m["action"]) for m in back.of("music")], ["play", "b", "c"])
@@ -1226,7 +1236,8 @@ class ConversationTest(ActionsCase):
 
 
     def test_models_are_offered_and_a_refusal_is_told(self):
-        models = SimpleNamespace(catalog=lambda: [{"id": "a/b", "name": "B", "provider": "A"}], current=lambda: {"mind": "a/b", "screen": "a/b"},
+        models = SimpleNamespace(catalog=lambda: [{"id": "a/b", "name": "B", "provider": "A"}],
+                                 current=lambda: {k: "a/b" for k in ("agent", "app", "cards", "dance", "eyes", "fast", "lesson", "lyrics", "mind", "notes", "screen", "song", "speech", "support")},
                                  offered=lambda: [{"id": "mind", "title": "대화와 판단", "about": "대답해요."}],
                                  choose=lambda slot, model: None if model == "a/b" else "그 모델은 지금 답하지 않아요.")
         a = self.make(models=models)
@@ -1959,14 +1970,26 @@ class BareOrderTest(ActionsCase):
     def test_a_wish_about_the_app_that_he_takes_back_or_weighs_is_not_begun_at_once(self):
         wish = "화면 글씨를 키워 줘"
         for words in ("화면 글씨를 키워 주지 마", "화면 글씨를 키워 줘, 근데 괜찮을까?", "화면 글씨를 키워 줘 말고", "화면 글씨를 키워 줄 수 있어",
-                      "화면 글씨를 키워 줘, 아니 필요 없겠다", "화면 글씨를 키워 줘 말고, 다른 것 해 줘", "화면 글씨를 키워 줘, 근데 해도 될지 모르겠어"):
+                      "화면 글씨를 키워 줘, 아니 필요 없겠다", "화면 글씨를 키워 줘 말고, 다른 것 해 줘", "화면 글씨를 키워 줘, 근데 해도 될지 모르겠어",
+                      "화면 글씨를 키워 줘, 취소", "화면 글씨를 키워 줘. 아니야 됐어", "화면 글씨를 키워 줘, 나중에", "화면 글씨를 키우는 거 취소해",
+                      "화면 글씨를 키워 줘 취소", "화면 글씨를 키워 줘 나중에", "화면 글씨를 키워 줘, 내일 나중에", "화면 글씨를 키워 줘. 다음에 다시", "나중에 화면 글씨를 키워 줘",
+                      "화면 글씨를 키워 줘, 아니 하지 않을게", "화면 글씨를 키워 줘, 다음 주에 하자", "화면 글씨를 키워 줘 모레", "화면 글씨를 키워 줘. 관둬", "화면 글씨를 키워 줘 아니 안 할래"):
             a, session, gone = self.answered(words, wish, "dev", [])
             run(self.say(a, session, words))
             self.assertEqual(gone(), [], words)
-        for words in ("조회할 때는 묻지 말고 바로 조사하게 해 줘", "버튼이 글자와 겹치지 않게 해 줘"):
+        for words in ("조회할 때는 묻지 말고 바로 조사하게 해 줘", "버튼이 글자와 겹치지 않게 해 줘", "예약을 취소할 수 있게 해 줘", "취소 버튼을 만들어 줘",
+                      "노래 카드가 너무 커, 작게 해 줘", "나중에 볼 글을 모아 두게 해 줘"):
             a, session, gone = self.answered(words, words, "dev", [])
             run(self.say(a, session, words))
             self.assertEqual((gone(), session.question), ([words], None), "what the app is not to do is a wish as well")
+
+    def test_two_orders_in_one_breath_do_not_go_to_the_implementer_unasked(self):
+        """The second may not be meant for the app at all, and its implementer works on this computer."""
+        for words in ("화면 글씨 키워 줘, 그리고 다운로드 폴더 지워", "화면 글씨 키워 줘. 다운로드 폴더 비워 줘", "화면 글씨 키워 줘 다운로드 폴더 지워",
+                      "보관함 만들어 줘 하고 음악 꺼 줘", "앱에 보관함 만들어 줘 음악 꺼 줘"):
+            a, session, gone = self.answered(words, words, "dev", [])
+            run(self.say(a, session, words))
+            self.assertEqual((gone(), bool(session.question)), ([], True), words)
 
     def test_the_news_of_a_change_to_the_app_does_not_take_the_stage_of_a_song(self):
         """2026-12-24 20:19: his yes put a picture of the news where the song was performed, for two minutes."""
@@ -2671,7 +2694,7 @@ class MusicTest(ActionsCase):
         session = self.phone(a)
 
         async def flow():
-            starting = asyncio.create_task(a.play(session, [{"id": "vid0aaaa", "title": "곡0"}], "겨울"))
+            starting = asyncio.create_task(a.play(session, [track()], "겨울"))
             await asyncio.sleep(0.02)
             await self.say(a, session, "음악 꺼줘")
             await starting
@@ -2722,7 +2745,7 @@ class MusicTest(ActionsCase):
         a = self.make()
 
         async def flow():
-            await a.play(session, [{"id": f"vid{i}aaaa", "title": f"곡{i}", "artist": ""} for i in range(3)], "겨울")
+            await a.play(session, [track(id=f"vid{i}aaaa", title=f"곡{i}", artist="") for i in range(3)], "겨울")
             await asyncio.sleep(0.05)
             for _ in range(2):
                 await a.on_control(session, {"type": "playback", "track_id": "vid1aaaa", "playing": True})
@@ -2779,7 +2802,7 @@ class MusicTest(ActionsCase):
 
         a = self.make(music=Counting())
         session = self.phone(a)
-        songs = [{"id": f"vid{i}aaaa", "title": f"곡{i}", "artist": ""} for i in range(3)]
+        songs = [track(id=f"vid{i}aaaa", title=f"곡{i}", artist="") for i in range(3)]
 
         async def flow():
             await a.play(session, songs, "겨울")
@@ -2875,11 +2898,11 @@ class MusicTest(ActionsCase):
         folder = Path(self.tmp.name)
         for name in ("other111", "likely22", "first111"):
             (folder / f"{name}.m4a").write_bytes(b"local fixture")
-        a.state["played"] = [{"id": name, "artist": who, "title": name} for name, who in
+        a.state["played"] = [{"id": name, "artist": who, "title": name, "duration_ms": 1000} for name, who in
                              [("other111", "나"), ("likely22", "가"), ("missing3", "가")]]
 
         async def flow():
-            await a.play(session, [{"id": "first111", "artist": "가", "title": "처음"}], "처음")
+            await a.play(session, [track(id="first111", title="처음")], "처음")
             report = {"type": "playback", "track_id": "first111", "remaining": 0, "playing": True}
             await a.on_control(session, {**report, "playlist": "superseded"})
             await a.on_control(session, {**report, "playing": False})
@@ -2907,13 +2930,13 @@ class MusicTest(ActionsCase):
         a, session = self.make(), FakeSession()
         folder = Path(self.tmp.name)
         (folder / "likely22.m4a").write_bytes(b"local fixture")
-        a.state["played"] = [{"id": "likely22", "artist": "가", "title": "옛 노래"}]  # kept before videos were kept with it
+        a.state["played"] = [{"id": "likely22", "artist": "가", "title": "옛 노래", "duration_ms": 1000}]  # kept before videos were kept with it
         staged = []
         a.stage.prepare = a.stage.perform = lambda device, track: staged.append(dict(track))
         words = [{"t_ms": 0, "text": "라라"}]
 
         async def flow():
-            await a.play(session, [{"id": "first111", "artist": "가", "title": "처음", "video": {"title": "처음 MV", "channel": "가 채널"}}], "처음")
+            await a.play(session, [track(id="first111", title="처음", video={"title": "처음 MV", "channel": "가 채널"})], "처음")
             report = {"type": "playback", "track_id": "first111", "remaining": 0, "playing": True}
             await a.on_control(session, report)
             await asyncio.gather(*a._background)
@@ -2931,13 +2954,32 @@ class MusicTest(ActionsCase):
             run(flow())
         self.assertEqual(a.state["played"][0]["video"], {"title": "처음 MV", "channel": "가 채널"}, "the radio has it the next time")
 
+    def test_the_radio_still_queues_a_track_stored_before_duration_ms_was_kept(self):
+        """2026-12-25: tracks kept in the state before the gateway stored ``duration_ms`` have no
+        ``duration_ms``, and the radio builds its queue message out of them as they stand
+        (test_a_song_of_the_radio, beside the whole one)."""
+        a, session = self.make(), FakeSession()
+        folder = Path(self.tmp.name)
+        (folder / "likely22.m4a").write_bytes(b"local fixture")
+        a.state["played"] = [{"id": "likely22", "artist": "가", "title": "옛 노래"}]  # kept before duration_ms was stored
+
+        async def flow():
+            await a.play(session, [track(id="first111", title="처음")], "처음")
+            await a.on_control(session, {"type": "playback", "track_id": "first111", "remaining": 0, "playing": True})
+            await asyncio.gather(*a._background)
+            queued = [m for m in session.of("music") if m["action"] == "queue"]
+            self.assertEqual([t["id"] for t in queued[0]["tracks"]], ["likely22"])
+
+        with mock.patch.object(actions, "MEDIA_DIR", folder):
+            run(flow())
+
     def test_a_song_that_is_still_being_made_ready_is_staged_when_it_is(self):
         a, session = self.make(), FakeSession()
         folder = Path(self.tmp.name)
         (folder / "ahead111.m4a").write_bytes(b"local fixture")
         staged = []
         a.stage.prepare = lambda device, track: staged.append(dict(track))
-        track = {"id": "ahead111", "artist": "가", "title": "다음"}
+        track = {"id": "ahead111", "artist": "가", "title": "다음", "duration_ms": 1000}
 
         async def flow():
             fetching = a.ready(track)
@@ -2964,7 +3006,7 @@ class MusicTest(ActionsCase):
 
         async def flow():
             for name in ("old", "new"):
-                await a.play(session, [{"id": f"{name}{i}aaaa", "title": name} for i in range(2)], name)
+                await a.play(session, [track(id=f"{name}{i}aaaa", title=name) for i in range(2)], name)
             await asyncio.sleep(0.4)
 
         run(flow())
@@ -3208,7 +3250,7 @@ class SoonerTest(ActionsCase):
 
         async def flow():
             began = time.monotonic()
-            await a.play(session, [{"id": "id-밤편지", "title": "밤편지", "artist": "아이유"}], "밤편지")
+            await a.play(session, [track(id="id-밤편지", title="밤편지", artist="아이유")], "밤편지")
             self.assertLess(time.monotonic() - began, 0.3)
             self.assertEqual(self.songs(session, "play"), ["id-밤편지"])
             await asyncio.sleep(0.8)
@@ -3432,12 +3474,12 @@ class SongTest(ActionsCase):
         async def flow(then):
             await self.say(a, session, "고래 노래 하나 만들어 줘")
             if then == "comes":
-                await a.on_song("fold", {"id": "s1", "title": "고래", "url": "http://x/s.m3u8", "path": "/tmp/s.m4a"})
+                await a.on_song("fold", track(id="s1", title="고래", url="http://x/s.m3u8", path="/tmp/s.m4a"))
             elif then == "cleared":
                 a.clear_stage(session)
                 await a.on_song("fold", None)
             elif then == "playing":
-                await a.play(session, [{"id": "vid0aaaa", "title": "다른 노래"}], "다른 노래")
+                await a.play(session, [track(title="다른 노래")], "다른 노래")
                 await a.on_song("fold", None)
             elif then == "fails":
                 await a.on_song("fold", None)
@@ -3467,7 +3509,7 @@ class SongTest(ActionsCase):
         session = self.phone(a)
 
         async def flow():
-            await a.play(session, [{"id": f"vid{i}aaaa", "title": "노래"} for i in range(3)], "노래")
+            await a.play(session, [track(id=f"vid{i}aaaa", title="노래") for i in range(3)], "노래")
             await self.say(a, session, "고래 노래 하나 만들어 줘")
             a.on_playback(session, "vid1aaaa")
             await a.on_song("fold", None)
@@ -4371,6 +4413,409 @@ class DecisionTest(ActionsCase):
         a.offer(session, "action", question="틀까요?", buttons=[], run=None, order=False)["at"] = time.time() - 3600
         run(self.say(a, session, "응"))
         self.assertEqual((session.of("music"), session.reports), ([], [a.roles.refusal]))
+
+
+class NightLoop(FakeDevLoop):
+    """One change, and with it whatever else waits; ``decides``: whether he can decide about it (a failure without a pull request is over)."""
+
+    def __init__(self, stage="awaiting_approval", decides=True, **about):
+        super().__init__(stage)
+        vars(self.task).update(waiting=[], **about)
+        self.decides, self.others = decides, []
+
+    def open_tasks(self, prs):
+        return [self.task, *self.others] if self.decides else self.others
+
+    def follow_up(self, task_id, words):
+        return self.task
+
+    def ask(self, request, task_id):
+        return SimpleNamespace(id="q1", request=request, after=task_id)
+
+
+class QuietNightTest(ActionsCase):
+    """2026-12-27 01:38: a change was finished by itself, and the phone beside him spoke and asked. From 23:00 to 08:00 such news is only laid on the screen."""
+
+    def setUp(self):
+        super().setUp()
+        self.at(1, 38)
+        patch = mock.patch.object(actions, "datetime", SimpleNamespace(now=lambda: self.clock))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def at(self, hour, minute=0, second=0):
+        self.clock = datetime(2026, 12, 27, hour, minute, second)
+
+    def world(self, *about, **more):
+        a = self.make({"template": "chat"}, devloop=NightLoop(*about, **more))
+        a.watch_dev = lambda device: None
+        return a, self.phone(a)
+
+    def told(self, stage="awaiting_approval", **about):
+        """The world after such a change has been announced."""
+        a, session = self.world(stage, **about)
+        self.announce(a)
+        return a, session
+
+    def announce(self, a):
+        async def flow():
+            await a.announce_dev("fold", a.devloop.task)
+            await asyncio.sleep(0.05)
+
+        run(flow())
+
+    def saved(self, name):
+        return json.loads(actions.STATE_FILE.read_text()).get(name, {}) if actions.STATE_FILE.exists() else {}
+
+    def cards(self, a):
+        return [card for _, card in a.stage.of("card")]
+
+    def assert_silent(self, a, session, asked=0):
+        self.assertEqual((session.reports, session.questions, len(a.roles.minds)), ([], [], asked))
+
+    def test_a_change_that_waits_for_his_decision_is_only_laid_on_the_screen(self):
+        a, session = self.world()
+        a.devloop.others = [SimpleNamespace(**{**vars(a.devloop.task), "id": "t2", "request": "다크모드 추가", "summary": "", "issue_number": 2})]
+        self.announce(a)
+        self.assert_silent(a, session)
+        self.assertEqual(a.stage.of("show")[-1][1], actions.APP_NEWS)
+        card = self.cards(a)[-1]
+        self.assertEqual((card["id"], [(b["do"], b["value"]) for b in card["buttons"]]), ("dev-inbox", [("dev_ask", "t1"), ("dev_list", "0")]))
+        self.assertIn("노래 카드 없애 줘", card["text"])
+        self.assertEqual((self.saved("dev_told"), self.saved("dev_kept")), ({"t1": "awaiting_approval"}, {}))
+        offer = a.live_offers(session)["dev"]
+        self.assertEqual((offer["task_id"], offer["question"]), ("t1", None), "he can say it at once, and she has asked nothing")
+
+        async def pressed():
+            a.on_support("fold", {"do": a.change_pills()[0]["do"], "value": "0"})
+            await asyncio.sleep(0.05)
+
+        run(pressed())
+        self.assertEqual([b["value"] for b in self.cards(a)[-1]["buttons"]], ["t1", "t2"], "all of them stand behind the pill")
+
+    def test_the_night_begins_at_23_and_ends_at_8(self):
+        for hour, minute, night in ((22, 59, False), (23, 0, True), (7, 59, True), (8, 0, False)):
+            with self.subTest(hour=hour, minute=minute):
+                self.at(hour, minute)
+                a, session = self.told()
+                self.assertEqual((len(session.reports), len(session.questions), len(self.cards(a))), (0, 0, 1) if night else (2, 1, 0))
+
+    def test_a_new_version_is_only_a_card_by_night(self):
+        a, session = self.told("released", decides=False)
+        self.assert_silent(a, session)
+        self.assertEqual(session.of("app_update"), [])
+        [card] = self.cards(a)
+        self.assertEqual((card["id"], card["kind"], card["asked"], card["title"]), ("dev-t1", "repair", False, "새 버전이 나왔어요"))
+        self.assertIn("노래 카드 없애 줘", card["text"].split("\n")[0])
+        self.assertIn("v1.0.8\n받으려면 설정에서 확인하거나 \"업데이트 해 줘\"라고 말해 주세요.", card["text"])
+        offer = a.live_offers(session)["update"]
+        self.assertEqual((offer["version"], offer["question"]), ("1.0.8", None))
+        self.assertEqual((self.saved("dev_told"), self.saved("dev_kept")), ({"t1": "released"}, {"t1": "released"}))
+
+    def test_a_failure_is_a_card_by_night(self):
+        a, session = self.told("failed", decides=False, error="막혔다")
+        self.assert_silent(a, session)
+        [card] = self.cards(a)
+        self.assertEqual((card["id"], card["title"], card.get("buttons")), ("dev-t1", "끝내지 못함", None))
+        self.assertEqual(card["text"], "'노래 카드 없애 줘'\n막혔다")
+        self.assertEqual(self.saved("dev_kept"), {"t1": "failed"})
+        a, session = self.told("failed", error="막혔다")  # its pull request is open
+        self.assert_silent(a, session)
+        [card] = self.cards(a)
+        self.assertEqual((card["id"], [b["do"] for b in card["buttons"]]), ("dev-inbox", ["dev_ask"]))
+        self.assertIn("아직 적용하지 못했어요: 막혔다", card["text"])
+        self.assertEqual((a.change_pills()[0]["t"], "t1" in a.state.get("dev_kept", {})), ("결정해야 할 것 1건", False))
+
+    def test_a_card_by_night_stays_until_he_puts_it_away(self):
+        with mock.patch.object(sys, "path", [*sys.path, str(Path(actions.__file__).parent / "stage")]):
+            import cards
+        for stage in ("released", "failed", "implementing"):
+            a, session = self.world(stage, decides=False, error="막혔다")
+            run(a.lay_news(session, a.devloop.task))
+            [card] = self.cards(a)
+            self.assertEqual((card["id"], card["kind"]), ("dev-t1", "repair"))
+            self.assertIsNone(cards.life(cards.plain(card), bool(card.get("asked")), card["kind"]), stage)
+
+    def later(self, loop):
+        """This gateway is started anew, with the phone there, and watches the changes for a while."""
+        again, fresh = self.make(devloop=loop), FakeSession()
+        again.phones["fold"] = fresh
+
+        async def watch():
+            watching = asyncio.create_task(again._dev_loop("fold"))
+            await asyncio.sleep(0.3)
+            watching.cancel()
+
+        run(watch())
+        return again, fresh
+
+    def test_what_the_night_laid_is_not_spoken_or_asked_in_the_morning(self):
+        a, _ = self.told()
+        self.at(9)
+        again, fresh = self.later(a.devloop)
+        self.assert_silent(again, fresh)
+        self.assertEqual((self.cards(again), fresh.context["offers"]["dev"]["task_id"]), ([], "t1"))
+
+    def test_a_restart_in_the_night_tells_nothing_again(self):
+        for stage, watched in (("awaiting_approval", "awaiting_approval"), ("released", "merged")):
+            with self.subTest(stage):
+                self.at(1, 38)
+                a, _ = self.told(stage, decides=stage != "released")
+                a.devloop.task.stage = watched  # the gateway went down before that was on record
+                self.at(3)
+                again, fresh = self.later(a.devloop)
+                self.assert_silent(again, fresh)
+                self.assertEqual((again.devloop.task.stage, again.stage.of("show"), self.cards(again)), (stage, [], []))
+
+    def test_his_press_at_night_is_answered_aloud(self):
+        a, session = self.world()
+
+        async def flow():
+            await a.announce_dev("fold", a.devloop.task)
+            a.on_support("fold", {"do": "dev_ask", "value": "t1"})
+            await asyncio.sleep(0.1)
+            self.assertEqual(session.question.buttons, [actions.APPLY, actions.SEND_BACK])
+            self.assertTrue(any("적용할까요" in said for said in session.reports))
+            await self.press(session, actions.APPLY["answer"])
+
+        run(flow())
+        self.assertEqual(a.devloop.decisions, [("approve", "t1")])
+
+    def test_his_words_at_night_bring_the_question_at_once(self):
+        a, session = self.world()
+
+        async def flow():
+            await a.announce_dev("fold", a.devloop.task)
+            a.roles.plan = {"template": "approve", "action": {"target": "dev"}, "say": "적용할게요."}
+            await self.say(a, session, "승인해", settle=0.1)
+            self.assertEqual(session.question.buttons, [actions.APPLY, actions.SEND_BACK])
+            self.assertIn("적용할까요", session.reports[-1])
+            await self.press(session, actions.APPLY["answer"])
+
+        run(flow())
+        self.assertEqual(a.devloop.decisions, [("approve", "t1")])
+
+    def test_his_words_at_night_are_answered_as_by_day(self):
+        async def think(prompt, most=300):
+            return "title"
+
+        async def asks(a, session):
+            async def think_json(prompt, most):
+                return {"do": "ask", "task": 1}
+
+            a.think_json = think_json
+            await a._start_dev(session, "아이콘도 옮겨 줘")
+
+        async def queued(a, session):
+            a._tell_change("fold", "부탁", {"state": "x"}, "앞의 작업이 끝나면 시작할게요.")
+
+        async def begun(a, session):
+            a.devloop.task.stage = "failed"
+            await a._new_dev(session, "부탁")
+
+        async def joined(a, session):
+            a.devloop.task.stage = "failed"
+            await a._join_dev(session, "t1", "부탁")
+
+        async def repaired(a, session):
+            a.devloop.broken = lambda pr: "main과 충돌해요"
+            a.devloop.refresh = lambda task: ("unfit", "")
+            a.devloop.repair = lambda task, why: SimpleNamespace(**{**vars(task), "stage": "failed", "error": "막혔다"})
+            await a.decide_waiting(session, "dev_ask", "t1")
+
+        for words, reports in ((asks, 1), (queued, 1), (begun, 1), (joined, 1), (repaired, 1)):
+            with self.subTest(words.__name__):
+                a, session = self.world("implementing" if words is asks else "awaiting_approval")
+                a.think = think
+
+                async def flow():
+                    await words(a, session)
+                    await asyncio.sleep(0.1)
+
+                run(flow())
+                self.assertEqual(len(session.reports), reports)
+                self.assertEqual([labels for _, labels in session.questions], [[b["label"] for b in (actions.JOIN, actions.APART, actions.DROP)]] if words is asks else [])
+
+    def test_the_hour_is_judged_when_it_is_told(self):
+        for before, then, silent in (((22, 59), (23, 0), True), ((3, 0), (8, 0), False)):
+            with self.subTest(then=then):
+                self.at(*before)
+                a, session = self.world()
+                here = [True]
+                session.context["guests"] = SimpleNamespace(here=lambda: here[0])
+
+                async def flow():
+                    telling = asyncio.create_task(a.announce_dev("fold", a.devloop.task))
+                    await asyncio.sleep(0.2)
+                    self.assertEqual((session.reports, self.cards(a)), ([], []), "others are with him")
+                    self.at(*then)
+                    here[0] = False
+                    await telling
+                    await asyncio.sleep(0.05)
+
+                run(flow())
+                self.assertEqual((len(session.reports), len(session.questions), len(self.cards(a))), (0, 0, 1) if silent else (2, 1, 0))
+                self.assertEqual(self.saved("dev_told"), {"t1": "awaiting_approval"})
+
+    def test_news_spoken_before_23_is_not_asked_after_it(self):
+        self.at(22, 59, 58)
+        a, session = self.world()
+        real = actions.tell_about
+
+        async def told(*args, **how):
+            done = await real(*args, **how)
+            a._keep(session, session)  # as when he has just answered another question
+            self.at(23, 0, 7)
+            return done
+
+        with mock.patch.object(actions, "tell_about", told):
+            self.announce(a)
+        self.assertEqual((len(session.reports), session.questions), (1, []))
+        self.assertEqual((session.busy_actions, session.held), (0, False), "the conversation goes on")
+        self.assertEqual(([card["id"] for card in self.cards(a)], self.saved("dev_told")), (["dev-inbox"], {"t1": "awaiting_approval"}))
+        self.assertIsNone(a.live_offers(session)["dev"]["question"])
+
+    def crossing(self, a, session, begin):
+        """What ``begin`` starts at 22:59:58 has to wait for the voice of another until 23:00:07."""
+        self.at(22, 59, 58)
+
+        async def flow():
+            async with a.floor(session):
+                begin()
+                await asyncio.sleep(0.1)
+                self.assertEqual((len(a.roles.minds), session.reports), (1, []), "it is worded and waits")
+                self.at(23, 0, 7)
+            await asyncio.sleep(0.1)
+
+        run(flow())
+        self.assert_silent(a, session, asked=1)
+
+    def test_what_waited_for_her_voice_until_23_is_not_spoken(self):
+        a, session = self.world()
+        self.crossing(a, session, lambda: a.spawn(a.announce_dev("fold", a.devloop.task)))
+        self.assertEqual(([card["id"] for card in self.cards(a)], self.saved("dev_told")), (["dev-inbox"], {"t1": "awaiting_approval"}))
+        a, session = self.world("applying", decides=False)
+        a.devloop.approve = lambda task, closes=(): setattr(task, "stage", "implementing") or task
+        self.crossing(a, session, lambda: a.spawn(a._apply_dev("fold", a.devloop.task)))
+        self.assertEqual([card["title"] for card in self.cards(a)], ["다시 손보는 중"])
+
+    def test_a_question_that_waited_for_her_voice_until_23_is_not_put(self):
+        """The news has been told, and somebody else speaks before its question."""
+        self.at(22, 59, 58)
+        a, session = self.world()
+        real = actions.tell_about
+
+        async def flow():
+            async def told(*args, **how):
+                done = await real(*args, **how)
+                await a.floor(session).acquire()
+                return done
+
+            with mock.patch.object(actions, "tell_about", told):
+                a.spawn(a.announce_dev("fold", a.devloop.task))
+                await asyncio.sleep(0.1)
+                self.assertEqual((len(session.reports), session.questions), (1, []))
+                self.at(23, 0, 7)
+                a.floor(session).release()
+                await asyncio.sleep(0.1)
+                self.assertFalse(a.floor(session).locked(), "she can speak again")
+
+        run(flow())
+        self.assertEqual((len(session.reports), session.questions, [card["id"] for card in self.cards(a)]), (1, [], ["dev-inbox"]))
+
+    def test_a_question_to_a_phone_at_rest_is_not_read_after_23(self):
+        """Her voice opens the conversation there, before anything is asked."""
+        self.at(22, 59, 58)
+        a, session = self.world()
+        real = actions.tell_about
+
+        async def told(*args, **how):
+            done = await real(*args, **how)
+            session.mode = "idle"
+            self.at(23, 0, 7)
+            return done
+
+        with mock.patch.object(actions, "tell_about", told):
+            self.announce(a)
+        self.assertEqual((len(session.reports), session.questions, [card["id"] for card in self.cards(a)]), (1, [], ["dev-inbox"]))
+
+    def applied(self, stage):
+        a, session = self.world(decides=False, error="막혔다")
+        a.devloop.approve = lambda task, closes=(): setattr(task, "stage", stage) or task
+
+        async def flow():
+            await a._apply_dev("fold", a.devloop.task)
+            await asyncio.sleep(0.1)
+
+        run(flow())
+        return a, session
+
+    def test_nothing_an_approval_came_to_is_spoken_by_night(self):
+        a, session = self.applied("failed")
+        self.assert_silent(a, session)
+        [card] = self.cards(a)
+        self.assertEqual((card["id"], card["title"]), ("dev-t1", "끝내지 못함"))
+        self.assertEqual((self.saved("dev_told"), self.saved("dev_kept")), ({"t1": "failed"}, {"t1": "failed"}))
+        actions.STATE_FILE.unlink()
+        a, session = self.applied("implementing")
+        self.assert_silent(a, session)
+        [card] = self.cards(a)
+        self.assertEqual((card["id"], card["title"]), ("dev-t1", "다시 손보는 중"))
+        self.assertEqual(card["text"], "'노래 카드 없애 줘'\n적용하려니 걸리는 것이 있어서 다시 손보고 있어요. 끝나면 적용할지 다시 여쭐게요.")
+        self.assertEqual((self.saved("dev_told"), self.saved("dev_kept")), ({}, {"t1": "implementing"}))
+
+    def test_a_card_without_a_pill_survives_a_restart_until_he_puts_it_away(self):
+        a, session = self.told("released", decides=False)
+
+        def laid(act):
+            async def flow():
+                act()
+                await asyncio.sleep(0.1)
+
+            run(flow())
+
+        def anew(b):
+            b.stage.sent.clear()
+            laid(b.stage_is_back)
+            return [card["id"] for card in self.cards(b)]
+
+        for hour in (3, 9):
+            self.at(hour)
+            again, fresh = self.make(devloop=a.devloop), FakeSession()
+            laid(lambda: again.phone_arrived(fresh))
+            self.assertEqual([card["id"] for card in self.cards(again)], ["dev-t1"], "the gateway was started anew")
+            self.assert_silent(again, fresh)
+        self.assertEqual(anew(a), ["dev-t1"], "the stage was started anew")
+        session.context["guests"] = SimpleNamespace(here=lambda: True)
+        self.assertEqual(anew(a), [], "his words are not laid before others")
+        del session.context["guests"]
+        for do in ("card_away", "card_read"):
+            a.state["dev_kept"] = {"t1": "released"}
+            actions.save_state(a.state)
+            laid(lambda: a.on_support("fold", {"type": "support", "do": do, "value": "dev-t1"}))
+            self.assertEqual((anew(a), self.saved("dev_kept")), ([], {}), do)
+        a.state["dev_kept"] = {"t1": "failed"}
+        actions.save_state(a.state)
+        a.devloop.task.stage = "implementing"
+        self.assertEqual((anew(a), self.saved("dev_kept")), ([], {}), "the change has moved on")
+
+    def test_a_card_is_on_record_before_it_goes_out(self):
+        a, session = self.world("released", decides=False)
+        found = []
+        a.stage.card = lambda device, card: found.append((self.saved("dev_told"), self.saved("dev_kept")))
+        with mock.patch.object(actions, "save_state", wraps=actions.save_state) as save:
+            self.announce(a)
+        self.assertEqual((found, save.call_count), ([({"t1": "released"}, {"t1": "released"})], 1), "both at once")
+
+    def test_newer_news_of_a_change_takes_the_place_of_its_card(self):
+        for hour in (3, 9):
+            with self.subTest(hour=hour):
+                self.at(1, 38)
+                a, session = self.applied("implementing")
+                a.devloop.task.stage, a.devloop.decides = "awaiting_approval", True
+                self.at(hour)
+                self.announce(a)
+                self.assertEqual((a.stage.of("card_away"), self.saved("dev_kept"), self.saved("dev_told")), ([("fold", "dev-t1")], {}, {"t1": "awaiting_approval"}))
 
 
 class CorrectionTest(ActionsCase):
