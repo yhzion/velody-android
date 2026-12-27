@@ -454,6 +454,9 @@ class FakeDevLoop:
     def all(self):
         return [self.task]
 
+    def load(self, task_id):
+        return self.task if task_id == self.task.id else None
+
     def broken(self, pr):
         return ""
 
@@ -1532,7 +1535,7 @@ class QuestionTest(ActionsCase):
             devloop = FakeDevLoop(stage=stage)
             a = self.make({"template": "recall", "say": f"네, 다 됐어요. {text}", "question": {"text": text, "buttons": [
                 {"label": "네", "answer": yes}, {"label": "나중에", "answer": "나중에 할게"}]}}, devloop=devloop)
-            a.watch_dev = lambda device: None
+            a.watch_dev = lambda: None
             session = self.phone(a)
             if stage == "released":
                 a.offer(session, "update", version="1.0.8", question="받을까요?")
@@ -3615,7 +3618,8 @@ class ButtonOnlyTest(ActionsCase):
         agent = FakeAgent(heard=carried)
         devloop = FakeDevLoop(stage="released" if n == 1 else "awaiting_approval")
         a = self.make(devloop=devloop, agent=agent, memory=FakeMemory())
-        a.watch_dev = lambda device: None
+        a.state = {}  # hundreds of these share one file
+        a.watch_dev = lambda: None
         a._start_dev = lambda phone, order: asyncio.sleep(0)
         session = self.phone(a)
         if n < 2:
@@ -3787,7 +3791,7 @@ class AgentAsksTest(ActionsCase):
         for stage in ("failed", "awaiting_approval", "released"):
             a, session, _, devloop = self.world()
             devloop.task.stage, devloop.task.error = stage, "파이리 그림에서 막혔다"
-            a.watch_dev = lambda device: None
+            a.watch_dev = lambda: None
             run(a.announce_dev("fold", devloop.task))
             self.assertTrue(a.stage.of("show"))
             self.assertNotIn("파이리", str(a.stage.of("show")), stage)
@@ -3862,7 +3866,7 @@ class LineTest(ActionsCase):
 
     def world(self, *orders):
         a = self.make(devloop=FakeDevLoop())
-        a.watch_dev = lambda device: None
+        a.watch_dev = lambda: None
         session, done = self.phone(a), []
 
         def question(told):
@@ -4026,9 +4030,10 @@ class DecisionTest(ActionsCase):
         self.assertEqual((devloop.decisions, session.reports[-1]), ([], a.roles.refusal))
 
     def announced(self, devloop):
+        actions.STATE_FILE.unlink(missing_ok=True)  # he has been told of nothing yet
         a = self.make({"template": "chat"}, devloop=devloop)
         a.roles.text = "화면 아래 노래 카드를 없앴어요. 적용할까요?"
-        a.watch_dev = lambda device: None
+        a.watch_dev = lambda: None
         return a, self.phone(a)
 
     def test_the_buttons_of_a_finished_change_decide(self):
@@ -4144,7 +4149,7 @@ class DecisionTest(ActionsCase):
         a.phones["fold"] = session
 
         async def watch(actions_):
-            loop = asyncio.create_task(actions_._dev_loop("fold"))
+            loop = asyncio.create_task(actions_._dev_loop())
             await asyncio.sleep(0.1)
             loop.cancel()
 
@@ -4368,7 +4373,7 @@ class DecisionTest(ActionsCase):
         async def flow():
             await self.say(a, session, "승인해")
             await self.press(session, actions.APPLY["answer"])
-            watch = asyncio.create_task(a._dev_loop("fold"))
+            watch = asyncio.create_task(a._dev_loop())
             await self.say(a, session, "승인해")
             await asyncio.sleep(0.4)
             watch.cancel()
@@ -4378,7 +4383,7 @@ class DecisionTest(ActionsCase):
 
     def test_a_change_finished_while_the_phone_was_away_is_told_even_after_a_restart(self):
         async def watch(actions_):
-            loop = asyncio.create_task(actions_._dev_loop("fold"))
+            loop = asyncio.create_task(actions_._dev_loop())
             await asyncio.sleep(0.1)
             loop.cancel()
 
@@ -4400,7 +4405,7 @@ class DecisionTest(ActionsCase):
                 return task
 
         async def watch():
-            loop = asyncio.create_task(a._dev_loop("fold"))
+            loop = asyncio.create_task(a._dev_loop())
             await asyncio.sleep(0.1)
             loop.cancel()
 
@@ -4450,8 +4455,9 @@ class QuietNightTest(ActionsCase):
         self.clock = datetime(2026, 12, 27, hour, minute, second)
 
     def world(self, *about, **more):
+        actions.STATE_FILE.unlink(missing_ok=True)  # he has been told of nothing yet
         a = self.make({"template": "chat"}, devloop=NightLoop(*about, **more))
-        a.watch_dev = lambda device: None
+        a.watch_dev = lambda: None
         return a, self.phone(a)
 
     def told(self, stage="awaiting_approval", **about):
@@ -4545,7 +4551,7 @@ class QuietNightTest(ActionsCase):
         again.phones["fold"] = fresh
 
         async def watch():
-            watching = asyncio.create_task(again._dev_loop("fold"))
+            watching = asyncio.create_task(again._dev_loop())
             await asyncio.sleep(0.3)
             watching.cancel()
 
@@ -4623,7 +4629,7 @@ class QuietNightTest(ActionsCase):
         async def repaired(a, session):
             a.devloop.broken = lambda pr: "main과 충돌해요"
             a.devloop.refresh = lambda task: ("unfit", "")
-            a.devloop.repair = lambda task, why: SimpleNamespace(**{**vars(task), "stage": "failed", "error": "막혔다"})
+            a.devloop.repair = lambda task, why: vars(task).update(stage="failed", error="막혔다") or task
             await a.decide_waiting(session, "dev_ask", "t1")
 
         for words, reports in ((asks, 1), (queued, 1), (begun, 1), (joined, 1), (repaired, 1)):
@@ -4804,6 +4810,7 @@ class QuietNightTest(ActionsCase):
 
     def test_a_card_is_on_record_before_it_goes_out(self):
         a, session = self.world("released", decides=False)
+        a._owe("t1")
         found = []
         a.stage.card = lambda device, card: found.append((self.saved("dev_told"), self.saved("dev_kept")))
         with mock.patch.object(actions, "save_state", wraps=actions.save_state) as save:

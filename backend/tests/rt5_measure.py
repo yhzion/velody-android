@@ -220,7 +220,7 @@ async def serve(backend: Path, folder: Path, songs: bool) -> None:
     lane = actions.Actions(deps, roles=Mind, weather=weather, stage=Stage(), music=played, observer=rex_observer.RexObserver(),
                            agent=FakeAgent())
     lane.agent.heard = SimpleNamespace(append=lambda order: tell("effect", what=f"agent {order}"))
-    lane.watch_dev = lambda device: None
+    lane.watch_dev = lambda: None
     if songs:
         async def alone(*_):
             """The songs that follow are not fetched."""
