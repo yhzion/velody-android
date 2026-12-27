@@ -166,6 +166,13 @@ def main(args: list[str]) -> int:
     words = [a for a in args if not a.startswith("--")]
     entries = [e for e in ledger.incidents() if e.get("guards") and (not words or any(w in e["at"] + " " + e["cause"] for w in words))]
     here = [e for e in entries if replants(e) and app == all(g.startswith(("app:", "lint:")) for g in e["guards"])]
+    backend = ROOT / "backend"
+    if (not app or "--wide" in args) and (backend / "velody_native.py").is_file():
+        native = subprocess.run([sys.executable, "-E", "-B", "-c", "import velody_native"], cwd=backend, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=30)
+        if native.returncode:
+            print(f"Rust module missing or unusable in {backend}:\n{native.stderr.strip()}", file=sys.stderr)
+            return 1
     began = time.monotonic()
     if "--wide" in args:
         with ThreadPoolExecutor(max(1, AT_ONCE // 2)) as pool:

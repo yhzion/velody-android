@@ -68,8 +68,11 @@ jobs:
             echo "VELODY_KEY_PASSWORD=$VELODY_KEY_PASSWORD"
           } >> "$GITHUB_ENV"
 
+      - name: Add Cargo to PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       - name: Build the backend Rust module
-        run: PATH="$HOME/.cargo/bin:$PATH" tools/native/build.sh
+        run: tools/native/build.sh
 
       - name: Unit tests
         shell: bash

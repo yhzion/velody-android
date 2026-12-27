@@ -28,9 +28,6 @@ jobs:
           fetch-tags: true
           fetch-depth: 0
 
-      - name: Build the backend Rust module
-        run: PATH="$HOME/.cargo/bin:$PATH" tools/native/build.sh
-
       - name: What can be seen without running her (guards/README.md)
         run: python3 guards/run.py
 
@@ -49,12 +46,14 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Add Cargo to PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       - name: Rust module of the backend
         timeout-minutes: 15
         shell: bash
         run: |
           set -euo pipefail
-          export PATH="$HOME/.cargo/bin:$PATH"
           VELODY_SOURCE_ID="$(python3 backend/velody_native.py)"
           export VELODY_SOURCE_ID
           cd backend/native
@@ -87,7 +86,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export PATH="$HOME/.cargo/bin:$PATH"
           cd backend/contracts/checker
           cargo fmt --check
           cargo clippy --locked -- -D warnings
@@ -112,6 +110,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Add Cargo to PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       - name: Put the past failures back
         shell: bash
         env:
@@ -122,5 +123,5 @@ jobs:
             echo "No guard has changed."
             exit 0
           fi
-          PATH="$HOME/.cargo/bin:$PATH" tools/native/build.sh
+          tools/native/build.sh
           python3 guards/prove.py

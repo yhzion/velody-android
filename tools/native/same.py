@@ -5,7 +5,7 @@
 The header names the file, import name and mapping of dotted call names to old revisions. The remaining lines are calls:
 {"call": "memory.is_secret", "args": [...], "kwargs": {...}}. Arguments can use the "$make" objects defined below.
 
-Each function is judged in separate processes against its own revision, imported from the whole git tree. Compare values, types,
+Functions from the same file and revision share a pair of processes, with the old module imported from the whole git tree. Compare values, types,
 exceptions and arguments; require each old branch line to run. The default runs a small, fixed sample per function. --all runs all
 odd-character variations plus the configured random cases; --sweep compares configured string forms at every Unicode code point.
 In sweep forms, {} stands for the code point. Exit 1 for a mismatch, 2 if a side cannot be asked.
@@ -22,6 +22,7 @@ import json
 import os
 import random
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -135,6 +136,23 @@ class Watch:
         if before:
             self.ways.setdefault(str(max(before)[1]), set()).add(destination)
 
+    def take(self) -> dict:
+        ran = {"lines": sorted(self.lines), "ways": {k: sorted(v) for k, v in self.ways.items()}}
+        self.lines.clear()
+        self.ways.clear()
+        return ran
+
+
+def missing_native(error: ImportError, backend: Path) -> bool:
+    """Distinguish the historical loader's missing binary from unrelated import errors."""
+    trace = error.__traceback__
+    while trace is not None:
+        code = trace.tb_frame.f_code
+        if code.co_name == "_load" and code.co_filename == str(backend / "velody_native.py"):
+            return True
+        trace = trace.tb_next
+    return False
+
 
 def import_from(backend: Path, module: str):
     sys.path[:0] = [str(backend), str(backend / "stage"), str(backend / "skills")]
@@ -149,12 +167,24 @@ def resolve(imported, module: str, call: str) -> Callable[..., Any]:
 
 
 def ask(backend: Path, module: str, cases_file: Path, old: str | None) -> int:
+    try:
+        imported = import_from(backend, module)
+    except ImportError as exc:
+        if missing_native(exc, backend):
+            print(str(exc), file=sys.stderr)
+            return 3
+        raise
     watch = Watch(old) if old else None
-    imported = import_from(backend, module)
     out = sys.stdout
+    coverage = {}
+    current = None
     for case in (json.loads(line) for line in cases_file.read_text().splitlines() if line.strip()):
         if "call" not in case:
             continue
+        if case["call"] != current:
+            if watch and current is not None:
+                coverage[current] = watch.take()
+            current = case["call"]
         args, kwargs = arguments(case)
         before = [describe(args), describe(kwargs)]
         thing = resolve(imported, module, case["call"])
@@ -166,24 +196,28 @@ def ask(backend: Path, module: str, cases_file: Path, old: str | None) -> int:
         out.write(json.dumps({"i": case["i"], "answer": answer, "args_kept": kept}, ensure_ascii=True) + "\n")
     out.flush()
     if watch:
+        if current is not None:
+            coverage[current] = watch.take()
         sys.monitoring.free_tool_id(watch.TOOL)
-    out.write(json.dumps({"end": {"lines": sorted(watch.lines), "ways": {k: sorted(v) for k, v in watch.ways.items()}} if watch else {}}) + "\n")
+    out.write(json.dumps({"end": coverage}) + "\n")
     return 0
 
 
-def ask_sweep(backend: Path, module: str, call: str, forms: list[str]) -> int:
-    """One byte per answer, in the same code point/form order on both sides."""
-    function = resolve(import_from(backend, module), module, call)
-    shapes = [form.split("{}") for form in forms]
-    result = bytearray()
-    for point in range(0x110000):
-        char = chr(point)
-        for shape in shapes:
-            answer = function(char.join(shape))
-            if type(answer) is not bool:
-                raise TypeError(f"{call} at U+{point:04X} did not return bool")
-            result.append(answer)
-    sys.stdout.buffer.write(result)
+def ask_sweep(backend: Path, module: str, sweeps: dict[str, list[str]]) -> int:
+    """One byte per answer, in the same function/code point/form order on both sides."""
+    imported = import_from(backend, module)
+    for call, forms in sweeps.items():
+        function = resolve(imported, module, call)
+        shapes = [form.split("{}") for form in forms]
+        result = bytearray()
+        for point in range(0x110000):
+            char = chr(point)
+            for shape in shapes:
+                answer = function(char.join(shape))
+                if type(answer) is not bool:
+                    raise TypeError(f"{call} at U+{point:04X} did not return bool")
+                result.append(answer)
+        sys.stdout.buffer.write(result)
     return 0
 
 
@@ -280,10 +314,10 @@ def other_value(rng, texts: list[str], big: int):
     return rng.choice([None, True, False, 0, 1, -1, rng.randint(-10**6, 10**6), 3.5, [], {}, "", "x" * rng.randint(1000, 3000), [texts[0]] if texts else []])
 
 
-def variations(cases: list[dict], source: str, seed: int, count: int, big: int, full: bool) -> tuple[list[dict], int]:
+def variations(cases: list[dict], patterns: list[tuple[str, int]], seed: int, count: int, big: int, full: bool) -> tuple[list[dict], int]:
     """Vary each function's first 30 short text slots, then generate seeded random calls."""
     texts = [text for _, _, text in str_slots(cases)]
-    pieces = sorted({piece for pattern, _ in patterns_of(source) for piece in TOKEN.findall(pattern)} | {piece for text in texts for piece in TOKEN.findall(text)} - {""})
+    pieces = sorted({piece for pattern, _ in patterns for piece in TOKEN.findall(pattern)} | {piece for text in texts for piece in TOKEN.findall(text)} - {""})
     alphabet = sorted({ch for text in texts for ch in text} | set(ODD) | set(LETTERS))
     slots = [(case, slot, text) for case, slot, text in str_slots(cases) if len(text) <= 200]
     short = [(case, slot, text) for case, slot, text in slots if len(text) <= 60][:30]
@@ -329,9 +363,9 @@ def short_texts(cases: list[dict]):
                 yield text
 
 
-def reached(source: str, cases: list[dict]) -> list[list]:
+def reached(patterns: list[tuple[str, int]], cases: list[dict]) -> list[list]:
     texts = list(islice(short_texts(cases), 60_000))
-    compiled = [(re.compile(pattern, flags), flags) for pattern, flags in patterns_of(source)]
+    compiled = [(re.compile(pattern, flags), flags) for pattern, flags in patterns]
     return [[p.pattern, flags, sum(bool(p.search(text)) for text in texts)] for p, flags in compiled]
 
 
@@ -340,9 +374,33 @@ def old_tree(git: Path, revision: str, folder: Path) -> Path:
     folder.mkdir(parents=True)
     archive = subprocess.run(["git", "-C", str(git), "archive", revision], stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=60)
     subprocess.run(["tar", "-x", "-C", str(folder)], input=archive.stdout, check=True, timeout=60)
-    if (builder := folder / "tools/native/build.sh").is_file():
-        subprocess.run(["bash", str(builder)], cwd=folder, stdin=subprocess.DEVNULL, check=True, timeout=600)
     return folder / "backend"
+
+
+def prepare_native(args, old: Path, modules: set[str]) -> None:
+    builder = old.parent / "tools/native/build.sh"
+    if not builder.is_file():
+        return
+    source_id = run_side([args.python, str(old / "velody_native.py")], old, timeout=30).stdout.decode().strip()
+    name = Path(".native") / source_id[:16] / "velody_native.abi3.so"
+    target = old / name
+    if target.is_file():
+        return
+    for backend in (args.new, args.git.resolve() / "backend"):
+        built = backend / name
+        if built.is_file():
+            checked = run_side([args.python, str(old / "velody_native.py"), str(built)], old, timeout=30, check=False)
+            if checked.returncode or checked.stdout.decode().strip() != source_id:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(built, target)
+            return
+    for module in sorted(modules):
+        probe = run_side([args.python, __file__, "--ask", str(old), module, os.devnull, "-"], old, timeout=30, check=False)
+        if probe.returncode == 3:
+            subprocess.run(["bash", str(builder)], cwd=old.parent, stdin=subprocess.DEVNULL, check=True, timeout=600)
+            return
+        probe.check_returncode()
 
 
 def ask_side(python: str, backend: Path, module: str, cases_file: Path, old: Path | None) -> tuple[list[dict], dict]:
@@ -354,9 +412,9 @@ def ask_side(python: str, backend: Path, module: str, cases_file: Path, old: Pat
     return lines[:-1], lines[-1]["end"]
 
 
-def run_side(argv: list[str], backend: Path, timeout: int):
+def run_side(argv: list[str], backend: Path, timeout: int, check: bool = True):
     env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
-    return subprocess.run(argv, cwd=backend, env=env, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=timeout)
+    return subprocess.run(argv, cwd=backend, env=env, stdin=subprocess.DEVNULL, capture_output=True, check=check, timeout=timeout)
 
 
 def difference(old: dict, new: dict) -> str:
@@ -368,62 +426,83 @@ def difference(old: dict, new: dict) -> str:
     return ""
 
 
-def judge(args, file: Path, head: dict, call: str, cases: list[dict], old: Path, scratch: Path) -> bool:
-    """True when this function agrees and all its historical branch lines ran."""
+def judge(args, file: Path, head: dict, grouped: dict[str, list[dict]], old: Path, scratch: Path) -> bool:
+    """Ask both revisions once; compare answers and branch coverage separately for each function."""
     path = old.parent / head["file"]
     source = path.read_text()
-    function = python_function(head, call, source)
-    for n, case in enumerate(cases):
-        case["i"] = n
+    functions, patterns = functions_of(source), patterns_of(source)
     seed = args.seed if args.seed is not None else head.get("seed", 20261227)
     count = args.random if args.random is not None else head.get("random", 20_000) if args.all else 300
-    varied, odd = variations(cases, source, seed, count, args.big, args.all)
-    all_cases = cases + varied
+    batches = []
+    start = 0
     case_file = scratch / "calls.jsonl"
-    case_file.write_text("".join(json.dumps(case, ensure_ascii=True) + "\n" for case in all_cases))
-    old_answers, old_end = ask_side(args.python, old, head["module"], case_file, path)
+    with case_file.open("w") as out:
+        for call, cases in grouped.items():
+            function = python_function(head, call, functions)
+            for n, case in enumerate(cases):
+                case["i"] = n
+            varied, odd = variations(cases, patterns, seed, count, args.big, args.all)
+            all_cases = cases + varied
+            for case in all_cases:
+                out.write(json.dumps(case, ensure_ascii=True) + "\n")
+            stop = start + len(all_cases)
+            batches.append((call, all_cases, branch_lines(function), len(cases), odd, start, stop))
+            start = stop
+    old_answers, coverage = ask_side(args.python, old, head["module"], case_file, path)
     new_answers, _ = ask_side(args.python, args.new, head["module"], case_file, None)
+    if len(old_answers) != start or len(new_answers) != start:
+        raise ValueError(f"answers: old {len(old_answers)}, new {len(new_answers)}, cases {start}")
+    return all([report(file, head, call, cases, branch, hand, odd, seed, patterns, old_answers[start:stop], new_answers[start:stop], coverage[call])
+                for call, cases, branch, hand, odd, start, stop in batches])
 
+
+def report(file, head, call, all_cases, branch, hand, odd, seed, patterns, old_answers, new_answers, old_end) -> bool:
     wrong = [(a.get("i"), diff) for a, b in zip(old_answers, new_answers) if (diff := difference(a, b))]
-    if len(old_answers) != len(new_answers) or len(old_answers) != len(all_cases):
-        wrong.append((None, f"answers: old {len(old_answers)}, new {len(new_answers)}, cases {len(all_cases)}"))
+    random_count = len(all_cases) - hand - odd
     fatal = [b["i"] for b in new_answers if b["answer"][0] == "exc" and b["answer"][1][-1]]
     ways, ran = old_end.get("ways", {}), set(old_end.get("lines", []))
-    branch = branch_lines(function)
     never = [n for n in branch if n not in ran]
     both = sum(len(ways.get(str(n), [])) >= 2 for n in branch)
     branches = {call: {"lines": len(branch), "run": len(branch) - len(never), "both": both, "never": never}}
-    print(f"{file.name}: {call} at {head['old'][call]}: {len(all_cases)} calls ({len(cases)} hand, {odd} odd, {len(varied) - odd} random, seed {seed})")
+    print(f"{file.name}: {call} at {head['old'][call]}: {len(all_cases)} calls ({hand} hand, {odd} odd, {random_count} random, seed {seed})")
     print(f"  {'DIFFERENT in ' + str(len(wrong)) + ' calls' if wrong else 'SAME'}; branch lines {len(branch)}, both ways {both}, never run {never}")
     for i, text in wrong[:10]:
         print(f"    call {i}: {text}")
     if fatal:
         print(f"    calls {fatal[:10]} raised something that is not an Exception")
-    patterns = reached(source, all_cases)
-    print("SUMMARY " + json.dumps({"same": not wrong and not fatal, "calls": len(all_cases), "hand": len(cases), "odd": odd,
-                                   "random": len(varied) - odd, "seed": seed, "fatal": len(fatal), "branches": branches, "patterns": patterns}))
+    print("SUMMARY " + json.dumps({"same": not wrong and not fatal, "calls": len(all_cases), "hand": hand, "odd": odd,
+                                   "random": random_count, "seed": seed, "fatal": len(fatal), "branches": branches, "patterns": reached(patterns, all_cases)}))
     return not (wrong or fatal or never)
 
 
-def python_function(head: dict, call: str, source: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
+def python_function(head: dict, call: str, functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef]) -> ast.FunctionDef | ast.AsyncFunctionDef:
     if not call.startswith(head["module"] + "."):
         raise ValueError(f"{call} is not in {head['module']}")
     name = call.removeprefix(head["module"] + ".")
-    function = functions_of(source)[name]
+    function = functions[name]
     if any(isinstance(node, ast.Name) and node.id == "velody_native" for node in ast.walk(function)):
         raise ValueError(f"{call} at {head['old'][call]} already calls the Rust port")
     return function
 
 
-def sweep(args, module: str, call: str, forms: list[str], old: Path) -> bool:
+def sweep(args, module: str, sweeps: dict[str, list[str]], old: Path) -> bool:
     def answers(backend: Path) -> bytes:
-        argv = [args.python, __file__, "--ask-sweep", str(backend), module, call, json.dumps(forms)]
+        argv = [args.python, __file__, "--ask-sweep", str(backend), module, json.dumps(sweeps)]
         return run_side(argv, backend, timeout=600).stdout
 
     left, right = answers(old), answers(args.new)
-    total = 0x110000 * len(forms)
-    if len(left) != total or len(right) != total:
-        raise ValueError(f"sweep of {call}: expected {total} answers, got {len(left)} and {len(right)}")
+    expected = 0x110000 * sum(map(len, sweeps.values()))
+    if len(left) != expected or len(right) != expected:
+        raise ValueError(f"sweep: expected {expected} answers, got {len(left)} and {len(right)}")
+    start, same = 0, True
+    for call, forms in sweeps.items():
+        stop = start + 0x110000 * len(forms)
+        same = sweep_report(call, forms, left[start:stop], right[start:stop]) and same
+        start = stop
+    return same
+
+
+def sweep_report(call: str, forms: list[str], left: bytes, right: bytes) -> bool:
     diffs = 0
     if left != right:
         for i, (a, b) in enumerate(zip(left, right)):
@@ -432,7 +511,7 @@ def sweep(args, module: str, call: str, forms: list[str], old: Path) -> bool:
                 if diffs <= 12:
                     point, form = divmod(i, len(forms))
                     print(f"  U+{point:04X}, {forms[form]!r}: {bool(a)} != {bool(b)}")
-    print(f"{call}: {total} texts, {diffs} differ")
+    print(f"{call}: {len(left)} texts, {diffs} differ")
     return diffs == 0
 
 
@@ -464,16 +543,26 @@ def historical_backend(git: Path, revision: str, history: Path, prepare: bool) -
 def judge_file(args, file: Path) -> bool:
     head, grouped = case_file(file)
     forms = head.get("sweep", {})
-    results = []
+    results, trees, batches = [], {}, {}
     with tempfile.TemporaryDirectory(prefix="velody-same-") as folder:
         scratch = Path(folder)
         for call, cases in grouped.items():
             if args.sweep and call not in forms:
                 continue
-            old = historical_backend(args.git, head["old"][call], args.history or scratch, prepare=args.history is None)
+            revision = head["old"][call]
+            if revision not in trees:
+                trees[revision] = historical_backend(args.git, revision, args.history or scratch, prepare=args.history is None)
+            batches.setdefault(trees[revision], {})[call] = cases
+        for old, batch in batches.items():
+            if args.history is None:
+                prepare_native(args, old, {head["module"]})
             if args.sweep:
-                python_function(head, call, (old.parent / head["file"]).read_text())
-            results.append(sweep(args, head["module"], call, forms[call], old) if args.sweep else judge(args, file, head, call, cases, old, scratch))
+                functions = functions_of((old.parent / head["file"]).read_text())
+                for call in batch:
+                    python_function(head, call, functions)
+                results.append(sweep(args, head["module"], {call: forms[call] for call in batch}, old))
+            else:
+                results.append(judge(args, file, head, batch, old, scratch))
     if not results and args.cases:
         raise ValueError(f"{file}: no sweep forms")
     return all(results)
@@ -495,25 +584,32 @@ def main(argv=None) -> int:
     parser.add_argument("--big", type=int, default=4300, help="digit limit of integers printed by Python")
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--ask", nargs=4, help=argparse.SUPPRESS)
-    parser.add_argument("--ask-sweep", nargs=4, help=argparse.SUPPRESS)
+    parser.add_argument("--ask-sweep", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.ask:
         backend, module, cases, old = args.ask
         return ask(Path(backend), module, Path(cases), None if old == "-" else old)
     if args.ask_sweep:
-        backend, module, call, forms = args.ask_sweep
-        return ask_sweep(Path(backend), module, call, json.loads(forms))
+        backend, module, sweeps = args.ask_sweep
+        return ask_sweep(Path(backend), module, json.loads(sweeps))
     args.new = args.new.resolve()
+    history: Path | None = args.history
+    args.history = history = history.resolve() if history is not None else None
     files = [args.cases] if args.cases else sorted((args.new / "tests/native").glob("*.jsonl"))
     if not files:
         parser.error("no case files")
-    if args.prepare and args.history is None:
-        parser.error("--prepare requires --history")
     try:
         if args.prepare:
-            revisions = {revision for file in files for revision in case_file(file)[0]["old"].values()}
-            for revision in sorted(revisions):
-                historical_backend(args.git, revision, args.history, prepare=True)
+            if history is None:
+                parser.error("--prepare requires --history")
+            modules_by_tree: dict[Path, set[str]] = {}
+            for file in files:
+                head, _ = case_file(file)
+                for revision in set(head["old"].values()):
+                    old = historical_backend(args.git, revision, history, prepare=True)
+                    modules_by_tree.setdefault(old, set()).add(head["module"])
+            for old, modules in modules_by_tree.items():
+                prepare_native(args, old, modules)
             return 0
         return int(not all([judge_file(args, file) for file in files]))
     except subprocess.CalledProcessError as exc:

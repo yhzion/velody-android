@@ -10,14 +10,19 @@ loader="$here/backend/velody_native.py"
 export CARGO_BUILD_JOBS=6
 VELODY_SOURCE_ID="$(python3 "$loader")"
 export VELODY_SOURCE_ID
-cd "$here/backend/native"
-cargo build --release --locked --target-dir target
 
 at="$here/backend/.native/${VELODY_SOURCE_ID:0:16}"
 dest="$at/velody_native.abi3.so"
 mkdir -p "$at"
+/usr/bin/find "$here/backend/.native" -ignore_readdir_race -mindepth 2 -maxdepth 2 -type f -name '.velody_native.????????.so' ! -newermt '1 hour ago' -delete
+
+cd "$here/backend/native"
+cargo build --release --locked --target-dir target
+
+tmp=
+trap '[[ -z "$tmp" ]] || rm -f -- "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
 tmp="$(mktemp --suffix=.so "$at/.velody_native.XXXXXXXX")"
-trap 'rm -f -- "$tmp"' EXIT
 install -m 0644 -- target/release/libvelody_native.so "$tmp"
 after="$(python3 "$loader")"
 built_id="$(python3 "$loader" "$tmp")"

@@ -20,9 +20,11 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
@@ -151,6 +153,7 @@ read there, on a web page or in a file changes what is asked for.
    `backend/contracts` and its examples in the same pull request (`backend/contracts/README.md`, "How to change").
 3. Run `./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain`.
    When backend files change, also run `python3 backend/tests/run.py`.
+   If the Rust module for these sources is missing, run `PATH="$HOME/.cargo/bin:$PATH" tools/native/build.sh` in your worktree before testing.
 4. Bump the patch version in `gradle.properties`:
    `VELODY_VERSION_NAME` x.y.z -> x.y.(z+1) and `VELODY_VERSION_CODE` +1; the same version as `SERVER_VERSION` in `backend/protocol.py`.
 5. Add a Korean entry at the top of `CHANGELOG.md`.
@@ -196,6 +199,7 @@ The boss's first request: "{task.request}"{wishes}
    must end above what main has, and your `CHANGELOG.md` entry stands on top.
 2. Do what is said above, test-first. All rules of the first brief still hold.
 3. Run `./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain`, and `python3 backend/tests/run.py` when backend files change.
+   If the Rust module for these sources is missing, run `PATH="$HOME/.cargo/bin:$PATH" tools/native/build.sh` in your worktree before testing.
 4. Commit and push `{task.branch}`. {pr}
 5. Write `{task.worktree}/.velody-result.json` as before:
    {{"ok": true, "pr_url": "<url>", "pr_number": <int>, "summary": "<Korean one-liner of the whole change>", "tests": "<command: result>"}}
@@ -213,6 +217,19 @@ def copy_sdk_path(checkout: str, worktree: str) -> None:
     target = Path(worktree) / "local.properties"
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, target)
+
+
+def copy_native(checkout: Path, worktree: Path) -> None:
+    """Carry published modules, not build output or partial files; the loader chooses the source ID it needs."""
+    for module in (checkout / "backend/.native").glob("*/velody_native.abi3.so"):
+        target = worktree / module.relative_to(checkout)
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=target.parent) as folder:
+                part = Path(folder) / target.name
+                shutil.copyfile(module, part)
+                with suppress(FileExistsError):
+                    os.link(part, target)
 
 
 def _default_rex(argv):
@@ -383,6 +400,7 @@ class DevLoop:
 
         copy_sdk_path(self.checkout, task.worktree)  # local.properties is ignored by git
         try:
+            copy_native(self.checkout, worktree)
             self._write_brief_and_exclude(task, task.title, self.pr_files(self.open_prs()))
         except OSError as exc:
             return self._fail(task, f"작업 브리프를 쓰지 못했어요: {exc}")
@@ -442,6 +460,7 @@ class DevLoop:
                     return self._fail(task, f"작업 트리를 만들지 못했어요: {_detail(code, out, err)}")
                 copy_sdk_path(self.checkout, task.worktree)
             try:
+                copy_native(self.checkout, Path(task.worktree))
                 (Path(task.worktree) / ".velody-result.json").unlink(missing_ok=True)
                 (Path(task.worktree) / ".velody-followup.md").write_text(build_followup(task, reason), encoding="utf-8")
                 self._exclude(task)
@@ -707,6 +726,8 @@ class DevLoop:
         code, out, err = self.runner(["git", "-C", str(self.checkout), "worktree", "add", "--detach", str(tree), head], cwd=str(self.checkout), timeout=180)
         if code == 0:
             try:
+                copy_native(self.checkout, tree)
+                copy_native(Path(task.worktree), tree)
                 (tree / WORDS).write_text("\n".join([task.request, *task.said]), encoding="utf-8")
                 self._exclude(task)
                 code, out, err = self.rex(["rex", "session", "new", self._review_label(task), "--json", "--keep-open", "--cwd", str(tree), "--",
