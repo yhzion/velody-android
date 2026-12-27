@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 import wave
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -164,7 +165,7 @@ class FaultSetting:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         for module, name, value in ((actions, "STATE_FILE", Path(self.tmp.name) / "state.json"), (actions, "TOUCH_S", 0.0), (answer, "WAIT_S", 5.0),
-                                    (voice_gateway, "MERGE_GAP_S", 0.1)):
+                                    (voice_gateway, "MERGE_GAP_S", 0.1), (actions, "datetime", SimpleNamespace(now=lambda: datetime(2026, 12, 27, 14)))):  # by night news makes no sound
             patch = mock.patch.object(module, name, value)
             patch.start()
             self.addCleanup(patch.stop)
