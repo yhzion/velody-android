@@ -2429,7 +2429,7 @@ class Actions:
 
     async def run_due(self, now: float | None = None) -> None:
         """Does what is booked and due. A reminder waits for his phone; work for the agent waits for a free place."""
-        now = time.time() if now is None else now
+        now = datetime.now().timestamp() if now is None else now  # the clock it was booked by
         for entry in list(self.state.get("booked", [])):
             if entry["next"] > now or entry not in self.state["booked"]:
                 continue
