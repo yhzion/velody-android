@@ -1,5 +1,5 @@
 [[incident]]
-fixed = "Unreleased"
+fixed = "1.2.48"
 says = "코드나 명령의 공백만 바꿔"
 cause = "the approval explanation compared literal source lines after collapsing whitespace only in the model response"
 kind = "model-words"

@@ -147,7 +147,7 @@ old = "    } else if (v === base && cues.size) giveWay();"
 new = "    } else if (v === base && false) giveWay();"
 
 [[incident]]
-fixed = "Unreleased"
+fixed = "1.2.48"
 says = "새 버전 번호를 고장 기록에는"
 cause = "bringing main into a pull request gave its lines of the changelog the next version, and left its entries in guards/incidents under the old one: the ledger found neither"
 kind = "release"
