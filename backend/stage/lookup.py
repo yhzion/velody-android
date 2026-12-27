@@ -49,6 +49,7 @@ PLAN_PATIENCE = 10.0  # seconds after which nobody has understood the question
 DEADLINE = 7.0  # seconds after which an answer goes out with what is there
 LEAST = 4.0  # seconds the sources get in any case, however long the plan took
 PHOTO_PATIENCE = 8.0  # seconds a true photo has from when it is asked for
+THING_PATIENCE = 15.0  # as long as he wants to see it in 3D: the photo is found, cut out and looked at for people before the making begins
 SEOUL = ZoneInfo("Asia/Seoul")
 LIBRARY_S = 3.0  # seconds a ready 3D model may take before the photograph is made into one
 POINTS = re.compile(r"이거|이것|요거|그거|그것|저거|저것|화면|여기|이 (?:사진|그림)")  # he means what he sees
@@ -1520,6 +1521,8 @@ def _jobs(plan: dict, here: str, ask: str, model: str, location: dict | None, ha
             add("", "materials", solid, *names)
     elif in_3d and (POINTS.search(ask) or not plan["web"] and not plan["wiki"]):  # "이거 3D로": it is what is on the screen, and nobody has to name it
         jobs.append(("3D 모델", partial(three, ask, ("", ""), have, shown, None)))
+    elif in_3d:
+        jobs.append(("3D 모델", lambda: {"materials": []}))  # nobody has said of what: he hears that there is none
     return jobs
 
 
@@ -1561,6 +1564,8 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     planned = time.monotonic() - t0
     if plan.get("song"):
         return {"song": plan["song"]}
+    if IN_3D.search(ask) and not facts_only and not plan["see"] and not POINTS.search(ask):  # the plan forgets it now and then
+        plan["see"] = {k: v for k, v in plan["wiki"].items() if k in ("ko", "en")}
     jobs = _jobs(plan, here, ask, model, location, have, said, lambda part: merge(part, ""), lambda kind, found: report(kind, found),
                  None if facts_only else shown)
     queries = plan["web"]
@@ -1583,6 +1588,7 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     closed = False
     # the latest that a true photo may come: its background goes after it has been found, and that takes a moment more
     until = time.monotonic() + PHOTO_PATIENCE if plan["see"] else 0.0
+    thing_until = time.monotonic() + THING_PATIENCE if IN_3D.search(ask) and not facts_only else 0.0
     waiting: dict[Future, str] = {}
     took: dict[str, float] = {}
 
@@ -1668,7 +1674,8 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     while True:
         with lock:  # work may have been added since the last look
             left = {f for f in waiting if not f.done()}
-            patience = max(end, until) - time.monotonic()
+            thing = any(waiting[f].endswith("3D 모델") for f in left)  # nothing else is waited for so long
+            patience = max(end, until, thing_until if thing else 0.0) - time.monotonic()
             if not left or patience <= 0:
                 closed = True
                 lost += [waiting[f] for f in left if waiting[f] and waiting[f] not in answered]
