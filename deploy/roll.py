@@ -7,8 +7,8 @@ only those whose files have changed, one after another; the phone is back on its
 not come back, all of it returns to the version before. The gateway starts this apart from itself (``dev_loop.py``), because it is restarted here, too.
 
 It never merges branches, tags or releases anything, and it leaves the checkout alone when somebody works in it: while the folder is on another branch, has commits that
-origin/main does not have, or has uncommitted work (staged or not) in a file the new version changes, it waits for that, too. Work that is exactly what the new version has
-holds nothing up."""
+origin/main does not have, or has uncommitted work (staged, untracked or ignored by git) where the new version writes, it waits for that, too. Work that is exactly what the
+new version has holds nothing up. ``--wait`` is all the time there is, however often somebody comes in between."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ import sys
 import tempfile
 import time
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 LIVE = Path.home() / "yhzion/velody-android"
 UNITS = Path.home() / ".config/systemd/user"
@@ -71,7 +71,8 @@ def busy() -> bool:
         return False  # a gateway that is down disturbs nobody
 
 
-def wait_for_quiet(hours: float, busy=busy, now=time.monotonic, sleep=time.sleep) -> bool:
+def wait_for_quiet(hours: float, busy=busy, now=time.monotonic, sleep=time.sleep, then=lambda: True) -> bool:
+    """``then`` is done in a quiet moment; when it says False, somebody came in between, and the waiting goes on within the same ``hours``."""
     end, quiet_since = now() + hours * 3600, None
     while now() < end:
         if busy():
@@ -79,7 +80,9 @@ def wait_for_quiet(hours: float, busy=busy, now=time.monotonic, sleep=time.sleep
         elif quiet_since is None:
             quiet_since = now()
         elif now() - quiet_since >= QUIET_S:
-            return True
+            if then():
+                return True
+            quiet_since = None
         sleep(2)
     return False
 
@@ -143,31 +146,43 @@ def paths(*argv: str) -> list[str]:
     return [name for name in run(*argv, cwd=LIVE).split("\0") if name]
 
 
-def as_it_lies(file: str) -> str:
-    """What a commit of the file in the folder would record, as ``git ls-tree`` says it; "" when there is nothing."""
+def has_it_already(file: str, new: str) -> bool:
+    """Whether what lies in the folder at ``file`` is just what ``new`` has there."""
+    entry = run("git", "ls-tree", new, "--", file, cwd=LIVE).partition("\t")[0]
     at = LIVE / file
     if not os.path.lexists(at):
-        return ""
-    if at.is_symlink() or not at.is_file():
-        return "no plain file"
+        return not entry
+    if at.is_symlink():
+        return entry.startswith("120000 ") and os.readlink(at) == run("git", "cat-file", "blob", f"{new}:{file}", cwd=LIVE)
+    if not at.is_file():
+        return False
     mode = "100755" if at.stat().st_mode & 0o100 else "100644"
-    return f"{mode} blob {run('git', 'hash-object', '--', file, cwd=LIVE)}"
+    return entry == f"{mode} blob {run('git', 'hash-object', '--', file, cwd=LIVE)}"
 
 
 def in_the_way(new: str) -> tuple[list[str], list[str]]:
-    """Of the files the move to ``new`` writes, those with uncommitted work: that which is in the way, and that which is ``new`` already, in the folder and in whatever
-    of it is staged."""
+    """The uncommitted work where the move to ``new`` writes: that which is in the way, and that which is ``new`` already, in the folder and in whatever of it is staged."""
 
     def differ(*what: str) -> set[str]:
         return set(paths("git", "diff", "--name-only", "--no-renames", "-z", *what))
 
+    def above(file: str) -> list[str]:
+        return [str(folder) for folder in PurePosixPath(file).parents][:-1]  # the last one is the checkout itself
+
+    if not (written := differ(f"HEAD...{new}")):
+        return [], []
+    folders = {folder for file in written for folder in above(file)}
+    blocking = {folder for folder in folders if (LIVE / folder).is_symlink() or (LIVE / folder).is_file()}
+    # what git does not follow, also what it ignores: at the files and below them, and in place of a folder of theirs
+    look = blocking | {file for file in written if blocking.isdisjoint(above(file))}
+    untracked = {name.rstrip("/") for name in paths("git", "--literal-pathspecs", "ls-files", "--others", "-z", "--", *look)}
     staged = differ("--cached", "HEAD")
-    work = differ("HEAD") | staged | set(paths("git", "ls-files", "--others", "--exclude-standard", "-z"))
+    work = differ("HEAD") | staged | untracked
     staged_otherwise = staged & differ("--cached", new)  # would be lost when the folder's content is noted over it
     differs, same = [], []
-    for file in sorted(work & differ(f"HEAD...{new}")):
-        there = run("git", "ls-tree", new, "--", file, cwd=LIVE).partition("\t")[0]
-        (same if file not in staged_otherwise and as_it_lies(file) == there else differs).append(file)
+    for name in sorted(work):
+        if name in written or name in folders or not written.isdisjoint(above(name)):
+            (same if name in written and name not in staged_otherwise and has_it_already(name, new) else differs).append(name)
     return differs, same
 
 
@@ -204,17 +219,21 @@ def roll(to: str, hours: float, dry: bool) -> dict:
             print(f"waiting: {held}", file=sys.stderr, flush=True)
         return bool(held)
 
-    while True:
-        if (hold() or told["services"]) and not wait_for_quiet(hours, lambda: hold() or bool(told["services"]) and busy()):
-            raise RuntimeError(held or "it was never quiet long enough")
+    def move() -> bool:
+        """False when somebody came in between: that is waited for like any other."""
         try:
             if same := in_the_way(new)[1]:
                 run("git", "update-index", "--add", "--remove", "--", *same, cwd=LIVE)  # noted as what it is to be: the merge then has nothing to write over
-            run("git", "merge", "--ff-only", new, cwd=LIVE)
-            break
+            run("git", "merge", "--ff-only", "--no-overwrite-ignore", new, cwd=LIVE)
         except RuntimeError:
-            if not hold():  # somebody came in between: that is waited for like any other
+            if not hold():
                 raise
+            return False
+        return True
+
+    if hold() or told["services"] or not move():
+        if not wait_for_quiet(hours, lambda: hold() or bool(told["services"]) and busy(), then=move):
+            raise RuntimeError(held or "it was never quiet long enough")
     done = []
     try:
         put_units(LIVE, changed)
