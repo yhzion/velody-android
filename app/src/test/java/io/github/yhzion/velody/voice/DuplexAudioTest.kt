@@ -70,6 +70,25 @@ internal fun bluetooth(type: Int, deviceClass: Int?): AudioDeviceInfo {
     }
 }
 
+@Implements(android.media.AudioTrack::class)
+class VoiceTrackVolume : org.robolectric.shadows.ShadowAudioTrack() {
+    companion object {
+        val events = mutableListOf<String>()
+    }
+
+    @Implementation
+    fun setVolume(gain: Float): Int {
+        events.add("gain=$gain")
+        return android.media.AudioTrack.SUCCESS
+    }
+
+    @Implementation
+    public override fun play() {
+        events.add("play")
+        super.play()
+    }
+}
+
 /** The real audio path of [DuplexAudio] on Robolectric: the call audio mode of a conversation and what the phone tells the gateway. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], shadows = [WatchedAudioManager::class, ShadowEchoCanceler::class, ShadowAudioEffectSwitch::class])
@@ -101,6 +120,24 @@ class DuplexAudioTest {
     private fun DuplexAudio.hear(mode: Int) {
         onAudioModeChanged(mode)
         idle()
+    }
+
+    @Test
+    @Config(shadows = [VoiceTrackVolume::class])
+    fun voiceMuteAppliesDuringPlaybackAndBeforeTheNextTrackPlays() {
+        val audio = audio()
+        val events = VoiceTrackVolume.events
+        events.clear()
+        audio.switch(CaptureMode.FULL)
+        audio.setVoiceMode(VoiceMode.MUTED)
+        idle()
+        assertEquals(listOf("gain=1.0", "play", "gain=0.0"), events)
+        audio.switch(CaptureMode.OFF)
+        events.clear()
+        audio.switch(CaptureMode.FULL)
+        audio.setVoiceMode(VoiceMode.ALWAYS)
+        idle()
+        assertEquals(listOf("gain=0.0", "play", "gain=1.0"), events)
     }
 
     private val opened = mutableListOf<DuplexAudio>()
@@ -548,7 +585,7 @@ class DuplexAudioTest {
 
 /** Android 11: the mode listener exists since API 31 only; a conversation must still open there. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [30], application = android.app.Application::class, shadows = [ShadowEchoCanceler::class, ShadowAudioEffectSwitch::class]) // the app class registers a receiver that Android 11 wants a permission for
+@Config(sdk = [30], shadows = [ShadowEchoCanceler::class, ShadowAudioEffectSwitch::class])
 class DuplexAudioOnAndroid11Test {
     @Test
     fun aConversationOpensOnAndroid11() {
