@@ -180,7 +180,7 @@ old = """    raise kind(f"apart.py: a test {what}")"""
 new = """    return None"""
 
 [[incident]]
-fixed = "Unreleased"
+fixed = "1.2.50"
 says = "옛 코드와 새 화면이 섞여"
 cause = "deploy/roll.py took the version that lies in the live folder for the one that runs: after a pull by hand both were the same as the target, and no service was restarted"
 kind = "release"
@@ -191,7 +191,7 @@ old = """    return next((commit for at, commit in record if at < start), "")"""
 new = """    return record[0][1]"""
 
 [[incident]]
-fixed = "Unreleased"
+fixed = "1.2.50"
 says = "송출하는 동안 새 버전이 적용되면"
 cause = "deploy/roll.py asked only the gateway whether anybody was busy, which knows nothing of the phone's screen on the slides: that goes through the stage, which was restarted under it"
 kind = "order"
