@@ -47,7 +47,7 @@ private object AudioCalls {
     }
 }
 
-/** Tells of devices on the handler that was asked for, as the phone does and Robolectric does not. */
+/** Tells of devices on the handler that was asked for, as the phone does and Robolectric does not. Its lists are read by the audio thread while a test changes them: one at a time. */
 @Implements(AudioManager::class)
 class WatchedAudioManager : ShadowAudioManager() {
     @Implementation
@@ -68,13 +68,27 @@ class WatchedAudioManager : ShadowAudioManager() {
         return super.getCommunicationDevice()
     }
 
+    @Synchronized
+    override fun addOutputDevice(device: AudioDeviceInfo, notify: Boolean) = super.addOutputDevice(device, notify)
+
+    @Synchronized
+    override fun removeOutputDevice(device: AudioDeviceInfo, notify: Boolean) = super.removeOutputDevice(device, notify)
+
+    @Synchronized
+    override fun addAvailableCommunicationDevice(device: AudioDeviceInfo, notify: Boolean) = super.addAvailableCommunicationDevice(device, notify)
+
+    @Synchronized
+    override fun removeAvailableCommunicationDevice(device: AudioDeviceInfo, notify: Boolean) = super.removeAvailableCommunicationDevice(device, notify)
+
     @Implementation
+    @Synchronized
     public override fun getAvailableCommunicationDevices(): MutableList<AudioDeviceInfo> {
         AudioCalls.note("getAvailableCommunicationDevices")
-        return super.getAvailableCommunicationDevices()
+        return super.getAvailableCommunicationDevices().toMutableList()
     }
 
     @Implementation
+    @Synchronized
     override fun getDevices(flags: Int): Array<AudioDeviceInfo> {
         AudioCalls.note("getDevices")
         return super.getDevices(flags)
