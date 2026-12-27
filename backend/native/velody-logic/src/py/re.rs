@@ -58,12 +58,17 @@ impl fmt::Display for ReError {
 }
 impl std::error::Error for ReError {}
 
+/// One match. `span`, `start` and `end` count characters as Python does, `byte_span` bytes.
 #[derive(Debug, Clone)]
 pub struct Match<'t> {
+    text: &'t str,
+    byte_spans: Vec<Option<(usize, usize)>>,
 }
 
 impl<'t> Match<'t> {
     pub fn span(&self, group: usize) -> Option<(usize, usize)> {
+        let count = |to: usize| self.text[..to].chars().count();
+        self.byte_span(group).map(|(s, e)| (count(s), count(e)))
     }
     pub fn byte_span(&self, group: usize) -> Option<(usize, usize)> {
         self.byte_spans.get(group).copied().flatten()
@@ -90,10 +95,17 @@ pub struct Re {
     pub group_names: Vec<Option<String>>,
 }
 
+/// Python never gives up on a text, so there is no limit here either.
+fn built(pattern: &str) -> Result<fancy_regex::Regex, fancy_regex::Error> {
+    fancy_regex::RegexBuilder::new(pattern).backtrack_limit(usize::MAX).build()
+}
+
 impl Re {
     pub fn new(pattern: &str, flags: Flags) -> Result<Self, ReError> {
         let parser = Parser::new(pattern, flags);
         let (translated, groups, names) = parser.parse()?;
+        let inner =
+            built(&translated).map_err(|e| ReError::new(0, format!("translated pattern rejected: {e} (translated: {translated:?})")))?;
         Ok(Self { inner, full: std::sync::OnceLock::new(), groups, group_names: names })
     }
 
@@ -102,6 +114,7 @@ impl Re {
         for i in 0..=self.groups {
             byte_spans.push(caps.get(i).map(|m| (m.start(), m.end())));
         }
+        Match { text, byte_spans }
     }
 
     fn captures_at<'t>(&self, text: &'t str, at: usize) -> Result<Option<Match<'t>>, ReError> {
@@ -123,10 +136,14 @@ impl Re {
         // The engine must be free to extend lazy parts to reach the end, so
         // anchor the whole translated pattern instead of checking the first
         // match's span.
+        let wrapped =
+            self.full.get_or_init(|| built(&format!(r"\A(?:{})\z", self.inner.as_str())).map_err(|e| ReError::new(0, e.to_string())));
         let re = wrapped.as_ref().map_err(|e| ReError::new(e.pos, e.msg.clone()))?;
         Ok(re.captures(text).map_err(|e| ReError::new(0, e.to_string()))?.map(|c| self.make_match(text, c)))
     }
 
+    /// After an empty match it goes on one character later. Python first looks for a match that is not
+    /// empty at the same place; no pattern of the backend can tell the two apart.
     pub fn finditer<'a>(&self, text: &'a str) -> Result<Vec<Match<'a>>, ReError> {
         let mut out = Vec::new();
         let mut pos = 0usize;
