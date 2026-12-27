@@ -124,7 +124,7 @@ class DestinationTest(unittest.TestCase):
 
 
 PLAN = {"template": "navigate", "action": {"to": "서울역"}, "say": "네."}
-GOAL = {"name": "서울역", "lat": at(500, 1000)[0], "lon": at(500, 1000)[1]}
+GOAL = {"name": "서울역", "lat": at(3000, 1000)[0], "lon": at(3000, 1000)[1]}  # too far to walk to unasked
 HERE = {"lat": START[0], "lon": START[1], "accuracy": 8.0}
 
 
@@ -133,7 +133,7 @@ class Stage(FakeStage):
         return [m for kind, _, *rest in self.sent if kind == "navigation" for m in rest]
 
 
-class NavigateTest(ActionsCase):
+class Navigating(ActionsCase):
     def setUp(self):
         super().setUp()
         for name, value in (("destination", GOAL), ("fetch", navigation.parse_route(CORNER))):
@@ -151,6 +151,8 @@ class NavigateTest(ActionsCase):
     def told(self, session, kind="navigation"):
         return [m for m in session.sent if m.get("type") == kind]
 
+
+class NavigateTest(Navigating):
     def test_a_request_puts_the_way_on_the_screen_and_has_the_phone_follow(self):
         async def day():
             a, session = await self.began()
@@ -236,6 +238,88 @@ class NavigateTest(ActionsCase):
             await a.on_control(session, {"type": "hello", "device": "fold", "navigation": True, "navigating": True})
             await asyncio.sleep(0.05)
             self.assertEqual(self.told(session), [{"type": "navigation", "on": False}])
+        asyncio.run(day())
+
+
+class ModeTest(Navigating):
+    """By car or on foot: told by the car and by how fast he goes, unless he says which."""
+
+    async def going(self, plan=PLAN, goal=GOAL, car=False):
+        self.destination.return_value = goal
+        a = self.make(plan, stage=Stage())
+        session = self.phone(a, location=HERE)
+        session.context["can_follow"] = True
+        session.in_car = car
+        await self.say(a, session, "서울역까지 안내해 줘")
+        return a, session
+
+    async def move(self, a, session, speed, n, car=False):
+        for _ in range(n):
+            await a.on_control(session, {"type": "location", "lat": START[0], "lon": START[1], "accuracy": 8.0, "speed": speed, "car": car})
+        await asyncio.sleep(0.1)
+
+    def walked(self):
+        return [call.args[2] for call in self.fetch.call_args_list]
+
+    def test_a_near_place_is_walked_to_and_a_far_one_or_one_from_the_car_driven_to(self):
+        near = {"name": "편의점", "lat": at(300)[0], "lon": at(300)[1]}
+        for goal, car, walk in ((near, False, True), (near, True, False), ({**GOAL, "lat": at(5000)[0]}, False, False)):
+            with self.subTest(goal=goal["name"], car=car):
+                asyncio.run(self.going(goal=goal, car=car))
+                self.assertEqual(self.walked()[-1], walk)
+
+    def test_a_car_that_the_phone_reported_before_he_asked_counts(self):
+        async def day():
+            self.destination.return_value = {"name": "편의점", "lat": at(300)[0], "lon": at(300)[1]}
+            a = self.make(PLAN, stage=Stage())
+            session = self.phone(a, location=HERE)
+            await a.on_control(session, {"type": "location", **HERE, "car": True})
+            await self.say(a, session, "편의점까지 안내해 줘")
+            self.assertEqual(self.walked(), [False])
+        asyncio.run(day())
+
+    def test_what_he_says_counts_and_is_not_changed_by_how_he_moves(self):
+        async def day():
+            a, session = await self.going({**PLAN, "action": {"to": "서울역", "walk": True}})
+            await self.move(a, session, 15.0, 8, car=True)
+            self.assertEqual(self.walked(), [True])
+        asyncio.run(day())
+
+    def test_getting_into_the_car_or_going_fast_changes_the_way_to_the_road(self):
+        for speed, n, car in ((0.0, 1, True), (8.0, 4, False)):
+            async def day():
+                a, session = await self.going(goal={**GOAL, "lat": at(900)[0], "lon": at(900)[1]})
+                await self.move(a, session, speed, n, car)
+                self.assertEqual(self.walked()[-2:], [True, False])
+                self.assertIn("자동차 길", session.reports[-1])
+                self.assertFalse(a.stage.shown()[-1]["route"]["walk"])
+            with self.subTest(speed=speed, car=car):
+                asyncio.run(day())
+
+    def test_a_car_that_stands_in_traffic_stays_a_car(self):
+        async def day():
+            a, session = await self.going(car=True)
+            await self.move(a, session, 0.0, 40, car=True)
+            await self.move(a, session, 1.5, 40, car=True)
+            self.assertEqual(self.walked(), [False])
+        asyncio.run(day())
+
+    def test_getting_out_of_the_car_and_walking_on_changes_the_way_to_the_path(self):
+        async def day():
+            a, session = await self.going(car=True)
+            await self.move(a, session, 10.0, 3, car=True)
+            await self.move(a, session, 1.3, 12)
+            self.assertEqual(self.walked(), [False, True])
+            self.assertIn("걷는 길", session.reports[-1])
+        asyncio.run(day())
+
+    def test_the_switch_on_the_screen_decides_from_then_on(self):
+        async def day():
+            a, session = await self.going(car=True)
+            a.on_support(session.device, {"do": "nav_mode", "value": "walk"})
+            await asyncio.sleep(0.1)
+            await self.move(a, session, 15.0, 8, car=True)
+            self.assertEqual(self.walked(), [False, True])
         asyncio.run(day())
 
 

@@ -75,6 +75,8 @@ class WireCodecTest {
         assertEquals(12.5, moving.getDouble("speed"), 1e-9)
         assertEquals(90.0, moving.getDouble("heading"), 1e-9)
         assertFalse(JSONObject(WireCodec.location(37.1, 127.2, 8.0)).has("heading"))
+        assertFalse(JSONObject(WireCodec.location(37.1, 127.2, 8.0)).has("car"))
+        assertTrue(JSONObject(WireCodec.location(37.1, 127.2, 8.0, car = true)).getBoolean("car"))
     }
 
     @Test

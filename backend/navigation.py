@@ -32,6 +32,11 @@ ROUGH_M = 100.0  # a fix less exact than this moves the dot and nothing else
 STRAYS = 3  # fixes in a row beside the way, before it is found anew
 PASSED_M = 10.0  # this far behind him a turn is done
 AGAIN_S = 10.0  # not sooner is a way found anew once more
+# By car or on foot, when he has not said: a car is known by the phone being connected to it, or by how fast he goes.
+NEAR_M = 1200.0  # without a sign of a car, a place this close is walked to
+MOVING_S = 30.0  # for so long does a speed tell how he is going
+DRIVES_MS, WALKS_MS = 4.0, 2.2  # from the first on he is driven; up to the second a man walks
+SURE_DRIVES, SURE_LEFT, SURE_WALKS = 4, 10, 30  # fixes in a row: fast on a way on foot, slow out of the car, walking on a way by car without one
 
 
 class NoWay(Exception):
@@ -228,7 +233,7 @@ class Guide:
         to_step = max(0.0, route.steps[i].at - self.along) if last >= 0 else 0.0
         left = max(0.0, route.length - self.along)
         dot = self._point(segment, self.along) if good and not stray else here
-        fix = Fix({"lat": round(dot[0], 6), "lon": round(dot[1], 6), "heading": round(self.heading, 1), "along": round(self.along), "left_m": round(left),
+        fix = Fix({"lat": round(dot[0], 6), "lon": round(dot[1], 6), "heading": round(self.heading, 1), "speed": round(speed or 0.0, 1), "along": round(self.along), "left_m": round(left),
                    "left_s": round(route.seconds * left / (route.length or 1)), "step": i, "to_step": round(to_step)}, off=off)
         if not good or stray:
             return fix
@@ -310,6 +315,29 @@ class Trip:
     said: int = 0  # the number of the last thing that was to be said: what is overtaken is not said
     rerouting: bool = False
     rerouted: float = -math.inf
+    auto: bool = False  # by car or on foot is told by how he moves; False once he has said it
+    had_car: bool = False  # the phone has been connected to a car on this way
+    top: float = 0.0  # the fastest he has been on it
+    streak: int = 0  # fixes in a row that tell of the other way of going
+    here: tuple[float, float] | None = None
+
+    def other_way(self, speed: float | None, car: bool) -> bool:
+        """Whether he has changed between car and feet (``auto``), as this fix and those before it tell."""
+        self.had_car |= car
+        self.top = max(self.top, speed or 0.0)
+        if not self.auto:
+            return False
+        if self.walk:
+            self.streak = self.streak + 1 if speed is not None and speed >= DRIVES_MS + 1 else 0
+            return car or self.streak >= SURE_DRIVES
+        if car:
+            self.streak = 0
+            return False
+        if self.had_car:  # out of the car, and no longer rolling
+            self.streak = self.streak + 1 if speed is not None and speed <= WALKS_MS + 0.3 else 0
+            return self.streak >= SURE_LEFT
+        self.streak = self.streak + 1 if speed is not None and 0.6 <= speed <= WALKS_MS else 0  # a car that stands does not walk
+        return self.top < DRIVES_MS and self.streak >= SURE_WALKS
 
 
 class Navigator:
@@ -318,12 +346,15 @@ class Navigator:
     def __init__(self, actions):
         self.actions = actions
         self.trips: dict[str, Trip] = {}
+        self._speeds: dict[str, tuple[float, float]] = {}  # device -> when, and how fast it was
+        self._cars: set[str] = set()  # the phones that are connected to a car, as their last fix told
 
-    async def start(self, session, to: str, nearest: bool, walk: bool) -> str:
-        """Guide him to ``to`` and return what she says of it. Raises ``NoWay``."""
+    async def start(self, session, to: str, nearest: bool, mode: str) -> str:
+        """Guide him to ``to`` and return what she says of it. ``mode``: "walk" or "drive" as he said it, "" to tell it. Raises ``NoWay``."""
         here = self.actions.location(session)
         try:
             goal = await asyncio.to_thread(destination, to, nearest, here)
+            walk = mode == "walk" or not mode and not self._drives(session, here, goal)
             route = await asyncio.to_thread(fetch, (here["lat"], here["lon"]), (goal["lat"], goal["lon"]), walk)
         except LookupError as exc:
             log.info("no place %r: %s", to[:40], exc)
@@ -334,13 +365,33 @@ class Navigator:
         device = session.device
         if old := self.trips.get(device):
             old.said += 1
-        trip = self.trips[device] = Trip(device, goal, walk, Guide(route, walk))
+        trip = self.trips[device] = Trip(device, goal, walk, Guide(route, walk), auto=not mode, had_car=self._in_car(session))
         self._draw(trip)
         self._follow(device, True)
         way = f"{goal['name']}까지 {spoken_distance(route.length)}, {'걸어서' if walk else '차로'} 약 {spoken_duration(route.seconds)} 걸리는 길"
         if not session.context.get("can_follow"):
             return f"{way}을 띄웠는데, 따라가며 안내하려면 앱 업데이트가 필요해요."
         return f"{way}로 안내할게요."
+
+    def _in_car(self, session) -> bool:
+        return bool(getattr(session, "in_car", False)) or session.device in self._cars
+
+    def _drives(self, session, here: dict, goal: dict) -> bool:
+        when, speed = self._speeds.get(session.device, (-math.inf, 0.0))
+        fast = time.monotonic() - when < MOVING_S and speed >= DRIVES_MS
+        return self._in_car(session) or fast or between((here["lat"], here["lon"]), (goal["lat"], goal["lon"])) > NEAR_M
+
+    def set_mode(self, device: str, mode: str) -> None:
+        """He has said by the switch on the screen how he goes."""
+        if (trip := self.trips.get(device)) is None or mode not in ("walk", "drive"):
+            return
+        trip.auto = False
+        here = trip.here
+        if here is None and (session := self.actions.phones.get(device)) and (spot := self.actions.location(session)):
+            here = spot["lat"], spot["lon"]
+        if (mode == "walk") != trip.walk and here and not trip.rerouting:
+            trip.rerouting = True
+            self.actions.spawn(self._reroute(trip, here, mode == "walk", "걷는 길로 바꿨어요." if mode == "walk" else "자동차 길로 바꿨어요."))
 
     def stop(self, device: str) -> bool:
         if (trip := self.trips.pop(device, None)) is None:
@@ -351,7 +402,13 @@ class Navigator:
         return True
 
     def position(self, session, data: dict) -> None:
-        """Where the phone of a trip is now."""
+        """Where the phone is now, on a way or not: how fast, and whether in a car, is remembered for the next way."""
+        speed, car = data.get("speed"), data.get("car") is True
+        speed = float(speed) if isinstance(speed, (int, float)) else None
+        if speed is not None:
+            self._speeds[session.device] = (time.monotonic(), speed)
+        if "lat" in data:  # a phone says with every fix whether it is in a car
+            (self._cars.add if car else self._cars.discard)(session.device)
         trip = self.trips.get(session.device)
         if trip is None or self.actions.phones.get(session.device, session) is not session:
             return
@@ -361,6 +418,7 @@ class Navigator:
         lat, lon = data.get("lat"), data.get("lon")
         if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)):
             return
+        trip.here = (lat, lon)
         fix = trip.guide.update(lat, lon, *(v if isinstance(v := data.get(k), (int, float)) else None for k in ("accuracy", "speed", "heading")))
         self.actions.stage.navigation(trip.device, {"at": fix.at})
         if fix.arrived:
@@ -368,9 +426,14 @@ class Navigator:
             self.actions.stage.navigation(trip.device, {"arrived": {"name": trip.goal["name"]}})
             self._follow(trip.device, False)
             self._say(trip, f"{trip.goal['name']}에 도착했어요. 길 안내를 마칠게요.")
+        elif trip.other_way(speed, car) and not trip.rerouting:
+            trip.streak, trip.rerouting = 0, True
+            walk = not trip.walk
+            words = "걸어가시는 것 같아 걷는 길로 바꿨어요." if walk else "차로 이동하시는 것 같아 자동차 길로 바꿨어요."
+            self.actions.spawn(self._reroute(trip, (lat, lon), walk, words))
         elif fix.off and not trip.rerouting and time.monotonic() - trip.rerouted >= AGAIN_S:
             trip.rerouting = True
-            self.actions.spawn(self._reroute(trip, (lat, lon)))
+            self.actions.spawn(self._reroute(trip, (lat, lon), trip.walk, "길을 벗어나서 새 길로 안내할게요."))
         elif fix.say:
             self._say(trip, fix.say)
 
@@ -408,18 +471,18 @@ class Navigator:
         if session := self.actions.phones.get(device):
             self.actions.spawn(self.actions.send(session, protocol.msg("navigation", on=on)))
 
-    async def _reroute(self, trip: Trip, here: tuple[float, float]) -> None:
+    async def _reroute(self, trip: Trip, here: tuple[float, float], walk: bool, words: str) -> None:
         try:
-            route = await asyncio.to_thread(fetch, here, (trip.goal["lat"], trip.goal["lon"]), trip.walk)
+            route = await asyncio.to_thread(fetch, here, (trip.goal["lat"], trip.goal["lon"]), walk)
         except Exception as exc:  # the old way stays on the screen, and is left again if he is still away from it
             log.warning("no new way: %r", exc)
             return
         finally:
             trip.rerouting, trip.rerouted = False, time.monotonic()
         if self.trips.get(trip.device) is trip:
-            trip.guide = Guide(route, trip.walk)
+            trip.walk, trip.guide = walk, Guide(route, walk)
             self._draw(trip)
-            self._say(trip, "길을 벗어나서 새 길로 안내할게요.")
+            self._say(trip, words)
 
     def _say(self, trip: Trip, words: str) -> None:
         trip.said += 1

@@ -368,6 +368,15 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     var voiceLevel: Float = 0f
         private set
 
+    /** Whether the phone is connected to a car (#349), so that a way is gone by car. Kept up to date here, so that nobody else asks. */
+    @Volatile
+    var inACar = false
+        private set
+
+    /** Told on the audio thread when [inACar] changes. */
+    @Volatile
+    var onCar: (() -> Unit)? = null
+
     /** Only an output that comes or goes moves the sound; a microphone changes nothing. */
     private val outputs = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = changed(addedDevices)
@@ -377,6 +386,11 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         private fun changed(devices: Array<out AudioDeviceInfo>) {
             if (devices.none { it.isSink }) return
             if (call.on) call.outputChanged() else decideRoute() // the next `hello` or `set_mode` tells of it
+            val car = connectedToCar(outputDevices().map(::soundDevice))
+            if (car != inACar) {
+                inACar = car
+                onCar?.invoke()
+            }
         }
     }
     private val call: CallMode = CallMode(object : CallMode.Port {

@@ -82,9 +82,9 @@ object WireCodec {
         JSONObject().put("type", "answer").put("id", id).put("answer", answer).toString()
 
     /** [speed] in m/s and [heading] in degrees from north, where the fix has them. */
-    fun location(lat: Double, lon: Double, accuracy: Double, speed: Double? = null, heading: Double? = null): String =
+    fun location(lat: Double, lon: Double, accuracy: Double, speed: Double? = null, heading: Double? = null, car: Boolean = false): String =
         JSONObject().put("type", "location").put("lat", lat).put("lon", lon).put("accuracy", accuracy)
-            .putOpt("speed", speed).putOpt("heading", heading).toString()
+            .putOpt("speed", speed).putOpt("heading", heading).apply { if (car) put("car", true) }.toString()
 
     /** He has ended the way on the phone itself. */
     fun endNavigation(): String = JSONObject().put("type", "navigation").put("on", false).toString()

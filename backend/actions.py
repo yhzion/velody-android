@@ -1692,7 +1692,8 @@ class Actions:
 
         async def go(phone) -> None:
             try:
-                turn.say = await self.navigator.start(phone, to.strip()[:ORDER_CHARS], raw.get("nearest") is True, raw.get("walk") is True)
+                mode = "walk" if raw.get("walk") is True else "drive" if raw.get("drive") is True else ""
+                turn.say = await self.navigator.start(phone, to.strip()[:ORDER_CHARS], raw.get("nearest") is True, mode)
             except navigation.NoWay as exc:
                 raise Refused(str(exc)) from exc
 
@@ -3116,6 +3117,9 @@ class Actions:
         """What he has touched on the screen about conversation support, or about a repair."""
         if message.get("do") == "nav_stop":
             self.navigator.stop(device)
+            return
+        if message.get("do") == "nav_mode":
+            self.navigator.set_mode(device, str(message.get("value") or ""))
             return
         if message.get("do") in ("card_away", "card_read"):  # he has put a card away: one that is kept for him is not laid again
             if self.state.get("dev_kept", {}).pop(str(message.get("value") or "").removeprefix("dev-"), None):

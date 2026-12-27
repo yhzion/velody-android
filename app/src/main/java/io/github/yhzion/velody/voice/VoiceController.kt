@@ -129,6 +129,9 @@ class VoiceController(
             ),
         )
 
+        // A way (#349) is gone by car when the phone is connected to one: it says where it is again as soon as that changes.
+        audio.onCar = { main.post { requestLocationAndSend() } }
+
         musicPlayer = MusicPlayer(
             context = appContext,
             thread = audioThread,
@@ -666,6 +669,7 @@ class VoiceController(
                 location.latitude, location.longitude, location.accuracy.toDouble(),
                 speed = if (location.hasSpeed()) location.speed.toDouble() else null,
                 heading = if (location.hasBearing()) location.bearing.toDouble() else null,
+                car = audio.inACar,
             ),
         )
     }

@@ -36,6 +36,7 @@ import access
 import basemap
 
 import cast
+import eyes
 import painter
 import solids
 import vectors
@@ -1058,6 +1059,8 @@ async def ws_handler(ws):
         await control_link(ws)
     elif url.path == "/cast":
         await cast_link(ws, asked)
+    elif url.path == "/eyes":
+        await eyes.link(ws, session(asked.get("device", ["browser"])[0]))
     elif "watch" in parse_qs(url.query, keep_blank_values=True):  # an empty name is still no phone's page
         await watch_link(ws, asked.get("watch", [""])[0])
     else:
@@ -1131,7 +1134,7 @@ def welcome(connection, request) -> bool:
     here = connection.remote_address[0] in LOOPBACK and urlsplit(f"//{host}").hostname in (*LOOPBACK, "localhost")
     if path == "/control":
         return here and origin is None
-    named = access.trusted(connection.remote_address[0]) and by_address(host) and (path in ("/", "/ws", "/cast") or has_pass(request))
+    named = access.trusted(connection.remote_address[0]) and by_address(host) and (path in ("/", "/ws", "/cast", "/eyes") or has_pass(request))
     return (origin is None or urlsplit(origin).netloc == host) and (here or named or bool(token_of(request)))
 
 
@@ -1200,7 +1203,7 @@ async def process_request(connection, request):
         return connection.respond(403, "forbidden\n")
     if path == "/" and (there := beside_the_phone(request)):
         return Response(302, "Found", Headers([("Location", there), ("Cache-Control", "no-store"), ("Content-Length", "0")]), b"")
-    if path == "/cast":  # pictures and sound are packed already, and the loop is shared with every page
+    if path in ("/cast", "/eyes"):  # pictures and sound are packed already, and the loop is shared with every page
         with contextlib.suppress(KeyError):
             del request.headers["Sec-WebSocket-Extensions"]
         return None

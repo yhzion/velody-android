@@ -20,7 +20,8 @@ Phone -> gateway
            reason "mute" (tap): he has muted a continuous conversation; what is under way is finished, then it is idle
   release  {"type":"release"}                             he has let go of the screen: silence comes in the place of his voice, so that
            the conversation goes on to its answer. An exchange in which no words were recognised ends about a second later
-  location {"type":"location","lat":float,"lon":float,"accuracy":float,"speed":float?,"heading":float?}   m/s, degrees from north
+  location {"type":"location","lat":float,"lon":float,"accuracy":float,"speed":float?,"heading":float?,"car":true?}   m/s, degrees from north;
+           car: the phone is connected to a car, so that a way is gone by car
            {"type":"location","off":true} when location is no longer available
   navigation {"type":"navigation","on":false}             he has ended the way on the phone itself (the notification)
   say      {"type":"say","text":str}                      the boss touched words that speak for him; handled as if he said them

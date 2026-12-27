@@ -13,8 +13,9 @@ from websockets.server import ServerProtocol
 
 import basemap
 
-ROUTE = {"line": [[127.0, 37.5], [127.0, 37.6]], "to": {"name": "서울역", "lat": 37.6, "lon": 127.0}}
-AT = {"lat": 37.55, "lon": 127.0, "heading": 0}
+ROUTE = {"line": [[127.0, 37.5], [127.0, 37.6]], "to": {"name": "서울역", "lat": 37.6, "lon": 127.0}, "walk": False, "length": 11100, "seconds": 900,
+         "steps": [{"at": 11100, "icon": "arrive", "label": "도착", "road": "", "point": [127.0, 37.6]}]}
+AT = {"lat": 37.55, "lon": 127.0, "heading": 0, "speed": 8.0, "along": 5500, "left_m": 5600, "left_s": 450, "step": 0, "to_step": 5600}
 
 
 class Control:

@@ -38,6 +38,7 @@ SCANS = {
         ("backend/speech.py", r"\bmsg\(\"([a-z_]+)", 1),
         ("backend/connectors.py", r'\bmsg\("([a-z_]+)', 1),
         ("backend/connectors.py", r'return "([a-z_]+)",', 1),
+        ("backend/navigation.py", r"\bmsg\(\"([a-z_]+)", 1),
     ],
     "gateway-to-stage": [
         (f, r'_(?:send|to_stage)\(\{"type": "([a-z_]+)', 1)

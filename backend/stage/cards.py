@@ -287,6 +287,11 @@ class Table:
             self.way = {**self.way, **told} if "at" in told else None
         self.session.spawn(self.send({"type": "navigation", **told}))
 
+    def scene(self, seen: dict) -> None:
+        """What the camera sees on the way (``eyes.py``). It is of the moment alone: nothing of it is kept for a page that comes back."""
+        if self.way is not None:
+            self.session.spawn(self.send({"type": "navigation", "scene": seen}))
+
     async def arrive(self, page) -> None:
         """Everything for a page that has just opened, or says that it is there again."""
         if self.state is not None:

@@ -18,8 +18,15 @@ body.app #nav .n-trip { bottom: 112px; } /* above the app's mute button */
 #nav button { appearance: none; min-height: 48px; padding: 0 18px; border-radius: 24px; border: 1px solid #ffffff38; background: #ffffff14; color: inherit;
   font: 600 15px/1 var(--ui); cursor: pointer; touch-action: manipulation; }
 #nav .n-end { grid-column: 2; grid-row: 1 / span 3; background: #e5484d; border-color: transparent; }
-#nav .n-follow { position: absolute; right: 12px; bottom: 140px; background: #111630e8; }
-body.app #nav .n-follow { bottom: 232px; }
+#nav .n-ways { grid-column: 1 / -1; display: flex; gap: 8px; margin-top: 8px; }
+#nav .n-ways button { flex: 1; min-height: 40px; font-size: 14px; }
+#nav .n-ways button[hidden] { display: none; }
+#nav .n-eye { position: absolute; right: 12px; top: calc(max(12px, env(safe-area-inset-top)) + 140px); margin: 0; width: 128px; border-radius: 16px; overflow: hidden; border: 1px solid #ffffff30; box-shadow: 0 8px 24px #000a; }
+#nav .n-eye[hidden] { display: none; }
+#nav .n-eye img { display: block; width: 100%; }
+#nav .n-eye figcaption { position: absolute; left: 8px; bottom: 6px; font-size: 11px; font-weight: 600; text-shadow: 0 0 4px #000; }
+#nav .n-follow { position: absolute; right: 12px; bottom: 186px; background: #111630e8; }
+body.app #nav .n-follow { bottom: 278px; }
 #nav .n-credit { position: absolute; right: 6px; top: 50%; margin: 0; font-size: 9px; color: #aab0d0; writing-mode: vertical-rl; opacity: .8; }
 #nav.arrived .n-trip, #nav.arrived .n-follow { display: none; }
 .n-puck svg { display: block; width: 54px; height: 54px; }
@@ -28,11 +35,12 @@ body.app #nav .n-follow { bottom: 232px; }
 .n-pin { display: flex; flex-direction: column; align-items: center; pointer-events: none; }
 .n-pin b { padding: 5px 10px; border-radius: 12px; background: #fff; color: #151a33; font: 700 13px/1.2 var(--ui); max-width: 180px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .n-pin i { width: 3px; height: 26px; background: linear-gradient(#fff, #4fd2ff); }
-body.navigating #heard p { bottom: 236px; }
+body.navigating #heard p { bottom: 282px; }
 body.navigating #cards { top: calc(176px + var(--queue-extra, 0px)); }
 body.navigating #queue { top: 128px; left: 12px; right: 12px; }
-body.navigating #onair.on { top: auto; bottom: 236px; }
+body.navigating #onair.on { top: auto; bottom: 282px; }
 @media (min-aspect-ratio: 1/1) { /* unfolded: the panels stand at the left, the way ahead is free */
   #nav .n-panel { right: auto; width: min(340px, 40vw); }
+  #nav .n-eye { top: max(12px, env(safe-area-inset-top)); width: 220px; }
   body.navigating #heard p { left: min(380px, 44vw); bottom: 108px; }
 }

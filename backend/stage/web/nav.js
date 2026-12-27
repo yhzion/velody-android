@@ -1,10 +1,12 @@
 // The way he is on, as a map that follows him: the streets and buildings in 3D (MapLibre, OpenFreeMap through the stage), the route as a
 // lit ribbon, the camera behind him looking where he goes, and above it the next turn and when he is there. The gateway guides
 // (backend/navigation.py) and speaks the turns; this draws what it is told: `route` (the whole way), `at` (where he is, about once
-// a second), `arrived` and `off`.
+// a second), `arrived` and `off`. While the phone's camera looks at the road, `scene` (stage/eyes.py) is what it sees: the map comes
+// down to the street and stands it all around him (reality.js), with what the camera sees in a corner.
 
 const SOURCE = 'https://tiles.openfreemap.org/';
 const FREE_MS = 10000; // after he has moved the map himself, it goes back to following him
+const SEEN_MS = 3000; // without a picture for so long, the map alone is shown again
 const ARRIVED_MS = 8000;
 
 // Arrows of the turns, in a 24-unit box; the left ones are the right ones mirrored.
@@ -61,10 +63,16 @@ export class Way {
   constructor({ send } = {}) {
     const root = document.getElementById('nav');
     const part = (name) => root.querySelector(name);
-    Object.assign(this, { root, send, route: null, at: null, map: null, free: 0, gone: 0,
+    Object.assign(this, { root, send, route: null, at: null, map: null, free: 0, gone: 0, eyes: 0, real: false, flat: false, reality: null,
       turn: part('.n-turn'), turnArrow: part('.n-turn svg'), dist: part('.n-dist'), what: part('.n-what'), then: part('.n-then'),
-      trip: part('.n-trip'), eta: part('.n-eta'), left: part('.n-left'), to: part('.n-to'), follow: part('.n-follow') });
+      trip: part('.n-trip'), eta: part('.n-eta'), left: part('.n-left'), to: part('.n-to'), follow: part('.n-follow'),
+      mode: part('.n-mode'), view: part('.n-view'), eye: part('.n-eye'), picture: part('.n-eye img') });
     part('.n-end').addEventListener('click', () => this.send?.({ type: 'support', do: 'nav_stop' }));
+    this.mode.addEventListener('click', () => this.send?.({ type: 'support', do: 'nav_mode', value: this.route?.walk ? 'drive' : 'walk' }));
+    this.view.addEventListener('click', () => {
+      this.flat = !this.flat;
+      this.realise(this.eyes > 0 && !this.flat);
+    });
     this.follow.addEventListener('click', () => this.recentre());
   }
 
@@ -72,9 +80,10 @@ export class Way {
     return !this.root.hidden;
   }
 
-  take({ route, at, arrived, off }) {
+  take({ route, at, scene, arrived, off }) {
     if (route) this.begin(route);
     if (at && this.route) this.move(at);
+    if (scene && this.route) this.see(scene);
     if (arrived && this.route) this.arrive(arrived);
     if (off) this.close();
   }
@@ -89,12 +98,14 @@ export class Way {
     document.body.classList.add('navigating');
     this.root.classList.remove('arrived');
     this.to.textContent = route.to.name;
+    this.mode.textContent = route.walk ? '차로 가기' : '걸어가기';
     this.hud({ step: 0, to_step: route.steps[0]?.at ?? route.length, left_m: route.length, left_s: route.seconds });
     this.open(fresh);
   }
 
   async open(fresh) {
-    const { Map, Marker } = await load();
+    const [maplibre, { Reality }] = await Promise.all([load(), import('./reality.js')]);
+    const { Map, Marker } = maplibre;
     const route = this.route;
     if (!route) return; // ended while the library came
     if (!this.map) {
@@ -105,6 +116,7 @@ export class Way {
         center: route.line[0], zoom: 16, pitch: 55, maxPitch: 75, attributionControl: false, pixelRatio: Math.min(devicePixelRatio, 2),
       });
       for (const event of ['dragstart', 'rotatestart', 'zoomstart', 'pitchstart']) this.map.on(event, (e) => e.originalEvent && this.hold());
+      this.reality = new Reality(maplibre);
       this.map.once('style.load', () => this.dress());
       const puck = document.createElement('div');
       puck.className = 'n-puck';
@@ -155,8 +167,11 @@ export class Way {
     map.addLayer({ id: 'n-ahead', type: 'line', source: 'n-ahead', layout: round, paint: { 'line-color': '#4fd2ff', 'line-width': width(15) } }, names);
     map.addLayer({ id: 'n-next', type: 'circle', source: 'n-next', paint: { 'circle-radius': 9, 'circle-color': '#fff', 'circle-stroke-color': '#1496ff', 'circle-stroke-width': 4, 'circle-pitch-alignment': 'map' } }, names);
     map.setSky({ 'sky-color': '#0b1030', 'horizon-color': '#3b2d6e', 'fog-color': '#0d1124', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.7, 'fog-ground-blend': 0.75 });
+    map.addLayer(this.reality.layer);
     this.dressed = true;
     this.draw();
+    if (this.at) this.reality.self(this.at, this.route.walk);
+    this.realise(this.real);
   }
 
   draw() {
@@ -176,8 +191,41 @@ export class Way {
     this.hud(at);
     if (!this.map) return;
     this.puck.setLngLat([at.lon, at.lat]).setRotation(at.heading);
+    this.reality?.self(at, this.route.walk);
     this.draw();
     if (!this.free) this.look(first ? 2200 : 1000);
+  }
+
+  /** A picture of the camera: what it sees stands around him, and the picture in the corner. */
+  see({ objects, lanes, thumb, away }) {
+    clearTimeout(this.eyes);
+    if (away) return this.blind();
+    this.eyes = setTimeout(() => this.blind(), SEEN_MS);
+    if (thumb) this.picture.src = `data:image/jpeg;base64,${thumb}`;
+    this.eye.hidden = !thumb;
+    this.view.hidden = false;
+    this.reality?.see({ objects, lanes });
+    if (!this.flat && !this.real) this.realise(true);
+  }
+
+  blind() {
+    this.eyes = 0;
+    this.eye.hidden = this.view.hidden = true;
+    this.realise(false);
+  }
+
+  /** Down to the street with all that the camera sees, or back up to the map. */
+  realise(on) {
+    const changed = on !== this.real;
+    this.real = on;
+    this.view.textContent = this.flat ? '리얼리티' : '지도';
+    this.root.classList.toggle('real', on);
+    if (!this.dressed) return;
+    this.reality.show(on);
+    this.puck.getElement().hidden = on;
+    this.map.setPaintProperty('n-buildings', 'fill-extrusion-opacity', on ? 0.45 : 0.82);
+    this.map.setPaintProperty('n-ahead', 'line-opacity', on ? 0.6 : 1);
+    if (changed && this.at && !this.free) this.look(900);
   }
 
   /** What the panels cover, the map keeps free. Following, he is shown low, with the way ahead of him above. */
@@ -192,8 +240,10 @@ export class Way {
   look(ms) {
     const at = this.at;
     const near = at.to_step < 150, far = at.to_step > 900;
-    const zoom = this.route.walk ? (near ? 18.6 : 18) : near ? 17.8 : far ? 16.3 : 17.1;
-    this.map.easeTo({ center: [at.lon, at.lat], bearing: at.heading, pitch: this.route.walk ? 55 : 63, zoom, padding: this.padding(), duration: ms, easing: (t) => t, essential: true });
+    // In the reality view the camera hangs a few car lengths behind him, so that what stands around him is seen in its size.
+    const zoom = this.real ? (this.route.walk ? 21.4 : 20.9) : this.route.walk ? (near ? 18.6 : 18) : near ? 17.8 : far ? 16.3 : 17.1;
+    const pitch = this.real ? 72 : this.route.walk ? 55 : 63;
+    this.map.easeTo({ center: [at.lon, at.lat], bearing: at.heading, pitch, zoom, padding: this.padding(), duration: ms, easing: (t) => t, essential: true });
   }
 
   hold() {
@@ -229,6 +279,8 @@ export class Way {
     this.dist.textContent = '도착';
     this.what.textContent = name;
     this.then.hidden = true;
+    clearTimeout(this.eyes);
+    this.blind();
     this.recentre();
     this.map?.easeTo({ center: this.route.line.at(-1), zoom: 17.8, pitch: 50, bearing: (this.map.getBearing() + 60) % 360, padding: this.padding(), duration: ARRIVED_MS - 1000 });
     this.gone = setTimeout(() => this.close(), ARRIVED_MS);
@@ -237,8 +289,13 @@ export class Way {
   close() {
     clearTimeout(this.gone);
     clearTimeout(this.free);
-    this.free = 0;
-    this.follow.hidden = true;
+    clearTimeout(this.eyes);
+    this.free = this.eyes = 0;
+    this.follow.hidden = this.eye.hidden = this.view.hidden = true;
+    this.real = this.flat = false;
+    this.root.classList.remove('real');
+    this.reality?.dispose();
+    this.reality = null;
     this.route = this.at = null;
     this.root.hidden = true;
     document.body.classList.remove('navigating');

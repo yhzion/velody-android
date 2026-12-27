@@ -96,6 +96,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.yhzion.velody.eyes.RoadEyes
 import io.github.yhzion.velody.ui.orb.Orb
 import io.github.yhzion.velody.voice.Connection
 import io.github.yhzion.velody.voice.Mode
@@ -179,6 +180,7 @@ fun VelodyRoot(
         // While the microphone is muted, all of this is one button to talk, the mute button too: a short tap on it still
         // unmutes. What lies above keeps its touches.
         val held = if (muted && !stage.browsing && !showPermissionIntro && !showSettings) Modifier.holdToTalk(controller) else Modifier
+        if (navigating && address != null && !showPermissionIntro) RoadEyes(address.eyes)
         Box(Modifier.fillMaxSize().then(held)) {
             if (address != null) StageView(controller, address, stage, Modifier.fillMaxSize())
 

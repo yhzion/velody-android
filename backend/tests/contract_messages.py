@@ -64,6 +64,7 @@ PLACES = {
     "actions.py": {"msg": PHONE},
     "speech.py": {"msg": PHONE},
     "connectors.py": {"msg": PHONE},
+    "navigation.py": {"msg": PHONE},
     "stage_link.py": {"_send": TO_STAGE},
     "stage/director.py": {"send": TO_PAGE, "tell": TO_GATEWAY, "_tell_watchers": TO_PAGE, "show_watchers": TO_PAGE,
                           "_pass_on": BY_FIRST_ARG, "ws.send": TO_GATEWAY},

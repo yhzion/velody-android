@@ -1,0 +1,14 @@
+{
+  "type": "navigation",
+  "at": {
+    "lat": 37.5,
+    "lon": 127.0,
+    "heading": 0.0,
+    "speed": 8.0,
+    "along": 100,
+    "left_m": 900,
+    "left_s": 90,
+    "step": "0",
+    "to_step": 400
+  }
+}
