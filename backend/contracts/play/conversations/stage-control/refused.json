@@ -1,0 +1,6 @@
+{"guards": "No page of a browser opens the control line, not even one of the stage itself.", "line": "stage-control",
+ "links": {"foreign": {"line": "stage-control", "origin": "https://elsewhere.invalid", "status": 403},
+           "own": {"line": "stage-control", "origin": "http://${address}", "status": 403},
+           "rebound": {"line": "stage-control", "host": "evil.invalid", "status": 403},
+           "spelled": {"line": "stage-control", "path": "/%63ontrol", "origin": "http://${address}", "status": {"$gt": 399}}},
+ "steps": []}

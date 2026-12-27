@@ -38,6 +38,11 @@ means.PATH = Path(tempfile.mkdtemp()) / "means.json"  # nothing he has allowed o
 company_read.STATE, company_read.CLAUDE, microsoft.FOLDER = means.PATH.with_name("company.json"), "/nowhere/claude", means.PATH.parent  # and nothing of his company is read
 
 
+def track(**over):
+    """A whole track, as the search finds it; what a run adds (url, path, lyrics) is given on top."""
+    return {"id": "vid0aaaa", "artist": "가", "title": "곡0", "duration_ms": 200000, **over}
+
+
 class FakeSession:
     def __init__(self, location=None, device="fold"):
         self.id = "s1"
@@ -1140,7 +1145,7 @@ class ConversationTest(ActionsCase):
             gone = self.phone(a, closed=True)
             await a.deliver(gone.device, lambda phone: phone.report("완료"), actions.JOB_NEWS_S)
             for command in ("resume", "pause", "resume", "next", "next"):
-                await a.send(gone, protocol.msg("music", action=command))
+                await a.send(gone, protocol.msg("music", action=command, track=None, tracks=[]))
             back = self.phone(a)
             await asyncio.gather(a._catch_up(back), a._catch_up(back))
             self.assertEqual([m["action"] for m in back.of("music")], ["resume", "next"])
@@ -1152,8 +1157,8 @@ class ConversationTest(ActionsCase):
             a = self.make()
             gone = self.phone(a, closed=True)
             await a.deliver(gone.device, lambda phone: phone.report("완료"), actions.JOB_NEWS_S)
-            await a.play(gone, [{"id": "vid0aaaa", "title": "곡0"}], "음악")
-            await a.send(gone, protocol.msg("music", action="resume"))
+            await a.play(gone, [track()], "음악")
+            await a.send(gone, protocol.msg("music", action="resume", track=None, tracks=[]))
             if event == "stop":
                 await a.stop_music(gone)
             else:
@@ -1171,7 +1176,7 @@ class ConversationTest(ActionsCase):
         async def flow():
             a = self.make()
             gone = self.phone(a, closed=True)
-            await a.send(gone, protocol.msg("music", action="resume"), keep=5)
+            await a.send(gone, protocol.msg("music", action="resume", track=None, tracks=[]), keep=5)
             await a.deliver(gone.device, lambda phone: phone.report("만료"), keep=5)
             first = self.phone(a)
             first.send_json = mock.AsyncMock(return_value=False)
@@ -1192,10 +1197,11 @@ class ConversationTest(ActionsCase):
             a = self.make()
             gone = self.phone(a, closed=True)
             other = self.phone(a, device="tablet", closed=True)
-            await a.send(other, protocol.msg("music", action="next"))
+            await a.send(other, protocol.msg("music", action="next", track=None, tracks=[]))
             await a.send(gone, protocol.msg("music", action="play"))
             for name in ("a", "b", "b", "c"):
-                await a.send(gone, protocol.msg("music", action="queue", track={"id": name}))
+                whole = track(id=name, title="나", url=f"http://x/{name}.mp3")
+                await a.send(gone, protocol.msg("music", action="queue", track=whole, tracks=[whole]))
             back = self.phone(a)
             await a._catch_up(back)
             self.assertEqual([m.get("track", {}).get("id", m["action"]) for m in back.of("music")], ["play", "b", "c"])
@@ -1230,7 +1236,8 @@ class ConversationTest(ActionsCase):
 
 
     def test_models_are_offered_and_a_refusal_is_told(self):
-        models = SimpleNamespace(catalog=lambda: [{"id": "a/b", "name": "B", "provider": "A"}], current=lambda: {"mind": "a/b", "screen": "a/b"},
+        models = SimpleNamespace(catalog=lambda: [{"id": "a/b", "name": "B", "provider": "A"}],
+                                 current=lambda: {k: "a/b" for k in ("agent", "app", "cards", "dance", "eyes", "fast", "lesson", "lyrics", "mind", "notes", "screen", "song", "speech", "support")},
                                  offered=lambda: [{"id": "mind", "title": "대화와 판단", "about": "대답해요."}],
                                  choose=lambda slot, model: None if model == "a/b" else "그 모델은 지금 답하지 않아요.")
         a = self.make(models=models)
@@ -2687,7 +2694,7 @@ class MusicTest(ActionsCase):
         session = self.phone(a)
 
         async def flow():
-            starting = asyncio.create_task(a.play(session, [{"id": "vid0aaaa", "title": "곡0"}], "겨울"))
+            starting = asyncio.create_task(a.play(session, [track()], "겨울"))
             await asyncio.sleep(0.02)
             await self.say(a, session, "음악 꺼줘")
             await starting
@@ -2738,7 +2745,7 @@ class MusicTest(ActionsCase):
         a = self.make()
 
         async def flow():
-            await a.play(session, [{"id": f"vid{i}aaaa", "title": f"곡{i}", "artist": ""} for i in range(3)], "겨울")
+            await a.play(session, [track(id=f"vid{i}aaaa", title=f"곡{i}", artist="") for i in range(3)], "겨울")
             await asyncio.sleep(0.05)
             for _ in range(2):
                 await a.on_control(session, {"type": "playback", "track_id": "vid1aaaa", "playing": True})
@@ -2795,7 +2802,7 @@ class MusicTest(ActionsCase):
 
         a = self.make(music=Counting())
         session = self.phone(a)
-        songs = [{"id": f"vid{i}aaaa", "title": f"곡{i}", "artist": ""} for i in range(3)]
+        songs = [track(id=f"vid{i}aaaa", title=f"곡{i}", artist="") for i in range(3)]
 
         async def flow():
             await a.play(session, songs, "겨울")
@@ -2891,11 +2898,11 @@ class MusicTest(ActionsCase):
         folder = Path(self.tmp.name)
         for name in ("other111", "likely22", "first111"):
             (folder / f"{name}.m4a").write_bytes(b"local fixture")
-        a.state["played"] = [{"id": name, "artist": who, "title": name} for name, who in
+        a.state["played"] = [{"id": name, "artist": who, "title": name, "duration_ms": 1000} for name, who in
                              [("other111", "나"), ("likely22", "가"), ("missing3", "가")]]
 
         async def flow():
-            await a.play(session, [{"id": "first111", "artist": "가", "title": "처음"}], "처음")
+            await a.play(session, [track(id="first111", title="처음")], "처음")
             report = {"type": "playback", "track_id": "first111", "remaining": 0, "playing": True}
             await a.on_control(session, {**report, "playlist": "superseded"})
             await a.on_control(session, {**report, "playing": False})
@@ -2923,13 +2930,13 @@ class MusicTest(ActionsCase):
         a, session = self.make(), FakeSession()
         folder = Path(self.tmp.name)
         (folder / "likely22.m4a").write_bytes(b"local fixture")
-        a.state["played"] = [{"id": "likely22", "artist": "가", "title": "옛 노래"}]  # kept before videos were kept with it
+        a.state["played"] = [{"id": "likely22", "artist": "가", "title": "옛 노래", "duration_ms": 1000}]  # kept before videos were kept with it
         staged = []
         a.stage.prepare = a.stage.perform = lambda device, track: staged.append(dict(track))
         words = [{"t_ms": 0, "text": "라라"}]
 
         async def flow():
-            await a.play(session, [{"id": "first111", "artist": "가", "title": "처음", "video": {"title": "처음 MV", "channel": "가 채널"}}], "처음")
+            await a.play(session, [track(id="first111", title="처음", video={"title": "처음 MV", "channel": "가 채널"})], "처음")
             report = {"type": "playback", "track_id": "first111", "remaining": 0, "playing": True}
             await a.on_control(session, report)
             await asyncio.gather(*a._background)
@@ -2947,13 +2954,32 @@ class MusicTest(ActionsCase):
             run(flow())
         self.assertEqual(a.state["played"][0]["video"], {"title": "처음 MV", "channel": "가 채널"}, "the radio has it the next time")
 
+    def test_the_radio_still_queues_a_track_stored_before_duration_ms_was_kept(self):
+        """2026-12-25: tracks kept in the state before the gateway stored ``duration_ms`` have no
+        ``duration_ms``, and the radio builds its queue message out of them as they stand
+        (test_a_song_of_the_radio, beside the whole one)."""
+        a, session = self.make(), FakeSession()
+        folder = Path(self.tmp.name)
+        (folder / "likely22.m4a").write_bytes(b"local fixture")
+        a.state["played"] = [{"id": "likely22", "artist": "가", "title": "옛 노래"}]  # kept before duration_ms was stored
+
+        async def flow():
+            await a.play(session, [track(id="first111", title="처음")], "처음")
+            await a.on_control(session, {"type": "playback", "track_id": "first111", "remaining": 0, "playing": True})
+            await asyncio.gather(*a._background)
+            queued = [m for m in session.of("music") if m["action"] == "queue"]
+            self.assertEqual([t["id"] for t in queued[0]["tracks"]], ["likely22"])
+
+        with mock.patch.object(actions, "MEDIA_DIR", folder):
+            run(flow())
+
     def test_a_song_that_is_still_being_made_ready_is_staged_when_it_is(self):
         a, session = self.make(), FakeSession()
         folder = Path(self.tmp.name)
         (folder / "ahead111.m4a").write_bytes(b"local fixture")
         staged = []
         a.stage.prepare = lambda device, track: staged.append(dict(track))
-        track = {"id": "ahead111", "artist": "가", "title": "다음"}
+        track = {"id": "ahead111", "artist": "가", "title": "다음", "duration_ms": 1000}
 
         async def flow():
             fetching = a.ready(track)
@@ -2980,7 +3006,7 @@ class MusicTest(ActionsCase):
 
         async def flow():
             for name in ("old", "new"):
-                await a.play(session, [{"id": f"{name}{i}aaaa", "title": name} for i in range(2)], name)
+                await a.play(session, [track(id=f"{name}{i}aaaa", title=name) for i in range(2)], name)
             await asyncio.sleep(0.4)
 
         run(flow())
@@ -3224,7 +3250,7 @@ class SoonerTest(ActionsCase):
 
         async def flow():
             began = time.monotonic()
-            await a.play(session, [{"id": "id-밤편지", "title": "밤편지", "artist": "아이유"}], "밤편지")
+            await a.play(session, [track(id="id-밤편지", title="밤편지", artist="아이유")], "밤편지")
             self.assertLess(time.monotonic() - began, 0.3)
             self.assertEqual(self.songs(session, "play"), ["id-밤편지"])
             await asyncio.sleep(0.8)
@@ -3448,12 +3474,12 @@ class SongTest(ActionsCase):
         async def flow(then):
             await self.say(a, session, "고래 노래 하나 만들어 줘")
             if then == "comes":
-                await a.on_song("fold", {"id": "s1", "title": "고래", "url": "http://x/s.m3u8", "path": "/tmp/s.m4a"})
+                await a.on_song("fold", track(id="s1", title="고래", url="http://x/s.m3u8", path="/tmp/s.m4a"))
             elif then == "cleared":
                 a.clear_stage(session)
                 await a.on_song("fold", None)
             elif then == "playing":
-                await a.play(session, [{"id": "vid0aaaa", "title": "다른 노래"}], "다른 노래")
+                await a.play(session, [track(title="다른 노래")], "다른 노래")
                 await a.on_song("fold", None)
             elif then == "fails":
                 await a.on_song("fold", None)
@@ -3483,7 +3509,7 @@ class SongTest(ActionsCase):
         session = self.phone(a)
 
         async def flow():
-            await a.play(session, [{"id": f"vid{i}aaaa", "title": "노래"} for i in range(3)], "노래")
+            await a.play(session, [track(id=f"vid{i}aaaa", title="노래") for i in range(3)], "노래")
             await self.say(a, session, "고래 노래 하나 만들어 줘")
             a.on_playback(session, "vid1aaaa")
             await a.on_song("fold", None)

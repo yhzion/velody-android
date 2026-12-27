@@ -1,0 +1,18 @@
+{"guards": "What he touches goes to the gateway, records are answered to the page, and a word the stage does not know ends nothing.", "line": "stage-page", "alone": true,
+ "links": {"gateway": {"line": "stage-control"}, "page": {"line": "stage-page", "query": {"device": "S ${run} 폰"}, "token": false}},
+ "steps": [
+  {"on": "page", "send": "hello"},
+  {"on": "page", "send": "count"},
+  {"on": "page", "expect": "locked"},
+  {"on": "page", "raw": "{\"type\":\"nothing-of-ours\"}"},
+  {"on": "page", "send": "count"},
+  {"on": "page", "expect": "locked"},
+  {"on": "gateway", "send": "wish"},
+  {"on": "gateway", "expect": "facts"},
+  {"on": "page", "send": {"type": "support", "do": "on"}},
+  {"on": "gateway", "expect": {"type": "support", "device": "S ${run} 폰", "do": "on", "value": ""}},
+  {"on": "page", "send": {"type": "records", "do": "list", "value": ""}},
+  {"on": "page", "expect": {"type": "records", "do": "list", "records": []}},
+  {"on": "page", "send": {"type": "archive", "do": "show", "value": ""}},
+  {"on": "page", "expect": "locked"}
+ ]}

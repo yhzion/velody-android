@@ -1,0 +1,7 @@
+{"welcome": {"type": "welcome"},
+ "idle": {"type": "mode", "mode": "idle"},
+ "hello": {"type": "hello", "device": "P ${run} 폰", "wake": false, "app_version": "0.0.0", "mode": "idle", "aecho": false, "location": null},
+ "ping": {"type": "ping", "t": 1},
+ "pong": {"type": "pong", "t": 1},
+ "set": {"type": "set_mode", "mode": "tap", "reason": "orb_tap", "aecho": false},
+ "may": [{"like": {"type": "state"}, "same": ["state"], "unsaid": {"state": "idle"}}]}

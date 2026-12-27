@@ -59,7 +59,7 @@ class ReturnTest(StageTest):
         async def day() -> list[str]:
             await self.s.send({"type": "moment"})
             await self.s.send({"type": "data", "key": "music", "value": {"id": "abc"}})
-            await self.s.send({"type": "dance", "id": "abc", "plan": {}})
+            await self.s.send({"type": "dance", "id": "abc", "plan": {"point": None}})
             page = Page()
             self.s.pages.append(page)
             await self.s.arrive(page, {**HELLO, "have": {}})

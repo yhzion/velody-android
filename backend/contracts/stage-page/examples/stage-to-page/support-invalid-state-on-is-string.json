@@ -1,0 +1,19 @@
+{
+  "type": "support",
+  "state": {
+    "hint": "Made up hint",
+    "label": "Made up",
+    "listening": true,
+    "on": "true",
+    "record": "made-up",
+    "situation": "talk",
+    "situations": {
+      "driving": "made-up",
+      "lecture": "made-up",
+      "meeting": "made-up",
+      "singing": "made-up",
+      "talk": "made-up",
+      "worship": "made-up"
+    }
+  }
+}

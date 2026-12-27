@@ -37,27 +37,7 @@ The app shows `http://<host>:8122/?app=1&device=<device>&token=<token>` in a ful
 own clock, gear, ask box. Native keeps only: clock and battery, gear and settings, permission notice, update notice, and the
 native orb until the page has said `ready` (then a cross-fade; back to the native orb when the page is lost).
 
-Page -> app, by `androidx.webkit` WebMessageListener named `velodyNative`, allowed only for the stage origin and main frame;
-each message is a JSON string:
-
-- `{"type":"ready"}` first frame drawn
-- `{"type":"tap"}` Velody was tapped, `{"type":"hold"}` Velody was pressed for 450 ms (for apps up to 1.1.6; later ones hear a hold themselves, anywhere on the screen, and take the touch from the page while the microphone is muted)
-- `{"type":"say","text":str}` the boss touched something that speaks for him (a follow-up, a choice)
-- `{"type":"answer","id":str,"answer":str}` the boss touched a button of the question with that `id`; the app sends it on as `answer`, never as speech
-- `{"type":"music","action":"pause"|"resume"|"next"|"stop"}`
-- `{"type":"video","playing":bool}` a video with sound started or stopped on the page
-- `{"type":"ink","color":"#rrggbb"}` the colour the native clock and gear take on
-
-App -> page, by `window.velody.receive(obj)`:
-
-- `{"type":"voice","state":"idle"|"listening"|"thinking"|"speaking","mode":"idle"|"tap"|"continuous","mic":0..1,"voice":0..1,"micWave":[32],"voiceWave":[32]}` about 30 times a second while anything moves
-- `{"type":"heard","text":str,"seq":int}` the boss's words, corrected in place while seq stays the same
-- `{"type":"question","id":str,"text":str,"buttons":[{"label":str,"answer":str}]}` a question waits for the boss (#86); the page keeps it above whatever the screen shows until
-  `{"type":"question","id":str,"done":true}`. A button's touch is `{"type":"answer",...}` to the app. Until the page is ready the app shows the question itself
-- `{"type":"music","id":str,"position":ms,"playing":bool}` about 4 times a second, `"id":""` when no song is loaded; the page interpolates. The app plays all
-  music natively; the page never plays a song itself when `app=1`
-- `{"type":"link","online":bool}`, `{"type":"visible","on":bool}`
-- `window.velody.back()` returns true when the page used the back gesture
+The messages of this line are in `backend/contracts/page-app` (schemas, examples and README). No message is listed here.
 
 A cue may contain `<button data-say="words">...</button>`: touching it says these words for the boss. The model that writes them has read web pages, so such
 words only ask and show. What approves, changes or orders something is asked with `session.ask` (below), and only the buttons of that question or, for what is harmless, the boss's

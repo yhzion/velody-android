@@ -1,0 +1,1 @@
+{"type":"queue","device":"test-phone","jobs":[{"id":"job-1","t":"made up","s":"ask","p":false,"do":"dev_list"},{"id":"job-2","t":"made up","s":"run","p":true}]}

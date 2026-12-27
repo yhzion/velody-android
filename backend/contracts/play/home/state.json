@@ -1,0 +1,6 @@
+{"playlist": {"device": "Fixture 폰", "query": "made up", "token": "fixture-list", "tracks": [
+   {"id": "fixture-track", "title": "Made up one", "artist": "Nobody", "duration_ms": 1000, "radio": true},
+   {"id": "fixture-other", "title": "Made up two", "artist": "Nobody", "duration_ms": 1000, "radio": true}]},
+ "played": [
+   {"id": "fixture-track", "title": "Made up one", "artist": "Nobody", "duration_ms": 1000, "ts": 1},
+   {"id": "fixture-other", "title": "Made up two", "artist": "Nobody", "duration_ms": 1000, "ts": 2}]}

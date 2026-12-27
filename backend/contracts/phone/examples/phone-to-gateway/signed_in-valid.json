@@ -1,0 +1,5 @@
+{
+  "type": "signed_in",
+  "state": "microsoft.example-1",
+  "code": "example-code"
+}
