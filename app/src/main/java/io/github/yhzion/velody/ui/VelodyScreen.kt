@@ -149,9 +149,10 @@ fun VelodyRoot(
         context.openInBrowser(page)
     }
 
+    val navigating by controller.part { it.navigating }
     val view = LocalView.current
-    DisposableEffect(settings.keepScreenOn) {
-        view.keepScreenOn = settings.keepScreenOn
+    DisposableEffect(settings.keepScreenOn, navigating) {
+        view.keepScreenOn = settings.keepScreenOn || navigating // on a way the map is looked at, not touched
         onDispose { view.keepScreenOn = false }
     }
 
@@ -166,7 +167,7 @@ fun VelodyRoot(
     }
     val standby = rememberStandby(
         enabled = stage.ready && stage.idle && !stage.browsing && !showPermissionIntro && !showSettings && !withMusic &&
-            question == null && online && !needsPermission && update == null && !busy,
+            question == null && online && !needsPermission && update == null && !busy && !navigating,
     )
     LaunchedEffect(stage.page, stage.ready, standby.hidden) { stage.dimControls(standby.hidden) }
 

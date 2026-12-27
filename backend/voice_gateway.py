@@ -1053,7 +1053,7 @@ class PhoneSession:
             self.frames.get_nowait()
         self._waiting.clear()
 
-    async def report(self, speech: str, again: bool = False) -> bool:
+    async def report(self, speech: str, again: bool = False, passing: bool = False) -> bool:
         """Make Velody say ``speech`` exactly, then keep the conversation going. False when the phone
         went away before all of it was said.
 
@@ -1061,7 +1061,8 @@ class PhoneSession:
         numbers and names are never paraphrased; a fresh Haru session that
         knows what was just said picks up the follow-up conversation. Sentences she
         has just said are left out, unless the boss asked for them ``again``. When all of it was just
-        said, it is said again.
+        said, it is said again. ``passing``: a word on the way (``navigation``), after which a muted
+        conversation is muted again.
         """
         if self.closed:
             return False
@@ -1071,11 +1072,13 @@ class PhoneSession:
         speech = phrases.spoken(speech)
         if not again and self.deps.clock() - self.said_at < REPEAT_S:
             speech = phrases.not_yet_said(speech, self.said) or speech
-        if self.mode == "idle":
+        muted = self.mode == "idle"
+        if muted:
             self.mode = "tap"
             self.turn = TurnClock(started=self.deps.clock())
             await self.send_json(msg("mode", mode="tap", reason="report"))
-        return await self.speak(speech)
+        back = passing and muted and not self.question_waits()  # a question keeps the conversation, and would end with it
+        return await self.speak(speech, then_idle=back, reopen=not back)
 
     async def let_haru_finish(self, limit: float = 4.0) -> None:
         """Do not cut Haru mid-sentence: wait for a short pause in its voice."""
@@ -2151,7 +2154,7 @@ class PhoneSession:
                 await self.unheard(text, touched=True)
         elif kind == "video":
             await self.video_reported(bool(data.get("playing")))
-        elif kind in ("music", "playback", "models", "set_model", *CONNECTING):
+        elif kind in ("music", "playback", "models", "set_model", "navigation", *CONNECTING):
             if kind == "playback":
                 self.side.plays(data)
                 await self.music_reported(bool(data.get("playing")))

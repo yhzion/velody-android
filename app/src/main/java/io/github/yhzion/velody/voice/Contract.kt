@@ -161,6 +161,8 @@ data class UiState(
     /** The question that waits; null when none does. */
     val question: Question? = null,
     val powered: Boolean = true,
+    /** He is on a way: the screen stays on, and where the phone is, is reported as it moves. */
+    val navigating: Boolean = false,
 )
 
 /** The state after [event], for the events that only change what is shown. */

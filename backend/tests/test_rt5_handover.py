@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import actions
 import answer
+import navigation
 import consent
 import handover
 import means
@@ -1012,10 +1013,18 @@ class EffectsTest(ActionsCase):
         "explain": [{"wait": "에펠탑, 설명을 준비할게요.", "facts": [fact("look_up", question="에펠탑이 왜 서 있는지")]}, {"kept": 1}],
         "speech": [{"speech": {"names": [], "to": "우리 팀원들", "occasion": "회의"}}],
         "archive": [{"facts": [fact("archive")]}],
+        "navigate": [{"action": {"to": "서울역"}}],
         "none": [],
     }
     WORDS = {"chat": "오늘 좀 피곤하네", COMMAND: "빌드 탭에 테스트 돌리라고 해", "dev": "시계 글자를 키워 줘", "memory": "내일 저녁 약속이 있어 기억해 줘",
              "approve": "지금 업데이트해", "research": "에펠탑 높이 조사해 줘", "job": "그거 그만해", "allow": "이제 메일 읽어도 돼", "speech": "회의 시작하는데 우리 팀원들한테 인사 한마디 해 줘"}
+
+    def setUp(self):
+        super().setUp()
+        for name, value in (("destination", {"name": "서울역", "lat": 37.55, "lon": 126.97}), ("fetch", navigation.Route([(37.6, 127.0), (37.55, 126.97)], 600.0))):
+            patch = mock.patch.object(navigation, name, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def test_nothing_happens_for_any_template_before_the_sentence_is_over(self):
         self.assertEqual(set(self.ANSWERS), set(answer.TEMPLATES), "a new template needs its answer here")

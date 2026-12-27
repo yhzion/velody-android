@@ -258,6 +258,7 @@ class Table:
         self.state: dict | None = None
         self.jobs: list[dict] | None = None
         self.live: dict[str, tuple[dict, float]] = {}  # id -> what the page was told, and when
+        self.way: dict | None = None  # the way he is on: its route and where he was last
 
     async def send(self, msg: dict) -> None:
         if self.session.pages:
@@ -274,12 +275,26 @@ class Table:
         self.jobs = jobs
         self.session.spawn(self.send({"type": "queue", "jobs": jobs}))
 
+    def navigation(self, msg: dict) -> None:
+        """The way he is on, told by the gateway (``navigation.py``): the route, where he is on it, its arrival or end. A page that comes
+        back finds the way as it stands. It goes to the phone's page alone, as it tells where he is."""
+        told = {k: msg[k] for k in ("route", "at", "arrived", "off") if k in msg}
+        if "route" in told:
+            self.way = told
+        elif self.way is None:
+            return
+        else:
+            self.way = {**self.way, **told} if "at" in told else None
+        self.session.spawn(self.send({"type": "navigation", **told}))
+
     async def arrive(self, page) -> None:
         """Everything for a page that has just opened, or says that it is there again."""
         if self.state is not None:
             await self.session._pass_on(page, {"type": "support", "state": self.state})
         if self.jobs is not None:
             await self.session._pass_on(page, {"type": "queue", "jobs": self.jobs})
+        if self.way is not None:
+            await self.session._pass_on(page, {"type": "navigation", **self.way})
         now = time.monotonic()
         for card, (msg, at) in list(self.live.items()):
             if msg["life"] is not None and not msg["pending"] and now - at > msg["life"]:

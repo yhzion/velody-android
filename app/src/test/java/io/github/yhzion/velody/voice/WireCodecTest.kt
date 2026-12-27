@@ -65,6 +65,19 @@ class WireCodecTest {
     }
 
     @Test
+    fun aWayIsFollowedAsTheGatewayAsks() {
+        assertEquals(ServerEvent.Navigation(true), WireCodec.decodeServerEvent("""{"type":"navigation","on":true}"""))
+        assertEquals(ServerEvent.Navigation(false), WireCodec.decodeServerEvent("""{"type":"navigation","on":false}"""))
+        val hello = JSONObject(WireCodec.hello("d", "1", Mode.IDLE, null, navigating = true))
+        assertTrue("this phone can follow a way", hello.getBoolean("navigation"))
+        assertTrue(hello.getBoolean("navigating"))
+        val moving = JSONObject(WireCodec.location(37.1, 127.2, 8.0, speed = 12.5, heading = 90.0))
+        assertEquals(12.5, moving.getDouble("speed"), 1e-9)
+        assertEquals(90.0, moving.getDouble("heading"), 1e-9)
+        assertFalse(JSONObject(WireCodec.location(37.1, 127.2, 8.0)).has("heading"))
+    }
+
+    @Test
     fun encodesControlMessages() {
         val setMode = JSONObject(WireCodec.setMode(Mode.CONTINUOUS, "orb_unmute"))
         assertEquals("set_mode", setMode.getString("type"))

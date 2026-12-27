@@ -1,0 +1,434 @@
+"""The way he is on: the route there (OpenStreetMap, routed by FOSSGIS), where he is on it, and what she says of it.
+
+The stage draws it as a map that follows him (``stage/web/nav.js``); the phone reports where it is about once a second for as long
+as ``{"type":"navigation","on":true}`` stands."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import time
+import urllib.request
+from dataclasses import dataclass, field
+from urllib.parse import urlencode
+
+
+import protocol
+
+log = logging.getLogger("velody.navigation")
+
+ROUTERS = {False: "https://routing.openstreetmap.de/routed-car/route/v1/driving/", True: "https://routing.openstreetmap.de/routed-foot/route/v1/foot/"}
+CALLER = {"User-Agent": "velody/1.0 (https://github.com/yhzion/velody-android; personal voice assistant)"}
+NOMINATIM = "https://nominatim.openstreetmap.org/search?"
+PHOTON = "https://photon.komoot.io/api/?"
+OVERPASS = "https://overpass-api.de/api/interpreter"
+# What he asks the closest one of, as OpenStreetMap tags it.
+KINDS = {"주유소": "amenity=fuel", "충전소": "amenity=charging_station", "편의점": "shop=convenience", "카페": "amenity=cafe", "약국": "amenity=pharmacy",
+         "화장실": "amenity=toilets", "주차장": "amenity=parking", "병원": "amenity~'hospital|clinic'", "식당": "amenity=restaurant", "은행": "amenity=bank",
+         "마트": "shop=supermarket", "지하철역": "station=subway"}
+METRES = 111_195.0  # to a degree of latitude
+ROUGH_M = 100.0  # a fix less exact than this moves the dot and nothing else
+STRAYS = 3  # fixes in a row beside the way, before it is found anew
+PASSED_M = 10.0  # this far behind him a turn is done
+AGAIN_S = 10.0  # not sooner is a way found anew once more
+
+
+class NoWay(Exception):
+    """Why he cannot be guided, in words the mind can tell him."""
+
+
+@dataclass(frozen=True)
+class Pace:
+    early: float  # metres before a turn at which it is told,
+    now: float  # and told again
+    stray: float  # beside the way from here on
+    there: float  # this close to the end is arrived
+    long: float  # a stretch worth telling of
+
+
+DRIVE, FAST, WALK = Pace(300, 60, 50, 30, 1500), Pace(700, 150, 60, 40, 1500), Pace(80, 20, 35, 20, 500)
+FAST_MS = 20.0  # from this speed on he is on a highway
+
+
+@dataclass(frozen=True)
+class Step:
+    at: float  # metres along the way
+    icon: str
+    label: str
+    road: str  # the road that is taken there
+    lat: float
+    lon: float
+
+
+@dataclass
+class Route:
+    line: list[tuple[float, float]]  # (lat, lon)
+    seconds: float
+    steps: list[Step] = field(default_factory=list)
+
+    def __post_init__(self):
+        self.along = [0.0]
+        for a, b in zip(self.line, self.line[1:]):
+            self.along.append(self.along[-1] + between(a, b))
+        self.length = self.along[-1]
+
+
+def between(a: tuple[float, float], b: tuple[float, float]) -> float:
+    """Metres between two near places."""
+    return math.hypot((b[0] - a[0]) * METRES, (b[1] - a[1]) * METRES * math.cos(math.radians(a[0])))
+
+
+def _turn(kind: str, modifier: str, exit: int | None) -> tuple[str, str] | None:
+    """(icon, label) of what he has to do there; None when there is nothing to do."""
+    side = "왼쪽" if "left" in modifier else "오른쪽"
+    slight = "slight-left" if "left" in modifier else "slight-right"
+    if kind == "arrive":
+        return "arrive", "도착"
+    if kind in ("roundabout", "rotary"):
+        return "roundabout", f"{exit}번째 출구" if exit else "회전교차로"
+    if kind in ("off ramp", "on ramp", "fork"):
+        return slight, f"{side} {({'off ramp': '출구', 'on ramp': '진입로', 'fork': '길'})[kind]}"
+    if kind == "merge":
+        return "merge", "합류"
+    if kind not in ("turn", "end of road", "continue", "roundabout turn") or modifier in ("", "straight"):
+        return None
+    if modifier == "uturn":
+        return "uturn", "유턴"
+    if modifier.startswith("slight"):
+        return slight, f"{side} 방향"
+    icon = "sharp-" if modifier.startswith("sharp") else ""
+    return icon + ("left" if "left" in modifier else "right"), "좌회전" if "left" in modifier else "우회전"
+
+
+def parse_route(data: dict) -> Route:
+    """The router's answer (OSRM with ``steps`` and a GeoJSON line)."""
+    found = data["routes"][0]
+    route = Route([(lat, lon) for lon, lat in found["geometry"]["coordinates"]], found["duration"])
+    gone, whole = 0.0, found["distance"] or 1.0
+    for step in found["legs"][0]["steps"]:
+        do = step["maneuver"]
+        if turn := _turn(do.get("type", ""), do.get("modifier") or "", do.get("exit")):
+            lon, lat = do["location"]
+            route.steps.append(Step(route.length if turn[0] == "arrive" else gone / whole * route.length, *turn, step.get("name") or "", lat, lon))
+        gone += step["distance"]
+    return route
+
+
+def _get(url: str, form: dict | None = None):
+    request = urllib.request.Request(url, data=urlencode(form).encode() if form else None, headers=CALLER)
+    with urllib.request.urlopen(request, timeout=8) as response:
+        return json.load(response)
+
+
+def fetch(start: tuple[float, float], end: tuple[float, float], walk: bool) -> Route:
+    return parse_route(_get(f"{ROUTERS[walk]}{start[1]},{start[0]};{end[1]},{end[0]}?overview=full&geometries=geojson&steps=true"))
+
+
+def destination(to: str, nearest: bool, location: dict) -> dict:
+    """The named place, or the closest one of a kind ("주유소"), as OpenStreetMap knows them: Nominatim ranks by renown, so that "해운대" is
+    the beach and not a restaurant of that name next door; Photon finds what is written another way; Overpass what is closest of a kind.
+    LookupError when there is none."""
+    here = (location["lat"], location["lon"])
+    if nearest and (tag := next((tag for kind, tag in KINDS.items() if kind in to), None)):
+        for radius in (2000, 15000):
+            query = f"[out:json][timeout:6];nwr[{tag}](around:{radius},{here[0]},{here[1]});out center;"
+            if found := _get(OVERPASS, {"data": query})["elements"]:
+                places = [(float(spot["lat"]), float(spot["lon"]), spot["tags"].get("name")) for one in found if (spot := {**one, **one.get("center", {})})]
+                lat, lon, name = min(places, key=lambda p: between(here, p[:2]))
+                return {"name": name or to, "lat": lat, "lon": lon}
+        raise LookupError(f"no {to} near here")
+    if not nearest:
+        box = f"{here[1] - 0.3},{here[0] + 0.3},{here[1] + 0.3},{here[0] - 0.3}"  # what is in it goes first; what is not is found all the same
+        if found := _get(NOMINATIM + urlencode({"q": to, "format": "jsonv2", "limit": 1, "accept-language": "ko", "viewbox": box})):
+            return {"name": to, "lat": float(found[0]["lat"]), "lon": float(found[0]["lon"])}
+    features = _get(PHOTON + urlencode({"q": to, "lat": here[0], "lon": here[1], "limit": 10}))["features"]
+    spots = [(*reversed(f["geometry"]["coordinates"]), f["properties"].get("name")) for f in features]
+    if not spots:
+        raise LookupError(f"no place called {to}")
+    lat, lon, name = min(spots, key=lambda p: between(here, p[:2])) if nearest else spots[0]
+    return {"name": name or to if nearest else to, "lat": lat, "lon": lon}
+
+
+
+# ------------------------------------------------------------------ in words
+
+
+def spoken_distance(metres: float) -> str:
+    if metres >= 995:
+        return f"{metres / 1000:.1f}".removesuffix(".0") + "킬로미터"
+    step = 10 if metres < 100 else 50
+    return f"{max(10, round(metres / step) * step)}미터"
+
+
+def spoken_duration(seconds: float) -> str:
+    hours, minutes = divmod(max(1, round(seconds / 60)), 60)
+    return " ".join(([f"{hours}시간"] if hours else []) + ([f"{minutes}분"] if minutes else []))
+
+
+def _by(word: str) -> str:
+    """로 or 으로, as the last syllable takes it."""
+    last = word[-1:]
+    return "으로" if "가" <= last <= "힣" and (ord(last) - 0xAC00) % 28 not in (0, 8) else "로"
+
+
+def _order(step: Step) -> str:
+    """"우회전해서 세종대로로 가세요": what he is to do there."""
+    deed, going = {"좌회전": ("좌회전하세요", "좌회전해서"), "우회전": ("우회전하세요", "우회전해서"), "유턴": ("유턴하세요", "유턴해서"), "합류": ("합류하세요", "합류해서")}.get(step.label) or (
+        (f"{step.label}로 나가세요", f"{step.label}로 나가") if step.label.endswith("출구")
+        else (f"{step.label}로 들어가세요", f"{step.label}로 들어가") if step.label.endswith("진입로")
+        else (f"{step.label}{_by(step.label)} 가세요", f"{step.label}{_by(step.label)} 틀어"))
+    if step.icon == "roundabout":
+        deed, going = f"회전교차로에서 {step.label}로 나가세요", f"회전교차로에서 {step.label}로 나가"
+    return f"{going} {step.road}{_by(step.road)} 가세요" if step.road else deed
+
+
+# ------------------------------------------------------------------ on the way
+
+
+@dataclass
+class Fix:
+    at: dict  # where he is, for the map
+    say: str | None = None
+    arrived: bool = False
+    off: bool = False
+
+
+class Guide:
+    """Follows one way. Every turn is told once from afar and once when it is there."""
+
+    def __init__(self, route: Route, walk: bool):
+        self.route, self.walk = route, walk
+        self.along = 0.0
+        self.heading = self._bearing(0)
+        self._strays = 0
+        self._step = 0
+        self._early: set[int] = set()
+        self._now: set[int] = set()
+
+    def update(self, lat: float, lon: float, accuracy: float | None = None, speed: float | None = None, heading: float | None = None) -> Fix:
+        here, route = (lat, lon), self.route
+        pace = WALK if self.walk else FAST if (speed or 0) > FAST_MS else DRIVE
+        good = accuracy is None or accuracy <= ROUGH_M
+        along, beside, segment = self._snap(here, pace.stray)
+        stray = beside > max(pace.stray, accuracy or 0.0)
+        if good and not stray:
+            self.along, self._strays = along, 0
+        elif good:
+            self._strays += 1
+        off = self._strays >= STRAYS
+        if off:
+            self._strays = 0
+        if speed is not None and speed > 1.5 and heading is not None:
+            self.heading = heading
+        elif good and not stray:
+            self.heading = self._bearing(segment)
+        last = len(route.steps) - 1
+        i = next((i for i, step in enumerate(route.steps) if step.at > self.along - PASSED_M), last)
+        to_step = max(0.0, route.steps[i].at - self.along) if last >= 0 else 0.0
+        left = max(0.0, route.length - self.along)
+        dot = self._point(segment, self.along) if good and not stray else here
+        fix = Fix({"lat": round(dot[0], 6), "lon": round(dot[1], 6), "heading": round(self.heading, 1), "along": round(self.along), "left_m": round(left),
+                   "left_s": round(route.seconds * left / (route.length or 1)), "step": i, "to_step": round(to_step)}, off=off)
+        if not good or stray:
+            return fix
+        fix.arrived = left < 150 and (left < pace.there or between(here, route.line[-1]) < pace.there)
+        passed, self._step = i != self._step, i
+        if fix.arrived or last < 0:
+            return fix
+        step = route.steps[i]
+        if passed and to_step > pace.long:
+            fix.say = f"{spoken_distance(to_step)} 동안 직진하세요."
+        elif to_step <= pace.now and i not in self._now:
+            self._now.add(i)
+            self._early.add(i)
+            if step.icon != "arrive":
+                fix.say = f"곧 {_order(step)}."
+                if i < last and (following := route.steps[i + 1]).icon != "arrive" and following.at - step.at < 2 * pace.now:
+                    self._early.add(i + 1)
+                    fix.say += f" 이어서 바로 {following.label}이에요."
+        elif to_step <= pace.early and i not in self._early:
+            self._early.add(i)
+            fix.say = f"{spoken_distance(to_step)} 앞에서 {_order(step)}." if step.icon != "arrive" else f"목적지가 {spoken_distance(to_step)} 앞이에요."
+        return fix
+
+    def _snap(self, here: tuple[float, float], stray: float) -> tuple[float, float, int]:
+        """(metres along, metres beside, segment) of the closest place of the way: near where he was, or anywhere when that is far."""
+        line, along = self.route.line, self.route.along
+        near = range(*self._window(self.along - 50, self.along + 600))
+        best = self._closest(here, near)
+        if best[1] > stray:
+            anywhere = self._closest(here, range(len(line) - 1))
+            if anywhere[1] < stray:
+                return anywhere
+        return best if best[2] >= 0 else (self.along, between(here, line[-1]), max(0, len(line) - 2))
+
+    def _window(self, first: float, last: float) -> tuple[int, int]:
+        import bisect
+
+        along, end = self.route.along, len(self.route.line) - 1
+        return max(0, bisect.bisect_right(along, first) - 1), min(end, bisect.bisect_left(along, last) + 1)
+
+    def _closest(self, here: tuple[float, float], segments: range) -> tuple[float, float, int]:
+        line, along = self.route.line, self.route.along
+        east = METRES * math.cos(math.radians(here[0]))
+        best = (0.0, math.inf, -1)
+        for n in segments:
+            (ay, ax), (by, bx) = line[n], line[n + 1]
+            x, y = (ax - here[1]) * east, (ay - here[0]) * METRES
+            dx, dy = (bx - ax) * east, (by - ay) * METRES
+            t = max(0.0, min(1.0, -(x * dx + y * dy) / (dx * dx + dy * dy or 1.0)))
+            if (off := math.hypot(x + t * dx, y + t * dy)) < best[1]:
+                best = (along[n] + t * (along[n + 1] - along[n]), off, n)
+        return best
+
+    def _point(self, segment: int, along: float) -> tuple[float, float]:
+        line = self.route.line
+        if segment + 1 >= len(line):
+            return line[-1]
+        a, b = line[segment], line[segment + 1]
+        t = max(0.0, min(1.0, (along - self.route.along[segment]) / (self.route.along[segment + 1] - self.route.along[segment] or 1.0)))
+        return a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
+
+    def _bearing(self, segment: int) -> float:
+        line = self.route.line
+        if segment + 1 >= len(line):
+            return 0.0
+        a, b = line[segment], line[segment + 1]
+        return math.degrees(math.atan2((b[1] - a[1]) * math.cos(math.radians(a[0])), b[0] - a[0])) % 360
+
+
+# ------------------------------------------------------------------ for every phone
+
+
+@dataclass
+class Trip:
+    device: str
+    goal: dict
+    walk: bool
+    guide: Guide
+    said: int = 0  # the number of the last thing that was to be said: what is overtaken is not said
+    rerouting: bool = False
+    rerouted: float = -math.inf
+
+
+class Navigator:
+    """The ways that are being gone, one to a phone. ``actions`` (``actions.Actions``) is how the phone and the screen are reached."""
+
+    def __init__(self, actions):
+        self.actions = actions
+        self.trips: dict[str, Trip] = {}
+
+    async def start(self, session, to: str, nearest: bool, walk: bool) -> str:
+        """Guide him to ``to`` and return what she says of it. Raises ``NoWay``."""
+        here = self.actions.location(session)
+        try:
+            goal = await asyncio.to_thread(destination, to, nearest, here)
+            route = await asyncio.to_thread(fetch, (here["lat"], here["lon"]), (goal["lat"], goal["lon"]), walk)
+        except LookupError as exc:
+            log.info("no place %r: %s", to[:40], exc)
+            raise NoWay(f"'{to}'이라는 곳을 찾지 못해서 길을 안내할 수 없다") from exc
+        except Exception as exc:
+            log.warning("no way: %r", exc)
+            raise NoWay("길 찾기 서비스가 대답하지 않아 안내를 시작하지 못했다") from exc
+        device = session.device
+        if old := self.trips.get(device):
+            old.said += 1
+        trip = self.trips[device] = Trip(device, goal, walk, Guide(route, walk))
+        self._draw(trip)
+        self._follow(device, True)
+        way = f"{goal['name']}까지 {spoken_distance(route.length)}, {'걸어서' if walk else '차로'} 약 {spoken_duration(route.seconds)} 걸리는 길"
+        if not session.context.get("can_follow"):
+            return f"{way}을 띄웠는데, 따라가며 안내하려면 앱 업데이트가 필요해요."
+        return f"{way}로 안내할게요."
+
+    def stop(self, device: str) -> bool:
+        if (trip := self.trips.pop(device, None)) is None:
+            return False
+        trip.said += 1
+        self.actions.stage.navigation(device, {"off": True})
+        self._follow(device, False)
+        return True
+
+    def position(self, session, data: dict) -> None:
+        """Where the phone of a trip is now."""
+        trip = self.trips.get(session.device)
+        if trip is None or self.actions.phones.get(session.device, session) is not session:
+            return
+        if data.get("off"):
+            self.stop(trip.device)
+            return self._say(trip, "위치를 알 수 없어서 길 안내를 마칠게요.")
+        lat, lon = data.get("lat"), data.get("lon")
+        if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)):
+            return
+        fix = trip.guide.update(lat, lon, *(v if isinstance(v := data.get(k), (int, float)) else None for k in ("accuracy", "speed", "heading")))
+        self.actions.stage.navigation(trip.device, {"at": fix.at})
+        if fix.arrived:
+            del self.trips[trip.device]
+            self.actions.stage.navigation(trip.device, {"arrived": {"name": trip.goal["name"]}})
+            self._follow(trip.device, False)
+            self._say(trip, f"{trip.goal['name']}에 도착했어요. 길 안내를 마칠게요.")
+        elif fix.off and not trip.rerouting and time.monotonic() - trip.rerouted >= AGAIN_S:
+            trip.rerouting = True
+            self.actions.spawn(self._reroute(trip, (lat, lon)))
+        elif fix.say:
+            self._say(trip, fix.say)
+
+    def about(self, device: str) -> str:
+        """What the mind knows of the way, so that "얼마나 남았어?" is answered at once."""
+        if (trip := self.trips.get(device)) is None:
+            return ""
+        route, along = trip.guide.route, trip.guide.along
+        left = max(0.0, route.length - along)
+        following = next((step for step in route.steps if step.at > along), None)
+        turn = f". Next: {following.label} in {spoken_distance(following.at - along)}" if following and following.icon != "arrive" else ""
+        return (f"to {trip.goal['name']} {'on foot' if trip.walk else 'by car'}, {spoken_distance(left)} and about "
+                f"{spoken_duration(route.seconds * left / (route.length or 1))} left (traffic not counted){turn}")
+
+    def phone_arrived(self, session, hello: dict) -> None:
+        """A phone says hello: whether it can follow a way, and whether it is still doing so."""
+        session.context["can_follow"] = hello.get("navigation") is True
+        if session.device in self.trips:
+            self._follow(session.device, True)
+        elif hello.get("navigating"):
+            self._follow(session.device, False)
+
+    def stage_is_back(self) -> None:
+        for trip in self.trips.values():
+            self._draw(trip)
+
+    def _draw(self, trip: Trip) -> None:
+        route = trip.guide.route
+        self.actions.stage.navigation(trip.device, {"route": {
+            "line": [[round(lon, 6), round(lat, 6)] for lat, lon in route.line], "to": trip.goal, "walk": trip.walk,
+            "length": round(route.length), "seconds": round(route.seconds),
+            "steps": [{"at": round(s.at), "icon": s.icon, "label": s.label, "road": s.road, "point": [s.lon, s.lat]} for s in route.steps]}})
+
+    def _follow(self, device: str, on: bool) -> None:
+        if session := self.actions.phones.get(device):
+            self.actions.spawn(self.actions.send(session, protocol.msg("navigation", on=on)))
+
+    async def _reroute(self, trip: Trip, here: tuple[float, float]) -> None:
+        try:
+            route = await asyncio.to_thread(fetch, here, (trip.goal["lat"], trip.goal["lon"]), trip.walk)
+        except Exception as exc:  # the old way stays on the screen, and is left again if he is still away from it
+            log.warning("no new way: %r", exc)
+            return
+        finally:
+            trip.rerouting, trip.rerouted = False, time.monotonic()
+        if self.trips.get(trip.device) is trip:
+            trip.guide = Guide(route, trip.walk)
+            self._draw(trip)
+            self._say(trip, "길을 벗어나서 새 길로 안내할게요.")
+
+    def _say(self, trip: Trip, words: str) -> None:
+        trip.said += 1
+        self.actions.spawn(self._speak(trip, trip.said, words))
+
+    async def _speak(self, trip: Trip, number: int, words: str) -> None:
+        if (session := self.actions.phones.get(trip.device)) is None:
+            return
+        async with self.actions.floor(session):
+            phone = self.actions.phone(session)
+            if number == trip.said and not phone.closed:  # a turn that was overtaken while she spoke is not told any more
+                await phone.report(words, again=True, passing=True)

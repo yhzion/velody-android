@@ -91,6 +91,10 @@ always enough for the thing it was shown for. A finished change (6 h) or a new v
 - Only his touch in the settings begins a sign-in or switches something on there: the page cannot send these messages, and the mind has no action for them; his words go through the template `allow`. What proves
   the sign-in stays in the gateway (`backend/microsoft.py`); its `state` counts once, for 15 min, and only from the phone that began. The code is held in memory by a phone whose line is away, and written nowhere;
   tokens never leave the workstation
+- Navigation (#349): gateway -> phone `{"type":"navigation","on":bool}`. While on, the phone sends `location` about once a second, with `speed` and `heading` where the fix
+  has them, from a foreground service of type location so that it goes on behind another app; the microphone is not opened for it. `hello` carries `"navigation":true`
+  (this phone can follow) and `"navigating"`; a phone that still follows a way the gateway does not know is told `on:false`. phone -> gateway `{"type":"navigation","on":false}`:
+  he has ended it from the notification
 - `user_text` carries `"seq"`: a correction of the same words keeps its number, and so does the whole sentence that takes the place of its first half
 - `hello` and `set_mode` carry `"aecho": bool`: whether the phone cancels Velody's own voice with its playback reference
   (the call audio mode's echo canceller, fed by her voice track; #90). With it the gateway drops nothing by timing. Without it the gateway drops
@@ -173,6 +177,10 @@ gateway -> stage
   Several `show` close together are answered side by side (child Velodys), not one after the other.
   `private`: it may hold what stands in his files. It is drawn, but not kept as what a later look-up starts from.
   `guests`: other people see it (#177), so the log of his work is not looked at.
+- `{"type":"navigation","device":str, ...}` the way he is on (`backend/navigation.py`), one of: `"route":{"line":[[lon,lat]],"to":{"name","lat","lon"},"walk":bool,"length":m,"seconds":s,"steps":[{"at":m,"icon","label","road","point":[lon,lat]}]}`;
+  `"at":{"lat","lon","heading","along":m,"left_m","left_s","step":int,"to_step":m}`, about once a second; `"arrived":{"name"}`; `"off":true`. The stage passes it to the phone's page alone
+  (`stage/web/nav.js`), gives a page that comes back the route with the last `at`, and takes the way down when the gateway's line is gone; `stage_is_back` draws it again.
+  The page's end button is `{"type":"support","do":"nav_stop"}`. The map's streets come through the stage at `/ofm/...` (`stage/basemap.py`, OpenFreeMap), so the page loads nothing foreign
 - `{"type":"facts","id":str,"data":obj,"private":bool}` more true data for a moment that is already on screen: it transforms, it does not restart
 - `{"type":"perform","device":str,"track":Track}` stage this song (native playback starts by itself; the page follows its clock)
 - `{"type":"prepare","device":str,"track":Track}` get the next song's performance ready

@@ -9,6 +9,7 @@
 <link rel="modulepreload" href="take.js"><link rel="modulepreload" href="solids.js"><link rel="modulepreload" href="vendor/three.module.js">
 <link rel="stylesheet" href="cards.css">
 <link rel="stylesheet" href="player.css">
+<link rel="stylesheet" href="nav.css">
 <style>
   :root { --ui: 'Noto Sans KR', system-ui, sans-serif; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: #05060a; color: #f3f5ff; font-family: var(--ui);
@@ -189,6 +190,13 @@
   <canvas id="solids"></canvas>
 </div>
 <div id="players"></div>
+<section id="nav" hidden aria-label="길 안내">
+  <div class="n-map"></div>
+  <p class="n-credit">© OpenStreetMap · OpenFreeMap</p>
+  <div class="n-panel n-turn" role="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg><strong class="n-dist"></strong><span class="n-what"></span><span class="n-then" hidden></span></div>
+  <button class="n-follow" hidden>내 위치</button>
+  <div class="n-panel n-trip"><strong class="n-eta"></strong><span class="n-left"></span><span class="n-to"></span><button class="n-end">안내 종료</button></div>
+</section>
 <div id="heard"></div>
 <div id="dock"></div>
 <section id="player" hidden aria-label="노래 재생">
