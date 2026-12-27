@@ -200,3 +200,14 @@ guards = ["test:test_roll.WhatReallyRunsTest.test_it_waits_while_the_phones_scre
 file = "deploy/roll.py"
 old = """ or "velody-stage" in told["services"] and casting()"""
 new = """"""
+
+[[incident]]
+fixed = "Unreleased"
+says = "그 변경이 나왔다는 말씀을 드리지"
+cause = "a merged change was held for released only when the Release run of its own tag had succeeded: when that failed and a later version was built, it waited for ever and he was never told"
+kind = "stuck"
+guards = ["test:test_dev_loop.HappyPathTest.test_a_change_whose_own_build_failed_is_released_with_the_next_that_holds_it"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = """if own and version >= own]"""
+new = """if own and version == own]"""

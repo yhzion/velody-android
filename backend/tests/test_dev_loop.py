@@ -248,6 +248,9 @@ class HappyPathTest(unittest.TestCase):
         self.assertIn(["git", "-C", str(self.checkout), "push", "origin", "v0.2.4"], args)
 
         self.assertIn("0.2.4", self.loop.speech(task))
+        # The server part of what he has agreed to is applied by somebody who outlives the gateway, and does not wait for the app to be built.
+        (roll,) = [argv for argv in self.runner.args() if argv[0] == "systemd-run"]
+        self.assertEqual(roll[-3:], [str(self.checkout / "deploy/roll.py"), "--to", "v0.2.4"])
 
         self.runner.on(["gh", "run", "list"], (0, json.dumps([
             {"headBranch": "main", "status": "completed", "conclusion": "success"},
@@ -256,15 +259,13 @@ class HappyPathTest(unittest.TestCase):
         task = self.loop.release_status(task)
         self.assertEqual(task.stage, "released")
         self.assertIn(
-            ["gh", "run", "list", "--workflow", "Release", "--limit", "5",
+            ["gh", "run", "list", "--workflow", "Release", "--limit", "20",
              "--json", "headBranch,status,conclusion"],
             self.runner.args(),
         )
         self.assertIn("업데이트할까요", self.loop.speech(task))
         self.assertEqual(self.loop.active(), [])
-        # The server part of what he has agreed to is applied as well, by somebody who outlives the gateway.
-        (roll,) = [argv for argv in self.runner.args() if argv[0] == "systemd-run"]
-        self.assertEqual(roll[-3:], [str(self.checkout / "deploy/roll.py"), "--to", "v0.2.4"])
+        self.assertEqual(len([argv for argv in self.runner.args() if argv[0] == "systemd-run"]), 1, "it is rolled once")
 
     def test_release_cleans_up_merged_worktree_branch_and_closes_issue(self):
         task = self._ready_task()
@@ -305,6 +306,23 @@ class HappyPathTest(unittest.TestCase):
             {"headBranch": "v0.2.4", "status": "in_progress", "conclusion": ""},
         ]), ""))
         self.assertEqual(self.loop.release_status(task).stage, "merged")
+
+    def test_a_change_whose_own_build_failed_is_released_with_the_next_that_holds_it(self):
+        def run(branch, conclusion):
+            return {"headBranch": branch, "status": "completed" if conclusion else "in_progress", "conclusion": conclusion}
+
+        for name, runs, stage, version in (("only an older one is there", [run("v0.2.4", "failure"), run("v0.2.3", "success")], "merged", "0.2.4"),
+                                           ("the next is still being built", [run("v0.2.5", ""), run("v0.2.4", "failure")], "merged", "0.2.4"),
+                                           ("the next but one was built", [run("v0.2.10", "success"), run("v0.2.5", "failure"), run("v0.2.4", "failure")], "released", "0.2.10"),
+                                           ("its own was built, and a later one", [run("v0.2.5", "success"), run("v0.2.4", "success")], "released", "0.2.4"),
+                                           ("a run of something else", [run("main", "success"), run(None, "success")], "merged", "0.2.4")):
+            with self.subTest(name):
+                task = self._ready_task()
+                task.stage, task.version = "merged", "0.2.4"
+                self.loop._save(task)
+                self.runner.on(["gh", "run", "list"], (0, json.dumps(runs), ""))
+                task = dev_loop.DevLoop.load(self.loop, self.loop.release_status(task).id)
+                self.assertEqual((task.stage, task.version), (stage, version))
 
     def test_approve_waits_for_pending_checks_then_merges(self):
         task = self._ready_task()
