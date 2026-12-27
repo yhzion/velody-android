@@ -2,6 +2,7 @@ import asyncio
 import os
 import sqlite3
 import tempfile
+from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -84,7 +85,7 @@ class TextureStorageTest(StageTest):
             ):
                 self.assertEqual(asyncio.run(director.process_request(conn, req)).status_code, 503)
 
-    def test_inventory_prunes_only_after_successful_scan(self):
+    def test_inventory_prunes_local_but_keeps_nas_classification_during_absence(self):
         for nas in (False, True):
             with self.subTest(nas=nas), tempfile.TemporaryDirectory() as tmp:
                 db_path = Path(tmp) / "index.db"
@@ -101,7 +102,15 @@ class TextureStorageTest(StageTest):
                                 self.assertEqual(db.execute("SELECT modified,material FROM tiles WHERE name='ghost-marble'").fetchone(), (42, "stone"))
                     tile_index.review(limit=0)
                     with sqlite3.connect(db_path) as db:
-                        self.assertIsNone(db.execute("SELECT name FROM tiles WHERE name='ghost-marble'").fetchone())
+                        row = db.execute("SELECT modified,material FROM tiles WHERE name='ghost-marble'").fetchone()
+                        self.assertEqual(row, (42, "stone") if nas else None)
+                    if nas:
+                        gone = folder / "tile-ghost-marble.webp"
+                        gone.write_bytes(b"restored")
+                        os.utime(gone, ns=(42, 42))
+                        tile_index.review(limit=0)
+                        with sqlite3.connect(db_path) as db:
+                            self.assertEqual(db.execute("SELECT modified,material FROM tiles WHERE name='ghost-marble'").fetchone(), (42, "stone"))
 
     def test_partial_nas_scan_never_replaces_classification(self):
         def partial():
@@ -120,6 +129,56 @@ class TextureStorageTest(StageTest):
             before = db.execute("SELECT * FROM tiles").fetchall()
             self.assertEqual(tile_index.review(limit=0), (0, 0))
             self.assertEqual(db.execute("SELECT * FROM tiles").fetchall(), before)
+
+    def test_nas_mount_accepts_only_writable_expected_share_and_contained_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mount = Path(tmp)
+            folder = mount / "textures"
+            folder.mkdir()
+            (folder / "fixture").write_bytes(b"asset")
+            link = mount / "linked"
+            link.symlink_to(folder, target_is_directory=True)
+            for name, path, access, remote, child_id, message in (
+                ("healthy", folder, "rw", "//mock/home", "100", None),
+                ("wrong share", folder, "rw", "//mock/other", "100", "expected writable CIFS"),
+                ("read only", folder, "ro", "//mock/home", "100", "expected writable CIFS"),
+                ("symlink", link, "rw", "//mock/home", "100", "Not a directory"),
+                ("crossed mount", folder, "rw", "//mock/home", "101", "crossed its mount boundary"),
+            ):
+                info = f"100 1 0:1 / {mount} {access} - cifs {remote} {access}\n"
+                with (
+                    self.subTest(name=name),
+                    mock.patch.object(asset_mount, "open", mock.mock_open(read_data=info), create=True),
+                    mock.patch.object(asset_mount, "mount_id", side_effect=["100", child_id]),
+                ):
+                    if message:
+                        with self.assertRaisesRegex(OSError, message), asset_mount.directory(path, mount, "//mock/home"):
+                            self.fail("unsafe directory was opened")
+                    else:
+                        with asset_mount.directory(path, mount, "//mock/home") as fd:
+                            self.assertEqual(os.listdir(fd), ["fixture"])
+
+    def test_nas_pending_paint_can_time_out_without_cancelling_the_shared_job(self):
+        key = "tile-pending.webp"
+        conn = SimpleNamespace(remote_address=("127.0.0.1", 12345), respond=ServerProtocol().reject)
+        request = Request("/media/tiles/" + key, Headers({"Host": "127.0.0.1:8122"}))
+        pending = Future()
+        wait = asyncio.wait_for
+
+        async def short(awaitable, seconds):
+            self.assertEqual(seconds, 8)
+            return await wait(awaitable, 0.01)
+
+        with (
+            mock.patch.object(director, "NAS_TEXTURES", True),
+            mock.patch.object(director, "timed_tile", side_effect=FileNotFoundError),
+            mock.patch.dict(painter.painting, {key: pending}),
+            mock.patch.object(director.asyncio, "wait_for", side_effect=short),
+        ):
+            self.assertEqual(asyncio.run(director.process_request(conn, request)).status_code, 503)
+            self.assertFalse(pending.done())
+            self.assertIs(painter.painting[key], pending)
+        pending.set_result(None)
 
     def test_fresh_nas_catalogue_uses_only_bundled_and_local_index(self):
         with (

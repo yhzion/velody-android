@@ -1230,7 +1230,7 @@ def squeezed(f: Path, changed: int) -> bytes:
     return gzip.compress(f.read_bytes(), 6)
 
 
-async def being_made(f: Path):
+async def being_made(f: Path, seconds: float = 200):
     """A picture, drawing or 3D thing that is still being made is worth waiting for."""
     job = painter.job(f) or vectors.job(f) or solids.job(f)
     if job:
@@ -1238,8 +1238,10 @@ async def being_made(f: Path):
         try:
             work = asyncio.wrap_future(job)
             # Shared tiles outlive a viewer leaving the scene. Only their own callback retires the job.
-            await asyncio.wait_for(asyncio.shield(work) if shared else work, 200)
+            await asyncio.wait_for(asyncio.shield(work) if shared else work, seconds)
         except Exception as exc:  # noqa: BLE001 - the page does without it
+            if isinstance(exc, TimeoutError) and NAS_TEXTURES and shared:
+                raise
             log.warning("%s was not made: %s", f.name, str(exc)[:200])
             if not shared and painter.painting.get(f.name) is job:
                 painter.painting.pop(f.name, None)
@@ -1312,7 +1314,10 @@ async def process_request(connection, request):
         except FileNotFoundError:
             if painter.job(f) is None:
                 return connection.respond(404, "not found\n")
-            await being_made(f)
+            try:
+                await being_made(f, seconds=8)
+            except TimeoutError:
+                return connection.respond(503, "surface storage unavailable\n")
             try:
                 stat, tile_bytes = await timed_tile(f)
             except FileNotFoundError:

@@ -30,8 +30,8 @@ def directory(path: Path, mount: Path, source: str):
             for row in info:
                 before, after = row.split(" - ", 1)
                 fields = before.split()
-                kind, remote, _ = after.split(" ", 2)
-                if fields[0] == expected and fields[4] == str(mount) and kind == "cifs" and remote == source and "rw" in fields[5].split(","):
+                kind, remote, super_options = after.split(" ", 2)
+                if fields[0] == expected and fields[4] == str(mount) and kind == "cifs" and remote == source and "rw" in fields[5].split(",") and "rw" in super_options.strip().split(","):
                     break
             else:
                 raise OSError("expected writable CIFS asset mount is unavailable")

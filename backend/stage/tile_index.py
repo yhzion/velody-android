@@ -102,17 +102,9 @@ def _inventory(db):
     files = {name: (source, modified) for name, source, modified in _files()}
     with db:
         db.executemany(REGISTER, ((name, *info) for name, info in files.items()))
-        missing = [(name,) for (name,) in db.execute("SELECT name FROM tiles") if name not in files]
         if not NAS_TEXTURES:
+            missing = [(name,) for (name,) in db.execute("SELECT name FROM tiles") if name not in files]
             db.executemany("DELETE FROM tiles WHERE name=?", ((name,) for (name,) in missing if not (TILES / f"{PREFIX}{name}.webp").is_file()))
-            return
-        if missing:
-            with texture_directory(TILES) as folder:
-                for (name,) in missing:
-                    try:
-                        os.stat(f"{PREFIX}{name}.webp", dir_fd=folder, follow_symlinks=False)
-                    except FileNotFoundError:
-                        db.execute("DELETE FROM tiles WHERE name=?", (name,))
 
 
 def catalogue(context: str = "") -> str:
