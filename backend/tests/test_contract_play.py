@@ -1,6 +1,9 @@
-"""Every conversation of backend/contracts/play against the Python gateway, stage and bridge, each on a free port with a home
-of its own. Conversations share a server and are played side by side, but for those marked ``alone``. Run with
+"""Every conversation of backend/contracts/play against the Python gateway, stage and bridge, and against the queue
+program built from this tree, each on a free port with a home of its own. Conversations share a server and are played
+side by side, but for those marked ``alone``; every conversation of the queue has a server of its own, for the queue
+file is its state. Where the queue is not built, its conversations are skipped by name. Run with
 ``--serve HIS_HOME SCRIPT`` this file starts one server that can call nobody, start no program and open nothing of his."""
+import hashlib
 import json
 import os
 import pwd
@@ -115,6 +118,148 @@ class Server:
             self.process.stdin.close()
 
 
+QUEUE_BIN = BACKEND / "queue" / "target" / "debug" / "velody-queue"
+STORE_DRIVE = BACKEND / "queue" / "target" / "debug" / "store-drive"
+NOT_BUILT = f"the queue is not built: {QUEUE_BIN.relative_to(BACKEND.parent)} (cargo build --locked --bins in backend/queue)"
+NO_SKIP = os.environ.get("CONTRACT_PLAY_NO_SKIP") == "1"  # ci.yml says it: there a skip is a failure
+PAYLOAD = b'{"made": "up"}\n'
+PAYLOAD_HASH = hashlib.sha256(PAYLOAD).hexdigest()
+
+
+class QueueServer:
+    """The queue program built from this tree, one conversation in a home, a runtime folder and a unit
+    prefix of its own (docs/job-queue.md 9.1). A restart keeps the home and the port, as a service
+    restart does: the file is the state, so the restart conversation finds its key again."""
+
+    def __init__(self, folder: str, token: str):
+        self.port, self.process = 0, None
+        self.home = Path(tempfile.mkdtemp(dir=folder))
+        self.data = self.home / "queue"
+        self.runtime = self.home / "runtime"
+        self.prefix = "play-" + secrets.token_hex(3)
+        self.queue_runtime = self.runtime / f"velody-queue-test-{self.prefix}"  # config.rs (runtime_folder)
+        self.token_file = self.data / "gateway.token"
+        self.data.mkdir()
+        self.runtime.mkdir()
+        self.token_file.write_text(token + "\n")
+        self.log = self.home / "queue.log"
+        self.ask: str | None = None
+
+    def env(self) -> dict:
+        return {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "XDG_RUNTIME_DIR": str(self.runtime),
+                "VELODY_QUEUE_HOME": str(self.data), "VELODY_QUEUE_PORT": str(self.port),
+                "VELODY_GATEWAY_TOKEN_FILE": str(self.token_file), "VELODY_QUEUE_UNIT_PREFIX": self.prefix}
+
+    def start(self) -> None:
+        if self.process:  # after a restart it is found where it was
+            self.process = None
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", self.port or 0))
+            self.port = self.port or s.getsockname()[1]
+        with open(self.log, "wb") as log:
+            self.process = subprocess.Popen([str(QUEUE_BIN)], cwd=BACKEND, env=self.env(), stdin=subprocess.PIPE, stdout=log, stderr=log)
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                break
+            try:
+                with socket.create_connection(("127.0.0.1", self.port), timeout=0.2):
+                    return
+            except OSError:
+                time.sleep(0.02)
+        raise RuntimeError(f"velody-queue did not start: {self.log.read_text(errors='replace')[-800:]}")
+
+    def awaiting_job(self) -> str:
+        """The state of approve.json: a job in awaiting_user with a proposed effect whose payload is on
+        the runtime folder (docs/job-queue.md 4.5, 7). The store door (`store-drive`) builds it while
+        the service is down, as the judge's `build(d, "awaiting", ...)` does; the payload file is ours."""
+        door = subprocess.Popen([str(STORE_DRIVE), str(self.data)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
+                                env={"HOME": str(self.home), "PATH": "/usr/bin:/bin", "VELODY_QUEUE_UNIT_PREFIX": self.prefix})
+        def cmd(**obj):
+            door.stdin.write(json.dumps(obj) + "\n")
+            door.stdin.flush()
+            answer = json.loads(door.stdout.readline())
+            if not answer.get("ok"):
+                raise RuntimeError(f"the store door refused {obj.get('cmd')}: {answer}")
+            return answer
+        if json.loads(door.stdout.readline()).get("opened") != "ready":
+            raise RuntimeError("the store door did not open")
+        slots = [s["resource"] for s in cmd(cmd="startup")["slots"]]
+        on = 1 if "gpu0" in slots and "gpu1" not in slots else 0
+        admitted = cmd(cmd="admit", key="k-ask-1",
+                       order={"kind": "file_task", "request": {"since": "2026-12-21", "until": "2026-12-27", "about": "gardening", "label": "this week"},
+                              "title": "File task", "device": "demo-phone", "gpu": on, "match_key": "m-ask", "replaces": []})
+        jid = admitted["id"]
+        version = cmd(cmd="get", id=jid)["job"]["version"]
+        cmd(cmd="apply", id=jid, v=version, event="start", args={"resource": f"gpu{on}"})
+        version = cmd(cmd="get", id=jid)["job"]["version"]
+        cmd(cmd="apply", id=jid, v=version, event="exit_proposal",
+            args={"attempt": 1, "effects": [{"n": 1, "payload_hash": PAYLOAD_HASH, "receiver": "file_task", "keyed": True}]})
+        door.stdin.close()
+        door.wait(30)
+        payload = self.queue_runtime / jid / "payload" / "effect-1.json"
+        payload.parent.mkdir(parents=True, mode=0o700)
+        payload.write_bytes(PAYLOAD)
+        payload.chmod(0o600)
+        self.ask = jid
+        return jid
+
+    def kill(self) -> None:
+        if self.process:
+            self.process.kill()
+            self.process.wait()
+            self.process.stdin.close()
+            self.process = None
+
+
+class QueueStreamCutTest(unittest.TestCase):
+    """`cut()` is the end of the line as the other side sees it. A listener of its own sends one frame,
+    then waits for the end of the line after `cut()`: a beat of the stream 3 s later would mean the
+    runner's `drop` left the line open."""
+
+    def test_cut_ends_the_line(self) -> None:
+        QueueStream = runpy.run_path(str(PLAY / "__main__.py"))["QueueStream"]
+        serve = socket.socket()
+        serve.bind(("127.0.0.1", 0))
+        serve.listen(1)
+        seen = []
+
+        def listener() -> None:
+            conn, _ = serve.accept()
+            serve.close()
+            conn.recv(65536)  # the request head
+
+            def chunk(body: bytes) -> bytes:
+                return f"{len(body):x}\r\n".encode() + body + b"\r\n"
+
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                         b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+            conn.sendall(chunk(b'data: {"a": 1}\r\n\r\n'))
+            end, got_end = time.monotonic() + 3, False
+            while time.monotonic() < end:
+                try:
+                    conn.settimeout(max(0.05, end - time.monotonic()))
+                    if not conn.recv(65536):
+                        got_end = True  # the end of the line: nothing more will come
+                        break
+                except (socket.timeout, TimeoutError):
+                    continue  # the wait went by: the line stands open
+                except OSError:
+                    got_end = True  # a reset is also an end
+                    break
+            seen.append("end" if got_end else "open")
+            conn.close()
+
+        watcher = threading.Thread(target=listener, daemon=True)
+        watcher.start()
+        stream = QueueStream(f"127.0.0.1:{serve.getsockname()[1]}",
+                             {"method": "GET", "path": "/news", "body": b"", "headers": {"Content-Length": "0"}})
+        self.assertEqual("data", stream.next(2)[0])
+        stream.cut()
+        watcher.join(5)
+        self.assertEqual(["end"], seen)
+
+
 class ContractPlayTest(unittest.TestCase):
     def test_every_conversation(self) -> None:
         files = sorted(PLAY.glob("conversations/*/*.json"))
@@ -126,20 +271,31 @@ class ContractPlayTest(unittest.TestCase):
         self.addCleanup(sweeper.communicate)
         token = secrets.token_hex(16)
         servers: dict = {}  # a kind that is shared, or the file that has its server alone
-        of_file = {}
+        of_file: dict = {}
         for file in files:
             document = json.loads(file.read_text())
             kind = server_of[file.parent.name]
-            key = file if document.get("alone") or any("restart" in step for step in document["steps"]) else kind
-            if key not in servers:
-                servers[key] = Server(kind, token, folder)
-                self.addCleanup(servers[key].kill)
-            of_file[file] = servers[key]
+            if kind == "queue":
+                built = QUEUE_BIN.is_file() and STORE_DRIVE.is_file()
+                server = None if not built else servers.setdefault(file, QueueServer(folder, token))
+                if server is not None:
+                    self.addCleanup(server.kill)
+                    if file.name == "approve.json":
+                        server.awaiting_job()
+            else:
+                key = file if document.get("alone") or any("restart" in step for step in document["steps"]) else kind
+                server = servers.get(key) or servers.setdefault(key, Server(kind, token, folder))
+                self.addCleanup(server.kill)
+            of_file[file] = server
 
         def play(file: Path) -> tuple[int, str]:
             server = of_file[file]
-            up[server].result()  # its conversations begin when it is up, whatever the others still need
+            if server is None:
+                return -1, NOT_BUILT
+            up[id(server)].result()  # its conversations begin when it is up, whatever the others still need
             command = [sys.executable, str(PLAY), f"127.0.0.1:{server.port}", file.parent.name, str(file), "--token", token]
+            if isinstance(server, QueueServer) and file.name == "approve.json":
+                command += ["--known", f"ask={server.ask}", "--known", f"hash={PAYLOAD_HASH}"]
             with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as runner:
                 patience = threading.Timer(90, runner.kill)  # the runner itself gives up after 60 s
                 patience.start()
@@ -156,9 +312,13 @@ class ContractPlayTest(unittest.TestCase):
             return runner.returncode, "".join(said)
 
         with ThreadPoolExecutor(len(servers)) as boot, ThreadPoolExecutor(12) as pool:
-            up = {server: boot.submit(server.start) for server in servers.values()}
+            up = {id(server): boot.submit(server.start) for server in servers.values()}
             for file, (code, said) in zip(files, pool.map(play, files)):
                 with self.subTest(f"{file.parent.name}/{file.stem}"):
+                    if code == -1 and NO_SKIP:  # ci.yml: the queue is built before this runs, so a skip is a failure
+                        self.fail(NOT_BUILT)
+                    if code == -1:
+                        self.skipTest(said)
                     self.assertEqual(code, 0, said)
 
 

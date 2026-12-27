@@ -89,6 +89,9 @@ jobs:
           cargo fmt --check
           cargo clippy --locked -- -D warnings
           cargo test --locked
+          cargo build --locked --bins
+          cd ..
+          CONTRACT_PLAY_NO_SKIP=1 python3 tests/run.py test_contract_play
           echo "Queue service took $(($(date +%s) - start))s"
 
   # Every past failure is put back and has to be stopped again: only where the guards themselves have changed, and on request.

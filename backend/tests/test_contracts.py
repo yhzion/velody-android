@@ -117,14 +117,67 @@ def _exchange_check(schema):
             bad.append(f"bridge/exchange {name}: no /media/ site in server.py or media_route.py")
     return bad
 
+def _queue_error_names(schema):
+    """error name -> the $defs whose body answers with it, of every error body in the schema."""
+    names = {}
+    for def_name, d in sorted(check.defs_of(schema).items()):
+        err = d.get("properties", {}).get("response", {}).get("properties", {}).get("body", {}).get("properties", {}).get("error")
+        for name in ([err["const"]] if isinstance(err, dict) and "const" in err else err.get("enum", []) if isinstance(err, dict) else []):
+            names.setdefault(name, []).append(def_name)
+    return names
+
+def _queue_check(schema):
+    """The queue's Rust against its exchange schema: every `Failure::new(status, "name")` stands in the
+    $def of its status, every error name of the schema is written in the Rust sources, and every
+    operation's path stands in the router of backend/queue/src/http."""
+    sources = "\n".join(p.read_text(errors="replace") for p in sorted((ROOT / "backend/queue/src").rglob("*.rs")))
+    failures = set((int(m[1]), m[2]) for m in re.finditer(r'Failure::new\(\s*(\d{3}),\s*"([a-z_]+)"', sources))
+    bad = []
+    for status, name in sorted(failures):
+        d = check.defs_of(schema).get(f"error-{status}") or {}
+        err = d.get("properties", {}).get("response", {}).get("properties", {}).get("body", {}).get("properties", {}).get("error")
+        allowed = [err["const"]] if isinstance(err, dict) and "const" in err else err.get("enum", []) if isinstance(err, dict) else []
+        if name not in allowed:
+            bad.append(f"queue/exchange error-{status}: the service answers {name} (Failure::new in the Rust sources) but the $def does not name it")
+    for name, defs in sorted(_queue_error_names(schema).items()):
+        if f'"{name}"' not in sources:
+            bad.append(f"queue/exchange {', '.join(defs)}: {name} is named by the schema but stands in no Rust source")
+    router = "\n".join(p.read_text(errors="replace") for p in sorted((ROOT / "backend/queue/src/http").glob("*.rs")))
+    for def_name, d in sorted(check.defs_of(schema).items()):
+        if def_name.startswith("error-"):
+            continue
+        path = d["properties"]["request"]["properties"]["path"].get("const") or d["properties"]["request"]["properties"]["path"].get("pattern")
+        if not path.startswith("^"):  # a whole route: the router matches it literally
+            if f'"{path}"' not in router:
+                bad.append(f"queue/exchange {def_name}: no route {path} in backend/queue/src/http")
+            continue
+        words = [s for s in path.strip("^$").split("/") if s][3:]
+        if not words:  # the job itself: the router strips "/v1/jobs/" and inspects
+            if '"/v1/jobs/"' not in router or "inspect(" not in router:
+                bad.append(f"queue/exchange {def_name}: no job route in backend/queue/src/http")
+            continue
+        for word in (w for w in words if not w.startswith("[")):  # the action of one: cancel, effects, approve
+            if f'"{word}"' not in router:
+                bad.append(f"queue/exchange {def_name}: no route {word} under /v1/jobs/ in backend/queue/src/http")
+    return bad
+
 class StaticTest(unittest.TestCase):
+    def test_queue_schema_names_what_the_service_answers(self):
+        bad = _queue_check(_load("queue", "exchange"))
+        self.assertEqual([], bad)
+
     def test_every_sender_type_has_a_def_and_every_def_has_a_sender(self):
         bad = []
-        for line, direction, _spec in _dirs():
+        for line, direction, spec in _dirs():
             schema = _load(line, direction)
             defs = set(check.defs_of(schema))
-            if direction == "exchange":
+            kind = spec.get("kind")
+            if kind == "exchange":
+                if line != "bridge":  # the queue's senders are Rust, which this test of the Python, Kotlin and JavaScript sources does not read
+                    continue
                 bad += _exchange_check(schema)
+                continue
+            if kind != "messages":  # files: the contents are written and read by the queue's Rust and by the worker program
                 continue
             found = _found(direction)
             for name in sorted(found - defs):

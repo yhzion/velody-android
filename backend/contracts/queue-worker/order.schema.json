@@ -1,0 +1,103 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "queue-worker: queue to worker (order.json)",
+ "$comment": "Made up. The words: docs/job-queue.md 4.1, 4.2, 7, 8.1, 8.3; the fields are those launch.rs writes and settle.rs reads.",
+ "$defs": {
+  "order": {
+   "type": "object",
+   "required": [
+    "job",
+    "attempt",
+    "kind",
+    "strict",
+    "request",
+    "title",
+    "revision",
+    "gpu",
+    "episode_dir",
+    "payload_dir",
+    "result_dir"
+   ],
+   "properties": {
+    "job": {
+     "type": "string",
+     "pattern": "^q-[0-9a-f]{32}$"
+    },
+    "attempt": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "kind": {
+     "type": "string",
+     "pattern": "^[a-z0-9_]{1,32}$"
+    },
+    "strict": {
+     "type": "boolean"
+    },
+    "request": {
+     "type": "object"
+    },
+    "title": {
+     "type": "string",
+     "maxLength": 16
+    },
+    "revision": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "gpu": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "episode_dir": {
+     "type": "string"
+    },
+    "payload_dir": {
+     "type": "string"
+    },
+    "result_dir": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "effect": {
+     "type": "object",
+     "required": [
+      "key",
+      "n",
+      "payload_hash",
+      "payload_path"
+     ],
+     "properties": {
+      "n": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "key": {
+       "type": "string"
+      },
+      "payload_hash": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{64}$"
+      },
+      "payload_path": {
+       "type": "string"
+      }
+     },
+     "additionalProperties": false,
+     "description": "present only for an attempt that runs one effect (7): its number, receiver key, payload hash and file"
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ "oneOf": [
+  {
+   "$ref": "#/$defs/order"
+  }
+ ],
+ "unevaluatedProperties": false
+}

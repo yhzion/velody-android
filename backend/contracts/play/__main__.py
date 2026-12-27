@@ -7,13 +7,17 @@ Exit 0: PASS. Exit 1: one FAIL line. Exit 2: the conversation or the call is wro
 """
 import argparse
 import asyncio
+import hashlib
+import hmac
 import http.client
 import json
 import os
 import re
 import signal
+import socket
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 from urllib.parse import quote, urlencode
@@ -26,7 +30,7 @@ PATHS = {"phone": "/v1/voice", "stage-control": "/control", "stage-page": "/ws"}
 FILES = {"phone": ("phone/phone-to-gateway", "phone/gateway-to-phone"),
          "stage-control": ("stage-control/gateway-to-stage", "stage-control/stage-to-gateway"),
          "stage-page": ("stage-page/page-to-stage", "stage-page/stage-to-page")}
-SERVER_OF = {"phone": "gateway", "stage-control": "stage", "stage-page": "stage", "bridge": "bridge"}
+SERVER_OF = {"phone": "gateway", "stage-control": "stage", "stage-page": "stage", "bridge": "bridge", "queue": "queue"}
 # the verb of a step -> what may stand beside it, besides `on`
 VERBS = {"send": {"with", "times"}, "raw": set(), "expect": {"with", "within", "may", "save", "times"},
          "all": {"with", "within", "may", "save", "is", "some", "standing"}, "drop": {"may"}, "return": set(), "restart": set()}
@@ -364,6 +368,152 @@ def bridge(document, address, known):
             raise Failed(f"step {n}: {what}; got {said(got)}")
 
 
+def queue(document, address, known, token):
+    """A conversation of the signed line `queue` (docs/job-queue.md 9.1): every `send` carries the time, a fresh
+    nonce and the signature over method, path with query, time, nonce and body hash; every answer to a signed
+    call its `X-Velody-Proof`. `stream: true` keeps the answer open and `frames` asks for its `data:` frames
+    in order; `drop` cuts the stream; `restart` goes on when a line comes in on stdin."""
+    key = hmac.new(token.strip().encode(), b"velody-queue-key-v1", hashlib.sha256).digest()
+
+    def proof(nonce):
+        return hmac.new(key, ("velody-queue-answer-v1\n" + nonce).encode(), hashlib.sha256).hexdigest()
+
+    stream, send, got = None, None, None
+    for n, step in enumerate(document["steps"], 1):
+        known["at"] = f"step {n}"
+        if "restart" in step:
+            if stream:
+                stream.cut()
+                stream = None
+            print("restart", flush=True)
+            if not sys.stdin.readline():
+                raise Failed(f"step {n}: expected the server restarted; got no word of it on stdin")
+            continue
+        if "drop" in step:
+            if stream is None:
+                raise Broken(f"step {n}: no stream is open")
+            stream.cut()
+            stream = None
+            continue
+        if "send" in step:
+            filled = fill(step["send"], known)
+            if not isinstance(filled, dict):
+                raise Broken(f"step {n}: the send is no object")
+            send = {"headers": {}, **filled}
+            body = send.get("body")
+            data = b"" if body is None else body.encode() if isinstance(body, str) else json.dumps(body).encode()
+            nonce, t = uuid.uuid4().hex, str(int(time.time()))
+            text = "\n".join(["velody-queue-request-v1", send["method"], send["path"], t, nonce, hashlib.sha256(data).hexdigest()])
+            signed = send.get("signed", True)
+            sign = {"X-Velody-Nonce": nonce, "Content-Length": str(len(data)),
+                    "Authorization": "Velody-Queue " + (hmac.new(key, text.encode(), hashlib.sha256).hexdigest() if signed else "0" * 64)}
+            if signed:
+                sign["X-Velody-Time"] = t
+            send["headers"] = {**send["headers"], **sign}
+            send["body"] = data
+            if send.get("stream"):
+                stream = QueueStream(address, send)
+                got = {"status": stream.status, "headers": stream.headers, "body": stream.body}
+                if stream.status == 200 and stream.headers.get("x-velody-proof") != proof(nonce):
+                    raise Failed(f"step {n}: the stream's headers carry no proof")
+            else:
+                got = answered(address, send, step.get("within", WITHIN) / 1000)
+                if isinstance(got, str):
+                    raise Failed(f"step {n}: got {got}")
+                if signed and got["headers"].get("X-Velody-Proof") != proof(nonce):
+                    raise Failed(f"step {n}: no proof on {got['status']} to {send['method']} {send['path']}")
+            continue
+        if not isinstance(send, dict):
+            raise Broken(f"step {n}: nothing was sent before it")
+        want = fill(step["expect"], known)
+        if not isinstance(want, dict):
+            raise Broken(f"step {n}: the expect is no object")
+        frames = want.get("frames")
+        if frames is not None:
+            if stream is None or stream.status != 200:
+                raise Failed(f"step {n}: expected frames; got no open stream")
+            left, end, kind = list(frames), time.monotonic() + step.get("within", WITHIN) / 1000, "eof"
+            while left and time.monotonic() < end:
+                kind, item = stream.next(max(0.01, end - time.monotonic()))
+                if kind == "data" and matches(fill(left[0], known), item):
+                    left.pop(0)
+                elif kind in ("eof", "bad", "timeout"):
+                    break
+            if left:
+                raise Failed(f"step {n}: expected frames {said(left)}; got {kind}")
+            continue
+        what = f"expected {said(want)} to {send['method']} {send['path']}"
+        if got is None:
+            raise Broken(f"step {n}: nothing was sent before it")
+        for name, field in step.get("save", {}).items():
+            if field.startswith("body.") and isinstance(got["body"], dict) and field[5:] in got["body"]:
+                known[name] = got["body"][field[5:]]
+            elif field in got:
+                known[name] = got[field]
+            else:
+                raise Failed(f"step {n}: save {field}; got {said(got)}")
+        want = {k: v for k, v in want.items() if k not in ("save", "frames", "within", "may")}
+        if not matches(want, got):
+            raise Failed(f"step {n}: {what}; got {said(got)}")
+    if stream:
+        stream.cut()
+
+
+class QueueStream:
+    """The answer to a signed `stream: true` send. `getresponse()` returns when the head is there, the
+    socket's timeout bounds every read and `readline()` gives the lines of the chunked body as they come.
+    Kept here is only the reading of `data:`, `: beat` and `: bye` lines."""
+
+    def __init__(self, address, request):
+        host, port = address.rsplit(":", 1)
+        self.conn = http.client.HTTPConnection(host, int(port), timeout=10)
+        self.conn.connect()  # the socket is taken before the request: http.client lets go of it the moment the answer says `Connection: close`
+        assert self.conn.sock is not None
+        self.sock = self.conn.sock
+        self.conn.request(request["method"], request["path"], body=request["body"], headers=request["headers"])
+        response = self.conn.getresponse()
+        self.status = response.status
+        self.lines = response
+        self.headers = {k.lower(): v.lower() for k, v in response.getheaders()}
+        if self.status == 200:
+            self.body = b""
+        else:  # a refused stream is an ordinary answer: read it whole, give the line back
+            raw = response.read()
+            try:
+                self.body = json.loads(raw) if self.headers.get("content-type", "").startswith("application/json") else raw.decode("latin-1")
+            except ValueError:
+                self.body = raw.decode("latin-1", "replace")
+            self.cut()
+
+    def next(self, timeout):
+        """('data', obj) | ('beat', None) | ('bye', None) | ('eof' | 'timeout' | 'bad', None)."""
+        end = time.monotonic() + timeout
+        while True:
+            self.sock.settimeout(max(0.01, end - time.monotonic()))
+            try:
+                line = self.lines.readline()
+            except (socket.timeout, TimeoutError):
+                return "timeout", None
+            except OSError:
+                return "eof", None
+            if not line:
+                return "eof", None
+            if line.startswith(b"data:"):
+                try:
+                    return "data", json.loads(line[5:].strip())
+                except ValueError:
+                    return "bad", line[:100]
+            if line.startswith(b":"):
+                return ("bye" if b"bye" in line else "beat"), None
+
+    def cut(self):
+        """The end of the line as the other side sees it: the response goes, and under it the socket.
+        The answer said `Connection: close`, so `conn.close()` alone lets go of nothing: the response's
+        file still holds the socket, and the beats of the stream would keep coming."""
+        self.lines.close()
+        self.sock.close()
+
+
 async def play(document, links, address, token, known):
     lines = {name: Link(name, spec, address, token) for name, spec in links.items()}
     for link in lines.values():
@@ -424,13 +574,16 @@ def main():
     parser.add_argument("line")
     parser.add_argument("conversation", type=Path)
     parser.add_argument("--token", default="")
+    parser.add_argument("--known", action="append", default=[], metavar="NAME=VALUE",
+                        help="a fact of the run beside run and address, as a job id or a payload hash")
     args = parser.parse_args()
     name = args.conversation.stem
     try:
         document, links = load(args.conversation)
         if document["line"] != args.line:
             raise Broken(f"{name} is a conversation of {document['line']}")
-        known = {"run": uuid.uuid4().hex[:10], "address": args.address}
+        known = {"run": uuid.uuid4().hex[:10], "address": args.address,
+                 **{k: v for k, _, v in (item.partition("=") for item in args.known)}}
 
         def late(*_):  # whatever hangs, a blocked write or a server without end: the conversation is over
             print(f"FAIL {name} {known.get('at', 'step 0')}: expected the conversation over within {PATIENCE} s; got no end of it", flush=True)
@@ -439,6 +592,8 @@ def main():
         signal.alarm(PATIENCE)
         if args.line == "bridge":
             bridge(document, args.address, known)
+        elif args.line == "queue":
+            queue(document, args.address, known, args.token)
         else:
             asyncio.run(play(document, links, args.address, args.token, known))
     except Failed as failed:
