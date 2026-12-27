@@ -399,6 +399,17 @@ class HappyPathTest(unittest.TestCase):
         self.checks_are((1, "pending"), (1.1, None), (2, "pending"), (2.1, None), (99, "pass"))
         self.assertEqual((self.loop.approve(self._ready_task()).stage, len(self.merges())), ("merged", 1))
 
+    def test_a_wait_ends_when_somebody_else_has_settled_the_pull_request(self):
+        for state, stage in (("MERGED", "merged"), ("CLOSED", "failed")):
+            with self.subTest(state):
+                self.clock.t = 1000.0
+                self.checks_are((99, "pending"))
+                self.runner.on(["gh", "pr", "merge"], (1, "", "not open"))
+                self.runner.on(["gh", "pr", "view"], lambda argv: (0, json.dumps({"state": state if self.clock() > 1100 else "OPEN", "headRefOid": "seen"}), ""))
+                task = self.loop.approve(self._ready_task())
+                self.assertEqual((task.stage, "닫" in task.error), (stage, state == "CLOSED"))
+                self.assertLess(self.clock() - 1000.0, 200)
+
     def test_he_is_told_when_github_says_nothing_of_the_checks_for_ten_minutes(self):
         for until in (0, 1):
             with self.subTest(until):

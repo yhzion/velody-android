@@ -784,7 +784,12 @@ class DevLoop:
         long that takes, as one runner has many before it (GitHub itself ends what has waited for a day); only its silence about them has a limit."""
         deadline = self.now() + self.ci_timeout
         while True:
-            checks, detail = self._ci_checks(task) if self._pr(task)[1] == head else (None, "")
+            state, now = self._pr(task)
+            if state == "MERGED":
+                return None
+            if state == "CLOSED":
+                return "그사이 PR이 닫혀서 적용하지 않았어요."
+            checks, detail = self._ci_checks(task) if now == head else (None, "")
             if checks:
                 failed = [c for c in checks if str(c.get("bucket") or "").lower() in ("fail", "cancel")]
                 if failed:
