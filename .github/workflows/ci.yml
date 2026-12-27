@@ -124,7 +124,7 @@ jobs:
           cargo test --locked
           echo "Queue service took $(($(date +%s) - start))s"
 
-  # Every past failure is put back and has to be stopped again: only where the guards themselves have changed, and on request.
+  # Put past failures back when what stops them or the Rust code beneath them has changed, and on request.
   prove:
     needs: guards
     runs-on: [self-hosted, linux, x64, velody]
@@ -145,8 +145,21 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && git cat-file -e "$BASE^{commit}" 2>/dev/null && git diff --quiet "$BASE" HEAD -- guards backend/tests ruff.toml pyrightconfig.json; then
-            echo "No guard has changed."
+            echo "No Python guard has changed."
             exit 0
           fi
           tools/native/build.sh
           python3 guards/prove.py
+
+      - name: Put the Rust failures back (offline, with no live services)
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && git cat-file -e "$BASE^{commit}" 2>/dev/null && git diff --quiet "$BASE" HEAD -- guards backend/queue backend/native backend/contracts/checker; then
+            echo "No Rust guard or crate has changed."
+            exit 0
+          fi
+          python3 -B guards/prove.py --rust

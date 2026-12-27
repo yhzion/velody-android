@@ -20,6 +20,15 @@ Every line under `Fixed` in `CHANGELOG.md` needs an entry in `guards/incidents/`
 A guard must hold when the code changes: it looks at what he sees, hears or gets, and not at how it is done inside. It waits for what it awaits and never for a time. When the code has moved on and a
 replant is stale, say how the failure would look today; when it cannot happen any more, say `unproven = "..."`.
 
+## What has moved to Rust
+
+Put the Rust `guards` and `replant` under `[incident.rust]` beside the Python ones. While both files are there, CI asks both halves; when the Python file goes, the Rust half carries the entry.
+Name a denied `clippy:<lint>` or `rustc:<lint>`, a compiler error like `rustc:E0308`, an exact `cargo:<crate>::<module>::<test>`, or `check:rust`.
+For a test in `tests/`, put the target before the name: `cargo:velody-queue::running_jobs::a_name`.
+`python3 guards/prove.py --rust [words]` keeps the Cargo build in each copy, with only loopback in its network namespace. Install `unshare` and `ip` and give Cargo the locked dependencies beforehand; the copies never fetch them.
+`--rust --wide` asks only denied lints, `check:rust`, and tests in `guard_*` files or modules; a build that breaks does not count as a failed test.
+`ledger.py --table` counts the Rust half separately. Once there are ten Rust entries, nine out of ten must have a Rust guard too.
+
 ## Where a rule has to be broken
 
 The line says why: `# guard: <rule>: <reason>` for `rules.py`, `# noqa: <rule>  <reason>` for Ruff, `# pyright: ignore[<rule>]  <reason>` for types, `@Suppress`/`tools:ignore` for the app. What the type

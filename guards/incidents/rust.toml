@@ -1,0 +1,46 @@
+[[incident]]
+fixed = "0c928f8"
+cause = "the daily copy copied raw WAL pages, so a published backup remained in WAL mode and needed sidecars even for read-only use (Q10 review 1, finding 2)"
+kind = "silent"
+[incident.rust]
+guards = ["cargo:velody-queue::backup::tests::a_copy_is_vacuum_into_rollback_mode_without_sidecars"]
+[incident.rust.replant]
+file = "backend/queue/src/backup.rs"
+old = '''        let part_text = part.to_str().ok_or_else(|| {
+            DbError::Io(
+                part.clone(),
+                io::Error::new(io::ErrorKind::InvalidInput, "backup path is not UTF-8"),
+            )
+        })?;
+        conn.execute("VACUUM INTO ?1", [part_text])?;'''
+new = '''        let mut dest = Connection::open(&part)?;
+        dest.execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;")?;
+        {
+            use rusqlite::backup::{Backup, StepResult};
+            let backup = Backup::new(conn, &mut dest)?;
+            while !matches!(backup.step(-1)?, StepResult::Done) {}
+        }
+        drop(dest);'''
+
+[[incident]]
+fixed = "a1950a4"
+cause = "the bridge counted a successful child exit while its detached pipe drains were still waiting for EOF, so a grandchild holding the pipes made the probe report success early (bridge review 1A, not blocking)"
+kind = "outside"
+[incident.rust]
+guards = ["clippy:let_underscore_future"]
+[incident.rust.replant]
+file = "backend/native/velody-bridge/src/health.rs"
+old = '        tokio::try_join!(drain(child.0.stdout.take()), drain(child.0.stderr.take()))?;'
+new = '''        let _ = tokio::spawn(drain(child.0.stdout.take()));
+        let _ = tokio::spawn(drain(child.0.stderr.take()));'''
+
+[[incident]]
+fixed = "0c928f8"
+cause = "a pending checkpoint could still truncate WAL on a degraded queue; the repaired checkpoint requires the runner, not just its database path, so it can check the state before writing (Q10 review 1, finding 5)"
+kind = "lost-state"
+[incident.rust]
+guards = ["rustc:E0308"]
+[incident.rust.replant]
+file = "backend/queue/src/keep.rs"
+old = '                match checkpoint(&run) {'
+new = '                match checkpoint(run.db_path()) {'
