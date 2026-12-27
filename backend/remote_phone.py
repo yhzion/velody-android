@@ -23,15 +23,22 @@ _SERIAL_RE = re.compile(r"[A-Za-z0-9][\w.:-]{0,63}", re.A)
 _PACKAGE_RE = re.compile(r"[A-Za-z]\w*(\.\w+)+", re.A)
 _BOUNDS_RE = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
 STANDING = {"VELVET"}  # by the model adb tells: phones he has said no job is to ask him about (#382, his Velvet)
-SHORT = 30  # a button says what it does in a few words; what is longer is something to read, a message for instance
-# What is hard to take back.
+SHORT = 40  # a button says what it does in a few words; what is longer is something to read, a message for instance, unless it is named a button
+# What is hard to take back, and other words for it.
 _RISKY_RE = re.compile(
-    r"보내|보냄|전송|발송|통화|전화(?!번호)|발신|수신(?!함|자)|받기|걸기|삭제|지우|지움|제거|휴지통|비우기|초기화|결제|구매|구입|주문|송금|이체|충전|게시(?!판)|올리기|설치|탈퇴|해지|로그아웃|차단|나가기|참여|수락|승인|동의|신청|제출|예약"
-    r"|\b(?:send|submit|call|dial|answer|accept|delete|remove|trash|discard|erase|clear|wipe|reset|pay|buy|purchase|order|checkout|check out|transfer|post|publish|install|uninstall|sign ?out|log ?out|block|leave|join|agree|confirm|reserve|subscribe|unsubscribe)\b",
+    r"보내|보냄|보낼|전송|발송|전달|공유|업로드|통화|전화(?!번호)|발신|수신(?!함|자)|받기|걸기|삭제|지우|지울|지움|제거|휴지통|비우기|초기화|결제|결재|지불|납부|구매|구입|주문|구독|송금|입금|출금|이체|충전|기부|후원"
+    r"|게시(?!판)|올리기|설치|탈퇴|해지|로그아웃|차단|나가기|참여|수락|승인|동의|신청|제출|예약"
+    r"|\b(?:send(?:ing)?|submit(?:ting)?|share|sharing|forward(?:ing)?|upload(?:ing)?|call(?:ing)?|dial(?:l?ing)?|answer(?:ing)?|accept(?:ing)?|delet(?:e|ing)|remov(?:e|ing)|trash|discard(?:ing)?|eras(?:e|ing)|clear(?:ing)?|wip(?:e|ing)|reset(?:ting)?"
+    r"|pay(?:ing|ments?)?|buy(?:ing)?|purchas(?:e|ing)|order(?:ing)?|check(?:ing)? ?out|transfer(?:ring)?|withdraw(?:al|ing)?|deposit(?:ing)?|donat(?:e|ing)|(?:un)?subscrib(?:e|ing)|cancel (?:subscription|membership|booking|plan|order|reservation)"
+    r"|post(?:ing)?|publish(?:ing)?|(?:un)?install(?:ing)?|sign(?:ing)? ?(?:out|up)|log(?:ging)? ?out|block(?:ing)?|leav(?:e|ing)|join(?:ing)?|agree(?:ing)?|confirm(?:ing)?|reserv(?:e|ing))\b",
     re.I,
 )
-_YES_RE = re.compile(r"확인|예|네|허용|계속|ok|okay|yes|allow|continue", re.I)  # the yes of a box that asks: what it does stands above it, not on it
-_RINGING_RE = re.compile(r"incallui|telecom|\banswer\b|\bdecline\b|incoming|swipe up|전화 받기|통화 받기|거절|수신 (?:전화|통화)|밀어서", re.I)  # where a swipe may answer a call, in the app's name or in what stands there
+# The yes of a box that asks: what it does stands above it, not on it.
+_YES_RE = re.compile(r"(?:확인|계속|허용|진행|계속 ?진행)(?:하기|합니다)?|예|네|ok|okay|yes|allow|continue|proceed", re.I)
+# A way out or about, which the title beside it does not name.
+_WAY_RE = re.compile(r"back|navigate up|close|more(?: options)?|menu|open navigation drawer|search(?: \w+)?|뒤로(?: 가기)?|위로(?: 이동)?|닫기|(?:옵션 )?더보기|메뉴|검색", re.I)
+# Where a swipe may answer a call, in the app's name or in what stands there.
+_RINGING_RE = re.compile(r"incallui|telecom|\banswer\b|\baccept\b|\bdecline\b|incoming|swipe up|(?:전화|통화)(?:를)? 받|거절|수신 (?:전화|통화)|밀어서|밀면", re.I)
 
 
 def adb(*args: str) -> bytes:
@@ -141,13 +148,31 @@ def _typed(root: ET.Element) -> list[str]:
 
 
 def _risky(nodes: list[ET.Element]) -> bool:
+    """Whether what is pressed, the first of ``nodes``, or something in it says that it is hard to take back."""
+    button = (nodes[0].get("class") or "").endswith("Button")
     for node in nodes:
-        if any(len(word) <= SHORT and (_RISKY_RE.search(word) or _YES_RE.fullmatch(word.strip())) for word in _words(node)):
+        if any((button or len(word) <= SHORT) and (_RISKY_RE.search(word) or _YES_RE.fullmatch(word.strip())) for word in _words(node)):
             return True
         name = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", (node.get("resource-id") or "").rsplit("/", 1)[-1]).replace("_", " ")  # an icon may say it only here
         if _RISKY_RE.search(name):
             return True
     return False
+
+
+def _near(at: tuple[int, int, int, int], to: tuple[int, int, int, int]) -> bool:
+    """In one row or column, with no more than half of ``at`` between them."""
+    across, down = max(to[0] - at[2], at[0] - to[2]), max(to[1] - at[3], at[1] - to[3])
+    return down < 0 and across <= (at[2] - at[0]) // 2 or across < 0 and down <= (at[3] - at[1]) // 2
+
+
+def _beside(nodes: list[ET.Element], pressed: ET.Element) -> list[ET.Element]:
+    """The words right beside a picture that is pressed, which name it: not those of another thing that takes a touch."""
+    inside = set(pressed.iter("node"))
+    if any(node.get("text") or any(_WAY_RE.fullmatch(word.strip()) for word in _words(node)) for node in inside):
+        return []
+    others = {one for node in nodes if _touched(node) and node not in inside and pressed not in node.iter("node") for one in node.iter("node")}
+    at = _box(pressed)
+    return [node for node in nodes if node.get("text") and not _field(node) and node not in others and _near(at, _box(node))]
 
 
 def judge(serial: str, one: dict) -> dict:
@@ -182,7 +207,9 @@ def judge(serial: str, one: dict) -> dict:
     pressed = min([at for at in under if _touched(at[1])] or under, key=area)[1]
     inside = list(pressed.iter("node"))
     words = [word for node in inside for word in _words(node)]
-    ask = not _field(pressed) and (not words or _risky(inside))  # a touch of a field only puts the cursor there, whatever it is called
+    named = [node for node in _beside(nodes, pressed) if _risky([node])]
+    ask = not _field(pressed) and (not words or bool(named) or _risky(inside))  # a touch of a field only puts the cursor there, whatever it is called
+    words += [word for node in named for word in _words(node)]
     return seen | {"ask": ask, "label": " · ".join(_shown(line(word, 40) for word in words)[:3]), "bounds": pressed.get("bounds") or ""}
 
 

@@ -556,6 +556,36 @@ class PhoneTest(BoxCase):
         self.shows = a_screen(element(button, password="true", focused="true", kind="android.widget.EditText"))
         self.assertTrue(remote_phone.judge(PHONE, {"do": "text", "text": "1234"})["ask"], "a number that pays goes off by itself")
 
+    def test_other_words_for_what_is_hard_to_take_back_are_asked_about_too(self):
+        button, tap = "[0,0][100,100]", {"do": "tap", "x": 10, "y": 10}
+        for label in ("확인하기", "계속하기", "계속 진행", "Proceed", "Sending", "Deleting", "Paying", "Make payment", "Make a payment", "Complete payment", "구독하기", "입금하기", "출금하기", "지불하기", "공유하기", "전달하기",
+                      "Share", "Forward", "Sign up", "Cancel subscription", "선택한 상품 세 개의 값을 지금 등록한 카드로 결제하고 주문합니다", "고른 사진 열두 장을 이 대화방에 있는 모든 사람에게 공유합니다"):
+            self.shows = a_screen(element(button, desc=label))
+            self.assertTrue(remote_phone.judge(PHONE, tap)["ask"], label)
+        self.shows = a_screen(element(button, "지금 이 상품을 장바구니에 담긴 다른 상품들과 함께 한 번에 결제하고 배송을 요청합니다", kind="android.widget.Button"))
+        self.assertTrue(remote_phone.judge(PHONE, tap)["ask"], "a button is a button, however much it says")
+        for label in ("취소", "Cancel", "공지", "확인한 메일"):
+            self.shows = a_screen(element(button, desc=label))
+            self.assertFalse(remote_phone.judge(PHONE, tap)["ask"], label)
+
+    def test_a_word_beside_an_icon_names_it(self):
+        icon, tap = "[0,0][100,100]", {"do": "tap", "x": 10, "y": 10}
+        for name, shows, asks in (
+            ("a word to the right", a_screen(element(icon, desc="아이콘"), element("[100,0][500,100]", "삭제", click=False)), True),
+            ("a word below", a_screen(element(icon, desc="아이콘"), element("[0,100][100,140]", "보내기", click=False)), True),
+            ("a word in the same row that takes the touch", a_screen(element("[0,0][1000,100]", inside=element(icon, desc="아이콘") + element("[100,0][500,100]", "삭제", click=False))), True),
+            ("a word far off", a_screen(element(icon, desc="아이콘"), element("[600,0][900,100]", "삭제", click=False)), False),
+            ("another button's word", a_screen(element(icon, desc="아이콘"), element("[100,0][500,100]", inside=element("[100,0][500,100]", "삭제", click=False))), False),
+            ("the way back beside a title", a_screen(element(icon, desc="Navigate up"), element("[100,0][500,100]", "통화 기록", click=False)), False),
+        ):
+            self.shows = shows
+            self.assertEqual(remote_phone.judge(PHONE, tap)["ask"], asks, name)
+
+    def test_a_swipe_that_may_answer_a_call_is_asked_about(self):
+        for words in (("Accept",), ("화면을 밀면 통화를 받습니다",), ("Accept", "화면을 밀면 통화를 받습니다")):
+            self.shows = a_screen(*(element(f"[0,{n * 100}][900,{n * 100 + 90}]", word, click=False) for n, word in enumerate(words)), package="com.android.dialer")
+            self.assertTrue(remote_phone.judge(PHONE, {"do": "scroll", "direction": "down"})["ask"], words)
+
     def test_a_press_of_his_is_for_the_screen_he_was_asked_about(self):
         self.phone()
         typed = lambda words: a_screen(element("[0,200][900,300]", words, kind="android.widget.EditText"), element("[0,0][100,100]", desc="보내기"))
