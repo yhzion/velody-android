@@ -365,19 +365,67 @@ class HappyPathTest(unittest.TestCase):
         self.assertFalse(any(a[:3] == ["gh", "pr", "merge"] for a in self.runner.args()))
         self.assertIn("Backend unit tests", self.loop.speech(task))
 
-    def test_approve_gives_up_after_ten_minutes_of_pending_checks(self):
-        task = self._ready_task()
-        self.runner.on(["gh", "pr", "checks"], (8, json.dumps([
-            {"name": "Android unit tests and debug build", "bucket": "pending", "workflow": "CI"},
-        ]), ""))
-        self.runner.on(["gh", "pr", "merge"], (0, "", ""))
+    def checks_are(self, *spans):
+        """What GitHub says of the checks as time goes by: pairs of an hour until which it says it, and the bucket (None: it says nothing of them)."""
+        def said(argv):
+            hours = (self.clock() - 1000.0) / 3600
+            bucket = next((bucket for until, bucket in spans if hours < until), spans[-1][1])
+            return (1, "", "no checks reported") if bucket is None else (0, json.dumps([{"name": "test", "bucket": bucket, "workflow": "CI"}]), "")
 
-        task = self.loop.approve(task)
-        self.assertEqual(task.stage, "failed")
-        self.assertIn("10분", task.error)
-        self.assertIn("Android unit tests and debug build", task.error)
-        self.assertFalse(any(a[:3] == ["gh", "pr", "merge"] for a in self.runner.args()))
-        self.assertEqual(self.clock() - 1000.0, 600.0)
+        self.runner.on(["gh", "pr", "checks"], said)
+        self.runner.on(["gh", "pr", "merge"], (0, "", ""))
+        self.runner.on(["git", "-C", str(self.checkout), "show"], (0, GRADLE, ""))
+        self.runner.on(["git", "-C", str(self.checkout), "rev-parse"], (0, "deadbeef\n", ""))
+
+    def merges(self):
+        return [a for a in self.runner.args() if a[:3] == ["gh", "pr", "merge"]]
+
+    def test_checks_that_stand_behind_others_are_waited_for(self):
+        """2026-12-27, 13:33: he had pressed apply, one runner had others before it, and after ten minutes that was told as a failure."""
+        self.checks_are((5, "pending"), (99, "pass"))
+        self.assertEqual((self.loop.approve(self._ready_task()).stage, len(self.merges())), ("merged", 1))
+        self.assertAlmostEqual((self.clock() - 1000.0) / 3600, 5, places=1)
+
+    def test_checks_that_fail_late_take_it_back_to_its_implementer_and_nothing_is_merged(self):
+        for bucket in ("fail", "cancel"):
+            with self.subTest(bucket):
+                self.clock.t = 1000.0
+                self.checks_are((3, "pending"), (99, bucket))
+                task = self.loop.approve(self._ready_task())
+                self.assertEqual((task.stage, self.merges()), ("implementing", []))
+                self.assertIn("CI 검사가 실패했어요: test", (Path(task.worktree) / ".velody-followup.md").read_text())
+
+    def test_a_moment_without_an_answer_does_not_end_a_long_wait(self):
+        self.checks_are((1, "pending"), (1.1, None), (2, "pending"), (2.1, None), (99, "pass"))
+        self.assertEqual((self.loop.approve(self._ready_task()).stage, len(self.merges())), ("merged", 1))
+
+    def test_a_wait_ends_when_somebody_else_has_settled_the_pull_request(self):
+        for state, stage in (("MERGED", "merged"), ("CLOSED", "failed")):
+            with self.subTest(state):
+                self.clock.t = 1000.0
+                self.checks_are((99, "pending"))
+                self.runner.on(["gh", "pr", "merge"], (1, "", "not open"))
+                self.runner.on(["gh", "pr", "view"], lambda argv: (0, json.dumps({"state": state if self.clock() > 1100 else "OPEN", "headRefOid": "seen"}), ""))
+                task = self.loop.approve(self._ready_task())
+                self.assertEqual((task.stage, "닫" in task.error), (stage, state == "CLOSED"))
+                self.assertLess(self.clock() - 1000.0, 200)
+
+    def test_he_is_told_the_truth_when_something_new_was_pushed_meanwhile(self):
+        self.checks_are((99, "pending"))
+        self.runner.on(["gh", "pr", "view"], lambda argv: (0, json.dumps({"state": "OPEN", "headRefOid": "seen" if self.clock() < 1100 else "newer"}), ""))
+        task = self.loop.approve(self._ready_task())
+        self.assertEqual((task.stage, self.merges()), ("failed", []))
+        self.assertIn("새로 올라온", task.error)
+
+    def test_he_is_told_when_github_says_nothing_of_the_checks_for_ten_minutes(self):
+        for until in (0, 1):
+            with self.subTest(until):
+                self.clock.t = 1000.0
+                self.checks_are((until, "pending"), (99, None))
+                task = self.loop.approve(self._ready_task())
+                self.assertEqual((task.stage, self.merges()), ("failed", []))
+                self.assertIn("10분", task.error)
+                self.assertAlmostEqual(self.clock() - 1000.0, until * 3600 + 600, delta=20)
 
     def test_approve_ignores_non_github_actions_bot_checks(self):
         task = self._ready_task()
