@@ -145,6 +145,7 @@ def install():
         return
     import protocol
     import stage_link
+    import test_stage_sandbox  # noqa: F401 (first: the stage gets an empty home and not the live one)
     import voice_gateway
     import director
     import server

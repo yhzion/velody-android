@@ -10,9 +10,11 @@ from unittest import mock
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(BACKEND), str(BACKEND / "stage")]
 
+import test_stage_sandbox  # noqa: F401 (first: the stage gets an empty home and not the live one)
 import cards
 import finder
 from support_store import Store
+from waits import settled
 
 PHOTOS = [{"key": "a.jpg", "of": "가", "source": "위키백과"}, {"key": "b.jpg", "of": "나", "source": "Commons"}]
 SUPPORT_STATE = {"on": True, "listening": False, "situation": "", "label": "", "hint": "", "record": "",
@@ -251,7 +253,7 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
 
         with mock.patch.object(cards.lookup, "look_up", look_up), mock.patch.object(cards.models, "complete", return_value=answer):
             putting = asyncio.ensure_future(self.table.put(card, "m"))
-            await asyncio.sleep(0.05)
+            await settled(0.05)
             await self.table.touched(self.phone.pages[0], {"type": "card", "id": "c", "do": "away"})
             await putting
         self.assertEqual(len(self.phone.pages[0].got), 1)

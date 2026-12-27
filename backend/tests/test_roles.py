@@ -134,7 +134,7 @@ class CallRoleTest(unittest.TestCase):
             ["datamaker/bunker-flash", "local/dmvm-flash"],
         )
         url, payload, headers, timeout = calls[0]
-        self.assertEqual(url, "http://127.0.0.1:10100/v1/chat/completions")
+        self.assertEqual(url, model_choice.CHAT_URL)
         self.assertEqual(headers["Authorization"], "Bearer opencodex-loopback")
         self.assertEqual(headers["Content-Type"], "application/json")
         self.assertEqual(payload["messages"], input_messages)
@@ -312,7 +312,7 @@ class CallRoleTest(unittest.TestCase):
             result = roles.call_role("mind", [{"role": "user", "content": "hi"}])
         self.assertEqual(result.text, "hello")
         self.assertEqual(result.model, "datamaker/bunker-flash")
-        self.assertEqual(captured["url"], "http://127.0.0.1:10100/v1/chat/completions")
+        self.assertEqual(captured["url"], model_choice.CHAT_URL)
         self.assertEqual(captured["headers"]["authorization"], "Bearer opencodex-loopback")
         self.assertEqual(captured["headers"]["content-type"], "application/json")
         self.assertEqual(captured["payload"]["model"], "datamaker/bunker-flash")

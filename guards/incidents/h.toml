@@ -105,3 +105,76 @@ guards = ["test:test_dev_without_phone.WithoutPhoneTest.test_a_telling_that_wait
 file = "backend/actions.py"
 old = """                        self.spawn(self.announce_dev(self._his_phone(), task))"""
 new = """                        await self.announce_dev(self._his_phone(), task)"""
+
+[[incident]]
+fixed = "1.2.45"
+says = "검사가 밀려 늦어져도"
+cause = "an approved change waited ten minutes for its checks, whatever they were doing; one runner had others before it, and what was only late was told as a failure"
+kind = "outside"
+guards = ["test:test_dev_loop.HappyPathTest.test_checks_that_stand_behind_others_are_waited_for", "test:test_dev_loop.HappyPathTest.test_a_moment_without_an_answer_does_not_end_a_long_wait"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = """                deadline = self.now() + self.ci_timeout
+            elif"""
+new = """            if checks and self.now() < deadline:
+                pass
+            elif"""
+
+[[incident]]
+fixed = "1.2.45"
+says = "진행 중인 작업과 각 작업의 상태가"
+cause = "the sign that counts the work on the app had nothing that a press would do, and so the page drew it as plain text and no button"
+kind = "layout"
+guards = ["test:test_coordinator.PlaceTest.test_work_is_read_only_and_tracks_the_count_until_dismissed"]
+[incident.replant]
+file = "backend/actions.py"
+old = """"s": "run", "p": False, "do": "dev_work"})"""
+new = """"s": "run", "p": False})"""
+
+[[incident]]
+fixed = "1.2.45"
+says = "예전 크기로 남고 벨로디가"
+cause = "a picture over the whole stage was fitted once, as words are, into a wrapper of a fixed size; when the screen turned only the rest was laid out anew, and she was not asked to give way to what lay there then"
+kind = "layout"
+guards = ["test:test_stage_rotation.RotationTest.test_full_photo_does_not_use_fixed_size_text_fit", "test:test_stage_rotation.RotationTest.test_rotation_checks_occupied_places_after_layout"]
+[[incident.replant]]
+file = "backend/stage/web/stage.js"
+old = "    const world = b.full && this.backdrop;"
+new = "    const world = false;"
+[[incident.replant]]
+file = "backend/stage/web/stage.js"
+old = "    } else if (v === base && cues.size) giveWay();"
+new = "    } else if (v === base && false) giveWay();"
+
+[[incident]]
+fixed = "1.2.48"
+says = "커밋하지 않은 작업이 있으면"
+cause = "a session began to work in the live checkout while deploy/roll.py waited for quiet: the merge was refused at the end, although waiting a little longer was all it took"
+kind = "order"
+guards = ["test:test_roll.SomebodyWorksThereTest.test_it_moves_the_folder_when_the_work_is_gone", "test:test_roll.SomebodyWorksThereTest.test_work_that_stays_is_left_as_it_is_and_named", "test:test_roll.SomebodyWorksThereTest.test_work_that_arrives_just_before_the_move_is_waited_for", "test:test_roll.SomebodyWorksThereTest.test_staged_work_is_not_lost_to_a_folder_that_looks_new"]
+[incident.replant]
+file = "deploy/roll.py"
+old = """    if files := in_the_way(new)[0]:"""
+new = """    if files := []:"""
+
+[[incident]]
+fixed = "1.2.49"
+says = "새 버전 번호를 고장 기록에는"
+cause = "bringing main into a pull request gave its lines of the changelog the next version, and left its entries in guards/incidents under the old one: the ledger found neither"
+kind = "release"
+guards = ["test:test_pr_refresh.RefreshTest.test_what_it_added_to_the_ledger_of_failures_gets_the_new_version_too"]
+[incident.replant]
+file = "backend/pr_refresh.py"
+old = """f'fixed = "{version}"', part"""
+new = """f'fixed = "{was}"', part"""
+
+[[incident]]
+fixed = "1.2.49"
+says = "시험이 벨로디의 그림을 지우거나"
+cause = "test modules that had bound the stage to the real home came before the sandbox in one process, and a test that clears up behind itself emptied the live pictures"
+kind = "outside"
+guards = ["test:test_apart.ApartTest.test_nothing_can_be_changed_in_the_live_data", "test:test_apart.ApartTest.test_no_live_service_is_there_and_one_of_the_tests_own_is"]
+[incident.replant]
+file = "backend/tests/apart.py"
+old = """    raise kind(f"apart.py: a test {what}")"""
+new = """    return None"""
