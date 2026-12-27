@@ -246,6 +246,7 @@ fn open_inner(db_path: &Path, backups_dir: &Path, create: bool) -> Result<Connec
     }
     let mut conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
+    conn.execute_batch("PRAGMA secure_delete = ON;")?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     if len > 0 {
         version = one(&conn, "PRAGMA user_version")?;
@@ -309,7 +310,8 @@ pub fn open(path: &Path) -> Result<Connection, DbError> {
 
 fn apply_pragmas(conn: &Connection) -> Result<(), DbError> {
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
+        "PRAGMA secure_delete = ON;
+         PRAGMA journal_mode = WAL;
          PRAGMA synchronous = FULL;
          PRAGMA foreign_keys = ON;
          PRAGMA wal_autocheckpoint = 1000;
@@ -387,45 +389,7 @@ fn write_boot_id(conn: &Connection) -> Result<(), DbError> {
 /// The backup before a migration: `VACUUM INTO` a private `.part`, synced, then renamed to
 /// a name that is free and the folder synced. A leftover `.part` is discarded first.
 fn backup_before_migration(conn: &Connection, backups_dir: &Path) -> Result<(), DbError> {
-    for entry in fs::read_dir(backups_dir).at(backups_dir)?.flatten() {
-        let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "part") {
-            let _ = fs::remove_file(&path);
-        }
-    }
-    let stamp: String = one(conn, "SELECT strftime('%Y%m%d-%H%M%S', 'now')")?;
-    let stem = format!("pre-migration-{stamp}");
-    let part = backups_dir.join(format!("{stem}.db.part"));
-    let name = |n: usize| {
-        backups_dir.join(if n == 0 {
-            format!("{stem}.db")
-        } else {
-            format!("{stem}-{n}.db")
-        })
-    };
-    let copied = (|| -> Result<(), DbError> {
-        drop(open_private(&part, true)?);
-        conn.execute(
-            &format!(
-                "VACUUM INTO '{}'",
-                part.display().to_string().replace('\'', "''")
-            ),
-            [],
-        )?;
-        open_private(&part, false)?.sync_all().at(&part)?;
-        let dest = (0..1000)
-            .map(name)
-            .find(|dest| dest.try_exists().is_ok_and(|exists| !exists))
-            .ok_or_else(|| DbError::NoBackupName(backups_dir.to_owned()))?;
-        fs::rename(&part, &dest).at(&part)?;
-        let dir = File::open(backups_dir).at(backups_dir)?;
-        dir.sync_all().at(backups_dir)?;
-        Ok(())
-    })();
-    if copied.is_err() {
-        let _ = fs::remove_file(&part);
-    }
-    copied
+    crate::backup::pre_migration(conn, backups_dir)
 }
 
 impl Database {
@@ -465,7 +429,7 @@ fn ensure_dir(path: &Path) -> Result<(), DbError> {
 
 /// Open a file without following a symlink and make it 0600; with `create` a missing file
 /// is made empty.
-fn open_private(path: &Path, create: bool) -> Result<File, DbError> {
+pub(crate) fn open_private(path: &Path, create: bool) -> Result<File, DbError> {
     let mut options = OpenOptions::new();
     options.read(true).write(create).create(create);
     options.mode(0o600).custom_flags(O_NOFOLLOW);

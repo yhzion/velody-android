@@ -116,7 +116,7 @@ impl Runner {
 
     /// A change is news (9.4): every reader looks at the file again. The scheduler's own
     /// events tell the readers alone.
-    fn tell(&self) {
+    pub(crate) fn tell(&self) {
         self.news.send_modify(|count| *count += 1);
     }
 
@@ -166,6 +166,30 @@ impl Runner {
 
     pub(crate) fn degraded(&self) -> bool {
         self.database().ready().is_none()
+    }
+
+    pub(crate) fn db_path(&self) -> &std::path::Path {
+        &self.db_path
+    }
+
+    pub(crate) fn backups_dir(&self) -> &std::path::Path {
+        &self.backups_dir
+    }
+
+    /// Maintenance work: a failure is logged by the caller and retried, never degrading
+    /// the service (9.4, 10).
+    pub(crate) fn with_maintenance<T>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut db = self.database();
+        if self.stopping() {
+            return Err(Error::Refused("stopping"));
+        }
+        match &mut *db {
+            Database::Ready(conn) => work(conn),
+            Database::Degraded { reason, .. } => Err(Error::Degraded(*reason)),
+        }
     }
 
     /// The database is given up (4.6).
@@ -295,6 +319,8 @@ pub fn serve(run: Arc<Runner>) {
     );
     // `serve` is called once for a runner.
     let _ = run.watcher.set(watcher);
+    let upkeep = Arc::clone(&run);
+    std::thread::spawn(move || crate::keep::upkeep(upkeep));
     tokio::spawn(passes(run));
 }
 
@@ -472,6 +498,8 @@ fn runner_for_test(tag: &str, workers: bool) -> (Arc<Runner>, crate::test_suppor
             timeout_stop: 1,
             stray_every: long * 2,
             disk_recheck: long,
+            sweep_every: Duration::from_secs(300),
+            backup_check: Duration::from_secs(3600),
         },
         prepare_full: false,
         test_config: None,

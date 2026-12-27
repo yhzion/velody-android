@@ -1,11 +1,13 @@
 #![forbid(unsafe_code)]
 
 pub mod auth;
+pub mod backup;
 pub mod config;
 pub mod db;
 pub mod degraded;
 pub mod helpers;
 mod http;
+mod keep;
 mod launch;
 pub mod sched;
 pub mod server;
