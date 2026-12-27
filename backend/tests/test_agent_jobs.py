@@ -439,7 +439,7 @@ class HandOverTest(JobsCase, ActionsCase):
             self.assertEqual(a.stage.of("queue")[-1][1], running, "and once its turn has come: running")
             for task in list(a._background):
                 task.cancel()
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             return mail
 
         mail = run(flow())
@@ -657,7 +657,7 @@ class EntrustedTest(ActionsCase):
                         break
                     await asyncio.sleep(0.01)
                 await self.press(session, answer)
-                await asyncio.sleep(0.05)  # what he agreed to is being done
+                await settled(0.05)  # what he agreed to is being done
                 agent.running = False
                 for _ in range(200):
                     if agent.jobs[0].told:
@@ -971,7 +971,7 @@ class EntrustedTest(ActionsCase):
 
         async def flow():
             await self.say(a, session, "새 메일 알려 줘")
-            await asyncio.sleep(0.1)
+            await settled(0.1)
 
         run(flow())
         self.assertEqual((agent.jobs[0].told, session.questions), (True, []))
@@ -1053,7 +1053,7 @@ class EntrustedTest(ActionsCase):
 
         async def flow():
             await self.say(a, session, "설정 파일 읽어 줘")
-            await asyncio.sleep(0.1)
+            await settled(0.1)
 
         run(flow())
         self.assertNotIn("hunter2", str(a.roles.minds) + str(a.stage.sent) + str(session.context.get("research")))
@@ -1139,7 +1139,7 @@ class EntrustedTest(ActionsCase):
                                                                 "tablet": [{"id": "j1", "t": "다른 폰의 일", "s": "run", "p": False}]},
                              "each phone is told what runs and what waits for its turn there, and nothing of another phone")
             agent.running = False
-            await asyncio.sleep(0.1)
+            await settled(0.1)
 
         with mock.patch.object(actions, "JOB_LOOK_S", 0.01):
             run(flow())

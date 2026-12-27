@@ -16,6 +16,7 @@ import actions
 import teaching
 from test_actions import FakeAgent
 from test_gateway_faults import FRAME_SAMPLES, SAMPLE_RATE, FaultCase, f32_to_pcm16, tone
+from waits import settled
 
 ORDER, FINAL = "빌드 탭에 테스트 돌리라고 해", "빌드 탭에 로그 지우라고 해"
 
@@ -112,7 +113,7 @@ class QuestionFirstTest(FaultCase):
         other = asyncio.create_task(self.actions.tell(session, "내일은 오후에 비가 와요."))
         await self.until(lambda: phone.voice_s > 0.4)
         self.puts(session, ORDER)
-        await asyncio.sleep(0.3)
+        await settled(0.3)
         self.assertEqual(self.up(phone), [], "it waits until she has her voice for it")
         await self.says(phone, "응")
         await other
@@ -160,7 +161,7 @@ class QuestionFirstTest(FaultCase):
         phone, session = await self.asked(ORDER)
         await self.until(lambda: not self.actions.floor(session).locked())
         await self.says(phone, "해")
-        await asyncio.sleep(0.5)
+        await settled(0.5)
         self.assertEqual((self.done, session.question and session.question.text, len(phone.said())), ([], put(ORDER), 1))
 
     async def test_a_late_second_touch_does_not_approve_the_next_order(self):
