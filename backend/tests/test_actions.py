@@ -1961,7 +1961,8 @@ class BareOrderTest(ActionsCase):
         wish = "화면 글씨를 키워 줘"
         for words in ("화면 글씨를 키워 주지 마", "화면 글씨를 키워 줘, 근데 괜찮을까?", "화면 글씨를 키워 줘 말고", "화면 글씨를 키워 줄 수 있어",
                       "화면 글씨를 키워 줘, 아니 필요 없겠다", "화면 글씨를 키워 줘 말고, 다른 것 해 줘", "화면 글씨를 키워 줘, 근데 해도 될지 모르겠어",
-                      "화면 글씨를 키워 줘, 취소", "화면 글씨를 키워 줘. 아니야 됐어", "화면 글씨를 키워 줘, 나중에", "화면 글씨를 키우는 거 취소해"):
+                      "화면 글씨를 키워 줘, 취소", "화면 글씨를 키워 줘. 아니야 됐어", "화면 글씨를 키워 줘, 나중에", "화면 글씨를 키우는 거 취소해",
+                      "화면 글씨를 키워 줘 취소", "화면 글씨를 키워 줘 나중에", "화면 글씨를 키워 줘, 내일 나중에", "화면 글씨를 키워 줘. 다음에 다시", "나중에 화면 글씨를 키워 줘"):
             a, session, gone = self.answered(words, wish, "dev", [])
             run(self.say(a, session, words))
             self.assertEqual(gone(), [], words)
@@ -1973,7 +1974,8 @@ class BareOrderTest(ActionsCase):
 
     def test_two_orders_in_one_breath_do_not_go_to_the_implementer_unasked(self):
         """The second may not be meant for the app at all, and its implementer works on this computer."""
-        for words in ("화면 글씨 키워 줘, 그리고 다운로드 폴더 지워", "화면 글씨 키워 줘. 다운로드 폴더 비워 줘"):
+        for words in ("화면 글씨 키워 줘, 그리고 다운로드 폴더 지워", "화면 글씨 키워 줘. 다운로드 폴더 비워 줘", "화면 글씨 키워 줘 다운로드 폴더 지워",
+                      "보관함 만들어 줘 하고 음악 꺼 줘", "앱에 보관함 만들어 줘 음악 꺼 줘"):
             a, session, gone = self.answered(words, words, "dev", [])
             run(self.say(a, session, words))
             self.assertEqual((gone(), bool(session.question)), ([], True), words)

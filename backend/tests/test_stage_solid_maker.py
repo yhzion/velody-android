@@ -306,11 +306,12 @@ class AskedTest(StageTest):
 
     def test_a_wish_for_3d_that_he_takes_back_makes_nothing(self) -> None:
         shown = {"materials": [self.PHOTO], "on_screen": [self.PHOTO["key"]]}
-        for ask in ("이거 3D로 하지 마", "이거 3D로 보여주지 마", "3D로 보여주지 말고 사진으로 보여 줘", "3D 모델 말고 사진으로 보여 줘"):
+        for ask in ("이거 3D로 하지 마", "이거 3D로 보여주지 마", "3D로 보여주지 말고 사진으로 보여 줘", "3D 모델 말고 사진으로 보여 줘", "이거 3D로 보여줘, 하지 마",
+                    "이거 3D로 보여줘 말고 사진으로 보여 줘", "이거 3D로 보여 줘 아니야 됐어", "이거 3D로 보여 줘. 취소"):
             for self.plan in (self.see, {"follows": True, "nothing": True}):
                 self.look(ask, shown)
                 self.assertEqual(self.ordered, [], ask)
-        for ask in ("이거 말고 에어 조던 1을 3D로 보여 줘", "이거 3D로 보여 줘, 글자는 넣지 마", "이거 3D로 보여 줘 설명은 하지 말고"):
+        for ask in ("이거 말고 에어 조던 1을 3D로 보여 줘", "이거 3D로 보여 줘, 글자는 넣지 마", "이거 3D로 보여 줘 설명은 하지 말고", "이거 3D로 보여 주고 글자는 넣지 마"):
             self.plan = self.see
             self.look(ask, shown)
             self.assertEqual(self.ordered, [self.PHOTO["key"]], ask)

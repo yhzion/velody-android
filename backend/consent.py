@@ -290,18 +290,26 @@ def wonders(words: str) -> bool:
 
 
 _HELD_BACK_RE = re.compile(r"(?:지\s?마(?:라|세요|요)?|필요\s?없(?:어요?|는데|겠다)|[줘래]\s*말고|수\s?있(?:어|나|니|어요|나요)|모르겠(?:어요?|네|다)|취소\s?해(?:\s?줘|\s?주세요)?)[\s.,!?]*$")
-_LATER_RE = re.compile(r"(?:그건\s*)?(?:나중|다음)에(?:\s*(?:할게|하자|할래|해|해\s?줘))?요?[\s.,!?]*")
-_ORDER_RE = re.compile(r"(?:줘요?|주세요|줄래|[가-힣]*(?:지워|비워|없애|꺼|켜|돌려|보내|열어|닫아|옮겨|바꿔|해|해라|해봐))[\s.,!?]*$")
+_LATER_RE = re.compile(r"(?:^|\s)(?:내일|이따가?|나중에|다음에)(?:\s*(?:다시|할게|하자|할래|해|해\s?줘))?요?[\s.,!?]*$")
+_NOT_NOW_RE = re.compile(r"\s*(?:나중에|다음에|이따가?)\s+([가-힣]+)")
+_PLEASE_RE = re.compile(r"[가-힣]*(?:줘요?|주세요|줄래요?)")
+_DO_IT_RE = re.compile(r"[가-힣]*(?:지워|비워|없애|꺼|켜|돌려|보내|열어|닫아|옮겨|바꿔|해|해라|해봐)")
+_TAIL_NO_RE = re.compile(r"(?:줘요?|주세요)[\s.,!?]+(?:아니\S*\s*)?(?:취소\S*|됐어\S*|하지\s*마\S*|그만\S*|싫어\S*)[\s.,!?]*$")  # nobody writes a comma for him
 
 
 def held_back(words: str) -> bool:
     """Whether he takes a wish back, puts it off or weighs it, in any part of what he says: "하지 마", "취소", "나중에", "근데 괜찮을까", "할 수 있어"."""
-    return words.rstrip(" .,!?").endswith("말고") or any(wonders(part) or _HELD_BACK_RE.search(part) or refuses(part) or _LATER_RE.fullmatch(part) for part in [words, *parts(words)])
+    put_off = _NOT_NOW_RE.match(words)
+    if put_off and (ord(put_off[1][-1]) - 0xAC00) % 28 != 8:  # "나중에 글씨 키워 줘", not "나중에 볼 글을 모아 줘"
+        return True
+    return words.rstrip(" .,!?").endswith("말고") or any(
+        wonders(part) or _HELD_BACK_RE.search(part) or _TAIL_NO_RE.search(part) or refuses(part) or _LATER_RE.search(part) for part in [words, *parts(words)])
 
 
 def several(words: str) -> bool:
-    """Whether he orders more than one thing in one breath: "글씨 키워 줘, 그리고 다운로드 폴더 지워"."""
-    return sum(_ORDER_RE.search(part) is not None for part in parts(words)) > 1
+    """Whether he orders more than one thing in one breath, with or without a pause: "글씨 키워 줘 다운로드 폴더 지워"."""
+    said = [word.strip(".,!?") for word in words.split()]
+    return sum(_PLEASE_RE.fullmatch(word) is not None or n == len(said) - 1 and _DO_IT_RE.fullmatch(word) is not None for n, word in enumerate(said)) > 1
 
 
 _MORE_RE = re.compile(r"[\s,.]+(?:그리고|또)\s")

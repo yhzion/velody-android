@@ -26,7 +26,8 @@ _CONFUSIONS = (
 )
 
 _IN_3D_RE = re.compile(r"(?:3\s?d|[3삼]\s?차원|삼디|쓰리\s?디|입체)\s?(?:모델|모형|변환|만들|(?:적)?으?로(?![딩고봇]))", re.IGNORECASE)
-_TAKES_3D_BACK_RE = re.compile(r"(?:(?!줘|주세요)[^,.!?])*(?:지\s?(?:마|말)|말고)")  # in the same request: "3D로 보여 줘, 글자는 넣지 마" stays one
+_TAKES_3D_BACK_RE = re.compile(  # it and not another part of the wish: "3D로 보여 줘, 글자는 넣지 마" and "3D로 보여 주고 글자는 넣지 마" stay one
+    r"(?:(?!줘|주세요|[가-힣]고\s)[^,.!?])*(?:지\s?(?:마|말)|말고)|[^,.!?]*?(?:줘|주세요)[\s,.!?]*(?:아니|하지\s?마|말고|취소|됐어|그만)")
 _NON_TEXT_RE = re.compile(r"[^0-9a-z가-힣]")
 _ADDRESS_LEAD_RE = re.compile(r"^(?:헤이|에이)?벨로디야?")
 _ADDRESS_TAIL_RE = re.compile(r"(?:벨로디야?|야)$")
