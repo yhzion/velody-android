@@ -55,20 +55,23 @@ impl Answer {
 pub struct Args {
     pub positional: Vec<Value>,
     pub named: Map<String, Value>,
+    /// What the clock shows, in the time of this computer: `2026-10-03T14:05:06.500000`. Python was asked with the same.
+    #[allow(dead_code, reason = "prompts, the first part that asks the clock, comes next")]
+    pub now: String,
 }
 
 impl Args {
     pub fn from_line(line: &Value) -> Args {
         let args = line.get("args").and_then(Value::as_array).into_iter().flatten().map(plain).collect();
         let named = line.get("kwargs").and_then(Value::as_object).into_iter().flatten().map(|(k, v)| (k.clone(), plain(v))).collect();
-        Args { positional: args, named }
+        Args { positional: args, named, now: now(line) }
     }
 
     /// The arguments as they stand in the line, for a part that tells an `$int` from a `$float`.
     pub fn tagged(line: &Value) -> Args {
         let args = line.get("args").and_then(Value::as_array).cloned().unwrap_or_default();
         let named = line.get("kwargs").and_then(Value::as_object).cloned().unwrap_or_default();
-        Args { positional: args, named }
+        Args { positional: args, named, now: now(line) }
     }
 
     /// The argument as the Rust type it has; `default` when the case omits it.
@@ -187,4 +190,8 @@ fn tagged(tag: &str, inner: &Value) -> Option<Value> {
         _ if tag.starts_with('$') => None,
         _ => Some(json!({ tag: plain(inner) })),
     }
+}
+
+fn now(line: &Value) -> String {
+    line.get("now").and_then(Value::as_str).unwrap_or_default().to_owned()
 }

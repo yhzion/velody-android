@@ -15,3 +15,7 @@ functions = ["CueParser.__init__", "CueParser.feed", "attr", "with_attr", "words
 [roles]
 from = "b37d3f1"
 functions = ["extract_json_object", "_effort", "_skips_thought", "RoleError.__init__"]
+
+[consent]
+from = "b37d3f1"
+functions = ["_syllable", "infinitive", "_finished", "named", "_acts", "_glued", "known", "known_chart", "searched", "looks_up", "only_a_thing", "harmless", "button_only", "asks", "wonders", "held_back", "several", "_all_of_it", "agrees", "refuses", "approves_aloud", "quotes_approval", "forbids", "_telling", "points", "names_something", "names_object", "names_all", "says_all", "strange", "_sounds_like", "parts", "requests_in", "_leaves_clear", "about_tabs", "_pieces", "handed_on", "_names", "names_tab", "same_words", "closes", "own_search", "same_search", "own_words", "_mended", "clause_of", "weigh", "_same", "_remembered"]
