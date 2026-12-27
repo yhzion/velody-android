@@ -36,6 +36,7 @@ SCANS = {
     "gateway-to-phone": [
         ("backend/*.py", r"\bmsg\(\"([a-z_]+)", 1),
         ("backend/connectors.py", r'return "([a-z_]+)",', 1),
+        ("backend/navigation.py", r"\bmsg\(\"([a-z_]+)", 1),
     ],
     "gateway-to-stage": [
         ("backend/*.py", r'_(?:send|to_stage)\(\{"type": "([a-z_]+)', 1),

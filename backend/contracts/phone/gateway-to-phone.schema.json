@@ -566,6 +566,22 @@
       },
       "additionalProperties": false
     },
+    "navigation": {
+      "type": "object",
+      "required": [
+        "type",
+        "on"
+      ],
+      "properties": {
+        "type": {
+          "const": "navigation"
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
     "pong": {
       "type": "object",
       "required": [
@@ -844,6 +860,9 @@
     },
     {
       "$ref": "#/$defs/music"
+    },
+    {
+      "$ref": "#/$defs/navigation"
     },
     {
       "$ref": "#/$defs/pong"
