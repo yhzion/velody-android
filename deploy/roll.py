@@ -7,6 +7,9 @@ only those whose files have changed, one after another; the phone is back on its
 not come back, all of it returns to the version before. The gateway starts this apart from itself (``dev_loop.py``), because it is restarted here, too. While the phone's screen
 is on the slides, the stage is not restarted.
 
+When the new code has Rust sources, it builds them before waiting for quiet, even with ``--dry``. The finished build is put in place before the checkout moves;
+older builds stay there so going back needs no build.
+
 What a service runs is not what lies in the folder: somebody may have pulled there since. It is the version the folder had when the service was started, which git's record of
 the folder (``git reflog``) and systemd tell together. Where they cannot tell, the service is restarted.
 
@@ -24,6 +27,8 @@ import http.client
 import json
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -45,6 +50,13 @@ COMES_BACK_S, STAYS_S = 90, 6
 LOADS_S = 30  # a service has read its files by then
 TICK_S = 1  # the record of the folder counts in seconds: a start has to lie in a later one than the move before it
 LOOK = "import sys; sys.path[:0] = ['backend/stage', 'backend']; import voice_gateway, actions, director"
+BUILD_S = 20 * 60
+RUST = "backend/native/"
+WORKSPACE = {RUST + file for file in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml")}
+NATIVE = "backend/.native"
+LOADER = "backend/velody_native.py"
+MODULE = "velody_native.abi3.so"
+LAUNCH = "tools/native/run.sh"
 
 
 def run(*argv: str, cwd: Path | None = None, timeout: float = 120, check: bool = True) -> str:
@@ -55,16 +67,26 @@ def run(*argv: str, cwd: Path | None = None, timeout: float = 120, check: bool =
 
 
 def runs(unit_file: str) -> str:
-    """The file of the repository that a unit starts, "" when it is another."""
-    found = re.search(r"^ExecStart=.*?%h/yhzion/velody-android/(\S+)", unit_file, re.MULTILINE)
-    return found[1] if found else ""
+    """The file a unit starts, with the member name for a Rust program."""
+    found = re.search(r"^ExecStart=.*?%h/yhzion/velody-android/(tools/native/run\.sh[ \t]+\S+|\S+)", unit_file, re.MULTILINE)
+    return " ".join(found[1].split()) if found else ""
 
 
 def touched(changed: list[str], starts: dict[str, str]) -> list[str]:
-    """Whom the changed files concern. ``starts``: service -> the file it starts."""
-    found = {service for service, file in starts.items() if file in changed or any(Path(c).name == f"{service}.service" and "systemd" in c for c in changed)}
+    """Whom the changed files concern. ``starts``: service -> what it starts (``runs``)."""
+    members = set()
+    found = set()
+    for service, start in starts.items():
+        file, _, member = start.partition(" ")
+        if file in changed or any(Path(c).name == f"{service}.service" and "systemd" in c for c in changed):
+            found.add(service)
+        if file == LAUNCH and member:
+            folder = f"{RUST}{member}/"
+            members.add(folder)
+            if any(c in WORKSPACE or c.startswith(folder) for c in changed):
+                found.add(service)
     others = {file for service, file in starts.items() if service not in ("velody-gateway", "velody-stage")}
-    if own := [c for c in changed if c.startswith("backend/") and not c.startswith("backend/tests/") and c not in others]:
+    if own := [c for c in changed if c.startswith("backend/") and not c.startswith(("backend/tests/", *members)) and c not in others]:
         found |= {"velody-stage"} if all(c.startswith("backend/stage/") for c in own) else {"velody-stage", "velody-gateway"}  # the stage reads some of the gateway's modules
     return [service for service in ORDER if service in found]
 
@@ -176,13 +198,111 @@ def put_units(root: Path, changed: list[str]) -> None:
     run("systemctl", "--user", "daemon-reload")
 
 
-def look_at(target: str) -> None:
-    """The new code can be loaded at all."""
+def build_native(root: Path) -> None:
+    env = {**os.environ, "PATH": os.pathsep.join(filter(None, (os.environ.get("PATH"), str(Path.home() / ".cargo/bin"))))}
+    build = subprocess.Popen(("nice", "./tools/native/build.sh"), cwd=root, env=env, start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    try:
+        try:
+            said, _ = build.communicate(timeout=BUILD_S)
+        except subprocess.TimeoutExpired as exc:
+            try:
+                os.killpg(build.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # it ended at the limit
+            try:
+                build.wait(timeout=1)  # a child stuck in the kernel may not die at once
+            except subprocess.TimeoutExpired:
+                pass
+            raise RuntimeError(f"the Rust build took more than {BUILD_S} seconds") from exc
+        if build.returncode:
+            why = " ".join(said.split())[-400:] or f"exit {build.returncode}"
+            raise RuntimeError(f"the Rust build failed: {why}")
+    finally:
+        if build.stdout is not None:
+            build.stdout.close()
+
+
+def sync(at: Path) -> None:
+    fd = os.open(at, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def put_native(root: Path, source_id: str) -> None:
+    home = LIVE / NATIVE
+    at = home / source_id[:16]
+    built = root / NATIVE / at.name
+    files = [file for file in built.iterdir() if not file.name.startswith(".")]
+
+    def prove(folder: Path) -> None:
+        try:
+            if folder.is_symlink() or any((file := folder / src.name).is_symlink() or not file.is_file()
+                                          or not file.stat().st_size or os.access(src, os.X_OK) and not os.access(file, os.X_OK) for src in files):
+                raise RuntimeError("a build file is missing, empty, linked or not executable")
+            if run(sys.executable, LOADER, str(folder / MODULE), cwd=root) != source_id:
+                raise RuntimeError("the module has a different source ID")
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError(f"the Rust build at {folder} is broken: {' '.join(str(exc).split())}") from exc
+
+    if home.is_symlink() or home.parent.is_symlink():
+        raise RuntimeError(f"cannot put a Rust build in a linked folder: {home}")
+    there = os.path.lexists(at)
+    if there:
+        prove(at)
+        for src in files:
+            sync(at / src.name)
+        sync(at)
+    # The checkout may not ignore this folder yet (or after going back). In-the-way still protects ignored work.
+    exclude = Path(run("git", "rev-parse", "--path-format=absolute", "--git-path", "info/exclude", cwd=LIVE))
+    rule = f"/{NATIVE}/\n".encode()
+    if not exclude.is_file() or rule.rstrip() not in exclude.read_bytes().splitlines():
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with exclude.open("ab") as out:
+            out.write(b"\n" + rule)
+            out.flush()
+            os.fsync(out.fileno())
+        sync(exclude.parent)
+    if there:
+        sync(home)
+        sync(home.parent)
+        return
+    home.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".coming-", dir=home) as folder:
+        coming = Path(folder)
+        for src in files:
+            sync(Path(shutil.copy2(src, coming)))
+        prove(coming)
+        sync(coming)
+        # The loader and launcher only look up their own source ID. An older checkout won't see a new build.
+        try:
+            run("mv", "-nT", "--", folder, str(at))  # never replace even an empty folder another builder put there
+        except RuntimeError:
+            if not os.path.lexists(at):
+                raise
+        if coming.exists():
+            prove(at)
+        sync(home)
+        sync(home.parent)
+
+
+def look_at(target: str, dry: bool) -> None:
+    """The new code can be loaded at all. Put its build in place while the old code still runs."""
     with tempfile.TemporaryDirectory(prefix="velody-roll-") as folder:
         at = Path(folder) / "new"
         run("git", "worktree", "add", "--detach", str(at), target, cwd=LIVE)
         try:
+            native = (at / RUST).is_dir()
+            if native:
+                build_native(at)
             run(sys.executable, "-c", LOOK, cwd=at)
+            if native and not dry:
+                source_id = run(sys.executable, LOADER, cwd=at)
+                if not re.fullmatch(r"[0-9a-f]{64}", source_id):
+                    raise RuntimeError("the Rust loader did not give a source ID")
+                put_native(at, source_id)
         finally:
             run("git", "worktree", "remove", "--force", str(at), cwd=LIVE, check=False)
 
@@ -282,9 +402,9 @@ def roll(to: str, hours: float, dry: bool) -> dict:
     told = {"from": back, "to": new, "services": [], "ok": True, "problem": ""}
     changed = {commit: paths("git", "diff", "--name-only", "--no-renames", "-z", commit, new) for commit in {old, back, *has.values()} - {""}}
     told["services"] = [service for service, commit in has.items() if not commit or service in touched(changed[commit], starts)]
-    if old == new and not told["services"] and not what_holds(new):
+    if old == new and not told["services"] and not what_holds(new) and not (dry and (LIVE / RUST).is_dir()):
         return told
-    look_at(new)
+    look_at(new, dry)
     if dry:
         return told
 

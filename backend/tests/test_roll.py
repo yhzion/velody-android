@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -42,6 +43,18 @@ class WhomItConcernsTest(unittest.TestCase):
     def test_nobody_is_disturbed_for_the_app_the_tests_or_the_words(self):
         self.assertEqual(self.concerns("app/src/main/AndroidManifest.xml", "CHANGELOG.md", "backend/tests/test_actions.py", "gradle.properties"), [])
 
+    def test_a_native_program_cares_for_its_member_and_the_workspace(self):
+        starts = {**STARTS, "velody-bridge": roll.runs("[Service]\nExecStart=%h/yhzion/velody-android/tools/native/run.sh  velody-bridge 0.0.0.0 8120\n")}
+        both = ["velody-stage", "velody-gateway"]
+        for file, services in (
+            ("backend/native/velody-bridge/src/main.rs", ["velody-bridge"]), ("tools/native/run.sh", ["velody-bridge"]),
+            ("deploy/systemd/velody-bridge.service", ["velody-bridge"]), ("backend/native/velody-logic/src/lib.rs", both),
+            ("backend/native/velody-native/Cargo.toml", both), ("backend/velody_native.py", both),
+            *((f"backend/native/{file}", ["velody-bridge", *both]) for file in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml")),
+        ):
+            with self.subTest(file):
+                self.assertEqual(roll.touched([file], starts), services)
+
 
 class QuietTest(unittest.TestCase):
     def wait(self, busy, hours=1.0):
@@ -73,7 +86,7 @@ class RollTest(unittest.TestCase):
             if service == falls:
                 raise RuntimeError(f"{service} does not come back")
 
-        with mock.patch.multiple(roll, run=run, restart=restart, switched_on=active, look_at=lambda target: None, wait_for_quiet=lambda hours, busy, then=lambda: True: not busy() and then(), busy=lambda: False, in_the_way=lambda new: ([], []), units=lambda root: UNITS, put_units=lambda *a: None,
+        with mock.patch.multiple(roll, run=run, restart=restart, switched_on=active, look_at=lambda target, dry: None, wait_for_quiet=lambda hours, busy, then=lambda: True: not busy() and then(), busy=lambda: False, in_the_way=lambda new: ([], []), units=lambda root: UNITS, put_units=lambda *a: None,
                                  casting=lambda: False, TICK_S=0, started=lambda service: 100, moves=lambda: [(50, "old")]):
             return roll.roll("origin/main", 1, False), done
 
@@ -129,7 +142,7 @@ class SomebodyWorksThereTest(unittest.TestCase):
             meanwhile(self.clock.t)
 
         wait = roll.wait_for_quiet
-        with mock.patch.multiple(roll, LIVE=self.live, look_at=lambda target: None, put_units=lambda *a: None, switched_on=lambda service: False,
+        with mock.patch.multiple(roll, LIVE=self.live, look_at=lambda target, dry: None, put_units=lambda *a: None, switched_on=lambda service: False,
                                  wait_for_quiet=lambda hours, busy, then: wait(hours, busy, self.clock, sleep, then)):
             return roll.roll("origin/main", 0.1, False)
 
@@ -361,7 +374,7 @@ class WhatReallyRunsTest(unittest.TestCase):
     def head(self):
         return self.git(0, "rev-parse", "HEAD")
 
-    def go(self, to="origin/main", falls=""):
+    def go(self, to="origin/main", falls="", dry=False, look=False):
         clock, wait, real = Clock(), roll.wait_for_quiet, roll.run
 
         def run(*argv, **more):
@@ -379,10 +392,10 @@ class WhatReallyRunsTest(unittest.TestCase):
         def asked(answers):
             return bool(answers) and answers.pop(0)
 
-        with mock.patch.multiple(roll, LIVE=self.live, run=run, restart=restart, switched_on=lambda s: s in self.since, started=lambda s: self.since[s], look_at=lambda target: None, TICK_S=0,
+        with mock.patch.multiple(roll, LIVE=self.live, run=run, restart=restart, switched_on=lambda s: s in self.since, started=lambda s: self.since[s], look_at=roll.look_at if look else lambda target, dry: None, TICK_S=0,
                                  put_units=lambda *a: None, busy=lambda: asked(self.busy), casting=lambda: asked(self.cast) and not self.heads.append(self.head()),
                                  wait_for_quiet=lambda hours, busy, then=lambda: True: wait(hours, busy, clock, clock.sleep, then)):
-            told = roll.roll(to, 0.1, False)
+            told = roll.roll(to, 0.1, dry)
         self.waited = clock.t
         return told
 
@@ -531,6 +544,146 @@ class WhatReallyRunsTest(unittest.TestCase):
         for answer, there in ((b'{"casting": true}', True), (b'{"casting": false}', False), (b"not found", False), (OSError(), False)):
             with self.subTest(answer), mock.patch.object(roll, "fetch", side_effect=[answer]):
                 self.assertEqual(roll.casting(), there)
+
+    def native(self, digit="a", build=None):
+        self.id = digit * 64
+        self.installed = self.live / roll.NATIVE / self.id[:16]
+        loader = f'''import os, sys
+from pathlib import Path
+ID = {self.id!r}
+file = Path(__file__).parent / ".native" / ID[:16] / "velody_native.abi3.so"
+if __name__ == "__main__":
+    print(Path(sys.argv[1]).read_text() if len(sys.argv) > 1 else ID)
+else:
+    assert file.read_text() == ID
+    assert str(Path.home() / ".cargo/bin") not in os.environ["PATH"].split(os.pathsep)
+'''
+        build = build or '''id=$(python3 backend/velody_native.py)
+case ":$PATH:" in *":$HOME/.cargo/bin:"*) ;; *) exit 9;; esac
+at=backend/.native/$(printf %s "$id" | cut -c1-16)
+mkdir -p "$at"
+printf %s "$id" > "$at/velody_native.abi3.so"
+printf '#!/bin/sh\\n' > "$at/velody-bridge"
+chmod +x "$at/velody-bridge"
+'''
+        script = self.origin / "tools/native/build.sh"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.touch()
+        script.chmod(0o755)
+        return self.commit({"tools/native/build.sh": "#!/bin/sh\nset -eu\n" + build, roll.LOADER: loader,
+                            "backend/native/Cargo.toml": digit, ".gitignore": "/backend/.native/\n"})
+
+    def native_go(self, **asked):
+        with mock.patch.dict(os.environ, HOME=str(self.live.parent), PATH=os.defpath), \
+             mock.patch.object(roll, "LOOK", "import sys; sys.path.insert(0, 'backend'); import velody_native"):
+            return self.go(look=True, **asked)
+
+    def test_dry_proves_the_build_without_putting_anything_in_the_live_folder(self):
+        self.native()
+        exclude = self.live / ".git/info/exclude"
+        before = exclude.read_bytes()
+        told = self.native_go(dry=True)
+        self.assertEqual((told["ok"], self.head(), self.done, exclude.read_bytes()), (True, self.one, [], before))
+        self.assertFalse(self.installed.parent.exists())
+        self.assertTrue(self.native_go()["ok"])
+        with mock.patch.object(roll, "build_native", side_effect=RuntimeError("the build was tried")), self.assertRaisesRegex(RuntimeError, "the build was tried"):
+            self.since = dict.fromkeys(self.BOTH, int(time.time()) + 60)
+            self.native_go(dry=True)
+
+    def test_the_build_is_in_place_before_waiting_and_after_moving(self):
+        new = self.native()
+        wait = roll.wait_for_quiet
+
+        def before_wait(*args):
+            self.assertEqual(self.head(), self.one)
+            self.assertEqual((self.installed / roll.MODULE).read_text(), self.id)
+            self.assertEqual(self.git(0, "status", "--porcelain"), "")
+            self.assertEqual(roll.what_holds(new), "")
+            self.assertEqual(roll.in_the_way(new), ([], []))
+            return wait(*args)
+
+        def after_move(service):
+            self.assertEqual(self.head(), new)
+            self.assertEqual((self.installed / roll.MODULE).read_text(), self.id)
+            self.assertTrue(os.access(self.installed / "velody-bridge", os.X_OK))
+            self.assertEqual(self.git(0, "status", "--porcelain"), "")
+
+        self.meanwhile = after_move
+        with mock.patch.object(roll, "wait_for_quiet", before_wait):
+            self.assertEqual(self.native_go()["services"], self.BOTH)
+        self.assertEqual(self.done, self.BOTH)
+
+    def test_each_native_service_is_compared_with_the_version_it_loaded(self):
+        new = self.native()
+        self.git(200, "pull", "-q")
+        self.since["velody-gateway"] = self.T0 + 300
+        told = self.native_go()
+        self.assertEqual((told["from"], self.head(), self.done), (new, new, ["velody-stage"]))
+
+    def test_a_failed_build_says_why_and_nothing_moves(self):
+        self.native(build="printf 'cargo is missing\\ninstall Rust\\n' >&2; exit 1\n")
+        with self.assertRaisesRegex(RuntimeError, r"the Rust build failed: cargo is missing install Rust$"):
+            self.native_go()
+        self.assertEqual((self.head(), self.done, self.git(0, "status", "--porcelain")), (self.one, [], ""))
+        self.assertFalse(self.installed.parent.exists())
+
+    def test_a_timed_out_build_ends_its_children(self):
+        child = self.live.parent / "child"
+        self.native(build=f'sleep 30 & echo $! > "{child}"; wait\n')
+        with mock.patch.object(roll, "BUILD_S", 1), self.assertRaisesRegex(RuntimeError, "the Rust build took more than 1 seconds"):
+            self.native_go()
+        state = Path(f"/proc/{child.read_text().strip()}/stat")
+        end = time.monotonic() + 2
+        while state.exists() and time.monotonic() < end:
+            try:
+                if state.read_text().split()[2] in ("Z", "X"):
+                    break
+            except FileNotFoundError:
+                break
+            time.sleep(0.02)
+        else:
+            self.assertFalse(state.exists(), "the build's child is still running")
+        self.assertEqual((self.head(), self.done, self.installed.parent.exists()), (self.one, [], False))
+
+    def test_a_broken_build_is_not_replaced(self):
+        self.native()
+        self.installed.mkdir(parents=True)
+        module = self.installed / roll.MODULE
+        module.write_text("a different source ID")
+        binary = self.installed / "velody-bridge"
+        binary.write_text("#!/bin/sh\n")
+        binary.chmod(0o755)
+        with self.assertRaisesRegex(RuntimeError, "is broken: the module has a different source ID"):
+            self.native_go()
+        self.assertEqual((self.head(), self.done, module.read_text()), (self.one, [], "a different source ID"))
+
+    def test_a_bad_copy_is_not_published(self):
+        self.native()
+        copy = shutil.copy2
+
+        def copied(src, at):
+            there = Path(copy(src, at))
+            if src.name == roll.MODULE:
+                there.write_text("a different source ID")
+            return there
+
+        with mock.patch.object(roll.shutil, "copy2", copied), self.assertRaisesRegex(RuntimeError, "is broken: the module has a different source ID"):
+            self.native_go()
+        self.assertEqual((self.head(), self.done, list(self.installed.parent.iterdir())), (self.one, [], []))
+
+    def test_the_way_back_and_the_next_try_keep_both_builds(self):
+        old = self.native()
+        self.assertTrue(self.native_go()["ok"])
+        was = self.installed
+        self.since = dict.fromkeys(self.BOTH, int(time.time()) + 60)
+        new = self.native("b")
+        self.assertFalse(self.native_go(falls="velody-gateway")["ok"])
+        self.assertEqual(self.head(), old)
+        self.assertEqual({at.name for at in was.parent.iterdir()}, {was.name, self.installed.name})
+        module = self.installed / roll.MODULE
+        inode = module.stat().st_ino
+        self.assertTrue(self.native_go()["ok"])
+        self.assertEqual((self.head(), module.stat().st_ino, self.git(0, "status", "--porcelain")), (new, inode, ""))
 
 
 if __name__ == "__main__":
