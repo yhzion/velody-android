@@ -1,0 +1,107 @@
+# From 1.2.39 on. A new line under Fixed gets its entry here.
+
+[[incident]]
+fixed = "1.2.39"
+says = "지금 있는 곳의 지도를 받아 오지 않습니다"
+cause = "the look-up that is made ahead for a guessed question fetched the map like one he had asked for: 24 tiles around the phone were asked of a stranger's server and thrown away"
+kind = "leak"
+guards = ["test:test_stage_maps.MapScreenTest.test_no_map_is_fetched_for_a_question_that_is_only_guessed"]
+[incident.replant]
+file = "backend/stage/lookup.py"
+old = '''    if ahead and "map" in plan:'''
+new = '''    if ahead and "map" in plan and not here:'''
+
+[[incident]]
+fixed = "1.2.39"
+says = "3D로 보여주지 마"
+cause = "a wish for 3D was known by its words alone, so the same words with 'do not' after them, or taken back in the next breath, began the making as well"
+kind = "meaning"
+guards = ["test:test_stage_solid_maker.AskedTest.test_a_wish_for_3d_that_he_takes_back_makes_nothing"]
+[incident.replant]
+file = "backend/phrases.py"
+old = '''    return found is not None and not _NOT_3D_RE.match(words, found.end()) and not takes_back(words, found.end())'''
+new = '''    return found is not None'''
+
+[[incident]]
+fixed = "1.2.39"
+says = "가리킨 사진으로 만듭니다"
+cause = "a 3D model kept under the same name was taken before it was looked at which picture he pointed at"
+kind = "order"
+guards = ["test:test_stage_solid_maker.AskedTest.test_the_picture_he_points_at_goes_before_an_older_3d_of_the_same_name"]
+[incident.replant]
+file = "backend/stage/lookup.py"
+old = '''    pictures = [k for k in shown if not k.endswith(".glb")]
+    if not key and pictures'''
+new = '''    if not key and (kept := [m for m in held if m["kind"] == "solid" and named(m)]):
+        return kept
+    pictures = [k for k in shown if not k.endswith(".glb")]
+    if not key and pictures'''
+
+[[incident]]
+fixed = "1.2.39"
+says = "3D가 먼저 끝났을 때"
+cause = "the look-up waited longer only while the 3D model was under way: when that ended before the photo it is made from had been handed in, it closed and told the photo as missing"
+kind = "order"
+guards = ["test:test_stage_solid_maker.AskedTest.test_the_photo_is_waited_for_when_the_3d_made_from_it_is_there_first"]
+[incident.replant]
+file = "backend/stage/lookup.py"
+old = '''.endswith(("3D 모델", "사진")) for f in left)'''
+new = '''.endswith("3D 모델") for f in left)'''
+
+[[incident]]
+fixed = "1.2.41"
+says = "도중에 가사 글꼴이 바뀌던"
+cause = "the hand of a song, and with it the typeface, is settled late, and the page was told of it only for a song that has a sheet of pictures: without one all lines were sent again when the description came"
+kind = "order"
+guards = ["test:test_stage_space.EnteringTest.test_it_begins_by_rule_and_what_is_written_enters_ahead_of_the_camera_only"]
+[incident.replant]
+file = "backend/stage/performance.py"
+old = """        if self.scenes:
+            self._lay()
+            await self._tell_all()
+
+"""
+new = """        if self.concept.sheet and self.scenes:
+            self._lay()
+            await self._tell_all()
+
+"""
+
+[[incident]]
+fixed = "1.2.41"
+says = "폰이 연결되어 있지 않아도"
+cause = "the watch over the changes of the app belonged to a device: after a restart nothing went on until a phone connected, and three finished changes stood still for two hours"
+kind = "stuck"
+guards = ["test:test_dev_without_phone.WithoutPhoneTest.test_the_work_goes_on_from_the_start_of_the_gateway_and_nothing_is_applied"]
+[incident.replant]
+file = "backend/actions.py"
+old = """        if await asyncio.to_thread(self.devloop.active):
+            self.watch_dev()
+        self._queue(*self.phones)"""
+new = """        if self.phones and await asyncio.to_thread(self.devloop.active):
+            self.watch_dev()
+        self._queue(*self.phones)"""
+
+[[incident]]
+fixed = "1.2.41"
+says = "앱을 여시면 한 번 알려"
+cause = "the news of a finished change was kept in memory only, and for 30 minutes: a restart or a longer absence lost it"
+kind = "lost-state"
+guards = ["test:test_dev_without_phone.WithoutPhoneTest.test_a_phone_that_was_away_longer_than_other_results_are_kept_hears_of_it_too", "test:test_dev_without_phone.WithoutPhoneTest.test_a_gateway_that_dies_right_after_a_step_loses_no_news"]
+[incident.replant]
+file = "backend/actions.py"
+old = """            if self.state.get("dev_owed"):
+                self.spawn(self._tell_owed())
+"""
+new = ""
+
+[[incident]]
+fixed = "1.2.41"
+says = "소식을 미루는 동안에도"
+cause = "the watch waited until he had been told of one change, and that waits until nobody is with him: no other change went on meanwhile"
+kind = "stuck"
+guards = ["test:test_dev_without_phone.WithoutPhoneTest.test_a_telling_that_waits_for_others_to_leave_holds_up_no_other_change"]
+[incident.replant]
+file = "backend/actions.py"
+old = """                        self.spawn(self.announce_dev(self._his_phone(), task))"""
+new = """                        await self.announce_dev(self._his_phone(), task)"""

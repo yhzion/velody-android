@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "noEmit": true, "allowJs": true, "checkJs": true, "strict": false, "skipLibCheck": true,
+    "target": "esnext", "module": "esnext", "moduleResolution": "bundler", "lib": ["esnext", "dom", "dom.iterable"], "types": [],
+    "allowUnreachableCode": false, "noFallthroughCasesInSwitch": true,
+    "paths": { "three": ["../backend/stage/web/vendor/three.module.js"], "three/addons/*": ["../backend/stage/web/vendor/jsm/*"] }
+  },
+  "include": ["../backend/stage/web/*.js", "../tools/**/*.mjs", "../backend/agent_tools.mjs"]
+}

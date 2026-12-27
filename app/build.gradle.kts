@@ -47,6 +47,10 @@ android {
     }
     buildFeatures { compose = true; buildConfig = true }
     testOptions { unitTests { isIncludeAndroidResources = true } }
+    // What it finds stops the build (lint.xml says which); a finding that is no fault is marked where it stands, never here.
+    lint {
+        abortOnError = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

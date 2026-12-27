@@ -32,6 +32,7 @@ import android.os.HandlerThread
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -1138,7 +1139,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         if (call) attachEffects(mic)
         record.addOnRoutingChangedListener(routing, thread.handler)
         microphones.begin(mic, otherPlace = device != AudioDeviceInfo.TYPE_BUILTIN_MIC)
-        mic.reader = Thread({ audioThread("velody-capture") { captureLoop(mic) } }, "velody-capture").also { it.start() }
+        Thread({ audioThread("velody-capture") { captureLoop(mic) } }, "velody-capture").also { mic.reader = it }.start()
         return true
     }
 
@@ -1220,6 +1221,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         }
     }
 
+    @RequiresApi(31)
     private fun trySetCommunicationDevice(device: AudioDeviceInfo): Boolean = try {
         audioManager.setCommunicationDevice(device)
     } catch (e: Exception) {

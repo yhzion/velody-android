@@ -1,0 +1,9 @@
+[[incident]]
+fixed = "1c4d103"
+cause = "a name was left behind when films were taken out; every order to the painter raised a NameError, which was taken for 'the painter is away': no picture for half a day (1c4d103)"
+kind = "dead-name"
+guards = ["ruff:F821", "test:test_stage_pictures.OrderPicturesTest.test_an_order_reaches_the_painter_with_its_models"]
+[incident.replant]
+file = "backend/stage/painter.py"
+old = "{**MODELS, **graph}"
+new = "{**MODELS, **reel, **graph}"

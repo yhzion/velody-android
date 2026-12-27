@@ -1,7 +1,6 @@
 """The boss's agent as jobs of its own (``agent_jobs.py``), and what the conversation does with them. No agent and no model is started."""
 
 import asyncio
-import contextlib
 import json
 import subprocess
 import sys
@@ -21,7 +20,6 @@ import agent_jobs
 import answer
 import means
 import memory
-import protocol
 from test_actions import ActionsCase, FakeAgent, FakeMemory, run
 
 PRIVATE = "하나은행에서 카드 대금 안내가 왔어요."
@@ -694,12 +692,12 @@ class EntrustedTest(ActionsCase):
             await self.say(a, session, "김 대리한테 못 간다고 메일 두 통 보내 줘")
             agent.propose(agent.jobs[0], self.MAIL)
             agent.propose(agent.jobs[0], {**self.MAIL, "subject": "모레"})
-            for count, answer in enumerate(("네, 메일 보내기", actions.NO["answer"]), 1):
+            for count, press in enumerate(("네, 메일 보내기", actions.NO["answer"]), 1):
                 for _ in range(100):
                     if session.question is not None:
                         break
                     await asyncio.sleep(0.01)
-                await self.press(session, answer)
+                await self.press(session, press)
                 for _ in range(300):  # what he pressed for is done beside the talk
                     if len(agent.settled) >= count and a.stage.of("facts"):
                         break
@@ -1156,6 +1154,20 @@ class SystemctlTest(unittest.TestCase):
                 self.assertEqual(agent_jobs._systemctl("is-active", "x"), says)
         with mock.patch.object(agent_jobs.subprocess, "run", side_effect=subprocess.TimeoutExpired("systemctl", 5)):
             self.assertIsNone(agent_jobs._systemctl("is-active", "x"))
+
+
+class LaunchTest(unittest.TestCase):
+    launch = staticmethod(agent_jobs._launch)  # as it is written: the cases above put something else there
+
+    def test_a_run_is_a_unit_of_the_users_systemd_and_no_child_of_the_gateway(self):
+        """2026-12-23: the agent lived in the service of the gateway and went with it at every restart. A unit of its own outlives the restart and can be found by its name."""
+        job = agent_jobs.Job("1224-0000-ab12", "일")
+        with mock.patch.object(agent_jobs.subprocess, "run") as run:
+            self.launch(job)
+        (command,), _ = run.call_args
+        self.assertEqual(command[:2], ["systemd-run", "--user"])
+        self.assertEqual(command[command.index("--unit") + 1], job.unit)
+        self.assertEqual(command[-1], str(job.folder), "what it runs is given its folder")
 
 
 class MeansTest(unittest.TestCase):

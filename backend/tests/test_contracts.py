@@ -5,7 +5,7 @@ a sender site or stands in EXCEPTIONS with a reason (sender sites only:
 receiver branches -- kind == ..., parse, decode -- drop unknown types, so they
 are not senders). Kotlin and JavaScript are read as text. The messages the
 backend writes down are held against their $def by contract_messages; what
-runs is judged by contract_watch, put on by _run_one.
+runs is judged by contract_watch, put on by run.py.
 """
 import importlib.util
 import re

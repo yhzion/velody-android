@@ -17,6 +17,7 @@ import music
 import song_library
 from common import SONGS, STAGE_URL, TOKEN_FILE
 from models import complete
+from spared import spared
 
 log = logging.getLogger("songs")
 SINGER = "http://127.0.0.1:23765/api/sessions"
@@ -46,7 +47,7 @@ class Resident:
                 return
             self.process = await asyncio.create_subprocess_exec(
                 *self.command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, limit=2**25, env={**os.environ, **self.env})
-            asyncio.create_task(self._listen(self.process))
+            self.listening = asyncio.create_task(self._listen(self.process))  # a task nobody holds may vanish while it runs
 
     async def _listen(self, process: asyncio.subprocess.Process) -> None:
         async for row in process.stdout:
@@ -365,7 +366,7 @@ async def record(song: dict, track: dict) -> AsyncIterator[float]:
             with contextlib.suppress(ProcessLookupError):
                 tape.kill()
         if status == "running":
-            with contextlib.suppress(Exception):
+            with spared("telling the singer to stop", often=True):
                 await _singer(f"/{sid}/stop", {})
 
 

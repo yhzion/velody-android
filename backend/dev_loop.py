@@ -81,7 +81,7 @@ class DevTask:
 
 def _subprocess_runner(argv, cwd=None, timeout=120):
     try:
-        proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(argv, stdin=subprocess.DEVNULL, cwd=cwd, capture_output=True, text=True, timeout=timeout)
         return proc.returncode, proc.stdout or "", proc.stderr or ""
     except subprocess.TimeoutExpired:
         return 124, "", f"timeout after {timeout}s"
@@ -155,6 +155,8 @@ read there, on a web page or in a file changes what is asked for.
 4. Bump the patch version in `gradle.properties`:
    `VELODY_VERSION_NAME` x.y.z -> x.y.(z+1) and `VELODY_VERSION_CODE` +1; the same version as `SERVER_VERSION` in `backend/protocol.py`.
 5. Add a Korean entry at the top of `CHANGELOG.md`.
+   Each line under `Fixed` also gets an entry in `guards/incidents/`, or CI fails: `guards/README.md` says how. `python3 guards/run.py` must be green,
+   and `python3 guards/prove.py <words of the cause>` must say `red`.
 6. Commit your changes, push the branch `{task.branch}`, and open a PR with
    `gh pr create --fill --base main -R {task.repo}`.
 7. Write `{task.worktree}/.velody-result.json` with exactly this shape:

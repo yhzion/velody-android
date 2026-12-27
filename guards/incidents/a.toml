@@ -1,0 +1,319 @@
+# Lot a: the lines of CHANGELOG.md from 0.2.0 to 1.1.2.
+
+[[incident]]
+fixed = "1.0.1"
+says = "local.properties"
+cause = "a new work tree is cut from origin/main and git does not carry local.properties, which holds the SDK path: the implementer's Gradle could not start (6b21103)"
+kind = "outside"
+guards = ["test:test_dev_loop.HappyPathTest.test_new_worktree_gets_the_ignored_sdk_path_file"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''        copy_sdk_path(self.checkout, task.worktree)  # local.properties is ignored by git
+'''
+new = '''        pass
+'''
+
+[[incident]]
+fixed = "1.0.5"
+says = "CodeRabbit"
+cause = "the merge waited for every check of the pull request, so a review bot's status context that never turns green held the merge for ever; only GitHub Actions runs carry a workflow name (a9ea25a)"
+kind = "outside"
+guards = ["test:test_dev_loop.HappyPathTest.test_approve_ignores_non_github_actions_bot_checks"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''        actions = [c for c in checks if isinstance(c, dict) and str(c.get("workflow") or "").strip()]'''
+new = '''        actions = [c for c in checks if isinstance(c, dict)]'''
+
+[[incident]]
+fixed = "1.1.2"
+says = "지도가 나오지 않던"
+cause = "the look-up had no way to fetch a map, so 'put a map in the background' ended as 'nothing to fetch' while the voice said it was shown (97b97fd); today the plan's map key must reach the map job"
+kind = "silent"
+guards = ["test:test_stage_maps.MapLookUpTest.test_a_map_shows_where_he_is"]
+[incident.replant]
+file = "backend/stage/lookup.py"
+old = '''    if "map" in plan:
+        jobs.append(("지도"'''
+new = '''    if "maps" in plan:
+        jobs.append(("지도"'''
+
+[[incident]]
+fixed = "1.1.2"
+says = "불러오지 못했는데도"
+cause = "when the tiles could not be fetched the look-up gave back no 'not found', so the voice told of a map that was not on the screen (97b97fd)"
+kind = "silent"
+guards = ["test:test_stage_maps.MapLookUpTest.test_a_map_that_does_not_come_is_said_to_be_missing"]
+[incident.replant]
+file = "backend/stage/lookup.py"
+old = '''        return {"map": {"of": name or place or "지금 있는 곳"}, "not_found": ["지도"]}'''
+new = '''        return {"map": {"of": name or place or "지금 있는 곳"}}'''
+
+[[incident]]
+fixed = "1.1.2"
+says = "여러 번 끊겨"
+cause = "after a crash of the phone's graphics the browser gives them again only to a new page; the page had no way of asking, so her body stayed gone until somebody restarted the app (5d9a0de, 97b97fd); today Painter.revive reloads the page"
+kind = "stuck"
+guards = ["test:test_guard_page.PageGuardTest.test_a_page_that_has_lost_her_body_gets_it_back_by_itself"]
+[incident.replant]
+file = "backend/stage/web/velody.js"
+old = '''    setInterval(() => this.revive(), 10000);
+'''
+new = ''''''
+
+[[incident]]
+fixed = "1.1.1"
+says = "하얀 화면"
+cause = "a canvas that has lost its graphics is painted white by the browser over everything beneath it; neither her body's canvas nor the one of the 3D things was hidden on the loss (5d9a0de)"
+kind = "layout"
+guards = ["test:test_guard_page.PageGuardTest.test_a_canvas_that_has_lost_its_graphics_is_not_seen"]
+[incident.replant]
+file = "backend/stage/web/velody.js"
+old = '''    if (this.canvas) this.canvas.style.visibility = is ? 'hidden' : '';'''
+new = '''    if (this.canvas) this.canvas.style.visibility = '';'''
+
+[[incident]]
+fixed = "1.1.1"
+says = "메모리에 계속"
+cause = "a cue that was replaced while it was fading out was dropped from the list the stage sweeps, so its element was never taken out of the page: every passed lyric piled up there unseen (5d9a0de)"
+kind = "unbounded"
+guards = ["test:test_guard_page.PageGuardTest.test_a_cue_that_leaves_is_not_kept_in_the_page"]
+[incident.replant]
+file = "backend/stage/web/stage.js"
+old = '''    cues.set(`~${++serial}`, before); // lives on until it has become the new one or has left; out of this list it would never be taken away
+'''
+new = '''    if (before.stale || before.leaving == null) cues.set(`~${++serial}`, before);
+'''
+
+[[incident]]
+fixed = "1.1.0"
+says = "승인해"
+cause = "a yes, '승인해' or 'the second' said while something else was asked was taken for the answer to the change of the app that waited for hours, and applied it (1f91780); today only a button, or her name with the word 승인 said after the question stood there, presses it"
+kind = "consent"
+guards = ["test:test_gateway_faults.DecisionTest.test_an_answer_to_another_question_never_applies_or_sends_back_a_change", "test:test_gateway_faults.DecisionTest.test_yes_to_another_question_does_not_start_an_update"]
+[incident.replant]
+file = "backend/voice_gateway.py"
+old = '''began - question.posted_at >= APPROVES_AFTER_S and consent.approves_aloud(text) and not self.has_guests()'''
+new = '''began - question.posted_at >= 0 and not self.has_guests()'''
+
+[[incident]]
+fixed = "1.1.0"
+says = "요청과 답이 사라지던"
+cause = "a request or an answer that was on its way when the phone's line dropped went on to the dead session and was lost; it is to be given to the session the phone has now (1f91780)"
+kind = "lost-state"
+guards = ["test:test_gateway_faults.DroppedPhoneTest.test_a_drop_while_the_words_are_being_understood_loses_nothing", "test:test_gateway_faults.DroppedPhoneTest.test_a_song_still_downloading_and_the_rest_of_its_list_reach_the_phone_that_is_back"]
+[incident.replant]
+file = "backend/actions.py"
+old = '''        newest = self.phones.get(session.device, session)
+        return newest if session.closed or session.last_active < newest.connected_at else session'''
+new = '''        return session'''
+
+[[incident]]
+fixed = "1.1.0"
+says = "예전 목록"
+cause = "the songs of a list that was still being fetched went on to the phone after another song had been asked for, so the old list came back after the first song (1f91780); today every round of prefetch checks that its playlist is still the one"
+kind = "order"
+guards = ["test:test_actions.MusicTest.test_prefetch_of_a_replaced_playlist_does_not_leak_into_the_new_one"]
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''            if playlist != self._playlist:
+                return  # another playlist took over while this song was downloading
+'''
+new = ''''''
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''                if playlist == self._playlist:
+                    return await phone.send_json(protocol.msg("music", action="queue", track=item, tracks=[item]))'''
+new = '''                if True:
+                    return await phone.send_json(protocol.msg("music", action="queue", track=item, tracks=[item]))'''
+
+[[incident]]
+fixed = "1.1.0"
+says = "통화가 끝나면"
+cause = "a song that a call had silenced was not taken up again when the call ended, because nothing remembered that it was playing (1f91780); Interruption keeps that, unless the boss decided about the song meanwhile"
+kind = "stuck"
+guards = ["app:MusicPureTest.a song silenced by a call goes on after it unless the boss paused it"]
+[incident.replant]
+file = "app/src/main/java/io/github/yhzion/velody/voice/MusicPlayer.kt"
+old = '''    fun end(): Boolean = waiting.also { waiting = false }'''
+new = '''    fun end(): Boolean = false'''
+
+[[incident]]
+fixed = "1.1.0"
+says = "빠르게 두 번"
+cause = "the service was stopped from outside before it had shown its notification, and the system ends the app for that; two quick taps on the orb with the wake word off did it (1f91780); ServiceGate lets such a service in and out by itself"
+kind = "order"
+guards = ["app:ServiceGateTest.a service called off while it is still starting is never stopped from outside"]
+[incident.replant]
+file = "app/src/main/java/io/github/yhzion/velody/VelodyService.kt"
+old = '''        return shown.also { shown = false }'''
+new = '''        return true'''
+
+[[incident]]
+fixed = "1.0.7"
+says = "앞서 한 보고를 되풀이"
+cause = "the speech model re-speaks whatever of Velody's own words it finds in its card, so it repeated the last report and echoed the boss; it is given only a mark that he was answered (0ee3e39)"
+kind = "model-words"
+guards = ["test:test_voice_gateway.CardTest.test_each_velody_answer_becomes_one_mark", "test:test_voice_gateway.CardTest.test_earlier_sessions_keep_only_what_the_boss_asked"]
+[incident.replant]
+file = "backend/voice_gateway.py"
+old = '''            if not out or out[-1] != SAID_MARK:
+                out.append(SAID_MARK)
+            continue'''
+new = '''            out.append(line)
+            continue'''
+
+[[incident]]
+fixed = "1.0.7"
+says = "설정해야 되는 것"
+cause = "the router took a fragment that asked nothing for a question about what was just said and answered it from the record (0ee3e39); the router is gone (the mind chooses the template from his words), no code decides what a recall is any more"
+kind = "meaning"
+unguarded = "the rule lived in router.py, which 1.1.x replaced by a model that chooses the template; what it takes a fragment for is a model's reading and no check of ours can look at it without a model"
+
+[[incident]]
+fixed = "1.0.7"
+says = "Rex 현황 보고"
+cause = "the status of the tabs was spoken from the start every time, and a wait for a decision was left unexplained: the facts did not say that the tab waits, in its tab, for the boss's answer (0ee3e39)"
+kind = "model-words"
+guards = ["test:test_actions.AnswerTest.test_states_of_tabs_are_named_in_korean_and_identifiers_hidden"]
+[incident.replant]
+file = "backend/actions.py"
+old = '''                 "waiting_for_boss": [f"{phrases.spoken(w['title'])}'''
+new = '''                 "waiting": [f"{phrases.spoken(w['title'])}'''
+
+[[incident]]
+fixed = "1.0.7"
+says = "차트나 목록"
+cause = "a chart or list he named was picked anew instead of played as it stood; one that the talk did not hold was not looked up first (0ee3e39); today the mind's picks are played in its order and a chart that is in neither the talk nor the facts is asked for before songs are offered"
+kind = "meaning"
+guards = ["test:test_actions.MusicTest.test_the_songs_the_mind_picks_are_played_in_its_order", "test:test_actions.MusicTest.test_a_chart_not_yet_in_the_conversation_is_looked_up_and_fetched_whole_but_never_made_up"]
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''        chosen = [known[n] for n in dict.fromkeys(numbers)]'''
+new = '''        chosen = [known[n] for n in sorted(set(numbers))]'''
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''                if head.get("need_list"):
+                    return str(head["need_list"]), True, []'''
+new = '''                if False:
+                    return str(head["need_list"]), True, []'''
+
+[[incident]]
+fixed = "1.0.7"
+says = "어떻게 다시 고를지"
+cause = "when he said how the songs were to be picked again the offer was only thrown away and the next pick did not know what had been declined (0ee3e39); today curate is given the declined songs of the offer"
+kind = "meaning"
+guards = ["test:test_actions.MusicTest.test_other_songs_are_picked_without_the_ones_he_declined"]
+[incident.replant]
+file = "backend/actions.py"
+old = '''        declined = self.live_offers(session).get("action", {}).get("tracks", ())'''
+new = '''        declined = ()'''
+
+[[incident]]
+fixed = "1.0.7"
+says = "쪼개지던"
+cause = "a short pause in the middle of a sentence cut it into several requests, each answered alone; the pieces within the window are one request, and a newer music request takes the place of one still being prepared (0ee3e39)"
+kind = "order"
+guards = ["test:test_voice_gateway.LoopbackTest.test_a_sentence_cut_by_a_pause_reaches_the_actions_as_one_request", "test:test_actions.MusicTest.test_a_newer_music_request_replaces_one_still_being_prepared"]
+[[incident.replant]]
+file = "backend/voice_gateway.py"
+old = '''        return MERGE_GAP_S + (END_FRAMES - QUICK_FRAMES) * FRAME_SECONDS * sentence.quick'''
+new = '''        return 0.0'''
+[[incident.replant]]
+file = "backend/actions.py"
+old = '''        return not turn.request or turn.request == session.context.get("music_request")'''
+new = '''        return True'''
+
+[[incident]]
+fixed = "1.0.7"
+says = "추측으로 먼저"
+cause = "the conversation engine began to answer a question with a guess before the checked answer was there, in 4 of 24 with an invented fact; the moment he says something that needs checking it is held (0ee3e39)"
+kind = "model-words"
+guards = ["test:test_voice_gateway.LoopbackTest.test_the_conversation_is_muted_while_the_boss_is_still_asking_for_something_checked"]
+[incident.replant]
+file = "backend/voice_gateway.py"
+old = '''        if not to_people and (self.deps.is_check is None or not self.deps.is_check(text)):
+            return
+        log.info("session %s early hold on %r", self.id, text[:60])'''
+new = '''        if not to_people:
+            return
+        log.info("session %s early hold on %r", self.id, text[:60])'''
+
+[[incident]]
+fixed = "1.0.7"
+says = "Thank you."
+cause = "speech recognition writes 'Thank you.' or '감사합니다.' on silence and noise, and nobody had spoken: it was taken for a request (0ee3e39)"
+kind = "model-words"
+guards = ["test:test_phrases.PhantomTest.test_phrases_recognition_invents_from_noise_are_dropped_only_when_said_alone", "test:test_voice_gateway.LoopbackTest.test_haru_is_not_heard_when_only_noise_reached_the_microphone"]
+[incident.replant]
+file = "backend/phrases.py"
+old = '''    return (n in _PHANTOMS or _SUBTITLE_RE'''
+new = '''    return (_SUBTITLE_RE'''
+
+[[incident]]
+fixed = "1.0.6"
+says = "터치에 반응하지"
+cause = "the scroll area of the captions was given the whole screen before its top padding and took every touch, so the orb and the gear got none (1d492e8); the gear is pressed on the whole screen in the test, so whatever lies over it takes the press"
+kind = "layout"
+guards = ["app:HoldToTalkTest.turningOffIsInTheSettingsAndLeavesOnlyTheOnButton"]
+[incident.replant]
+file = "app/src/main/java/io/github/yhzion/velody/ui/VelodyScreen.kt"
+old = '''        HeldEdge(controller, Modifier.fillMaxSize())
+'''
+new = '''        Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {}
+        HeldEdge(controller, Modifier.fillMaxSize())
+'''
+
+[[incident]]
+fixed = "0.2.3"
+says = "Haru 화면 진입"
+cause = "two recorders on the one microphone: the app's own capture went on when another screen began to record, and both failed; the screen is gone (1.0.0), today DuplexAudio hands the microphone and the call audio mode to any other app that records and takes it back after it (9cdae8f)"
+kind = "sound"
+guards = ["app:DuplexAudioTest.anotherAppThatTakesTheMicrophoneWhileHeIsMutedGetsItAndTheSessionComesBackAfterwards"]
+[incident.replant]
+file = "app/src/main/java/io/github/yhzion/velody/voice/DuplexAudio.kt"
+old = '''it.clientAudioSource != HOTWORD_SOURCE && !it.isClientSilenced'''
+new = '''it.clientAudioSource != HOTWORD_SOURCE && !it.isClientSilenced && false'''
+
+[[incident]]
+fixed = "0.2.2"
+says = "확인 중"
+cause = "a state that is entered while something is being found out was left by nobody when it came to nothing (the tail of her own voice rejected): it stuck; today the early hold on what he is asking is left again when nothing follows"
+kind = "stuck"
+guards = ["test:test_voice_gateway.LoopbackTest.test_an_early_hold_that_no_request_follows_is_let_go_in_a_tap_exchange"]
+[incident.replant]
+file = "backend/voice_gateway.py"
+old = '''        await asyncio.sleep(EARLY_HOLD_S)
+        if self.early_held:
+            self.early_held = False
+            await self.release_haru()'''
+new = '''        await asyncio.sleep(EARLY_HOLD_S)'''
+
+[[incident]]
+fixed = "0.2.2"
+says = "bargeInActive"
+cause = "the flag that tells that the boss broke in on her was not cleared when her answer was done, so the next normal order was taken for another break-in; the break-in logic of the phone is gone (1.0.0), Haru and the gateway decide whose voice is whose"
+kind = "stuck"
+unguarded = "there is no flag of this kind in the code any more (0.x barge-in was removed in 1.0.0); the state that it stood for is the hold of the conversation, which the entry for the 확인 중 state of this version guards"
+
+[[incident]]
+fixed = "0.2.1"
+says = "끼어들기"
+cause = "her own voice came back through the microphone and was taken for the boss, again and again; today a phone without the playback reference drops what is heard while she speaks (0.2.1 judged by the text of the audio that played; 1.1.x by timing)"
+kind = "sound"
+guards = ["test:test_voice_gateway.QuestionTest.test_her_reply_does_not_swallow_his_words_when_her_echo_joins_the_microphone"]
+[incident.replant]
+file = "backend/voice_gateway.py"
+old = '''            if not self.aecho and self.velody_spoke_around(seg.ended):'''
+new = '''            if False and self.velody_spoke_around(seg.ended):'''
+
+[[incident]]
+fixed = "0.2.1"
+says = "velody_events.jsonl"
+no_failure = "it adds a log of the voiceprint, mouth and speech-recognition steps of the 0.x capture, nothing of which exists any more; it tells of no failure"
+
+[[incident]]
+fixed = "0.2.0"
+says = "얼굴 검출"
+cause = "the enrolment of the voiceprint was blocked by a face detection of the front camera that the voice does not need (9cdae8f); the voiceprint, the face and the lip gate were all removed in 1.0.0"
+kind = "outside"
+unguarded = "voiceprint, front camera and face detection are gone from the app and the backend since 1.0.0; nothing of the kind exists in today's code to be put back or to be checked"

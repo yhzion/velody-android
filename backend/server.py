@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import media_route
 import model_choice
@@ -43,7 +44,7 @@ def run_rex(args: list[str], timeout: float = 20.0):
     env = dict(os.environ)
     env["NO_COLOR"] = "1"
     try:
-        p = subprocess.run([REX, *args], capture_output=True, text=True, timeout=timeout, env=env)
+        p = subprocess.run([REX, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired as e:
         raise RexError(f"rex {' '.join(args[:3])} timed out after {timeout:.0f}s") from e
     if p.returncode != 0:
@@ -62,7 +63,7 @@ def http_ok(url: str, timeout: float = 2.0) -> bool:
     try:
         with urllib.request.urlopen(url, timeout=timeout) as r:
             return 200 <= r.status < 300
-    except Exception:
+    except (OSError, HTTPException):
         return False
 
 
@@ -71,7 +72,7 @@ def voice_ok() -> bool:
         with urllib.request.urlopen(VOICE_HEALTH_URL, timeout=2.0) as r:
             data = json.loads(r.read().decode("utf-8"))
         return bool(data.get("ok"))
-    except Exception:
+    except (OSError, HTTPException, ValueError):
         return False
 
 
@@ -99,7 +100,7 @@ class Handler(BaseHTTPRequestHandler):
             rex_ok = True
             try:
                 run_rex(["ls", "--json"], timeout=8)
-            except Exception:
+            except Exception:  # noqa: BLE001  whatever it is, rex does not answer: that is what is told
                 rex_ok = False
             self._send(
                 200,
@@ -124,7 +125,7 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or "0")
             if 0 < length <= 1024 * 1024:
                 self.rfile.read(length)
-        except Exception:
+        except (OSError, ValueError):
             pass
         self._send(404, {"ok": False, "error": "not found"})
 

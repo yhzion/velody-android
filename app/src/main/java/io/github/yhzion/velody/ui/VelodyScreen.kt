@@ -304,7 +304,7 @@ fun VelodyRoot(
 
 @Composable
 internal fun <T> VoiceControllerApi.part(select: (UiState) -> T): State<T> =
-    remember(this) { ui.map(select).distinctUntilChanged() }.collectAsStateWithLifecycle(select(ui.value))
+    remember(this) { ui.map(select).distinctUntilChanged() }.collectAsStateWithLifecycle(remember(this) { select(ui.value) })
 
 @Composable
 private fun NativeVelody(controller: VoiceControllerApi) {

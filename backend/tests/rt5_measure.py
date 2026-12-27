@@ -115,7 +115,7 @@ async def serve(backend: Path, folder: Path, songs: bool) -> None:
             tell("effect", what=f"show {ask}", optional=optional)
             if look_up:
                 looks[moment] = loop.create_future()
-                asyncio.ensure_future(self.find(moment, ask, location))
+                self.finding = asyncio.ensure_future(self.find(moment, ask, location))
             return moment
 
         async def find(self, moment, ask, location):
@@ -241,7 +241,7 @@ async def serve(backend: Path, folder: Path, songs: bool) -> None:
         return await take(self, key, value, complete)
 
     answer.Answer._take = taken
-    send_audio, play_clip, ack, ask, send_json = Phone.send_audio, Phone.play_clip, Phone.ack, Phone.ask, Phone.send_json
+    send_audio, ack, ask, send_json = Phone.send_audio, Phone.ack, Phone.ask, Phone.send_json
 
     async def heard_by_him(self, pcm):
         await send_audio(self, pcm)
@@ -486,7 +486,7 @@ async def boss(what: str, folder: Path, dirs: list[str], mode: str, most: int) -
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     where = json.loads((Path.home() / ".local/share/velody/state.json").read_text()).get("location") or {"lat": 36.35, "lon": 127.38}  # a phone always tells it
     sides = [await Side(directory).start(folder / f"side{n}", what) for n, directory in enumerate(dirs)]
-    log = Path(os.environ.get("RT5_LOG") or folder / "log.jsonl").open("a")
+    log = Path(os.environ.get("RT5_LOG") or folder / "log.jsonl").open("a")  # noqa: ASYNC230  a tool for one
     try:
         if what == "songs":
             for n, text in list(enumerate(SONGS))[int(mode) if mode.isdigit() else 0:most]:

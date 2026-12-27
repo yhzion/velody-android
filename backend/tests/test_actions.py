@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from collections import Counter
@@ -17,7 +18,6 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import actions
-import agent_jobs
 import answer
 import growth
 import company_read
@@ -747,6 +747,13 @@ class AnswerTest(ActionsCase):
         run(flow())
         self.assertEqual(session.reports, ["기억할게요.", "차트는 이래요."])
         self.assertEqual(len(a.deps.memory.recorded), 1)
+
+    def test_small_talk_is_answered_by_the_mind_when_no_voice_conversation_runs(self):
+        for haru, told in ((None, ["쉬세요."]), (object(), [])):  # with one, small talk stays with it
+            a = self.make({"template": "chat", "say": "쉬세요."})
+            session = self.phone(a, held=False, haru=haru)
+            run(self.say(a, session, "오늘 좀 피곤하네"))
+            self.assertEqual(session.reports, told)
 
     def test_only_the_reply_to_a_question_is_thought_about_at_once(self):
         a = self.make({"template": "chat", "say": "네."})
@@ -3100,6 +3107,36 @@ class SoonerTest(ActionsCase):
         self.assertNotIn(("search", "아이유 밤편지 가사"), log[2:], "it was found with his words already")
         self.assertEqual(self.songs(session), ["id-밤편지", "id-좋은날", "id-Blueming"], "one that nobody has is left out")
         self.assertEqual([t["id"] for t in a.state["playlist"]["tracks"]], ["id-밤편지", "id-좋은날", "id-Blueming"])
+
+    def test_the_likely_song_is_fetched_before_the_model_has_written_a_single_one(self):
+        """What the first song of the pick would wait for is the whole writing of it: the fetch begins from his words and the search."""
+        a, session = self.world(fetch_s=0.0)
+        held, written = threading.Event(), []
+        picks = a.roles.stream_role
+
+        def stalled(role, *rest, **how):
+            if role == "quick":
+                written.append(held.wait(3))  # False when nobody let it go
+            yield from picks(role, *rest, **how)
+
+        a.roles.stream_role = stalled
+
+        async def flow():
+            speaking = asyncio.create_task(self.say(a, session, self.WORDS, settle=0.0))
+
+            async def fetched():
+                while ("fetch", "id-밤편지") not in a.music.log:
+                    await asyncio.sleep(0.01)
+
+            try:
+                await asyncio.wait_for(fetched(), 2.0)
+            finally:
+                held.set()
+            await speaking
+            await asyncio.sleep(0.5)
+
+        run(flow())
+        self.assertEqual(written, [True], "it was fetched while the model had written nothing")
 
     def test_a_pick_that_differs_from_the_early_fetch_is_what_plays(self):
         a, session = self.world(guess="Hurt")

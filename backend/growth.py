@@ -53,7 +53,7 @@ def told(liked: dict[str, str]) -> str:
 # ------------------------------------------------------------------ her own mistakes
 
 _FRAME = re.compile(r'\s+File ".*?/((?:backend|tools|deploy)/[\w/]+\.py)", line \d+, in (\S+)')
-_KIND = re.compile(r"(?:\w+\.)*(\w*(?:Error|Exception|Timeout|Refused|Unfit)\w*)\b")
+_KIND = re.compile(r"(?:\w+\.)*([A-Za-z_]\w*)(?=:|\s*$)")  # whatever it is called: SignInRequired holds no "Error", and eleven of them were not seen
 
 
 def errors(service: str, lines: list[str]) -> Counter:
@@ -73,7 +73,7 @@ def errors(service: str, lines: list[str]) -> Counter:
 
 
 def journal(service: str, since: str = "yesterday") -> list[str]:
-    done = subprocess.run(["journalctl", "--user", "-u", f"{service}.service", "--since", since, "-o", "cat", "--no-pager"], capture_output=True, text=True, errors="replace", timeout=60)
+    done = subprocess.run(["journalctl", "--user", "-u", f"{service}.service", "--since", since, "-o", "cat", "--no-pager"], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=60)
     return done.stdout.splitlines()
 
 

@@ -70,13 +70,13 @@ def _run_ytdlp(args: list[str], runner) -> str:
         try:
             result = runner(list(args))
         except MusicError as exc:
-            raise _told_apart(exc)
+            raise _told_apart(exc) from exc
         except Exception as exc:
             raise _told_apart(MusicError(f"yt-dlp failed: {exc}")) from exc
     else:
         try:
             proc = subprocess.run(
-                [_ytdlp_bin(), *args],
+                [_ytdlp_bin(), *args], stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=TIMEOUT_S,
@@ -1052,7 +1052,8 @@ def _search_reference(title: str, artist: str, search) -> str:
     for query in _lyrics_search_queries(title, artist):
         try:
             reference = search(query)
-        except Exception:
+        except Exception as exc:
+            log.info("no reference for the lyrics: %s", type(exc).__name__)
             continue
         if isinstance(reference, str) and reference.strip():
             return reference
@@ -1116,7 +1117,8 @@ def _search_lyrics(query: str) -> str:
                 parts.append(chunk)
         joined = "\n\n".join(parts)
         return joined[:SEARCH_REFERENCE_MAX_CHARS]
-    except Exception:
+    except Exception as exc:
+        log.warning("the web search for lyrics brought nothing: %s", type(exc).__name__)
         return ""
 
 
@@ -1197,7 +1199,8 @@ def _read_lyrics(title: str, artist: str, reference: str) -> list[str]:
         )
         lines = json.loads(result)["lines"]
         return [line for item in lines if (line := _lyric(item))] if isinstance(lines, list) else []
-    except Exception:
+    except Exception as exc:
+        log.warning("no model took the lyrics out of the web pages: %s", type(exc).__name__)
         return []
 
 

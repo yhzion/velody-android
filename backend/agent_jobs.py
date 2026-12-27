@@ -125,7 +125,7 @@ def _save(job: Job) -> None:
 def _systemctl(*args: str) -> str | None:
     """What it says; None when it gives no answer. Others wait meanwhile, so it is not given long."""
     try:
-        done = subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=5)
+        done = subprocess.run(["systemctl", "--user", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout.strip() if done.returncode == 0 or done.stdout.strip() else None
@@ -185,7 +185,7 @@ def _launch(job: Job) -> None:
     """Start the run. Tests put something else here."""
     given = {key: value for key, value in os.environ.items() if key in ("PATH", "SSH_AUTH_SOCK", "VELODY_MAC", "VELODY_MODEL_PORT", "VELODY_CLAUDE", "VELODY_COMPANY_STATE", "VELODY_GOOGLE_STATE", "VELODY_GMAIL_STATE", "VELODY_MICROSOFT", "VELODY_MEANS_FILE")}
     subprocess.run(["systemd-run", "--user", "--collect", "--quiet", "--unit", job.unit, "--working-directory", str(HERE), "-p", f"RuntimeMaxSec={LONGEST_S}", "-p", "UMask=0077", "-p", "MemoryMax=12G",
-                    "-p", "MemorySwapMax=0", "-p", "TasksMax=1024", "-p", "LimitFSIZE=8G", "-p", "CPUWeight=30", *(f"--setenv={key}={value}" for key, value in given.items()), sys.executable, str(HERE / "agent_box.py"), str(job.folder)],
+                    "-p", "MemorySwapMax=0", "-p", "TasksMax=1024", "-p", "LimitFSIZE=8G", "-p", "CPUWeight=30", *(f"--setenv={key}={value}" for key, value in given.items()), sys.executable, str(HERE / "agent_box.py"), str(job.folder)], stdin=subprocess.DEVNULL,
                    check=True, capture_output=True, text=True, timeout=20)
 
 

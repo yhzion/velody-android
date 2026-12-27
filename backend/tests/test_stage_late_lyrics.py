@@ -168,11 +168,24 @@ class LateLyricsTest(LateCase):
             performance.clock(session, {"id": "song", "t": 19.5, "playing": True})
             self.ear.free.clear()
             self.late()
-            await settle()
+            await until(lambda: page.known() == page.lines() == WORDS)
             self.assertEqual((page.known(), page.lines()), (WORDS, WORDS))
             self.ear.free.set()
             await settle()
             self.assertEqual(page.lines(), WORDS, "better times do not send the words again")
+        self.play(story)
+
+    def test_the_first_lines_are_on_the_screen_before_the_ear_has_heard_the_song(self) -> None:
+        """2026-12-23: the song had no line at all while it waited for its curtain, and the ear that makes the times exact."""
+        async def story(session, page):
+            session.perform(self.track(lyrics_late=True))
+            await settle()
+            performance.clock(session, {"id": "song", "t": 19.5, "playing": True})
+            self.ear.free.clear()
+            self.late()
+            await until(lambda: page.lines() == WORDS)
+            self.assertEqual(page.lines(), WORDS)
+            self.assertFalse(self.ear.free.is_set(), "the ear has not been let go")
         self.play(story)
 
     def test_a_song_that_is_only_prepared_begins_with_them(self) -> None:

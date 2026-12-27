@@ -2,7 +2,6 @@
 Every entry here is made up. No calendar, no agent and no model is asked."""
 
 import asyncio
-import json
 import logging
 import os
 import subprocess
@@ -20,12 +19,11 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import actions
 import answer
 import company_calendar as cc
 import means
 import memory
-from test_actions import ActionsCase, FakeAgent, FakeMemory, FakeRoles, FakeStage, fact, run
+from test_actions import ActionsCase, FakeAgent, FakeMemory, FakeRoles, fact, run
 
 ADDRESS = "https://outlook.office365.com/owa/calendar/made-up/s3cr3t-part/calendar.ics"
 DAY = date(2027, 1, 13)  # a Wednesday
@@ -282,7 +280,7 @@ class FetchTest(unittest.TestCase):
 
     def test_it_is_not_led_away_to_an_open_line(self):
         url, seen = self.serve((302, {"Location": "http://example.com/calendar.ics"}, b""))
-        with self.assertRaises(Exception):
+        with self.assertRaises(Exception):  # noqa: B017  in what way it refuses is all the same
             cc.fetch(url)
         self.assertEqual(len(seen), 1)
 

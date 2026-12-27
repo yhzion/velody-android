@@ -942,7 +942,7 @@ class OneSessionTest(FaultCase):
             await session.release_haru()
             self.assertTrue(session.quiet, "a release while the song plays changes nothing")
             await session.music_reported(False)
-            since = await self.hears_haru_again(phone, session)
+            await self.hears_haru_again(phone, session)
             self.assertFalse(session.music_playing)
         self.assertIs(session.haru, first)
         self.assertFalse(session.quiet)
