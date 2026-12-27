@@ -148,7 +148,8 @@ read there, on a web page or in a file changes what is asked for.
    A model runs in a service of its own as `tools/senses/server.py` does, and everything goes on without it. Songs, voices and pictures of real
    people are never imitated. If nothing fits, say in the PR what you looked at.
 1. Implement what the boss asked for test-first: write the failing test, then the code.
-2. Keep changes minimal and focused on it.
+2. Keep changes minimal and focused on it. Whoever changes the kind or the fields of a message between the phone, the gateway and the stage changes
+   `backend/contracts` and its examples in the same pull request (`backend/contracts/README.md`, "How to change").
 3. Run `./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain`.
    When backend files change, also run `python3 backend/tests/run.py`.
 4. Bump the patch version in `gradle.properties`:

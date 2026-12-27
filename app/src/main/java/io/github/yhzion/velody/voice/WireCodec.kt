@@ -11,6 +11,9 @@ sealed interface ServerEvent {
     data class ModeChanged(val mode: Mode, val reason: String) : ServerEvent
     data class StateChanged(val state: VoiceState) : ServerEvent
     data class UserText(val text: String, val sentence: Long?) : ServerEvent
+
+    /** What she is saying, piece by piece as it is spoken. */
+    data class AssistantText(val delta: String) : ServerEvent
     data class Models(val catalog: ModelCatalog) : ServerEvent
     data class Connectors(val items: List<Connector>) : ServerEvent
     data class SignIn(val url: String) : ServerEvent
@@ -132,6 +135,8 @@ object WireCodec {
             )
 
             "state" -> ServerEvent.StateChanged(VoiceState.of(obj.optText("state")))
+
+            "assistant_text" -> obj.optText("delta").takeIf { it.isNotEmpty() }?.let { ServerEvent.AssistantText(it) }
 
             "user_text" -> ServerEvent.UserText(
                 text = obj.optText("text"),

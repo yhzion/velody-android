@@ -1039,7 +1039,7 @@ class EffectsTest(ActionsCase):
         roles = FakeRoles(**{"template": template, "say": "네, 그래요.", **plan})
         lane = self.make(roles=roles, stage=FakeStage({"web": "자료"}), devloop=FakeDevLoop(), memory=memory,
                          agent=FakeAgent(heard=asked), diary=Diary())
-        lane.watch_dev = lambda device: None
+        lane.watch_dev = lambda: None
         lane.agent.running = True
         job = lane.agent.start("사진 정리해 줘", "\n보스의 부탁(음성): 사진 정리해 줘\n")
         if template == "allow":
