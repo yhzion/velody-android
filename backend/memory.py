@@ -20,6 +20,8 @@ from datetime import time as day_time
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+import velody_native
+
 DEFAULT_DB_PATH = Path(os.environ.get("VELODY_MEMORY_DB") or Path.home() / ".local/share/velody/memory.db")
 
 ROLES = ("user", "assistant", "system")
@@ -92,16 +94,6 @@ _TERMINAL_ENDING_RE = re.compile(
     r"(?:이라고|라고|입니다|이에요|예요|이야|야|다|요)$"
 )
 
-_SECRET_PATTERNS = (
-    re.compile(r"sk-[A-Za-z0-9_-]{4,}"),
-    re.compile(r"ghp_[A-Za-z0-9]{4,}"),
-    re.compile(r"\bxox[a-z0-9-]{2,}", re.IGNORECASE),
-    re.compile(r"\bAKIA[0-9A-Z]{8,}"),
-    re.compile(r"\b[0-9a-fA-F]{40,}\b"),
-    re.compile(r"비밀\s*번호"),
-    re.compile(r"(?i)\b(?:password|passwd|api[_-]?key|secret[_-]?key|access[_-]?token)\b\s*[:=]"),
-)
-
 _DISTILL_PROMPT = """너는 사용자의 음성 비서 '벨로디'의 장기 기억 정리 담당이다.
 대화에서 오래 기억할 만한 사실(facts), 사용자의 말투(style), 도움이 될 제안(suggestions)을 뽑아라.
 반드시 설명이나 코드 펜스 없이 아래 형식의 JSON 객체 하나만 한국어로 출력하라.
@@ -129,10 +121,7 @@ def _extract_terms(text: str) -> list[str]:
 
 def is_secret(text: Any) -> bool:
     """Whether there is a password, a token or a key in ``text``."""
-    if not text:
-        return False
-    s = str(text)
-    return any(p.search(s) for p in _SECRET_PATTERNS)
+    return velody_native.memory.is_secret(text)
 
 
 def _clean_term(term: str) -> str:

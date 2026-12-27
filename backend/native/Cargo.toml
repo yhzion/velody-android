@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["velody-logic", "velody-native"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.lints.clippy]
+# Nothing in here may panic at run time: an error is a `Result`, and a panic must not reach Python.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+
+[profile.release]
+strip = true

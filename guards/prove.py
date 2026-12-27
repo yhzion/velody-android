@@ -33,6 +33,8 @@ def copy(to: Path) -> None:
         if name.startswith(NEEDED) and (ROOT / name).is_file():
             (to / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, to / name)
+    if (native := ROOT / "backend/.native").is_dir():
+        shutil.copytree(native, to / "backend/.native")
 
 
 def replants(one: dict) -> list[dict]:
@@ -80,7 +82,8 @@ def command(guard: str, one: dict) -> list[str]:
 
 def red(where: Path, guard: str, one: dict) -> bool:
     """Whether the guard fails, and because of what it looks at: a test that could not even be loaded has not looked."""
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, (where / "backend/tests", where / "backend"))), "PYTHONDONTWRITEBYTECODE": "1"}
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, (where / "backend/tests", where / "backend"))),
+           "PYTHONDONTWRITEBYTECODE": "1", "VELODY_GIT": str(ROOT)}
     try:
         done = subprocess.run(command(guard, one), cwd=where / "backend" if guard.startswith("test:") else where, env=env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=240)

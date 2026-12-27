@@ -22,6 +22,9 @@ local.properties
 keystore.properties
 release.env
 
+# Built by tools/native/build.sh; a folder per source ID.
+/backend/.native/
+/backend/native/target/
 # Python
 __pycache__/
 *.pyc
