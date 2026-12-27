@@ -167,6 +167,9 @@ body.app :is(#support, #archive) { padding-bottom: 112px; } /* the app's mute bu
 .r-row b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font: 600 15.5px/1.42 var(--ui); }
 .r-row small { font: 400 13px/1.5 var(--ui); color: var(--k-quiet); }
 .r-row.on { border-color: #5fd6a266; }
+.r-day { display: flex; justify-content: space-between; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0; border: 0; background: none; font: inherit; text-align: left; }
+.r-panel .r-day { color: var(--k-mark); }
+.r-day small { flex: none; font: 600 12.5px/1.4 var(--ui); color: var(--k-quiet); }
 .r-none { padding: 16px 0; color: var(--k-quiet); }
 .r-summary { margin-top: 16px; padding: 2px 16px 14px; border-radius: 16px; background: var(--k-raised); }
 .r-panel .r-summary > h2 { margin-top: 12px; }

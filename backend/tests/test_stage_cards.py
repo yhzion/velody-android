@@ -302,6 +302,25 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
         await self.table.touched(page, {"type": "records", "do": "list"})
         self.assertEqual([r["id"] for r in page.got[-1]["records"]], [self.record])
 
+    async def test_a_day_is_shown_with_what_this_phone_heard_in_it_the_first_first(self):
+        later = self.store.begin("p", 50000.0)
+        self.store.line(later, 50000.0, "저녁에는 책을 읽었습니다")
+        foreign = self.store.begin("q", 2.0)
+        self.store.line(foreign, 2.0, "비밀")
+        self.store.keep_day("p", 0.0, 1, {"title": "하루", "overview": "병원에 다녀왔습니다.", "points": [], "details": [], "next": []}, [self.record])
+        page = self.phone.pages[0]
+        await self.table.touched(page, {"type": "records", "do": "day", "value": "0"})
+        got = page.got[-1]
+        self.assertEqual((got["type"], got["value"], got["summary"]["overview"], got["stale"]), ("day", "0", "병원에 다녀왔습니다.", False))
+        self.assertEqual([r["id"] for r in got["records"]], [self.record, later])
+
+    async def test_older_records_are_listed_after_the_oldest_one_shown(self):
+        older = self.store.begin("p", 0.5)
+        self.store.line(older, 0.5, "먼저 한 말")
+        page = self.phone.pages[0]
+        await self.table.touched(page, {"type": "records", "do": "list", "value": "", "before": 1.0})
+        self.assertEqual([r["id"] for r in page.got[-1]["records"]], [older])
+
     async def test_the_switch_goes_to_the_gateway(self):
         await self.table.touched(self.phone.pages[0], {"type": "support", "do": "off", "value": "메일 보내 줘"})
         self.assertEqual(self.phone.told, [{"type": "support", "device": "p", "do": "off", "value": "메일 보내 줘"}])

@@ -31,6 +31,7 @@ WITH_BUTTONS_S, ASKED_S = 40.0, 45.0
 UNCHECKED = "웹에서 확인하지 못했어요"  # stands where the sources stand, under what a model only believes
 READ = {"web", "encyclopedia", "encyclopedia_en"}  # texts that somebody has to find the answer in; what else is found is the answer
 REPLY = "reply"  # the card of an answer to what he said while a song was on the stage
+DAY_ROW = ("id", "began", "last", "situation", "title", "first", "said")  # what the page of a day shows of each of its records
 
 DRAW = """You make one small card for the phone of a Korean man who sits in a conversation. He glances at it for two seconds while people talk. It explains one thing.
 You get what the card is about, what was said, the facts that were found, and pictures by number. Choose the form that shows it best and fill it in. Answer with JSON only:
@@ -411,7 +412,8 @@ class Table:
         elif msg["type"] == "archive":
             await self.session._pass_on(page, {"type": "archive", "do": do, "value": value, **await asyncio.to_thread(self.archive, do, value, msg.get("n"))})
         else:
-            await self.session._pass_on(page, {"type": "records", "do": do, "value": value, **await asyncio.to_thread(self.records, do, value, msg)})
+            head = {"type": "day", "value": value} if do == "day" else {"type": "records", "do": do, "value": value}
+            await self.session._pass_on(page, {**head, **await asyncio.to_thread(self.records, do, value, msg)})
 
     def archive(self, do: str, value: str, n: object = None) -> dict:
         """His archive, for the page. Only its opening takes what is new in it as seen. A document is asked for by its task and its number there."""
@@ -425,8 +427,11 @@ class Table:
 
     def records(self, do: str, value: str, msg: dict) -> dict:
         """What was said around him, for the page. Only what this phone has heard."""
+        if do == "day":
+            day = store().day(self.session.device, float(value))
+            return {**day, "records": [{key: record[key] for key in DAY_ROW} for record in day["records"]]}
         if do == "list":
-            return {"records": store().records(self.session.device, value)}
+            return {"records": store().records(self.session.device, value, before=msg.get("before"))}
         record = store().record(value, int(msg.get("after") or 0))
         if record is None or record["device"] != self.session.device:
             return {"record": None}
