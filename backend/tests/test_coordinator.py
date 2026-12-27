@@ -120,7 +120,7 @@ class PlaceTest(ActionsCase):
 
             async def flow():
                 await a._start_dev(session, "아이콘도 옮겨 줘")
-                await self.asked(session)
+                await self.question_is_up(session)
                 self.assertEqual((loop.added, loop.started), ([], []), "nothing is done before he has said")
                 await self.press(session, answer["answer"])
 
@@ -166,7 +166,7 @@ class PlaceTest(ActionsCase):
         async def flow():
             await a.refresh_changes()
             await a.decide_waiting(session, "dev_ask", "t1")
-            await self.asked(session)
+            await self.question_is_up(session)
             self.assertIn("맡긴 일 모아 두기", session.question.text)
             loop.task.twins = ["t2", "t3"]  # found while the question stands
             go = threading.Event()
@@ -203,7 +203,7 @@ class PlaceTest(ActionsCase):
             await self.until(lambda: len(a.stage.of("card")) == 3)
             self.assertEqual([b["do"] for b in a.stage.of("card")[-1][-1]["buttons"]], ["dev_join", "dev_apart", "dev_drop", "dev_list"], "where it belongs is a choice of its own")
             a.on_support(session.device, {"do": "dev_ask", "value": "t1"})
-            await self.asked(session)
+            await self.question_is_up(session)
             self.assertEqual([c[-1]["id"] for c in a.stage.of("card")][-1], "dev-asking", "he sees that his press has been taken, before the question is there")
             self.assertEqual(a.stage.of("card_away")[-1][-1], "dev-asking")
             self.assertEqual(loop.decisions, [], "nothing is applied by looking")
@@ -332,7 +332,7 @@ class PlaceTest(ActionsCase):
             await self.until(lambda: a.stage.of("card"))
             self.assertEqual(a.stage.of("card")[-1][-1]["id"], "dev-inbox")
             a.on_support(session.device, {"do": "dev_ask", "value": "t1"})
-            await self.asked(session)
+            await self.question_is_up(session)
             self.assertEqual(loop.decisions, [], "the card's button only brings the question")
             await self.press(session, actions.APPLY["answer"])
 
@@ -365,7 +365,7 @@ class PlaceTest(ActionsCase):
                 async def flow():
                     await a.refresh_changes()
                     a.spawn(a.decide_waiting(session, "dev_ask", "t1"))
-                    await self.asked(session)
+                    await self.question_is_up(session)
                     self.assertNotIn(actions.APPLY, session.question.buttons)
                     self.assertEqual(loop.task.stage, stage)
                     told, deliver = [], a.deliver
@@ -396,7 +396,7 @@ class PlaceTest(ActionsCase):
         async def flow():
             await a.refresh_changes()
             a.spawn(a.decide_waiting(session, "dev_ask", "t1"))
-            await self.asked(session)
+            await self.question_is_up(session)
             self.assertIn(actions.APPLY, session.question.buttons)
             told = []
             a.deliver = lambda device, news: told.append(news) or asyncio.sleep(0)
@@ -413,7 +413,7 @@ class PlaceTest(ActionsCase):
         async def flow():
             await a.refresh_changes()
             a.spawn(a.decide_waiting(session, "dev_ask", "t1"))
-            await self.asked(session)
+            await self.question_is_up(session)
             self.assertIn(actions.APPLY, session.question.buttons)
 
         run(flow())

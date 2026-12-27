@@ -598,13 +598,13 @@ class ActionsCase(unittest.TestCase):
         while not condition() and time.monotonic() < end:
             await asyncio.sleep(0.005)
 
-    async def asked(self, session):
+    async def question_is_up(self, session):
         await self.until(lambda: session.question is not None)
         self.assertIsNotNone(session.question)
 
     async def press(self, session, answer, settle=0.05):
         """He touches a button of the question that waits, once it is there."""
-        await self.asked(session)
+        await self.question_is_up(session)
         self.assertIn(answer, [b["answer"] for b in session.question.buttons])
         session.transcript.append(("user", answer))
         session.finish(protocol.Pressed(answer, session.question.id))
@@ -4119,13 +4119,13 @@ class DecisionTest(ActionsCase):
 
                     async def flow():
                         await a.announce_dev("fold", devloop.task)
-                        await self.asked(session)
+                        await self.question_is_up(session)
                         a.roles.plan = {"template": template, "action": {"target": target}, "say": "네, 했어요."}
                         await self.say(a, session, words)
                         await self.until(lambda: session.reports[-1] == actions.PRESS)
-                        await self.asked(session)
+                        await self.question_is_up(session)
                         await self.say(a, session, words)
-                        await self.asked(session)
+                        await self.question_is_up(session)
                         self.assertEqual((devloop.decisions, session.of("app_update")), ([], []))
                         self.assertEqual((session.reports.count(actions.PRESS), session.reports[-1]), (1, actions.PRESS))
                         await self.press(session, actions.APPLY["answer"])
