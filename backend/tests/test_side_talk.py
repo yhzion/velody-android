@@ -22,6 +22,7 @@ from haru_realtime import SAMPLE_RATE
 from side_talk import SideTalk
 from test_actions import ActionsCase, FakeAgent, fact, run
 from test_voice_gateway import FakeHaru, GatewayCase
+from waits import settled
 
 
 class Notebook:
@@ -473,7 +474,7 @@ class EarTest(unittest.IsolatedAsyncioTestCase):
         for text in ("저 배는", "저 배는 얼마야", "저 배는 얼마야?"):  # twice while he speaks, then the finished sentence
             side.hears(text, 99.0)
             await asyncio.sleep(0.01)
-        await asyncio.sleep(0.03)
+        await settled(0.03)
         self.assertEqual((asked, ended), (["저 배는", "저 배는 얼마야"], ["저 배는 얼마야"]))
 
     async def test_a_yes_for_the_first_word_does_not_speak_for_the_whole(self):

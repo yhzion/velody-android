@@ -34,6 +34,7 @@ from test_actions import HOME, LOOK_UP, ActionsCase, FakeAgent, FakeDevLoop, Fak
 from test_company_calendar import Diary
 from side_by_side import SideBySide
 from test_gateway_faults import FaultSetting, Haru, tone
+from waits import settled
 
 FRAME_S = FRAME_SAMPLES / SAMPLE_RATE
 RECOGNITION_S = 0.2
@@ -334,7 +335,7 @@ class HandoverTest(HandoverCase):
                 asking = asyncio.create_task(session.ask("전부 지울까요?", [actions.YES, actions.NO])) if words == "네" else None
                 speaking = asyncio.create_task(self.says(phone, words))
                 await self.until(lambda: session._sentence and session._sentence.handed)
-                await asyncio.sleep(0.2)
+                await settled(0.2)
                 speaking.cancel()
                 await phone.send(type="set_mode", mode="idle", reason="orb_tap_cancel")
                 await asyncio.sleep(WINDOW_S + 0.3)
@@ -415,7 +416,7 @@ class HandoverTest(HandoverCase):
                 speaking.cancel()
                 self.assertEqual(self.orders, [])
                 await phone.drop()
-                await asyncio.sleep(0.4)
+                await settled(0.4)
                 self.assertEqual(self.told(), [] if goes_on else [self.ORDER])
                 back, again = await self.conversation("tap")
                 self.assertEqual([line for role, line in again.transcript if role == "user"], [] if goes_on else [self.ORDER],
@@ -427,7 +428,7 @@ class HandoverTest(HandoverCase):
         speaking = asyncio.create_task(self.says(phone, ("아주 긴 문장", 6.0)))
         await self.until(lambda: session.vad.active)
         telling = asyncio.create_task(self.actions.tell(session, "다 됐어요."))
-        await asyncio.sleep(0.5)
+        await settled(0.5)
         speaking.cancel()
         await phone.drop()
         back = await self.phone()
@@ -472,7 +473,7 @@ class HandoverTest(HandoverCase):
         sentence.handed = handed = Handed("빌드 돌려", 0.0, sentence=sentence)
         sentence.heard_at = session.deps.clock() - WINDOW_S
         await session.on_audio(f32_to_pcm16(voice(FRAME_S, 220)))
-        await asyncio.sleep(0.15)
+        await settled(0.15)
         self.assertFalse(session.vad.active)
         self.assertFalse(handed.whole.done(), "he may just be going on")
         await self.until(handed.whole.done, 1)
@@ -680,11 +681,11 @@ class OwnerTest(HandoverCase):
         self.recognition_s = 1.5
         await self.until(lambda: session.vad.active)
         await self.until(lambda: not session.vad.active)
-        await asyncio.sleep(0.2)
+        await settled(0.2)
         speaking.cancel()
         self.assertTrue(session._transcribing)
         await phone.drop()
-        await asyncio.sleep(0.6)
+        await settled(0.6)
         self.assertEqual(self.told(), [], "he had said more, and nobody knows what")
 
     async def test_words_still_being_recognised_when_he_leaves_belong_to_nobody(self):
@@ -698,7 +699,7 @@ class OwnerTest(HandoverCase):
                 await self.until(lambda: session._transcribing)
                 await phone.send(type="set_mode", mode="idle", reason="orb_tap_cancel")
                 if taps_again:
-                    await asyncio.sleep(0.4)
+                    await settled(0.4)
                     await phone.send(type="set_mode", mode="tap", reason="orb_tap")
                 await speaking
                 self.assertEqual((self.told(), self.handed, session.transcript), ([], [], []))
@@ -950,7 +951,7 @@ class SpeakingTest(HandoverCase):
 
         start = time.monotonic()
         talking = asyncio.create_task(haru_talks())
-        await asyncio.sleep(0.05)
+        await settled(0.05)
         telling = asyncio.create_task(session.report("다 됐어요."))
         await self.until(lambda: session.clip_playing, 8)
         began = time.monotonic()
@@ -1180,7 +1181,7 @@ class SideTalkTest(HandoverCase):
                 self.mind_.plans = {words: {"template": template} for words in (half, whole)}
                 phone, session = await self.afresh("tap")
                 await phone.send(type="set_mode", mode="continuous", reason=reason)
-                await asyncio.sleep(0.2)
+                await settled(0.2)
                 session.side.for_her_at = session.side.pressed_at = session.deps.clock() - (0 if hers else 99)
                 session.side.aside_at = None if hers else session.deps.clock()
                 await self.says(phone, half, 1.0, rest)
@@ -1373,10 +1374,10 @@ class CutShortTest(HandoverCase):
         phone, session = await self.conversation()
         telling = asyncio.create_task(self.actions.tell(session, "다 됐어요."))
         await self.until(lambda: session.clip_playing)
-        await asyncio.sleep(0.4)
+        await settled(0.4)
         await phone.drop()
         self.clip_s = 0.3
-        await asyncio.sleep(0.3)
+        await settled(0.3)
         back = await self.phone()
         await self.until(back.said, 3)
         await asyncio.sleep(0.8)
@@ -1557,7 +1558,7 @@ class HaruTest(HandoverCase):
                 await self.until(lambda: session.vad.active)
                 await self.until(lambda: not session.vad.active)
                 await self.until(lambda: session.vad.active)
-                await asyncio.sleep(0.4)
+                await settled(0.4)
                 await self.begins_to_talk(12)  # invited by the first half, it begins in the middle of the second
                 await speaking
                 self.assertEqual(talking_over, [], "nothing is heard over his sentence")
@@ -1578,7 +1579,7 @@ class HaruTest(HandoverCase):
                     self.voiced = 0  # Haru stops when he goes on
                     await self.until(lambda: not session.vad.active)
                     heard = len(phone.loud)
-                    await asyncio.sleep(0.13)
+                    await settled(0.13)
                     await self.begins_to_talk(15)
                 await speaking
                 after = [round((peak / 32767 - 0.1) * 100) for peak in phone.loud[heard:] if peak]
@@ -1604,7 +1605,7 @@ class HaruTest(HandoverCase):
         await self.begins_to_talk(40)
         await self.until(lambda: phone.loud and max(phone.loud) > 0)
         await self.until(lambda: session.vad.active)
-        await asyncio.sleep(0.05)
+        await settled(0.05)
         heard = len(self.heard_numbers(phone))
         self.assertGreater(self.number, heard + 4, "part of what Haru said was still waiting")
         await asyncio.sleep(1.0)
@@ -1660,7 +1661,7 @@ class HaruTest(HandoverCase):
         await self.begins_to_talk(30)
         await self.until(lambda: session.vad.active)
         self.assertTrue(session._waiting, "it is late, and part of it is still on its way")
-        await asyncio.sleep(0.05)
+        await settled(0.05)
         heard, self.voiced = len(self.heard_numbers(phone)), 0
         await speaking
         self.assertEqual(len(self.heard_numbers(phone)), heard)
@@ -1719,7 +1720,7 @@ class HaruTest(HandoverCase):
                     session.busy_actions += 1
                     await session.hold_haru()
                 await self.until(lambda: session.mode == {"idle": "idle", "a new tap": "tap", "a mute": session.mode}[ends])
-                await asyncio.sleep(0.25)  # what was on its way arrives
+                await settled(0.25)  # what was on its way arrives
                 heard = len(self.heard_numbers(phone))
                 if ends == "idle":
                     speaking.cancel()  # the phone sends nothing more

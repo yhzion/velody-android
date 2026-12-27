@@ -16,6 +16,7 @@ import actions
 import dev_loop
 from test_actions import ActionsCase, FakeDevLoop, FakeSession, run
 from test_dev_loop import FakeRunner, added, make_loop, setUpModule  # noqa: F401  (the model he has chosen decides nothing here)
+from waits import settled
 
 
 class Work(FakeDevLoop):
@@ -130,7 +131,7 @@ class WithoutPhoneTest(ActionsCase):
                 a.watch_dev()
                 a.phone_arrived(FakeSession())
                 seen.append(a._dev_watch)
-                await asyncio.sleep(0.02)
+                await settled(0.02)
             self.assertEqual(len(set(seen)), 1)
             a._dev_watch.cancel()
 
@@ -364,7 +365,7 @@ class RealLoopTest(ActionsCase):
             going = asyncio.create_task(a.coordinate(0.02))
             await until(built, "awaiting_approval")
             await until(tagged, "released")
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             going.cancel()
 
         run(flow())

@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_voice_gateway
 from test_voice_gateway import FakeHaru, frames, tone
+from waits import settled
 
 FPS = SAMPLE_RATE / FRAME_SAMPLES
 
@@ -124,7 +125,7 @@ class EarlyCheckBudgetTest(unittest.TestCase):
         async def script(ws):
             holder["deps"].transcribe = transcribe
             await ws.send('{"type":"set_mode","mode":"tap","reason":"tap"}')
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             for f in frames(tone(4.0)) + frames(np.zeros(SAMPLE_RATE * 4, np.float32)):
                 await ws.send(voice_gateway.f32_to_pcm16(f))
                 await asyncio.sleep(0.01)
