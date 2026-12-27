@@ -1766,7 +1766,7 @@ class ButtonsFirstTest(ActionsCase):
                     else:
                         session.stop_clip()
                         await asyncio.sleep(0.05)
-                await asyncio.sleep(0.3)
+                await settled(0.3)
                 self.assertEqual((session.reports, len(session.questions) > 0, session.question.text), ([f"'{self.ORDER}' 이렇게 할까요?"] * 2, True, f"'{self.ORDER}' 이렇게 할까요?"), how)
                 await self.say(a, session, "응", settle=0.3)  # what he has not heard he can only press, and she says so
                 self.assertEqual((gone(), session.reports[2:]), ([], [actions.PRESS]))
@@ -1793,7 +1793,7 @@ class ButtonsFirstTest(ActionsCase):
         async def flow():
             async with a.floor(session):  # another answer, or a lesson
                 asking = asyncio.create_task(self.say(a, session, "그거 해 줘"))
-                await asyncio.sleep(0.2)
+                await settled(0.2)
                 self.assertEqual((session.questions, session.reports), ([], []))
             await asking
             self.assertEqual((len(session.questions), len(session.reports)), (1, 1))
@@ -1822,7 +1822,7 @@ class ButtonsFirstTest(ActionsCase):
             await self.say(a, session, "그거 해 줘")
             async with a.floor(session):
                 self.assertEqual(await session.ask("빗변의 제곱은 얼마일까요?", [{"label": "25", "answer": "25"}], 0.2), None)
-            await asyncio.sleep(0.05)
+            await settled(0.05)
             self.assertIn(self.ORDER, session.question.text)
             await self.press(session, actions.YES["answer"])
 
@@ -1835,10 +1835,10 @@ class ButtonsFirstTest(ActionsCase):
             async def flow():
                 await (await self.asked(a, session))
                 await self.until(lambda: not session.clip_playing)
-                await asyncio.sleep(0.2)
+                await settled(0.2)
                 self.assertIsNotNone(session.question)
                 self.assertIn("action", a.live_offers(session), "a yes by voice would still find it")
-                await asyncio.sleep(0.2)
+                await settled(0.2)
                 self.assertIsNone(session.question)
 
             run(flow())
@@ -2841,14 +2841,14 @@ class MusicTest(ActionsCase):
 
         async def flow():
             await a.play(session, songs, "겨울")
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             self.assertEqual(sorted(a.music.asked), ["곡0", "곡1", "곡2"], "once for one play")
             for name in ("vid1aaaa", "vid0aaaa"):  # the next one, and back to the first
                 await a.on_control(session, {"type": "playback", "track_id": name, "playing": True, "next_id": "vid2aaaa"})
-                await asyncio.sleep(0.1)
+                await settled(0.1)
             self.assertEqual(sorted(a.music.asked), ["곡0", "곡0", "곡1", "곡2"], "what was found for the second song was still unused")
             await a.play(session, [dict(songs[0])], "곡0")
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             self.assertEqual(a.music.asked.count("곡0"), 3)
             a.silence(session)
             self.assertEqual(a._ready, {}, "nor is anything kept of songs that he did not hear")
@@ -3270,7 +3270,7 @@ class SoonerTest(ActionsCase):
                     await a.on_user_text(session, self.WORDS)
 
             asking = asyncio.create_task(ask())
-            await asyncio.sleep(0.35)
+            await settled(0.35)
             self.assertEqual([step for step in a.music.log if step[0] == "fetch"], [], "he may still go on")
             handed.withdraw()
             asking.cancel()
@@ -3772,7 +3772,7 @@ class ButtonOnlyTest(ActionsCase):
                 if done():
                     break
                 await asyncio.sleep(0.01)
-            await asyncio.sleep(0.02)
+            await settled(0.02)
             self.assertEqual(done(), [("approve", "t1")])
             session.finish(None)
 
@@ -3946,7 +3946,7 @@ class LineTest(ActionsCase):
             self.assertEqual(session.reports, [])
             session.closed = False
             a.phone_arrived(session)
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             self.assertEqual(session.question.buttons, [actions.APPLY, actions.SEND_BACK], "the first one is his to decide")
             await self.press(session, actions.SEND_BACK["answer"], settle=0.2)
 
@@ -3997,7 +3997,7 @@ class LineTest(ActionsCase):
                 await asyncio.sleep(0.3)  # the time of the first question runs out meanwhile
                 session.closed = False
                 a.phone_arrived(session)
-                await asyncio.sleep(0.1)
+                await settled(0.1)
                 self.assertEqual(session.question.text, "'문 열어' 이렇게 할까요?")
                 await self.press(session, actions.YES["answer"])
 
@@ -4041,7 +4041,7 @@ class LineTest(ActionsCase):
             await a.announce_dev("fold", self.failed(1))
             session.closed = True
             session.finish(None)
-            await asyncio.sleep(0.4)
+            await settled(0.4)
             self.assertEqual(self.told(a), [])
             session.closed = False
             a.phone_arrived(session)
@@ -4102,7 +4102,7 @@ class DecisionTest(ActionsCase):
 
             async def flow():
                 await a.announce_dev("fold", devloop.task)
-                await asyncio.sleep(0.05)
+                await settled(0.05)
                 self.assertEqual(session.question.buttons, [actions.APPLY, actions.SEND_BACK])
                 await self.press(session, button["answer"])
 
@@ -4646,7 +4646,7 @@ class QuietNightTest(ActionsCase):
         async def flow():
             await a.announce_dev("fold", a.devloop.task)
             a.on_support("fold", {"do": "dev_ask", "value": "t1"})
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             self.assertEqual(session.question.buttons, [actions.APPLY, actions.SEND_BACK])
             self.assertTrue(any("적용할까요" in said for said in session.reports))
             await self.press(session, actions.APPLY["answer"])
@@ -4719,7 +4719,7 @@ class QuietNightTest(ActionsCase):
 
                 async def flow():
                     telling = asyncio.create_task(a.announce_dev("fold", a.devloop.task))
-                    await asyncio.sleep(0.2)
+                    await settled(0.2)
                     self.assertEqual((session.reports, self.cards(a)), ([], []), "others are with him")
                     self.at(*then)
                     here[0] = False
@@ -4755,7 +4755,7 @@ class QuietNightTest(ActionsCase):
         async def flow():
             async with a.floor(session):
                 begin()
-                await asyncio.sleep(0.1)
+                await settled(0.1)
                 self.assertEqual((len(a.roles.minds), session.reports), (1, []), "it is worded and waits")
                 self.at(23, 0, 7)
             await asyncio.sleep(0.1)
@@ -4786,11 +4786,11 @@ class QuietNightTest(ActionsCase):
 
             with mock.patch.object(actions, "tell_about", told):
                 a.spawn(a.announce_dev("fold", a.devloop.task))
-                await asyncio.sleep(0.1)
+                await settled(0.1)
                 self.assertEqual((len(session.reports), session.questions), (1, []))
                 self.at(23, 0, 7)
                 a.floor(session).release()
-                await asyncio.sleep(0.1)
+                await settled(0.1)
                 self.assertFalse(a.floor(session).locked(), "she can speak again")
 
         run(flow())
@@ -5011,7 +5011,7 @@ class CorrectionTest(ActionsCase):
                 await a.on_user_text(session, self.FIX)
 
             second = asyncio.create_task(fix())
-            await asyncio.sleep(0.25)
+            await settled(0.25)
             self.assertEqual(session.reports, [], "she waits for the end of his sentence")
             handed.withdraw()
             await asyncio.gather(second, return_exceptions=True)
