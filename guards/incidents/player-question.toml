@@ -1,5 +1,5 @@
 [[incident]]
-fixed = "Unreleased"
+fixed = "1.2.46"
 says = "질문이 떠도 일시정지와 곡 이동"
 cause = "the question card reserved only the microphone strip and covered the player transport while a song was playing"
 kind = "layout"
