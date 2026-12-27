@@ -37,6 +37,7 @@ The stage server (`backend/stage/director.py`) and the page it serves (`backend/
 | `lesson` | stage-to-page | `backend/stage/lesson.py` (`begin`) | `backend/stage/web/stage.js` (`takeIn`) |
 | `models` | stage-to-page | nobody in this tree | `backend/stage/web/stage.js` (`takeIn`) |
 | `moment` | stage-to-page | `backend/stage/director.py` (`_put_up`), `backend/stage/director.py` (`arrive`), `backend/stage/director.py` (`clear`), `backend/stage/director.py` (`rest`), `backend/stage/director.py` (`snapshot`), `backend/stage/director.py` (`speech`), `backend/stage/lesson.py` (`_takes_screen`), `backend/stage/performance.py` (`go_on_stage`) | `backend/stage/web/stage.js` (`takeIn`) |
+| `navigation` | stage-to-page | `backend/stage/cards.py` (`navigation`, `scene`, `arrive`) | `backend/stage/web/stage.js` (`takeIn`) |
 | `onair` | stage-to-page | `backend/stage/director.py` (`page_link`) | `backend/stage/web/stage.js` (`takeIn`) |
 | `outside` | stage-to-page | `backend/stage/director.py` (`_sky`) | `backend/stage/web/outside.js` (`update`), `backend/stage/web/stage.js` (`takeIn`) |
 | `phone` | stage-to-page | `backend/stage/director.py` (`page_link`) | `backend/stage/web/stage.js` (`takeIn`) |

@@ -35,6 +35,7 @@ import coordinator
 import growth
 import handover
 import means
+import navigation
 import phrases
 import podcast
 import podcast_media
@@ -61,9 +62,9 @@ SCRAP_S = 180.0  # a scrap of an order belongs to the last one for this long
 ORDER_CHARS = 120  # an order longer than this is no short question
 # What a button may ask for by itself. The model that writes the buttons reads web pages, so whatever changes something or reaches
 # the agent has to be said aloud, unless the gateway itself put that choice on the screen.
-TOUCHABLE = {"none", "chat", "recall", "research", "explain", "weather", "schedule", "time", "rex_status", "music", "song", "screen", "clear", "unable"}
+TOUCHABLE = {"none", "chat", "recall", "research", "explain", "weather", "schedule", "time", "rex_status", "music", "song", "screen", "clear", "unable", "navigate"}
 PRIVATE = {"schedule", "rex_status", "agent", "job", "allow", "dev", "memory", "archive", "approve", "reject"}  # not before other people, who hear the answer and may be the ones who ask
-REDONE = {"recall", "research", "explain", "weather", "schedule", "time", "rex_status", "music", "screen", "agent"}  # done again when he corrects a word of it; the rest cannot be taken back
+REDONE = {"recall", "research", "explain", "weather", "schedule", "time", "rex_status", "music", "screen", "agent", "navigate"}  # done again when he corrects a word of it; the rest cannot be taken back
 ORDERS = {"agent", "job", "allow", "dev", "memory", "approve", "reject"}  # not given up when the boss says something else instead
 LOOKUP_S = 25.0  # what is found later is on the screen, but no news for the voice any more
 JOB_LOOK_S = 0.5
@@ -394,6 +395,7 @@ class Actions:
         self.observer = observer
         self.devloop = devloop
         self.repairs = growth.Repairs()
+        self.navigator = navigation.Navigator(self)
         self.agent = agent
         self.models = models
         self.state = load_state()
@@ -965,6 +967,7 @@ class Actions:
             "What you know about him": about,
             "Last facts found": turn.read,
             "Lessons being prepared": ", ".join(lesson.ask for lesson in self.lessons if lesson.preparing),
+            **({"On the way (live navigation)": way} if (way := self.navigator.about(session.device)) else {}),
             "Lessons he has had": "".join(f"\n{n}. {old['title']}: {old['ask']} ({old['day']})" for n, old in enumerate(self.state.get("lessons", [])[-SHOWN_LESSONS:], 1)),
             "Requests in progress": " ".join(f"{n}. {other.ask}" for n, other in enumerate(turn.others, 1)),
             "Waiting for him": "\n".join(waiting) or "nothing",
@@ -1037,7 +1040,7 @@ class Actions:
         if turn.moment:
             if data:
                 self.stage.facts(turn.moment, data, private=self.confides(session))
-        elif screen or turn.template not in ("music", "song", "clear", "approve", "reject", "agent", "job", "allow", "dev", "archive"):
+        elif screen or turn.template not in ("music", "song", "clear", "approve", "reject", "agent", "job", "allow", "dev", "archive", "navigate"):
             self.show(session, str(not self.confides(session) and screen.get("ask") or turn.ask)[:300], data=data or (None if turn.template == "chat" else {"answer": said}),
                       optional=not screen, private=self.confides(session))
 
@@ -1375,7 +1378,7 @@ class Actions:
     async def check(self, session, turn: Turn, raw: Any) -> Ready | Question:
         checks = {"music": self.check_music, "song": self.check_song, "clear": self.check_clear, "memory": self.check_memory,
                   "research": self.check_agent, "agent": self.check_agent, "job": self.check_job, "allow": self.check_allow, "dev": self.check_dev,
-                  "approve": self.check_decision, "reject": self.check_decision, "archive": self.check_archive}
+                  "approve": self.check_decision, "reject": self.check_decision, "archive": self.check_archive, "navigate": self.check_navigate}
         if not isinstance(raw, dict):
             raise Refused("action의 모양이 틀려서 할 수 없었다")
         if turn.template in ("research", *side_talk.WORKS) and not turn.touched and not session.side.vouches(turn.said or turn.heard):
@@ -1679,8 +1682,32 @@ class Actions:
 
         return self.own(session, turn, raw.get("remember"), remember, "memory", "이걸 기억할까요?")
 
+    async def check_navigate(self, session, turn: Turn, raw: dict) -> Ready:
+        if raw.get("do") == "stop":
+            async def end(phone) -> None:
+                if not self.navigator.stop(phone.device):
+                    raise Refused("지금 하고 있는 길 안내가 없다")
+
+            return Ready(end)
+        to = raw.get("to")
+        if not isinstance(to, str) or not to.strip():
+            raise Refused("어디로 갈지 적히지 않아서 안내할 수 없었다")
+        if self.location(session) is None:
+            raise Refused("지금 계신 곳을 알 수 없어서 길을 안내할 수 없다. 휴대폰의 위치를 켜 달라고 한다")
+
+        async def go(phone) -> None:
+            try:
+                mode = "walk" if raw.get("walk") is True else "drive" if raw.get("drive") is True else ""
+                turn.say = await self.navigator.start(phone, to.strip()[:ORDER_CHARS], raw.get("nearest") is True, mode)
+                turn.quiet = not turn.say
+            except navigation.NoWay as exc:
+                raise Refused(str(exc)) from exc
+
+        return Ready(go)
+
     async def check_clear(self, session, turn: Turn, raw: dict) -> Ready:
         async def clear(phone) -> None:
+            self.navigator.stop(phone.device)
             if not turn.sings:  # the song he asked for in the same breath has the screen already, and would be lost with it
                 self.clear_stage(phone, anew=True, song=phone.music_playing)
 
@@ -3071,6 +3098,7 @@ class Actions:
                 session.support.tell_stage()
             if self.devloop is not None and self.state.get("dev_kept"):
                 self.spawn(self._lay_kept(session.device))
+        self.navigator.stage_is_back()
         if self.agent is not None:
             self._queue(*self.phones, *{job.device for job in self.agent.recent() if job.state == "working"})  # what waits or runs on each phone is shown again
 
@@ -3093,6 +3121,12 @@ class Actions:
 
     def on_support(self, device: str, message: dict) -> None:
         """What he has touched on the screen about conversation support, or about a repair."""
+        if message.get("do") == "nav_stop":
+            self.navigator.stop(device)
+            return
+        if message.get("do") == "nav_mode":
+            self.navigator.set_mode(device, str(message.get("value") or ""))
+            return
         if message.get("do") in ("card_away", "card_read"):  # he has put a card away: one that is kept for him is not laid again
             if self.state.get("dev_kept", {}).pop(str(message.get("value") or "").removeprefix("dev-"), None):
                 save_state(self.state)
@@ -3702,8 +3736,14 @@ class Actions:
         if kind == "hello":
             self.phone_arrived(session)
             self.outside(session, "location" in data and not session.location)
+            self.navigator.phone_arrived(session, data)
         elif kind == "location":
-            self.outside(session, bool(data.get("off")))
+            if data.get("off") or session.device not in self.navigator.trips:  # on the way the map covers the sky
+                self.outside(session, bool(data.get("off")))
+            self.navigator.position(session, data)
+        elif kind == "navigation":
+            if not data.get("on") and self.phones.get(session.device, session) is session:
+                self.navigator.stop(session.device)
         elif kind == "playback":
             if self.phones.get(session.device, session) is not session:
                 return

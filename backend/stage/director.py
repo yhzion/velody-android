@@ -33,8 +33,10 @@ from websockets.http11 import Response
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))  # model_choice is shared with the gateway
 import access
+import basemap
 
 import cast
+import eyes
 import painter
 import solids
 import vectors
@@ -980,7 +982,8 @@ async def control_link(ws):
         async for raw in ws:
             msg = json.loads(raw)
             kind, device = msg.get("type"), msg.get("device")
-            log.info("control %s %s %s", kind, device or msg.get("id"), str(msg.get("ask") or "")[:80])
+            if "at" not in msg:  # where he is on the way comes every second
+                log.info("control %s %s %s", kind, device or msg.get("id"), str(msg.get("ask") or "")[:80])
             if kind == "show":
                 s = session(device)
                 s.spawn(s.ask(msg))
@@ -992,6 +995,8 @@ async def control_link(ws):
                 session(device).table.support(msg["state"])
             elif kind == "queue":
                 session(device).table.queue(msg["jobs"])
+            elif kind == "navigation":
+                session(device).table.navigation(msg)
             elif kind == "card":
                 s = session(device)
                 s.spawn(s.table.put(msg["card"], cards_model()))
@@ -1044,9 +1049,10 @@ async def control_link(ws):
                 await s.clear(song=bool(msg.get("song")))
     finally:
         CONTROLS.discard(ws)
-        if not CONTROLS:  # nobody is left to tell of the sub-tasks of his agent: what stood there may be over since long
+        if not CONTROLS:  # nobody is left to tell of the sub-tasks of his agent, or of the way: what stood there may be over since long
             for s in SESSIONS.values():
                 s.table.queue([])
+                s.table.navigation({"off": True})
 
 
 async def ws_handler(ws):
@@ -1056,6 +1062,8 @@ async def ws_handler(ws):
         await control_link(ws)
     elif url.path == "/cast":
         await cast_link(ws, asked)
+    elif url.path == "/eyes":
+        await eyes.link(ws, session(asked.get("device", ["browser"])[0]))
     elif "watch" in parse_qs(url.query, keep_blank_values=True):  # an empty name is still no phone's page
         await watch_link(ws, asked.get("watch", [""])[0])
     else:
@@ -1129,7 +1137,7 @@ def welcome(connection, request) -> bool:
     here = connection.remote_address[0] in LOOPBACK and urlsplit(f"//{host}").hostname in (*LOOPBACK, "localhost")
     if path == "/control":
         return here and origin is None
-    named = access.trusted(connection.remote_address[0]) and by_address(host) and (path in ("/", "/ws", "/cast") or has_pass(request))
+    named = access.trusted(connection.remote_address[0]) and by_address(host) and (path in ("/", "/ws", "/cast", "/eyes") or has_pass(request))
     return (origin is None or urlsplit(origin).netloc == host) and (here or named or bool(token_of(request)))
 
 
@@ -1198,12 +1206,21 @@ async def process_request(connection, request):
         return connection.respond(403, "forbidden\n")
     if path == "/" and (there := beside_the_phone(request)):
         return Response(302, "Found", Headers([("Location", there), ("Cache-Control", "no-store"), ("Content-Length", "0")]), b"")
-    if path == "/cast":  # pictures and sound are packed already, and the loop is shared with every page
+    if path in ("/cast", "/eyes"):  # pictures and sound are packed already, and the loop is shared with every page
         with contextlib.suppress(KeyError):
             del request.headers["Sec-WebSocket-Extensions"]
         return None
     if path in ("/ws", "/control"):
         return None
+    if path.startswith("/ofm/"):
+        try:
+            body, headers = await asyncio.to_thread(basemap.get, path.removeprefix("/ofm/"), "gzip" in request.headers.get("Accept-Encoding", ""))
+        except LookupError:
+            return connection.respond(404, "not found\n")
+        except Exception as exc:  # noqa: BLE001 - the map does without this piece
+            log.info("no streets: %s", repr(exc)[:160])
+            return connection.respond(502, "not there\n")
+        return Response(200, "OK", Headers(headers), body)
     if path == "/cover":
         found = await cover(parse_qs(urlsplit(request.path).query)), "private, max-age=3600"
         if not found[0]:
@@ -1237,7 +1254,7 @@ async def process_request(connection, request):
             headers["Set-Cookie"] = f"{kept}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000"
     if request.headers.get("If-None-Match") == tag and f.suffix != ".m3u8":
         return Response(304, "Not Modified", headers, b"")
-    if f.suffix in (".js", ".css", ".html", ".json", ".svg") and "gzip" in request.headers.get("Accept-Encoding", ""):
+    if f.suffix in (".js", ".mjs", ".css", ".html", ".json", ".svg") and "gzip" in request.headers.get("Accept-Encoding", ""):
         body = squeezed(f, stat.st_mtime_ns)
         headers["Content-Encoding"] = "gzip"
         headers["Vary"] = "Accept-Encoding"

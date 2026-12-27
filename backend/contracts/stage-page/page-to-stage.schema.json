@@ -585,6 +585,8 @@
             "dev_next",
             "hint",
             "leave",
+            "nav_mode",
+            "nav_stop",
             "off",
             "on",
             "repair",
@@ -594,7 +596,7 @@
         },
         "value": {
           "type": "string",
-          "description": "Absent for on, off and summary, or when a card button has no value; Table.touched substitutes ''."
+          "description": "Absent for on, off, summary and nav_stop, or when a card button has no value; Table.touched substitutes ''. For nav_mode: walk or drive."
         }
       },
       "additionalProperties": false

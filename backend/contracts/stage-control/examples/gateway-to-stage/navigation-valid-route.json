@@ -1,0 +1,36 @@
+{
+  "type": "navigation",
+  "device": "test-phone",
+  "route": {
+    "line": [
+      [
+        127.0,
+        37.5
+      ],
+      [
+        127.0,
+        37.6
+      ]
+    ],
+    "to": {
+      "name": "역",
+      "lat": 37.6,
+      "lon": 127.0
+    },
+    "walk": false,
+    "length": 11000,
+    "seconds": 900,
+    "steps": [
+      {
+        "at": 500,
+        "icon": "right",
+        "label": "우회전",
+        "road": "큰길",
+        "point": [
+          127.0,
+          37.55
+        ]
+      }
+    ]
+  }
+}

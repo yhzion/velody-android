@@ -717,6 +717,8 @@
             "dev_next",
             "hint",
             "leave",
+            "nav_mode",
+            "nav_stop",
             "off",
             "on",
             "repair",

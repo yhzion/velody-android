@@ -1,0 +1,6 @@
+{
+  "type": "support",
+  "device": "test-phone",
+  "do": "nav_stop",
+  "value": ""
+}

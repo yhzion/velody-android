@@ -18,6 +18,7 @@ import { Records } from './records.js';
 import { Archive } from './archive.js';
 import { Player } from './player.js';
 import { Outside } from './outside.js';
+import { Way } from './nav.js';
 
 const Q = new URLSearchParams(location.search);
 const WATCH = Q.has('watch'); // a big screen that shows what the phone shows: everything comes from there, nothing goes back
@@ -2945,6 +2946,7 @@ const archive = new Archive({ send });
 if (WATCH) archive.sign.remove();
 const cards = new Cards({ send, open: (record) => records.open(record) });
 const subTasks = new Queue({ change: () => measure(), send: WATCH ? null : send }); // the sub-tasks of his agent that wait or run, as pills; what is drawn from now on leaves their row free
+const way = new Way({ send: WATCH ? null : send });
 
 // Whether the big screens at a talk may show this page. Only he turns it on; it is kept while the app lives, and said again to a server
 // that has started anew.
@@ -3110,6 +3112,7 @@ function takeIn(msg) {
     records.sign.inert = document.body.classList.contains('scenery') && !records.now.on;
   }
   else if (msg.type === 'queue') subTasks.take(msg.jobs);
+  else if (msg.type === 'navigation') way.take(msg);
   else if (msg.type === 'card') cards.take(msg);
   else if (msg.type === 'records' || msg.type === 'day') records.take(msg);
   else if (msg.type === 'archive') archive.take(msg);
@@ -3294,7 +3297,8 @@ function loop(ts) {
   const dt = clamp((ts - last) / 1000, 0.001, 0.05);
   last = ts;
   frames++;
-  if (outside.until) outside.frame(dt, !media.data && (!streams.size || resting()), !!media.data);
+  const covered = way.shown; // the map of the way lies over the stage: nothing under it is drawn
+  if (outside.until && !covered) outside.frame(dt, !media.data && (!streams.size || resting()), !!media.data);
   const t = now();
   // Everything that measures comes first, while the page is still laid out from the last frame.
   let at = performance.now();
@@ -3326,7 +3330,8 @@ function loop(ts) {
     else goIn(t);
   }
   if (asks !== (inside && playing() && take.asks(t))) tell({ type: 'sing', on: (asks = !asks) }); // his voice does not turn the song down then
-  if ((media.data && pace.hot) || frames % pace.has.rate === 0) { // of half as many frames each has its own
+  if (covered) owed = 0;
+  else if ((media.data && pace.hot) || frames % pace.has.rate === 0) { // of half as many frames each has its own
     for (const [id, v] of velodies) {
       if (!v.frame(wall(), owed, sig) && id !== 'velody') {
         v.dispose();
@@ -3339,7 +3344,7 @@ function loop(ts) {
   }
   done('Velody');
   if (base.dancer.queue?.length && performance.now() - ts < 6) base.dancer.prepare();
-  if (inside) {
+  if (inside && !covered) {
     const drawn = take.frame(t, dt, sig, pace.has, base, pace.step);
     done('space');
     if (drawn) showSpace(true);
