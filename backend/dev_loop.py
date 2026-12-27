@@ -290,10 +290,15 @@ class DevLoop:
     def _fail(self, task: DevTask, message: str) -> DevTask:
         task.stage = "failed"
         task.error = message[:400]
-        task.waiting, task.given = [*task.given, *task.waiting], []
-        task.found, task.handed = [*task.handed, *task.found], []
+        self._came_to_nothing(task)
         self._save(task)
         return task
+
+    @staticmethod
+    def _came_to_nothing(task: DevTask) -> None:
+        """What the last turn was given is still to be done."""
+        task.waiting, task.given = [*task.given, *task.waiting], []
+        task.found, task.handed = [*task.handed, *task.found], []
 
     # -- brief + exclude ---------------------------------------------------
 
@@ -664,13 +669,17 @@ class DevLoop:
                         return self._fail(task, "구현 에이전트가 PR 번호를 남기지 않았어요.")
                     return self._put_to_him(task) if task.mended else self._review(task)
                 if task.waiting or task.found:
+                    self._came_to_nothing(task)
                     return self.resume(task)
                 reason = str(data.get("error") or data.get("summary") or "구현에 실패했어요.")
                 return self._fail(task, f"구현에 실패했어요: {reason}")
 
             if not self._over(task):
                 return task
-            return self.resume(task) if task.waiting or task.found else self._fail(task, "구현 에이전트가 결과 파일 없이 종료했어요.")
+            if not (task.waiting or task.found):
+                return self._fail(task, "구현 에이전트가 결과 파일 없이 종료했어요.")
+            self._came_to_nothing(task)
+            return self.resume(task)
 
     # -- review --------------------------------------------------------------
 

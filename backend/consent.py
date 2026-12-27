@@ -294,7 +294,6 @@ _LATER_RE = re.compile(r"(?:^|\s)(?:내일|이따가?|나중에|다음에)(?:\s*
 _NOT_NOW_RE = re.compile(r"\s*(?:나중에|다음에|이따가?)\s+([가-힣]+)")
 _PLEASE_RE = re.compile(r"[가-힣]*(?:줘요?|주세요|줄래요?)")
 _DO_IT_RE = re.compile(r"[가-힣]*(?:지워|비워|없애|꺼|켜|돌려|보내|열어|닫아|옮겨|바꿔|해|해라|해봐)")
-_TAIL_NO_RE = re.compile(r"(?:줘요?|주세요)[\s.,!?]+(?:아니\S*\s*)?(?:취소\S*|됐어\S*|하지\s*마\S*|그만\S*|싫어\S*)[\s.,!?]*$")  # nobody writes a comma for him
 
 
 def held_back(words: str) -> bool:
@@ -302,8 +301,8 @@ def held_back(words: str) -> bool:
     put_off = _NOT_NOW_RE.match(words)
     if put_off and (ord(put_off[1][-1]) - 0xAC00) % 28 != 8:  # "나중에 글씨 키워 줘", not "나중에 볼 글을 모아 줘"
         return True
-    return words.rstrip(" .,!?").endswith("말고") or any(
-        wonders(part) or _HELD_BACK_RE.search(part) or _TAIL_NO_RE.search(part) or refuses(part) or _LATER_RE.search(part) for part in [words, *parts(words)])
+    return words.rstrip(" .,!?").endswith("말고") or phrases.takes_back(words) or any(
+        wonders(part) or _HELD_BACK_RE.search(part) or refuses(part) or _LATER_RE.search(part) for part in [words, *parts(words)])
 
 
 def several(words: str) -> bool:

@@ -924,6 +924,20 @@ class CoordinatedTaskTest(unittest.TestCase):
         self.assertEqual((task.stage, len(task.found), task.handed), ("failed", 1, []))
         self.assertIn("no button", self.followup(self.loop.follow_up(task.id, "이렇게 해 봐")))
 
+    def test_faults_that_a_turn_has_come_to_nothing_with_go_out_again_with_his_new_words(self):
+        for ends in ('{"ok": false, "error": "디스크가 찼어요."}', None):
+            with self.subTest(ends):
+                task = self.built(["no button"], [])
+                self.loop.follow_up(task.id, "배지도")
+                result = Path(task.worktree) / ".velody-result.json"
+                result.write_text(ends) if ends else result.unlink(missing_ok=True)
+                task = self.loop.poll(task)
+                self.assertEqual((task.stage, len(task.handed)), ("implementing", 1))
+                self.assertEqual((self.followup(task).count("no button\nShown by:"), "배지도" in self.followup(task)), (1, True))
+                before = len(self.launches())
+                result.write_text(ends) if ends else result.unlink(missing_ok=True)
+                self.assertEqual((self.loop.poll(task).stage, len(self.launches())), ("failed", before), "it is not begun again by itself")
+
     def test_a_repair_is_new_work_too(self):
         task = self.again(self.built(["no button"], []), left=[])
         self.runner.on(["git", "-C", str(self.checkout), "rev-parse", "origin/main"], (0, "newer\n", ""))
