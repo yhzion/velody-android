@@ -263,6 +263,23 @@ class PlaceTest(ActionsCase):
         self.assertNotIn("검토", a.dev_question(loop.task).text)
         loop.task.unchecked = True
         self.assertTrue(a.dev_question(loop.task).text.startswith("검토하지 못한 변경이에요."))
+        self.assertIn("검토하지 못한 변경이에요.", coordinator.card_text(loop.task, [], ""))
+
+    def test_he_is_told_what_was_found_and_not_mended(self):
+        loop = Loop(stage="awaiting_approval")
+        a, session = self.placed({}, loop)
+        loop.task.twins, loop.task.summary, loop.task.error = [], "보관함을 만들었어요.", ""
+        loop.task.left = ["아이콘 색은 부탁 밖이에요.", "느린 망은 재현되지 않았어요."]
+        self.assertTrue(a.dev_question(loop.task).text.startswith("검토에서 나온 지적 2개는 고치지 않았어요. "))
+        self.assertTrue(actions.by_word(a.dev_question(loop.task)))
+        card = coordinator.card_text(loop.task, [], "")
+        for one in loop.task.left:
+            self.assertIn(one, card)
+        loop.task.left, loop.task.unaccounted = [], True
+        self.assertIn("고쳤는지는 확인하지 못했어요", a.dev_question(loop.task).text)
+        self.assertIn("고쳤는지는 확인하지 못했어요", coordinator.card_text(loop.task, [], ""))
+        loop.task.unaccounted = False
+        self.assertNotIn("검토", a.dev_question(loop.task).text + coordinator.card_text(loop.task, [], ""))
 
     def test_the_pills_do_not_say_what_he_has_asked_for(self):
         loop = Loop()

@@ -58,7 +58,7 @@ ROLES = {  # in the order in which he sees them
     "agent": Role("맡긴 일", "파일 정리나 조사처럼 맡기신 일을 해요.", stand_ins=(GLIMMER, OPUS, GLM), within=30),
     "app": Role("앱 고치기", "벨로디 앱에 기능을 넣거나 고쳐요.", within=30),
     # It reads his words and the journal: nobody outside this workstation stands in. It should be of another family than the one that writes.
-    "review": Role("앱 검토", "고친 앱이 부탁하신 대로 되는지 셋이 따로 확인해요. 통과한 것만 여쭤요.", GLIMMER, stand_ins=(GLIMMER,), within=30),
+    "review": Role("앱 검토", "고친 앱에서 결함을 둘이 따로 찾아요. 찾은 것은 한 번 고치고, 적용할지는 언제나 여쭤요.", GLIMMER, stand_ins=(GLIMMER,), within=30),
 }
 DEFAULTS = {id: role.default for id, role in ROLES.items()}
 

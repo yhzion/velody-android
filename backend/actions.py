@@ -3488,7 +3488,7 @@ class Actions:
         same = [t for t in self._changes if t.id in task.twins and t.stage in ("awaiting_approval", "failed")]
         does = "적용하고, 같은 일을 한 " + ", ".join(f"'{phrases.spoken(t.request)[:30]}'" for t in same) + " 변경은 닫을까요?" if same else "적용할까요?"
         settle = partial(self.settle_dev, task=task, closes=tuple(t.id for t in same))
-        said = "검토하지 못한 변경이에요. " if getattr(task, "unchecked", False) else ""
+        said = ("검토하지 못한 변경이에요. " if getattr(task, "unchecked", False) else "") + coordinator.what_is_left(task)
         return Question(f"{said}'{phrases.spoken(task.request)[:40]}' 바꾼 것을 {does}", [APPLY, SEND_BACK], [partial(settle, approved=True), partial(settle, approved=False)],
                         waits="dev", kind="change", told=phrases.spoken(task.request)[:40], button=True)
 

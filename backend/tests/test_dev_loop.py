@@ -64,14 +64,18 @@ def added(argv) -> Path:
     return Path(argv[argv.index("--detach") + 1] if "--detach" in argv else argv[7] if argv[5] == "-b" else argv[5])
 
 
-def judged(loop, task, *verdicts, head="seen"):
-    """The result of an implementer is there; so are the verdicts of the reviewers, each True, False or None."""
+def named(fault):
+    return {"fault": fault, "shown": f"probe of {fault}", "where": "backend/actions.py:12"}
+
+
+def reviewed(loop, task, *reviews, head="seen"):
+    """The result of an implementer is there; so is what each reviewer has found: a list of faults, or None when it has not come to its end."""
     if loop.load(task.id).stage != "reviewing":
         task = loop.poll(task)
-    if task.stage == "reviewing" and verdicts:
-        out = Path(loop.review_tree(task)) / dev_loop.VERDICTS
+    if task.stage == "reviewing" and reviews:
+        out = Path(loop.review_tree(task)) / dev_loop.FAULTS
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps({"head": head, "verdicts": [{"ok": ok, "text": f"reviewer {n} said {ok}"} for n, ok in enumerate(verdicts, 1)]}))
+        out.write_text(json.dumps({"head": head, "reviews": [None if faults is None else [named(fault) for fault in faults] for faults in reviews]}))
         task = loop.poll(task)
     return task
 
@@ -196,7 +200,7 @@ class HappyPathTest(unittest.TestCase):
             "summary": "설정 화면에 알람 시각과 요일을 고르는 항목을 추가했어요.",
             "tests": "./gradlew :app:testDebugUnitTest :app:assembleDebug: BUILD SUCCESSFUL",
         }, ensure_ascii=False))
-        task = judged(self.loop, task, True, True, True)
+        task = reviewed(self.loop, task, [], [])
         self.assertEqual(task.stage, "awaiting_approval")
         return task
 
@@ -465,7 +469,7 @@ class FailureAndPersistenceTest(unittest.TestCase):
             "ok": True, "pr_url": "https://github.com/yhzion/velody-android/pull/12",
             "pr_number": 12, "summary": "버그를 고쳤어요.", "tests": "ok",
         }, ensure_ascii=False))
-        task = judged(self.loop, task, True, True, True)
+        task = reviewed(self.loop, task, [], [])
         self.runner.on(["gh", "pr", "checks"], (0, json.dumps([
             {"name": "test", "bucket": "pass", "workflow": "CI"}]), ""))
         self.runner.on(["gh", "pr", "merge"], (1, "", "GraphQL: Pull Request is not mergeable (merge conflict)"))
@@ -499,7 +503,7 @@ class FailureAndPersistenceTest(unittest.TestCase):
             "ok": True, "pr_url": "https://github.com/yhzion/velody-android/pull/55",
             "pr_number": 55, "summary": "버그를 고쳤어요.", "tests": "green",
         }, ensure_ascii=False))
-        updated = judged(loop2, active[0], True, True, True)
+        updated = reviewed(loop2, active[0], [], [])
         self.assertEqual(updated.stage, "awaiting_approval")
         self.assertEqual(updated.updated_ts, 2000.0)
         self.assertEqual(json.loads(task_file.read_text())["stage"], "awaiting_approval")
@@ -556,7 +560,7 @@ class CoordinatedTaskTest(unittest.TestCase):
 
     def finish(self, task, **more):
         (Path(task.worktree) / ".velody-result.json").write_text(json.dumps({"ok": True, "pr_number": 70 + task.issue_number, "summary": "했어요.", **more}))
-        return judged(self.loop, task, True, True, True)
+        return reviewed(self.loop, task, [], [])
 
     def tab(self, task, process):
         self.rex.on(["rex", "ls"], (0, json.dumps({"sessions": [{"session_id": "session:t", "label": f"벨로디 개발 #{task.issue_number}"}]}), ""))
@@ -816,16 +820,16 @@ class CoordinatedTaskTest(unittest.TestCase):
         self.assertIn("#4: backend/actions.py", brief)
         self.assertNotIn("ignore-the-boss", brief)
 
-    # what the reviewers say, before he is asked
+    # what the reviewers find, before he is asked
 
-    def built(self, *verdicts, words="보관함 만들어 줘", **more):
-        """A change that its implementer has finished, and what comes of the verdicts on it."""
+    def built(self, *reviews, words="보관함 만들어 줘", **more):
+        """A change that its implementer has finished, and what comes of what its reviewers have found."""
         task = self.loop.start(words, title="Add archive")
-        return self.again(task, *verdicts, **more)
+        return self.again(task, *reviews, **more)
 
-    def again(self, task, *verdicts, **more):
-        (Path(task.worktree) / ".velody-result.json").write_text(json.dumps({"ok": True, "pr_number": 79, "summary": "했어요."}))
-        return judged(self.loop, task, *verdicts, **more)
+    def again(self, task, *reviews, head="seen", **result):
+        (Path(task.worktree) / ".velody-result.json").write_text(json.dumps({"ok": True, "pr_number": 79, "summary": "했어요.", **result}))
+        return reviewed(self.loop, task, *reviews, head=head)
 
     def followup(self, task):
         return (Path(task.worktree) / ".velody-followup.md").read_text()
@@ -846,50 +850,93 @@ class CoordinatedTaskTest(unittest.TestCase):
         self.tab(SimpleNamespace(issue_number=0), process)
         self.rex.on(["rex", "ls"], (0, json.dumps({"sessions": [{"session_id": "session:t", "label": label}]}), ""))
 
-    def test_two_of_three_decide(self):
-        for verdicts, stage, unchecked in (((True, True, True), "awaiting_approval", False), ((True, False, True), "awaiting_approval", False), ((True, True, None), "awaiting_approval", False),
-                                           ((False, False, True), "implementing", False), ((False, None, False), "implementing", False),
-                                           ((True, False, None), "awaiting_approval", True), ((None, None, True), "awaiting_approval", True), ((None, None, None), "awaiting_approval", True)):
-            with self.subTest(verdicts):
-                task = self.built(*verdicts)
-                self.assertEqual((task.stage, task.unchecked), (stage, unchecked))
-                if stage == "implementing":
-                    text = self.followup(task)
-                    for n, ok in enumerate(verdicts, 1):
-                        self.assertEqual(f"reviewer {n} said" in text, ok is False)
-                    self.assertIn("--continue", self.launches()[-1])
-                    self.assertEqual(self.loop.load(task.id).found, [], "it has them now")
+    def test_every_fault_goes_to_the_implementer_once_and_he_is_asked_after_that(self):
+        for reviews in ((["no button", "asks twice"], ["tells his place"]), (["no button"], []), ([], ["no button"]), (["no button"], None)):
+            with self.subTest(reviews):
+                task = self.built(*reviews)
+                before, looked = len(self.launches()), len(self.reviews())
+                self.assertEqual((task.stage, task.found), ("implementing", []))
+                self.assertIn("--continue", self.launches()[-1])
+                text = self.followup(task)
+                for fault in sum(filter(None, reviews), []):
+                    self.assertEqual(text.count(f"{fault}\nShown by: probe of {fault}\nWhere: backend/actions.py:12"), 1)
+                self.assertEqual(text.count("Shown by:"), len(sum(filter(None, reviews), [])))
+                self.assertIn('"left"', text)
+                self.runner.on(["gh", "pr", "view"], (0, '{"state": "OPEN", "headRefOid": "mended"}', ""))
+                task = self.again(task, left=[])
+                self.assertEqual((task.stage, task.unchecked, task.left, task.unaccounted), ("awaiting_approval", False, [], False))
+                self.assertEqual((len(self.launches()), len(self.reviews())), (before, looked), "no second review and no second mending")
+                self.runner.on(["gh", "pr", "view"], (0, '{"state": "OPEN", "headRefOid": "seen"}', ""))
 
-    def test_the_third_rejection_in_a_row_is_his_to_decide(self):
-        task = self.built(False, False, False)
-        task = self.again(task, False, False, True)
-        self.assertEqual((task.stage, task.rejections, task.repairs), ("implementing", 2, 0))
-        task = self.again(task, False, False, False)
-        self.assertEqual(task.stage, "failed")
-        self.assertIn("검토", task.error)
-        self.assertIn(task.id, [t.id for t in self.loop.undecided({79: {}})])
-        task = self.loop.follow_up(task.id, "이렇게 해 봐")
-        self.assertEqual((task.stage, task.rejections), ("implementing", 0), "a new word of his begins the count anew")
-        self.assertIn("reviewer 1 said", self.followup(task), "and nothing they found is lost")
-        self.assertEqual(self.again(task, True, True, True).rejections, 0)
+    def test_no_fault_and_no_end_are_two_things(self):
+        for reviews, unchecked in ((([], []), False), (([], None), False), ((None, None), True)):
+            with self.subTest(reviews):
+                before = len(self.launches())
+                task = self.built(*reviews)
+                self.assertEqual((task.stage, task.unchecked, len(self.launches())), ("awaiting_approval", unchecked, before + 1))
 
-    def test_what_he_adds_during_a_review_is_neither_lost_nor_overtaken(self):
-        for verdicts in ((True, True, True), (False, False, False), (None, None, None)):
-            with self.subTest(verdicts):
+    def test_what_its_implementer_has_left_is_kept_and_silence_about_it_is_not_taken_for_nothing(self):
+        for told, left, unaccounted in (({"left": ["아이콘 색은 부탁 밖이에요.", "  ", "느린 망은 재현되지 않았어요."]}, ["아이콘 색은 부탁 밖이에요.", "느린 망은 재현되지 않았어요."], False),
+                                        ({}, [], True), ({"left": "none"}, [], True), ({"left": [3]}, [], True), ({"left": None}, [], True)):
+            with self.subTest(told):
+                task = self.again(self.built(["no button"], []), **told)
+                self.assertEqual((task.stage, task.left, task.unaccounted), ("awaiting_approval", left, unaccounted))
+                self.assertEqual(self.loop.load(task.id).left, left)
+                task = self.loop.follow_up(task.id, "배지도 달아 줘")
+                self.assertEqual((task.left, task.unaccounted, task.mended), ([], False, False), "that is new work")
+                self.assertEqual(self.again(task).stage, "reviewing", "and it is reviewed")
+
+    def test_what_he_adds_during_a_review_goes_out_with_its_faults_and_is_reviewed_itself(self):
+        for reviews in (([], []), (["no button"], []), (None, None)):
+            with self.subTest(reviews):
                 task = self.built()
                 before = len(self.launches())
-                self.assertEqual(self.loop.follow_up(task.id, "아이콘은 왼쪽에").stage, "reviewing")
-                task = judged(self.loop, task, *verdicts)
+                for words in ("아이콘은 왼쪽에", "배지도"):
+                    self.assertEqual(self.loop.follow_up(task.id, words).stage, "reviewing")
+                task = reviewed(self.loop, task, *reviews)
                 self.assertEqual((task.stage, task.waiting, len(self.launches())), ("implementing", [], before + 1), "he is not asked about half of it")
-                self.assertIn("아이콘은 왼쪽에", self.followup(task))
-                self.assertEqual("reviewer 1 said" in self.followup(task), verdicts[0] is False)
-                task = self.again(task)
+                text = self.followup(task)
+                self.assertEqual((text.count("아이콘은 왼쪽에"), text.count("배지도"), "no button" in text), (1, 1, reviews[0] == ["no button"]))
+                self.assertNotIn("There is no second review", text)
+                task = self.again(task, left=["버튼은 그대로예요."])
+                self.assertEqual(task.stage, "reviewing", "nobody has looked at that yet")
                 self.assertIn("아이콘은 왼쪽에", (Path(self.loop.review_tree(task)) / ".velody-review.md").read_text(), "the next review knows all he has said")
+                task = self.again(reviewed(self.loop, task, ["asks twice"], []), left=["두 번 묻는 것은 부탁 밖이에요."])
+                self.assertEqual((task.stage, task.left), ("awaiting_approval", ["버튼은 그대로예요."] * bool(reviews[0]) + ["두 번 묻는 것은 부탁 밖이에요."]), "what was left before is not forgotten")
 
-    def test_what_they_found_outlives_an_implementer_that_does_not_start(self):
+    def test_what_he_adds_while_faults_are_mended_is_not_lost_either(self):
+        task = self.built(["no button"], [])
+        self.loop.follow_up(task.id, "배지도")
+        task = self.again(task, left=[])
+        self.assertEqual((task.stage, task.mended), ("implementing", False))
+        self.assertIn("배지도", self.followup(task))
+        self.assertNotIn("no button", self.followup(task), "it has had that")
+        self.assertEqual(self.again(task).stage, "reviewing")
+
+    def test_what_they_found_outlives_an_implementer_that_does_not_start_or_comes_to_nothing(self):
         self.rex.on(["rex", "session", "new"], lambda argv: (1, "", "no rex") if "omp" in argv and "--continue" in argv else (0, "{}", ""))
-        task = self.built(False, False, True)
+        task = self.built(["no button"], ["asks twice"])
         self.assertEqual((task.stage, len(task.found)), ("failed", 2))
+        self.rex.on(["rex", "session", "new"], (0, "{}", ""))
+        task = self.built(["no button"], [])
+        (Path(task.worktree) / ".velody-result.json").unlink(missing_ok=True)
+        task = self.loop.poll(task)
+        self.assertEqual((task.stage, len(task.found), task.handed), ("failed", 1, []))
+        self.assertIn("no button", self.followup(self.loop.follow_up(task.id, "이렇게 해 봐")))
+
+    def test_a_repair_is_new_work_too(self):
+        task = self.again(self.built(["no button"], []), left=[])
+        self.runner.on(["git", "-C", str(self.checkout), "rev-parse", "origin/main"], (0, "newer\n", ""))
+        task = self.loop.repair(task, "code collides")
+        self.assertEqual((task.stage, task.mended), ("implementing", False))
+        self.assertEqual(self.again(task).stage, "reviewing")
+
+    def test_a_task_of_an_older_version_is_read(self):
+        task = self.built([], [])
+        path = self.loop._task_path(task.id)
+        old = {k: v for k, v in json.loads(path.read_text()).items() if k not in ("handed", "mended", "left", "unaccounted", "found", "reviewed", "unchecked")}
+        path.write_text(json.dumps({**old, "rejections": 2}))
+        self.assertEqual((self.loop.load(task.id).left, self.loop.poll(task).stage), ([], "awaiting_approval"))
 
     def test_a_restart_during_a_review_neither_repeats_it_nor_forgets_it(self):
         task = self.built()
@@ -897,17 +944,20 @@ class CoordinatedTaskTest(unittest.TestCase):
         self.loop = make_loop(self.tmp, self.runner, self.rex, now=self.clock, sleep=self.clock.sleep)[0]
         self.rex.on(["rex", "ls"], (0, json.dumps({"sessions": [{"session_id": "session:t", "label": "벨로디 검토 #9"}]}), ""))
         self.assertEqual((self.loop.poll(task).stage, len(self.reviews())), ("reviewing", 1))
-        self.assertEqual(judged(self.loop, task, False, False, True).stage, "implementing")
-        self.assertEqual((self.loop.poll(task).rejections, len(self.launches())), (1, 2), "the verdicts count once")
+        self.assertEqual(reviewed(self.loop, task, ["no button"], []).stage, "implementing")
+        self.tab_of("벨로디 개발 #9", {"child": {"name": "omp"}})
+        self.loop = make_loop(self.tmp, self.runner, self.rex, now=self.clock, sleep=self.clock.sleep)[0]
+        self.rex.on(["rex", "ls"], (0, json.dumps({"sessions": [{"session_id": "session:t", "label": "벨로디 개발 #9"}]}), ""))
+        self.assertEqual((self.loop.poll(task).stage, len(self.launches())), ("implementing", 2), "the faults are handed on once")
 
-    def test_a_verdict_on_another_commit_does_not_count(self):
-        task = self.built(True, True, True, head="older")
+    def test_what_was_found_in_another_commit_does_not_count(self):
+        task = self.built(["no button"], [], head="older")
         self.assertEqual((task.stage, task.reviewed, len(self.reviews())), ("reviewing", "seen", 2))
-        self.assertFalse((Path(self.loop.review_tree(task)) / dev_loop.VERDICTS).exists())
+        self.assertFalse((Path(self.loop.review_tree(task)) / dev_loop.FAULTS).exists())
         self.runner.on(["gh", "pr", "view"], (1, "", "no line"))
-        self.assertEqual((judged(self.loop, task, True, True, True).stage, len(self.reviews())), ("reviewing", 2), "nothing is concluded while GitHub is silent")
+        self.assertEqual((reviewed(self.loop, task, [], []).stage, len(self.reviews())), ("reviewing", 2), "nothing is concluded while GitHub is silent")
 
-    def test_a_review_without_a_word_is_no_pass(self):
+    def test_a_review_without_a_word_is_told_as_none(self):
         task = self.built()
         for silent in (["rex", "ls"], ["rex", "block", "ls"], ["rex", "block", "call"]):
             self.tab_of("벨로디 검토 #9", {"last_exit": {"exit_code": 1}})
@@ -919,7 +969,7 @@ class CoordinatedTaskTest(unittest.TestCase):
         task = self.again(self.loop.follow_up(task.id, "배지도"))
         self.assertEqual((task.stage, task.unchecked), ("reviewing", False))
 
-    def test_a_review_that_cannot_begin_is_no_pass_either(self):
+    def test_a_review_that_cannot_begin_is_told_as_none_too(self):
         self.rex.on(["rex", "session", "new"], lambda argv: (0, "{}", "") if "omp" in argv else (1, "", "no rex"))
         task = self.built()
         self.assertEqual((task.stage, task.unchecked), ("awaiting_approval", True))
@@ -928,7 +978,7 @@ class CoordinatedTaskTest(unittest.TestCase):
         task = self.built(words="내 비밀 계획을 앱에 넣어 줘")
         tree = str(self.loop.review_tree(task))
         before = len(self.runner.args())
-        judged(self.loop, task, False, False, False)
+        reviewed(self.loop, task, ["reviewer saw 비밀 계획"], ["reviewer"])
         for argv in self.runner.args()[before:]:
             self.assertFalse(any("reviewer" in a or "비밀" in a for a in argv), argv)
             self.assertFalse(argv[0] == "gh" and argv[1:3] not in (["pr", "view"], ["pr", "list"]), argv)
@@ -938,8 +988,8 @@ class CoordinatedTaskTest(unittest.TestCase):
     def test_the_tab_of_a_review_is_closed_once_it_is_over(self):
         task = self.built()
         self.tab_of("벨로디 검토 #9", {"last_exit": {"exit_code": 0}})
-        self.assertEqual(self.loop.tidy(), 0, "its verdicts have not been read")
-        judged(self.loop, task, True, True, True)
+        self.assertEqual(self.loop.tidy(), 0, "what they found has not been read")
+        reviewed(self.loop, task, [], [])
         self.tab_of("벨로디 검토 #9", {"child": {"name": "python3"}})
         self.assertEqual(self.loop.tidy(), 0)
         self.tab_of("벨로디 검토 #9", {"last_exit": {"exit_code": 0}})

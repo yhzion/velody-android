@@ -68,6 +68,12 @@ def line(task) -> str:
     return said if len(said) <= 90 else said[:89].rstrip() + "…"
 
 
+def what_is_left(task) -> str:
+    """What he has to know of the review before he decides; nothing when all that it has found is mended."""
+    left = getattr(task, "left", [])
+    return (f"검토에서 나온 지적 {len(left)}개는 고치지 않았어요. " if left else "") + ("검토에서 지적이 나왔는데, 고쳤는지는 확인하지 못했어요. " if getattr(task, "unaccounted", False) else "")
+
+
 def card_text(task, tasks: list, why: str) -> str:
     """What he reads of the first decision that waits."""
     if task.stage == "asked":
@@ -78,6 +84,10 @@ def card_text(task, tasks: list, why: str) -> str:
         lines.append(task.summary)
     if why or task.stage == "failed" and task.error:
         lines.append(f"아직 적용하지 못했어요: {why or task.error}")
+    if getattr(task, "unchecked", False):
+        lines.append("검토하지 못한 변경이에요.")
+    if told := what_is_left(task).strip():
+        lines += [told, *(f"· {one}" for one in getattr(task, "left", []))]
     if task.waiting:
         lines.append("아직 담기지 않은 말: " + ", ".join(f"'{words[:60]}'" for words in task.waiting))
     same = [t for t in tasks if t.id in task.twins and t.stage in ("awaiting_approval", "failed")]
