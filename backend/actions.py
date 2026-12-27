@@ -414,6 +414,7 @@ class Actions:
         self._dev_applying: dict[str, tuple[str, ...]] = {}  # what he has agreed to, and the changes that are closed with it
         self._dev_order = asyncio.Lock()  # one new wish at a time is sorted into the list of changes
         self._changes: list = []  # the changes of the app that are not over (``coordinator.py``), as last looked
+        self._work_open: set[str] = set()
         self._prs: dict[int, dict] = {}  # the pull requests that are open, as last asked
         self._twinned: frozenset[str] = frozenset()  # the undecided ones that have been compared with each other
         self._songs_due: dict[str, asyncio.Event] = {}  # set when the song will not come
@@ -2365,6 +2366,8 @@ class Actions:
         changes = self.change_pills()
         for device in dict.fromkeys(device for device in devices if device):
             self.stage.queue(device, changes + queue_of([job for job in working if job.device == device]))
+            if device in self._work_open:
+                self._show_work(device)
 
     async def _outside(self, job, number: int, moment: str = "") -> None:
         """Something a job wants to have done outside its box, frozen when it was proposed. What is new in his own folders is done at once, and so
@@ -3132,10 +3135,18 @@ class Actions:
             self.navigator.set_mode(device, str(message.get("value") or ""))
             return
         if message.get("do") in ("card_away", "card_read"):  # he has put a card away: one that is kept for him is not laid again
+            if message.get("value") == "dev-work":
+                self._work_open.discard(device)
+                return
             if self.state.get("dev_kept", {}).pop(str(message.get("value") or "").removeprefix("dev-"), None):
                 save_state(self.state)
             return
         session = self.phones.get(device)
+        if message.get("do") == "dev_work":
+            if session is not None and not session.closed and self.devloop is not None:
+                self._work_open.add(device)
+                self._show_work(device)
+            return
         if session is not None and self.devloop is not None and message.get("do") in ("dev_list", "dev_ask", "dev_next", "dev_join", "dev_apart", "dev_drop"):
             self.spawn(self.decide_waiting(session, message["do"], str(message.get("value") or "")))
             return
@@ -3366,8 +3377,29 @@ class Actions:
 
     def change_pills(self) -> list[dict]:
         """How many changes of the app wait for his decision and how many are worked on. Not their words: somebody may look at the screen with him."""
-        heads, work = self.decisions(), [t for t in self._changes if t.stage in ("implementing", "reviewing", "queued", "applying")]
-        return [{"id": "dev-inbox", "t": f"결정해야 할 것 {len(heads)}건", "s": "ask", "p": False, "do": "dev_list"}] * bool(heads) + [{"id": "dev-work", "t": f"앱 작업 {len(work)}건", "s": "run", "p": False}] * bool(work)
+        heads, work = self.decisions(), self._work()
+        pills = []
+        if heads:
+            pills.append({"id": "dev-inbox", "t": f"결정해야 할 것 {len(heads)}건", "s": "ask", "p": False, "do": "dev_list"})
+        if work:
+            pills.append({"id": "dev-work", "t": f"앱 작업 {len(work)}건", "s": "run", "p": False, "do": "dev_work"})
+        return pills
+
+    def _work(self) -> list:
+        return [t for t in self._changes if t.stage in ("implementing", "reviewing", "queued", "applying")]
+
+    def _show_work(self, device: str) -> None:
+        assert self.stage is not None  # it is where he has pressed
+        work = self._work()
+        if not work:
+            self._work_open.discard(device)
+            self.stage.card_away(device, "dev-work")
+            return
+        if self.phones[device].closed:
+            return
+        lines = [f'{CHANGE_STATES[t.stage]} · {" ".join(coordinator.line(t).split())}' for t in work]
+        self.stage.card(device, {"id": "dev-work", "at": time.time(), "kind": "repair", "title": f"앱 작업 {len(work)}건",
+                                 "text": "\n".join(lines), "asked": True})
 
     def show_decisions(self, device: str) -> None:
         """All that he has to decide, a line each: a touch goes on to that one. What is the only one stands there whole at once."""

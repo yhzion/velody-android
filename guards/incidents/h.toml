@@ -105,3 +105,43 @@ guards = ["test:test_dev_without_phone.WithoutPhoneTest.test_a_telling_that_wait
 file = "backend/actions.py"
 old = """                        self.spawn(self.announce_dev(self._his_phone(), task))"""
 new = """                        await self.announce_dev(self._his_phone(), task)"""
+
+[[incident]]
+fixed = "1.2.45"
+says = "검사가 밀려 늦어져도"
+cause = "an approved change waited ten minutes for its checks, whatever they were doing; one runner had others before it, and what was only late was told as a failure"
+kind = "outside"
+guards = ["test:test_dev_loop.HappyPathTest.test_checks_that_stand_behind_others_are_waited_for", "test:test_dev_loop.HappyPathTest.test_a_moment_without_an_answer_does_not_end_a_long_wait"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = """                deadline = self.now() + self.ci_timeout
+            elif"""
+new = """            if checks and self.now() < deadline:
+                pass
+            elif"""
+
+[[incident]]
+fixed = "1.2.45"
+says = "진행 중인 작업과 각 작업의 상태가"
+cause = "the sign that counts the work on the app had nothing that a press would do, and so the page drew it as plain text and no button"
+kind = "layout"
+guards = ["test:test_coordinator.PlaceTest.test_work_is_read_only_and_tracks_the_count_until_dismissed"]
+[incident.replant]
+file = "backend/actions.py"
+old = """"s": "run", "p": False, "do": "dev_work"})"""
+new = """"s": "run", "p": False})"""
+
+[[incident]]
+fixed = "1.2.45"
+says = "예전 크기로 남고 벨로디가"
+cause = "a picture over the whole stage was fitted once, as words are, into a wrapper of a fixed size; when the screen turned only the rest was laid out anew, and she was not asked to give way to what lay there then"
+kind = "layout"
+guards = ["test:test_stage_rotation.RotationTest.test_full_photo_does_not_use_fixed_size_text_fit", "test:test_stage_rotation.RotationTest.test_rotation_checks_occupied_places_after_layout"]
+[[incident.replant]]
+file = "backend/stage/web/stage.js"
+old = "    const world = b.full && this.backdrop;"
+new = "    const world = false;"
+[[incident.replant]]
+file = "backend/stage/web/stage.js"
+old = "    } else if (v === base && cues.size) giveWay();"
+new = "    } else if (v === base && false) giveWay();"
