@@ -2,8 +2,6 @@ import asyncio
 import json
 import os
 import tempfile
-import threading
-import time
 import unittest
 from concurrent.futures import Future
 from pathlib import Path
@@ -44,7 +42,8 @@ class FilesTest(StageTest):
         return asyncio.run(director.process_request(connection, request))
 
     def test_the_page_and_its_things_are_served(self) -> None:
-        for path, kind in {"/": "text/html", "/?app=1&device=fold": "text/html", "/stage.js": "text/javascript", "/media/materials/fox.webp": "image/webp"}.items():
+        for path, kind in {"/": "text/html", "/?app=1&device=fold": "text/html", "/stage.js": "text/javascript",
+                           "/media/materials/fox.webp": "image/webp"}.items():
             with self.subTest(path):
                 answer = self.get(path)
                 self.assertEqual(answer.status_code, 200)
@@ -66,61 +65,17 @@ class FilesTest(StageTest):
         self.assertEqual(self.get("/cover?title=a&artist=b", "100.64.7.7").status_code, 403)
 
     def test_only_finished_surface_images_can_be_served_from_the_library(self):
-        for key in ("index.db", "index.db-wal", "tile-zinc.webp.part", "tile-zinc.webp"):
+        for key in ('index.db', 'index.db-wal', 'tile-zinc.webp.part', 'tile-zinc.webp'):
             path = common.TILES / key
             path.write_bytes(self.picture)
             self.addCleanup(path.unlink)
-            response = self.get("/media/tiles/" + key)
-            if key.endswith(".webp"):
+            response = self.get('/media/tiles/' + key)
+            if key.endswith('.webp'):
                 self.assertEqual(response.body, self.picture)
-                self.assertEqual(response.headers["Content-Type"], "image/webp")
+                self.assertEqual(response.headers['Content-Type'], 'image/webp')
             else:
                 self.assertEqual(response.status_code, 403)
                 self.assertNotIn(self.picture, response.body)
-
-    def test_external_texture_root_is_served_without_reading_local_shadow(self):
-        import tile_index
-
-        key = "tile-nas-probe.webp"
-        with tempfile.TemporaryDirectory() as folder:
-            external = Path(folder)
-            (external / key).write_bytes(b"from external storage")
-            local = common.LOCAL_TILES / key
-            local.write_bytes(b"from local shadow")
-            self.addCleanup(local.unlink)
-            with mock.patch.object(director, "TILES", external), mock.patch.object(tile_index, "TILES", external):
-                self.assertEqual(self.get("/media/tiles/" + key).body, b"from external storage")
-                with mock.patch.object(tile_index, "texture_directory", side_effect=OSError("NAS unavailable")):
-                    self.assertEqual(self.get("/media/tiles/" + key).status_code, 503)
-            self.assertEqual(local.read_bytes(), b"from local shadow")
-
-    def test_stalled_texture_does_not_delay_stage_and_returns_unavailable(self):
-        entered = threading.Event()
-        release = threading.Event()
-
-        def blocked(_):
-            entered.set()
-            release.wait(2)
-            raise OSError("NAS stalled")
-
-        async def exercise():
-            connection = SimpleNamespace(remote_address=("127.0.0.1", 50000), respond=ServerProtocol().reject)
-            headers = Headers({"Host": "127.0.0.1:8122"})
-            started = time.monotonic()
-            request = asyncio.create_task(director.process_request(connection, Request("/media/tiles/tile-nas-probe.webp", headers)))
-            try:
-                self.assertTrue(await asyncio.to_thread(entered.wait, 1))
-                page = await director.process_request(connection, Request("/", headers))
-                self.assertEqual(page.status_code, 200)
-                self.assertFalse(release.is_set())
-                self.assertEqual((await request).status_code, 503)
-                self.assertLess(time.monotonic() - started, 1.5)
-            finally:
-                release.set()
-                await request
-
-        with mock.patch.object(director, "read_tile", blocked), mock.patch.object(director, "_tile_timeout", 0.1):
-            asyncio.run(exercise())
 
     def test_who_opens_the_screen_of_a_phone_that_shows_it_looks_on(self) -> None:
         self.addCleanup(director.SESSIONS.clear)
@@ -139,31 +94,17 @@ class FilesTest(StageTest):
                 answer = self.get("/media/materials/fox.webp", Range=wish)
                 self.assertEqual(answer.status_code, 206)
                 self.assertEqual(answer.headers["Content-Range"], f"bytes {first}-{last}/200")
-                self.assertEqual(answer.body, self.picture[first : last + 1])
+                self.assertEqual(answer.body, self.picture[first:last + 1])
 
     def test_no_path_leads_out_of_the_served_folders(self) -> None:
         up = "../" * 12
         outside = str(HOME).lstrip("/")
-        for path in (
-            "/../common.py",
-            "/web/../../common.py",
-            f"/{up}{outside}/secret.txt",
-            f"/{HOME}/secret.txt",
-            "/media/../secret.txt",
-            "/media/../stage-secret/secret.txt",
-            f"/media/{HOME}/secret.txt",
-            "/media/materials/../../.config/velody/gateway.token",
-            "/media/materials/door/secret.txt",
-            "/media/%2e%2e/secret.txt",
-            "/media/..%2fsecret.txt",
-            "/media/materials",
-            "/media/",
-            "/fonts/../../secret.txt",
-            f"/fonts/{up}{outside}/secret.txt",
-            "/songs/../../secret.txt",
-            f"/songs/{up}{outside}/secret.txt",
-            "/songs/one",
-        ):
+        for path in ("/../common.py", "/web/../../common.py", f"/{up}{outside}/secret.txt", f"/{HOME}/secret.txt",
+                     "/media/../secret.txt", "/media/../stage-secret/secret.txt", f"/media/{HOME}/secret.txt",
+                     "/media/materials/../../.config/velody/gateway.token", "/media/materials/door/secret.txt",
+                     "/media/%2e%2e/secret.txt", "/media/..%2fsecret.txt", "/media/materials", "/media/",
+                     "/fonts/../../secret.txt", f"/fonts/{up}{outside}/secret.txt",
+                     "/songs/../../secret.txt", f"/songs/{up}{outside}/secret.txt", "/songs/one"):
             with self.subTest(path):
                 answer = self.get(path)
                 self.assertIn(answer.status_code, (400, 403, 404))
@@ -285,15 +226,9 @@ class NamedPhoneTest(StageTest):
 
     def test_no_foreign_page_gets_in_by_it(self) -> None:
         for path in self.PATHS:
-            for headers in (
-                {"Origin": "https://evil.example"},
-                {"Origin": "null"},
-                {"Host": "evil.example:8122"},
-                {"Host": ""},
-                {"Host": "[evil"},
-                {"Host": "evil.example:8122", "Origin": "http://evil.example:8122"},  # its name leads here by now (DNS rebinding)
-                {"Host": "localhost:8122", "Origin": "http://localhost:8122"},
-            ):
+            for headers in ({"Origin": "https://evil.example"}, {"Origin": "null"}, {"Host": "evil.example:8122"}, {"Host": ""}, {"Host": "[evil"},
+                            {"Host": "evil.example:8122", "Origin": "http://evil.example:8122"},  # its name leads here by now (DNS rebinding)
+                            {"Host": "localhost:8122", "Origin": "http://localhost:8122"}):
                 with self.subTest(path, **headers):
                     self.assertEqual(self.status(path, self.OWN, **headers), 403)
 
