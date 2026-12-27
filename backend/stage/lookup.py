@@ -40,7 +40,7 @@ from zoneinfo import ZoneInfo
 import model_choice
 import models
 from common import BROWSER, MATERIALS, STAGE_URL
-from phrases import IN_3D
+import phrases
 
 log = logging.getLogger("lookup")
 
@@ -52,7 +52,7 @@ PHOTO_PATIENCE = 8.0  # seconds a true photo has from when it is asked for
 THING_PATIENCE = 15.0  # as long as he wants to see it in 3D: the photo is found, cut out and looked at for people before the making begins
 SEOUL = ZoneInfo("Asia/Seoul")
 LIBRARY_S = 3.0  # seconds a ready 3D model may take before the photograph is made into one
-POINTS = re.compile(r"이거|이것|요거|그거|그것|저거|저것|화면|여기|이 (?:사진|그림)")  # he means what he sees
+POINTS = re.compile(r"이거|이것|이걸|요거|요걸|그거|그것|그걸|저거|저것|저걸|화면|여기|이 (?:사진|그림)")  # he means what he sees
 THREE_D = re.compile(r"3\s?[dD]|[3삼]\s?차원|삼디|입체")  # words of the wish itself, which no page answers
 WHO = {"User-Agent": "velody/1.1 (https://github.com/yhzion/velody-android; personal voice assistant)"}  # Wikimedia and Photon want to know who calls
 PHONE_STATE = Path.home() / ".local/share/velody/state.json"
@@ -1356,11 +1356,11 @@ def in_three(ask: str, names: tuple[str, str], have: dict, shown: list[str], fou
     photographs = {m["key"]: m for m in held if m["kind"] == "photo"}
     mine = [key for key, m in photographs.items() if named(m)]
     key = next((k for k in shown if k in mine), "")
-    if not key and (kept := [m for m in held if m["kind"] == "solid" and named(m)]):
-        return kept
     pictures = [k for k in shown if not k.endswith(".glb")]
     if not key and pictures and (not any(names) or POINTS.search(ask)):
         key = pictures[0]
+    if not key and (kept := [m for m in held if m["kind"] == "solid" and named(m)]):
+        return kept
     key = key or next(iter(mine), "")
     if key and (made := made_of(photographs.get(key, {"key": key}), names[0] or names[1])):
         return made
@@ -1510,7 +1510,7 @@ def _jobs(plan: dict, here: str, ask: str, model: str, location: dict | None, ha
         add("작업 기록", "own_work", rex_sessions, ask, model, lambda part: grow({"own_work": part}))
     if plan.get("video"):
         add("영상", "materials", youtube, plan["video"])
-    in_3d = IN_3D.search(ask) is not None and shown is not None
+    in_3d = phrases.in_3d(ask) and shown is not None
     if see := plan.get("see"):
         names = see.get("ko") or "", see.get("en") or ""
         pictures = LEAVES.submit(product_photos if plan.get("goods") else photos, *names)
@@ -1537,7 +1537,8 @@ def _still_meant(materials: list[dict], see: dict, in_3d: bool) -> list[dict]:
             or m["kind"] == "video" and any(set(finder.words_of(n)) <= set(finder.words_of(m["of"])) for n in names)]  # "뮤츠" is another one than "뮤"
 
 
-def _look(ask: str, model: str, have: dict | None, location: dict | None, said: str, show: Callable[[dict], None], guests: bool = False, facts_only: bool = False) -> dict:
+def _look(ask: str, model: str, have: dict | None, location: dict | None, said: str, show: Callable[[dict], None], guests: bool = False, facts_only: bool = False,
+          ahead: bool = False) -> dict:
     t0 = time.monotonic()
     have = json.loads(json.dumps(have or {}, ensure_ascii=False))  # it is still on a screen, and this one grows
     shown = have.pop("on_screen", [])  # which pictures stand there; only the 3D maker asks
@@ -1564,7 +1565,9 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     planned = time.monotonic() - t0
     if plan.get("song"):
         return {"song": plan["song"]}
-    if IN_3D.search(ask) and not facts_only and not plan["see"] and not POINTS.search(ask):  # the plan forgets it now and then
+    if ahead and "map" in plan:  # it is thrown away in any case, and its tiles would tell a stranger's server where he is
+        return {"map": {}}
+    if phrases.in_3d(ask) and not facts_only and not plan["see"] and not POINTS.search(ask):  # the plan forgets it now and then
         plan["see"] = {k: v for k, v in plan["wiki"].items() if k in ("ko", "en")}
     jobs = _jobs(plan, here, ask, model, location, have, said, lambda part: merge(part, ""), lambda kind, found: report(kind, found),
                  None if facts_only else shown)
@@ -1577,7 +1580,7 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     if "map" in plan and data.pop("map", None):  # another one is on its way
         data["materials"] = [m for m in data.get("materials", []) if m["kind"] != "map"]
     if plan["see"]:
-        in_3d = IN_3D.search(ask) is not None
+        in_3d = phrases.in_3d(ask)
         if in_3d:  # a map would lie over the whole screen
             data.pop("map", None)
         if kept := _still_meant(data.pop("materials", []), plan["see"], in_3d):
@@ -1588,7 +1591,7 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     closed = False
     # the latest that a true photo may come: its background goes after it has been found, and that takes a moment more
     until = time.monotonic() + PHOTO_PATIENCE if plan["see"] else 0.0
-    thing_until = time.monotonic() + THING_PATIENCE if IN_3D.search(ask) and not facts_only else 0.0
+    thing_until = time.monotonic() + THING_PATIENCE if phrases.in_3d(ask) and not facts_only else 0.0
     waiting: dict[Future, str] = {}
     took: dict[str, float] = {}
 
@@ -1598,7 +1601,7 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     first = ("web", *(books if (plan.get("wiki") or {}).get("of") == "korea" else books[::-1]))
 
     def snapshot() -> dict:
-        made = IN_3D.search(ask) and any(m["kind"] == "solid" for m in data.get("materials", []))
+        made = phrases.in_3d(ask) and any(m["kind"] == "solid" for m in data.get("materials", []))
         missing = [what for what in lost if not (made and THREE_D.search(what))]
         found = {**{k: data[k] for k in first if k in data}, **data, **({"not_found": missing} if missing else {})}
         return json.loads(json.dumps(found, ensure_ascii=False))
@@ -1674,7 +1677,7 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     while True:
         with lock:  # work may have been added since the last look
             left = {f for f in waiting if not f.done()}
-            thing = any(waiting[f].endswith("3D 모델") for f in left)  # nothing else is waited for so long
+            thing = any(waiting[f].endswith(("3D 모델", "사진")) for f in left)  # it and the photo it is made from; nothing else is waited for so long
             patience = max(end, until, thing_until if thing else 0.0) - time.monotonic()
             if not left or patience <= 0:
                 closed = True
@@ -1697,14 +1700,16 @@ def _warm(location: dict | None):
         log.info("no sky yet: %s", str(exc)[:120])
 
 
-def look_up(ask: str, model: str, have: dict | None = None, location: dict | None = None, said: str = "", guests: bool = False, facts_only: bool = False) -> dict:
+def look_up(ask: str, model: str, have: dict | None = None, location: dict | None = None, said: str = "", guests: bool = False, facts_only: bool = False,
+            ahead: bool = False) -> dict:
     """The true data behind an answer.
 
     `have` is the data of the moment before, `said` the last words between the boss and Velody: both only serve to
     understand a follow-up. `location` is {"lat", "lon"} of the phone. What could not be found is named in `not_found`.
-    `facts_only`: nothing to look at is fetched, which takes several times as long as the facts.
+    `facts_only`: nothing to look at is fetched, which takes several times as long as the facts. `ahead`: he has not asked
+    it, it is only guessed; then no map is fetched.
     """
-    return _look(ask, model, have, location, said, lambda _: None, guests, facts_only)
+    return _look(ask, model, have, location, said, lambda _: None, guests, facts_only, ahead)
 
 
 async def look_up_stream(ask: str, model: str, have: dict | None = None, location: dict | None = None,
