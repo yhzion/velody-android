@@ -214,6 +214,43 @@ class PlaceTest(ActionsCase):
 
         run(flow())
 
+    def test_work_is_read_only_and_tracks_the_count_until_dismissed(self):
+        loop = Loop(stage="awaiting_approval")
+        work = [task(f"w{i}", f"작업 {i}", stage) for i, stage in enumerate(
+            ("queued", "implementing", "reviewing", "applying", "queued", "implementing"))]
+        loop.open_tasks = lambda prs: [loop.task, *work]
+        a, session = self.placed({}, loop)
+        a.agent = FakeAgent()
+        run(a.refresh_changes())
+        decision, pill = a.change_pills()
+        self.assertEqual((decision["do"], pill["t"]), ("dev_list", "앱 작업 6건"))
+        a.on_support(session.device, {"do": pill["do"], "value": "0"})
+        card = a.stage.of("card")[-1][-1]
+        self.assertEqual(card["title"], pill["t"])
+        self.assertEqual(card["text"].splitlines(), [f"{actions.CHANGE_STATES[t.stage]} · {t.request}" for t in work])
+        self.assertNotIn("buttons", card)
+        self.assertEqual((loop.decisions, loop.started, session.question), ([], [], None))
+        session.closed = True
+        a._queue(session.device)
+        self.assertFalse(a.stage.of("card_away"))
+        session.closed = False
+        work.pop()
+        work[0].stage = "reviewing"
+        run(a.refresh_changes())
+        a._queue(session.device)
+        updated = a.stage.of("card")[-1][-1]
+        self.assertEqual(updated["title"], "앱 작업 5건")
+        self.assertTrue(updated["text"].startswith("검토하는 중"))
+        a.on_support(session.device, {"do": "card_away", "value": card["id"]})
+        a._queue(session.device)
+        self.assertIs(a.stage.of("card")[-1][-1], updated)
+        a.on_support(session.device, {"do": pill["do"], "value": "0"})
+        work.clear()
+        run(a.refresh_changes())
+        a._queue(session.device)
+        self.assertEqual(a.stage.of("card_away")[-1][-1], "dev-work")
+        self.assertEqual(a.change_pills(), [decision])
+
     def test_the_count_is_there_again_as_soon_as_the_screen_is(self):
         a, session = self.placed({}, Loop(stage="awaiting_approval"))
         a.agent = FakeAgent()
