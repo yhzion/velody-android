@@ -156,6 +156,13 @@ fn told_state<'de, D: Deserializer<'de>>(d: D) -> Result<Option<State>, D::Error
     Ok(State::deserialize(StrDeserializer::<WordError>::new(&text)).ok())
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedEpisode {
+    pub id: String,
+    pub order_no: i64,
+}
+
 /// The twenty-eight events, by who raises them (section 3).
 #[derive(Debug, Deserialize)]
 #[serde(
@@ -191,6 +198,7 @@ pub enum Event {
     Told {
         #[serde(deserialize_with = "told_state")]
         state: Option<State>,
+        episode: Option<SavedEpisode>,
     },
     Start {
         resource: String,

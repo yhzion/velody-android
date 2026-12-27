@@ -139,6 +139,10 @@ pub fn apply(
         }
         let before = rows::facts(tx, job)?;
         let mut after = before.clone();
+        let episode = match &event {
+            Event::Told { episode, .. } => episode.as_ref().map(|e| (e.id.clone(), e.order_no)),
+            _ => None,
+        };
         let reply = rules::decide(&mut after, &mut others, event, now).map_err(Error::Refused)?;
         let mut answer = Answer {
             ok: true,
@@ -151,6 +155,9 @@ pub fn apply(
             id: None,
             retry_of: None,
         };
+        if let Some((episode, order_no)) = episode.filter(|_| !answer.already) {
+            reads::adopt_episode(tx, &episode, order_no, now, false)?;
+        }
         answer.version = after.job.version;
         match reply.retry {
             None => {}

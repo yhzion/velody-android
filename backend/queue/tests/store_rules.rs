@@ -595,3 +595,44 @@ fn what_cannot_be_read_degrades_the_start() {
         assert!(reopened(tag, damage).is_some(), "{tag}");
     }
 }
+
+#[test]
+fn a_bad_snapshot_read_rolls_back_counters_and_episode() {
+    let mut conn = open("snapshot-rollback");
+    store::admit(&mut conn, "k1", order("m1")).unwrap();
+    conn.execute_batch("UPDATE jobs SET title = x'CAFE'")
+        .unwrap();
+    let before = store::counters(&conn).unwrap();
+    let episode = "velody-pod-00000000000000000000000000000000";
+    assert!(store::reads::snapshot(&mut conn, 10, 15, Some(episode)).is_err());
+    assert_eq!(store::counters(&conn).unwrap(), before);
+    let episodes: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM meta WHERE key LIKE 'episode_%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(episodes, 0);
+}
+
+#[test]
+fn a_whole_job_resolution_is_durable_and_does_not_dispatch() {
+    let mut conn = open("whole-job");
+    let id = store::admit(&mut conn, "k1", order("m1")).unwrap().id;
+    conn.execute_batch("UPDATE jobs SET state = 'uncertain', restore_question = 1")
+        .unwrap();
+    let args = json!({"effect": 0});
+    let a = apply(&mut conn, &id, 1, "resolve_applied", args.clone());
+    assert_eq!((a.state, a.version), (State::Succeeded, 2));
+    let repeat = apply(&mut conn, &id, 2, "resolve_applied", args.clone());
+    assert!(repeat.already && !repeat.changed);
+    let other = Event::read("resolve_dismiss", args).unwrap();
+    assert_eq!(
+        store::apply(&mut conn, &prefix(), &id, 2, other)
+            .unwrap_err()
+            .code(),
+        "contradiction"
+    );
+    assert_eq!(store::counters(&conn).unwrap().unfinished, 0);
+}

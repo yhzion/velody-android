@@ -33,7 +33,8 @@ fn object(row: &Row) -> rusqlite::Result<Value> {
 }
 
 fn typed<T: DeserializeOwned>(row: Value) -> Result<T, Error> {
-    serde_json::from_value(row).map_err(|e| Error::Corrupt(e.to_string()))
+    serde_json::from_value(row)
+        .map_err(|_| Error::Corrupt("a stored row has an invalid value".into()))
 }
 
 pub(super) fn all<T: DeserializeOwned>(
@@ -228,12 +229,12 @@ pub(super) fn write_job(
          match_key, replaces, state, version, revision, restored, admitted_at, age_deadline,
          approval_deadline, uncertain_deadline, retry_at, never_ran, current_attempt, cancel_at,
          stop_sent_at, stop_escalated_at, ended_at, told_at, retry_of, replaced_by, last_code,
-         result, result_state)
+         result, result_state, restore_question, resolved)
          VALUES (:id, :seq, :order_no, :kind, :strict, :request, :title, :device, :gpu,
          :match_key, :replaces, :state, :version, :revision, :restored, :admitted_at,
          :age_deadline, :approval_deadline, :uncertain_deadline, :retry_at, :never_ran,
          :current_attempt, :cancel_at, :stop_sent_at, :stop_escalated_at, :ended_at, :told_at,
-         :retry_of, :replaced_by, :last_code, :result, :result_state)
+         :retry_of, :replaced_by, :last_code, :result, :result_state, :restore_question, :resolved)
          ON CONFLICT(id) DO UPDATE SET order_no = :order_no, request = :request, title = :title,
          device = :device, gpu = :gpu, replaces = :replaces, state = :state, version = :version,
          revision = :revision, age_deadline = :age_deadline, approval_deadline = :approval_deadline,
@@ -241,7 +242,7 @@ pub(super) fn write_job(
          current_attempt = :current_attempt, cancel_at = :cancel_at,
          stop_sent_at = :stop_sent_at, stop_escalated_at = :stop_escalated_at,
          ended_at = :ended_at, told_at = :told_at, replaced_by = :replaced_by,
-         last_code = :last_code, result = :result
+         last_code = :last_code, result = :result, resolved = :resolved
          WHERE version = :read_version AND state = :read_state",
         &row,
     )?;

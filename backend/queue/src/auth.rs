@@ -113,39 +113,65 @@ impl NonceCache {
     }
 }
 
-/// Verify one request. On success returns the nonce exactly as received, which
-/// the proof is computed over. A refused call caches no nonce.
-pub fn authenticate(
-    key: &[u8; 32],
-    nonces: &Mutex<NonceCache>,
-    method: &str,
-    target: &str,
-    headers: &axum::http::HeaderMap,
-    body: &[u8],
-) -> Option<String> {
+/// Parse the proof headers before waiting for the body. This does not reserve a nonce.
+pub(crate) struct Credentials<'a> {
+    time: &'a str,
+    nonce: &'a str,
+    time_secs: i64,
+    nonce_bytes: [u8; 16],
+    signature: Vec<u8>,
+}
+
+pub(crate) fn credentials(headers: &axum::http::HeaderMap) -> Option<Credentials<'_>> {
     let time = header_value(headers, "x-velody-time")?;
     let nonce = header_value(headers, "x-velody-nonce")?;
-    let sig_text = header_value(headers, "authorization")?.strip_prefix("Velody-Queue ")?;
-    if nonce.len() != NONCE_HEX_LEN || sig_text.len() != SIGNATURE_HEX_LEN {
-        return None;
-    }
-    let mut nonce_bytes = [0u8; 16];
-    nonce_bytes.copy_from_slice(&hex_decode(nonce)?);
-    let signature = hex_decode(sig_text)?;
-    if signature.len() != 32 {
+    let sig = header_value(headers, "authorization")?.strip_prefix("Velody-Queue ")?;
+    if nonce.len() != NONCE_HEX_LEN
+        || sig.len() != SIGNATURE_HEX_LEN
+        || !time.bytes().all(|b| b.is_ascii_digit())
+    {
         return None;
     }
     let time_secs: i64 = time.parse().ok()?;
     if now_secs().abs_diff(time_secs) > WINDOW_SECS as u64 {
         return None;
     }
+    Some(Credentials {
+        time,
+        nonce,
+        time_secs,
+        nonce_bytes: hex_decode(nonce)?.try_into().ok()?,
+        signature: hex_decode(sig)?,
+    })
+}
+
+/// Verify one request. On success returns the nonce exactly as received, which
+/// the proof is computed over. A refused call caches no nonce.
+pub(crate) fn authenticate(
+    key: &[u8; 32],
+    nonces: &Mutex<NonceCache>,
+    method: &str,
+    target: &str,
+    credentials: Credentials<'_>,
+    body: &[u8],
+) -> Option<String> {
+    let Credentials {
+        time,
+        nonce,
+        time_secs,
+        nonce_bytes,
+        signature,
+    } = credentials;
     let mut mac = HmacSha256::new_from_slice(key).expect("hmac accepts any key length");
     mac.update(signed_text(method, target, time, nonce, body).as_bytes());
     if mac.verify_slice(&signature).is_err() {
         return None;
     }
     let mut cache = nonces.lock().ok()?;
-    if !cache.admit(nonce_bytes, time_secs + WINDOW_SECS, now_secs()) {
+    let now = now_secs();
+    if now.abs_diff(time_secs) > WINDOW_SECS as u64
+        || !cache.admit(nonce_bytes, time_secs + WINDOW_SECS, now)
+    {
         return None;
     }
     Some(nonce.to_owned())

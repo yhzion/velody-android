@@ -112,6 +112,9 @@ pub struct Job {
     pub told_at: Option<String>,
     pub retry_of: Option<String>,
     pub replaced_by: Option<String>,
+    #[serde(deserialize_with = "flag")]
+    pub restore_question: bool,
+    pub resolved: Option<ResolveAnswer>,
     pub last_code: Option<String>,
     pub result: Option<JsonText>,
     pub result_state: String,
@@ -409,8 +412,22 @@ pub fn decide(
             reply.effect = Some(effect);
             reply.already = resolve(f, effect, answer, now)?;
         }
-        (Next::Told, E::Told { state }) => {
-            if state != Some(f.job.state) {
+        (Next::Told, E::Told { state, episode }) => {
+            if state != Some(f.job.state)
+                || episode.is_some_and(|episode| {
+                    let job = &f.job;
+                    job.kind != "podcast"
+                        || job.state != State::Succeeded
+                        || job.strict
+                        || job.order_no != episode.order_no
+                        || job
+                            .result
+                            .as_ref()
+                            .and_then(|r| serde_json::from_str::<Value>(&r.0).ok())
+                            .and_then(|r| r["id"].as_str().map(|s| s == episode.id))
+                            != Some(true)
+                })
+            {
                 return Err("contradiction");
             }
             reply.already = f.job.told_at.is_some();
@@ -650,7 +667,39 @@ fn decline(f: &mut Facts, n: i64, now: Now) -> Result<bool, &'static str> {
 /// Section 7, resolve: his recorded answer first in every state; otherwise only the
 /// current question of `uncertain`.
 fn resolve(f: &mut Facts, n: i64, answer: ResolveAnswer, now: Now) -> Result<bool, &'static str> {
-    let asked = f.job.state == State::Uncertain;
+    if n == 0 && f.job.restore_question {
+        if let Some(recorded) = f.job.resolved {
+            return (recorded == answer).then_some(true).ok_or("contradiction");
+        }
+        if f.job.state != State::Uncertain {
+            return Err("not_uncertain");
+        }
+        f.job.resolved = Some(answer);
+        match answer {
+            ResolveAnswer::Applied => {
+                for e in &mut f.effects {
+                    e.state = EffectState::Applied;
+                }
+                end(f, now, State::Succeeded, None);
+            }
+            ResolveAnswer::NotApplied => {
+                for e in f
+                    .effects
+                    .iter_mut()
+                    .filter(|e| e.state == EffectState::Unknown)
+                {
+                    e.state = EffectState::NotApplied;
+                    e.resolved = Some(answer);
+                }
+                end(f, now, State::Failed, Some("not_applied"));
+            }
+            ResolveAnswer::Dismiss => end(f, now, State::Unknown, None),
+        }
+        return Ok(false);
+    }
+    let asked = f.job.state == State::Uncertain
+        && !f.job.restore_question
+        && lowest(&f.effects, EffectState::Unknown) == Some(n);
     let heard = heard_applied(f) == Some(n);
     let e = effect(f, Some(n)).ok_or("not_uncertain")?;
     if let Some(recorded) = e.resolved {

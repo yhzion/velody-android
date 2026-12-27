@@ -34,7 +34,8 @@ fn fail(code: i32, what: impl std::fmt::Display, err: impl std::fmt::Display) ->
 
 fn init_logging() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"))
+        .add_directive("hyper=off".parse().expect("fixed log directive"));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
@@ -108,15 +109,20 @@ async fn service() {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port))
         .await
         .unwrap_or_else(|err| fail(4, format!("bind 127.0.0.1:{} failed", config.port), err));
+    let has_workers = settings.worker_dir.is_some();
     let runner = Runner::new(settings, Arc::clone(&database), Arc::clone(&stopping))
         .unwrap_or_else(|err| fail(2, "the boot id cannot be read", err));
-    tokio::spawn(sched::run(runner));
+    // Without a worker backend this instance serves the store, not systemd.
+    if has_workers {
+        tokio::spawn(sched::run(Arc::clone(&runner)));
+    }
     let state = AppState {
         key: derive_key(&config.token),
         port: config.port,
         nonces: Arc::new(Mutex::new(NonceCache::new(NONCE_CAPACITY))),
         stopping,
         db: Arc::clone(&database),
+        runner,
     };
     tracing::info!("serving 127.0.0.1:{} from {dir}", config.port);
     serve(listener, state, shutdown, HEADER_TIMEOUT, DRAIN_BOUND).await;

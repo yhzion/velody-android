@@ -8,7 +8,9 @@ use tokio::sync::Notify;
 use velody_queue::auth::{
     NONCE_CAPACITY, NonceCache, compute_signature, derive_key, hex_encode, proof_hex, signed_text,
 };
-use velody_queue::db::{Database, open};
+use velody_queue::config::{Settings, Times, UnitPrefix};
+use velody_queue::db::open_database;
+use velody_queue::sched::Runner;
 use velody_queue::server::{AppState, serve};
 
 const TOKEN: &[u8] = b"made-up-test-token-0123456789";
@@ -35,15 +37,37 @@ async fn start_serve(
             .as_nanos()
     ));
     std::fs::create_dir_all(&dir).expect("test dir");
-    let conn = open(&dir.join("queue.db")).expect("db connection");
+    let db = open_database(&dir.join("queue.db"), &dir).expect("db connection");
     let stopping = Arc::new(AtomicBool::new(false));
     let shutdown = Arc::new(Notify::new());
+    let db = Arc::new(Mutex::new(db));
+    let settings = Settings {
+        home: dir.clone(),
+        runtime: dir.clone(),
+        xdg_runtime: dir.clone(),
+        prefix: UnitPrefix::parse("test-queue").expect("prefix"),
+        worker_dir: None,
+        python: "python3".into(),
+        memory_max: "1G".into(),
+        episodes: dir.clone(),
+        helper: dir.join("velody-queue"),
+        times: Times {
+            settle_every: Duration::from_secs(5),
+            launch_limit: Duration::from_secs(20),
+            stop_escalate: 30,
+            runtime_max: 1800,
+            timeout_stop: 10,
+        },
+        test_config: None,
+    };
+    let runner = Runner::new(settings, Arc::clone(&db), Arc::clone(&stopping)).expect("runner");
     let state = AppState {
         key: derive_key(TOKEN),
         port,
         nonces: Arc::new(Mutex::new(NonceCache::new(NONCE_CAPACITY))),
         stopping: Arc::clone(&stopping),
-        db: Arc::new(Mutex::new(Database::Ready(conn))),
+        db,
+        runner,
     };
     let handle = tokio::spawn(serve(
         listener,
@@ -152,4 +176,48 @@ async fn drain_bound_ends_serving_while_a_connection_is_open() {
         .expect("the drain bound ends serving")
         .expect("serve task");
     drop(client);
+}
+
+#[tokio::test]
+async fn ambiguous_framing_does_not_consume_the_nonce() {
+    let (mut client, port, handle, stopping, shutdown) =
+        start_serve(Duration::from_secs(2), Duration::from_secs(3)).await;
+    let t = velody_queue::auth::now_secs().to_string();
+    let key = derive_key(TOKEN);
+    let nonce = "ab".repeat(16);
+    let sig = hex_encode(&compute_signature(
+        &key,
+        &signed_text("GET", "/v1/health", &t, &nonce, b""),
+    ));
+    let head = format!(
+        "GET /v1/health HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\nX-Velody-Time: {t}\r\nX-Velody-Nonce: {nonce}\r\nAuthorization: Velody-Queue {sig}\r\nContent-Length: 0\r\n"
+    );
+    for extra in [
+        "Content-Length: 0\r\n\r\n",
+        "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        "\r\n",
+    ] {
+        client
+            .write_all(format!("{head}{extra}").as_bytes())
+            .await
+            .expect("request");
+        let mut answer = String::new();
+        tokio::time::timeout(Duration::from_secs(2), client.read_to_string(&mut answer))
+            .await
+            .expect("not stalled")
+            .expect("answer");
+        if extra == "\r\n" {
+            assert!(answer.starts_with("HTTP/1.1 200"));
+            assert!(answer.contains(&proof_hex(&key, &nonce)));
+        } else {
+            assert!(answer.starts_with("HTTP/1.1 400"));
+            assert!(answer.contains(r#""error":"bad_request""#));
+            assert!(!answer.contains("x-velody-proof"));
+            client = TcpStream::connect(("127.0.0.1", port))
+                .await
+                .expect("connect");
+        }
+    }
+    stop(&stopping, &shutdown);
+    handle.await.expect("serve drains");
 }

@@ -1,14 +1,14 @@
 //! The reads of 9.2: what the door shows of a job, the list, the counters and what the
-//! start finds. Each reads through the types of `apply` first, so nothing that does not
-//! read is handed on. No transaction of their own.
+//! start finds. The handshake writes its watermarks and reads its list in one transaction.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::admission::Admitted;
-use super::rules::{Attempt, Effect, Job, Slot, flag};
-use super::{Error, State, rows};
+use super::rules::{Attempt, Effect, Job, Now, Slot, flag};
+use super::table::{EffectState, Outcome, Receipt, ResolveAnswer};
+use super::{Error, State, rows, transaction};
 
 /// Columns no rule reads back, read to see that they read.
 #[derive(Deserialize)]
@@ -58,7 +58,7 @@ pub fn counters(conn: &Connection) -> Result<Counters, Error> {
     let sql = "SELECT seq FROM sqlite_sequence WHERE name = 'news'";
     // No row: no news was ever written.
     let latest_seq: Option<i64> = conn.query_row(sql, [], |r| r.get(0)).optional()?;
-    if latest_seq == Some(i64::MAX) {
+    if latest_seq.is_some_and(|n| !(0..i64::MAX).contains(&n)) {
         return Err(Error::Corrupt("news.seq is at its end".into()));
     }
     Ok(Counters {
@@ -75,7 +75,7 @@ pub fn get(conn: &Connection, id: &str) -> Result<Value, Error> {
     rows::facts(conn, rows::job(conn, id)?.ok_or(Error::NotFound)?)?;
     let sql = "SELECT id, seq, order_no, kind, state, title, device, strict, revision, gpu,
         request, result, result_state, last_code, never_ran, admitted_at, ended_at, told_at,
-        retry_of, replaced_by FROM jobs WHERE id = ?1";
+        retry_of, replaced_by, version FROM jobs WHERE id = ?1";
     let mut job: Value = rows::one(conn, sql, [id])?.ok_or(Error::NotFound)?;
     job["strict"] = json!(job["strict"] != 0);
     job["attempts"] = rows::all::<Value>(
@@ -99,6 +99,268 @@ pub fn list(conn: &Connection) -> Result<Value, Error> {
     rows::all::<Job>(conn, "SELECT * FROM jobs", [])?;
     let sql = "SELECT id, seq, order_no, kind, state, title, device, strict FROM jobs ORDER BY seq";
     Ok(json!({"ok": true, "jobs": rows::all::<Value>(conn, sql, [])?}))
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct JobState {
+    pub state: State,
+    pub last_code: Option<String>,
+}
+
+pub fn job_state(conn: &Connection, id: &str) -> Result<JobState, Error> {
+    rows::one(
+        conn,
+        "SELECT state, last_code FROM jobs WHERE id = ?1",
+        [id],
+    )?
+    .ok_or(Error::NotFound)
+}
+
+#[derive(Deserialize, Serialize)]
+struct Summary {
+    id: String,
+    seq: i64,
+    order_no: i64,
+    kind: String,
+    state: State,
+    title: String,
+    device: String,
+    #[serde(deserialize_with = "flag")]
+    strict: bool,
+    #[serde(skip_deserializing)]
+    s: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+pub struct Snapshot {
+    latest_seq: i64,
+    jobs: Vec<Summary>,
+}
+
+pub fn snapshot(
+    conn: &mut Connection,
+    order_no: i64,
+    after: i64,
+    episode: Option<&str>,
+) -> Result<Snapshot, Error> {
+    transaction(conn, |tx| {
+        let c = counters(tx)?;
+        if order_no >= c.order_no {
+            meta_set(tx, "order_no", order_no + 1)?;
+        }
+        let latest_seq = c.latest_seq.max(after + 1);
+        if latest_seq > c.latest_seq {
+            let changed = tx.execute(
+                "UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'news'",
+                [latest_seq],
+            )?;
+            if changed == 0 {
+                tx.execute(
+                    "INSERT INTO sqlite_sequence (name, seq) VALUES ('news', ?1)",
+                    [latest_seq],
+                )?;
+            }
+        }
+        if let Some(id) = episode {
+            adopt_episode(tx, id, order_no + 1, Now::take(), true)?;
+        }
+        match meta(tx, "restore_pending")?.as_deref() {
+            Some("1") => {
+                meta_set(tx, "gap_seq", c.gap_seq.max(latest_seq))?;
+                meta_set(tx, "restore_pending", 0)?;
+            }
+            None | Some("0") => {}
+            _ => return Err(Error::Corrupt("invalid restore flag".into())),
+        }
+        let sql = "SELECT id, seq, order_no, kind, state, title, device, strict FROM jobs
+            WHERE told_at IS NULL OR state IN ('queued','retry_wait','starting','running','cancelling','awaiting_user','uncertain') ORDER BY seq";
+        let mut jobs: Vec<Summary> = rows::all(tx, sql, [])?;
+        for j in &mut jobs {
+            j.s = match j.state {
+                State::Queued | State::RetryWait => Some("wait"),
+                State::Starting | State::Running | State::Cancelling => Some("run"),
+                State::AwaitingUser | State::Uncertain => Some("ask"),
+                _ => None,
+            };
+        }
+        Ok(Snapshot { latest_seq, jobs })
+    })
+}
+
+fn meta(conn: &Connection, key: &str) -> Result<Option<String>, Error> {
+    Ok(conn
+        .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+        .optional()?)
+}
+
+fn meta_set(conn: &Connection, key: &str, value: impl ToString) -> Result<(), Error> {
+    conn.execute(
+        "INSERT INTO meta VALUES (?1, ?2) ON CONFLICT DO UPDATE SET value = excluded.value",
+        params![key, value.to_string()],
+    )?;
+    Ok(())
+}
+
+/// A snapshot names the replay target; a told only adopts if it is not older.
+pub(super) fn adopt_episode(
+    conn: &Connection,
+    id: &str,
+    order: i64,
+    now: Now,
+    snapshot: bool,
+) -> Result<(), Error> {
+    let floor = match meta(conn, "episode_order_no")? {
+        Some(_) => rows::meta_int(conn, "episode_order_no")?,
+        None => 0,
+    };
+    if !snapshot && order < floor {
+        return Ok(());
+    }
+    if meta(conn, "episode_id")?.as_deref() != Some(id) {
+        meta_set(conn, "episode_id", id)?;
+        meta_set(conn, "episode_since", now.text())?;
+    }
+    meta_set(conn, "episode_order_no", order.max(floor))
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Inspect {
+    #[serde(flatten)]
+    summary: JobView,
+    pub attempts: Vec<AttemptView>,
+    pub effects: Vec<EffectView>,
+    resolve_effect: Option<i64>,
+    pub result_text: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct JobView {
+    id: String,
+    seq: i64,
+    order_no: i64,
+    kind: String,
+    pub state: State,
+    title: String,
+    device: String,
+    #[serde(deserialize_with = "flag")]
+    pub strict: bool,
+    revision: i64,
+    gpu: Option<i64>,
+    request: Value,
+    result: Option<Value>,
+    pub result_state: String,
+    last_code: Option<String>,
+    never_ran: i64,
+    admitted_at: String,
+    ended_at: Option<String>,
+    pub told_at: Option<String>,
+    retry_of: Option<String>,
+    replaced_by: Option<String>,
+    #[serde(skip_serializing, deserialize_with = "flag")]
+    restore_question: bool,
+    #[serde(skip_serializing, deserialize_with = "flag")]
+    pub text_due: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct AttemptView {
+    n: i64,
+    kind: String,
+    effect_n: Option<i64>,
+    outcome: Option<Outcome>,
+    exit_result: Option<String>,
+    exit_code: Option<String>,
+    exit_status: Option<String>,
+    result: Option<Value>,
+    receipt: Option<Receipt>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct EffectView {
+    pub n: i64,
+    pub state: EffectState,
+    receiver: String,
+    #[serde(deserialize_with = "flag")]
+    keyed: bool,
+    pub payload_hash: String,
+    pub payload_text: Option<String>,
+    resolved: Option<ResolveAnswer>,
+}
+
+impl Inspect {
+    pub fn job(&mut self) -> &mut JobView {
+        &mut self.summary
+    }
+
+    pub fn proposed(&mut self) -> Option<&mut EffectView> {
+        if self.summary.state != State::AwaitingUser {
+            return None;
+        }
+        self.effects
+            .iter_mut()
+            .find(|e| e.state == EffectState::Proposed)
+    }
+}
+
+pub fn inspect(conn: &mut Connection, id: &str) -> Result<Inspect, Error> {
+    let tx = conn.transaction()?;
+    let sql = "SELECT id, seq, order_no, kind, state, title, device, strict, revision, gpu,
+       request, result, result_state, last_code, never_ran, admitted_at, ended_at, told_at,
+       retry_of, replaced_by, restore_question,
+       coalesce(unixepoch(ended_at) + 43200 > unixepoch(), 0) AS text_due FROM jobs WHERE id = ?1";
+    let mut summary: JobView = rows::one(&tx, sql, [id])?.ok_or(Error::NotFound)?;
+    let mut attempts: Vec<AttemptView> = rows::all(
+        &tx,
+        "SELECT n, kind, effect_n, outcome, exit_result, exit_code, exit_status, result, receipt
+         FROM attempts WHERE job = ?1 ORDER BY n",
+        [id],
+    )?;
+    let effects: Vec<EffectView> = rows::all(
+        &tx,
+        "SELECT n, state, receiver, keyed, payload_hash, resolved FROM effects WHERE job = ?1 ORDER BY n",
+        [id],
+    )?;
+    tx.commit()?;
+    if summary.strict {
+        summary.result = None;
+        for a in &mut attempts {
+            a.result = None;
+        }
+    }
+    let mut resolve_effect = None;
+    if summary.state == State::Uncertain {
+        resolve_effect = if summary.restore_question {
+            Some(0)
+        } else {
+            effects
+                .iter()
+                .find(|e| e.state == EffectState::Unknown)
+                .map(|e| e.n)
+        };
+    }
+    Ok(Inspect {
+        summary,
+        attempts,
+        effects,
+        resolve_effect,
+        result_text: None,
+    })
+}
+
+#[derive(Deserialize)]
+pub struct ApprovalRead {
+    pub version: i64,
+    #[serde(deserialize_with = "flag")]
+    pub strict: bool,
+    pub hash: Option<String>,
+}
+
+/// File evidence is needed only for the displayed proposal. `apply` still decides.
+pub fn approval(conn: &Connection, id: &str, n: i64) -> Result<ApprovalRead, Error> {
+    let sql = "SELECT version, strict, (SELECT CASE WHEN n = ?2 AND approved_at IS NULL
+        THEN payload_hash END FROM effects WHERE job = ?1 AND state = 'proposed' AND jobs.state = 'awaiting_user'
+        ORDER BY n LIMIT 1) AS hash FROM jobs WHERE id = ?1";
+    rows::one(conn, sql, params![id, n])?.ok_or(Error::NotFound)
 }
 
 /// What the start finds, as far as the database alone can say it (4.5 step 4): the
