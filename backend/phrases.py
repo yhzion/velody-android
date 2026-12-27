@@ -25,6 +25,7 @@ _CONFUSIONS = (
     ("hey", "헤이"),
 )
 
+IN_3D = re.compile(r"(?:3\s?d|[3삼]\s?차원|삼디|쓰리\s?디|입체)\s?(?:모델|모형|변환|만들|(?:적)?으?로(?![딩고봇]))", re.IGNORECASE)  # he wants to see the thing itself in 3D
 _NON_TEXT_RE = re.compile(r"[^0-9a-z가-힣]")
 _ADDRESS_LEAD_RE = re.compile(r"^(?:헤이|에이)?벨로디야?")
 _ADDRESS_TAIL_RE = re.compile(r"(?:벨로디야?|야)$")

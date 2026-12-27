@@ -284,6 +284,12 @@ class TableTest(unittest.IsolatedAsyncioTestCase):
         await self.table.touched(self.phone.pages[0], {"type": "support", "do": "off", "value": "메일 보내 줘"})
         self.assertEqual(self.phone.told, [{"type": "support", "device": "p", "do": "off", "value": "메일 보내 줘"}])
 
+    async def test_a_card_he_puts_away_is_told_to_the_gateway(self):
+        """It lays the ones he has not put away again after a restart (``Actions._lay_kept``)."""
+        for do in ("kept", "away", "read"):
+            await self.table.touched(self.phone.pages[0], {"type": "card", "id": "dev-t1", "do": do})
+        self.assertEqual(self.phone.told, [{"type": "support", "device": "p", "do": f"card_{do}", "value": "dev-t1"} for do in ("away", "read")])
+
     async def test_the_queue_is_told_to_the_page_and_found_again_by_one_that_comes_back(self):
         """2026-12-25 07:42: five sub-tasks were made within 107 seconds, and nothing on the screen said what became of his words."""
         pill = {"id": "a", "t": "새 메일", "s": "wait", "p": True}

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import html
 import http.client
 import ipaddress
@@ -38,7 +39,8 @@ from zoneinfo import ZoneInfo
 
 import model_choice
 import models
-from common import BROWSER, IN_3D, MATERIALS, STAGE_URL
+from common import BROWSER, MATERIALS, STAGE_URL
+from phrases import IN_3D
 
 log = logging.getLogger("lookup")
 
@@ -47,7 +49,11 @@ PLAN_PATIENCE = 10.0  # seconds after which nobody has understood the question
 DEADLINE = 7.0  # seconds after which an answer goes out with what is there
 LEAST = 4.0  # seconds the sources get in any case, however long the plan took
 PHOTO_PATIENCE = 8.0  # seconds a true photo has from when it is asked for
+THING_PATIENCE = 15.0  # as long as he wants to see it in 3D: the photo is found, cut out and looked at for people before the making begins
 SEOUL = ZoneInfo("Asia/Seoul")
+LIBRARY_S = 3.0  # seconds a ready 3D model may take before the photograph is made into one
+POINTS = re.compile(r"이거|이것|요거|그거|그것|저거|저것|화면|여기|이 (?:사진|그림)")  # he means what he sees
+THREE_D = re.compile(r"3\s?[dD]|[3삼]\s?차원|삼디|입체")  # words of the wish itself, which no page answers
 WHO = {"User-Agent": "velody/1.1 (https://github.com/yhzion/velody-android; personal voice assistant)"}  # Wikimedia and Photon want to know who calls
 PHONE_STATE = Path.home() / ".local/share/velody/state.json"
 WORK_LOG = Path.home() / ".local/share/velody/context/context.db"
@@ -1328,6 +1334,45 @@ def solid(ko: str, en: str) -> list[dict]:
     return [{"key": found["key"], "kind": "solid", "of": found["of"], **_credit(found.get("by") or "", found.get("license") or "", found["source"])}]
 
 
+def made_of(picture: dict, name: str) -> list[dict]:
+    """The thing in this picture, made into 3D by the maker; nothing when it is not made."""
+    import solids
+    if not (key := solids.order(picture["key"])):
+        return []
+    return [{"key": key, "kind": "solid", "of": name or picture.get("of") or "화면의 것",
+             "source": " · ".join(filter(None, [picture.get("source"), "사진 한 장으로 AI가 만든 3D"])),
+             **({"making": "오려낸 사진이 먼저 보이고, 1분 안에 그 자리에서 입체가 된다. 말로만 알리고 화면의 글에는 쓰지 않는다"} if solids.job(MATERIALS / key) else {})}]
+
+
+def in_three(ask: str, names: tuple[str, str], have: dict, shown: list[str], found: Future | None) -> list[dict]:
+    """What he wants to see in 3D. What he points at, or the picture of the thing that he has before him, is what is made into it;
+    without one a true model from a library, and without that the photograph that is found now is made."""
+    held = have.get("materials") or []
+    wanted = {"".join(n.split()) for n in names if n}  # the model that plans spaces a name now so and now so
+    named = lambda m: "".join((m.get("of") or "").split()) in wanted  # noqa: E731
+    there = [m for m in held if m["kind"] == "solid" and m["key"] == next(iter(shown), "")]
+    if there and (not wanted or named(there[0]) or POINTS.search(ask)):
+        return there  # it stands there in 3D already
+    photographs = {m["key"]: m for m in held if m["kind"] == "photo"}
+    mine = [key for key, m in photographs.items() if named(m)]
+    key = next((k for k in shown if k in mine), "")
+    if not key and (kept := [m for m in held if m["kind"] == "solid" and named(m)]):
+        return kept
+    pictures = [k for k in shown if not k.endswith(".glb")]
+    if not key and pictures and (not any(names) or POINTS.search(ask)):
+        key = pictures[0]
+    key = key or next(iter(mine), "")
+    if key and (made := made_of(photographs.get(key, {"key": key}), names[0] or names[1])):
+        return made
+    if not any(names):
+        return []
+    with contextlib.suppress(TimeoutError):  # a slow search of the libraries goes on by itself; the answer does not wait for it
+        if true := LEAVES.submit(solid, *names).result(LIBRARY_S):
+            return true
+    new = None if key or not found else next(iter(found.result()), None)
+    return made_of(new, names[0] or names[1]) if new else []
+
+
 # ---------------------------------------------------------------- one question
 
 def _gist(value, room: int = 240):
@@ -1384,7 +1429,7 @@ def _plan(ask: str, model: str, have: dict, said: str, here: str) -> dict:
     raise RuntimeError("no plan")
 
 
-PUBLIC = {"now", "asked", "not_found", "web", "news", "encyclopedia", "encyclopedia_en", "weather", "money", "calculated", "route", "nearby", "map",
+PUBLIC = {"now", "asked", "not_found", "cannot", "web", "news", "encyclopedia", "encyclopedia_en", "weather", "money", "calculated", "route", "nearby", "map",
           "materials", "goods"}  # what came from the world; everything else at hand is the boss's own
 
 
@@ -1408,8 +1453,17 @@ def _discreet(plan: dict, ask: str, have: dict) -> dict:
     return out
 
 
+def three(ask: str, names: tuple[str, str], have: dict, shown: list[str], found: Future | None) -> dict:
+    """``in_three`` as a part of the data; why it is not done is said, for he would take it for a fault."""
+    import solids
+    try:
+        return {"materials": in_three(ask, names, have, shown, found)}
+    except solids.Person:
+        return {"cannot": "실제 사람의 사진은 3D로 만들지 않는다"}
+
+
 def _jobs(plan: dict, here: str, ask: str, model: str, location: dict | None, have: dict, said: str, grow: Callable[[dict], None],
-          report: Callable[[str, dict | str], None]) -> list[tuple[str, Callable[[], dict]]]:
+          report: Callable[[str, dict | str], None], shown: list[str] | None) -> list[tuple[str, Callable[[], dict]]]:
     """What the plan asks for: a name the boss would understand if it fails, and the work, which returns its part of the data."""
     jobs: list[tuple[str, Callable[[], dict]]] = []
 
@@ -1456,12 +1510,19 @@ def _jobs(plan: dict, here: str, ask: str, model: str, location: dict | None, ha
         add("작업 기록", "own_work", rex_sessions, ask, model, lambda part: grow({"own_work": part}))
     if plan.get("video"):
         add("영상", "materials", youtube, plan["video"])
+    in_3d = IN_3D.search(ask) is not None and shown is not None
     if see := plan.get("see"):
         names = see.get("ko") or "", see.get("en") or ""
-        add(f"{names[0]} 사진", "materials", product_photos if plan.get("goods") else photos, *names)
-        # Always: whether there is a true one is seen by the finder, not guessed by the plan. Only who asked for it is told
-        # when there is none.
-        add(f"{names[0] or names[1]} 3D 모델" if IN_3D.search(ask) else "", "materials", solid, *names)
+        pictures = LEAVES.submit(product_photos if plan.get("goods") else photos, *names)
+        add(f"{names[0]} 사진", "materials", pictures.result)
+        if in_3d:
+            jobs.append((f"{names[0] or names[1]} 3D 모델", partial(three, ask, names, have, shown, pictures)))
+        else:  # Always: whether there is a true one is seen by the finder, not guessed by the plan. Only who asked for it is told when there is none.
+            add("", "materials", solid, *names)
+    elif in_3d and (POINTS.search(ask) or not plan["web"] and not plan["wiki"]):  # "이거 3D로": it is what is on the screen, and nobody has to name it
+        jobs.append(("3D 모델", partial(three, ask, ("", ""), have, shown, None)))
+    elif in_3d:
+        jobs.append(("3D 모델", lambda: {"materials": []}))  # nobody has said of what: he hears that there is none
     return jobs
 
 
@@ -1479,6 +1540,7 @@ def _still_meant(materials: list[dict], see: dict, in_3d: bool) -> list[dict]:
 def _look(ask: str, model: str, have: dict | None, location: dict | None, said: str, show: Callable[[dict], None], guests: bool = False, facts_only: bool = False) -> dict:
     t0 = time.monotonic()
     have = json.loads(json.dumps(have or {}, ensure_ascii=False))  # it is still on a screen, and this one grows
+    shown = have.pop("on_screen", [])  # which pictures stand there; only the 3D maker asks
     JOBS.submit(partial(_warm, location))  # the sky over the phone is asked for most; it costs nothing to have it ready
     try:
         here = LEAVES.submit(lambda: place_name(*whereabouts(location))).result(1)
@@ -1502,10 +1564,13 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     planned = time.monotonic() - t0
     if plan.get("song"):
         return {"song": plan["song"]}
-    jobs = _jobs(plan, here, ask, model, location, have, said, lambda part: merge(part, ""), lambda kind, found: report(kind, found))
+    if IN_3D.search(ask) and not facts_only and not plan["see"] and not POINTS.search(ask):  # the plan forgets it now and then
+        plan["see"] = {k: v for k, v in plan["wiki"].items() if k in ("ko", "en")}
+    jobs = _jobs(plan, here, ask, model, location, have, said, lambda part: merge(part, ""), lambda kind, found: report(kind, found),
+                 None if facts_only else shown)
     queries = plan["web"]
     keep = plan.get("follows")
-    data = {k: v for k, v in have.items() if keep and k not in ("not_found", "web" if queries else "", "goods" if queries or plan["see"] else "")}
+    data = {k: v for k, v in have.items() if keep and k not in ("not_found", "cannot", "web" if queries else "", "goods" if queries or plan["see"] else "")}
     if plan.get("goods"):  # its names: the screen shows their true photos in this order, and paints no picture
         named = plan["see"].get("ko") or plan["see"].get("en")
         data["goods"] = [named] if named else data.get("goods", [])
@@ -1523,6 +1588,7 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     closed = False
     # the latest that a true photo may come: its background goes after it has been found, and that takes a moment more
     until = time.monotonic() + PHOTO_PATIENCE if plan["see"] else 0.0
+    thing_until = time.monotonic() + THING_PATIENCE if IN_3D.search(ask) and not facts_only else 0.0
     waiting: dict[Future, str] = {}
     took: dict[str, float] = {}
 
@@ -1532,7 +1598,9 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     first = ("web", *(books if (plan.get("wiki") or {}).get("of") == "korea" else books[::-1]))
 
     def snapshot() -> dict:
-        found = {**{k: data[k] for k in first if k in data}, **data, **({"not_found": list(lost)} if lost else {})}
+        made = IN_3D.search(ask) and any(m["kind"] == "solid" for m in data.get("materials", []))
+        missing = [what for what in lost if not (made and THREE_D.search(what))]
+        found = {**{k: data[k] for k in first if k in data}, **data, **({"not_found": missing} if missing else {})}
         return json.loads(json.dumps(found, ensure_ascii=False))
 
     def merge(part: dict, label: str):
@@ -1546,8 +1614,11 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
                 if not value:
                     lost.extend(filter(None, [label]))
                 elif key == "materials":
-                    old = {m["key"] for m in data.get(key, [])}
-                    data[key] = data.get(key, []) + [m for m in value if m["key"] not in old]
+                    old = data.get(key, [])
+                    if any(m["kind"] == "solid" for m in value):  # the one he wants now takes the place of the one before
+                        old = [m for m in old if m["kind"] != "solid"]
+                    have_keys = {m["key"] for m in old}
+                    data[key] = old + [m for m in value if m["key"] not in have_keys]
                 elif key == "weather" and "weather" in took:  # several places or days at once
                     data[key] = (data[key] if isinstance(data[key], list) else [data[key]]) + [value]
                 else:
@@ -1603,7 +1674,8 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     while True:
         with lock:  # work may have been added since the last look
             left = {f for f in waiting if not f.done()}
-            patience = max(end, until) - time.monotonic()
+            thing = any(waiting[f].endswith("3D 모델") for f in left)  # nothing else is waited for so long
+            patience = max(end, until, thing_until if thing else 0.0) - time.monotonic()
             if not left or patience <= 0:
                 closed = True
                 lost += [waiting[f] for f in left if waiting[f] and waiting[f] not in answered]
