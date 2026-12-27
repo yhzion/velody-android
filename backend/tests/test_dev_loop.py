@@ -410,6 +410,13 @@ class HappyPathTest(unittest.TestCase):
                 self.assertEqual((task.stage, "닫" in task.error), (stage, state == "CLOSED"))
                 self.assertLess(self.clock() - 1000.0, 200)
 
+    def test_he_is_told_the_truth_when_something_new_was_pushed_meanwhile(self):
+        self.checks_are((99, "pending"))
+        self.runner.on(["gh", "pr", "view"], lambda argv: (0, json.dumps({"state": "OPEN", "headRefOid": "seen" if self.clock() < 1100 else "newer"}), ""))
+        task = self.loop.approve(self._ready_task())
+        self.assertEqual((task.stage, self.merges()), ("failed", []))
+        self.assertIn("새로 올라온", task.error)
+
     def test_he_is_told_when_github_says_nothing_of_the_checks_for_ten_minutes(self):
         for until in (0, 1):
             with self.subTest(until):

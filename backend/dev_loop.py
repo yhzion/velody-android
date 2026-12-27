@@ -798,6 +798,8 @@ class DevLoop:
                 if all(str(c.get("bucket") or "").lower() in ("pass", "skipping") for c in checks):
                     return None
                 deadline = self.now() + self.ci_timeout
+            elif self.now() >= deadline and now not in ("", head):
+                return "기다리는 동안 새로 올라온 내용이 있어서 적용하지 않았어요. 다시 보고 정해 주세요."
             elif self.now() >= deadline:
                 return f"CI 검사가 어떻게 됐는지 GitHub에서 {int(self.ci_timeout // 60)}분 동안 알 수 없었어요" + (f": {detail}" if detail else "")
             self.sleep(self.ci_poll_interval)
