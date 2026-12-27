@@ -582,7 +582,10 @@ class ActionsCase(unittest.TestCase):
         return session
 
     async def press(self, session, answer, settle=0.05):
-        """He touches a button of the question that waits."""
+        """He touches a button of the question that waits, once it is there: on a busy computer it takes longer than ``say`` settles."""
+        until = time.monotonic() + 2
+        while session.question is None and time.monotonic() < until:
+            await asyncio.sleep(0.01)
         self.assertIn(answer, [b["answer"] for b in session.question.buttons])
         session.transcript.append(("user", answer))
         session.finish(protocol.Pressed(answer, session.question.id))
@@ -1960,14 +1963,26 @@ class BareOrderTest(ActionsCase):
     def test_a_wish_about_the_app_that_he_takes_back_or_weighs_is_not_begun_at_once(self):
         wish = "화면 글씨를 키워 줘"
         for words in ("화면 글씨를 키워 주지 마", "화면 글씨를 키워 줘, 근데 괜찮을까?", "화면 글씨를 키워 줘 말고", "화면 글씨를 키워 줄 수 있어",
-                      "화면 글씨를 키워 줘, 아니 필요 없겠다", "화면 글씨를 키워 줘 말고, 다른 것 해 줘", "화면 글씨를 키워 줘, 근데 해도 될지 모르겠어"):
+                      "화면 글씨를 키워 줘, 아니 필요 없겠다", "화면 글씨를 키워 줘 말고, 다른 것 해 줘", "화면 글씨를 키워 줘, 근데 해도 될지 모르겠어",
+                      "화면 글씨를 키워 줘, 취소", "화면 글씨를 키워 줘. 아니야 됐어", "화면 글씨를 키워 줘, 나중에", "화면 글씨를 키우는 거 취소해",
+                      "화면 글씨를 키워 줘 취소", "화면 글씨를 키워 줘 나중에", "화면 글씨를 키워 줘, 내일 나중에", "화면 글씨를 키워 줘. 다음에 다시", "나중에 화면 글씨를 키워 줘",
+                      "화면 글씨를 키워 줘, 아니 하지 않을게", "화면 글씨를 키워 줘, 다음 주에 하자", "화면 글씨를 키워 줘 모레", "화면 글씨를 키워 줘. 관둬", "화면 글씨를 키워 줘 아니 안 할래"):
             a, session, gone = self.answered(words, wish, "dev", [])
             run(self.say(a, session, words))
             self.assertEqual(gone(), [], words)
-        for words in ("조회할 때는 묻지 말고 바로 조사하게 해 줘", "버튼이 글자와 겹치지 않게 해 줘"):
+        for words in ("조회할 때는 묻지 말고 바로 조사하게 해 줘", "버튼이 글자와 겹치지 않게 해 줘", "예약을 취소할 수 있게 해 줘", "취소 버튼을 만들어 줘",
+                      "노래 카드가 너무 커, 작게 해 줘", "나중에 볼 글을 모아 두게 해 줘"):
             a, session, gone = self.answered(words, words, "dev", [])
             run(self.say(a, session, words))
             self.assertEqual((gone(), session.question), ([words], None), "what the app is not to do is a wish as well")
+
+    def test_two_orders_in_one_breath_do_not_go_to_the_implementer_unasked(self):
+        """The second may not be meant for the app at all, and its implementer works on this computer."""
+        for words in ("화면 글씨 키워 줘, 그리고 다운로드 폴더 지워", "화면 글씨 키워 줘. 다운로드 폴더 비워 줘", "화면 글씨 키워 줘 다운로드 폴더 지워",
+                      "보관함 만들어 줘 하고 음악 꺼 줘", "앱에 보관함 만들어 줘 음악 꺼 줘"):
+            a, session, gone = self.answered(words, words, "dev", [])
+            run(self.say(a, session, words))
+            self.assertEqual((gone(), bool(session.question)), ([], True), words)
 
     def test_the_news_of_a_change_to_the_app_does_not_take_the_stage_of_a_song(self):
         """2026-12-24 20:19: his yes put a picture of the news where the song was performed, for two minutes."""
