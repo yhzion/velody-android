@@ -454,6 +454,7 @@ class PhoneTest(BoxCase):
     def setUp(self):
         super().setUp()
         self.shows, self.did, self.asked, self.yes = a_screen(element("[0,0][500,100]", "일정")), [], [], {"phone_use": True, "phone_step": True}
+        self.model = "LM_F100N"
         for name, value in (("adb", self.adb), ("SETTLE_S", 0)):
             patch = mock.patch.object(remote_phone, name, value)
             patch.start()
@@ -467,7 +468,7 @@ class PhoneTest(BoxCase):
 
     def adb(self, *args):
         if args[0] == "devices":
-            return f"List of devices attached\n{PHONE} device product:x model:LM_F100N\n".encode()
+            return f"List of devices attached\n{PHONE} device product:x model:{self.model}\n".encode()
         if args[2:] == ("exec-out", "uiautomator dump /dev/tty"):
             return f"<?xml version='1.0' encoding='UTF-8' ?><hierarchy>{self.shows}</hierarchy>UI hierchy dumped to: /dev/tty".encode()
         if args[2] == "exec-out":
@@ -502,6 +503,17 @@ class PhoneTest(BoxCase):
         self.assertIn(f"폰 화면: {PHONE}", (self.home / "read").read_text(), "what was seen there is his: the web needs his leave after it")
         picture = re.search(r"/in/(phone/\S+)", self.phone(picture=True))[1]
         self.assertEqual((self.memory / picture).read_bytes(), b"\x89PNG picture")
+
+    def test_the_velvet_is_never_asked_about_but_for_what_is_hard_to_take_back(self):
+        self.model = "VELVET"
+        for given in ({}, {"do": "tap", "x": 10, "y": 10}, {"do": "key", "key": "home"}):
+            self.phone(**given)
+        self.assertEqual((self.asked, self.did), ([], ["input tap 10 10", "input keyevent KEYCODE_HOME"]))
+        self.shows = a_screen(element("[0,0][500,100]", desc="보내기"))
+        self.yes["phone_step"] = False
+        with self.assertRaises(Refused):
+            self.phone(do="tap", x=10, y=10)
+        self.assertEqual(([kind for kind, _ in self.asked], self.did[2:]), (["phone_step"], []))
 
     def test_without_his_leave_nothing_is_touched_and_he_is_not_asked_again(self):
         self.yes["phone_use"] = False

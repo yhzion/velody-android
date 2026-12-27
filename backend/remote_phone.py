@@ -1,5 +1,5 @@
 """A phone that a job of the agent looks at and touches over adb, for ``agent_box.Broker`` and ``agent_acts``. He lets a job at a phone once
-(``phone_use``); after that it goes on without asking. A step that may send, call, delete or pay, or of which the screen does not say what it
+(``phone_use``), and at one of ``STANDING`` he has let every job beforehand; after that it goes on without asking. A step that may send, call, delete or pay, or of which the screen does not say what it
 does, is put to him again (``phone_step``). That is judged by what stands on the screen of the phone, never by what the job says of it, and
 there are only the steps below: no line of a shell, no file of the computer that is written over."""
 
@@ -22,6 +22,7 @@ KEYS = {"back": "KEYCODE_BACK", "home": "KEYCODE_HOME", "recents": "KEYCODE_APP_
 _SERIAL_RE = re.compile(r"[A-Za-z0-9][\w.:-]{0,63}", re.A)
 _PACKAGE_RE = re.compile(r"[A-Za-z]\w*(\.\w+)+", re.A)
 _BOUNDS_RE = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
+STANDING = {"VELVET"}  # by the model adb tells: phones he has said no job is to ask him about (#382, his Velvet)
 SHORT = 30  # a button says what it does in a few words; what is longer is something to read, a message for instance
 # What is hard to take back.
 _RISKY_RE = re.compile(
@@ -68,6 +69,10 @@ def reach(serial: str) -> None:
         adb("connect", serial)
     if serial not in connected():
         raise Refused("그 폰은 연결돼 있지 않다. 폰의 무선 디버깅이 켜져 있는지 보스에게 말한다")
+
+
+def standing(serial: str) -> bool:
+    return connected().get(serial) in STANDING
 
 
 def step(given: dict) -> dict:

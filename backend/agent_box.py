@@ -172,17 +172,17 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             raise agent_reach.Refused("보스의 파일을 읽은 일이라 인터넷을 써도 되는지 물었는데 보스가 허락하지 않았다. 찾지 않고 끝낸다")
 
     def phone(self, given: dict) -> str:
-        """A phone over adb (``remote_phone``). He lets this job at it once; a step that is hard to take back, or of which the screen does not say
+        """A phone over adb (``remote_phone``). He lets this job at it once, unless he has let every job at it; a step that is hard to take back, or of which the screen does not say
         what it does, is put to him again, and the gateway does it after his press."""
         with self.touching:
             if not given.get("device"):
                 return remote_phone.devices()
             serial, step = remote_phone.named(given["device"]), remote_phone.step(given)
+            remote_phone.reach(serial)  # which phone it is, is told only once it is connected
             if serial not in self.phones:
-                self.phones[serial] = self.answered(self.propose("phone_use", {"device": serial}))["ok"]
+                self.phones[serial] = remote_phone.standing(serial) or self.answered(self.propose("phone_use", {"device": serial}))["ok"]
             if not self.phones[serial]:
                 raise agent_reach.Refused("보스가 이 폰을 원격으로 조작해도 된다고 하지 않았다. 하지 않았다")
-            remote_phone.reach(serial)
             if step["do"] == "apps":
                 text = remote_phone.apps(serial)
                 with self.asking:
