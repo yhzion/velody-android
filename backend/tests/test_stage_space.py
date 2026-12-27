@@ -1,14 +1,18 @@
 """The space of a song: what is read of a description, how scenes hang together, and how it reaches the page. tools/stage/taketest.mjs asks the camera."""
 import asyncio
 import json
+import threading
 import unittest
 from unittest import mock
 
 from test_stage_late_lyrics import LENGTH, SYNCED, WORDS, LateCase, checked, settle, until
 
 import performance
+import song_concept
 import song_space
+import song_styles
 import song_stock as stock
+import type_direction
 
 SCENE = """IDEA: a well is the inside of a bell
 MOVE: glide
@@ -145,37 +149,55 @@ class EnteringTest(LateCase):
     def scenes(self, page) -> list[list[tuple]]:
         return [[(s["t"], s["told"][:6]) for s in m["scenes"]] for m in page.space()]
 
+    async def told(self) -> None:
+        """Until the page has every line as the song has it now: on a busy machine the letters alone take half a second."""
+        song = performance._known["song"]
+        await until(lambda: not song.telling.locked() and all(song.told.get(name, "") == cue for name, cue in song._cues().items()))
+
     def test_it_begins_by_rule_and_what_is_written_enters_ahead_of_the_camera_only(self) -> None:
-        writing = asyncio.Event()
+        keeps, changes = [], []  # styles whose words keep the usual typeface, and those that bring another: faces() reads them from the STYLE of the sheet
+        for name, style in song_styles.STYLES.items():
+            (keeps if type_direction.faces(f"{name}: {style.hand}") == type_direction.USUAL else changes).append(name)
         beats = {"tempo": 120, "beats": [0.0], "downbeats": [0], "downbeatPhase": 0, "sections": [0.0, 30.0], "duration": float(LENGTH), "fps": 1,
                  **{k: [0.3] * 30 + [0.9] * 30 for k in ("rms", "energy", "bass", "mid", "high", "onset", "vocal")}}
-
-        async def described(*args, first=0, **more):
-            await writing.wait()
-            journey = song_space.read_journey(JOURNEY, [{"links": song_space.LINKS}] * 2)
-            yield journey, {k: dressed(part=k) for k in range(first, 2)}
-
-        async def story(session, page):
-            session.perform(self.track(lyrics=checked(SYNCED)))
-            await until(lambda: self.scenes(page)[-1:] == [[(0.0, ""), (30.0, "")]])
-            await performance._known["song"].concept.known.wait()  # with it the lines may change once more
-            await settle()
-            self.assertEqual([[(0.0, ""), (30.0, "")]], self.scenes(page)[-1:])
-            before, lines = page.space()[-1]["scenes"][0], page.lines()
-            performance.clock(session, {"id": "song", "t": 10.0, "playing": True})
-            writing.set()
-            await settle()
-            await asyncio.sleep(0.05)
-            await settle()
-            self.assertEqual([(0.0, ""), (30.0, "PLACE ")], self.scenes(page)[-1])
-            self.assertEqual(before, page.space()[-1]["scenes"][0], "where the camera is nothing changes")
-            self.assertEqual(page.lines(), lines, "and no line is sent again")
 
         async def hear(audio, lines, partial=False, transcribe=True, agreed=False, settle=False):
             yield {"beats": beats}
             yield {"lines": [{"n": n, "t": l["t_ms"] / 1000, "end": l["t_ms"] / 1000 + 3, "text": l["text"], "chars": [l["t_ms"] / 1000]} for n, l in enumerate(SYNCED)], "match": 0.5, "order": 1.6, "fits": True, "took": 1.0}
-        with mock.patch.object(performance.song_space, "described", described), mock.patch("test_stage_late_lyrics.Ear.hear", lambda self, *a, **k: hear(*a, **k)):
-            self.play(story)
+
+        for name in (keeps[0], changes[0]):
+            writing, looked = asyncio.Event(), threading.Event()
+
+            async def described(*args, first=0, writing=writing, **more):
+                await writing.wait()
+                journey = song_space.read_journey(JOURNEY, [{"links": song_space.LINKS}] * 2)
+                yield journey, {k: dressed(part=k) for k in range(first, 2)}
+
+            async def story(session, page, writing=writing, looked=looked):
+                session.perform(self.track(lyrics=checked(SYNCED)))
+                await until(lambda: len(page.lines()) == len(SYNCED))
+                await self.told()
+                looked.set()  # only now is it known that there are no pictures, and with it the hand and its typeface
+                await until(lambda: self.scenes(page)[-1:] == [[(0.0, ""), (30.0, "")]])
+                await performance._known["song"].concept.known.wait()  # with it the lines may change once more
+                await settle()
+                await self.told()
+                self.assertEqual([[(0.0, ""), (30.0, "")]], self.scenes(page)[-1:])
+                before, lines = page.space()[-1]["scenes"][0], page.lines()
+                performance.clock(session, {"id": "song", "t": 10.0, "playing": True})
+                writing.set()
+                await until(lambda: self.scenes(page)[-1] == [(0.0, ""), (30.0, "PLACE ")])
+                await settle()
+                await self.told()
+                self.assertEqual([(0.0, ""), (30.0, "PLACE ")], self.scenes(page)[-1])
+                self.assertEqual(before, page.space()[-1]["scenes"][0], "where the camera is nothing changes")
+                self.assertEqual(page.lines(), lines, "and no line is sent again")
+
+            with self.subTest(style=name), mock.patch.object(song_styles, "choose", lambda *a, name=name: name), \
+                    mock.patch.object(performance.song_space, "described", described), \
+                    mock.patch.object(song_concept, "look_up", lambda track, looked=looked: looked.wait(5) and song_concept.Evidence()), \
+                    mock.patch("test_stage_late_lyrics.Ear.hear", lambda self, *a, **k: hear(*a, **k)):
+                self.play(story)
 
     def test_a_page_that_comes_back_gets_the_whole_song_in_one_message(self) -> None:
         async def story(session, page):
