@@ -107,7 +107,10 @@ const media = { audio: null, data: null }; // the song being staged; `audio` onl
 const song = { id: null, at: 0, when: 0, playing: false }; // the app's player, as last heard
 let playback = null;
 function controls() {
-  if (transport) transport.update(media.data?.id === playback?.id ? media.data : playback, playback);
+  if (!transport) return;
+  const hidden = transport.root.hidden;
+  transport.update(media.data?.id === playback?.id ? media.data : playback, playback);
+  if (question && hidden !== transport.root.hidden) place();
 }
 const songTime = () => song.at + (song.playing ? wall() - song.when : 0);
 const staged = () => media.data && (!media.data.id || song.id === media.data.id); // the app plays what is on stage
@@ -2802,18 +2805,20 @@ function ask(m) {
 
 /** The card takes a place of its own so nothing it covers is blocked: under a portrait screen it sits above the
  *  gesture area, and the caption and the follow-ups step above it; on a wide screen it is a column at the right,
- *  away from Velody and out of the screen's safe area. Pure: `questionPlace(w, h, cardW, cardH, app)`. */
-function questionPlace(w, h, cardW, cardH, app) {
-  const lift = app ? 120 : 92; // the app's own mode switch, or the page's follow-ups
-  if (w > h) return { side: true, x: w - cardW - 12, y: Math.max(84, Math.round((h - cardH) / 2)), w: cardW, h: cardH, lift: 0 }; // under the two rows at the top: the app's clock and gear, and the signs
+ *  away from Velody and out of the screen's safe area. */
+function questionPlace(w, h, cardW, cardH, lift) {
+  if (w > h) return { side: true, x: w - cardW - 12, y: Math.max(84, Math.min(h - lift - 8 - cardH, Math.round((h - cardH) / 2))), w: cardW, h: cardH, lift };
   return { side: false, x: Math.round((w - cardW) / 2), y: h - lift - cardH, w: cardW, h: cardH, lift };
 }
 /** The room a waiting question has. Portrait: a strip above the gesture area that never covers Velody's body and is
  * at most a quarter of the screen (the caption melts by itself; it is not moved for the card). Wide: a column at the right. */
-function questionRoom(w, h, app) {
-  const lift = app ? 120 : 92; // the app's own mode switch, or the page's follow-ups
+function questionRoom(w, h, app, controlsTop = h) {
+  const lift = Math.max(app ? 120 : 92, h - controlsTop + 8);
   const orbBottom = h * 0.46 + Math.min(w, h) * 0.13; // her body, not her touch area
-  if (w > h) return { lift: 0, maxHeight: h - 84 - 8 }; // under the two rows at the top
+  if (w > h) {
+    const bottom = Math.max(0, h - controlsTop);
+    return { lift: bottom, maxHeight: Math.max(0, h - bottom - 84 - 8) };
+  }
   return { lift, maxHeight: Math.max(0, Math.min(h * 0.25, h - lift - 8 - orbBottom)) };
 }
 /** The caption's letters are made to fit the room they have (26 % of the height alone, a row above the follow-ups otherwise). */
@@ -2837,12 +2842,14 @@ function place() {
     const W = innerWidth, H = innerHeight;
     // The card never covers Velody's body, whatever it has to say: beyond its room it scrolls, and says so.
     const at = words?.box;
-    const room = at ? { maxHeight: at.h * 1.9 } : questionRoom(W, H, APP);
+    const controlsTop = !at && transport && !transport.root.hidden
+      ? transport.root.querySelector('.transport').getBoundingClientRect().top : H;
+    const room = at ? { maxHeight: at.h * 1.9 } : questionRoom(W, H, APP, controlsTop);
     box.style.maxHeight = `${room.maxHeight}px`;
     const cardW = at ? Math.min(520, at.w) : Math.min(side ? 300 : 520, side ? Math.round(W * 0.34) : W - 24);
     box.style.width = `${cardW}px`;
     const cardH = Math.min(box.offsetHeight, room.maxHeight);
-    const p = at ? { x: at.x, y: at.y + at.h - cardH } : questionPlace(W, H, cardW, cardH, APP);
+    const p = at ? { x: at.x, y: at.y + at.h - cardH } : questionPlace(W, H, cardW, cardH, room.lift);
     Object.assign(box.style, { left: `${p.x}px`, top: `${p.y}px` });
     placedHeight = box.offsetHeight;
     showMore();

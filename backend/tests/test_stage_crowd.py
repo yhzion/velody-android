@@ -527,6 +527,7 @@ globalThis.addEventListener = (name, fn) => { pageListeners[name] = fn; };
 let resized = null; // the card's own size observer
 globalThis.ResizeObserver = class { constructor(cb) { resized = cb; } observe() {} };
 const APP = true;
+const transport = null;
 const tell = (m) => told.push(m);
 let innerWidth = 411, innerHeight = 960;
 let V = { safe: {} };
