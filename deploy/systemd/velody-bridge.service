@@ -2,6 +2,7 @@
 Description=Velody bridge (health, music media on 0.0.0.0:8120)
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple

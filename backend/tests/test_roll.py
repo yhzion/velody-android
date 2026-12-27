@@ -36,7 +36,7 @@ class WhomItConcernsTest(unittest.TestCase):
         self.assertEqual(self.concerns("backend/actions.py"), ["velody-stage", "velody-gateway"])
         self.assertEqual(self.concerns("backend/stage/web/stage.js"), ["velody-stage"])
         self.assertEqual(self.concerns("backend/voice_service.py"), ["velody-stt"])
-        self.assertEqual(self.concerns("backend/server.py"), ["velody-bridge"])
+        self.assertEqual(self.concerns("backend/native/velody-bridge/src/main.rs"), ["velody-bridge"])
         self.assertEqual(self.concerns("tools/senses/server.py"), ["velody-senses"])
         self.assertEqual(self.concerns("tools/systemd/velody-gateway.service"), ["velody-gateway"])
 
