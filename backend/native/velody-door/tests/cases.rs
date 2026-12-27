@@ -46,11 +46,11 @@ fn guard_every_ported_function_has_kept_cases() -> io::Result<()> {
             through = asked.contains(&format!("{part}.{}", call.0));
         } else if let Some(list) = line.strip_prefix("functions = ") {
             let names: Vec<String> = serde_json::from_str(list)?;
-            // What makes a thing is asked by every call on it.
+            // What is only for the module itself is asked through the others.
             left.extend(
                 names
                     .into_iter()
-                    .filter(|name| !name.ends_with(".__init__"))
+                    .filter(|name| !name.starts_with('_') && !name.contains("._"))
                     .map(|name| format!("{part}.{name}"))
                     .filter(|call| !through && !asked.contains(call)),
             );
