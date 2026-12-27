@@ -3,7 +3,7 @@ name = "velody-out"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Starting, talking to, limiting and ending programs."
+description = "What goes out of a service: programs that are started, and what is asked over the network."
 publish = false
 autobins = false
 
@@ -11,15 +11,41 @@ autobins = false
 name = "velody-out-door"
 path = "src/bin/out_door.rs"
 
+[[bin]]
+name = "velody-net-door"
+path = "src/bin/net_door.rs"
+
 [dependencies]
-tokio = { version = "=1.55.0", default-features = false, features = ["rt", "time", "sync", "io-util", "net", "process", "macros"] }
-serde = { version = "=1.0.230", features = ["derive"] }
-serde_json = { version = "=1.0.157", features = ["preserve_order"] }
-rustix = { version = "=1.1.7", default-features = false, features = ["std", "process", "pipe", "fs"] }
-libc = "=0.2.192"
-glob = "=0.3.4"
-tracing = { version = "=0.1.45", default-features = false, features = ["std"] }
 base64 = "=0.22.1"
+dns-lookup = "=4.0.2"
+flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
+futures-util = { version = "=0.3.34", features = ["sink"] }
+getrandom = "=0.4.4"
+glob = "=0.3.4"
+http-body-util = "=0.1.5"
+httparse = "=1.10.1"
+hyper = { version = "=1.13.1", features = ["client", "http1"] }
+hyper-util = { version = "=0.1.22", features = ["tokio"] }
+idna = "=1.1.0"
+lettre = { version = "=0.11.27", default-features = false, features = ["builder"] }
+libc = "=0.2.192"
+# Tungstenite traces raw upgrade requests, frames and close reasons: none of it may reach a log.
+log = { version = "=0.4.35", features = ["max_level_off"] }
+percent-encoding = "=2.3.2"
+rustix = { version = "=1.1.7", default-features = false, features = ["std", "process", "pipe", "fs"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs = "=0.8.5"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip", "preserve_order"] }
+sha2 = "=0.11.3"
+thiserror = "=2.0.24"
+tokio = { version = "=1.55.0", default-features = false, features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+tokio-util = { version = "=0.7.20", features = ["rt"] }
+tracing = { version = "=0.1.45", default-features = false, features = ["std"] }
+url = "=2.5.9"
+velody-logic = { path = "../velody-logic", features = ["line"] }
 
 [lints]
 workspace = true

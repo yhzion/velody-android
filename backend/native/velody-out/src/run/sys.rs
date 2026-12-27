@@ -17,15 +17,6 @@ use tokio::process::{Child, Command};
 
 use super::spec::{Actor, CommandSpec, Exit, OutError, validate_argv, validate_os};
 
-#[expect(clippy::disallowed_methods, reason = "the one start of a task; callers hold the handle and await it")]
-pub(crate) fn task<F>(future: F) -> tokio::task::JoinHandle<F::Output>
-where
-    F: Future + Send + 'static,
-    F::Output: Send + 'static,
-{
-    tokio::spawn(future)
-}
-
 pub(crate) struct Launch<'a> {
     pub command: &'a CommandSpec,
     pub stdin: Stdio,

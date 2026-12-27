@@ -75,7 +75,7 @@ impl Resident {
     fn new(mut process: Process) -> Self {
         let pid = process.pid();
         let (stop, closed) = oneshot::channel();
-        let wait = sys::task(async move {
+        let wait = velody_logic::sys::task(async move {
             let result = tokio::select! {
                 result = process.wait() => result,
                 _ = closed => process.kill_and_wait().await,
