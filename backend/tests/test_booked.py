@@ -1,6 +1,7 @@
 """Work he books for later (#350): when it is due, what she does then, and how he sees and cancels it."""
 
 import asyncio
+import json
 import sys
 import unittest
 from datetime import datetime
@@ -99,6 +100,16 @@ class WhenTest(unittest.TestCase):
         late = datetime(2026, 12, 27, 23)
         self.assertEqual(runs({"in": 5, "every": 60, "until": "02:00"}, 10, late),
                          [datetime(2026, 12, 27, 23, 5), datetime(2026, 12, 28, 0, 5), datetime(2026, 12, 28, 1, 5)])
+
+    def test_an_end_that_lies_hours_before_the_beginning_is_the_one_past_midnight(self):
+        for hour in (6, 10, 13, 14, 23):
+            now = datetime(2026, 12, 27, hour)
+            found = runs({"in": 5, "every": 60, "until": "02:00"}, 100, now)
+            self.assertEqual((found[0], found[-1].day, found[-1].hour), (datetime(2026, 12, 27, hour, 5), 28, 1), hour)
+
+    def test_hours_to_an_end_without_a_beginning_begin_from_now(self):
+        self.assertEqual(runs({"every": 30, "until": "12:00"}, 10), [datetime(2026, 12, 27, 11, 16), datetime(2026, 12, 27, 11, 46)])
+        self.assertEqual(booked.said(booked.read({"every": 30, "until": "12:00"}, NOW), NOW), "오늘 오전 11시 16분부터 오후 12시까지 30분마다")
 
     def test_how_she_says_it(self):
         for raw, said in (({"in": 30}, "30분 뒤에"), ({"time": "15:00"}, "오늘 오후 3시에"), ({"date": "2026-12-28", "time": "09:30"}, "내일 오전 9시 30분에"),
@@ -297,6 +308,79 @@ class BookedTest(ActionsCase):
 
             run(flow())
             self.assertEqual((a.agent.orders(), [entry["next"] for entry in a.state["booked"]]), (["배송 조회해 줘"], left), when)
+
+    def test_what_he_says_not_to_do_is_not_booked(self):
+        for words, remind in (("내일 9시에 서버 상태 확인해 주지 마", False), ("내일 9시에 약 먹으라고 알려 주지 마", True), ("내일 9시에 서버 상태 확인하지 말아 줘", False),
+                              ("내일 9시에 서버 상태 확인해 줘, 취소", False), ("내일 9시에 약 먹으라고 알려 줘. 아니 됐어", True), ("내일 9시에 서버 상태 확인 안 해도 돼", False)):
+            actions.STATE_FILE.unlink(missing_ok=True)
+            a, session = self.book(words, plan("서버 상태 확인해 줘", remind=remind, date=None, time="09:00"))
+            self.assertEqual((a.state.get("booked", []), session.questions, session.reports), ([], [], ["네, 예약하지 않을게요."]), words)
+
+    def test_words_that_only_hold_a_no_are_booked(self):
+        for words in ("내일 9시에 약 먹는 거 알려 줘, 잊지 마", "내일 9시에 회의 늦지 말라고 알려 줘", "내일 9시에 약 거르지 마라고 말해 줘", "내일 9시에 식당 예약 취소해 줘",
+                      "9시에 하지 말고 10시에 알려 줘"):
+            actions.STATE_FILE.unlink(missing_ok=True)
+            a, session = self.book(words, plan("약 먹기", remind=True, date=None, time="09:00"))
+            if session.question is None:
+                self.assertEqual(len(a.state.get("booked", [])), 1, (words, session.reports))
+            else:
+                self.assertIn("이렇게 예약할까요?", session.questions[-1][0], words)
+
+    def test_what_he_says_to_leave_alone_stays(self):
+        a, session = self.book(SERVER, plan("서버 상태 확인해 줘", days=["매일"], time="09:00"))
+        before = json.dumps(a.state["booked"])
+        for words, action, said in (("서버 확인 예약 취소하지 마", {"do": "cancel", "number": 1}, "네, 예약은 그대로 둘게요."),
+                                    ("예약 지우지 마", {"do": "cancel", "number": "all"}, "네, 예약은 그대로 둘게요."),
+                                    ("서버 확인 예약 취소해 줘, 아니 그냥 둬", {"do": "cancel", "number": 1}, "네, 예약은 그대로 둘게요."),
+                                    ("서버 확인 예약 10시로 바꾸지 마", {"do": "move", "number": 1, "when": {"time": "10:00"}}, "네, 예약은 그대로 둘게요.")):
+            a.roles.plan = {"template": "later", "action": action, "say": "네."}
+            run(self.say(a, session, words))
+            self.assertEqual((json.dumps(a.state["booked"]), session.reports[-1]), (before, said), words)
+
+    def test_to_stop_what_is_booked_is_still_to_cancel_it(self):
+        for words in ("서버 상태 확인 이제 하지 마", "매일 서버 확인해 주지 마"):
+            actions.STATE_FILE.unlink(missing_ok=True)
+            a, session = self.book(SERVER, plan("서버 상태 확인해 줘", days=["매일"], time="09:00"))
+            a.roles.plan = {"template": "later", "action": {"do": "cancel", "number": 1}, "say": "네."}
+            run(self.say(a, session, words))
+            self.assertEqual(a.state["booked"], [], words)
+
+    def test_the_same_booking_said_again_is_booked_once(self):
+        a, session = self.book(PILL, plan("약 먹기", remind=True, **{"in": 30}))
+        a.state["booked"][0]["spec"]["once"] -= 40  # said again a while later: half an hour from then
+        a.state["booked"][0]["next"] -= 40
+        run(self.say(a, session, PILL))
+        self.assertEqual((len(a.state["booked"]), session.reports[-1]), (1, "네, 30분 뒤에 알려 드릴게요."))
+        a.roles.text = "약 드실 시간이에요."
+        self.due(a)
+        self.assertEqual(session.reports.count("약 드실 시간이에요."), 1)
+
+        a, session = self.book(SERVER, plan("서버 상태 확인해 줘", days=["매일"], time="09:00"))
+        a.state["booked"][0]["job"] = "j7"
+        run(self.say(a, session, SERVER))
+        self.assertEqual([entry.get("job") for entry in a.state["booked"]], ["j7"], "the run that is under way is still known")
+
+    def test_another_time_or_another_thing_is_another_booking(self):
+        a, session = self.book(PILL, plan("약 먹기", remind=True, **{"in": 30}))
+        for words, planned in (("두 시간 뒤에 약 먹으라고 알려 줘", plan("약 먹기", remind=True, **{"in": 120})),
+                               ("30분 뒤에 빨래 꺼내라고 알려 줘", plan("빨래 꺼내기", remind=True, **{"in": 30}))):
+            a.roles.plan = planned
+            run(self.say(a, session, words))
+        self.assertEqual(len(a.state["booked"]), 3)
+
+    def test_a_new_interval_or_end_keeps_the_time_it_began_at(self):
+        booked_as = {"in": 5, "every": 60, "until": "18:00"}  # at 14:00: from 14:05
+        for new, said in (({"every": 30}, "오늘 오후 2시 5분부터 오후 6시까지 30분마다"), ({"until": "20:00"}, "오늘 오후 2시 5분부터 오후 8시까지 1시간마다")):
+            a, session = self.move(booked_as, new)
+            self.assertEqual(session.reports[-1], f"네, 이제 {said} 해 두고 알려 드릴게요.", new)
+            self.assertEqual(datetime.fromtimestamp(a.state["booked"][0]["next"]), datetime(2026, 12, 27, 14, 5), new)
+
+    def test_an_interval_that_gets_an_end_or_a_new_step_keeps_its_first_time(self):
+        for old, new, said, first in (({"in": 5, "every": 60}, {"every": 30}, "5분 뒤부터 30분마다", datetime(2026, 12, 27, 14, 5)),
+                                      ({"in": 5, "every": 60}, {"until": "18:00"}, "오늘 오후 2시 5분부터 오후 6시까지 1시간마다", datetime(2026, 12, 27, 14, 5))):
+            a, session = self.move(old, new)
+            self.assertEqual(session.reports[-1], f"네, 이제 {said} 해 두고 알려 드릴게요.", (old, new))
+            self.assertEqual(datetime.fromtimestamp(a.state["booked"][0]["next"]), first, (old, new))
 
     def test_a_time_he_has_not_given_books_nothing(self):
         a, session = self.book("서버 상태 확인하는 거 예약해 줘", plan("서버 상태 확인해 줘", days=["매일"]))

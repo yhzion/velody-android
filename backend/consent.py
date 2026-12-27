@@ -355,6 +355,21 @@ def quotes_approval(text: str) -> bool:
     return phrases.normalize(APPROVAL) in phrases.normalize(text)
 
 
+# He says at the end not to do it. "잊지 마" and its like ask for it all the more.
+_NOT_TO = r"(?<!잊)(?<!버리)(?<!까먹)(?<!놓치)(?<!빼먹)(?<!거르)(?<!늦)(?<!까)지\s?(?:마(?:라|세요|요)?|말아(?:라|요|\s?줘|\s?주세요)?|말고)"
+_AFTER_ALL = (r"(?:줘요?|주세요|줄래요?)[\s.,!?]+(?:아니\S*\s+)?(?:그냥\s?)?(?:됐어요?|그만(?:해|둬)?|(?:놔|냅)?둬요?|취소(?:해|야|할게)?(?:\s?줘)?|하지\s?(?:마(?:라|세요|요)?|말아\S*))")
+_FORBIDS_RE = {deed: re.compile(rf"(?:{ways}|{_AFTER_ALL})[\s.,!?]*$") for deed, ways in {
+    "add": rf"{_NOT_TO}|지\s?않아도\s?[돼되]\S*|안\s?(?:해\s?)?(?:줘도|해도)\s?[돼되]\S*|필요\s?없(?:어요?|는데|다)",
+    "cancel": r"(?:(?:취소|삭제)(?:는|를)?\s?(?:하|시키)|지우|없애|빼)지\s?(?:마(?:라|세요|요)?|말아\S*|말고)|(?:취소|삭제)\s?(?:안\s?해요?|말고)",
+    "move": r"(?:바꾸|옮기|미루|당기|변경하|하)지\s?(?:마(?:라|세요|요)?|말아\S*|말고)",
+}.items()}
+
+
+def forbids(words: str, deed: str) -> bool:
+    """Whether he says not to do it: ``deed`` is "add", "cancel" or "move" of a booking. To stop what is booked ("이제 하지 마") is to cancel it."""
+    return _FORBIDS_RE[deed].search(words) is not None
+
+
 # ------------------------------------------------------------ whose order it is
 
 TURNS_READ = 8  # how much of the conversation the mind reads
@@ -592,13 +607,17 @@ def _mended(his: str, order: str) -> str:
     return " ".join(theirs) if alike and not phrases.misquotes(order, his) else his
 
 
+def clause_of(words: str, order: str) -> str:
+    """The one of his requests that ``order`` speaks of."""
+    return max(parts(words), key=lambda p: sum(_sounds_like(word, _telling(p)) for word in _telling(order)), default=words)
+
+
 def weigh(words: str, order: str, kind: str, *, turns: list = (), read: str = "", part: bool = False, tabs: list[str] = ()) -> Verdict:
     """What becomes of an order the mind wrote. When his words and the mind's version are both known and say the same, his words run.
     ``turns`` and ``read``: what was said and read before. ``part``: his words hold other requests, too. ``tabs``: those there are now."""
     if strange(order, " ".join([words, *(line for who, line in turns if who == "user")])):
         order = words
-    found = parts(words)
-    clause = max(found, key=lambda p: sum(_sounds_like(word, _telling(p)) for word in _telling(order)), default=words)
+    found, clause = parts(words), clause_of(words, order)
     if kind == "memory":
         return _remembered(words, clause, order, turns, read, part)
     asked = wonders(clause) and not _BIDS_RE.search(clause.rstrip(" ,.!"))

@@ -2364,10 +2364,16 @@ class Actions:
             return Ready(show, settled=True)
         if turn.strange:
             raise Refused("화면의 버튼만으로는 할 수 없는 일이다. 보스가 직접 말해야 한다")
+        if do not in ("add", "cancel", "move"):
+            raise Refused("예약으로 무엇을 할지 틀리게 적혀서 할 수 없었다")
+        his = consent.clause_of(turn.words, str(raw.get("order"))) if do == "add" and turn.part else turn.words  # another request may end in a no
+        if consent.forbids(his, do):
+            async def leave(phone) -> None:
+                turn.say = "네, 예약하지 않을게요." if do == "add" else "네, 예약은 그대로 둘게요."
+
+            return Ready(leave, settled=True)
         if do == "add":
             return self._booking(session, turn, raw)
-        if do not in ("cancel", "move"):
-            raise Refused("예약으로 무엇을 할지 틀리게 적혀서 할 수 없었다")
         number = raw.get("number")
         everything = do == "cancel" and number == "all"
         meant = turn.booked if everything else self._numbered(turn, number)
@@ -2433,7 +2439,13 @@ class Actions:
 
         async def book(phone, agreed: bool = False) -> None:
             due = max(entry["next"], datetime.now().timestamp())  # his yes may come after that time: then it is done at once, and not lost
-            self.state["booked"] = [*self.state.get("booked", []), {**entry, "next": due, "agreed": agreed}]
+            new, others = {**entry, "next": due, "agreed": agreed}, []
+            for old in self.state.get("booked", []):  # what he says again is booked once, and as he says it now
+                if old["remind"] == remind and booked.alike(old["spec"], spec) and (_norm(old["what"]) == _norm(what) or _norm(old["order"]) == _norm(new["order"])):
+                    new |= {key: old[key] for key in ("job",) if key in old}
+                else:
+                    others.append(old)
+            self.state["booked"] = [*others, new]
             save_state(self.state)
             turn.say = f"네, {self._booked_words(spec, remind, now)}."
 

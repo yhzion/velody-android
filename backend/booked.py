@@ -16,6 +16,8 @@ LATE_S = 1800.0  # work that could not begin for longer than this after its time
 MIN_EVERY = 10  # so many minutes lie between two runs of the agent at least
 MOST = 30  # bookings at once
 TICK_S = 5.0  # so often it is looked at what is due
+SAME_S = 180.0  # "30분 뒤에" said again within this time means the same booking
+PASSED_M = 180  # an end that lies less than so many minutes before the beginning has just passed; one further back is that of the next day
 _WEEKDAYS = "월화수목금토일"
 _GROUPS = {"매일": range(7), "평일": range(5), "주말": (5, 6)}
 _LOOK_DAYS = 400  # further off than this nothing repeats
@@ -78,12 +80,12 @@ def read(raw: Any, now: datetime) -> dict:
     clock, until = _clock(raw.get("time")), _clock(raw.get("until"))
     first, last = _date(raw.get("date")), _date(raw.get("end"))
     weekdays, monthdays = _days(raw.get("days"))
-    if later and every and clock is None and until is not None:  # "5분 뒤부터 6시까지": the hours begin then
-        start = now + timedelta(minutes=later)
-        clock = start.hour * 60 + start.minute
-        if 0 < clock - until < 720:  # the end is just before the beginning: it is past, and no night of nearly a day is meant
-            raise ValueError(PAST)
     repeats = bool(weekdays or monthdays)
+    if every and clock is None and until is not None and (later or not (repeats or first or last)):  # "5분 뒤부터 6시까지", "6시까지": the hours begin from now
+        start = now + timedelta(minutes=later or every)
+        clock = start.hour * 60 + start.minute
+        if 0 < clock - until < PASSED_M:
+            raise ValueError(PAST)
     if not repeats and first is None and last is None and clock is None and until is None:
         if (wait := later or every) is None:
             raise ValueError(NO_TIME)
@@ -115,11 +117,27 @@ def moved(spec: dict, old: dict, new: Any, now: datetime) -> tuple[Any, dict]:
     said = {key: value for key, value in new.items() if value not in (None, "")} if isinstance(new, dict) else {}
     if not said or not said.keys() <= _HOURS:
         return new, read(new, now)
-    if "anchor" in spec and "time" in said and "until" not in said:  # an interval without end goes on from the new time
+    if "anchor" in spec and "until" not in said:  # an interval without end stays one: from the new time, or from the first one while that is ahead
         every = _minutes(said.get("every")) or spec["every"]
-        return {"every": every}, {"anchor": read({"time": said["time"]}, now)["once"], "every": every, "first": True}
-    when = {**{key: value for key, value in old.items() if key != "in"}, **said}
+        anew = now.timestamp() + every * 60
+        anchor = read({"time": said["time"]}, now)["once"] if "time" in said else spec["anchor"] if spec.get("first") and spec["anchor"] > now.timestamp() else anew
+        return {"every": every}, {"anchor": anchor, "every": every, **({"first": True} if anchor != anew else {})}
+    kept = {key: value for key, value in old.items() if key != "in" and value not in (None, "")}
+    # The time it began at may have come of "in": it stays as the clock showed it.
+    if "anchor" in spec:
+        start = datetime.fromtimestamp(next_after(spec, now.timestamp()) or spec["anchor"])
+        kept["time"] = f"{start:%H:%M}"
+    elif "time" in spec:
+        kept["time"] = f"{spec['time'] // 60:02d}:{spec['time'] % 60:02d}"
+    when = {**kept, **said}
     return when, read(when, now)
+
+
+def alike(one: dict, other: dict) -> bool:
+    """Whether two bookings mean the same times."""
+    if "anchor" in one and "anchor" in other and not (one.get("first") or other.get("first")):
+        return one["every"] == other["every"]  # "30분마다", whenever it is said
+    return one.keys() == other.keys() and all(abs(value - other[key]) < SAME_S if key in ("once", "anchor") else value == other[key] for key, value in one.items())
 
 
 def next_after(spec: dict, after: float) -> float | None:
