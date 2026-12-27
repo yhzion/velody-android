@@ -153,7 +153,7 @@ def _order(name: str) -> str | None:
         if not common.NAS_TEXTURES and (TILES / key).is_file():
             return url
         if len(_pending) >= 6:
-            return None
+            return url if common.NAS_TEXTURES else None
         job = _worker.submit(_prepare if common.NAS_TEXTURES else generate, key, PATTERNS.get(name, name.replace("-", " ")))
         _pending.add(key)
         painter.painting[key] = job

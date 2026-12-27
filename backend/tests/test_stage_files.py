@@ -88,7 +88,7 @@ class FilesTest(StageTest):
             local = common.LOCAL_TILES / key
             local.write_bytes(b"from local shadow")
             self.addCleanup(local.unlink)
-            with mock.patch.object(director, "TILES", external), mock.patch.object(tile_index, "TILES", external):
+            with mock.patch.object(director, "NAS_TEXTURES", True), mock.patch.object(director, "TILES", external), mock.patch.object(tile_index, "TILES", external):
                 self.assertEqual(self.get("/media/tiles/" + key).body, b"from external storage")
                 with mock.patch.object(tile_index, "texture_directory", side_effect=OSError("NAS unavailable")):
                     self.assertEqual(self.get("/media/tiles/" + key).status_code, 503)
@@ -119,8 +119,28 @@ class FilesTest(StageTest):
                 release.set()
                 await request
 
-        with mock.patch.object(director, "read_tile", blocked), mock.patch.object(director, "_tile_timeout", 0.1):
+        with mock.patch.object(director, "NAS_TEXTURES", True), mock.patch.object(director, "read_tile", blocked), mock.patch.object(director, "_tile_timeout", 0.1):
             asyncio.run(exercise())
+
+    def test_local_texture_keeps_legacy_route_and_bypasses_nas_pool(self):
+        key = "tile-legacy.webp"
+        tile = common.TILES / key
+        tile.write_bytes(self.picture)
+        self.addCleanup(tile.unlink)
+        with mock.patch.object(director, "timed_tile", side_effect=AssertionError("local read used NAS pool")):
+            for prefix in ("/media/tiles/", "/media/tiles//", "/media/tiles/./"):
+                self.assertEqual(self.get(prefix + key).body, self.picture)
+            self.assertEqual(self.get("/media/tiles/tile-a.b.webp").status_code, 404)
+
+    def test_paint_wait_budget_is_separate_from_nas_read_budget(self):
+        wait = asyncio.wait_for
+        for nas in (False, True):
+            with self.subTest(nas=nas), mock.patch.object(director, "NAS_TEXTURES", nas):
+                pending = Future()
+                pending.set_result(None)
+                with mock.patch.object(director.painter, "job", return_value=pending), mock.patch.object(director.asyncio, "wait_for", wraps=wait) as asked:
+                    asyncio.run(director.being_made(common.TILES / "tile-slow.webp"))
+                self.assertEqual(asked.call_args.args[1], 200)
 
     def test_who_opens_the_screen_of_a_phone_that_shows_it_looks_on(self) -> None:
         self.addCleanup(director.SESSIONS.clear)

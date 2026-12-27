@@ -49,7 +49,7 @@ import podcast_media
 import lesson
 import prompts
 import song_concept
-from common import DATA, DEFAULT_MODEL, MATERIALS, PORT, RECORDINGS, SONGS, TILES, TOKEN_FILE, WEB
+from common import DATA, DEFAULT_MODEL, MATERIALS, NAS_TEXTURES, PORT, RECORDINGS, SONGS, TILES, TOKEN_FILE, WEB
 from cues import FULL, TAG, attr, box, into, outline, share, spot, with_attr
 from streams import AHEAD, Answer, is_look
 from phrases import in_3d
@@ -1192,13 +1192,13 @@ def locate(path: str) -> tuple[Path, str] | None:
     """The file behind a path and how long a phone may keep it, or None outside the served folders."""
     if path == "/":
         path = "/index.html"
-    if path.startswith("/media/tiles/"):
+    if NAS_TEXTURES and path.startswith("/media/tiles/"):
         name = path.removeprefix("/media/tiles/")
         return (TILES / name, LASTING) if re.fullmatch(r"tile-[\w-]+\.webp", name) else None
     for prefix, root, keep in (("/songs/", SONGS, FRESH), ("/media/", DATA, LASTING), ("/fonts/", DATA / "fonts", FRESH), ("/", WEB, FRESH)):
         if path.startswith(prefix):
             f = (root / path[len(prefix) :]).resolve()
-            if (DATA / "tiles").resolve() in f.parents:
+            if (DATA / "tiles").resolve() in f.parents and (NAS_TEXTURES or f.parent != TILES.resolve() or not f.name.startswith("tile-") or f.suffix != ".webp"):
                 return None
             return (f, LASTING if path.startswith("/fonts/files/") else keep) if root.resolve() in f.parents else None
     return None
@@ -1234,11 +1234,11 @@ async def being_made(f: Path):
     """A picture, drawing or 3D thing that is still being made is worth waiting for."""
     job = painter.job(f) or vectors.job(f) or solids.job(f)
     if job:
-        shared = f.parent == TILES
+        shared = f.parent == TILES or (not NAS_TEXTURES and f.parent == TILES.resolve())
         try:
             work = asyncio.wrap_future(job)
             # Shared tiles outlive a viewer leaving the scene. Only their own callback retires the job.
-            await asyncio.wait_for(asyncio.shield(work) if shared else work, 3 if shared else 200)
+            await asyncio.wait_for(asyncio.shield(work) if shared else work, 200)
         except Exception as exc:  # noqa: BLE001 - the page does without it
             log.warning("%s was not made: %s", f.name, str(exc)[:200])
             if not shared and painter.painting.get(f.name) is job:
@@ -1303,14 +1303,22 @@ async def process_request(connection, request):
     f, keep = found
     if f is None:
         return connection.respond(404, "not found\n")
-    tile = path.startswith("/media/tiles/")
-    if tile or MATERIALS.resolve() in f.parents:
+    tile = NAS_TEXTURES and path.startswith("/media/tiles/")
+    if not tile and ((not NAS_TEXTURES and f.parent == TILES.resolve()) or MATERIALS.resolve() in f.parents):
         await being_made(f)
     if tile:
         try:
             stat, tile_bytes = await timed_tile(f)
         except FileNotFoundError:
-            return connection.respond(404, "not found\n")
+            if painter.job(f) is None:
+                return connection.respond(404, "not found\n")
+            await being_made(f)
+            try:
+                stat, tile_bytes = await timed_tile(f)
+            except FileNotFoundError:
+                return connection.respond(404, "not found\n")
+            except OSError:
+                return connection.respond(503, "surface storage unavailable\n")
         except OSError:
             return connection.respond(503, "surface storage unavailable\n")
     else:

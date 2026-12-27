@@ -14,10 +14,15 @@ def mount_id(fd):
 
 @contextmanager
 def directory(path: Path, mount: Path, source: str):
+    if not path.is_absolute() or not mount.is_absolute() or not path.is_relative_to(mount):
+        raise OSError("asset directory must be under its NAS mount")
     parts = path.relative_to(mount).parts
     if not parts or ".." in parts:
-        raise ValueError("asset directory must be under its NAS mount")
-    root = os.open(mount, DIRECTORY)
+        raise OSError("asset directory must be under its NAS mount")
+    try:
+        root = os.open(mount, DIRECTORY)
+    except FileNotFoundError as why:
+        raise OSError("NAS mount is unavailable") from why
     current = root
     try:
         expected = mount_id(root)
@@ -31,7 +36,10 @@ def directory(path: Path, mount: Path, source: str):
             else:
                 raise OSError("expected writable CIFS asset mount is unavailable")
         for part in parts:
-            child = os.open(part, DIRECTORY, dir_fd=current)
+            try:
+                child = os.open(part, DIRECTORY, dir_fd=current)
+            except FileNotFoundError as why:
+                raise OSError("NAS texture directory is unavailable") from why
             if current != root:
                 os.close(current)
             current = child

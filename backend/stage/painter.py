@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageOps
 
-from common import DATA, MATERIALS, TILES, texture_directory
+from common import DATA, MATERIALS, NAS_TEXTURES, TILES, texture_directory
 
 log = logging.getLogger("painter")
 PAINTER = "http://127.0.0.1:8188"
@@ -198,6 +198,14 @@ def paint(key: str, prompt: str, size: tuple[int, int] | None, source: str | Non
 
 
 def publish_tile(key: str, image: Image.Image) -> None:
+    if not NAS_TEXTURES:
+        part = TILES / f"{key}.part"
+        try:
+            image.save(part, "WEBP", quality=92)
+            part.replace(TILES / key)
+        finally:
+            part.unlink(missing_ok=True)
+        return
     if Path(key).name != key or not key.startswith("tile-") or not key.endswith(".webp"):
         raise ValueError("invalid tile key")
     part = f".{key}.{time.time_ns()}.part"

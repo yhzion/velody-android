@@ -18,7 +18,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from common import LOCAL_TILES, TILES, WEB, texture_directory
+from common import LOCAL_TILES, NAS_TEXTURES, TILES, WEB, texture_directory
 
 log = logging.getLogger("tile_index")
 LIBRARY = WEB / "tiles"
@@ -74,10 +74,20 @@ def remember(name: str, path: Path) -> None:
         log.warning("could not index %s: %s", name, why)
 
 
-def _files():
+def _bundled():
     for path in LIBRARY.glob("*.webp"):
         if NAME.fullmatch(path.stem) and not path.is_symlink() and path.is_file():
             yield path.stem, "bundled", path.stat().st_mtime_ns
+
+
+def _files():
+    yield from _bundled()
+    if not NAS_TEXTURES:
+        for path in TILES.glob(f"{PREFIX}*.webp"):
+            name = path.stem.removeprefix(PREFIX)
+            if NAME.fullmatch(name) and not path.is_symlink() and path.is_file():
+                yield name, "painted", path.stat().st_mtime_ns
+        return
     with texture_directory(TILES) as folder:
         for key in os.listdir(folder):
             name = key.removeprefix(PREFIX).removesuffix(".webp")
@@ -92,6 +102,17 @@ def _inventory(db):
     files = {name: (source, modified) for name, source, modified in _files()}
     with db:
         db.executemany(REGISTER, ((name, *info) for name, info in files.items()))
+        missing = [(name,) for (name,) in db.execute("SELECT name FROM tiles") if name not in files]
+        if not NAS_TEXTURES:
+            db.executemany("DELETE FROM tiles WHERE name=?", ((name,) for (name,) in missing if not (TILES / f"{PREFIX}{name}.webp").is_file()))
+            return
+        if missing:
+            with texture_directory(TILES) as folder:
+                for (name,) in missing:
+                    try:
+                        os.stat(f"{PREFIX}{name}.webp", dir_fd=folder, follow_symlinks=False)
+                    except FileNotFoundError:
+                        db.execute("DELETE FROM tiles WHERE name=?", (name,))
 
 
 def catalogue(context: str = "") -> str:
@@ -106,7 +127,11 @@ def catalogue(context: str = "") -> str:
     try:
         with closing(_open()) as db:
             if not db.execute("SELECT 1 FROM tiles WHERE source='bundled' LIMIT 1").fetchone():
-                _inventory(db)
+                if NAS_TEXTURES:
+                    with db:
+                        db.executemany(REGISTER, _bundled())
+                else:
+                    _inventory(db)
             fields = "SELECT name, source, material, motif, color, roles, modified FROM tiles WHERE source=?"
             bundled = db.execute(fields + " ORDER BY name", ("bundled",)).fetchall()
             chosen = bundled + heapq.nlargest(24, db.execute(fields, ("painted",)), key=rank)
@@ -156,7 +181,13 @@ def review(limit: int = 96) -> tuple[int, int]:
     now = int(time.time())
     done = failed = 0
     with closing(_open()) as db:
-        _inventory(db)
+        try:
+            _inventory(db)
+        except OSError as why:
+            if not NAS_TEXTURES:
+                raise
+            log.warning("skipping texture review: %s", why)
+            return 0, 0
         due = db.execute(
             """SELECT name, source, modified FROM tiles WHERE classified < ? AND attempted < ?
                             ORDER BY attempted, classified, name LIMIT ?""",
