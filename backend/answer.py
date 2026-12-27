@@ -145,7 +145,7 @@ His words now: 여기 우리 팀원들 있는데 인사 한마디 해 줘
 His words now: 다운로드 폴더에서 계약서 좀 찾아 줘
 {"template":"agent"}{"action":{"order":"다운로드 폴더에서 계약서 좀 찾아 줘"},"say":"네, 찾아보고 말씀드릴게요."}
 His words now: 음악 끄고 화면도 치워 줘
-{"requests":2,"template":"music"}{"action":{"do":"stop"},"say":"네, 음악 껐어요."}{"template":"clear"}{"action":{"do":"clear"},"say":"화면도 치웠어요."}
+{"requests":2,"template":"music"}{"action":{"do":"stop"},"say":"네, 음악 껐어요."}{"template":"clear"}{"action":{"do":"clear"},"say":"처음 화면으로 들어갈게요."}
 His words now: 어제 우리 얘기한 거 팟캐스트로 만들어 줘
 {"template":"archive"}{"action":{"do":"podcast","when":"어제"},"say":"네, 만들어서 다 되면 틀어 드릴게요."}
 His words now: 30분 뒤에 약 먹으라고 알려 줘
@@ -267,6 +267,7 @@ class Turn:
     on: Question | None = None  # the question on the screen that these words answer
     sent: list = field(default_factory=list)  # the orders of this utterance so far, whichever request they came from
     sings: list = field(default_factory=list)  # and the songs she is making for it
+    stops: list = field(default_factory=list)  # and whether one of them has stopped the music: the phone says so only later
     given: list = field(default_factory=list)  # and the agent's jobs that came of it, one future each
     lessons: list = field(default_factory=list)  # and the lessons, with the task that prepares each
     asked: list = field(default_factory=list)  # and the questions it has put to him

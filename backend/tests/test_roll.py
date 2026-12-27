@@ -1,8 +1,12 @@
+import contextlib
 import http.client
 import importlib.util
+import io
+import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -107,6 +111,112 @@ class RollTest(unittest.TestCase):
 
     def test_what_is_switched_off_stays_off(self):
         self.assertEqual(self.go(active=lambda service: service == "velody-stage")[0]["services"], ["velody-stage"])
+
+    def test_builds_are_required_before_the_hold_check(self):
+        state, done = {"work": False}, []
+
+        class Build:
+            members = set()
+
+            def require(self):
+                done.append("require")
+                state["work"] = True
+
+        def run(*argv, **more):
+            done.append(" ".join(argv))
+            if argv[:2] == ("git", "rev-parse"):
+                return "old" if argv[2] == "main" else "new"
+            return {"git branch": "main", "git diff": "backend/actions.py", "git rev-list": "new" if argv[-1] == "old..new" else ""}.get(" ".join(argv[:2]), "")
+
+        def what_holds(new, members=None):
+            return "in the way: backend/native/velody-bridge/src/main.rs" if state["work"] else ""
+
+        with mock.patch.multiple(roll, run=run, restart=lambda service: done.append(f"restart {service}"), switched_on=lambda service: True,
+                                 look_at=lambda target, dry, **_: Build(), wait_for_quiet=lambda hours, busy, then=lambda: True: not busy() and then(),
+                                 busy=lambda: False, in_the_way=lambda new: ([], []), units=lambda root: UNITS, put_units=lambda *a: None,
+                                 casting=lambda: False, TICK_S=0, started=lambda service: 100, moves=lambda: [(50, "old")],
+                                 what_holds=what_holds), self.assertRaisesRegex(RuntimeError, "in the way"):
+            roll.roll("origin/main", 1, False)
+        self.assertIn("require", done)
+        self.assertFalse(any(argv.startswith("git merge") for argv in done))
+
+
+class MainTest(unittest.TestCase):
+    def run_main(self, rev_parse=""):
+        calls, out = [], io.StringIO()
+
+        def fake_run(*argv, **more):
+            calls.append((argv, more))
+            return rev_parse if argv[:2] == ("git", "rev-parse") else ""
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(roll, "roll", side_effect=RuntimeError("it did not move")), \
+             mock.patch.object(roll, "run", fake_run), mock.patch.object(roll, "STATE", Path(folder)), \
+             mock.patch("sys.argv", ["roll.py", "--to", "origin/main", "--dry"]), contextlib.redirect_stdout(out):
+            code = roll.main()
+        return code, json.loads(out.getvalue()), calls
+
+    def test_a_failure_names_the_commit_it_was_asked_for(self):
+        for rev_parse, wanted in (("c" * 40, "c" * 40), ("", "origin/main")):
+            with self.subTest(rev_parse=rev_parse):
+                code, told, calls = self.run_main(rev_parse)
+                self.assertEqual((code, told), (1, {"ok": False, "problem": "it did not move", "to": wanted}))
+                self.assertEqual(len(calls), 1)
+                argv, more = calls[0]
+                self.assertEqual(argv[:2], ("git", "rev-parse"))
+                self.assertIn("--verify", argv)
+                self.assertIn("--quiet", argv)
+                self.assertEqual(more, {"cwd": roll.LIVE, "check": False})
+
+
+class RunTest(unittest.TestCase):
+    def test_a_name_that_is_not_utf8_is_kept_and_can_be_shown(self):
+        said = roll.run(sys.executable, "-c", r"import os; os.write(1, b'bad-\xff-name\n')")
+        self.assertEqual(said, "bad-\udcff-name")
+        self.assertIn(r"\udcff", json.dumps(said))
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            print(said, file=sys.stderr)
+        self.assertEqual(err.getvalue(), said + "\n")
+
+
+class RustWorkTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        alone = mock.patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        alone.start()
+        self.addCleanup(alone.stop)
+        self.live = Path(folder.name) / "live"
+        self.live.mkdir()
+        self.git("init", "-q", "-b", "main", str(self.live))
+        self.commit({"backend/native/Cargo.toml": '[workspace]\nmembers = ["velody-bridge"]\n',
+                     "backend/native/velody-bridge/Cargo.toml": "[package]\nname = \"velody-bridge\"\n",
+                     "backend/native/velody-bridge/src/main.rs": "x\n", roll.LOADER: "x\n"})
+
+    def git(self, *argv, at=None):
+        return subprocess.run(("git", *argv), cwd=at or self.live, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, files):
+        for name, text in files.items():
+            at = (self.live / name)
+            at.parent.mkdir(parents=True, exist_ok=True)
+            at.write_text(text)
+        self.git("add", *files)
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x")
+
+    def test_a_repository_inside_src_counts_as_work_but_a_link_does_not(self):
+        embedded = self.live / "backend/native/velody-bridge/src/embedded"
+        embedded.mkdir()
+        (embedded / "inner.rs").write_text("x\n")
+        self.git("init", "-q", "-b", "main", str(embedded))
+        elsewhere = self.live.parent / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "inner.rs").write_text("x\n")
+        (self.live / "backend/native/velody-bridge/src/linked").symlink_to(elsewhere)
+        with mock.patch.object(roll, "LIVE", self.live):
+            work = roll.rust_work({"backend/native/velody-bridge"})
+        self.assertIn("backend/native/velody-bridge/src/embedded/", work)
+        self.assertNotIn("backend/native/velody-bridge/src/linked", work)
+        self.assertNotIn("backend/native/velody-bridge/src/linked/", work)
 
 
 class SomebodyWorksThereTest(unittest.TestCase):

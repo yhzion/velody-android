@@ -61,7 +61,7 @@ LAUNCH = "tools/native/run.sh"
 
 
 def run(*argv: str, cwd: Path | None = None, timeout: float = 120, check: bool = True) -> str:
-    done = subprocess.run(argv, stdin=subprocess.DEVNULL, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    done = subprocess.run(argv, stdin=subprocess.DEVNULL, cwd=cwd, capture_output=True, text=True, errors="surrogateescape", timeout=timeout)
     if check and done.returncode:
         raise RuntimeError(f"{' '.join(argv[:4])}: {(done.stderr or done.stdout).strip()[-400:]}")
     return done.stdout.strip()
@@ -398,7 +398,7 @@ def rust_work(members: set[str]) -> list[str]:
                for file in paths("git", "diff", "--name-only", "--no-renames", "-z", *what, "HEAD", "--", *look)}
     changed.update(file for file in paths("git", "ls-files", "--others", "-z", "--", *look) if file == LOADER or not (LIVE / file).is_symlink())
     return sorted(file for file in changed if file == LOADER or file in WORKSPACE or any(
-        file == f"{crate}/Cargo.toml" or file.startswith(f"{crate}/src/") and file.endswith(".rs") for crate in members))
+        file == f"{crate}/Cargo.toml" or file.startswith(f"{crate}/src/") and file.endswith((".rs", "/")) for crate in members))
 
 
 def what_holds(new: str, members: set[str] | None = None) -> str:
@@ -477,10 +477,10 @@ def roll(to: str, hours: float, dry: bool) -> dict:
 
     def move() -> bool:
         """False when somebody came in between: that is waited for like any other."""
-        if builds and hold():  # somebody may have begun work after the last poll
-            return False
         for build in builds:
             build.require()
+        if builds and hold():  # somebody may have begun work after the last poll
+            return False
         try:
             if same := in_the_way(new)[1]:
                 run("git", "update-index", "--add", "--remove", "--", *same, cwd=LIVE)  # noted as what it is to be: the merge then has nothing to write over
@@ -529,7 +529,7 @@ def main() -> int:
         try:
             told = roll(asked.to, asked.wait, asked.dry)
         except (RuntimeError, subprocess.SubprocessError, OSError) as exc:
-            told = {"ok": False, "problem": str(exc)}
+            told = {"ok": False, "problem": str(exc), "to": run("git", "rev-parse", "--verify", "--quiet", f"{asked.to}^{{commit}}", cwd=LIVE, check=False) or asked.to}
         print(json.dumps(told))
         if not asked.dry:
             (STATE / "roll.json").write_text(json.dumps({**told, "at": time.time()}))
