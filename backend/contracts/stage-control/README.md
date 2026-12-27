@@ -159,3 +159,13 @@ only when the stage says so itself. Of `sing`, the fields `from`, `till`,
 with a `track_id` of its own and no moment. `queue.jobs[].do` is sometimes;
 a dev-inbox `card` has `rows` and `buttons` sometimes, and `buttons[].do`
 is a closed set.
+
+## What a stage keeps beside the schemas
+
+The conversations in `play/` hold a server to these.
+
+- The stage takes the messages of the line in the order they come, so a `wish` is answered after an earlier `clear` has been done (`backend/stage/director.py:963` (`control_link`), `backend/stage/director.py:1027` (`control_link`)).
+- `card_away` with an empty `id` takes every card off: the gateway sends it so when conversation support has nothing more to show (`backend/stage/director.py:981-983` (`control_link`), `backend/stage/cards.py:303` (`away`), `backend/support.py:412` (`_told_to`)).
+- When the last control line is gone the stage empties the `queue` of every page (`backend/stage/director.py:1030-1032` (`control_link`)): nobody is left to tell of the sub-tasks. A line that goes while another is open empties nothing. The gateway says the queue again when it is back (`backend/actions.py:3043` (`stage_is_back`)).
+- A `support` from a page goes to every control line that is open (`backend/stage/director.py:310` (`tell`)).
+- No page of a browser gets the control line, under no spelling of its path: `/%63ontrol` opens no line for it either. The stage compares the path as it stands, without decoding it (`backend/stage/director.py:1038` (`ws_handler`), `backend/stage/director.py:1113` (`welcome`)); today it answers that spelling 404.

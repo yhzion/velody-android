@@ -1,0 +1,5 @@
+{"guards": "Health is answered 200 with `ok` true, in a JSON map that fits the schema.", "line": "bridge",
+ "steps": [
+  {"send": {"method": "GET", "path": "/health"}},
+  {"expect": {"status": 200, "body": {"ok": true}}}
+ ]}

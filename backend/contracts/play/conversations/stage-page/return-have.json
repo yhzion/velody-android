@@ -1,0 +1,19 @@
+{"guards": "A page that returns with what it has gets of the later cues what still stands, under the numbers they had, and words of any script come whole.", "line": "stage-page",
+ "links": {"gateway": {"line": "stage-control"}, "page": {"line": "stage-page", "query": {"device": "S ${run} 폰"}, "token": false}},
+ "steps": [
+  {"on": "page", "send": "hello"},
+  {"on": "page", "send": "count"},
+  {"on": "page", "expect": "locked"},
+  {"on": "gateway", "send": "speech"},
+  {"on": "page", "expect": "moment", "save": {"moment": "id"}},
+  {"on": "page", "expect": "stream", "save": {"stream": "id"}},
+  {"on": "page", "all": "cue", "save": {"first": "seq"}, "may": [{"type": "stream", "state": "end"}]},
+  {"on": "gateway", "send": {"type": "speech", "id": "t-${run}", "thought": "지어낸 생각은 바이트가 아니라 글자로 세어 자릅니다"}},
+  {"on": "page", "all": "cue", "with": {"seq": {"$gt": "${first.max}"}}, "some": {"xml": {"$has": "지어낸 생각은 바이트가 아니라 글자로 세어 자릅니다"}}, "standing": true, "save": {"later": "seq"}, "may": [{"type": "stream", "state": "end"}]},
+  {"on": "page", "drop": true},
+  {"on": "page", "return": true},
+  {"on": "page", "send": "hello", "with": {"have": {"${stream}": "${first.max}"}, "moment": "${moment}"}},
+  {"on": "page", "send": "count"},
+  {"on": "page", "all": "cue", "is": {"seq": "${later}"}, "may": [{"type": "stream"}]},
+  {"on": "page", "expect": "locked"}
+ ]}

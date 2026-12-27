@@ -52,6 +52,10 @@ One difference is kept, measured on 2026-12-27 with a copy of this directory: a 
 
 Python: `python3 backend/contracts/check.py examples`, `python3 backend/contracts/check.py lint`, `python3 backend/contracts/check.py compat OLD [NEW [ROOT]]`. Rust: `cargo run --locked --quiet --manifest-path backend/contracts/checker/Cargo.toml -- examples`. NEW and ROOT default to the directory of the tool. Both print one line per decision, `ok`, `refused` or `FAIL`, and end with counts; `compat` prefixes its paths with `released:` and `new:`. Exit 0 when nothing failed, else 1; `compat` without OLD prints its usage line and exits 2.
 
+## Play
+
+`play/` holds conversations that are played to a server at an address, the same to the Python server and to the one that shall replace it: `python3 backend/contracts/play ADDRESS LINE FILE --token T`. They ask for what a schema cannot say: order, answers, what a returning line is told. `backend/tests/test_contract_play.py` plays them all to the Python servers. `play/README.md` has the form and what a server must be started with.
+
 ## How to change
 
 1. Change the schema and its examples, keeping every valid example under the limit of its line.

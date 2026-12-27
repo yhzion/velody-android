@@ -1,0 +1,21 @@
+{"guards": "The queue is taken off the page when the gateway's last line is gone, and not while another one is open.", "line": "stage-page", "alone": true,
+ "links": {"gateway": {"line": "stage-control"}, "second": {"line": "stage-control", "closed": true},
+           "page": {"line": "stage-page", "query": {"device": "S ${run} 폰"}, "token": false}},
+ "steps": [
+  {"on": "page", "send": "hello"},
+  {"on": "page", "send": "count"},
+  {"on": "page", "expect": "locked"},
+  {"on": "gateway", "send": "queue"},
+  {"on": "page", "expect": "shown queue"},
+  {"on": "second", "return": true},
+  {"on": "second", "send": "wish"},
+  {"on": "second", "expect": "facts"},
+  {"on": "second", "drop": true},
+  {"on": "page", "send": "count"},
+  {"on": "page", "expect": "locked"},
+  {"on": "gateway", "drop": true},
+  {"on": "page", "expect": {"type": "queue", "jobs": []}},
+  {"on": "gateway", "return": true},
+  {"on": "page", "send": "count"},
+  {"on": "page", "expect": "locked"}
+ ]}

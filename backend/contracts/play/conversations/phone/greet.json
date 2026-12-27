@@ -1,0 +1,8 @@
+{"guards": "A new line is greeted with welcome and then mode, and hello itself gets no answer.", "line": "phone",
+ "steps": [
+  {"expect": "welcome"},
+  {"expect": "idle"},
+  {"send": "hello"},
+  {"send": "ping", "with": {"t": 41}},
+  {"expect": "pong", "with": {"t": 41}}
+ ]}

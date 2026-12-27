@@ -57,7 +57,7 @@
               "properties": {
                 "error": {
                   "type": "string",
-                  "const": "not found"
+                  "minLength": 1
                 },
                 "ok": {
                   "type": "boolean",
@@ -69,8 +69,6 @@
             "headers": {
               "type": "object",
               "required": [
-                "Connection",
-                "Content-Length",
                 "Content-Type"
               ]
             },
@@ -165,8 +163,6 @@
             "headers": {
               "type": "object",
               "required": [
-                "Connection",
-                "Content-Length",
                 "Content-Type"
               ]
             },
@@ -224,7 +220,6 @@
               "type": "object",
               "required": [
                 "Accept-Ranges",
-                "Connection",
                 "Content-Length",
                 "Content-Type"
               ]
@@ -286,7 +281,6 @@
               "type": "object",
               "required": [
                 "Accept-Ranges",
-                "Connection",
                 "Content-Length",
                 "Content-Range",
                 "Content-Type"
@@ -348,7 +342,7 @@
               "properties": {
                 "error": {
                   "type": "string",
-                  "const": "not found"
+                  "minLength": 1
                 },
                 "ok": {
                   "type": "boolean",
@@ -422,7 +416,7 @@
               "properties": {
                 "error": {
                   "type": "string",
-                  "const": "not found"
+                  "minLength": 1
                 },
                 "ok": {
                   "type": "boolean",
@@ -434,8 +428,6 @@
             "headers": {
               "type": "object",
               "required": [
-                "Connection",
-                "Content-Length",
                 "Content-Type"
               ]
             },
