@@ -7,8 +7,8 @@ only those whose files have changed, one after another; the phone is back on its
 not come back, all of it returns to the version before. The gateway starts this apart from itself (``dev_loop.py``), because it is restarted here, too. While the phone's screen
 is on the slides, the stage is not restarted.
 
-When the new code has Rust sources, it builds them before waiting for quiet, even with ``--dry``. The finished build is put in place before the checkout moves;
-older builds stay there so going back needs no build.
+When the new code has Rust sources, it builds them before waiting for quiet, even with ``--dry``. A missing build for the way back is made, too.
+Both builds must still be whole before the move. Uncommitted work in their Rust inputs or loader holds up the move.
 
 What a service runs is not what lies in the folder: somebody may have pulled there since. It is the version the folder had when the service was started, which git's record of
 the folder (``git reflog``) and systemd tell together. Where they cannot tell, the service is restarted.
@@ -33,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import urllib.request
 from pathlib import Path, PurePosixPath
 
@@ -231,80 +232,112 @@ def sync(at: Path) -> None:
         os.close(fd)
 
 
-def put_native(root: Path, source_id: str) -> None:
-    home = LIVE / NATIVE
-    at = home / source_id[:16]
-    built = root / NATIVE / at.name
-    files = [file for file in built.iterdir() if not file.name.startswith(".")]
+class NativeBuild:
+    def __init__(self, root: Path):
+        self.source_id = run(sys.executable, LOADER, cwd=root)
+        if not re.fullmatch(r"[0-9a-f]{64}", self.source_id):
+            raise RuntimeError("the Rust loader did not give a source ID")
+        self.at = LIVE / NATIVE / self.source_id[:16]
+        self.members = rust_members((root / RUST / "Cargo.toml").read_text())
+        # Use this commit's loader even after its worktree is gone, not the one somebody may be editing.
+        loader = (root / LOADER).read_text()
+        self.probe = f"__file__ = {str(LIVE / LOADER)!r}; exec(compile({loader!r}, __file__, 'exec'))"
+        self.files = {MODULE: False}
+        for unit in units(root).values():
+            start, _, member = runs(unit.read_text()).partition(" ")
+            if start == LAUNCH and member:
+                self.files[member] = True
 
-    def prove(folder: Path) -> None:
+    def prove(self, folder: Path | None = None) -> bool:
+        """False when there is no build; an existing broken one is never replaced."""
+        home = self.at.parent
+        folder = folder or self.at
         try:
-            if folder.is_symlink() or any((file := folder / src.name).is_symlink() or not file.is_file()
-                                          or not file.stat().st_size or os.access(src, os.X_OK) and not os.access(file, os.X_OK) for src in files):
+            if home.is_symlink() or home.parent.is_symlink() or folder.is_symlink():
+                raise RuntimeError("a build folder is linked")
+            if not os.path.lexists(folder):
+                return False
+            if any((file := folder / name).is_symlink() or not file.is_file() or not file.stat().st_size
+                   or executable and not os.access(file, os.X_OK) for name, executable in self.files.items()):
                 raise RuntimeError("a build file is missing, empty, linked or not executable")
-            if run(sys.executable, LOADER, str(folder / MODULE), cwd=root) != source_id:
+            if run(sys.executable, "-c", self.probe, str(folder / MODULE), cwd=LIVE) != self.source_id:
                 raise RuntimeError("the module has a different source ID")
         except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
             raise RuntimeError(f"the Rust build at {folder} is broken: {' '.join(str(exc).split())}") from exc
+        return True
 
-    if home.is_symlink() or home.parent.is_symlink():
-        raise RuntimeError(f"cannot put a Rust build in a linked folder: {home}")
-    there = os.path.lexists(at)
-    if there:
-        prove(at)
-        for src in files:
-            sync(at / src.name)
+    def require(self, folder: Path | None = None) -> None:
+        if not self.prove(folder):
+            raise RuntimeError(f"the Rust build at {folder or self.at} is missing; the checkout was not moved")
+
+
+def put_native(root: Path, build: NativeBuild) -> None:
+    at, home = build.at, build.at.parent
+    built = root / NATIVE / at.name
+    files = [file for file in built.iterdir() if not file.name.startswith(".")]
+    for src in files:
+        build.files[src.name] = build.files.get(src.name, False) or os.access(src, os.X_OK)
+    if build.prove():
+        for name in build.files:
+            sync(at / name)
         sync(at)
+    else:
+        home.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".coming-", dir=home) as folder:
+            coming = Path(folder)
+            for src in files:
+                shutil.copy2(src, coming)
+            build.require(coming)
+            for name in build.files:
+                sync(coming / name)
+            sync(coming)
+            # The loader and launcher only look up their own source ID. An older checkout won't see a new build.
+            try:
+                run("mv", "-nT", "--", folder, str(at))  # never replace even an empty folder another builder put there
+            except RuntimeError:
+                if not os.path.lexists(at):
+                    raise
+            if coming.exists():
+                build.require()
+    sync(home)
+    sync(home.parent)
     # The checkout may not ignore this folder yet (or after going back). In-the-way still protects ignored work.
     exclude = Path(run("git", "rev-parse", "--path-format=absolute", "--git-path", "info/exclude", cwd=LIVE))
     rule = f"/{NATIVE}/\n".encode()
-    if not exclude.is_file() or rule.rstrip() not in exclude.read_bytes().splitlines():
+    before = exclude.read_bytes() if exclude.is_file() else b""
+    if rule.rstrip() not in before.splitlines():
         exclude.parent.mkdir(parents=True, exist_ok=True)
         with exclude.open("ab") as out:
-            out.write(b"\n" + rule)
+            out.write((b"\n" if before and not before.endswith(b"\n") else b"") + rule)
             out.flush()
             os.fsync(out.fileno())
         sync(exclude.parent)
-    if there:
-        sync(home)
-        sync(home.parent)
-        return
-    home.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".coming-", dir=home) as folder:
-        coming = Path(folder)
-        for src in files:
-            sync(Path(shutil.copy2(src, coming)))
-        prove(coming)
-        sync(coming)
-        # The loader and launcher only look up their own source ID. An older checkout won't see a new build.
-        try:
-            run("mv", "-nT", "--", folder, str(at))  # never replace even an empty folder another builder put there
-        except RuntimeError:
-            if not os.path.lexists(at):
-                raise
-        if coming.exists():
-            prove(at)
-        sync(home)
-        sync(home.parent)
 
 
-def look_at(target: str, dry: bool) -> None:
-    """The new code can be loaded at all. Put its build in place while the old code still runs."""
+def native_tree(target: str) -> bool:
+    return run("git", "cat-file", "-t", f"{target}:{RUST.rstrip('/')}", cwd=LIVE, check=False) == "tree"
+
+
+def look_at(target: str, dry: bool, reuse: bool = False) -> NativeBuild | None:
+    """Prove that this code can be loaded. For the way back, a whole build already there is enough."""
     with tempfile.TemporaryDirectory(prefix="velody-roll-") as folder:
         at = Path(folder) / "new"
         run("git", "worktree", "add", "--detach", str(at), target, cwd=LIVE)
         try:
             native = (at / RUST).is_dir()
+            build = NativeBuild(at) if native and reuse else None
+            if build is not None and build.prove():
+                return build
             if native:
                 build_native(at)
             run(sys.executable, "-c", LOOK, cwd=at)
             if native and not dry:
-                source_id = run(sys.executable, LOADER, cwd=at)
-                if not re.fullmatch(r"[0-9a-f]{64}", source_id):
-                    raise RuntimeError("the Rust loader did not give a source ID")
-                put_native(at, source_id)
+                build = build or NativeBuild(at)
+                put_native(at, build)
+                return build
         finally:
             run("git", "worktree", "remove", "--force", str(at), cwd=LIVE, check=False)
+    return None
 
 
 def paths(*argv: str) -> list[str]:
@@ -352,13 +385,31 @@ def in_the_way(new: str) -> tuple[list[str], list[str]]:
     return differs, same
 
 
-def what_holds(new: str) -> str:
+def rust_members(manifest: str) -> set[str]:
+    members = tomllib.loads(manifest)["workspace"]["members"]
+    return {crate for member in members if "target" not in Path(crate := os.path.normpath(RUST + member)).parts}
+
+
+def rust_work(members: set[str]) -> list[str]:
+    """Only the workspace inputs the loader IDs, and the loader itself. Git's ignores do not bind the loader."""
+    look = (LOADER, *sorted(WORKSPACE), *(path for crate in sorted(members) for path in (f"{crate}/Cargo.toml", f"{crate}/src/")),
+            f":(glob,exclude){RUST}**/target/**")
+    changed = {file for what in ((), ("--cached",))
+               for file in paths("git", "diff", "--name-only", "--no-renames", "-z", *what, "HEAD", "--", *look)}
+    changed.update(file for file in paths("git", "ls-files", "--others", "-z", "--", *look) if file == LOADER or not (LIVE / file).is_symlink())
+    return sorted(file for file in changed if file == LOADER or file in WORKSPACE or any(
+        file == f"{crate}/Cargo.toml" or file.startswith(f"{crate}/src/") and file.endswith(".rs") for crate in members))
+
+
+def what_holds(new: str, members: set[str] | None = None) -> str:
     """Why the folder cannot be moved to ``new`` now, "" when it can."""
     if (branch := run("git", "branch", "--show-current", cwd=LIVE)) != "main":
         return f"the live checkout is on {branch or 'no branch'}"
     if run("git", "rev-list", "-n1", "HEAD", "^origin/main", f"^{new}", cwd=LIVE):
         return "the live checkout has commits that are not in origin/main"
-    if files := in_the_way(new)[0]:
+    if members is None and (manifest := run("git", "show", f"{new}:{RUST}Cargo.toml", cwd=LIVE, check=False)):
+        members = rust_members(manifest)
+    if files := sorted(set(in_the_way(new)[0]) | set(rust_work(members) if members is not None else ())):
         return f"uncommitted work in the live checkout is in the way: {', '.join(files)}"
     return ""
 
@@ -402,17 +453,21 @@ def roll(to: str, hours: float, dry: bool) -> dict:
     told = {"from": back, "to": new, "services": [], "ok": True, "problem": ""}
     changed = {commit: paths("git", "diff", "--name-only", "--no-renames", "-z", commit, new) for commit in {old, back, *has.values()} - {""}}
     told["services"] = [service for service, commit in has.items() if not commit or service in touched(changed[commit], starts)]
-    if old == new and not told["services"] and not what_holds(new) and not (dry and (LIVE / RUST).is_dir()):
+    already = old == new and not told["services"]
+    if already and not native_tree(new) and not what_holds(new):
         return told
-    look_at(new, dry)
+    previous = look_at(back, False, reuse=True) if not dry and back != new and native_tree(back) else None
+    next_build = look_at(new, dry, reuse=not dry and back == new)
     if dry:
         return told
+    builds = [build for build in (previous, next_build) if build is not None]
+    members = set().union(*(build.members for build in builds)) if builds else None
 
     held = ""  # why the folder cannot be moved now
 
     def hold() -> bool:
         nonlocal held
-        before, held = held, what_holds(new)
+        before, held = held, what_holds(new, members)
         if held and held != before:
             print(f"waiting: {held}", file=sys.stderr, flush=True)
         return bool(held)
@@ -422,6 +477,10 @@ def roll(to: str, hours: float, dry: bool) -> dict:
 
     def move() -> bool:
         """False when somebody came in between: that is waited for like any other."""
+        if builds and hold():  # somebody may have begun work after the last poll
+            return False
+        for build in builds:
+            build.require()
         try:
             if same := in_the_way(new)[1]:
                 run("git", "update-index", "--add", "--remove", "--", *same, cwd=LIVE)  # noted as what it is to be: the merge then has nothing to write over
@@ -432,7 +491,10 @@ def roll(to: str, hours: float, dry: bool) -> dict:
             return False
         return True
 
-    if hold() or told["services"] or not move():
+    blocked = hold()
+    if already and next_build is not None and not blocked:
+        return told
+    if blocked or told["services"] or not move():
         if not wait_for_quiet(hours, lambda: hold() or disturbs(), then=move):
             raise RuntimeError(held or "it was never quiet long enough")
     done, files = [], sorted({file for some in changed.values() for file in some})
