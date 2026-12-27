@@ -641,8 +641,8 @@ For `merge` and `replace`, the cell describes this job only: regardless of this 
 
 ### 4.1 One attempt, step by step
 
-1. Only `queued × start` commits an attempt and slot. Use `n=current_attempt+1` and store this boot on the attempt. Neither merge nor settlement lowers that high-water mark.
-2. Prepare `work/<job>/a<n>/` (0700), `order.json` (0600: kind, request, title, revision, GPU, and for an effect its number, stored key, payload path and hash), and the job folder’s `revoked` marker. Fsync files and directories including newly linked parent entries. Prepare strict `TMPDIR` as in 8.1.
+1. Only `queued × start` commits an attempt and slot. Use `n=current_attempt+1` and store this boot on the attempt. Neither merge nor settlement lowers that high-water mark. The attempt keeps its unit’s name, `<prefix>-<job>-a<n>`; the prefix is `velody-q` (9.1).
+2. Prepare `work/<job>/a<n>/` (0700), `order.json` (0600: job, attempt, kind, strict, request, title, revision, GPU, the folders for payload, result and episodes, and for an effect its number, stored key, payload path and hash), and the job folder’s `revoked` marker. Fsync files and directories including newly linked parent entries. Prepare strict `TMPDIR` as in 8.1.
 3. Durably create `launching` (fsync file and directory), then call once: `systemd-run --user --collect --quiet --unit velody-q-<job>-a<n> --working-directory <attempt folder> -p UMask=0077 -p RuntimeMaxSec=1800 -p TimeoutStopSec=10 -p KillMode=control-group -p StandardOutput=null -p StandardError=null -p MemoryMax=12G -p MemorySwapMax=0 -p LimitCORE=0 -p "ExecStartPre=<queue binary> claim <attempt folder>" -p "ExecStopPost=<queue binary> exit-record <attempt folder>" --setenv=TMPDIR=<attempt tmp> --setenv=PATH=<user path> --setenv=XDG_RUNTIME_DIR=<runtime dir> <python> <worker> <attempt folder>`. Add both GPU variables of 6.3 for GPU work. Use the 20 s limit of 6.1.
 4. Report `launch_ok` or wake settlement (`launch_unconfirmed`). A late answer never sends a stop.
 
@@ -653,7 +653,7 @@ For `merge` and `replace`, the cell describes this job only: regardless of this 
 ### 4.2 Claim and exit record
 
 - `ExecStartPre` writes and fsyncs a candidate holding `$INVOCATION_ID`, then hard-links it to `claim` and fsyncs the directory before allowing the command to run. An existing claim makes it fail closed.
-- `ExecStopPost` writes `exit.json` (`result`, `code`, `status` from `SERVICE_RESULT`, `EXIT_CODE`, `EXIT_STATUS`) only if its own `$INVOCATION_ID` matches `claim` and the record does not exist. Write `.part`, fsync, publish without replacement, fsync directory. Use the same publication discipline for result, proposal and receipt records.
+- `ExecStopPost` writes `exit.json` (`result`, `code`, `status` from `SERVICE_RESULT`, `EXIT_CODE`, `EXIT_STATUS`) only if its own `$INVOCATION_ID` matches `claim` and the record does not exist. Write `.part`, fsync, publish without replacement, fsync directory. Use the same publication discipline for result, proposal and receipt records. After it the helper sends the datagram `exit` to the socket of 4.6, which only wakes the service: without the socket the next pass finds the record. A record not written within `TimeoutStopSec` is a missing record; before an attempt that ran is settled without one, both filesystems are probed (4.6).
 - **Fence:** link the job folder’s `revoked` to `claim`, without replacement, and fsync the directory. `revoked` proves `never_ran`; a late run cannot execute or write an exit record. Other link errors are not a claim or stop confirmation.
 
 Prior throwaway probes (systemd 259, `qqprobe-*`, 2026-12-27): one invocation id across all three commands, another on the next invocation, no command or new exit record on a revoked or duplicate claim, and exit 1 on reusing an in-use unit name.
@@ -666,9 +666,9 @@ Prior throwaway probes (systemd 259, `qqprobe-*`, 2026-12-27): one invocation id
 | any | `exited` | `75` | the worker says: try later | `exit_retryable` |
 | `oom-kill` | any | any | the unit's memory limit was hit | `exit_retryable` |
 | `signal` | `killed` | name | killed by a signal nobody here sent | `exit_retryable` |
-| `coredump` | `coredump` | name | crashed; no file is left (`LimitCORE=0`) | `exit_retryable` |
+| `core-dump` | `dumped` | name | crashed; no file is left (`LimitCORE=0`) | `exit_retryable` |
 | `timeout` | `killed` | `TERM` or `KILL` | `RuntimeMaxSec` passed | `exit_retryable` |
-| `success` | `killed` | `TERM` or `KILL` | stopped by a `systemctl stop` that this service did not send | `exit_retryable` (unasked stop) |
+| `success` | `killed` | `TERM`, `HUP`, `INT`, `PIPE` or `KILL` | ended by a stop or one of systemd’s clean signals that this service did not send | `exit_retryable` (unasked stop) |
 | `exit-code` | `exited` | any other number | the worker failed | `exit_fatal` |
 | no usable exit record | none | none | after settlement reads all records, and no valid receipt | `attempt_lost` (retryable) or `stop_confirmed` if cancelling |
 
@@ -692,10 +692,10 @@ Run on start, on launch/exit/cancel notifications, and every 5 s. Use section 2�
 4. **Settle** every attempt without an outcome in `starting`, `running` or `cancelling`, on restart and reboot alike:
    a. With no `claim`, leave it alone while this process’s launch call is less than 20 s old or step 3 owns it. Otherwise create the attempt folder and `revoked` if missing, then fence (4.2).
    b. If the run won the claim, raise `launch_ok` (M2: commit `running`, `A.claim`, and `N`) if still `starting`, or retain `cancelling`. This observation never sends a stop. An existing run claim is equivalent evidence.
-   c. Confirm the unit and its children stopped (4.4). Without confirmation, retain the slot and return.
+   c. Confirm the unit and its children stopped (4.4), always after a: a unit found absent before the fence may still begin. Without confirmation, retain the slot and return.
    d. Read `exit.json`, `result.json`, `receipt.json`, plus any `failure.json` code or `proposal.json`. A revoked claim gives `never_ran`; otherwise classify by 4.3 and 7. `attempt_lost` and `stop_confirmed` are fallbacks when no decisive record is found. A read error is not a missing file.
    e. Commit A outcome, claim, exit fields, receipt and ordinary result, E changes, next J state and N, freeing its S in one transaction (M3). Update the consecutive `never_ran` count (6.1). Delete settled strict `tmp/` and wake the scheduler after commit.
-5. **Stop:** only a committed cancellation or time limit authorizes a stop. For `cancelling`, prefer settlement when stopped; otherwise send `systemctl --user stop` to the owned loaded unit and record `stop_sent_at` on acceptance. Retry if the unit appears later; escalate by `stop_overdue` (6.1). No send proves death. Runtime timeout is systemd’s.
+5. **Stop:** only a committed cancellation or time limit authorizes a stop. For `cancelling`, prefer settlement when stopped; otherwise send `systemctl --user --no-block stop` to the owned loaded unit, by its full name, and record `stop_sent_at` when it returns 0: that says the stop is queued, no more (a plain `stop` returns only when the unit has stopped, so no escalation could follow). Retry if the unit appears later; escalate by `stop_overdue` (6.1). No send proves death. Runtime timeout is systemd’s.
 6. Run deadlines and `retry_due` before selecting startable jobs. Sweep at the stated intervals. After restore, wait for snapshot reconciliation before advancing jobs or publishing news.
 
 ### 4.6 Full disk or a corrupt database: up, degraded, advancing nothing
@@ -829,7 +829,7 @@ The GPUs are shared with services the queue does not control: images (`tools/sys
 
 ### 6.4 Trying again
 
-For work, a retryable outcome (4.3) gives `retry_wait` with 6.1 backoff below three counted attempts, else `failed` with its code. Fatal work stops at once. In any phase `never_ran` is due at once unless it is the fifth in a row (`launch_failed`) or cancellation is committed. Apply 7 to all effect outcomes and proposed job endings.
+For work, a retryable outcome (4.3) gives `retry_wait` with 6.1 backoff below three counted attempts, else `failed` with its code. Fatal work stops at once. Where the worker left no code in `failure.json` the service names one: `oom_kill`, `timeout`, `stopped`, `killed_<signal>`, `coredump`, `exit_<n>`, `retry_later` (75), `no_result`, `bad_proposal`, `lost`. In any phase `never_ran` is due at once unless it is the fifth in a row (`launch_failed`) or cancellation is committed. Apply 7 to all effect outcomes and proposed job endings.
 
 User retry: look up unique `retry_of` first; return that job on repeat. Only `failed` or `expired` qualify (409 `not_retryable` otherwise). Refuse a waiting match, prior applied effects, or a restored effect-kind source whose post-backup retry history is unknown (409 `retry_conflict`); refuse a full queue (429 `queue_full`). Apply the snapshot gate in 1. Create one linked job with the original parameters, new id, new age, new order number and the last place in line; do not mutate the original.
 
@@ -917,7 +917,7 @@ Retries reuse files of their revision. Merge keeps the job id but changes the re
 - `Host` must be `127.0.0.1:8123` or `localhost:8123` (403 `bad_host` otherwise); reject any `Origin` (403 `bad_origin`). Same-user programs can read local files and act as the gateway. A squatter receives the signed health request, not the token; proof does not protect against an active relay. Restart loses the nonce cache, so operations must remain safe to repeat. `device` says where to tell, never who is allowed.
 - Limits on every request: body at most 16 KiB (413 `body_too_large`), headers at most 8 KiB in all (413 `headers_too_large`), JSON only where there is a body (400 `bad_json`), `about` at most 80 characters and `title` at most 16 (422 `invalid`, fields `about_long`, `title_long`).
 - Calls stay off the speech path: 1 s to connect, 2 s for a non-stream call or stream headers. Say a refusal or unavailability aloud.
-- A queue for tests runs with `VELODY_QUEUE_HOME`, `VELODY_QUEUE_PORT` and `VELODY_QUEUE_UNIT_PREFIX`, so that it touches neither this service's database nor its units. With `VELODY_QUEUE_HOME` set, the episode folder of its workers and sweep is `$VELODY_QUEUE_HOME/podcasts`, not `podcast_media.FOLDER` (the path goes into `order.json`), and its runtime folder (4.6, 8.1) is `$XDG_RUNTIME_DIR/velody-queue-test-<unit prefix>/`. It never writes or deletes in his folders. Tests of the sweep run only this way.
+- The worker of a kind stands in the service’s table of kinds (1); a queue for tests names a folder of its own workers with `VELODY_QUEUE_WORKER_DIR`. The prefix of units has only `a-z`, `0-9` and `-`, and is none that begins with `velody-job`. The helpers of a unit are always `velody-queue`, the program beside the running one. A queue for tests runs with `VELODY_QUEUE_HOME`, `VELODY_QUEUE_PORT` and `VELODY_QUEUE_UNIT_PREFIX`, so that it touches neither this service's database nor its units. With `VELODY_QUEUE_HOME` set, the episode folder of its workers and sweep is `$VELODY_QUEUE_HOME/podcasts`, not `podcast_media.FOLDER` (the path goes into `order.json`), and its runtime folder (4.6, 8.1) is `$XDG_RUNTIME_DIR/velody-queue-test-<unit prefix>/`. It never writes or deletes in his folders. Tests of the sweep run only this way.
 
 ### 9.2 The eleven operations
 
