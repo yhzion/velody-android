@@ -135,6 +135,25 @@ class VoiceControllerTest {
     private fun isService(intent: Intent?) = intent?.component?.className == VelodyService::class.java.name
 
     @Test
+    fun mutingHerVoiceSurvivesRestartWithoutChangingTheConversation() {
+        goOnline()
+        controller.toggleMute()
+        idle()
+        val sent = link.sent.toList()
+        controller.toggleVoiceOutput()
+        idle()
+        assertTrue(controller.ui.value.voiceMuted)
+        assertEquals(Mode.CONTINUOUS, controller.ui.value.mode)
+        assertEquals(sent, link.sent.toList())
+        controller.power(false)
+        idle()
+        val restarted = VoiceController(context) { FakeLink(it) }
+        assertTrue(restarted.ui.value.voiceMuted)
+        restarted.toggleVoiceOutput()
+        assertFalse(restarted.ui.value.voiceMuted)
+    }
+
+    @Test
     fun helloDeclaresTheReferenceAConversationWouldHaveEvenFromIdle() {
         goOnline() // muted: the gateway may open an exchange itself, for a report
         val hello = link.sent("hello").single()
@@ -631,6 +650,25 @@ class VoiceControllerTest {
             hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "stop_phrase"))
             idle()
         }
+    }
+
+    @Test
+    fun onlyAudibleSpeechTurnsDownTheSong() {
+        goOnline()
+        val song = playSong()
+        val audio = org.robolectric.util.ReflectionHelpers.getField<DuplexAudio>(controller, "audio")
+        org.robolectric.util.ReflectionHelpers.setField(audio, "voiceLevel", 1f)
+        pass(500)
+        assertEquals(0.25f, song.leftVolume)
+        controller.toggleVoiceOutput()
+        idle()
+        assertEquals(1f, song.leftVolume)
+        pass(500)
+        assertEquals(1f, song.leftVolume)
+        controller.toggleVoiceOutput()
+        idle()
+        assertEquals(0.25f, song.leftVolume)
+        controller.music("stop")
     }
 
     @Test

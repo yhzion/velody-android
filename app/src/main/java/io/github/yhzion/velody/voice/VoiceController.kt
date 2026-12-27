@@ -96,7 +96,9 @@ class VoiceController(
             connection = Connection.OFFLINE,
             needsPermission = !hasMicPermission(),
             powered = powered,
+            voiceMuted = prefs.getBoolean(KEY_VOICE_MUTED, false),
         )
+        audio.setVoiceMuted(_ui.value.voiceMuted)
 
         socket = linkFactory(
             VoiceLinkHooks(
@@ -126,7 +128,7 @@ class VoiceController(
             thread = audioThread,
             baseUrl = { VoiceEndpoint.httpBase(settings.serverHost.ifBlank { DEFAULT_HOST }) ?: "" },
             sendMessage = { json -> if (powered) socket.sendText(json) },
-            voiceLevel = { audio.voiceLevel },
+            voiceLevel = { audio.audibleVoiceLevel },
             heSpeaks = { audio.heSpeaks && !heSings },
             onState = { musicState ->
                 if (!powered) return@MusicPlayer
@@ -160,7 +162,7 @@ class VoiceController(
                 if (!reset && now - previous < LEVEL_UI_INTERVAL_MS) return
                 if (!reset && !lastLevelUiAt.compareAndSet(previous, now)) return
                 lastLevelUiAt.set(now)
-                musicPlayer.onVoiceLevel(voiceLevel)
+                musicPlayer.onVoiceLevel(audio.audibleVoiceLevel)
                 _ui.update {
                     it.copy(
                         micLevel = micLevel,
@@ -214,12 +216,21 @@ class VoiceController(
         socket.sendText(WireCodec.setMode(Mode.IDLE, "power_off", false))
         socket.sendText("""{"type":"location","off":true}""")
         socket.disconnect()
-        _ui.value = UiState(settings = settings, powered = false)
+        _ui.value = UiState(settings = settings, powered = false, voiceMuted = _ui.value.voiceMuted)
     }
 
     override fun onOrbTap() = changeMode(InteractionMachine.Event.OrbTap)
 
     override fun toggleMute() = askToBeHeard(InteractionMachine.Event.MuteToggle)
+
+    @Synchronized
+    override fun toggleVoiceOutput() {
+        val muted = !_ui.value.voiceMuted
+        audio.setVoiceMuted(muted)
+        musicPlayer.onVoiceLevel(audio.audibleVoiceLevel)
+        prefs.edit().putBoolean(KEY_VOICE_MUTED, muted).apply()
+        _ui.update { it.copy(voiceMuted = muted) }
+    }
 
     override fun onHold() {
         main.removeCallbacks(letGo)
@@ -644,6 +655,7 @@ class VoiceController(
         private const val KEY_KEEP_SCREEN = "keep_screen_on"
         private const val KEY_SHOW_CLOCK = "show_clock"
         private const val KEY_POWER = "powered"
+        private const val KEY_VOICE_MUTED = "voice_muted"
         private const val LOCATION_INTERVAL_MS = 7 * 60_000L
         private const val LEVEL_UI_INTERVAL_MS = 33L
         private const val LAST_SOUND_MS = 250L

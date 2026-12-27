@@ -361,6 +361,18 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     private var audioTrack: AudioTrack? = null
 
     @Volatile
+    private var voiceMuted = false
+
+    fun setVoiceMuted(muted: Boolean) {
+        voiceMuted = muted
+        thread.run { audioTrack?.setVolume(voiceGain()) }
+    }
+
+    private fun voiceGain() = if (voiceMuted || debugMute) 0f else 1f
+
+    val audibleVoiceLevel: Float get() = if (voiceMuted) 0f else voiceLevel
+
+    @Volatile
     var micLevel: Float = 0f
         private set
 
@@ -826,7 +838,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                 if (elsewhere) HerVoice.elsewhereTail(castDelayMs) else HerVoice.TAIL_MS
             }
             track.addOnRoutingChangedListener(routing, thread.handler)
-            if (debugMute) track.setVolume(0f)
+            track.setVolume(voiceGain())
             track.play()
             // The loop goes on only while it is the session's own thread: it is named before it starts.
             Thread({ audioThread("velody-playback") { playbackLoop() } }, "velody-playback").also { playbackThread = it }.start()
@@ -1221,7 +1233,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                     audioTrack?.write(out, 0, n)
                 } catch (_: Exception) {
                 }
-                if (rms > HerVoice.VOICED_RMS) herVoice?.played(System.nanoTime() / 1_000_000)
+                if (!voiceMuted && rms > HerVoice.VOICED_RMS) herVoice?.played(System.nanoTime() / 1_000_000)
             }
         } catch (e: Exception) {
             Log.e(TAG, "playback loop failed", e)

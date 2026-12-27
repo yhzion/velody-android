@@ -69,6 +69,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
@@ -135,6 +136,7 @@ fun VelodyRoot(
     val update by controller.part { it.update }
     val online by controller.part { it.connection == Connection.ONLINE }
     val muted by controller.part { it.mode != Mode.CONTINUOUS }
+    val voiceMuted by controller.part { it.voiceMuted }
     val withMusic by controller.part { it.music.current != null }
     val question by controller.part { it.question }
     val signIn by controller.part { it.signIn }
@@ -190,10 +192,12 @@ fun VelodyRoot(
                 }
             }
 
+            val player = withMusic && stage.ready
             // On, the microphone is always shown and can be muted at once.
             AnimatedVisibility(
                 visible = !standby.hidden || !muted,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp)
+                    .offset(x = if (player) 0.dp else (-26).dp),
                 enter = fadeIn(tween(0)),
                 exit = fadeOut(tween(STANDBY_FADE_MS)),
             ) {
@@ -201,10 +205,23 @@ fun VelodyRoot(
                     muted = muted,
                     ink = argbColor(stage.ink),
                     onToggle = controller::toggleMute,
-                    inPlayer = withMusic && stage.ready,
+                    modifier = if (player) Modifier else Modifier.width(52.dp),
+                    inPlayer = player,
                     active = !standby.hidden || !muted,
                 )
             }
+        }
+
+        AnimatedVisibility(
+            visible = !standby.hidden || !muted,
+            modifier = Modifier.align(Alignment.BottomCenter).offset(
+                x = if (withMusic && stage.ready) 60.dp else 28.dp,
+                y = if (withMusic && stage.ready) (-33).dp else (-48).dp,
+            ),
+            enter = fadeIn(tween(0)),
+            exit = fadeOut(tween(STANDBY_FADE_MS)),
+        ) {
+            VoiceOutputButton(voiceMuted, !standby.hidden || !muted, controller::toggleVoiceOutput)
         }
 
         val battery = rememberBattery() // kept while the strip is hidden, or it would come back with a wrong one
@@ -391,6 +408,42 @@ private fun Hud(
 @Composable
 private fun inkNow(ink: Color): State<Color> = animateColorAsState(ink, tween(1_400), label = "ink")
 
+@Composable
+private fun VoiceOutputButton(muted: Boolean, active: Boolean, onToggle: () -> Unit) {
+    val speaker = remember {
+        Path().apply {
+            moveTo(2f, 9f); lineTo(6f, 9f); lineTo(12f, 4f)
+            lineTo(12f, 20f); lineTo(6f, 15f); lineTo(2f, 15f); close()
+        }
+    }
+    Box(
+        Modifier.size(48.dp).clip(CircleShape).background(PILL)
+            .then(if (active) Modifier.toggleable(!muted, role = Role.Switch, onValueChange = { onToggle() }) else Modifier)
+            .semantics {
+                contentDescription = "벨로디 목소리"
+                stateDescription = if (muted) "꺼짐" else "켜짐"
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(24.dp)) {
+            val ink = if (muted) ON_PILL else Color(0xFF9CC2FF)
+            drawContext.canvas.save()
+            drawContext.canvas.scale(size.width / 24f, size.height / 24f)
+            drawPath(speaker, ink)
+            if (muted) {
+                drawLine(ink, Offset(16f, 9f), Offset(22f, 15f), 2f, StrokeCap.Round)
+                drawLine(ink, Offset(16f, 15f), Offset(22f, 9f), 2f, StrokeCap.Round)
+            } else {
+                for (radius in 5..9 step 4) {
+                    drawArc(ink, -48f, 96f, false, Offset(12f - radius, 12f - radius),
+                        Size(2f * radius, 2f * radius), style = Stroke(2f, cap = StrokeCap.Round))
+                }
+            }
+            drawContext.canvas.restore()
+        }
+    }
+}
+
 /** The page leaves this much free for the button in the middle of its bottom row. */
 private val MUTE_BUTTON_WIDTH = 88.dp
 
@@ -417,7 +470,7 @@ internal fun MuteButton(
                 contentDescription = "마이크"
                 stateDescription = if (muted) "음소거. 화면을 누르고 있는 동안 말할 수 있어요" else "켜짐. 계속 듣고 있어요"
             }
-            .then(if (inPlayer) Modifier else Modifier.padding(horizontal = 8.dp, vertical = 4.dp)),
+            .then(if (inPlayer) Modifier else Modifier.padding(vertical = 4.dp)),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
@@ -453,7 +506,8 @@ internal fun MuteButton(
             Spacer(Modifier.height(4.dp))
             Text(
                 if (muted) "음소거" else "마이크 켜짐",
-                color = labelColor.copy(alpha = 0.82f), fontSize = labelSize, fontWeight = FontWeight.Medium, maxLines = 1,
+                color = labelColor.copy(alpha = 0.82f), autoSize = fitted(labelSize, 12.5.dp),
+                fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
             )
         }
     }

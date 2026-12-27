@@ -161,6 +161,7 @@ data class UiState(
     /** The question that waits; null when none does. */
     val question: Question? = null,
     val powered: Boolean = true,
+    val voiceMuted: Boolean = false,
 )
 
 /** The state after [event], for the events that only change what is shown. */
@@ -194,6 +195,7 @@ interface VoiceControllerApi {
 
     /** The microphone is muted or not. Unmuted, the conversation is continuous. */
     fun toggleMute()
+    fun toggleVoiceOutput()
 
     /** While the microphone is muted he is heard from [onHold] to [onRelease]. */
     fun onHold()
@@ -248,6 +250,7 @@ open class PreviewVoiceController(initial: UiState = UiState()) : VoiceControlle
     override fun power(on: Boolean) { state.value = state.value.copy(powered = on) }
     override fun onOrbTap() {}
     override fun toggleMute() {}
+    override fun toggleVoiceOutput() { state.value = state.value.copy(voiceMuted = !state.value.voiceMuted) }
     override fun onHold() {}
     override fun onRelease() {}
     override fun say(text: String) {}

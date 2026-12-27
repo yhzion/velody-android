@@ -310,6 +310,20 @@ class HoldToTalkTest {
     }
 
     @Test
+    fun voiceOutputIsAccessibleWithoutOpeningTheMicrophone() {
+        wholeScreen()
+        val speaker = compose.onNodeWithContentDescription("벨로디 목소리")
+        speaker.assertIsOn().performSemanticsAction(SemanticsActions.OnClick)
+        pass(100)
+        speaker.assertIsOff()
+        compose.onNodeWithContentDescription("마이크").assertIsOff()
+        speaker.performClick()
+        pass(100)
+        speaker.assertIsOn()
+        assertTrue(done.isEmpty())
+    }
+
+    @Test
     fun theScreenTalksOnlyWhileItIsMutedAndTheButtonChangesThat() {
         wholeScreen()
         val button = compose.onNodeWithContentDescription("마이크")
@@ -519,6 +533,28 @@ class HoldToTalkPictureTest {
         compose.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().map { node ->
             mutableListOf<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
         }
+
+    @Test
+    fun theTwoSwitchesFitBetweenTheDockButtonsAndShowDifferentSpeakerStates() {
+        val controller = PreviewVoiceController(UiState(connection = Connection.ONLINE))
+        compose.setContent { VelodyRoot(controller, false, {}, {}) }
+        pass(500)
+        val mic = compose.onNodeWithContentDescription("마이크").fetchSemanticsNode().boundsInRoot
+        val speaker = compose.onNodeWithContentDescription("벨로디 목소리")
+        val box = speaker.fetchSemanticsNode().boundsInRoot
+        val before = picture()
+        assertTrue(mic.right <= box.left)
+        assertTrue(mic.left >= before.width / 2f - 52 * density - 1)
+        assertTrue(box.right <= before.width / 2f + 52 * density + 1)
+        speaker.performTouchInput { down(center); up() }
+        pass(500)
+        speaker.assertIsOff()
+        val after = picture()
+        val changes = (box.top.toInt() until box.bottom.toInt()).sumOf { y ->
+            (box.center.x.toInt() until box.right.toInt()).count { x -> abs(before.light(x, y) - after.light(x, y)) > 50 }
+        }
+        assertTrue("the waves change to a cross", changes > 10 * density * density)
+    }
 
     @Test
     fun theMuteButtonFitsBetweenThePagesButtonsWithLargeTextTooAndIsWrittenInThePagesInk() {
