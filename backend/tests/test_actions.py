@@ -3568,6 +3568,10 @@ class SongTest(ActionsCase):
             session = self.phone(a, speaking_s=0.02)
             run(self.say(a, session, "고래 노래 하나 지어 주고 화면도 치워 줘"))
             self.assertIn("fold", a._songs_due)
+            if objects[0] is song[0]:  # the screen stays with the song: nothing may say it was cleared
+                self.assertEqual((a.stage.of("clear"), session.reports), ([], ["고래 노래 지어 볼게요."]))
+            else:
+                self.assertEqual(session.reports, ["처음 화면으로 들어갈게요.", "고래 노래 지어 볼게요."])
             a.clear_stage(session)
             self.assertNotIn("fold", a._songs_due, "said later, it means the song, too")
 

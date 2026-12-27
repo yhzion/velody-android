@@ -1712,7 +1712,9 @@ class Actions:
     async def check_clear(self, session, turn: Turn, raw: dict) -> Ready:
         async def clear(phone) -> None:
             self.navigator.stop(phone.device)
-            if not turn.sings:  # the song he asked for in the same breath has the screen already, and would be lost with it
+            if turn.sings:  # the song he asked for in the same breath has the screen already, and would be lost with it
+                turn.quiet = True  # nothing is cleared, so nothing says it was
+            else:
                 self.clear_stage(phone, anew=True, song=phone.music_playing)
                 turn.say = CLEARED  # in his words, whatever the mind wrote
 
