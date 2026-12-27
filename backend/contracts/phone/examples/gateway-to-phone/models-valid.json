@@ -1,0 +1,34 @@
+{
+  "type": "models",
+  "items": [
+    {
+      "id": "model-a",
+      "name": "Test model",
+      "provider": "test-provider"
+    }
+  ],
+  "roles": [
+    {
+      "id": "mind",
+      "title": "Test role",
+      "about": "Test about"
+    }
+  ],
+  "current": {
+    "agent": "model-a",
+    "app": "model-a",
+    "cards": "model-a",
+    "dance": "model-a",
+    "eyes": "model-a",
+    "fast": "model-a",
+    "lesson": "model-a",
+    "lyrics": "model-a",
+    "mind": "model-a",
+    "notes": "model-a",
+    "screen": "model-a",
+    "song": "model-a",
+    "speech": "model-a",
+    "support": "model-a"
+  },
+  "error": null
+}

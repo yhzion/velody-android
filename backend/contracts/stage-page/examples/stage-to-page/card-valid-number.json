@@ -1,0 +1,16 @@
+{
+  "type": "card",
+  "age": 1.5,
+  "asked": false,
+  "form": {
+    "form": "number",
+    "number": "42",
+    "text": "Made up text.",
+    "title": "Made Up Title",
+    "unit": "명"
+  },
+  "id": "s-1",
+  "kind": "number",
+  "life": 10,
+  "pending": false
+}

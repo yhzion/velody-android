@@ -1,0 +1,18 @@
+{
+  "type": "models",
+  "items": [
+    {
+      "id": "model-a",
+      "name": "Test model",
+      "provider": "test-provider"
+    }
+  ],
+  "roles": [
+    {
+      "id": "mind",
+      "title": "Test role",
+      "about": "Test about"
+    }
+  ],
+  "error": null
+}

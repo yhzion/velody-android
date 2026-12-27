@@ -1,0 +1,16 @@
+{
+  "type": "welcome",
+  "session": "test-session",
+  "server_version": "1.2.35",
+  "features": [
+    "haru",
+    "wake",
+    "stop_phrase",
+    "stage",
+    "music",
+    "memory",
+    "models",
+    "question",
+    "connectors"
+  ]
+}

@@ -1057,7 +1057,7 @@ class EffectsTest(ActionsCase):
         session = self.phone(lane, held=template != "chat", location=HOME)
         session.music_playing = words in self.BARE or plan.get("action", {}).get("do") == "wish"
         session.called = True
-        tracks = [{"id": "snow1aaa", "title": "Snowman", "artist": "Sia"}]
+        tracks = [{"id": "snow1aaa", "title": "Snowman", "artist": "Sia", "duration_ms": 1000}]
         lane.offer(session, "action", question="틀까요?", buttons=[actions.YES, actions.NO], tracks=tracks, run=lambda phone: lane.play(phone, tracks, "눈"),
                    again=answer.Question("틀까요?", [actions.YES, actions.NO], [None, None]))
 

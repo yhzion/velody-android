@@ -45,6 +45,21 @@ jobs:
           done
           bash -n tools/stage/install.sh
 
+      - name: Contracts, the checker in Rust
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cd backend/contracts/checker
+          cargo fmt --check
+          cargo clippy --locked -- -D warnings
+          cargo test --locked
+          rm -rf target
+          cargo run --locked --quiet -- examples > /tmp/examples-rust.txt
+          python3 ../../contracts/check.py examples > /tmp/examples-python.txt
+          diff /tmp/examples-python.txt /tmp/examples-rust.txt
+
       - name: Android unit tests and debug build
         shell: bash
         run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon --console=plain

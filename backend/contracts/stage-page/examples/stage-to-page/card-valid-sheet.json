@@ -1,0 +1,21 @@
+{
+  "type": "card",
+  "age": 1.5,
+  "asked": true,
+  "form": {
+    "form": "sheet",
+    "photos": [
+      {
+        "key": "made-up.jpg",
+        "of": "찬송가 1장",
+        "source": "Made up hymnal"
+      }
+    ],
+    "text": "",
+    "title": "Made Up Title"
+  },
+  "id": "s-1",
+  "kind": "hymn",
+  "life": 600,
+  "pending": false
+}

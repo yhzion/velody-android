@@ -1,0 +1,11 @@
+{"guards": "The settings pages are answered without any model: models, a refused choice, connectors.", "line": "phone",
+ "steps": [
+  {"expect": "welcome"},
+  {"expect": "idle"},
+  {"send": {"type": "models"}},
+  {"expect": {"type": "models"}, "within": 5000},
+  {"send": {"type": "set_model", "slot": "mind", "id": "made-up-model"}},
+  {"expect": {"type": "models", "error": {"$has": ""}}, "within": 5000},
+  {"send": {"type": "connectors"}},
+  {"expect": {"type": "connectors"}, "within": 5000}
+ ]}

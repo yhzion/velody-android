@@ -1,0 +1,412 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "page-app: app-to-page",
+  "$defs": {
+    "heard": {
+      "type": "object",
+      "required": [
+        "type",
+        "seq",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "heard"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "heat": {
+      "type": "object",
+      "required": [
+        "type",
+        "status"
+      ],
+      "properties": {
+        "type": {
+          "const": "heat"
+        },
+        "status": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "link": {
+      "type": "object",
+      "required": [
+        "type",
+        "online"
+      ],
+      "properties": {
+        "type": {
+          "const": "link"
+        },
+        "online": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "music": {
+      "type": "object",
+      "required": [
+        "type",
+        "artist",
+        "entry",
+        "id",
+        "next",
+        "playing",
+        "position",
+        "previous",
+        "radio",
+        "repeatOne",
+        "shuffle",
+        "title"
+      ],
+      "properties": {
+        "type": {
+          "const": "music"
+        },
+        "artist": {
+          "type": "string"
+        },
+        "entry": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "next": {
+          "type": "boolean"
+        },
+        "playing": {
+          "type": "boolean"
+        },
+        "position": {
+          "type": "integer"
+        },
+        "previous": {
+          "type": "boolean"
+        },
+        "radio": {
+          "type": "boolean"
+        },
+        "repeatOne": {
+          "type": "boolean"
+        },
+        "shuffle": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "playlist": {
+      "type": "object",
+      "required": [
+        "type",
+        "current",
+        "entries"
+      ],
+      "properties": {
+        "type": {
+          "const": "playlist"
+        },
+        "current": {
+          "type": "integer"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "artist",
+              "duration",
+              "id",
+              "key",
+              "title"
+            ],
+            "properties": {
+              "artist": {
+                "type": "string"
+              },
+              "duration": {
+                "type": "integer"
+              },
+              "id": {
+                "type": "string"
+              },
+              "key": {
+                "type": "integer"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "postcard": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "postcard"
+        },
+        "minutes": {
+          "type": "integer",
+          "description": "No sender in the tree sends it; the receiver reads it when it is there."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
+    "question": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "question"
+        },
+        "buttons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "answer",
+              "label"
+            ],
+            "properties": {
+              "answer": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "description": "Absent in this shape: no question is waiting."
+        },
+        "done": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent in this shape: a question is waiting."
+        },
+        "id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "description": "Absent in this shape: no question is waiting."
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "type",
+            "buttons",
+            "id",
+            "text"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "done",
+            "id"
+          ]
+        }
+      ],
+      "if": {
+        "required": [
+          "type",
+          "buttons",
+          "id",
+          "text"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "required": [
+          "type",
+          "buttons",
+          "id",
+          "text"
+        ],
+        "properties": {
+          "type": {
+            "const": "question"
+          },
+          "buttons": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "answer",
+                "label"
+              ],
+              "properties": {
+                "answer": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "else": {
+        "type": "object",
+        "required": [
+          "type",
+          "done",
+          "id"
+        ],
+        "properties": {
+          "type": {
+            "const": "question"
+          },
+          "done": {
+            "type": "boolean",
+            "const": true
+          },
+          "id": {
+            "type": "string",
+            "const": ""
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "visible": {
+      "type": "object",
+      "required": [
+        "type",
+        "on"
+      ],
+      "properties": {
+        "type": {
+          "const": "visible"
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "voice": {
+      "type": "object",
+      "required": [
+        "type",
+        "mic",
+        "micWave",
+        "mode",
+        "state",
+        "voice",
+        "voiceWave"
+      ],
+      "properties": {
+        "type": {
+          "const": "voice"
+        },
+        "mic": {
+          "type": "number"
+        },
+        "micWave": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "continuous",
+            "idle",
+            "tap"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "idle",
+            "listening",
+            "speaking",
+            "thinking"
+          ]
+        },
+        "voice": {
+          "type": "number"
+        },
+        "voiceWave": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/heard"
+    },
+    {
+      "$ref": "#/$defs/heat"
+    },
+    {
+      "$ref": "#/$defs/link"
+    },
+    {
+      "$ref": "#/$defs/music"
+    },
+    {
+      "$ref": "#/$defs/playlist"
+    },
+    {
+      "$ref": "#/$defs/postcard"
+    },
+    {
+      "$ref": "#/$defs/question"
+    },
+    {
+      "$ref": "#/$defs/visible"
+    },
+    {
+      "$ref": "#/$defs/voice"
+    }
+  ],
+  "unevaluatedProperties": false
+}

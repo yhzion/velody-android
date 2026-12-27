@@ -304,6 +304,31 @@ class AskedTest(StageTest):
         self.plan = {"follows": True, "web": ["에어 조던 1 가격"]}
         self.assertIn("3D 모델", self.look("에어 조던 1을 3D로 보여줘")["not_found"], "nobody has named the thing, and he hears so")
 
+    def test_a_wish_for_3d_that_he_takes_back_makes_nothing(self) -> None:
+        shown = {"materials": [self.PHOTO], "on_screen": [self.PHOTO["key"]]}
+        for ask in ("이거 3D로 하지 마", "이거 3D로 보여주지 마", "3D로 보여주지 말고 사진으로 보여 줘", "3D 모델 말고 사진으로 보여 줘", "이거 3D로 보여줘, 하지 마",
+                    "이거 3D로 보여줘 말고 사진으로 보여 줘", "이거 3D로 보여 줘 아니야 됐어", "이거 3D로 보여 줘. 취소",
+                    "이거 3D로 보여줘, 다음에 하자", "이거 3D로 보여줘 나중에"):
+            for self.plan in (self.see, {"follows": True, "nothing": True}):
+                self.look(ask, shown)
+                self.assertEqual(self.ordered, [], ask)
+        for ask in ("이거 말고 에어 조던 1을 3D로 보여 줘", "이거 3D로 보여 줘, 글자는 넣지 마", "이거 3D로 보여 줘 설명은 하지 말고", "이거 3D로 보여 주고 글자는 넣지 마"):
+            self.plan = self.see
+            self.look(ask, shown)
+            self.assertEqual(self.ordered, [self.PHOTO["key"]], ask)
+            self.ordered.clear()
+
+    def test_the_picture_he_points_at_goes_before_an_older_3d_of_the_same_name(self) -> None:
+        old = {"key": "3d-0123456789ab.glb", "kind": "solid", "of": "에어 조던 1", "source": "AI"}
+        other = {**self.PHOTO, "key": "999999999999.jpg", "of": "조던 신발"}
+        self.plan = self.see
+        for ask in ("이거 3D로 보여줘", "이걸 3D로 보여줘", "그걸 3D로 보여줘"):
+            data = self.look(ask, {"materials": [old, other], "on_screen": [other["key"]]})
+            self.assertEqual((self.ordered, "3d-made.glb" in self.keys(data)), ([other["key"]], True), ask)
+            self.ordered.clear()
+        self.look("에어 조던 1을 3D로 보여줘", {"materials": [old, other], "on_screen": [other["key"]]})
+        self.assertEqual(self.ordered, [], "named, it is there already")
+
     def test_nothing_is_made_unless_3d_is_asked_for_and_a_refusal_is_said(self) -> None:
         self.plan = self.see
         self.look("이거 얼마야?", {"materials": [self.PHOTO], "on_screen": [self.PHOTO["key"]]})

@@ -1,0 +1,7 @@
+{
+  "type": "models",
+  "default": "made-up-model",
+  "models": [
+    "made-up"
+  ]
+}

@@ -1,0 +1,564 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "phone: phone-to-gateway",
+  "$defs": {
+    "aecho": {
+      "type": "object",
+      "required": [
+        "type",
+        "aecho"
+      ],
+      "properties": {
+        "type": {
+          "const": "aecho"
+        },
+        "aecho": {
+          "type": "boolean"
+        },
+        "car": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent when now.inCar is false; the gateway then treats car as false."
+        },
+        "mic": {
+          "type": "string",
+          "description": "Absent when now.mic is null; the gateway then skips its audio log line."
+        },
+        "output": {
+          "type": "string",
+          "description": "Absent when now.output is null; the gateway reads it only inside the microphone log line."
+        }
+      },
+      "additionalProperties": false
+    },
+    "answer": {
+      "type": "object",
+      "required": [
+        "type",
+        "answer",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "answer"
+        },
+        "answer": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "connect": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "connect"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "connectors": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "connectors"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
+    "disconnect": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "disconnect"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "hello": {
+      "type": "object",
+      "required": [
+        "type",
+        "aecho",
+        "app_version",
+        "device",
+        "location",
+        "mode",
+        "wake"
+      ],
+      "properties": {
+        "type": {
+          "const": "hello"
+        },
+        "aecho": {
+          "type": "boolean"
+        },
+        "app_version": {
+          "type": "string"
+        },
+        "device": {
+          "type": "string"
+        },
+        "location": {
+          "type": [
+            "null",
+            "object"
+          ],
+          "required": [
+            "accuracy",
+            "lat",
+            "lon"
+          ],
+          "properties": {
+            "accuracy": {
+              "type": "number"
+            },
+            "lat": {
+              "type": "number"
+            },
+            "lon": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "continuous",
+            "idle",
+            "tap"
+          ]
+        },
+        "wake": {
+          "type": "boolean",
+          "const": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "location": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "location"
+        },
+        "accuracy": {
+          "type": "number",
+          "description": "Absent in this shape: location is no longer available."
+        },
+        "lat": {
+          "type": "number",
+          "description": "Absent in this shape: location is no longer available."
+        },
+        "lon": {
+          "type": "number",
+          "description": "Absent in this shape: location is no longer available."
+        },
+        "off": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent in this shape: a location fix is available."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "type",
+            "accuracy",
+            "lat",
+            "lon"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "off"
+          ]
+        }
+      ],
+      "if": {
+        "required": [
+          "type",
+          "accuracy",
+          "lat",
+          "lon"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "required": [
+          "type",
+          "accuracy",
+          "lat",
+          "lon"
+        ],
+        "properties": {
+          "type": {
+            "const": "location"
+          },
+          "accuracy": {
+            "type": "number"
+          },
+          "lat": {
+            "type": "number"
+          },
+          "lon": {
+            "type": "number"
+          }
+        },
+        "additionalProperties": false
+      },
+      "else": {
+        "type": "object",
+        "required": [
+          "type",
+          "off"
+        ],
+        "properties": {
+          "type": {
+            "const": "location"
+          },
+          "off": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "models": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "models"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
+    "music": {
+      "type": "object",
+      "required": [
+        "type",
+        "action"
+      ],
+      "properties": {
+        "type": {
+          "const": "music"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "next",
+            "pause",
+            "previous",
+            "repeat_one",
+            "resume",
+            "shuffle",
+            "stop"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ping": {
+      "type": "object",
+      "required": [
+        "type",
+        "t"
+      ],
+      "properties": {
+        "type": {
+          "const": "ping"
+        },
+        "t": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "playback": {
+      "type": "object",
+      "required": [
+        "type",
+        "playing",
+        "position_ms",
+        "track_id"
+      ],
+      "properties": {
+        "type": {
+          "const": "playback"
+        },
+        "next_id": {
+          "type": "string",
+          "description": "Absent when the next argument is null; Actions then does not stage or follow a next track."
+        },
+        "playing": {
+          "type": "boolean"
+        },
+        "playlist": {
+          "type": "string",
+          "description": "Absent when the playlist argument is null; Actions then does not check the playlist token against the current playlist."
+        },
+        "position_ms": {
+          "type": "integer"
+        },
+        "remaining": {
+          "type": "integer",
+          "description": "Absent when the remaining argument is null, during repeat-one or a direct three-argument call; Actions then drops any stored playback report instead of updating it."
+        },
+        "track_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "release": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "release"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
+    "say": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "say"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "set_connector": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "name",
+        "on"
+      ],
+      "properties": {
+        "type": {
+          "const": "set_connector"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "set_mode": {
+      "type": "object",
+      "required": [
+        "type",
+        "aecho",
+        "mode",
+        "reason"
+      ],
+      "properties": {
+        "type": {
+          "const": "set_mode"
+        },
+        "aecho": {
+          "type": "boolean"
+        },
+        "mic_noise": {
+          "type": "number",
+          "description": "No sender in the tree sends it; the receiver reads it when it is there."
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "continuous",
+            "idle",
+            "tap"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "mute",
+            "orb_hold",
+            "orb_tap",
+            "orb_tap_cancel",
+            "orb_unmute",
+            "power_off",
+            "service_stop"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "set_model": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "slot"
+      ],
+      "properties": {
+        "type": {
+          "const": "set_model"
+        },
+        "id": {
+          "type": "string"
+        },
+        "slot": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "signed_in": {
+      "type": "object",
+      "required": [
+        "type",
+        "state"
+      ],
+      "properties": {
+        "type": {
+          "const": "signed_in"
+        },
+        "code": {
+          "type": "string",
+          "description": "Absent when the sign-in address carries no code parameter; the gateway then treats the sign-in as denied."
+        },
+        "error": {
+          "type": "string",
+          "description": "Absent when the sign-in address carries no error parameter; the gateway reads it only when there is no code."
+        },
+        "error_description": {
+          "type": "string",
+          "description": "Absent when the sign-in address carries no error_description parameter; the gateway reads it only when there is no code."
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "video": {
+      "type": "object",
+      "required": [
+        "type",
+        "playing"
+      ],
+      "properties": {
+        "type": {
+          "const": "video"
+        },
+        "playing": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/aecho"
+    },
+    {
+      "$ref": "#/$defs/answer"
+    },
+    {
+      "$ref": "#/$defs/connect"
+    },
+    {
+      "$ref": "#/$defs/connectors"
+    },
+    {
+      "$ref": "#/$defs/disconnect"
+    },
+    {
+      "$ref": "#/$defs/hello"
+    },
+    {
+      "$ref": "#/$defs/location"
+    },
+    {
+      "$ref": "#/$defs/models"
+    },
+    {
+      "$ref": "#/$defs/music"
+    },
+    {
+      "$ref": "#/$defs/ping"
+    },
+    {
+      "$ref": "#/$defs/playback"
+    },
+    {
+      "$ref": "#/$defs/release"
+    },
+    {
+      "$ref": "#/$defs/say"
+    },
+    {
+      "$ref": "#/$defs/set_connector"
+    },
+    {
+      "$ref": "#/$defs/set_mode"
+    },
+    {
+      "$ref": "#/$defs/set_model"
+    },
+    {
+      "$ref": "#/$defs/signed_in"
+    },
+    {
+      "$ref": "#/$defs/video"
+    }
+  ],
+  "unevaluatedProperties": false,
+  "binary": {
+    "encoding": "pcm_s16le",
+    "sample_rate": 24000,
+    "channels": 1
+  }
+}
