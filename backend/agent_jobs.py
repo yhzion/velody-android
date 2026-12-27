@@ -344,7 +344,7 @@ def taken_up(job: Job, number: int) -> None:
 
 
 def _came(job: Job, number: int, outcome: str, declined: bool = False) -> None:
-    """Keeps what came of an act with the job. A leave to search and a choice of his change nothing outside and are not kept."""
+    """Keeps what came of an act with the job. A leave to search or to use a phone and a choice of his change nothing outside and are not kept."""
     with _lock:
         key = str(number)
         try:
@@ -353,7 +353,7 @@ def _came(job: Job, number: int, outcome: str, declined: bool = False) -> None:
             if key not in job.came:
                 raise
             asked = {}
-        if asked.get("kind") in ("web", "choose"):
+        if asked.get("kind") in ("web", "phone_use", "choose"):
             return
         if asked.get("kind") == "place" or job.private and key in job.places:
             status = "declined" if declined else outcome

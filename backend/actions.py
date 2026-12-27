@@ -2456,7 +2456,7 @@ class Actions:
         if act["kind"].startswith("cal_") and self.diary is not None:
             self.diary.forget()  # what she tells him of his day next is what stands there now
         await asyncio.to_thread(self.agent.settle, job, number, good, text, note=note)
-        if moment and act["kind"] != "web":  # the screen still reads that nothing has been done, and the job may go on long, or be stopped
+        if moment and act["kind"] not in ("web", "phone_use"):  # the screen still reads that nothing has been done, and the job may go on long, or be stopped
             self.stage.facts(moment, {"state": came_of(job.state, self.agent.outcomes(job))}, private=job.private or self.holds_his(job))
 
     @staticmethod
