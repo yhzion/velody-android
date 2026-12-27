@@ -1,156 +1,78 @@
-//! The patterns of `backend/phrases.py`, with Python's Unicode word and space classes.
+//! The patterns of `backend/phrases.py`, matched with `crate::py::re`.
 
-#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
-
-use regex::Regex;
+use crate::py::re::{Flags, Match, Re};
+use crate::py::{num, text};
 use std::collections::BTreeSet;
-use unicode_normalization::UnicodeNormalization;
 
-const SPACE: &str = r"[\s\x1c-\x1f]";
-const WORD: &str = r"[\p{L}\p{N}_]";
+fn re(pattern: &str) -> Result<Re, String> {
+    Re::new(pattern, Flags::EMPTY).map_err(|e| e.to_string())
+}
 
-pub fn py_space(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+fn hit(pattern: &Re, text: &str) -> bool {
+    pattern.search(text).map(|m| m.is_some()).unwrap_or(false)
 }
-pub fn split_py(s: &str) -> Vec<&str> {
-    s.split(py_space).filter(|p| !p.is_empty()).collect()
+
+fn remove_first(pattern: &Re, text: &str) -> String {
+    match pattern.search(text) {
+        Ok(Some(m)) => match m.byte_span(0) {
+            Some((s, e)) => {
+                let mut out = String::with_capacity(text.len().saturating_sub(e.saturating_sub(s)));
+                out.push_str(text.get(..s).unwrap_or(""));
+                out.push_str(text.get(e..).unwrap_or(""));
+                out
+            }
+            None => text.to_owned(),
+        },
+        _ => text.to_owned(),
+    }
 }
-pub fn strip_py(s: &str) -> &str {
-    s.trim_start_matches(py_space).trim_end_matches(py_space)
-}
-pub fn lstrip_py(s: &str) -> &str {
-    s.trim_start_matches(py_space)
-}
-pub fn rstrip_py(s: &str) -> &str {
-    s.trim_end_matches(py_space)
-}
-pub fn join_py(parts: &[&str]) -> String {
-    parts.join(" ")
+
+fn remove_all(pattern: &Re, text: &str) -> String {
+    pattern.sub("", text).unwrap_or_else(|_| text.to_owned())
 }
 
 fn chars(s: &str) -> Vec<char> {
     s.chars().collect()
 }
-fn byte_to_char(text: &str, byte_idx: usize) -> usize {
-    text[..byte_idx].chars().count()
-}
-fn slice_chars(cs: &[char], start: usize, end: usize) -> String {
-    let start = start.min(cs.len());
-    let end = end.min(cs.len());
-    if end <= start {
-        return String::new();
-    }
-    cs[start..end].iter().collect()
-}
+
 fn starts_at(cs: &[char], at: usize, pat: &str) -> bool {
     let p: Vec<char> = pat.chars().collect();
-    if at + p.len() > cs.len() {
-        return false;
-    }
-    cs[at..at + p.len()] == p[..]
+    let Some(rest) = cs.get(at..) else { return false };
+    let Some(head) = rest.get(..p.len()) else { return false };
+    head == p.as_slice()
 }
 
-/// Python's `$` (no MULTILINE): end of string, or just before a final newline.
-/// Turn every `$` into `(?:\n?$)`, and `\s`/`\w`/`\b` into Python's classes.
-fn tr(pattern: &str, fancy: bool) -> String {
-    let mut out = String::with_capacity(pattern.len() + 16);
-    let mut in_class = false;
-    let mut it = pattern.chars().peekable();
-    while let Some(c) = it.next() {
-        if c == '\\' {
-            let Some(next) = it.next() else {
-                out.push('\\');
-                break;
-            };
-            match next {
-                's' => {
-                    if in_class {
-                        out.push_str(r"\s\x1c-\x1f");
-                    } else {
-                        out.push_str(SPACE);
-                    }
-                }
-                'S' => {
-                    if in_class {
-                        out.push_str(r"^\s\x1c-\x1f");
-                    } else {
-                        out.push_str(r"[^\s\x1c-\x1f]");
-                    }
-                }
-                'w' => {
-                    if in_class {
-                        out.push_str(r"\p{L}\p{N}_");
-                    } else {
-                        out.push_str(WORD);
-                    }
-                }
-                'W' => {
-                    if in_class {
-                        out.push_str(r"^\p{L}\p{N}_");
-                    } else {
-                        out.push_str(r"[^\p{L}\p{N}_]");
-                    }
-                }
-                'b' => out.push_str(r"(?<![\p{L}\p{N}_])"),
-                other => {
-                    out.push('\\');
-                    out.push(other);
-                }
-            }
-            continue;
-        }
-        if c == '[' {
-            in_class = true;
-        } else if c == ']' {
-            in_class = false;
-        }
-        if c == '$' && !in_class {
-            out.push_str(if fancy { r"(?=\n?\z)" } else { r"(?:\n)?\z" });
-        } else {
-            out.push(c);
-        }
-    }
-    // Python (?i) also folds i with U+0130 and U+0131; the crate does not.
-    if out.contains("(?i)") {
-        out = out.replace("[yi]", r"[yYi\u{0130}\u{0131}]");
-    }
-    out
-}
-
-fn re(pattern: &str) -> Result<Regex, String> {
-    Regex::new(&tr(pattern, false)).map_err(|e| e.to_string())
-}
-fn fre(pattern: &str) -> Result<fancy_regex::Regex, String> {
-    fancy_regex::Regex::new(&tr(pattern, true)).map_err(|e| e.to_string())
+fn at(cs: &[char], i: usize) -> char {
+    cs.get(i).copied().unwrap_or(' ')
 }
 
 pub struct Patterns {
-    in_3d: fancy_regex::Regex,
-    takes_back: Regex,
-    address_lead: Regex,
-    address_tail: fancy_regex::Regex,
-    question_word: Regex,
-    call: fancy_regex::Regex,
-    call_word: fancy_regex::Regex,
-    request: Regex,
-    whole: Regex,
-    maybe: Regex,
-    thing: Regex,
-    withdraws: Regex,
-    filler: Regex,
-    leans: Regex,
-    nth: fancy_regex::Regex,
-    second: fancy_regex::Regex,
-    subtitle: Regex,
-    moan: fancy_regex::Regex,
-    wake_lead: fancy_regex::Regex,
-    spoken_head: Regex,
-    spoken_parens: Regex,
-    spoken_space_punct: Regex,
-    unspeakable: Vec<fancy_regex::Regex>,
-    number: Regex,
-    count: Regex,
-    stop_full: Regex,
+    in_3d: Re,
+    takes_back: Re,
+    address_lead: Re,
+    address_tail: Re,
+    question_word: Re,
+    request: Re,
+    call: Re,
+    call_word: Re,
+    whole: Re,
+    maybe: Re,
+    thing: Re,
+    withdraws: Re,
+    filler: Re,
+    leans: Re,
+    nth: Re,
+    second: Re,
+    subtitle: Re,
+    moan: Re,
+    wake_lead: Re,
+    spoken_head: Re,
+    spoken_parens: Re,
+    spoken_space_punct: Re,
+    unspeakable: Vec<Re>,
+    number: Re,
+    count: Re,
+    stop_full: Re,
 }
 
 pub const BREATH: usize = 45;
@@ -178,19 +100,17 @@ impl Patterns {
             format!(r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{{7,40}}(?![A-Za-z0-9_]){particle}"),
         ];
         Ok(Self {
-            in_3d: fre(r"(?i)(?:3\s?d|[3삼]\s?차원|삼디|쓰리\s?디|입체)\s?(?:모델|모형|변환|만들|(?:적)?으?로(?![딩고봇]))")?,
+            in_3d: re(r"(?i)(?:3\s?d|[3삼]\s?차원|삼디|쓰리\s?디|입체)\s?(?:모델|모형|변환|만들|(?:적)?으?로(?![딩고봇]))")?,
             takes_back: re(
                 r"(?:줘요?|주세요)[\s,.!?]+(?:(?:아니\S*|근데|그냥|그건|이건|그거)[\s,.!?]+)*(?:하지\s?(?:마|말|않)|안\s?할|말고|(?:아니\S*|취소\S*|됐\S*|그만\S*|관[두둬]\S*|싫\S*)(?:\s+(?:줘|주세요|할게|할래|하자|해))?[\s,.!?]*$|(?:나중에|다음에|이따가?|있다가|내일|모레|주말에|다음\s?(?:주|달|번)에?)(?:[\s,.!?]+\S+){0,2}[\s,.!?]*$)",
             )?,
             address_lead: re(r"^(?:헤이|에이)?벨로디야?")?,
-            address_tail: fre(r"(?:벨로디야?|야)$")?,
+            address_tail: re(r"(?:벨로디야?|야)$")?,
             question_word: re(r"뭐|무엇|무슨|누가|누구|언제|어디|몇|왜|어떻게|어땠|어때")?,
-            call: fre(&format!(
-                r"(?i)(?:(?<![\u{{ac00}}-\u{{d7a3}}a-z0-9])|(?<=헤이)|(?<=에이)|(?<=안녕)|(?<=안녕하세요)|(?<=야)){name}|(?<![\u{{ac00}}-\u{{d7a3}}a-z0-9]){hey}[\s,]*{heard}|^\s*{heard}(?:야(?![가-힣])|\s*[,!]|[\s.]*$)"
+            call: re(&format!(
+                r"(?i)(?:(?<![\uac00-\ud7a3a-z0-9])|(?<=헤이)|(?<=에이)|(?<=안녕)|(?<=안녕하세요)|(?<=야)){name}|(?<![\uac00-\ud7a3a-z0-9]){hey}[\s,]*{heard}|^\s*{heard}(?:야(?![가-힣])|\s*[,!]|[\s.]*$)"
             ))?,
-            call_word: fre(&format!(
-                r"(?i)(?<![\u{{ac00}}-\u{{d7a3}}a-z0-9])(?:{hey}[\s,]*(?:{name}|{heard})|{name}{hers})야?([,.!?]+)?(?=\s|$)"
-            ))?,
+            call_word: re(&format!(r"(?i)(?<![\uac00-\ud7a3a-z0-9])(?:{hey}[\s,]*(?:{name}|{heard})|{name}{hers})야?([,.!?]+)?(?=\s|$)"))?,
             request: re(r"(?:줘요?|주세요|주십시오|줄래요?|주라|달라고?|봐봐?|틀어라?|꺼라?|찾아|멈춰|추천해|시작해)$")?,
             whole: re(
                 r"(?:해|해요|해라|하자|할래|할까|까요?|나요|죠|[어아여]요|니다|세요|시켜|[려켜꺼쳐춰워]|둬|놔|넣어|열어|닫아|읽어|바꿔|있어|없어)$",
@@ -203,14 +123,14 @@ impl Patterns {
             nth: nth_re()?,
             second: second_re()?,
             subtitle: re(r"자막제공|자막by|구독과좋아요|시청해주셔서감사|유료광고")?,
-            moan: fre(r"^(?!어+$)(?:[아어으음흠흐하허호오우에]+|m+h*m+|h+m+|(?:oh|ooh|ha|ho|uh|ah|wow)+)$")?,
-            wake_lead: fre(&format!(
+            moan: re(r"^(?!어+$)(?:[아어으음흠흐하허호오우에]+|m+h*m+|h+m+|(?:oh|ooh|ha|ho|uh|ah|wow)+)$")?,
+            wake_lead: re(&format!(
                 r"(?i)^\s*(?:(?:(?:야|{hey})[\s,]*)+{name}야?|{name}{hers}야?|{hey}[\s,]*{heard}야?|{heard}(?:야|(?=\s*[,!])|(?=[\s.]*$)))(?=\s|[,!.?]|$)[\s,!.?]*"
             ))?,
             spoken_head: re(r"(?m)[`*]+|^\s*(?:[-•]|#+)\s+")?,
             spoken_parens: re(r"\(\s*[,·/\s]*\)")?,
             spoken_space_punct: re(r"\s+([.,!?])")?,
-            unspeakable: unspeakable.iter().map(|p| fre(p)).collect::<Result<_, _>>()?,
+            unspeakable: unspeakable.iter().map(|p| re(p)).collect::<Result<_, _>>()?,
             number: re(r"\d[\d,]*(?:[십백천만억][\d,십백천만억]*)?|[영공일이삼사오육륙칠팔구십백천만억]+")?,
             count: re(&format!("(열|스물|서른|마흔|쉰)?({})", sorted_counts().join("|")))?,
             stop_full: re(r"^(?:나는|난|저는|전|오늘은|그럼)*이만(?:갈게|잘게|끊을게|들어갈게|가볼게)요?$")?,
@@ -218,16 +138,16 @@ impl Patterns {
     }
 }
 
-fn nth_re() -> Result<fancy_regex::Regex, String> {
-    fre(&format!(
+fn nth_re() -> Result<Re, String> {
+    re(&format!(
         r"^(?:응|네|그럼|나는|난)?({}){}",
         ["첫번째", "첫째", "1번", "일번", "두번째", "둘째", "2번", "세번째", "셋째", "3번", "삼번", "네번째", "넷째", "4번", "사번"]
             .join("|"),
         nth_end()
     ))
 }
-fn second_re() -> Result<fancy_regex::Regex, String> {
-    fre(&format!(r"^(?:응|네|그럼|나는|난)?이번(?=으로|$){}", nth_end()))
+fn second_re() -> Result<Re, String> {
+    re(&format!(r"^(?:응|네|그럼|나는|난)?이번(?=으로|$){}", nth_end()))
 }
 
 fn nth_end() -> &'static str {
@@ -259,6 +179,7 @@ fn sorted_counts() -> Vec<&'static str> {
     v.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
     v.into_iter().map(|(w, _)| w).collect()
 }
+
 const CONFUSIONS: &[(&str, &str)] = &[
     ("vellody", "velody"),
     ("vellodi", "velody"),
@@ -286,7 +207,7 @@ impl Patterns {
         if text.is_empty() {
             return String::new();
         }
-        let folded: String = text.nfc().collect::<String>().to_lowercase();
+        let folded: String = text::lower(&text::normalize("NFC", text).unwrap_or_else(|_| text.to_owned()));
         let mut compact: String =
             folded.chars().filter(|c| c.is_ascii_digit() || c.is_ascii_lowercase() || ('\u{ac00}'..='\u{d7a3}').contains(c)).collect();
         for (wrong, right) in CONFUSIONS {
@@ -298,7 +219,7 @@ impl Patterns {
     }
 
     pub fn called(&self, text: &str) -> bool {
-        self.call.is_match(&text.nfc().collect::<String>()).unwrap_or(false)
+        hit(&self.call, &text::normalize("NFC", text).unwrap_or_else(|_| text.to_owned()))
     }
     pub fn match_wake(&self, text: &str) -> bool {
         self.called(text)
@@ -311,30 +232,34 @@ impl Patterns {
                 return true;
             }
             if cs.get(i) == Some(&'지') {
-                let mut j = i + 1;
-                if cs.get(j).is_some_and(|c| py_space(*c)) {
-                    j += 1;
+                let mut j = i.saturating_add(1);
+                if cs.get(j).is_some_and(|c| text::is_space(*c)) {
+                    j = j.saturating_add(1);
                 }
                 if cs.get(j) == Some(&'마') || starts_at(cs, j, "말") {
                     return true;
                 }
             }
-            let c = cs[i];
-            if ",.!?".contains(c)
+            let Some(c) = cs.get(i) else { break };
+            if ",.!?".contains(*c)
                 || starts_at(cs, i, "줘")
                 || starts_at(cs, i, "주세요")
-                || (('\u{ac00}'..='\u{d7a3}').contains(&c) && starts_at(cs, i + 1, "고") && i + 2 < cs.len() && py_space(cs[i + 2]))
+                || (('\u{ac00}'..='\u{d7a3}').contains(c)
+                    && starts_at(cs, i.saturating_add(1), "고")
+                    && i.saturating_add(2) < cs.len()
+                    && text::is_space(at(cs, i.saturating_add(2))))
             {
                 break;
             }
-            i += 1;
+            i = i.saturating_add(1);
         }
         false
     }
 
     pub fn in_3d(&self, words: &str) -> bool {
-        let Some(m) = self.in_3d.find(words).ok().flatten() else { return false };
-        let end_char = byte_to_char(words, m.end());
+        let Ok(Some(m)) = self.in_3d.search(words) else { return false };
+        let Some((_, end_byte)) = m.byte_span(0) else { return false };
+        let end_char = words.get(..end_byte).unwrap_or("").chars().count();
         if self.not_3d_at(&chars(words), end_char) {
             return false;
         }
@@ -348,26 +273,26 @@ impl Patterns {
             return false;
         }
         let start_byte = words.char_indices().nth(start_char as usize).map(|(b, _)| b).unwrap_or(words.len());
-        self.takes_back.find_at(words, start_byte).is_some()
+        self.takes_back.search_at(words, start_byte).map(|m| m.is_some()).unwrap_or(false)
     }
 
     pub fn strip_wake(&self, text: &str) -> Option<String> {
-        let replaced = self.wake_lead.try_replacen(text, 1, "").unwrap_or_else(|_| text.into());
-        let rest = rstrip_py(replaced.trim_start_matches(|c| " ,!.?".contains(c))).to_owned();
-        if rest == strip_py(text) { None } else { Some(rest) }
+        let replaced = remove_first(&self.wake_lead, text);
+        let rest = text::rstrip(replaced.trim_start_matches(|c| " ,!.?".contains(c))).to_owned();
+        if rest == text::strip(text) { None } else { Some(rest) }
     }
 
     pub fn without_call(&self, text: &str) -> String {
-        if self.call_word.find(text).ok().flatten().is_none() {
-            return self.strip_wake(text).unwrap_or_else(|| strip_py(text).to_owned());
+        if !hit(&self.call_word, text) {
+            return self.strip_wake(text).unwrap_or_else(|| text::strip(text).to_owned());
         }
         let out = self
             .call_word
-            .try_replacen(text, 0, |caps: &fancy_regex::Captures<'_, str>| {
-                caps.get(1).map(|m| m.as_str()).filter(|s| !s.is_empty()).unwrap_or(" ").to_owned()
+            .sub_with(text, |m: &Match<'_>, _| {
+                Ok(m.group(1).map(|s| if s.is_empty() { " ".to_owned() } else { s.to_owned() }).unwrap_or_else(|| " ".to_owned()))
             })
-            .unwrap_or_else(|_| text.into());
-        let joined = join_py(&split_py(&out));
+            .unwrap_or_else(|_| text.to_owned());
+        let joined = text::split(&out).join(" ");
         let joined = joined.replace(" ,", ",");
         let joined = joined.trim_start_matches(|c| " ,;!?".contains(c)).to_owned();
         let joined = joined.replace(", ?", "?");
@@ -375,10 +300,10 @@ impl Patterns {
     }
 
     pub fn asks(&self, text: &str) -> bool {
-        rstrip_py(text).ends_with('?') || self.question_word.is_match(&self.normalize(text))
+        text::rstrip(text).ends_with('?') || hit(&self.question_word, &self.normalize(text))
     }
     pub fn requests(&self, text: &str) -> bool {
-        self.request.is_match(&self.normalize(text))
+        hit(&self.request, &self.normalize(text))
     }
     pub fn needs_checking(&self, text: &str) -> bool {
         self.asks(text) || self.requests(text)
@@ -386,44 +311,45 @@ impl Patterns {
 
     pub fn complete(&self, text: &str) -> Option<bool> {
         let n = self.normalize(&self.without_call(text));
-        if self.requests(text) || self.asks(text) || self.whole.is_match(&n) {
+        if self.requests(text) || self.asks(text) || hit(&self.whole, &n) {
             return Some(true);
         }
-        if self.maybe.is_match(&n) && !self.thing.is_match(&n) { None } else { Some(false) }
+        if hit(&self.maybe, &n) && !hit(&self.thing, &n) { None } else { Some(false) }
     }
 
     pub fn withdraws(&self, text: &str) -> bool {
-        self.withdraws.is_match(&self.normalize(text))
+        hit(&self.withdraws, &self.normalize(text))
     }
 
     pub fn without_fillers(&self, text: &str) -> String {
-        split_py(text).into_iter().filter(|w| !self.filler.is_match(w)).collect::<Vec<_>>().join(" ")
+        text::split(text).into_iter().filter(|w| !hit(&self.filler, w)).collect::<Vec<_>>().join(" ")
     }
 
     pub fn leans(&self, text: &str) -> bool {
-        self.leans.is_match(&self.normalize(text))
+        hit(&self.leans, &self.normalize(text))
     }
 
     pub fn nth_choice(&self, text: &str, numbered: bool) -> Option<i64> {
         let said = self.strip_address(&self.normalize(text));
-        if let Some(m) = self.nth.captures(&said).ok().flatten().and_then(|caps| caps.get(1)) {
-            let key = m.as_str();
+        if let Ok(matches) = self.nth.finditer(&said)
+            && let Some(m) = matches.first().and_then(|m| m.group(1))
+        {
             for (i, ways) in NTH.iter().enumerate() {
-                if ways.contains(&key) {
+                if ways.contains(&m) {
                     return Some(i as i64);
                 }
             }
         }
-        if numbered && self.second.is_match(&said).unwrap_or(false) { Some(1) } else { None }
+        if numbered && hit(&self.second, &said) { Some(1) } else { None }
     }
 
     pub fn is_hallucination(&self, text: &str) -> bool {
         let n = self.normalize(text);
-        let words: Vec<String> = split_py(text).iter().map(|w| self.normalize(w)).collect();
+        let words: Vec<String> = text::split(text).iter().map(|w| self.normalize(w)).collect();
         let digit_count = n.chars().filter(|c| c.is_numeric()).count();
         PHANTOMS.contains(&n.as_str())
-            || self.subtitle.is_match(&n)
-            || self.moan.is_match(&n).unwrap_or(false)
+            || hit(&self.subtitle, &n)
+            || hit(&self.moan, &n)
             || (words.len() > 2 && words.iter().collect::<BTreeSet<_>>().len() == 1)
             || (digit_count as f64) > (8f64).max(n.chars().count() as f64 * 0.7)
     }
@@ -444,8 +370,7 @@ impl Patterns {
     }
 
     pub fn strip_address(&self, n: &str) -> String {
-        let s = self.address_lead.replace(n, "").into_owned();
-        self.address_tail.try_replacen(&s, 0, "").map_or_else(|_| s.clone(), |replaced| replaced.into_owned())
+        remove_all(&self.address_tail, &remove_all(&self.address_lead, n))
     }
 
     fn strip_stop_prefix(&self, core: &str) -> String {
@@ -484,7 +409,7 @@ impl Patterns {
         if core.contains("이제됐어고마워") {
             return true;
         }
-        if self.stop_full.is_match(core) {
+        if hit(&self.stop_full, core) {
             return true;
         }
         if core == "잘자" || core.ends_with("잘자") {
@@ -529,33 +454,34 @@ pub fn split_after_punct(text: &str, punct: &str) -> Vec<String> {
     let mut start = 0usize;
     let mut i = 0usize;
     while i < cs.len() {
-        if punct.contains(cs[i]) && i + 1 < cs.len() && py_space(cs[i + 1]) {
-            let mut j = i + 1;
-            while j < cs.len() && py_space(cs[j]) {
-                j += 1;
+        if punct.contains(at(&cs, i)) && i.saturating_add(1) < cs.len() && text::is_space(at(&cs, i.saturating_add(1))) {
+            let mut j = i.saturating_add(1);
+            while j < cs.len() && text::is_space(at(&cs, j)) {
+                j = j.saturating_add(1);
             }
-            out.push(cs[start..i + 1].iter().collect());
+            out.push(cs.get(start..i.saturating_add(1)).unwrap_or(&[]).iter().collect());
             start = j;
             i = j;
         } else {
-            i += 1;
+            i = i.saturating_add(1);
         }
     }
-    out.push(cs[start..].iter().collect());
+    out.push(cs.get(start..).unwrap_or(&[]).iter().collect());
     out
 }
 
 impl Patterns {
     pub fn sentences(&self, text: &str) -> Vec<String> {
-        split_after_punct(strip_py(text), ".!?").into_iter().filter(|s| !s.is_empty()).collect()
+        split_after_punct(text::strip(text), ".!?").into_iter().filter(|s| !s.is_empty()).collect()
     }
 
     pub fn breaths(&self, text: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for clause in split_after_punct(strip_py(text), ".!?,") {
+        for clause in split_after_punct(text::strip(text), ".!?,") {
             if !out.is_empty()
                 && (out.last().map(|s| s.chars().count()).unwrap_or(0) < 12
-                    || (out.len() > 1 && out.last().map(|s| s.chars().count()).unwrap_or(0) + clause.chars().count() < BREATH))
+                    || (out.len() > 1
+                        && out.last().map(|s| s.chars().count()).unwrap_or(0).saturating_add(clause.chars().count()) < BREATH))
             {
                 if let Some(last) = out.last_mut() {
                     *last = format!("{last} {clause}");
@@ -567,17 +493,12 @@ impl Patterns {
         out
     }
 
-    fn so_far_prefix(&self, text: &str, end: i128) -> String {
-        let cs = chars(text);
-        let idx = if end + 1 < 0 { (cs.len() as i128 + end + 1).max(0) as usize } else { (end + 1).min(cs.len() as i128) as usize };
-        slice_chars(&cs, 0, idx)
-    }
     pub fn so_far(&self, text: &str, share: f64) -> String {
-        let end = round_half_even(text.chars().count() as f64 * share);
+        let end = num::round_half_even(text.chars().count() as f64 * share);
         if end >= text.chars().count() as i128 {
             return text.to_owned();
         }
-        let prefix = self.so_far_prefix(text, end);
+        let prefix = text::slice_chars(text, Some(0), Some(end.saturating_add(1) as i64));
         match prefix.rfind(' ') {
             Some(pos) => prefix[..pos].to_owned(),
             None => String::new(),
@@ -585,16 +506,16 @@ impl Patterns {
     }
 
     pub fn brief(&self, text: &str, limit: i64) -> String {
-        let joined = join_py(&split_py(text));
+        let joined = text::split(text).join(" ");
         let mut out = String::new();
         for sentence in self.sentences(&joined) {
-            if !out.is_empty() && out.chars().count() as i64 + sentence.chars().count() as i64 > limit {
+            if !out.is_empty() && (out.chars().count() as i64).saturating_add(sentence.chars().count() as i64) > limit {
                 break;
             }
             out.push_str(&sentence);
             out.push(' ');
         }
-        strip_py(&out).to_owned()
+        text::strip(&out).to_owned()
     }
 
     pub fn not_yet_said(&self, text: &str, before: &str) -> String {
@@ -611,57 +532,39 @@ impl Patterns {
     }
 }
 
-pub fn round_half_even(x: f64) -> i128 {
-    if !x.is_finite() {
-        return if x > 0.0 {
-            i128::MAX
-        } else if x < 0.0 {
-            i128::MIN
-        } else {
-            0
-        };
-    }
-    let floor = x.floor();
-    let diff = x - floor;
-    let rounded = if diff > 0.5 || (diff == 0.5 && floor % 2.0 != 0.0) { floor + 1.0 } else { floor };
-    rounded as i128
-}
-
 impl Patterns {
     pub fn spoken(&self, text: &str) -> String {
-        let mut text = self.spoken_head.replace_all(text, "").into_owned();
+        let mut text = remove_all(&self.spoken_head, text);
         for pattern in &self.unspeakable {
-            let input = std::mem::take(&mut text);
-            text = match pattern.try_replacen(&input, 0, "") {
-                Ok(replaced) => replaced.into_owned(),
-                Err(_) => input,
-            };
+            text = remove_all(pattern, &text);
         }
-        text = self.spoken_parens.replace_all(&text, "").into_owned();
-        let joined = join_py(&split_py(&text));
+        let text = remove_all(&self.spoken_parens, &text);
+        let joined = text::split(&text).join(" ");
         let joined = self.spoken_step4(&joined);
-        let joined = self.spoken_space_punct.replace_all(&joined, "$1").into_owned();
-        join_py(&split_py(&joined))
+        let joined =
+            self.spoken_space_punct.sub_with(&joined, |m: &Match<'_>, _| Ok(m.group(1).unwrap_or("").to_owned())).unwrap_or(joined);
+        text::split(&joined).join(" ")
     }
+
     fn spoken_step4(&self, text: &str) -> String {
         let cs = chars(text);
         let mut out: Vec<char> = Vec::new();
         let mut i = 0usize;
         while i < cs.len() {
-            if "·,/".contains(cs[i])
-                && (i == 0 || ".!?".contains(cs[i - 1]) || py_space(cs[i - 1]))
-                && i + 1 < cs.len()
-                && py_space(cs[i + 1])
+            if "·,/".contains(at(&cs, i))
+                && (i == 0 || ".!?".contains(at(&cs, i.saturating_sub(1))) || text::is_space(at(&cs, i.saturating_sub(1))))
+                && i.saturating_add(1) < cs.len()
+                && text::is_space(at(&cs, i.saturating_add(1)))
             {
                 out.push(' ');
-                let mut j = i + 1;
-                while j < cs.len() && py_space(cs[j]) {
-                    j += 1;
+                let mut j = i.saturating_add(1);
+                while j < cs.len() && text::is_space(at(&cs, j)) {
+                    j = j.saturating_add(1);
                 }
                 i = j;
             } else {
-                out.push(cs[i]);
-                i += 1;
+                out.push(at(&cs, i));
+                i = i.saturating_add(1);
             }
         }
         out.into_iter().collect()
@@ -670,7 +573,7 @@ impl Patterns {
 
 fn digit_of(c: char) -> Option<i128> {
     match c {
-        '0'..='9' => Some(c as i128 - '0' as i128),
+        '0'..='9' => Some((c as i128).saturating_sub('0' as i128)),
         '영' | '공' => Some(0),
         '일' => Some(1),
         '이' => Some(2),
@@ -700,71 +603,79 @@ pub fn value(digits: &str) -> i128 {
     let mut last: i128 = 0;
     for ch in digits.chars() {
         if let Some(d) = digit_of(ch) {
-            last = last * 10 + d;
+            last = last.saturating_mul(10).saturating_add(d);
         } else {
             let unit = unit_of(ch);
             if unit >= 10_000 {
-                total += (if part + last == 0 { 1 } else { part + last }) * unit;
+                total =
+                    total.saturating_add((if part.saturating_add(last) == 0 { 1 } else { part.saturating_add(last) }).saturating_mul(unit));
                 part = 0;
                 last = 0;
             } else if unit != 0 {
-                part += (if last == 0 { 1 } else { last }) * unit;
+                part = part.saturating_add((if last == 0 { 1 } else { last }).saturating_mul(unit));
                 last = 0;
             }
         }
     }
-    total + part + last
+    total.saturating_add(part).saturating_add(last)
 }
 
 impl Patterns {
     pub fn numbers_in(&self, text: &str) -> BTreeSet<i128> {
         let mut found: BTreeSet<i128> = BTreeSet::new();
-        let ways: Vec<String> = vec![text.to_owned(), split_py(text).join("")];
+        let ways: Vec<String> = vec![text.to_owned(), text::split(text).join("")];
+        let counts: Vec<(&str, i128)> = vec![
+            ("한", 1),
+            ("하나", 1),
+            ("두", 2),
+            ("둘", 2),
+            ("세", 3),
+            ("셋", 3),
+            ("네", 4),
+            ("넷", 4),
+            ("다섯", 5),
+            ("여섯", 6),
+            ("일곱", 7),
+            ("여덟", 8),
+            ("아홉", 9),
+            ("열", 10),
+            ("스물", 20),
+            ("스무", 20),
+            ("서른", 30),
+            ("마흔", 40),
+            ("쉰", 50),
+        ];
         for way in &ways {
-            for cap in self.number.captures_iter(way) {
-                let Some(m) = cap.get(0) else { continue };
-                let run = m.as_str();
-                let run_cs: Vec<char> = run.chars().collect();
-                if run_cs.last() == Some(&'일') && run_cs.len() > 1 {
-                    let before = &way[..m.start()];
-                    if strip_py(before).ends_with('월') {
-                        found.insert(value(&slice_chars(&run_cs, 0, run_cs.len() - 1)));
-                        continue;
+            if let Ok(matches) = self.number.finditer(way) {
+                for m in matches {
+                    let Some(run) = m.group(0) else { continue };
+                    let run_cs = chars(run);
+                    if run_cs.last() == Some(&'일') && run_cs.len() > 1 {
+                        let before = way.get(..m.byte_span(0).map(|(s, _)| s).unwrap_or(0)).unwrap_or("");
+                        if text::strip(before).ends_with('월') {
+                            found.insert(num_value(run, run_cs.len().saturating_sub(1)));
+                            continue;
+                        }
+                    }
+                    let last_is_iman = run_cs.len() > 1 && matches!(run_cs.last(), Some('이') | Some('만'));
+                    let start_end = run_cs.len().saturating_sub(if last_is_iman { 1 } else { 0 });
+                    for end in start_end..=run_cs.len() {
+                        found.insert(num_value(run, end));
                     }
                 }
-                let last_is_iman = run_cs.len() > 1 && matches!(run_cs.last(), Some('이') | Some('만'));
-                let start_end = run_cs.len() - if last_is_iman { 1 } else { 0 };
-                for end in start_end..=run_cs.len() {
-                    found.insert(value(&slice_chars(&run_cs, 0, end)));
-                }
             }
-            let counts: Vec<(&str, i128)> = vec![
-                ("한", 1),
-                ("하나", 1),
-                ("두", 2),
-                ("둘", 2),
-                ("세", 3),
-                ("셋", 3),
-                ("네", 4),
-                ("넷", 4),
-                ("다섯", 5),
-                ("여섯", 6),
-                ("일곱", 7),
-                ("여덟", 8),
-                ("아홉", 9),
-                ("열", 10),
-                ("스물", 20),
-                ("스무", 20),
-                ("서른", 30),
-                ("마흔", 40),
-                ("쉰", 50),
-            ];
-            for cap in self.count.captures_iter(way) {
-                let first = cap.get(1).map(|m| m.as_str()).unwrap_or("");
-                let second = cap.get(2).map(|m| m.as_str()).unwrap_or("");
-                let v = counts.iter().find(|(w, _)| *w == first).map(|(_, v)| *v).unwrap_or(0)
-                    + counts.iter().find(|(w, _)| *w == second).map(|(_, v)| *v).unwrap_or(0);
-                found.insert(v);
+            if let Ok(matches) = self.count.finditer(way) {
+                for m in matches {
+                    let first = m.group(1).unwrap_or("");
+                    let second = m.group(2).unwrap_or("");
+                    let v = counts
+                        .iter()
+                        .find(|(w, _)| *w == first)
+                        .map(|(_, v)| *v)
+                        .unwrap_or(0)
+                        .saturating_add(counts.iter().find(|(w, _)| *w == second).map(|(_, v)| *v).unwrap_or(0));
+                    found.insert(v);
+                }
             }
         }
         found
@@ -772,16 +683,16 @@ impl Patterns {
 
     pub fn misquotes(&self, said: &str, words: &str, pieces: bool) -> bool {
         let known = self.numbers_in(words);
-        // re.sub(r"(?<=[만억천])\s+(?=\d)", "", said) : remove space run between unit and digit
         let cleaned = clean_unit_space(said);
-        for cap in self.number.captures_iter(&cleaned) {
-            let Some(m) = cap.get(0) else { continue };
-            let run = m.as_str().to_owned();
+        let Ok(matches) = self.number.finditer(&cleaned) else { return false };
+        for m in matches {
+            let Some(run) = m.group(0) else { continue };
+            let run = run.to_owned();
             let mut read: BTreeSet<i128> = BTreeSet::new();
             read.insert(value(&run));
-            let run_cs: Vec<char> = run.chars().collect();
+            let run_cs = chars(&run);
             if run_cs.len() > 2 && matches!(run_cs.last(), Some('이') | Some('만')) {
-                read.insert(value(&slice_chars(&run_cs, 0, run_cs.len() - 1)));
+                read.insert(num_value(&run, run_cs.len().saturating_sub(1)));
             }
             let piece =
                 pieces && run_cs.len() == 2 && known.iter().any(|n| *n > 99 && format!("{n}").contains(&format!("{}", value(&run))));
@@ -794,23 +705,27 @@ impl Patterns {
     }
 }
 
+fn num_value(run: &str, end: usize) -> i128 {
+    value(&text::slice_chars(run, Some(0), Some(end as i64)))
+}
+
 fn clean_unit_space(said: &str) -> String {
     let cs = chars(said);
     let mut out: Vec<char> = Vec::new();
     let mut i = 0usize;
     while i < cs.len() {
-        if py_space(cs[i]) && i > 0 && "만억천".contains(cs[i - 1]) {
+        if text::is_space(at(&cs, i)) && i > 0 && "만억천".contains(at(&cs, i.saturating_sub(1))) {
             let mut j = i;
-            while j < cs.len() && py_space(cs[j]) {
-                j += 1;
+            while j < cs.len() && text::is_space(at(&cs, j)) {
+                j = j.saturating_add(1);
             }
-            if j < cs.len() && cs[j].is_ascii_digit() {
+            if j < cs.len() && cs.get(j).is_some_and(|c| c.is_ascii_digit()) {
                 i = j;
                 continue;
             }
         }
-        out.push(cs[i]);
-        i += 1;
+        out.push(at(&cs, i));
+        i = i.saturating_add(1);
     }
     out.into_iter().collect()
 }
