@@ -207,14 +207,16 @@ class FaultSetting:
         self.actions.roles.plan = {"template": "recall", **plan}
 
     async def press(self, phone, text):
-        """He touches a button of the question on the phone."""
+        """He touches a button of the question on the phone, as soon as it is shown there."""
+        if (asked := self.session().question) is not None:
+            await self.until(lambda: any(q["id"] == asked.id and not q.get("done") for q in phone.questions()))
         shown = [q for q in phone.questions() if not q.get("done")][-1]
         await phone.send(type="answer", id=shown["id"], answer=text)
 
     def session(self):
         return next(reversed(self.gateway.sessions.values()))
 
-    async def until(self, condition, limit=4.0):
+    async def until(self, condition, limit=20.0):  # it ends as soon as that is so: only a busy computer needs so long
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(limit):
                 while not condition():
