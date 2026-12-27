@@ -77,6 +77,10 @@ class VoiceController(
     private var signedIn: Pair<Map<String, String>, Long>? = null
     private val lastLevelUiAt = AtomicLong(0L)
 
+    /** When her last word came or her voice last sounded, whether it was heard or not. */
+    @Volatile
+    private var herAt = 0L
+
     private var listening = false
     private var songOn = false
     private var serviceFor: Pair<Boolean, Boolean>? = null
@@ -96,9 +100,10 @@ class VoiceController(
             connection = Connection.OFFLINE,
             needsPermission = !hasMicPermission(),
             powered = powered,
-            voiceMuted = prefs.getBoolean(KEY_VOICE_MUTED, false),
+            voiceMode = prefs.getString(KEY_VOICE_MODE, null).let { kept -> VoiceMode.entries.firstOrNull { it.name == kept } }
+                ?: VoiceMode.ALWAYS,
         )
-        audio.setVoiceMuted(_ui.value.voiceMuted)
+        audio.setVoiceMode(_ui.value.voiceMode)
 
         socket = linkFactory(
             VoiceLinkHooks(
@@ -132,6 +137,7 @@ class VoiceController(
             heSpeaks = { audio.heSpeaks && !heSings },
             onState = { musicState ->
                 if (!powered) return@MusicPlayer
+                audio.setOwnSound(musicState.playing || videoPlaying)
                 _ui.update { it.copy(music = musicState) }
                 (musicState.current != null).let { if (it != songOn) syncService(songOn = it) }
             },
@@ -142,6 +148,11 @@ class VoiceController(
             override fun onAudioInUse(now: AudioInUse) {
                 // What the phone really has now, told whenever an audio session starts or ends or its sound moves.
                 if (powered) socket.sendText(WireCodec.aecho(now))
+            }
+
+            override fun onHeardNow(heard: Boolean) {
+                val quiet = quietMs()
+                _ui.update { it.copy(heardNow = heard, words = if (heard) it.words else it.words.unheard(quiet)) }
             }
 
             override fun onCapture(samples: ShortArray) {
@@ -156,6 +167,7 @@ class VoiceController(
                 voiceWave: FloatArray,
             ) {
                 if (!powered) return
+                if (voiceLevel > SOUNDING) herAt = SystemClock.elapsedRealtime()
                 val now = SystemClock.elapsedRealtime()
                 val reset = micLevel == 0f && voiceLevel == 0f
                 val previous = lastLevelUiAt.get()
@@ -174,6 +186,9 @@ class VoiceController(
                 }
             }
         }
+
+        // Read only now that a change is told: a headset is looked for on a thread of its own.
+        _ui.update { it.copy(heardNow = audio.heardNow) }
 
         if (powered) start()
     }
@@ -206,6 +221,7 @@ class VoiceController(
         signedIn = null
         videoPlaying = false
         heSings = false
+        audio.setOwnSound(false)
         machine.onEvent(InteractionMachine.Event.Stop)
         machine.onEvent(InteractionMachine.Event.Disconnected)
         audio.setCaptureMode(CaptureMode.OFF)
@@ -216,7 +232,7 @@ class VoiceController(
         socket.sendText(WireCodec.setMode(Mode.IDLE, "power_off", false))
         socket.sendText("""{"type":"location","off":true}""")
         socket.disconnect()
-        _ui.value = UiState(settings = settings, powered = false, voiceMuted = _ui.value.voiceMuted)
+        _ui.value = UiState(settings = settings, powered = false, voiceMode = _ui.value.voiceMode, heardNow = audio.heardNow)
     }
 
     override fun onOrbTap() = changeMode(InteractionMachine.Event.OrbTap)
@@ -224,13 +240,17 @@ class VoiceController(
     override fun toggleMute() = askToBeHeard(InteractionMachine.Event.MuteToggle)
 
     @Synchronized
-    override fun toggleVoiceOutput() {
-        val muted = !_ui.value.voiceMuted
-        audio.setVoiceMuted(muted)
+    override fun nextVoiceMode() {
+        val mode = _ui.value.voiceMode.next()
+        prefs.edit().putString(KEY_VOICE_MODE, mode.name).apply()
+        _ui.update { it.copy(voiceMode = mode) }
+        audio.setVoiceMode(mode)
         musicPlayer.onVoiceLevel(audio.audibleVoiceLevel)
-        prefs.edit().putBoolean(KEY_VOICE_MUTED, muted).apply()
-        _ui.update { it.copy(voiceMuted = muted) }
     }
+
+    override fun putWordsAway() = _ui.update { it.copy(words = it.words.putAway()) }
+
+    private fun quietMs() = SystemClock.elapsedRealtime() - herAt
 
     override fun onHold() {
         main.removeCallbacks(letGo)
@@ -276,6 +296,7 @@ class VoiceController(
     override fun video(playing: Boolean) {
         if (!powered || playing == videoPlaying) return
         videoPlaying = playing
+        audio.setOwnSound(playing || _ui.value.music.playing)
         socket.sendText(WireCodec.video(playing))
     }
 
@@ -389,6 +410,7 @@ class VoiceController(
         if (!powered) return
         val granted = hasMicPermission()
         _ui.update { it.copy(needsPermission = !granted) }
+        audio.lookForHeadset() // without the Bluetooth permission none is known
         applyCapture()
         requestLocationAndSend()
     }
@@ -495,6 +517,11 @@ class VoiceController(
                 musicPlayer.onServerMusic(event.action, event.track, event.tracks)
             }
 
+            is ServerEvent.AssistantText -> {
+                val quiet = quietMs()
+                herAt = SystemClock.elapsedRealtime()
+                _ui.update { it.copy(words = it.words.said(event.delta, quiet, speaking = it.state == VoiceState.SPEAKING)) }
+            }
             is ServerEvent.UserText -> {
                 if (machine.mode == Mode.CONTINUOUS) musicPlayer.extendTurn(CONTINUOUS_TURN_MS)
                 _ui.update { it.after(event) }
@@ -655,7 +682,10 @@ class VoiceController(
         private const val KEY_KEEP_SCREEN = "keep_screen_on"
         private const val KEY_SHOW_CLOCK = "show_clock"
         private const val KEY_POWER = "powered"
-        private const val KEY_VOICE_MUTED = "voice_muted"
+        private const val KEY_VOICE_MODE = "voice_mode"
+
+        /** A voice level above this is her voice, not the silence she sends between words. */
+        private const val SOUNDING = 0.02f
         private const val LOCATION_INTERVAL_MS = 7 * 60_000L
         private const val LEVEL_UI_INTERVAL_MS = 33L
         private const val LAST_SOUND_MS = 250L

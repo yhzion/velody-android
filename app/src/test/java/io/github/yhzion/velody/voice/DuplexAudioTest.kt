@@ -129,13 +129,13 @@ class DuplexAudioTest {
         val events = VoiceTrackVolume.events
         events.clear()
         audio.switch(CaptureMode.FULL)
-        audio.setVoiceMuted(true)
+        audio.setVoiceMode(VoiceMode.MUTED)
         idle()
         assertEquals(listOf("gain=1.0", "play", "gain=0.0"), events)
         audio.switch(CaptureMode.OFF)
         events.clear()
         audio.switch(CaptureMode.FULL)
-        audio.setVoiceMuted(false)
+        audio.setVoiceMode(VoiceMode.ALWAYS)
         idle()
         assertEquals(listOf("gain=0.0", "play", "gain=1.0"), events)
     }
@@ -585,7 +585,7 @@ class DuplexAudioTest {
 
 /** Android 11: the mode listener exists since API 31 only; a conversation must still open there. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [30], application = android.app.Application::class, shadows = [ShadowEchoCanceler::class, ShadowAudioEffectSwitch::class]) // the app class registers a receiver that Android 11 wants a permission for
+@Config(sdk = [30], shadows = [ShadowEchoCanceler::class, ShadowAudioEffectSwitch::class])
 class DuplexAudioOnAndroid11Test {
     @Test
     fun aConversationOpensOnAndroid11() {

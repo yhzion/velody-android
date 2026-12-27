@@ -135,22 +135,29 @@ class VoiceControllerTest {
     private fun isService(intent: Intent?) = intent?.component?.className == VelodyService::class.java.name
 
     @Test
-    fun mutingHerVoiceSurvivesRestartWithoutChangingTheConversation() {
+    fun theVoiceModesFollowInOrderSurviveARestartAndChangeNothingElse() {
         goOnline()
         controller.toggleMute()
         idle()
+        assertEquals("the first start", VoiceMode.ALWAYS, controller.ui.value.voiceMode)
         val sent = link.sent.toList()
-        controller.toggleVoiceOutput()
+        controller.nextVoiceMode()
         idle()
-        assertTrue(controller.ui.value.voiceMuted)
+        assertEquals(VoiceMode.HEADSET, controller.ui.value.voiceMode)
+        assertFalse("no headset", controller.ui.value.heardNow)
+        controller.nextVoiceMode()
+        idle()
+        assertEquals(VoiceMode.MUTED, controller.ui.value.voiceMode)
         assertEquals(Mode.CONTINUOUS, controller.ui.value.mode)
         assertEquals(sent, link.sent.toList())
         controller.power(false)
         idle()
         val restarted = VoiceController(context) { FakeLink(it) }
-        assertTrue(restarted.ui.value.voiceMuted)
-        restarted.toggleVoiceOutput()
-        assertFalse(restarted.ui.value.voiceMuted)
+        assertEquals(VoiceMode.MUTED, restarted.ui.value.voiceMode)
+        assertFalse(restarted.ui.value.heardNow)
+        restarted.nextVoiceMode()
+        assertEquals(VoiceMode.ALWAYS, restarted.ui.value.voiceMode)
+        assertTrue(restarted.ui.value.heardNow)
     }
 
     @Test
@@ -660,12 +667,13 @@ class VoiceControllerTest {
         org.robolectric.util.ReflectionHelpers.setField(audio, "voiceLevel", 1f)
         pass(500)
         assertEquals(0.25f, song.leftVolume)
-        controller.toggleVoiceOutput()
+        controller.nextVoiceMode() // a headset only, and there is none
         idle()
         assertEquals(1f, song.leftVolume)
         pass(500)
         assertEquals(1f, song.leftVolume)
-        controller.toggleVoiceOutput()
+        controller.nextVoiceMode() // muted
+        controller.nextVoiceMode() // always
         idle()
         assertEquals(0.25f, song.leftVolume)
         controller.music("stop")

@@ -101,12 +101,14 @@ import io.github.yhzion.velody.ui.orb.Orb
 import io.github.yhzion.velody.voice.Connection
 import io.github.yhzion.velody.voice.Mode
 import io.github.yhzion.velody.voice.Question
+import io.github.yhzion.velody.voice.HerWords
 import io.github.yhzion.velody.voice.MusicState
 import io.github.yhzion.velody.voice.UiState
 import io.github.yhzion.velody.voice.UpdateNotice
 import io.github.yhzion.velody.voice.VoiceController
 import io.github.yhzion.velody.voice.VoiceControllerApi
 import io.github.yhzion.velody.voice.VoiceState
+import io.github.yhzion.velody.voice.VoiceMode
 import java.time.LocalDateTime
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -115,6 +117,10 @@ import kotlinx.coroutines.flow.map
 private val NIGHT = Color(0xFF05060A)
 private val NO_WAVE = FloatArray(0)
 private const val STANDBY_FADE_MS = 800
+private const val WORDS_AFTER_MS = 300L
+
+/** The same for both buttons, however much a label had to shrink: their circles stand side by side. */
+private val LABEL_HEIGHT = 16.dp
 
 @Composable
 fun VelodyRoot(
@@ -136,7 +142,8 @@ fun VelodyRoot(
     val update by controller.part { it.update }
     val online by controller.part { it.connection == Connection.ONLINE }
     val muted by controller.part { it.mode != Mode.CONTINUOUS }
-    val voiceMuted by controller.part { it.voiceMuted }
+    val voiceMode by controller.part { it.voiceMode }
+    val heardNow by controller.part { it.heardNow }
     val withMusic by controller.part { it.music.current != null }
     val question by controller.part { it.question }
     val signIn by controller.part { it.signIn }
@@ -166,9 +173,19 @@ fun VelodyRoot(
     val busy by controller.part {
         it.hearing || it.mode == Mode.TAP || it.state == VoiceState.THINKING || it.state == VoiceState.SPEAKING
     }
+    // Her words stand on the screen while she is not heard. A moment passes before they appear: where the phone plays
+    // her is known only once her voice is on its way.
+    val unheard by controller.part { !it.heardNow && !it.words.away && it.words.text.isNotEmpty() }
+    val wordsDue by produceState(false, unheard) {
+        value = false
+        if (unheard) {
+            delay(WORDS_AFTER_MS)
+            value = true
+        }
+    }
     val standby = rememberStandby(
         enabled = stage.ready && stage.idle && !stage.browsing && !showPermissionIntro && !showSettings && !withMusic &&
-            question == null && online && !needsPermission && update == null && !busy,
+            question == null && online && !needsPermission && update == null && !busy && !unheard,
     )
     LaunchedEffect(stage.page, stage.ready, standby.hidden) { stage.dimControls(standby.hidden) }
 
@@ -180,6 +197,7 @@ fun VelodyRoot(
         // While the microphone is muted, all of this is one button to talk, the mute button too: a short tap on it still
         // unmutes. What lies above keeps its touches.
         val held = if (muted && !stage.browsing && !showPermissionIntro && !showSettings) Modifier.holdToTalk(controller) else Modifier
+        val player = withMusic && stage.ready
         Box(Modifier.fillMaxSize().then(held)) {
             if (address != null) StageView(controller, address, stage, Modifier.fillMaxSize())
 
@@ -192,7 +210,6 @@ fun VelodyRoot(
                 }
             }
 
-            val player = withMusic && stage.ready
             // On, the microphone is always shown and can be muted at once.
             AnimatedVisibility(
                 visible = !standby.hidden || !muted,
@@ -214,14 +231,12 @@ fun VelodyRoot(
 
         AnimatedVisibility(
             visible = !standby.hidden || !muted,
-            modifier = Modifier.align(Alignment.BottomCenter).offset(
-                x = if (withMusic && stage.ready) 60.dp else 28.dp,
-                y = if (withMusic && stage.ready) (-33).dp else (-48).dp,
-            ),
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .then(if (player) Modifier.offset(x = 60.dp, y = (-33).dp) else Modifier.padding(bottom = 26.dp).offset(x = 26.dp)),
             enter = fadeIn(tween(0)),
             exit = fadeOut(tween(STANDBY_FADE_MS)),
         ) {
-            VoiceOutputButton(voiceMuted, !standby.hidden || !muted, controller::toggleVoiceOutput)
+            VoiceButton(voiceMode, heardNow, argbColor(stage.ink), player, !standby.hidden || !muted, controller::nextVoiceMode)
         }
 
         val battery = rememberBattery() // kept while the strip is hidden, or it would come back with a wrong one
@@ -239,6 +254,11 @@ fun VelodyRoot(
             )
         }
 
+        // Over the page and the two buttons' touches, under the settings. While he browses in the player the panel is his.
+        if (unheard && wordsDue && !stage.browsing && !showSettings && !showPermissionIntro) {
+            val speaking by controller.part { it.state == VoiceState.SPEAKING || it.voiceLevel > 0.02f }
+            WordsCard(controller, speaking, asked = question != null, player = withMusic && stage.ready, Modifier.fillMaxSize())
+        }
         HeldEdge(controller, Modifier.fillMaxSize())
 
         if (showPermissionIntro) {
@@ -258,7 +278,7 @@ fun VelodyRoot(
         if (showSettings) {
             // Without the levels, or the whole sheet would be composed anew thirty times a second while she speaks.
             val ui by controller.part {
-                it.copy(micLevel = 0f, voiceLevel = 0f, micWave = NO_WAVE, voiceWave = NO_WAVE, music = MusicState())
+                it.copy(micLevel = 0f, voiceLevel = 0f, micWave = NO_WAVE, voiceWave = NO_WAVE, music = MusicState(), words = HerWords())
             }
             val caster = (LocalActivity.current as? io.github.yhzion.velody.MainActivity)?.caster
             SettingsSheet(
@@ -280,7 +300,7 @@ fun VelodyRoot(
 }
 
 @Composable
-private fun <T> VoiceControllerApi.part(select: (UiState) -> T): State<T> =
+internal fun <T> VoiceControllerApi.part(select: (UiState) -> T): State<T> =
     remember(this) { ui.map(select).distinctUntilChanged() }.collectAsStateWithLifecycle(select(ui.value))
 
 @Composable
@@ -408,38 +428,83 @@ private fun Hud(
 @Composable
 private fun inkNow(ink: Color): State<Color> = animateColorAsState(ink, tween(1_400), label = "ink")
 
+/**
+ * The button of her voice: a speaker with waves, headphones, or a speaker struck out, so that the mode is told by the
+ * shape and not by a colour. The colour says that she is [heard] now. Outside the player its word stands below it, as the
+ * microphone's does.
+ */
 @Composable
-private fun VoiceOutputButton(muted: Boolean, active: Boolean, onToggle: () -> Unit) {
+internal fun VoiceButton(mode: VoiceMode, heard: Boolean, ink: Color, inPlayer: Boolean, active: Boolean, onNext: () -> Unit) {
     val speaker = remember {
         Path().apply {
             moveTo(2f, 9f); lineTo(6f, 9f); lineTo(12f, 4f)
             lineTo(12f, 20f); lineTo(6f, 15f); lineTo(2f, 15f); close()
         }
     }
-    Box(
-        Modifier.size(48.dp).clip(CircleShape).background(PILL)
-            .then(if (active) Modifier.toggleable(!muted, role = Role.Switch, onValueChange = { onToggle() }) else Modifier)
-            .semantics {
+    val labelColor by inkNow(ink)
+    val labelSize = with(LocalDensity.current) { minOf(11.sp.toDp(), 12.5.dp).toSp() }
+    val (word, told, next) = when (mode) {
+        VoiceMode.ALWAYS -> Triple("상시", "상시. 휴대폰에서도 들려요", "헤드셋만으로 바꾸기")
+        VoiceMode.HEADSET -> Triple(
+            "헤드셋만",
+            if (heard) "헤드셋만. 블루투스 헤드셋에서만 들려요" else "헤드셋만. 헤드셋이 연결되어 있지 않아서 지금은 글로 보여요",
+            "뮤트로 바꾸기",
+        )
+        VoiceMode.MUTED -> Triple("뮤트", "뮤트. 답을 글로 보여요", "상시로 바꾸기")
+    }
+    Column(
+        modifier = Modifier
+            .width(if (inPlayer) 48.dp else 52.dp)
+            .clip(if (inPlayer) CircleShape else RoundedCornerShape(16.dp))
+            .then(if (active) Modifier.clickable(onClickLabel = next, role = Role.Button, onClick = onNext) else Modifier)
+            .semantics(mergeDescendants = true) {
                 contentDescription = "벨로디 목소리"
-                stateDescription = if (muted) "꺼짐" else "켜짐"
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.size(24.dp)) {
-            val ink = if (muted) ON_PILL else Color(0xFF9CC2FF)
-            drawContext.canvas.save()
-            drawContext.canvas.scale(size.width / 24f, size.height / 24f)
-            drawPath(speaker, ink)
-            if (muted) {
-                drawLine(ink, Offset(16f, 9f), Offset(22f, 15f), 2f, StrokeCap.Round)
-                drawLine(ink, Offset(16f, 15f), Offset(22f, 9f), 2f, StrokeCap.Round)
-            } else {
-                for (radius in 5..9 step 4) {
-                    drawArc(ink, -48f, 96f, false, Offset(12f - radius, 12f - radius),
-                        Size(2f * radius, 2f * radius), style = Stroke(2f, cap = StrokeCap.Round))
-                }
+                stateDescription = told
             }
-            drawContext.canvas.restore()
+            .then(if (inPlayer) Modifier else Modifier.padding(vertical = 4.dp)),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = if (inPlayer) Modifier.size(48.dp).clip(CircleShape).background(PILL)
+            else Modifier.size(46.dp).clip(CircleShape).background(Color(0xFF11131A).copy(alpha = 0.66f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.size(24.dp)) {
+                val color = if (heard) Color(0xFF9CC2FF) else Color.White.copy(alpha = 0.86f)
+                drawContext.canvas.save()
+                drawContext.canvas.scale(size.width / 24f, size.height / 24f)
+                when (mode) {
+                    VoiceMode.ALWAYS -> {
+                        drawPath(speaker, color)
+                        for (radius in 5..9 step 4) {
+                            drawArc(color, -48f, 96f, false, Offset(12f - radius, 12f - radius),
+                                Size(2f * radius, 2f * radius), style = Stroke(2f, cap = StrokeCap.Round))
+                        }
+                    }
+                    VoiceMode.HEADSET -> {
+                        drawArc(color, 180f, 180f, false, Offset(4f, 4f), Size(16f, 16f), style = Stroke(2.2f))
+                        drawLine(color, Offset(4f, 12f), Offset(4f, 15f), 2.2f)
+                        drawLine(color, Offset(20f, 12f), Offset(20f, 15f), 2.2f)
+                        drawRoundRect(color, Offset(3f, 13f), Size(5f, 8f), CornerRadius(2f))
+                        drawRoundRect(color, Offset(16f, 13f), Size(5f, 8f), CornerRadius(2f))
+                    }
+                    VoiceMode.MUTED -> {
+                        drawPath(speaker, color)
+                        drawLine(color, Offset(16f, 9f), Offset(22f, 15f), 2f, StrokeCap.Round)
+                        drawLine(color, Offset(16f, 15f), Offset(22f, 9f), 2f, StrokeCap.Round)
+                    }
+                }
+                drawContext.canvas.restore()
+            }
+        }
+        if (!inPlayer) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                word,
+                color = labelColor.copy(alpha = 0.82f), autoSize = fitted(labelSize, 12.5.dp),
+                lineHeight = 1.25.em, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
+                modifier = Modifier.height(LABEL_HEIGHT),
+            )
         }
     }
 }
@@ -507,7 +572,8 @@ internal fun MuteButton(
             Text(
                 if (muted) "음소거" else "마이크 켜짐",
                 color = labelColor.copy(alpha = 0.82f), autoSize = fitted(labelSize, 12.5.dp),
-                fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
+                lineHeight = 1.25.em, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
+                modifier = Modifier.height(LABEL_HEIGHT),
             )
         }
     }
