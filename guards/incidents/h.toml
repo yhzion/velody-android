@@ -147,7 +147,7 @@ old = "    } else if (v === base && cues.size) giveWay();"
 new = "    } else if (v === base && false) giveWay();"
 
 [[incident]]
-fixed = "1.2.47"
+fixed = "1.2.48"
 says = "그 노래가 화면을 쓰느라 치우지 않았는데도"
 cause = "the clearing was left out for a song asked in the same breath, and the words the mind had written for it were still spoken"
 kind = "silent"
