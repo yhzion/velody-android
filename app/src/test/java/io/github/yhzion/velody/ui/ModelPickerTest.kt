@@ -52,6 +52,18 @@ class ModelPickerTest {
     }
 
     @Test
+    fun astraIsFoundInKoreanAndOnlyTheChosenProviderConfirmsIt() {
+        val other = ModelItem("opencode-console/gpt-6.3-astra", gpt.name, "OpenCode Console")
+        val before = catalog().copy(items = all + other)
+        val tokens = searchTokens("아스트라 6.3")
+        assertEquals(listOf(gpt, other), before.items.filter { item -> tokens.all { it in searchText(item) } })
+        val choice = ModelChoice(song, gpt, before)
+        val pending = before.ask()
+        assertTrue(!choice.settle(pending.answer(before.copy(current = mapOf(song.id to other.id))), online = true).accepted)
+        assertTrue(choice.settle(pending.answer(before.copy(current = mapOf(song.id to gpt.id))), online = true).accepted)
+    }
+
+    @Test
     fun resultsStayWhileASyllableIsBeingComposed() {
         for (typed in listOf("오ㅍ", "오퍼", "오펏", "오퍼스")) assertTrue(typed, opus in find(typed))
         for (typed in listOf("딥ㅅ", "딥시", "딥싴", "딥시크")) assertEquals(typed, listOf(deepseek), find(typed))
