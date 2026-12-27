@@ -1,0 +1,3 @@
+[{"test":"test_stage_crowd","direction":"stage-page/stage-to-page","type":"data","path":"/value/beats/downbeatPhase","reason":"test writes a data value {\"id\": \"abc\"} only, to see what a page that comes back is told (test_stage_crowd.py:61)"},
+{"test":"test_actions","direction":"phone/gateway-to-phone","type":"music","path":"/track","reason":"the queue's start is a bare play to a closed phone on purpose, read by its action alone (test_actions.py:1189)"},
+{"test":"test_actions","direction":"phone/gateway-to-phone","type":"music","path":"/tracks","reason":"the queue's start is a bare play to a closed phone on purpose (test_actions.py:1189)"}]

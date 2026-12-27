@@ -233,13 +233,13 @@ class DroppedPhoneTest(FaultCase):
         phone = await self.phone()
         session = self.session()
         with mock.patch.object(session, "send_json", mock.AsyncMock(return_value=False)):
-            await self.actions.send(session, protocol.msg("music", action="resume"))
+            await self.actions.send(session, protocol.msg("music", action="resume", track=None, tracks=[]))
         await phone.send(type="set_mode", mode="tap", reason="orb_hold")
         await self.until(lambda: session.mode == "tap")
         self.assertEqual(session.mode, "tap")
         await phone.drop()
         back = await self.phone()
-        await self.actions.send(self.session(), protocol.msg("music", action="pause"))
+        await self.actions.send(self.session(), protocol.msg("music", action="pause", track=None, tracks=[]))
         await self.until(lambda: any(m.get("action") == "pause" for m in back.events))
         self.assertEqual([m["action"] for m in back.events if m["type"] == "music"], ["pause"])
 
@@ -292,7 +292,7 @@ class DroppedPhoneTest(FaultCase):
         self.actions.music = Slow()
         self.mind(template="approve", action={"target": "pending"})
         phone = await self.phone()
-        tracks = [{"id": f"vid{i}", "title": f"곡{i}"} for i in range(3)]
+        tracks = [{"id": f"vid{i}", "title": f"곡{i}", "artist": "가", "duration_ms": 1000, "url": f"http://x/vid{i}.mp3"} for i in range(3)]
         self.actions.offer(self.session(), "action", question="틀까요?", buttons=[], tracks=tracks, again=answer.Question("틀까요?", [], []),
                            run=lambda phone: self.actions.play(phone, tracks, "겨울"))
         await self.session().unheard("응 틀어줘")
@@ -312,7 +312,9 @@ class DroppedPhoneTest(FaultCase):
         session = self.session()
         session.ws = SimpleNamespace(send=mock.AsyncMock(side_effect=ConnectionClosedError(None, None)))
         for name in ("vid1", "vid2"):
-            await self.actions.send(session, protocol.msg("music", action="queue", track={"id": name}, tracks=[{"id": name}]))
+            await self.actions.send(session, protocol.msg("music", action="queue",
+                                                          track={"id": name, "artist": "가", "title": "나", "duration_ms": 1000, "url": "http://x/a.mp3"},
+                                                          tracks=[{"id": name, "artist": "가", "title": "나", "duration_ms": 1000}]))
         self.assertFalse(session.closed)
         await phone.drop()
         back = await self.phone()
