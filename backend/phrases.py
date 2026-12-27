@@ -25,7 +25,12 @@ _CONFUSIONS = (
     ("hey", "헤이"),
 )
 
-IN_3D = re.compile(r"(?:3\s?d|[3삼]\s?차원|삼디|쓰리\s?디|입체)\s?(?:모델|모형|변환|만들|(?:적)?으?로(?![딩고봇]))", re.IGNORECASE)  # he wants to see the thing itself in 3D
+_IN_3D_RE = re.compile(r"(?:3\s?d|[3삼]\s?차원|삼디|쓰리\s?디|입체)\s?(?:모델|모형|변환|만들|(?:적)?으?로(?![딩고봇]))", re.IGNORECASE)
+_NOT_3D_RE = re.compile(r"(?:(?!줘|주세요|[가-힣]고\s)[^,.!?])*(?:지\s?(?:마|말)|말고)")  # not another part of the wish: "3D로 보여 주고 글자는 넣지 마" stays one
+_TAKES_BACK_RE = re.compile(  # nobody writes a comma for him, so one is not asked for
+    r"(?:줘요?|주세요)[\s,.!?]+(?:(?:아니\S*|근데|그냥|그건|이건|그거)[\s,.!?]+)*(?:하지\s?(?:마|말|않)|안\s?할|말고"
+    r"|(?:아니\S*|취소\S*|됐\S*|그만\S*|관[두둬]\S*|싫\S*)(?:\s+(?:줘|주세요|할게|할래|하자|해))?[\s,.!?]*$"
+    r"|(?:나중에|다음에|이따가?|있다가|내일|모레|주말에|다음\s?(?:주|달|번)에?)(?:[\s,.!?]+\S+){0,2}[\s,.!?]*$)")
 _NON_TEXT_RE = re.compile(r"[^0-9a-z가-힣]")
 _ADDRESS_LEAD_RE = re.compile(r"^(?:헤이|에이)?벨로디야?")
 _ADDRESS_TAIL_RE = re.compile(r"(?:벨로디야?|야)$")
@@ -39,6 +44,17 @@ _CALL_RE = re.compile(rf"(?:(?<![\uac00-\ud7a3a-z0-9])|(?<=헤이)|(?<=에이)|(
 
 _SESSION_INSTRUCTION_MARKERS = ("세션에", "탭에", "세션에게", "탭에게")
 _SESSION_SEND_VERBS = ("전해", "보내", "말해", "전달", "지시", "명령")
+
+
+def in_3d(words: str) -> bool:
+    """Whether he wants to see the thing itself in 3D."""
+    found = _IN_3D_RE.search(words)
+    return found is not None and not _NOT_3D_RE.match(words, found.end()) and not takes_back(words, found.end())
+
+
+def takes_back(words: str, since: int = 0) -> bool:
+    """Whether he takes a wish back or puts it off right after saying it: "…줘, 취소", "…줘 다음 주에 하자"."""
+    return _TAKES_BACK_RE.search(words, since) is not None
 
 
 def normalize(text: str) -> str:

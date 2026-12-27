@@ -1,0 +1,11 @@
+{
+  "type": "question",
+  "buttons": [
+    {
+      "answer": "Made up answer",
+      "label": "Made up"
+    }
+  ],
+  "id": "s-1",
+  "text": "Made up text."
+}

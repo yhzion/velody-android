@@ -1,0 +1,36 @@
+{
+  "type": "records",
+  "do": "list",
+  "records": [
+    {
+      "began": 1.5,
+      "device": "test-device",
+      "ended": 1.5,
+      "first": "Made up first line",
+      "hint": "Made up hint",
+      "id": "s-1",
+      "last": 1.5,
+      "said": 1,
+      "situation": "talk",
+      "summary": {
+        "details": [
+          {
+            "text": "Made up text.",
+            "topic": "Made up topic"
+          }
+        ],
+        "next": [
+          "made-up"
+        ],
+        "overview": "made-up",
+        "points": [
+          "made-up"
+        ],
+        "title": "Made Up Title"
+      },
+      "summed": 1,
+      "title": "Made Up Title"
+    }
+  ],
+  "value": "made-up-value"
+}

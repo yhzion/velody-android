@@ -1,0 +1,7 @@
+{
+  "type": "next",
+  "device": "test-phone",
+  "asks": [
+    "made up question"
+  ]
+}

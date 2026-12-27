@@ -1,0 +1,135 @@
+{
+  "type": "data",
+  "key": "music",
+  "value": {
+    "along": {
+      "calls": [
+        {
+          "end": 1.5,
+          "n": 1,
+          "t": 1.5,
+          "text": "Made up text."
+        }
+      ],
+      "from": 1.5,
+      "steps": [
+        {
+          "do": "back",
+          "t": 1.5
+        }
+      ],
+      "till": 1.5,
+      "turns": [
+        {
+          "chars": [
+            1
+          ],
+          "end": 1.5,
+          "k": 1,
+          "n": 1,
+          "t": 1.5
+        }
+      ],
+      "words": "made-up"
+    },
+    "artist": "Made Up Artist",
+    "beats": {
+      "bass": [
+        1.5
+      ],
+      "beats": [
+        1.5
+      ],
+      "downbeatPhase": 1,
+      "downbeats": [
+        1
+      ],
+      "duration": 1.5,
+      "energy": [
+        1.5
+      ],
+      "fps": 1,
+      "high": [
+        1.5
+      ],
+      "length_known": true,
+      "mid": [
+        1.5
+      ],
+      "onset": [
+        1.5
+      ],
+      "rms": [
+        1.5
+      ],
+      "sections": [
+        1.5
+      ],
+      "tempo": 1.5,
+      "vocal": [
+        1.5
+      ]
+    },
+    "cover": "made-up",
+    "duration": 1.5,
+    "id": "s-1",
+    "lyrics": [
+      {
+        "chars": [
+          1.5
+        ],
+        "end": 1.5,
+        "n": 1,
+        "t": 1.5,
+        "text": "Made up text."
+      }
+    ],
+    "radio": true,
+    "released": "made-up",
+    "taste": {
+      "acoustic": 1.5,
+      "dance": 1.5,
+      "electronic": 1.5,
+      "energy": [
+        1.5
+      ],
+      "from": "part",
+      "genre": [
+        [
+          "trot",
+          "0.7"
+        ]
+      ],
+      "mood": {
+        "arousal": 1.5,
+        "valence": 1.5,
+        "words": [
+          "made-up"
+        ]
+      },
+      "rap": 1.5,
+      "sections": [
+        {
+          "arousal": 1.5,
+          "dance": 1.5,
+          "end": 1.5,
+          "energy": 1.5,
+          "start": 1.5,
+          "valence": 1.5,
+          "voice": "female"
+        }
+      ],
+      "style": [
+        [
+          "enka",
+          0.52
+        ]
+      ],
+      "voice": "female"
+    },
+    "tempo": 1.5,
+    "title": "Made Up Title",
+    "troupe": "made-up",
+    "url": "https://example.invalid/song.mp3"
+  }
+}

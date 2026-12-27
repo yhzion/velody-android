@@ -1,0 +1,26 @@
+{
+  "type": "archive",
+  "do": "list",
+  "fresh": 1,
+  "talks": [
+    {
+      "at": 1.5,
+      "boss": "made-up",
+      "id": 1,
+      "velody": "made-up"
+    }
+  ],
+  "tasks": [
+    {
+      "at": 1.5,
+      "files": [
+        "made-up"
+      ],
+      "id": "s-1",
+      "order": "made-up",
+      "result": "made-up",
+      "state": "done"
+    }
+  ],
+  "value": "made-up-value"
+}

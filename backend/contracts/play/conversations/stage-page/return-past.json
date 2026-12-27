@@ -1,0 +1,21 @@
+{"guards": "A page that shows another moment is told the support state first, then the whole present screen under the numbers it had.", "line": "stage-page",
+ "links": {"gateway": {"line": "stage-control"}, "page": {"line": "stage-page", "query": {"device": "S ${run} 폰"}, "token": false}},
+ "steps": [
+  {"on": "page", "send": "hello"},
+  {"on": "page", "send": "count"},
+  {"on": "page", "expect": "locked"},
+  {"on": "gateway", "send": "support"},
+  {"on": "page", "expect": "shown support"},
+  {"on": "gateway", "send": "speech"},
+  {"on": "page", "expect": "moment", "save": {"moment": "id"}},
+  {"on": "page", "expect": "stream", "save": {"stream": "id"}},
+  {"on": "page", "all": "cue", "save": {"first": "seq"}, "may": [{"type": "stream", "state": "end"}]},
+  {"on": "page", "drop": true},
+  {"on": "page", "return": true},
+  {"on": "page", "send": "hello", "with": {"have": {"${stream}": "${first.max}"}, "moment": -1}},
+  {"on": "page", "send": "count"},
+  {"on": "page", "expect": "shown support"},
+  {"on": "page", "expect": "moment", "with": {"id": "${moment}"}},
+  {"on": "page", "all": "cue", "is": {"seq": "${first}"}, "may": [{"type": "stream"}]},
+  {"on": "page", "expect": "locked"}
+ ]}

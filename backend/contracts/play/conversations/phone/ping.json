@@ -1,0 +1,9 @@
+{"guards": "Every ping is answered once with its own t.", "line": "phone",
+ "steps": [
+  {"expect": "welcome"},
+  {"expect": "idle"},
+  {"send": "ping", "with": {"t": 5}},
+  {"expect": "pong", "with": {"t": 5}},
+  {"send": "ping", "with": {"t": 6}},
+  {"expect": "pong", "with": {"t": 6}}
+ ]}

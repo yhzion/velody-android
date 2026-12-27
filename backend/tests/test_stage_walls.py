@@ -193,7 +193,7 @@ class SessionTest(SessionCase):
             s = self.session(Page(gone=True))
             director.CONTROLS.add(Page(gone=True))
             t = time.monotonic()
-            await s.tell({"type": "facts"})
+            await s.tell({"type": "facts", "id": "w", "data": {}})
             await asyncio.wait_for(s.spawn(s.ask({"ask": "날씨", "data": {"t": 1}})), 5)
             return time.monotonic() - t
         with mock.patch.object(director, "LINE_S", 0.1):

@@ -1,0 +1,11 @@
+{
+  "type": "lesson",
+  "heard": 3,
+  "id": "lesson-1",
+  "steps": [
+    {
+      "n": 5,
+      "say": "made up"
+    }
+  ]
+}

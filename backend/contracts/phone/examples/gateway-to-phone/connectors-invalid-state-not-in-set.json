@@ -1,0 +1,28 @@
+{
+  "type": "connectors",
+  "items": [
+    {
+      "id": "company",
+      "name": "Test company",
+      "by": "Test provider",
+      "about": "Test about",
+      "state": "maybe",
+      "status": "Test status",
+      "note": "",
+      "read": "",
+      "account": "",
+      "trouble": "",
+      "connect": "Test connect",
+      "disconnect": "Test disconnect",
+      "again": "",
+      "share": "",
+      "reads": [
+        {
+          "id": "calendar",
+          "title": "Test calendar",
+          "on": true
+        }
+      ]
+    }
+  ]
+}
