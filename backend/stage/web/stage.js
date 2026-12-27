@@ -736,6 +736,8 @@ class Cue {
     this.wrap();
     // A cue whose only content is one drawing or one material is artwork: it fills its box instead of being text-fitted.
     this.isArt = !this.words.some((w) => w.parentElement === this.body) && this.body.children.length === 1 && this.body.firstElementChild.matches('svg, [data-material]');
+    this.backdrop = this.layer === 'back' && (this.isArt && this.body.firstElementChild.matches('[data-material^="pic-"]')
+      || this.body.matches(':has(> div:only-child > [data-material^="pic-"])'));
     this.root.classList.toggle('v-art', this.isArt);
     this.stretches = this.isArt && this.body.firstElementChild.getAttribute('preserveAspectRatio') === 'none';
     this.root.classList.toggle('v-lasting', this.stretches);
@@ -890,14 +892,17 @@ class Cue {
 
   layout() {
     const b = (this.box = this.laid = box(this.place, this.layer));
+    const world = b.full && this.backdrop;
+    this.root.classList.toggle('v-world', world);
+    if (world) this.body.style.zoom = '';
     if (this.stretches) this.root.style.translate = this.root.style.scale = '';
     const [ax, ay] = this.align;
     const [w, h] = b.full ? ['100%', '100%'] : [`${b.w}px`, `${b.h}px`]; // the screen is a fraction of a pixel larger than its size in whole ones
     Object.assign(this.root.style, { left: `${b.x}px`, top: `${b.y}px`, width: w, height: h, justifyContent: HALVES[ax] ?? 'center', alignItems: HALVES[ay] ?? 'center' });
     const body = this.body.style;
     body.textAlign = HALVES[ax] === 'flex-start' ? 'left' : HALVES[ax] === 'flex-end' ? 'right' : 'center';
-    if (!this.isArt && this.fit === 'none') body.fontSize = `${Math.round(Math.min(b.h, b.w) * 0.12)}px`;
-    else if (!this.isArt) this.fill(b, body);
+    if (!world && !this.isArt && this.fit === 'none') body.fontSize = `${Math.round(Math.min(b.h, b.w) * 0.12)}px`;
+    else if (!world && !this.isArt) this.fill(b, body);
     if (b.full) this.clear();
   }
 
@@ -2452,7 +2457,7 @@ function refold() {
   const k = Math.min(1, V.w / was.w, V.h / was.h);
   const [dx, dy] = [(V.w - was.w * k) / 2, (V.h - was.h * k) / 2];
   for (const c of [...cues.values()]) {
-    if (c.stream === 'rest' && (c.box.full || c.place.startsWith('perch '))) {
+    if ((c.box.full && (c.backdrop || c.stream === 'rest')) || (c.stream === 'rest' && c.place.startsWith('perch '))) {
       c.layout();
       continue;
     }
@@ -2471,9 +2476,9 @@ function refold() {
     if (v === base && resting() && v.placeExpr?.startsWith('perch ')) {
       const { x, y, r } = given(v.placeExpr);
       v.place(x, y, r, true);
-    } else if (v.placeExpr) seat(v);
+    } else if (v === base && cues.size) giveWay();
+    else if (v.placeExpr) seat(v);
     else if (v !== base) v.place(v.target.x * k + dx, v.target.y * k + dy, v.target.r * k);
-    else if (cues.size) giveWay();
     else base.place(...middle());
   }
   if (video) Object.assign(video.at, { x: video.at.x * k + dx, y: video.at.y * k + dy, w: video.at.w * k });
