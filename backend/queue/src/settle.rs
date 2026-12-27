@@ -4,9 +4,8 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -16,7 +15,7 @@ use serde_json::{Value, json};
 use tracing::warn;
 
 use crate::helpers;
-use crate::launch::{self, Step, attempt_folder};
+use crate::launch::{self, REVOKED, Step, attempt_folder};
 use crate::sched::Runner;
 use crate::stop;
 use crate::store::reads::{self, Unsettled};
@@ -24,11 +23,8 @@ use crate::store::table::{Exit, JsonText, Proposed, Receipt, ReceiptState, Repor
 use crate::store::{Error, Event, State};
 
 const CGROUPS: &str = "/sys/fs/cgroup";
-/// The fence's content: no invocation id reads so.
-const REVOKED: &str = "revoked";
 /// No record of ours comes near this; a longer one says nothing.
 const MAX_RECORD: u64 = 1 << 20;
-const O_NONBLOCK: i32 = 0o4000;
 
 /// What systemd says of a unit that answered.
 #[derive(Debug, PartialEq, Eq)]
@@ -41,8 +37,10 @@ pub(crate) enum Unit {
     Up,
 }
 
-/// The blocks of `systemctl show`. A unit without a whole block has not answered.
-fn read_shown(text: &str) -> HashMap<String, Unit> {
+/// The blocks of `systemctl show` for the units asked, each with its attempt folder. A unit
+/// without a whole block has not answered. 4.4: a loaded one that works in another folder
+/// is not ours, so for the attempt it is absent.
+fn read_shown(text: &str, ours: &[(&str, PathBuf)]) -> HashMap<String, Unit> {
     let block = |block: &str| {
         let line = |name: &str| {
             block
@@ -50,25 +48,32 @@ fn read_shown(text: &str) -> HashMap<String, Unit> {
                 .find_map(|l| l.strip_prefix(name)?.strip_prefix('='))
         };
         let id = line("Id")?;
+        let name = id.strip_suffix(".service").unwrap_or(id);
+        let (_, folder) = ours.iter().find(|(unit, _)| *unit == name)?;
         let unit = match (line("LoadState")?, line("ActiveState")?) {
             ("not-found", _) => Unit::Absent,
+            _ if Path::new(line("WorkingDirectory")?) != folder => {
+                warn!("{name} works in another folder: it is not ours and is left alone");
+                Unit::Absent
+            }
             (_, "inactive" | "failed") => Unit::Down {
                 cgroup: line("ControlGroup")?.to_owned(),
             },
             _ => Unit::Up,
         };
-        Some((id.strip_suffix(".service").unwrap_or(id).to_owned(), unit))
+        Some((name.to_owned(), unit))
     };
     text.split("\n\n").filter_map(block).collect()
 }
 
 /// One question for all the units named; no answer leaves all of them out.
-async fn show(units: &[&str]) -> HashMap<String, Unit> {
-    let mut args = vec!["show", "-p", "Id,LoadState,ActiveState,ControlGroup"];
-    args.extend(units);
+async fn show(ours: &[(&str, PathBuf)]) -> HashMap<String, Unit> {
+    let properties = "Id,LoadState,ActiveState,ControlGroup,WorkingDirectory";
+    let mut args = vec!["show", "-p", properties];
+    args.extend(ours.iter().map(|(unit, _)| *unit));
     let answer = stop::systemctl(&args).await;
     answer.map_or_else(HashMap::new, |text| {
-        read_shown(&String::from_utf8_lossy(&text))
+        read_shown(&String::from_utf8_lossy(&text), ours)
     })
 }
 
@@ -120,66 +125,96 @@ pub(crate) fn unit_stopped(shown: Option<&Unit>, earlier_boot: bool) -> bool {
 }
 
 /// The content of `claim`: `None` when there is none.
-fn claim_of(folder: &Path) -> io::Result<Option<String>> {
-    Ok(record(folder, "claim")?.map(|held| String::from_utf8_lossy(&held).trim().to_owned()))
+pub(crate) fn claim_of(folder: &Path) -> io::Result<Option<String>> {
+    let Some(held) = record(folder, "claim")? else {
+        return Ok(None);
+    };
+    // No claim of ours is empty: what reads so is no regular file of a sane size.
+    if held.is_empty() {
+        return Err(io::Error::other("claim is no regular file with a content"));
+    }
+    Ok(Some(String::from_utf8_lossy(&held).trim().to_owned()))
 }
 
 /// 4.2: the job folder's `revoked`, linked to `claim` without replacement. It only keeps a
 /// number from running; a run that was first keeps its claim.
 fn fence(home: &Path, job: &str, n: i64) -> io::Result<()> {
-    let work = home.join("work");
-    let job_folder = work.join(job);
-    let folder = job_folder.join(format!("a{n}"));
-    helpers::make_dir(&job_folder)?;
-    helpers::make_dir(&folder)?;
-    let marker = job_folder.join(REVOKED);
-    if !marker.try_exists()? {
-        helpers::publish(&job_folder, REVOKED, b"revoked\n")?;
-    }
-    match fs::hard_link(&marker, folder.join("claim")) {
+    let (job_folder, folder) = launch::make_folders(home, job, n)?;
+    match fs::hard_link(job_folder.join(REVOKED), folder.join("claim")) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
         _ => {}
     }
     helpers::sync_dir(&folder)?;
-    helpers::sync_dir(&job_folder)?;
-    helpers::sync_dir(&work)
+    launch::sync_above(home, &job_folder)
 }
 
-/// The claim that closes the number, fencing it first when no call for it is to come.
-/// `None`: open or not to be read, and nothing is asked of systemd yet.
-fn closed_claim(
+/// What closes the number of an attempt.
+#[derive(Debug, PartialEq, Eq)]
+enum Closed {
+    /// The fence holds the claim: the attempt never ran.
+    Fenced,
+    /// It ran; the run's claim, where it is known.
+    Ran(Option<String>),
+}
+
+/// 4.5 step 4: the job stands in `running`, or `systemd-run` said yes before it was
+/// cancelled. Either says that the attempt has run, its claim known or not.
+fn has_run(item: &Unsettled) -> bool {
+    item.state == State::Running || item.launched_at.is_some()
+}
+
+/// Closes the number, fencing it first when no call for it is to come. `held`: the claim in
+/// the database; `ran`: [`has_run`]. `None`: open or not to be read, and nothing is asked
+/// of systemd yet.
+fn close(
     home: &Path,
     job: &str,
     n: i64,
+    held: Option<String>,
+    ran: bool,
     open: bool,
     flight: Option<bool>,
-) -> io::Result<Option<String>> {
-    let folder = home.join("work").join(job).join(format!("a{n}"));
+) -> io::Result<Option<Closed>> {
+    // An attempt that has run is never fenced, whatever became of its folder.
+    if held.is_some() {
+        return Ok(Some(Closed::Ran(held)));
+    }
+    let folder = attempt_folder(home, job, n);
+    if ran {
+        // A claim that cannot be read stays unknown; the launch has said so in the log.
+        return Ok(Some(Closed::Ran(claim_of(&folder).unwrap_or_default())));
+    }
     match launch::found(&folder, open, flight) {
         Step::Launch | Step::Leave => return Ok(None),
         Step::Fence => fence(home, job, n)?,
         Step::Settle => {}
     }
-    claim_of(&folder)
+    Ok(claim_of(&folder)?.map(|claim| match claim.as_str() {
+        REVOKED => Closed::Fenced,
+        _ => Closed::Ran(Some(claim)),
+    }))
 }
 
 /// A record of the folder. `None` when there is none; what is no file of a sane size reads
-/// as empty, which no record is. Any other failure is an error: unreadable is not missing.
+/// as empty, which no record is. Any other failure, a link among them, is an error:
+/// unreadable is not missing.
 fn record(folder: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
-    let mut options = OpenOptions::new();
-    let file = match options
-        .read(true)
-        .custom_flags(O_NONBLOCK)
-        .open(folder.join(name))
-    {
+    let file = match helpers::open_record(&folder.join(name)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         file => file?,
     };
     let mut content = Vec::new();
-    if file.metadata()?.is_file() {
+    if let Some(file) = file {
         file.take(MAX_RECORD + 1).read_to_end(&mut content)?;
     }
     if content.len() as u64 > MAX_RECORD {
+        // 8.2: the job's id and the attempt's number, no path.
+        let job = folder
+            .parent()
+            .and_then(Path::file_name)
+            .unwrap_or_default();
+        let attempt = folder.file_name().unwrap_or_default();
+        warn!("{job:?} {attempt:?}: {name} is over 1 MiB and is not read");
         content.clear();
     }
     Ok(Some(content))
@@ -264,7 +299,8 @@ fn meaning(exit: &Exit) -> Meaning<'_> {
         (_, "exited", "75") => Retry(Code::RetryLater),
         ("success", "exited", "0") => Done,
         ("signal", "killed", s) if !s.is_empty() && s.bytes().all(name) => Retry(Code::Killed(s)),
-        ("core-dump", "dumped", _) => Retry(Code::Coredump),
+        // Without code and status when `ExecStartPre` crashed.
+        ("core-dump", ..) => Retry(Code::Coredump),
         ("timeout", ..) => Retry(Code::Timeout),
         ("success", "killed", "TERM" | "HUP" | "INT" | "PIPE" | "KILL") => Retry(Code::Stopped),
         ("exit-code", "exited", s) => s.parse().map_or(Unusable, |s| Fatal(Code::Exit(s))),
@@ -328,9 +364,13 @@ fn classify(case: Case, revoked: bool, records: Records) -> Event {
     let meaning = records.exit.as_ref().map_or(Meaning::Unusable, meaning);
     let own = records.code.map(Code::Worker);
     let code = |named: Code| Some(own.unwrap_or(named).to_string());
-    if !matches!(meaning, Meaning::Unusable) {
-        report.exit = records.exit.clone();
-    }
+    // 4.3: what the attempt left stays on it, whatever its end means. 8.1: of a strict one
+    // only the marker is a result; its text stays on tmpfs.
+    report.exit = records.exit.clone();
+    report.result = records
+        .result
+        .filter(|r| r.is_object() && (!case.strict || *r == json!({"location": "tmpfs"})))
+        .map(|r| JsonText(r.to_string()));
     if let Some((number, keyed)) = case.effect {
         // A decisive receipt comes before the exit record.
         match records.receipt.filter(|r| r.n == number) {
@@ -389,27 +429,18 @@ fn classify(case: Case, revoked: bool, records: Records) -> Event {
                 report.code = code(Code::BadProposal);
                 Event::ExitFatal(report)
             }
-            None => match records.result {
-                // 8.1: a strict result is the marker; its text stays on tmpfs.
-                Some(result)
-                    if result.is_object()
-                        && (!case.strict || result == json!({"location": "tmpfs"})) =>
-                {
-                    report.result = Some(JsonText(result.to_string()));
-                    Event::ExitOk(report)
-                }
-                _ => {
-                    report.code = code(Code::NoResult);
-                    Event::ExitFatal(report)
-                }
-            },
+            None if report.result.is_some() => Event::ExitOk(report),
+            None => {
+                report.code = code(Code::NoResult);
+                Event::ExitFatal(report)
+            }
         },
     }
 }
 
 /// Reads the records and commits what they say; a record that cannot be read commits nothing.
 async fn commit(run: &Arc<Runner>, item: &Unsettled, revoked: bool) {
-    let folder = attempt_folder(&run.settings, &item.job, item.n);
+    let folder = attempt_folder(&run.settings.home, &item.job, item.n);
     let records = match tokio::task::spawn_blocking(move || read_records(&folder)).await {
         Ok(Ok(records)) => records,
         Ok(Err(e)) => return warn!("{} a{}: a record cannot be read: {e}", item.job, item.n),
@@ -421,19 +452,22 @@ async fn commit(run: &Arc<Runner>, item: &Unsettled, revoked: bool) {
         strict: item.strict,
         effect: item.effect_n.map(|n| (n, item.keyed == Some(1))),
     };
-    let exit = records.exit.clone();
-    let mut answer = run.raise(&item.job, classify(case, revoked, records));
-    // The store checks a proposal's numbers, hashes and receivers.
-    if let Err(Error::Refused("bad_proposal")) = answer {
-        answer = run.raise(
-            &item.job,
-            Event::ExitFatal(Report {
-                attempt: item.n,
-                exit,
-                code: Some(Code::BadProposal.to_string()),
-                ..Report::default()
-            }),
-        );
+    let event = classify(case, revoked, records);
+    // The store checks a proposal's numbers, hashes and receivers; a refused one keeps
+    // what the attempt left.
+    let refused = match &event {
+        Event::ExitProposal(r) => Some(Report {
+            attempt: r.attempt,
+            exit: r.exit.clone(),
+            result: r.result.clone(),
+            code: Some(Code::BadProposal.to_string()),
+            ..Report::default()
+        }),
+        _ => None,
+    };
+    let mut answer = run.raise(&item.job, event);
+    if let (Err(Error::Refused("bad_proposal")), Some(report)) = (&answer, refused) {
+        answer = run.raise(&item.job, Event::ExitFatal(report));
     }
     match answer {
         // The slot is free and the job may be queued again: the next pass looks.
@@ -450,53 +484,62 @@ pub(crate) async fn settle(run: &Arc<Runner>, items: &[Unsettled]) -> HashMap<St
         .iter()
         .map(|i| {
             let open = launch::open(run, i);
-            (i.job.clone(), i.n, open, run.flight(&i.job, i.n))
+            let (held, flight) = (i.claim.clone(), run.flight(&i.job, i.n));
+            (i.job.clone(), i.n, held, has_run(i), open, flight)
         })
         .collect();
     let home = run.settings.home.clone();
     let closing = tokio::task::spawn_blocking(move || {
-        let claim = |(job, n, open, flight): &(String, i64, bool, Option<bool>)| {
-            closed_claim(&home, job, *n, *open, *flight)
-                .inspect_err(|e| warn!("{job} a{n}: claim or fence: {e}"))
-                .unwrap_or_default()
-        };
-        found.iter().map(claim).collect::<Vec<_>>()
+        found
+            .into_iter()
+            .map(|(job, n, held, ran, open, flight)| {
+                close(&home, &job, n, held, ran, open, flight)
+                    .inspect_err(|e| warn!("{job} a{n}: claim or fence: {e}"))
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
     });
-    let claims = match closing.await {
-        Ok(claims) => claims,
+    let closed = match closing.await {
+        Ok(closed) => closed,
         Err(e) => {
             warn!("fencing failed: {e}");
             return HashMap::new();
         }
     };
-    let asked: Vec<&str> = items
+    let asked: Vec<(&str, PathBuf)> = items
         .iter()
-        .zip(&claims)
-        .filter(|(i, claim)| claim.is_some() || i.state == State::Cancelling)
+        .zip(&closed)
+        .filter(|(i, closed)| closed.is_some() || i.state == State::Cancelling)
         .filter(|(i, _)| i.boot_id == run.boot_id)
-        .map(|(i, _)| i.unit.as_str())
+        .map(|(i, _)| {
+            let folder = attempt_folder(&run.settings.home, &i.job, i.n);
+            (i.unit.as_str(), folder)
+        })
         .collect();
     let shown = if asked.is_empty() {
         HashMap::new()
     } else {
         show(&asked).await
     };
-    for (item, claim) in items.iter().zip(claims) {
-        let Some(claim) = claim else {
+    for (item, closed) in items.iter().zip(closed) {
+        let Some(closed) = closed else {
             continue;
         };
-        let revoked = claim == REVOKED;
+        let fenced = closed == Closed::Fenced;
         // (b) A run holds the number: it is `running` if still `starting`; never a stop.
-        if !revoked && item.claim.as_ref() != Some(&claim) {
+        if let Closed::Ran(Some(claim)) = closed
+            && item.claim.as_ref() != Some(&claim)
+        {
             let observed = Event::LaunchOk {
                 attempt: item.n,
                 claim: Some(claim),
+                answered: false,
             };
             run.report(&item.job, observed);
         }
         // (c) Without the proof of the stop the slot stays.
         if unit_stopped(shown.get(&item.unit), item.boot_id != run.boot_id) {
-            commit(run, item, revoked).await;
+            commit(run, item, fenced).await;
         }
     }
     shown
@@ -504,13 +547,20 @@ pub(crate) async fn settle(run: &Arc<Runner>, items: &[Unsettled]) -> HashMap<St
 
 /// The `a<n>` folders of the strict jobs on tmpfs.
 fn tmp_folders(runtime: &Path) -> Vec<(String, i64, PathBuf)> {
-    let entries = |folder: &Path| fs::read_dir(folder).into_iter().flatten().flatten();
+    // The type is the entry's own: a link is no folder, and nothing is reached through one.
+    let folders = |folder: &Path| {
+        let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+        entries.filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+    };
     let mut found = Vec::new();
-    for job in entries(runtime) {
+    if !fs::symlink_metadata(runtime).is_ok_and(|md| md.is_dir()) {
+        return found;
+    }
+    for job in folders(runtime) {
         let Ok(name) = job.file_name().into_string() else {
             continue;
         };
-        for attempt in entries(&job.path()) {
+        for attempt in folders(&job.path()) {
             let number = attempt.file_name().into_string().ok();
             if let Some(n) = number.and_then(|a| a.strip_prefix('a')?.parse().ok()) {
                 found.push((name.clone(), n, attempt.path()));
@@ -527,7 +577,7 @@ pub(crate) async fn sweep_tmp(run: &Arc<Runner>) {
     let Ok(mut found) = tokio::task::spawn_blocking(move || tmp_folders(&runtime)).await else {
         return;
     };
-    found.retain(|(job, n, _)| run.read(|conn| reads::open(conn, job, *n)) == Some(false));
+    found.retain(|(job, n, _)| run.with_logged(|conn| reads::open(conn, job, *n)) == Some(false));
     if found.is_empty() {
         return;
     }
@@ -596,8 +646,11 @@ mod tests {
         assert!(!stopped(Some(&Unit::Up), false, |_| Some(false)));
         assert!(!stopped(None, false, |_| Some(false)));
         assert!(stopped(None, true, |_| None));
+        let ours = [("a", PathBuf::from("/a")), ("b", PathBuf::from("/b"))];
         let shown = read_shown(
-            "Id=a.service\nLoadState=loaded\nActiveState=deactivating\n\nId=b.service\n",
+            "Id=a.service\nLoadState=loaded\nActiveState=deactivating\nWorkingDirectory=/a\n\n\
+             Id=b.service\n",
+            &ours,
         );
         assert_eq!(shown.get("a"), Some(&Unit::Up));
         assert_eq!(shown.get("b"), None);
@@ -718,5 +771,147 @@ mod tests {
         // A receipt of another effect answers nothing.
         let other = receipt(2, ReceiptState::Applied);
         assert_eq!(name(effect(false, false), other), "effect_unknown");
+    }
+
+    #[test]
+    fn what_an_attempt_left_stays_on_it_whatever_its_end() {
+        let left = |exit| Records {
+            result: Some(json!({"text": "made up"})),
+            ..ran(exit)
+        };
+        let evidence = |case, records| match classify(case, false, records) {
+            Event::ExitRetryable(r) | Event::AttemptLost(r) => {
+                (r.result.map(|r| r.0), r.exit.and_then(|e| e.result))
+            }
+            other => panic!("{other:?}"),
+        };
+        let text = Some(r#"{"text":"made up"}"#.to_owned());
+        let later = left(exit("exit-code", "exited", "75"));
+        assert_eq!(
+            evidence(WORK, later),
+            (text.clone(), Some("exit-code".into()))
+        );
+        // A record the table does not know is kept as read.
+        let unknown = left(exit("resources", "", ""));
+        assert_eq!(evidence(WORK, unknown), (text, Some("resources".into())));
+        let strict = Case {
+            strict: true,
+            ..WORK
+        };
+        let later = left(exit("exit-code", "exited", "75"));
+        assert_eq!(evidence(strict, later).0, None);
+    }
+
+    #[test]
+    fn a_core_dump_needs_no_code() {
+        let record = Exit {
+            result: Some("core-dump".into()),
+            code: None,
+            status: None,
+        };
+        let found = told(classify(WORK, false, ran(record)));
+        assert_eq!(found, ("exit_retryable", Some("coredump".into())));
+    }
+
+    #[test]
+    fn a_claim_in_the_database_is_never_fenced_and_a_gone_folder_is_lost() {
+        let home = helpers::test_folder("held");
+        let held = Some("inv-made-up".to_owned());
+        let claim = close(&home, "q", 1, held.clone(), false, false, None).unwrap();
+        assert_eq!(claim, Some(Closed::Ran(held)));
+        assert!(
+            !home.join("work").exists(),
+            "nothing is made, nothing fenced"
+        );
+        let records = read_records(&attempt_folder(&home, "q", 1)).unwrap();
+        let found = told(classify(WORK, false, records));
+        assert_eq!(found, ("attempt_lost", Some("lost".into())));
+        // Without it the number is closed by the fence.
+        let claim = close(&home, "q", 1, None, false, false, None).unwrap();
+        assert_eq!(claim, Some(Closed::Fenced));
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_running_attempt_is_never_fenced_though_its_claim_is_unknown() {
+        let item = |state, launched_at: Option<&str>| Unsettled {
+            job: "q".into(),
+            n: 1,
+            state,
+            strict: false,
+            unit: "vqt-q-a1".into(),
+            boot_id: "boot".into(),
+            claim: None,
+            launched_at: launched_at.map(Into::into),
+            effect_n: None,
+            keyed: None,
+            cancel_at: None,
+            stop_sent_at: None,
+            stop_escalated_at: None,
+        };
+        assert!(has_run(&item(State::Running, None)));
+        // A cancellation that follows does not undo it.
+        let answered = Some("2026-01-01T00:00:00Z");
+        assert!(has_run(&item(State::Cancelling, answered)));
+        assert!(!has_run(&item(State::Cancelling, None)));
+        assert!(!has_run(&item(State::Starting, None)));
+        let home = helpers::test_folder("running");
+        let closed = close(&home, "q", 1, None, true, false, None).unwrap();
+        assert_eq!(closed, Some(Closed::Ran(None)));
+        assert!(!home.join("work").exists(), "nothing is fenced");
+        let records = read_records(&attempt_folder(&home, "q", 1)).unwrap();
+        let found = told(classify(WORK, false, records));
+        assert_eq!(found, ("attempt_lost", Some("lost".into())));
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_unit_that_works_elsewhere_is_absent() {
+        let ours = [
+            ("a", PathBuf::from("/q/work/j/a1")),
+            ("b", PathBuf::from("/q/work/j/a2")),
+        ];
+        let shown = read_shown(
+            "Id=a.service\nLoadState=loaded\nActiveState=active\nWorkingDirectory=/elsewhere\n\n\
+             Id=b.service\nLoadState=loaded\nActiveState=active\nWorkingDirectory=/q//work/j/a2\n",
+            &ours,
+        );
+        assert_eq!(shown.get("a"), Some(&Unit::Absent));
+        assert_eq!(shown.get("b"), Some(&Unit::Up));
+    }
+
+    #[test]
+    fn a_link_is_no_record_no_claim_and_no_tmp_folder() {
+        use std::os::unix::fs::symlink;
+        let top = helpers::test_folder("links");
+        let folder = top.join("a1");
+        fs::create_dir(&folder).unwrap();
+        let claim = folder.join("claim");
+        symlink(top.join("nowhere"), &claim).unwrap();
+        assert_eq!(launch::found(&folder, true, None), Step::Settle);
+        assert!(claim_of(&folder).is_err(), "unreadable, not open");
+        fs::remove_file(&claim).unwrap();
+        fs::create_dir(&claim).unwrap();
+        assert!(claim_of(&folder).is_err(), "no regular file");
+
+        fs::write(
+            top.join("forged"),
+            r#"{"result":"success","code":"exited","status":"0"}"#,
+        )
+        .unwrap();
+        symlink(top.join("forged"), folder.join("exit.json")).unwrap();
+        assert!(read_records(&folder).is_err());
+
+        let runtime = top.join("runtime");
+        fs::create_dir_all(runtime.join("own")).unwrap();
+        fs::create_dir_all(top.join("victim").join("a1")).unwrap();
+        symlink(top.join("victim"), runtime.join("linked")).unwrap();
+        symlink(top.join("victim"), runtime.join("own").join("a2")).unwrap();
+        assert!(tmp_folders(&runtime).is_empty());
+        symlink(&runtime, top.join("runtime-link")).unwrap();
+        fs::create_dir(runtime.join("own").join("a3")).unwrap();
+        assert_eq!(tmp_folders(&runtime).len(), 1);
+        assert!(tmp_folders(&top.join("runtime-link")).is_empty());
+        fs::remove_dir_all(&top).unwrap();
     }
 }

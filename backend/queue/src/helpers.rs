@@ -3,14 +3,16 @@
 
 use std::env;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 
 use crate::config::TestConfig;
+use crate::db::O_NOFOLLOW;
 
-/// The service's socket in its runtime folder (4.6).
+/// The service's socket in its runtime folder (4.6). Named for `disk_full`, it carries the
+/// `exit` wake too.
 pub const SOCKET: &str = "disk-full.sock";
 /// The unit's environment names that folder by this.
 pub const RUNTIME_VAR: &str = "VELODY_QUEUE_RUNTIME_DIR";
@@ -20,10 +22,26 @@ pub fn sync_dir(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
-/// The folder and what is missing above it, 0700.
+/// The folder and what is missing above it, 0700. A link in its place is an error.
 pub fn make_dir(path: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+    if !fs::symlink_metadata(path)?.is_dir() {
+        let why = "a link stands where a folder of ours belongs";
+        return Err(io::Error::new(io::ErrorKind::NotADirectory, why));
+    }
     fs::set_permissions(path, Permissions::from_mode(0o700))
+}
+
+/// Opens the file at `path` itself for reading. A link is an error. `None`: what is there
+/// is no regular file, and it is not opened (a FIFO would hold the reader).
+pub(crate) fn open_record(path: &Path) -> io::Result<Option<File>> {
+    let kind = fs::symlink_metadata(path)?.file_type();
+    if !kind.is_file() && !kind.is_symlink() {
+        return Ok(None);
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).custom_flags(O_NOFOLLOW);
+    options.open(path).map(Some)
 }
 
 /// A new, empty file, 0600; fails when the name is taken.
@@ -58,15 +76,16 @@ fn link_new(candidate: &Path, folder: &Path, name: &str) -> io::Result<bool> {
 }
 
 /// `.part`, fsync, publish without replacement, fsync the folder (4.2). A `.part` that a
-/// sudden end left is dropped first; no two writers of one name run at once.
-pub fn publish(folder: &Path, name: &str, data: &[u8]) -> io::Result<()> {
+/// sudden end left is dropped first; no two writers of one name run at once. False: the
+/// name was taken, and what holds it stands.
+pub fn publish(folder: &Path, name: &str, data: &[u8]) -> io::Result<bool> {
     let part = folder.join(format!("{name}.part"));
     match fs::remove_file(&part) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
     write_new(&part, data)?;
-    link_new(&part, folder, name).map(drop)
+    link_new(&part, folder, name)
 }
 
 /// A datagram to the service. It never blocks the helper: without a service, or with its
@@ -90,15 +109,22 @@ fn claim(folder: &Path, invocation: &str) -> io::Result<bool> {
     link_new(&candidate, folder, "claim")
 }
 
-/// `exit.json` for the invocation that holds `claim`, and only once.
+/// `exit.json` for the invocation that holds `claim`, and only once. An error: the record
+/// could not be published.
 fn exit_record(folder: &Path, invocation: &str) -> io::Result<()> {
-    match fs::read(folder.join("claim")) {
-        Ok(held) if held == invocation.as_bytes() => {}
-        Ok(_) => return Ok(()),
+    let claim = match open_record(&folder.join("claim")) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
+        claim => claim?.ok_or_else(|| io::Error::other("claim is no regular file"))?,
+    };
+    let mut held = Vec::new();
+    // One byte more than ours tells a longer claim from it.
+    claim
+        .take(invocation.len() as u64 + 1)
+        .read_to_end(&mut held)?;
+    if held != invocation.as_bytes() {
+        return Ok(());
     }
-    if folder.join("exit.json").try_exists()? {
+    if fs::symlink_metadata(folder.join("exit.json")).is_ok_and(|md| md.is_file()) {
         return Ok(());
     }
     let field = |name: &str| serde_json::to_string(&env::var(name).ok());
@@ -109,7 +135,10 @@ fn exit_record(folder: &Path, invocation: &str) -> io::Result<()> {
         field("EXIT_CODE")?,
         field("EXIT_STATUS")?
     );
-    publish(folder, "exit.json", record.as_bytes())?;
+    if !publish(folder, "exit.json", record.as_bytes())? {
+        let why = "exit.json is taken by what is no record";
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, why));
+    }
     say(b"exit");
     Ok(())
 }
@@ -155,5 +184,115 @@ pub fn run(mode: &str, folder: &Path) -> i32 {
             eprintln!("{mode}: {e}");
             1
         }
+    }
+}
+
+/// A fresh, empty folder of a unit test.
+#[cfg(test)]
+pub(crate) fn test_folder(tag: &str) -> PathBuf {
+    let folder = env::temp_dir().join(format!("velody-queue-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    fn read(folder: &Path, name: &str) -> String {
+        fs::read_to_string(folder.join(name)).unwrap()
+    }
+
+    fn names(folder: &Path) -> Vec<String> {
+        let entries = fs::read_dir(folder).unwrap().map(Result::unwrap);
+        let mut names: Vec<_> = entries
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_first_claim_holds_the_number() {
+        let folder = test_folder("claim");
+        assert!(claim(&folder, "inv-a").unwrap());
+        assert!(!claim(&folder, "inv-b").unwrap());
+        assert_eq!(read(&folder, "claim"), "inv-a");
+        assert_eq!(names(&folder), ["claim"], "no candidate stays");
+        fs::remove_file(folder.join("claim")).unwrap();
+        symlink(folder.join("nowhere"), folder.join("claim")).unwrap();
+        assert!(!claim(&folder, "inv-a").unwrap(), "a link takes the name");
+        assert!(!folder.join("nowhere").exists());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_name_that_is_taken_keeps_what_holds_it() {
+        let folder = test_folder("publish");
+        assert!(publish(&folder, "r", b"first").unwrap());
+        assert!(!publish(&folder, "r", b"second").unwrap());
+        assert_eq!(read(&folder, "r"), "first");
+        let candidate = folder.join("cand");
+        write_new(&candidate, b"third").unwrap();
+        assert!(!link_new(&candidate, &folder, "r").unwrap());
+        write_new(&candidate, b"third").unwrap();
+        assert!(link_new(&candidate, &folder, "s").unwrap());
+        assert_eq!(read(&folder, "s"), "third");
+        assert_eq!(names(&folder), ["r", "s"]);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_exit_is_recorded_for_the_holder_and_once() {
+        let folder = test_folder("record");
+        exit_record(&folder, "inv-a").unwrap();
+        claim(&folder, "inv-a").unwrap();
+        exit_record(&folder, "inv-b").unwrap();
+        exit_record(&folder, "inv-").unwrap();
+        assert_eq!(
+            names(&folder),
+            ["claim"],
+            "nothing for no and another claim"
+        );
+        exit_record(&folder, "inv-a").unwrap();
+        assert!(read(&folder, "exit.json").starts_with(r#"{"result": "#));
+        fs::write(folder.join("exit.json"), "first").unwrap();
+        exit_record(&folder, "inv-a").unwrap();
+        assert_eq!(read(&folder, "exit.json"), "first");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn an_exit_record_that_cannot_be_published_is_told() {
+        let folder = test_folder("unreadable");
+        let claim_path = folder.join("claim");
+        fs::create_dir(&claim_path).unwrap();
+        assert!(exit_record(&folder, "inv-a").is_err(), "no regular file");
+        fs::remove_dir(&claim_path).unwrap();
+        fs::write(folder.join("held"), "inv-a").unwrap();
+        symlink(folder.join("held"), &claim_path).unwrap();
+        assert!(exit_record(&folder, "inv-a").is_err(), "a link");
+        fs::remove_file(&claim_path).unwrap();
+        claim(&folder, "inv-a").unwrap();
+        symlink(folder.join("nowhere"), folder.join("exit.json")).unwrap();
+        assert!(exit_record(&folder, "inv-a").is_err(), "the name is taken");
+        assert!(!folder.join("nowhere").exists());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_folder_of_ours_is_no_link() {
+        let top = test_folder("folder");
+        let target = top.join("target");
+        fs::create_dir(&target).unwrap();
+        fs::set_permissions(&target, Permissions::from_mode(0o755)).unwrap();
+        symlink(&target, top.join("link")).unwrap();
+        assert!(make_dir(&top.join("link")).is_err());
+        let mode = fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755, "what it links to is not touched");
+        fs::remove_dir_all(&top).unwrap();
     }
 }

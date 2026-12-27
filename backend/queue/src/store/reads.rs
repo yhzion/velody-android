@@ -133,6 +133,7 @@ pub struct Unsettled {
     pub unit: String,
     pub boot_id: String,
     pub claim: Option<String>,
+    pub launched_at: Option<String>,
     pub effect_n: Option<i64>,
     pub keyed: Option<i64>,
     pub cancel_at: Option<String>,
@@ -142,7 +143,8 @@ pub struct Unsettled {
 
 pub fn unsettled(conn: &Connection) -> Result<Vec<Unsettled>, Error> {
     let sql = "SELECT j.id AS job, a.n, j.state, j.strict, a.unit, a.boot_id, a.claim,
-        a.effect_n, e.keyed, j.cancel_at, j.stop_sent_at, j.stop_escalated_at FROM jobs j
+        a.launched_at, a.effect_n, e.keyed, j.cancel_at, j.stop_sent_at, j.stop_escalated_at
+        FROM jobs j
         JOIN attempts a ON a.job = j.id AND a.n = j.current_attempt
         LEFT JOIN effects e ON e.job = a.job AND e.n = a.effect_n
         WHERE j.state IN ('starting', 'running', 'cancelling') AND a.outcome IS NULL
@@ -220,7 +222,7 @@ pub fn retries_due(conn: &Connection, now: &str) -> Result<Vec<String>, Error> {
 }
 
 /// Some stored time is pending: a retry or an escalation.
-pub fn timed(conn: &Connection) -> Result<bool, Error> {
+pub fn awaits_time(conn: &Connection) -> Result<bool, Error> {
     let sql = "SELECT 1 FROM jobs WHERE state IN ('retry_wait', 'cancelling')";
     Ok(conn.prepare(sql)?.exists([])?)
 }

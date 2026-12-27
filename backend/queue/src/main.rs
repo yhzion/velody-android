@@ -59,7 +59,7 @@ fn install_signals(stopping: Arc<AtomicBool>, shutdown: Arc<Notify>) -> Result<(
 }
 
 /// `velody-queue claim|exit-record <folder>` is a helper of a unit (4.2): no runtime, no
-/// configuration of the service, no database.
+/// database, and of the configuration only a test's (`VELODY_QUEUE_TEST_CONFIG`).
 fn main() {
     let mut args = std::env::args_os().skip(1);
     if let Some(mode) = args.next()

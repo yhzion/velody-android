@@ -37,25 +37,16 @@ pub(crate) async fn systemctl(args: &[&str]) -> Option<Vec<u8>> {
     None
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Action {
-    Stop,
-    Kill,
-}
-
-/// What the loaded, not yet stopped unit of a `cancelling` attempt is due. `overdue` is the
-/// time one escalation period ago: the kill follows the accepted stop (or the cancel, if
-/// none was accepted), then the last kill, by that much.
-fn action(item: &Unsettled, overdue: &str) -> Option<Action> {
-    let sent = item.stop_sent_at.as_ref();
-    let last = item.stop_escalated_at.as_ref().or(sent);
+/// Whether the kill is due in this pass, after the stop it asked, if it asked one: until a
+/// stop is accepted every pass asks first. `accepted`: this pass's was taken, so its period
+/// begins. `overdue` is the time one escalation period ago: the kill follows the accepted
+/// stop (the cancel while none is accepted), then the last kill, by that much.
+fn kill_due(item: &Unsettled, accepted: bool, overdue: &str) -> bool {
+    let last = item.stop_escalated_at.as_ref();
+    let last = last.max(item.stop_sent_at.as_ref());
     let last = last.or(item.cancel_at.as_ref());
     // Stored times are whole seconds: strictly earlier is never too soon.
-    if last.is_some_and(|at| at.as_str() < overdue) {
-        Some(Action::Kill)
-    } else {
-        sent.is_none().then_some(Action::Stop)
-    }
+    !accepted && last.is_some_and(|at| at.as_str() < overdue)
 }
 
 pub(crate) async fn carry_out(
@@ -71,23 +62,21 @@ pub(crate) async fn carry_out(
         if matches!(unit, None | Some(Unit::Absent)) || unit_stopped(unit, false) {
             continue;
         }
-        match action(item, &overdue) {
-            // Accepted means queued: a plain `stop` would return only when the unit has
-            // stopped, and no escalation could follow.
-            Some(Action::Stop) => {
-                let stop = ["--no-block", "stop", &item.unit];
-                if systemctl(&stop).await.is_some() {
-                    run.report(&item.job, Event::StopSent {});
-                }
+        // Accepted means queued: a plain `stop` would return only when the unit has
+        // stopped, and no escalation could follow.
+        let mut accepted = false;
+        if item.stop_sent_at.is_none() {
+            let stop = ["--no-block", "stop", &item.unit];
+            accepted = systemctl(&stop).await.is_some();
+            if accepted {
+                run.report(&item.job, Event::StopSent {});
             }
-            // Committed first; a kill that fails is followed by the next one.
-            Some(Action::Kill) => {
-                if run.report(&item.job, Event::StopOverdue {}).is_none() {
-                    continue;
-                }
-                systemctl(&["kill", "-s", "KILL", "--kill-who=all", &item.unit]).await;
-            }
-            None => {}
+        }
+        // Committed first; a kill that fails is followed by the next one.
+        if kill_due(item, accepted, &overdue)
+            && run.report(&item.job, Event::StopOverdue {}).is_some()
+        {
+            systemctl(&["kill", "-s", "KILL", "--kill-who=all", &item.unit]).await;
         }
     }
 }
@@ -105,6 +94,7 @@ mod tests {
             unit: "vqt-q-a1".into(),
             boot_id: "boot".into(),
             claim: None,
+            launched_at: None,
             effect_n: None,
             keyed: None,
             cancel_at: Some("2026-01-01T00:00:00Z".into()),
@@ -114,16 +104,21 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_once_then_a_kill_every_period() {
+    fn a_kill_follows_by_a_period_and_never_the_stop_of_its_pass() {
         let early = "2026-01-01T00:00:00Z";
         let sent = Some("2026-01-01T00:00:10Z");
         let later = "2026-01-01T00:00:11Z";
-        assert_eq!(action(&cancelling(None, None), early), Some(Action::Stop));
-        assert_eq!(action(&cancelling(sent, None), early), None);
-        assert_eq!(action(&cancelling(sent, None), later), Some(Action::Kill));
-        // Never accepted: the period runs from the cancel.
-        assert_eq!(action(&cancelling(None, None), later), Some(Action::Kill));
+        // Never accepted: the period runs from the cancel, and this pass has asked.
+        assert!(!kill_due(&cancelling(None, None), false, early));
+        assert!(kill_due(&cancelling(None, None), false, later));
+        // Accepted just now, however old the cancellation.
+        assert!(!kill_due(&cancelling(None, None), true, later));
+        assert!(!kill_due(&cancelling(sent, None), false, early));
+        assert!(kill_due(&cancelling(sent, None), false, later));
         let killed = cancelling(sent, Some("2026-01-01T00:00:40Z"));
-        assert_eq!(action(&killed, later), None);
+        assert!(!kill_due(&killed, false, later));
+        // A stop accepted after a kill starts the period again.
+        let accepted_late = cancelling(Some("2026-01-01T00:00:50Z"), Some(early));
+        assert!(!kill_due(&accepted_late, false, later));
     }
 }

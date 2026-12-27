@@ -199,6 +199,9 @@ pub enum Event {
     LaunchOk {
         attempt: i64,
         claim: Option<String>,
+        /// `systemd-run` said yes. Only the launching task knows it; no argument says it.
+        #[serde(skip)]
+        answered: bool,
     },
     LaunchUnconfirmed {
         #[allow(dead_code)] // named by the plan; nothing is written for it

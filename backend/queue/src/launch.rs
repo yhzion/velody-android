@@ -4,6 +4,7 @@
 
 use std::env;
 use std::ffi::OsStr;
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -16,8 +17,12 @@ use tracing::warn;
 use crate::config::Settings;
 use crate::helpers;
 use crate::sched::{Flight, Runner};
+use crate::settle;
 use crate::store::reads::{self, Dispatch, Unsettled};
 use crate::store::{Event, State};
+
+/// The job folder's marker; also its content, which no invocation id reads so.
+pub(crate) const REVOKED: &str = "revoked";
 
 /// What a pass does with an attempt without an outcome (4.5 steps 3 and 4a).
 #[derive(Debug, PartialEq, Eq)]
@@ -43,9 +48,13 @@ fn next_step(open: bool, claimed: bool, marked: bool, flight: Option<bool>) -> S
     }
 }
 
-/// [`next_step`] of what the folder shows; a file we cannot look at counts as there.
+/// [`next_step`] of what the folder shows. Anything at a name counts, a dangling link too,
+/// and so does a name we cannot look at.
 pub(crate) fn found(folder: &Path, open: bool, flight: Option<bool>) -> Step {
-    let there = |name| !matches!(folder.join(name).try_exists(), Ok(false));
+    let there = |name| {
+        let looked = fs::symlink_metadata(folder.join(name));
+        !matches!(looked, Err(e) if e.kind() == io::ErrorKind::NotFound)
+    };
     next_step(open, there("claim"), there("launching"), flight)
 }
 
@@ -57,7 +66,7 @@ pub(crate) fn open(run: &Runner, item: &Unsettled) -> bool {
 /// 4.5 step 3: the committed dispatches no task has had are launched.
 pub(crate) fn finish(run: &Arc<Runner>, items: &[Unsettled]) {
     for item in items.iter().filter(|item| open(run, item)) {
-        let folder = attempt_folder(&run.settings, &item.job, item.n);
+        let folder = attempt_folder(&run.settings.home, &item.job, item.n);
         if found(&folder, true, run.flight(&item.job, item.n)) == Step::Launch {
             begin(run, &item.job, item.n);
         }
@@ -70,11 +79,33 @@ pub(crate) fn begin(run: &Arc<Runner>, job: &str, n: i64) {
     }
 }
 
-pub(crate) fn attempt_folder(settings: &Settings, job: &str, n: i64) -> PathBuf {
-    let mut folder = settings.home.join("work");
+pub(crate) fn attempt_folder(home: &Path, job: &str, n: i64) -> PathBuf {
+    let mut folder = home.join("work");
     folder.push(job);
     folder.push(format!("a{n}"));
     folder
+}
+
+/// `work/`, the job folder and the attempt's, 0700, and in the job folder `revoked` (4.1
+/// step 2, 4.5 step 4a). Returns the job folder and the attempt folder.
+pub(crate) fn make_folders(home: &Path, job: &str, n: i64) -> io::Result<(PathBuf, PathBuf)> {
+    let folder = attempt_folder(home, job, n);
+    let work = home.join("work");
+    let job_folder = work.join(job);
+    for dir in [&work, &job_folder, &folder] {
+        helpers::make_dir(dir)?;
+    }
+    if !job_folder.join(REVOKED).try_exists()? {
+        helpers::publish(&job_folder, REVOKED, b"revoked\n")?;
+    }
+    Ok((job_folder, folder))
+}
+
+/// Makes the entries down to the job folder durable: its own, `work/`'s and the home's.
+pub(crate) fn sync_above(home: &Path, job_folder: &Path) -> io::Result<()> {
+    helpers::sync_dir(job_folder)?;
+    helpers::sync_dir(&home.join("work"))?;
+    helpers::sync_dir(home)
 }
 
 struct Prepared {
@@ -97,19 +128,15 @@ fn prepare(settings: &Settings, job: &str, n: i64, order: Dispatch) -> io::Resul
         .filter(|file| file.is_file())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no worker for the kind"))?;
 
-    let folder = attempt_folder(settings, job, n);
-    let work = settings.home.join("work");
-    let job_folder = work.join(job);
-    helpers::make_dir(&job_folder)?;
-    helpers::make_dir(&folder)?;
-    helpers::publish(&job_folder, "revoked", b"revoked\n")?;
+    let (job_folder, folder) = make_folders(&settings.home, job, n)?;
 
     let (tmp, payload, result) = if order.strict {
         let runtime = settings.runtime.join(job);
         let attempt = runtime.join(format!("a{n}"));
         let tmp = attempt.join("tmp");
         let (payload, result) = (runtime.join("payload"), runtime.join("result"));
-        for dir in [&runtime, &attempt, &tmp, &payload, &result] {
+        let root = &settings.runtime;
+        for dir in [root, &runtime, &attempt, &tmp, &payload, &result] {
             helpers::make_dir(dir)?;
         }
         (tmp, payload, Some(result))
@@ -132,8 +159,7 @@ fn prepare(settings: &Settings, job: &str, n: i64, order: Dispatch) -> io::Resul
         });
     }
     helpers::publish(&folder, "order.json", text.to_string().as_bytes())?;
-    helpers::sync_dir(&job_folder)?;
-    helpers::sync_dir(&work)?;
+    sync_above(&settings.home, &job_folder)?;
     Ok(Prepared {
         folder,
         tmp,
@@ -203,7 +229,7 @@ fn unit_command(settings: &Settings, unit: &Prepared) -> Command {
 
 /// Takes the flight with it: whatever ends this task hands the attempt to the settle.
 async fn launch(run: Arc<Runner>, _flight: Flight, job: String, n: i64) {
-    let Some(order) = run.read(|conn| reads::dispatch(conn, &job, n)) else {
+    let Some(order) = run.with_logged(|conn| reads::dispatch(conn, &job, n)) else {
         return;
     };
     let prepared = {
@@ -219,7 +245,7 @@ async fn launch(run: Arc<Runner>, _flight: Flight, job: String, n: i64) {
     // The mark's name is made while the lock is held: a cancellation committed before it
     // is seen here, one committed after it finds a mark. The fsync follows without the lock.
     let name = prepared.folder.join("launching");
-    let marked = run.read(|conn| {
+    let marked = run.with_logged(|conn| {
         let wanted = reads::starting(conn, &job, n)?;
         Ok(wanted.then(|| helpers::create_private(&name)))
     });
@@ -246,16 +272,27 @@ async fn launch(run: Arc<Runner>, _flight: Flight, job: String, n: i64) {
     let mut call = unit_command(&run.settings, &prepared);
     let answer = tokio::time::timeout(run.settings.times.launch_limit, call.status()).await;
     let event = match answer {
-        Ok(Ok(status)) if status.success() => Event::LaunchOk {
-            attempt: n,
-            claim: None,
-        },
+        Ok(Ok(status)) if status.success() => answered(&prepared.folder, &job, n),
         other => {
             warn!("{job} a{n}: systemd-run did not say yes: {other:?}");
             Event::LaunchUnconfirmed { attempt: n }
         }
     };
     run.report(&job, event);
+}
+
+/// The event of `systemd-run`'s yes. It answers 0 only after `ExecStartPre`, so the claim
+/// is there to be committed with it; `launch_ok` all the same when it cannot be read.
+fn answered(folder: &Path, job: &str, n: i64) -> Event {
+    let claim = settle::claim_of(folder);
+    if !matches!(claim, Ok(Some(_))) {
+        warn!("{job} a{n}: systemd-run said yes, and no claim can be read: {claim:?}");
+    }
+    Event::LaunchOk {
+        attempt: n,
+        claim: claim.ok().flatten(),
+        answered: true,
+    }
 }
 
 #[cfg(test)]
@@ -272,5 +309,22 @@ mod tests {
         assert_eq!(step(true, false, false, Some(false)), Step::Fence);
         assert_eq!(step(true, false, true, Some(true)), Step::Leave);
         assert_eq!(step(true, true, true, Some(true)), Step::Settle);
+    }
+
+    #[test]
+    fn the_answer_brings_the_claim_it_waited_for() {
+        let folder = helpers::test_folder("answer");
+        let yes = || match answered(&folder, "q", 1) {
+            Event::LaunchOk {
+                claim,
+                answered: true,
+                ..
+            } => claim,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(yes(), None, "launch_ok all the same");
+        fs::write(folder.join("claim"), "inv-made-up").unwrap();
+        assert_eq!(yes().as_deref(), Some("inv-made-up"));
+        fs::remove_dir_all(&folder).unwrap();
     }
 }

@@ -13,7 +13,7 @@ pub const SCHEMA_VERSION: i64 = 2;
 pub const BUSY_TIMEOUT_MS: i64 = 5_000;
 /// How often a degraded database is reported, and opened again after a full disk.
 pub const RECOVERY_INTERVAL: Duration = Duration::from_secs(60);
-const O_NOFOLLOW: i32 = 0o400_000;
+pub(crate) const O_NOFOLLOW: i32 = 0o400_000;
 const ENOSPC: i32 = 28;
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 /// The entries of the data dir that must not be symbolic links.

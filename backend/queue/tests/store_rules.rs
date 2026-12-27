@@ -131,6 +131,35 @@ fn only_a_job_without_effects_yields_to_a_waiting_rival() {
 }
 
 #[test]
+fn an_attempt_with_a_claim_is_never_never_ran() {
+    let mut f = facts("podcast", Some(0));
+    run(&mut f, "start", json!({"resource": "gpu0"}));
+    run(
+        &mut f,
+        "launch_ok",
+        json!({"attempt": 1, "claim": "inv-made-up"}),
+    );
+    let code = refused(&mut f, "never_ran", json!({"attempt": 1}));
+    assert_eq!(code, "not_applicable");
+    assert_eq!(f.attempts[0].outcome, None);
+}
+
+#[test]
+fn the_answer_of_the_launch_is_committed_with_its_claim() {
+    let mut f = facts("podcast", Some(0));
+    run(&mut f, "start", json!({"resource": "gpu0"}));
+    let event = Event::LaunchOk {
+        attempt: 1,
+        claim: Some("inv-made-up".into()),
+        answered: true,
+    };
+    decide(&mut f, &mut Others::default(), event, Now(1_000)).unwrap();
+    assert_eq!(f.job.state, State::Running);
+    assert_eq!(f.attempts[0].claim.as_deref(), Some("inv-made-up"));
+    assert!(f.attempts[0].launched_at.is_some());
+}
+
+#[test]
 fn the_fifth_never_ran_fails_and_the_third_counted_attempt_fails() {
     let mut f = facts("podcast", Some(0));
     for attempt in 1..=5 {

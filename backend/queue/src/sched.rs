@@ -127,7 +127,7 @@ impl Runner {
     }
 
     /// `with`, the failure logged: the pass goes on without the answer.
-    pub(crate) fn read<T>(
+    pub(crate) fn with_logged<T>(
         &self,
         work: impl FnOnce(&mut Connection) -> Result<T, Error>,
     ) -> Option<T> {
@@ -159,7 +159,7 @@ impl Runner {
     /// The tick, or a second while a stored time (they are whole seconds) is pending.
     fn next_wait(&self) -> Duration {
         let tick = self.settings.times.settle_every;
-        match self.read(|conn| reads::timed(conn)) {
+        match self.with_logged(|conn| reads::awaits_time(conn)) {
             Some(true) => tick.min(Duration::from_secs(1)),
             _ => tick,
         }
@@ -214,12 +214,12 @@ async fn pass(run: Arc<Runner>) {
     // 6.1 (step 2) are raised here, beside `retry_due`.
     let now = Now::take().text();
     for job in run
-        .read(|conn| reads::retries_due(conn, &now))
+        .with_logged(|conn| reads::retries_due(conn, &now))
         .unwrap_or_default()
     {
         run.report(&job, Event::RetryDue {});
     }
-    let Some(items) = run.read(|conn| reads::unsettled(conn)) else {
+    let Some(items) = run.with_logged(|conn| reads::unsettled(conn)) else {
         return;
     };
     run.flights()
@@ -236,7 +236,7 @@ async fn pass(run: Arc<Runner>) {
 /// refuses a held job. Four slots bound the launches that run at once.
 fn start(run: &Arc<Runner>) {
     let Some((queued, mut taken)) =
-        run.read(|conn| Ok((reads::queued(conn)?, reads::taken(conn)?)))
+        run.with_logged(|conn| Ok((reads::queued(conn)?, reads::taken(conn)?)))
     else {
         return;
     };

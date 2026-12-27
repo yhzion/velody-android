@@ -358,7 +358,14 @@ pub fn decide(
         (Next::Start, E::Start { resource }) => {
             reply.attempt = Some(start(f, others, resource, now)?);
         }
-        (Next::LaunchOk, E::LaunchOk { attempt, claim }) => launch_ok(f, attempt, claim, now),
+        (
+            Next::LaunchOk,
+            E::LaunchOk {
+                attempt,
+                claim,
+                answered,
+            },
+        ) => launch_ok(f, attempt, claim, answered, now),
         // The settlement it wakes is Q4's (M2).
         (Next::LaunchUnconfirmed, _) => {}
         (Next::RetryDue, _) => {
@@ -714,19 +721,22 @@ fn start(f: &mut Facts, others: &Others, resource: String, now: Now) -> Result<i
 }
 
 /// `launch_ok`: the current attempt of a `starting` job runs. A late answer or an
-/// observed claim is evidence on its own attempt and never sends a stop.
-fn launch_ok(f: &mut Facts, attempt: i64, claim: Option<String>, now: Now) {
+/// observed claim is evidence on its own attempt and never sends a stop. `answered`:
+/// `systemd-run` said yes, and brings the claim when that could be read.
+fn launch_ok(f: &mut Facts, attempt: i64, claim: Option<String>, answered: bool, now: Now) {
     let current = f.job.state == State::Starting && attempt == f.job.current_attempt;
     let Some(a) = f.attempts.iter_mut().find(|a| a.n == attempt) else {
         return;
     };
     let moves = current && a.outcome.is_none();
-    match claim {
-        Some(claim) if moves || a.claim.is_none() => a.claim = Some(claim),
-        Some(_) => {}
-        None => {
-            a.launched_at.get_or_insert_with(|| now.text());
-        }
+    // Without a claim it can only be the answer.
+    if answered || claim.is_none() {
+        a.launched_at.get_or_insert_with(|| now.text());
+    }
+    if let Some(claim) = claim
+        && (moves || a.claim.is_none())
+    {
+        a.claim = Some(claim);
     }
     if moves {
         f.job.enter(State::Running, now);
@@ -807,6 +817,10 @@ fn settle(
     if outcome == Outcome::Unknown && report.effect != effect_n {
         let exists = f.effects.iter().any(|e| Some(e.n) == report.effect);
         return Err(if exists { "bad_args" } else { "not_found" });
+    }
+    // 4.5 step 4: a claim in the database says the attempt has run.
+    if outcome == Outcome::NeverRan && f.attempts[i].claim.is_some() {
+        return Err("not_applicable");
     }
     let strict = f.job.strict;
     let a = &mut f.attempts[i];

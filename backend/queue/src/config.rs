@@ -6,6 +6,8 @@ use std::time::Duration;
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::helpers;
+
 pub const DEFAULT_PORT: u16 = 8123;
 /// The beginning of the unit names of the live queue (9.1).
 pub const DEFAULT_UNIT_PREFIX: &str = "velody-q";
@@ -36,6 +38,12 @@ pub enum ConfigError {
     TestGuard,
     #[error("path {0:?} cannot stand in a unit property")]
     BadPath(PathBuf),
+    #[error("VELODY_QUEUE_HOME and a unit prefix of one's own come together or not at all")]
+    HalfOwn,
+    #[error("the socket path {0:?} is 108 bytes or more")]
+    SocketTooLong(PathBuf),
+    #[error("the running program cannot be located: {0}")]
+    NoProgram(#[source] std::io::Error),
 }
 
 impl ConfigError {
@@ -108,7 +116,8 @@ fn set_var(name: &str) -> Option<std::ffi::OsString> {
 }
 
 /// The beginning of every unit name of this queue: `a-z`, `0-9` and `-`, never the agent's
-/// `velody-job` (9.1). A leading `-` would read as an option of `systemctl`.
+/// `velody-job`, and only the live queue's begins with `velody-q` (9.1). A leading `-`
+/// would read as an option of `systemctl`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitPrefix(String);
 
@@ -116,7 +125,8 @@ impl UnitPrefix {
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
         let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
         let fits = (1..=MAX_PREFIX).contains(&text.len()) && text.bytes().all(plain);
-        if !fits || text.starts_with('-') || text.starts_with("velody-job") {
+        let as_live = text.starts_with(DEFAULT_UNIT_PREFIX) && text != DEFAULT_UNIT_PREFIX;
+        if !fits || as_live || text.starts_with('-') || text.starts_with("velody-job") {
             return Err(ConfigError::BadPrefix(text.to_owned()));
         }
         Ok(Self(text.to_owned()))
@@ -232,6 +242,31 @@ fn seconds(value: Option<f64>, default: u64) -> Duration {
         .unwrap_or(Duration::from_secs(default))
 }
 
+/// The room of `sun_path`, its ending NUL included.
+const SUN_PATH: usize = 108;
+
+/// The queue's folder on tmpfs. 9.1: a home of one's own and a prefix of one's own come
+/// together or not at all; 4.6: the socket in the folder can be bound.
+fn runtime_folder(
+    xdg_runtime: &Path,
+    own_home: bool,
+    prefix: &UnitPrefix,
+) -> Result<PathBuf, ConfigError> {
+    if own_home == (prefix.as_str() == DEFAULT_UNIT_PREFIX) {
+        return Err(ConfigError::HalfOwn);
+    }
+    let folder = if own_home {
+        xdg_runtime.join(format!("velody-queue-test-{}", prefix.as_str()))
+    } else {
+        xdg_runtime.join("velody-queue")
+    };
+    let socket = folder.join(helpers::SOCKET);
+    if socket.as_os_str().len() >= SUN_PATH {
+        return Err(ConfigError::SocketTooLong(socket));
+    }
+    Ok(folder)
+}
+
 impl Settings {
     /// `home` is the data folder the binary opened.
     pub fn load(home: &Path) -> Result<Self, ConfigError> {
@@ -241,14 +276,13 @@ impl Settings {
         let xdg_runtime = set_var("XDG_RUNTIME_DIR").map(PathBuf::from);
         let xdg_runtime = xdg_runtime.ok_or(ConfigError::NoRuntime)?;
         let own_home = set_var("VELODY_QUEUE_HOME").is_some();
-        let (runtime, episodes) = if own_home {
-            let name = format!("velody-queue-test-{}", prefix.as_str());
-            (xdg_runtime.join(name), home.join("podcasts"))
+        let runtime = runtime_folder(&xdg_runtime, own_home, &prefix)?;
+        let episodes = if own_home {
+            home.join("podcasts")
         } else {
-            let episodes = home_dir()?.join(".local/share/velody/podcasts");
-            (xdg_runtime.join("velody-queue"), episodes)
+            home_dir()?.join(".local/share/velody/podcasts")
         };
-        let beside = env::current_exe().map_err(|_| ConfigError::BadPath("velody-queue".into()))?;
+        let beside = env::current_exe().map_err(ConfigError::NoProgram)?;
         let helper = beside.with_file_name("velody-queue");
         let worker_dir = test
             .worker_dir
@@ -259,7 +293,6 @@ impl Settings {
             unit_safe(dir)?;
         }
         let times = test.times;
-        let stop_escalate = seconds(times.stop_escalate, 30);
         Ok(Self {
             home: home.to_owned(),
             runtime,
@@ -273,7 +306,7 @@ impl Settings {
             times: Times {
                 settle_every: seconds(times.settle_every, 5),
                 launch_limit: seconds(times.launch_limit, 20),
-                stop_escalate: stop_escalate.as_secs_f64().ceil() as u64,
+                stop_escalate: times.stop_escalate.map_or(30, |secs| secs.ceil() as u64),
                 runtime_max: times.runtime_max.unwrap_or(1_800),
                 timeout_stop: times.timeout_stop.unwrap_or(10),
             },
@@ -310,6 +343,28 @@ mod tests {
             assert!(UnitPrefix::parse(bad).is_err(), "{bad}");
         }
         assert!(UnitPrefix::parse("vqt-r01-0a1b2c").is_ok());
+        // Only the live queue's own begins as it does.
+        assert!(UnitPrefix::parse(DEFAULT_UNIT_PREFIX).is_ok());
+        assert!(UnitPrefix::parse("velody-q-test").is_err());
+        assert!(UnitPrefix::parse("velody-qx").is_err());
+    }
+
+    #[test]
+    fn a_home_and_a_prefix_of_ones_own_come_together_and_the_socket_fits() {
+        let xdg = Path::new("/run/user/1000");
+        let live = UnitPrefix::parse(DEFAULT_UNIT_PREFIX).unwrap();
+        let own = UnitPrefix::parse("vqt-a").unwrap();
+        assert!(runtime_folder(xdg, false, &live).is_ok());
+        assert!(runtime_folder(xdg, true, &own).is_ok());
+        for (own_home, prefix) in [(true, &live), (false, &own)] {
+            let refused = runtime_folder(xdg, own_home, prefix);
+            assert!(matches!(refused, Err(ConfigError::HalfOwn)));
+        }
+        // `<xdg>/velody-queue/disk-full.sock` is 28 bytes longer than `<xdg>`.
+        let long = |bytes: usize| PathBuf::from(format!("/{}", "x".repeat(bytes - 29)));
+        assert!(runtime_folder(&long(107), false, &live).is_ok());
+        let refused = runtime_folder(&long(108), false, &live);
+        assert!(matches!(refused, Err(ConfigError::SocketTooLong(_))));
     }
 
     #[test]
