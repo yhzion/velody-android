@@ -2372,8 +2372,8 @@ class Actions:
         return f"{booked.said(spec, now)} {'알려 드릴게요' if remind else '해 두고 알려 드릴게요'}"
 
     def _booking(self, session, turn: Turn, raw: dict) -> Ready | Question:
-        """A new booking. A reminder is only said to him. Work for the agent goes by the rules of an order that goes out at once, and one for a tab,
-        which is carried out when nobody may be there to press, has his button now."""
+        """A new booking. One that says what he has not said is put to him first. Work for the agent goes by the rules of an order that goes out at once,
+        and one for a tab, which is carried out when nobody may be there to press, has his button now."""
         order, remind, now = raw.get("order"), raw.get("remind") is True, datetime.now()
         if not isinstance(order, str) or not order.strip():
             raise Refused("무엇을 예약하라는 것인지 적히지 않아서 할 수 없었다")
@@ -2384,10 +2384,10 @@ class Actions:
             raise Refused("예약이 너무 많아서 더 하지 못했다. 하나를 취소하면 할 수 있다")
         order = order.strip()
         tab = not remind and consent.about_tabs(f"{order} {turn.words}") and not consent.looks_up(turn.words, order)
-        told = "" if remind or tab else consent.own_words(turn.words, order)
+        told = "" if tab else consent.own_words(turn.words, order)
         if not (remind or told or tab) and consent.strange(phrases.spoken(order), turn.words):
             order = turn.words
-        needs = None if remind else means.private(told or order)
+        needs = None if remind or tab else means.private(told or order)  # a tab reads it for itself
         if not told and needs is None and self.confides_mail(session):
             raise Refused("보스의 메일이나 일정에 있던 것은 예약에 적지 않는다. 무엇을 할지 보스가 직접 말해 달라고 한다")
         if not (what := phrases.spoken(order).rstrip(" .!")):
@@ -2402,7 +2402,7 @@ class Actions:
 
         if needs is not None and barred(needs, entry["order"]):
             return self.may_read(needs, book)
-        if (remind or told) and not turn.overheard and not consent.wonders(turn.words):
+        if told and not turn.overheard and not consent.wonders(turn.words):
             return Ready(book, settled=True)
         button = tab or not remind and not consent.harmless("order", what)
 
@@ -2474,7 +2474,7 @@ class Actions:
 
     async def _run_booked(self, entry: dict) -> None:
         order, device, name = entry["order"], entry["device"], entry["what"][:40]
-        needs = means.private(order)
+        needs = None if entry["tab"] else means.private(order)
         if needs is not None and barred(needs, order):
             self._tell_booked(device, f"{needs.title} 읽기를 허용하지 않아서 예약하신 '{name}' 일은 하지 않았어요.")
             return

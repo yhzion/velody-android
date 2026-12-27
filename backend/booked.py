@@ -40,7 +40,7 @@ def _clock(value: Any) -> int | None:
     found = re.fullmatch(r"(\d{1,2}):(\d{2})", str(value))
     if found is None or (minutes := int(found[1]) * 60 + int(found[2])) > 1440 or int(found[2]) > 59:
         raise ValueError(_GARBLED)
-    return min(minutes, 1439)
+    return minutes  # 1440 is the midnight that ends the day
 
 
 def _date(value: Any) -> date | None:
@@ -69,7 +69,7 @@ def _days(value: Any) -> tuple[list[int], list[int]]:
 
 
 def read(raw: Any, now: datetime) -> dict:
-    """``{"once": ts}``, ``{"anchor": ts, "every": minutes}`` or a calendar ``{"date","end","days","monthdays","time","until","every"}``.
+    """``{"once": ts}``, ``{"anchor": ts, "every": minutes}`` (with ``first`` when he has named the first time besides) or a calendar ``{"date","end","days","monthdays","time","until","every"}``.
     ValueError tells the mind what is missing or wrong."""
     if not isinstance(raw, dict):
         raise ValueError(NO_TIME)
@@ -77,12 +77,17 @@ def read(raw: Any, now: datetime) -> dict:
     clock, until = _clock(raw.get("time")), _clock(raw.get("until"))
     first, last = _date(raw.get("date")), _date(raw.get("end"))
     weekdays, monthdays = _days(raw.get("days"))
+    if later and every and clock is None and until is not None:  # "5분 뒤부터 6시까지": the hours begin then
+        start = now + timedelta(minutes=later)
+        clock = start.hour * 60 + start.minute
     repeats = bool(weekdays or monthdays)
     if not repeats and first is None and last is None and clock is None and until is None:
         if later is None and every is None:
             raise ValueError(NO_TIME)
         start = now.timestamp() + (later or every) * 60
-        return {"anchor": start, "every": every} if every else {"once": start}
+        if not every:
+            return {"once": start}
+        return {"anchor": start, "every": every, **({"first": True} if later and later != every else {})}
     if clock is None and every is None:
         raise ValueError(NO_TIME)
     spec = {"date": first.isoformat() if first else "", "end": last.isoformat() if last else "", "days": weekdays, "monthdays": monthdays,
@@ -113,7 +118,7 @@ def next_after(spec: dict, after: float) -> float | None:
     last = date.fromisoformat(spec["end"]) if spec["end"] else date.max
     day = max(datetime.fromtimestamp(after).date() - timedelta(days=1), first)  # the hours of the day before may pass midnight
     until = 1439 if spec["until"] is None else spec["until"]
-    span = (until - spec["time"]) % 1440 * 60
+    span = (until - spec["time"] + (1440 if until < spec["time"] else 0)) * 60
     for _ in range(_LOOK_DAYS):
         if day > last:
             break
@@ -132,6 +137,8 @@ def _day(day: date, today: date) -> str:
 
 
 def _hour(minutes: int) -> str:
+    if minutes == 1440:
+        return "밤 12시"
     hour, minute = divmod(minutes, 60)
     return phrases.hour_ko(hour) + (f" {minute}분" if minute else "")
 
@@ -147,6 +154,8 @@ def moment(at: float, now: datetime) -> str:
     if 0 < ahead < 3600:
         return f"{max(1, round(ahead / 60))}분 뒤"
     then = datetime.fromtimestamp(at)
+    if not (then.hour or then.minute):  # the midnight that ends the day before
+        return f"{_day(then.date() - timedelta(days=1), now.date())} 밤 12시"
     return f"{_day(then.date(), now.date())} {_hour(then.hour * 60 + then.minute)}"
 
 
@@ -155,7 +164,8 @@ def said(spec: dict, now: datetime) -> str:
     if "once" in spec:
         return f"{moment(spec['once'], now)}에"
     if "anchor" in spec:
-        return f"{_span(spec['every'])}마다"
+        begins = f"{moment(spec['anchor'], now)}부터 " if spec.get("first") and spec["anchor"] > now.timestamp() else ""
+        return f"{begins}{_span(spec['every'])}마다"
     words = []
     first, last = (date.fromisoformat(spec[key]) if spec[key] else None for key in ("date", "end"))
     days, monthdays = spec["days"], spec["monthdays"]
