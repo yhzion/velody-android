@@ -6,7 +6,10 @@ on when he unmutes. While he holds the screen of a muted phone, what he says is 
 
 What is heard here goes a way of its own (``listen``): it never reaches the talk with him, the router or anything that can act, so nothing that somebody says in a meeting
 can become an order. Whoever wants to be heard by her says her name, and even then she only looks things up. Silence is kept in one place, ``PhoneSession.send_audio`` and
-``send_json``: whatever asks for a sound while the mode is on, none leaves the gateway."""
+``send_json``: whatever asks for a sound while the mode is on, none leaves the gateway.
+
+Every step is logged, so that it can be seen afterwards whether the mode works: what arrived, what was dropped and why, what was looked at and which card came or was held
+back. A log line says how long, how many and what kind, and never a word that was said."""
 
 from __future__ import annotations
 
@@ -17,7 +20,7 @@ import logging
 import re
 import time
 import uuid
-from collections import deque
+from collections import Counter, deque
 from typing import Any, Awaitable, Callable
 
 import numpy as np
@@ -25,7 +28,7 @@ import numpy as np
 import growth
 import phrases
 import scripture
-from haru_realtime import FRAME_SECONDS
+from haru_realtime import FRAME_SECONDS, SAMPLE_RATE
 
 log = logging.getLogger("velody.support")
 
@@ -52,6 +55,7 @@ SURE, UNSURE = 0.75, 0.45
 WITHIN_S = 7.0
 LOOK_TOKENS = 500
 LOOKED_UP = ("answer", "term", "person", "thing", "number", "song")  # a model that chooses quickly is sure of false things: these never stand on its word alone
+MODEL_KINDS = ("answer", "term", "person", "thing", "number", "point", "song", "order", "unclear")  # the kinds of card that the model is told of
 
 _MODE = r"(?:대화|회의|예배|조용히)\s*(?:지원|도우미|기록)\s*(?:모드)?"
 _OFF = re.compile(_MODE + r"\s*(?:를|을|는|은|좀)?\s*(?:이제\s*)?(?:꺼|끄|끝|종료|중지|그만|멈춰|나가|해제)")
@@ -188,7 +192,10 @@ class Support:
         self._put: set[str] = set()  # situations he was asked about in this record
         self._tasks: set[asyncio.Task] = set()
         self._workers: list[asyncio.Task] = []
+        self._tally: Counter[str] = Counter()  # how much of each thing has happened since the mode was on, for the log
+        self._since = 0.0
         if self.on:
+            log.info("session %s conversation support goes on (it was on before)", session.id)
             self._begin()
         self._spawn(self._pick_up())
 
@@ -219,6 +226,7 @@ class Support:
             await asyncio.wait_for(self._heard.join(), 10)
         if self.on:
             return  # he has turned it on again: it is the same occasion
+        self._report("off")
         record, self.record = self.record, None
         self._forget_talk()
         if notes := await self._finish(record):
@@ -226,8 +234,15 @@ class Support:
         self.tell_stage()
 
     def _begin(self) -> None:
+        self._tally, self._since = Counter(), self.now()
         if not self._workers:
             self._workers = [asyncio.create_task(self._guarded(work)) for work in (self._understand, self._watch)]
+
+    def _report(self, what: str) -> None:
+        """One line that sums up the mode since it was turned on."""
+        tally = self._tally
+        log.info("session %s conversation support %s after %.0f s: %.0f s of sound, %d lines written, %d not written down, %d looks (%d failed), %d cards", self.session.id, what,
+                 self.now() - self._since, tally["frames"] * FRAME_SECONDS, tally["lines"], tally["dropped"], tally["looks"], tally["failed"], tally["cards"])
 
     async def _pick_up(self) -> None:
         """The record that was open when the line or the gateway went away goes on; older ones are completed."""
@@ -242,6 +257,7 @@ class Support:
 
     async def touched(self, do: str, value: str) -> None:
         """What he does with it on the screen."""
+        log.info("session %s support: touched %.12s", self.session.id, do)
         if do == "on":
             await self.switch(True, value)
         elif do == "off":
@@ -259,6 +275,8 @@ class Support:
 
     def close(self) -> None:
         """The phone has gone. The record stays open: he may be back in a second."""
+        if self.on:
+            self._report("still on, the phone has gone")
         for task in (*self._workers, *self._tasks):
             task.cancel()
         self._workers = []
@@ -292,6 +310,9 @@ class Support:
 
     def listen(self, frame: np.ndarray, held: bool = False) -> None:
         """One frame of the microphone. ``held``: he holds the screen of a muted phone, so the words are for her."""
+        if not self._tally["frames"]:
+            log.info("session %s support: sound from the microphone arrives", self.session.id)
+        self._tally["frames"] += 1
         was, now = self._vad.active, self.now()
         done = self._vad.feed(frame)
         if self._vad.active:
@@ -310,7 +331,8 @@ class Support:
 
     def _queue(self, audio: np.ndarray, held: bool) -> None:
         if self._heard.full():
-            log.warning("session %s support: recognition is too slow, %d s were not written down", self.session.id, len(self._heard.get_nowait()[0]) // 24000)
+            log.warning("session %s support: recognition is too slow, %d s were not written down", self.session.id, len(self._heard.get_nowait()[0]) // SAMPLE_RATE)
+            self._tally["dropped"] += 1
         self._heard.put_nowait((audio, self._began, held))
 
     async def _feel(self, audio: np.ndarray) -> dict[str, float]:
@@ -336,15 +358,23 @@ class Support:
 
     async def _read(self, audio: np.ndarray, began: float, held: bool) -> None:
         feeling = asyncio.create_task(self._feel(audio))
+        seconds, started = len(audio) / SAMPLE_RATE, time.monotonic()
         try:
             wav, overhear, words = self.session.as_wav(audio), self.session.deps.overhear, self._likely()
             text = phrases.without_fillers((await (overhear(wav, words) if overhear is not None else self.session.deps.transcribe(wav))).strip())
         except Exception as exc:  # noqa: BLE001
+            self._tally["dropped"] += 1
             log.warning("session %s support: not understood: %s", self.session.id, exc)
             return
         sounds = await feeling
-        if not text or phrases.is_hallucination(text) or recited(text, words) or sounds and max(sounds.get(voice, 0.0) for voice in VOICES) < 0.1:
-            return  # to a piano alone the recogniser says "아멘"
+        dropped = ("the recogniser found no words" if not text else "a phrase the recogniser makes up" if phrases.is_hallucination(text)
+                   else "only the words the recogniser was given" if recited(text, words)
+                   else "nobody's voice in the sound" if sounds and max(sounds.get(voice, 0.0) for voice in VOICES) < 0.1 else "")  # to a piano alone the recogniser says "아멘"
+        if dropped:
+            self._tally["dropped"] += 1
+            log.info("session %s support: %.1f s of sound not written down (%s)", self.session.id, seconds, dropped)
+            return
+        log.info("session %s support: %.1f s of sound understood in %.1f s: %d characters", self.session.id, seconds, time.monotonic() - started, len(text))
         self._sounds.append(sounds)
         if self.session.deps.memory is not None:
             text = await asyncio.to_thread(self.session.deps.memory.apply_corrections, text)
@@ -385,6 +415,8 @@ class Support:
             self.tell_stage()
         self._lines.append((at, kind, text))
         await asyncio.to_thread(self.store.line, self.record, at, text, kind)
+        self._tally["lines"] += 1
+        log.info("session %s support: line written (%s, %d characters) in record %s", self.session.id, kind, len(text), self.record)
 
     def _new_record(self) -> None:
         """What is said now has nothing to do with what was said long ago."""
@@ -474,25 +506,35 @@ class Support:
         return max(self._looked_at + LOOK_S, ready) - self.now()
 
     async def _look(self, new: list[str], asked: str) -> None:
+        tally = self._tally  # of the time in which this look began
+        tally["looks"] += 1
         try:
             view = await asyncio.to_thread(self._view, new)
             if asked and self.session.deps.recall is not None and (before := await self.session.deps.recall(asked, 4)):
                 view = f"earlier: {json.dumps(before, ensure_ascii=False)[:3000]}\n{view}"
+            began = time.monotonic()
             answer = parsed(await self.ask("support", LOOK + (ASKED if asked else ""), view, LOOK_TOKENS, WITHIN_S))
         except Exception as exc:  # noqa: BLE001
+            tally["failed"] += 1
             log.warning("session %s support: nobody could look: %s", self.session.id, exc)
             if asked:
                 await self.show({"kind": "note", "title": "답하지 못했어요", "text": "지금은 언어 모델에 닿지 않아요. 말씀은 기록해 두었어요."})
             return
+        sure, situation, card = answer.get("sure"), str(answer.get("situation") or ""), answer.get("card")
+        sure = float(sure) if isinstance(sure, (int, float)) else 0.0
+        found = "an answer that cannot be read" if not answer else f"card of kind {kind_named(card)}" if isinstance(card, dict) else "no card"
+        log.info("session %s support: looked at %d new line(s)%s in %.1f s: %s (situation %s %.2f)%s", self.session.id, len(new), ", one of them for her" if asked else "",
+                 time.monotonic() - began, found, situation if situation in SITUATIONS else "unknown", sure, "" if self.on else "; nothing comes of it, the mode is off")
         if not self.on:
             return
-        sure = answer.get("sure")
-        await self._guessed(str(answer.get("situation") or ""), float(sure) if isinstance(sure, (int, float)) else 0.0)
-        card = answer.get("card")
+        await self._guessed(situation, sure)
         if asked:
             await self.show(self._shaped(card if isinstance(card, dict) else {"kind": "unclear"}, asked), asked=True)
-        elif isinstance(card, dict) and self._worth(card):
-            await self.show(self._shaped(card, ""))
+        elif isinstance(card, dict):
+            if why := self._held_back(card):
+                log.info("session %s support: card of kind %s held back: %s", self.session.id, kind_named(card), why)
+            else:
+                await self.show(self._shaped(card, ""))
 
     def _view(self, new: list[str]) -> str:
         """What the model gets to see."""
@@ -508,20 +550,28 @@ class Support:
             "A song plays on his phone." if self.session.music_playing else "", growth.told(self._habits), f"shown: {', '.join(shown[-30:])}" if shown else "")),
             "", "BEFORE:", *(line for line in lines if line not in new), "", "NEW:", *new))
 
-    def _worth(self, card: dict) -> bool:
-        """Whether a card that nobody has asked for may come now."""
+    def _held_back(self, card: dict) -> str:
+        """Why a card that nobody has asked for may not come now; "" when it may."""
         now, kind, term = self.now(), str(card.get("kind") or ""), phrases.normalize(str(card.get("term") or card.get("title") or ""))
-        if kind not in ("answer", "term", "person", "thing", "number", "point", "song") or not term or now - self._shown.get(term, -AGAIN_S) < AGAIN_S:
-            return False
+        if kind not in ("answer", "term", "person", "thing", "number", "point", "song") or not term:
+            return "it has no kind or no name that a card can have"
+        if now - self._shown.get(term, -AGAIN_S) < AGAIN_S:
+            return "it was explained a short while ago"
         if self.session.music_playing and not self.session.lyrics_now() and self.sounds.get("speech", 0.0) <= self.sounds.get("singing", 0.0):
-            return False  # nobody can tell whether these are words of somebody or of the song
+            return "nobody can tell whether these are words of somebody or of the song"
         if kind == "point" and self.situation != "meeting":
-            return False
-        return now - self._card_at >= (min(POINT_S, BETWEEN_S) if kind == "point" else BETWEEN_S) and (self._habits.get(kind) != "less" or now - self._kinds_at.get(kind, -SELDOM_S) >= SELDOM_S)
+            return "a decision is noted in a meeting alone"
+        if now - self._card_at < (min(POINT_S, BETWEEN_S) if kind == "point" else BETWEEN_S):
+            return "the last card came a moment ago"
+        if self._habits.get(kind) == "less" and now - self._kinds_at.get(kind, -SELDOM_S) < SELDOM_S:
+            return "he mostly puts this kind away, so it comes seldom"
+        return ""
 
     @staticmethod
     def _shaped(card: dict, asked: str) -> dict:
         kind = str(card.get("kind") or "answer")
+        if kind not in MODEL_KINDS:
+            kind = "answer"
         if kind == "order":
             order = phrases.without_call(asked).strip()
             return {"kind": "order", "title": "대화 지원 중이에요", "text": "지금은 소리 없이 카드로만 답해요. 끄고 바로 해 드릴까요?",
@@ -551,7 +601,8 @@ class Support:
                 await asyncio.to_thread(self.store.card, self.record, card)
         said = [text for _, kind, text in list(self._lines)[-6:] if kind != "song"]
         self.stage.card(self.session.device, {**card, "said": said, "location": self.session.location})
-        log.info("session %s card %s", self.session.id, card["kind"])
+        self._tally["cards"] += 1
+        log.info("session %s card %s %s%s", self.session.id, card["kind"], card["id"], " (asked for)" if asked else "")
         return card["id"]
 
     async def tell(self, text: str) -> None:
@@ -590,6 +641,7 @@ class Support:
     async def _sum(self, record: str) -> dict | None:
         lines = [line for line in await asyncio.to_thread(self.store.lines, record) if line["kind"] != "song"]
         if sum(len(line["text"]) for line in lines) < 60:
+            log.info("session %s support: no summary of record %s: too little was said", self.session.id, record)
             return None
         head = await asyncio.to_thread(self.store.record, record)
         about = f"Occasion: {SITUATIONS.get(head['situation'], 'unknown')}. {head['hint']}\n\n"
@@ -599,6 +651,7 @@ class Support:
             log.warning("session %s support: no summary of %s: %s", self.session.id, record, exc)
             return None
         await asyncio.to_thread(self.store.summarise, record, notes["title"], notes, lines[-1]["id"])
+        log.info("session %s support: summary of record %s written (%d points)", self.session.id, record, len(notes["points"]))
         self.tell_stage()
         return notes
 
@@ -615,6 +668,12 @@ class Support:
             return said[0]
         whole = "\n\n".join(f"Part {n}:\n{json.dumps(part, ensure_ascii=False)}" for n, part in enumerate(said, 1))
         return notes_of(parsed(await self.ask("notes", NOTES + "\nWhat you get now are the minutes of the parts of one occasion. Make one out of them.", about + whole, 2400, 90.0)))
+
+
+def kind_named(card: dict) -> str:
+    """The kind of the model's card, for the log: one that it has made up may be a word that was said."""
+    kind = card.get("kind")
+    return kind if kind in MODEL_KINDS else "unknown"
 
 
 def notes_of(raw: dict) -> dict:
