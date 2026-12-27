@@ -147,7 +147,7 @@ old = "    } else if (v === base && cues.size) giveWay();"
 new = "    } else if (v === base && false) giveWay();"
 
 [[incident]]
-fixed = "1.2.47"
+fixed = "1.2.48"
 says = "커밋하지 않은 작업이 있으면"
 cause = "a session began to work in the live checkout while deploy/roll.py waited for quiet: the merge was refused at the end, although waiting a little longer was all it took"
 kind = "order"
