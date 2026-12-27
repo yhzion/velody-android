@@ -1,4 +1,14 @@
+import contextlib
+import http.client
 import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -7,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("roll", ROOT / "deploy/roll.py")
 roll = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(roll)
-STARTS = {name: roll.runs(file.read_text()) for name, file in roll.units(ROOT).items()}
+UNITS = roll.units(ROOT)
+STARTS = {name: roll.runs(file.read_text()) for name, file in UNITS.items()}
 
 
 class Clock:
@@ -36,6 +47,19 @@ class WhomItConcernsTest(unittest.TestCase):
     def test_nobody_is_disturbed_for_the_app_the_tests_or_the_words(self):
         self.assertEqual(self.concerns("app/src/main/AndroidManifest.xml", "CHANGELOG.md", "backend/tests/test_actions.py", "gradle.properties"), [])
 
+    def test_a_native_program_cares_for_its_member_and_the_workspace(self):
+        starts = {**STARTS, "velody-bridge": roll.runs("[Service]\nExecStart=%h/yhzion/velody-android/tools/native/run.sh  velody-bridge 0.0.0.0 8120\n")}
+        both = ["velody-stage", "velody-gateway"]
+        for file, services in (
+            ("backend/native/velody-bridge/src/main.rs", ["velody-bridge"]), ("tools/native/run.sh", ["velody-bridge"]),
+            ("deploy/systemd/velody-bridge.service", ["velody-bridge"]), ("backend/native/velody-logic/src/lib.rs", both),
+            ("backend/native/velody-bridge-extra/src/lib.rs", both),
+            ("backend/native/velody-native/Cargo.toml", both), ("backend/velody_native.py", both),
+            *((f"backend/native/{file}", ["velody-bridge", *both]) for file in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml")),
+        ):
+            with self.subTest(file):
+                self.assertEqual(roll.touched([file], starts), services)
+
 
 class QuietTest(unittest.TestCase):
     def wait(self, busy, hours=1.0):
@@ -59,21 +83,22 @@ class RollTest(unittest.TestCase):
         def run(*argv, **more):
             done.append(" ".join(argv))
             if argv[:2] == ("git", "rev-parse"):
-                return "old" if argv[2] == "HEAD" else "new"
-            return {"git branch": branch, "git diff": "backend/actions.py"}.get(" ".join(argv[:2]), "")
+                return "old" if argv[2] == "main" else "new"
+            return {"git branch": branch, "git diff": "backend/actions.py", "git rev-list": "new" if argv[-1] == "old..new" else ""}.get(" ".join(argv[:2]), "")
 
         def restart(service):
             done.append(f"restart {service}")
             if service == falls:
                 raise RuntimeError(f"{service} does not come back")
 
-        with mock.patch.multiple(roll, run=run, restart=restart, active=active, look_at=lambda target: None, wait_for_quiet=lambda hours: True, units=lambda root: {}, put_units=lambda *a: None):
+        with mock.patch.multiple(roll, run=run, restart=restart, switched_on=active, look_at=lambda target, dry, **_: None, wait_for_quiet=lambda hours, busy, then=lambda: True: not busy() and then(), busy=lambda: False, in_the_way=lambda new: ([], []), units=lambda root: UNITS, put_units=lambda *a: None,
+                                 casting=lambda: False, TICK_S=0, started=lambda service: 100, moves=lambda: [(50, "old")]):
             return roll.roll("origin/main", 1, False), done
 
     def test_the_new_version_runs(self):
         told, done = self.go()
         self.assertEqual((told["ok"], told["services"]), (True, ["velody-stage", "velody-gateway"]))
-        self.assertEqual(done[-3:], ["git merge --ff-only new", "restart velody-stage", "restart velody-gateway"])
+        self.assertEqual(done[-3:], ["git merge --ff-only --no-overwrite-ignore new", "restart velody-stage", "restart velody-gateway"])
 
     def test_all_of_it_goes_back_when_one_does_not_come_back(self):
         told, done = self.go(falls="velody-gateway")
@@ -86,6 +111,830 @@ class RollTest(unittest.TestCase):
 
     def test_what_is_switched_off_stays_off(self):
         self.assertEqual(self.go(active=lambda service: service == "velody-stage")[0]["services"], ["velody-stage"])
+
+    def test_builds_are_required_before_the_hold_check(self):
+        state, done = {"work": False}, []
+
+        class Build:
+            members = set()
+
+            def require(self):
+                done.append("require")
+                state["work"] = True
+
+        def run(*argv, **more):
+            done.append(" ".join(argv))
+            if argv[:2] == ("git", "rev-parse"):
+                return "old" if argv[2] == "main" else "new"
+            return {"git branch": "main", "git diff": "backend/actions.py", "git rev-list": "new" if argv[-1] == "old..new" else ""}.get(" ".join(argv[:2]), "")
+
+        def what_holds(new, members=None):
+            return "in the way: backend/native/velody-bridge/src/main.rs" if state["work"] else ""
+
+        with mock.patch.multiple(roll, run=run, restart=lambda service: done.append(f"restart {service}"), switched_on=lambda service: True,
+                                 look_at=lambda target, dry, **_: Build(), wait_for_quiet=lambda hours, busy, then=lambda: True: not busy() and then(),
+                                 busy=lambda: False, in_the_way=lambda new: ([], []), units=lambda root: UNITS, put_units=lambda *a: None,
+                                 casting=lambda: False, TICK_S=0, started=lambda service: 100, moves=lambda: [(50, "old")],
+                                 what_holds=what_holds), self.assertRaisesRegex(RuntimeError, "in the way"):
+            roll.roll("origin/main", 1, False)
+        self.assertIn("require", done)
+        self.assertFalse(any(argv.startswith("git merge") for argv in done))
+
+
+class MainTest(unittest.TestCase):
+    def run_main(self, rev_parse=""):
+        calls, out = [], io.StringIO()
+
+        def fake_run(*argv, **more):
+            calls.append((argv, more))
+            return rev_parse if argv[:2] == ("git", "rev-parse") else ""
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(roll, "roll", side_effect=RuntimeError("it did not move")), \
+             mock.patch.object(roll, "run", fake_run), mock.patch.object(roll, "STATE", Path(folder)), \
+             mock.patch("sys.argv", ["roll.py", "--to", "origin/main", "--dry"]), contextlib.redirect_stdout(out):
+            code = roll.main()
+        return code, json.loads(out.getvalue()), calls
+
+    def test_a_failure_names_the_commit_it_was_asked_for(self):
+        for rev_parse, wanted in (("c" * 40, "c" * 40), ("", "origin/main")):
+            with self.subTest(rev_parse=rev_parse):
+                code, told, calls = self.run_main(rev_parse)
+                self.assertEqual((code, told), (1, {"ok": False, "problem": "it did not move", "to": wanted}))
+                self.assertEqual(len(calls), 1)
+                argv, more = calls[0]
+                self.assertEqual(argv[:2], ("git", "rev-parse"))
+                self.assertIn("--verify", argv)
+                self.assertIn("--quiet", argv)
+                self.assertEqual(more, {"cwd": roll.LIVE, "check": False})
+
+
+class RunTest(unittest.TestCase):
+    def test_a_name_that_is_not_utf8_is_kept_and_can_be_shown(self):
+        said = roll.run(sys.executable, "-c", r"import os; os.write(1, b'bad-\xff-name\n')")
+        self.assertEqual(said, "bad-\udcff-name")
+        self.assertIn(r"\udcff", json.dumps(said))
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            print(said, file=sys.stderr)
+        self.assertEqual(err.getvalue(), said + "\n")
+
+
+class RustWorkTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        alone = mock.patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        alone.start()
+        self.addCleanup(alone.stop)
+        self.live = Path(folder.name) / "live"
+        self.live.mkdir()
+        self.git("init", "-q", "-b", "main", str(self.live))
+        self.commit({"backend/native/Cargo.toml": '[workspace]\nmembers = ["velody-bridge"]\n',
+                     "backend/native/velody-bridge/Cargo.toml": "[package]\nname = \"velody-bridge\"\n",
+                     "backend/native/velody-bridge/src/main.rs": "x\n", roll.LOADER: "x\n"})
+
+    def git(self, *argv, at=None):
+        return subprocess.run(("git", *argv), cwd=at or self.live, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, files):
+        for name, text in files.items():
+            at = (self.live / name)
+            at.parent.mkdir(parents=True, exist_ok=True)
+            at.write_text(text)
+        self.git("add", *files)
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x")
+
+    def test_a_repository_inside_src_counts_as_work_but_a_link_does_not(self):
+        embedded = self.live / "backend/native/velody-bridge/src/embedded"
+        embedded.mkdir()
+        (embedded / "inner.rs").write_text("x\n")
+        self.git("init", "-q", "-b", "main", str(embedded))
+        elsewhere = self.live.parent / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "inner.rs").write_text("x\n")
+        (self.live / "backend/native/velody-bridge/src/linked").symlink_to(elsewhere)
+        with mock.patch.object(roll, "LIVE", self.live):
+            work = roll.rust_work({"backend/native/velody-bridge"})
+        self.assertIn("backend/native/velody-bridge/src/embedded/", work)
+        self.assertNotIn("backend/native/velody-bridge/src/linked", work)
+        self.assertNotIn("backend/native/velody-bridge/src/linked/", work)
+
+
+class SomebodyWorksThereTest(unittest.TestCase):
+    """The live checkout is a real repository here, with somebody's uncommitted work in a file the new version changes."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        alone = mock.patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        alone.start()
+        self.addCleanup(alone.stop)
+        origin, self.live = Path(folder.name) / "origin", Path(folder.name) / "live"
+        self.git("init", "-q", "-b", "main", str(origin), at=folder.name)
+        self.commit(origin, {"page.js": "old", "other.txt": "old"})
+        self.git("clone", "-q", str(origin), str(self.live), at=folder.name)
+        self.old = self.git("rev-parse", "HEAD")
+        self.new = self.commit(origin, {"page.js": "new", "added.js": "new"})
+        self.clock = Clock()
+
+    def git(self, *argv, at=None):
+        return subprocess.run(("git", *argv), cwd=at or self.live, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, at, files):
+        for name, text in files.items():
+            (at / name).parent.mkdir(parents=True, exist_ok=True)
+            (at / name).write_text(text)
+        self.git("add", *files, at=at)
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x", at=at)
+        return self.git("rev-parse", "HEAD", at=at)
+
+    def go(self, meanwhile=lambda t: None):
+        def sleep(seconds):
+            self.clock.sleep(seconds)
+            meanwhile(self.clock.t)
+
+        wait = roll.wait_for_quiet
+        with mock.patch.multiple(roll, LIVE=self.live, look_at=lambda target, dry, **_: None, put_units=lambda *a: None, switched_on=lambda service: False,
+                                 wait_for_quiet=lambda hours, busy, then: wait(hours, busy, self.clock, sleep, then)):
+            return roll.roll("origin/main", 0.1, False)
+
+    def test_it_moves_the_folder_when_the_work_is_gone(self):
+        (self.live / "page.js").write_text("mine")
+        told = self.go(lambda t: t == 60 and self.git("checkout", "-q", "HEAD", "--", "page.js"))
+        self.assertEqual((told["ok"], self.git("rev-parse", "HEAD")), (True, self.new))
+        self.assertGreaterEqual(self.clock.t, 60 + roll.QUIET_S)
+
+    def test_work_that_stays_is_left_as_it_is_and_named(self):
+        (self.live / "page.js").write_text("mine")
+        (self.live / "added.js").write_text("mine too")
+        with self.assertRaisesRegex(RuntimeError, "added.js, page.js"):
+            self.go()
+        self.assertEqual((self.git("rev-parse", "HEAD"), (self.live / "page.js").read_text(), (self.live / "added.js").read_text()), (self.old, "mine", "mine too"))
+
+    def test_work_that_the_new_version_has_already_holds_nothing_up(self):
+        for name in ("page.js", "added.js"):
+            (self.live / name).write_text("new")
+        (self.live / "other.txt").write_text("mine")  # the new version does not touch it
+        told = self.go()
+        self.assertEqual((told["ok"], self.git("rev-parse", "HEAD"), self.clock.t), (True, self.new, 0.0))
+        self.assertEqual(self.git("status", "--porcelain"), "M other.txt")
+
+    def test_a_branch_somebody_takes_the_work_to_is_not_moved(self):
+        (self.live / "page.js").write_text("mine")
+        theirs = []
+
+        def meanwhile(t):
+            if t == 10:
+                self.git("checkout", "-q", "-b", "fix/mine")
+                theirs.append(self.commit(self.live, {"page.js": "mine"}))
+            if t == 60:
+                self.git("checkout", "-q", "main")
+
+        self.assertTrue(self.go(meanwhile)["ok"])
+        self.assertEqual((self.git("rev-parse", "fix/mine"), self.git("rev-parse", "main")), (theirs[0], self.new))
+
+    def test_it_waits_for_the_folder_to_come_back_to_main(self):
+        self.git("checkout", "-q", "-b", "fix/mine")
+        theirs = self.commit(self.live, {"other.txt": "mine"})
+        told = self.go(lambda t: t == 60 and self.git("checkout", "-q", "main"))
+        self.assertEqual((told["ok"], told["from"], self.git("rev-parse", "main"), self.git("rev-parse", "fix/mine")), (True, self.old, self.new, theirs))
+        self.assertGreaterEqual(self.clock.t, 60 + roll.QUIET_S)
+
+    def test_a_folder_on_another_branch_is_waited_for_though_main_is_new_already(self):
+        self.git("pull", "-q")
+        self.git("checkout", "-q", "-b", "fix/mine", self.old)
+        with self.assertRaisesRegex(RuntimeError, "is on fix/mine"):
+            self.go()
+
+    def test_work_that_arrives_just_before_the_move_is_waited_for(self):
+        real, struck = roll.run, []
+
+        def run(*argv, **more):
+            if argv[:2] == ("git", "merge") and not struck:
+                struck.append(True)
+                (self.live / "page.js").write_text("mine")
+            return real(*argv, **more)
+
+        with mock.patch.object(roll, "run", run):
+            told = self.go(lambda t: t == 60 and self.git("checkout", "-q", "HEAD", "--", "page.js"))
+        self.assertEqual((told["ok"], self.git("rev-parse", "HEAD")), (True, self.new))
+        self.assertGreaterEqual(self.clock.t, 60 + roll.QUIET_S)
+
+    def test_a_commit_made_in_the_folder_meanwhile_is_waited_for(self):
+        (self.live / "page.js").write_text("mine")
+        theirs = []
+
+        def meanwhile(t):
+            if t == 10:
+                theirs.append(self.commit(self.live, {"page.js": "mine"}))
+            if t == 60:  # they take it elsewhere
+                self.git("branch", "fix/mine")
+                self.git("reset", "-q", "--keep", self.old)
+
+        self.assertTrue(self.go(meanwhile)["ok"])
+        self.assertEqual((self.git("rev-parse", "fix/mine"), self.git("rev-parse", "main")), (theirs[0], self.new))
+
+    def test_a_commit_that_stays_is_named(self):
+        theirs = self.commit(self.live, {"other.txt": "mine"})
+        with self.assertRaisesRegex(RuntimeError, "commits that are not in origin/main"):
+            self.go()
+        self.assertEqual(self.git("rev-parse", "HEAD"), theirs)
+
+    def test_another_mode_is_work_too(self):
+        (self.live / "page.js").write_text("new")
+        (self.live / "page.js").chmod(0o755)
+        with self.assertRaisesRegex(RuntimeError, "in the way: page.js"):
+            self.go()
+        self.assertEqual((self.git("rev-parse", "HEAD"), self.git("diff", "--cached", "--name-only")), (self.old, ""))
+
+    def test_staged_work_is_not_lost_to_a_folder_that_looks_new(self):
+        (self.live / "page.js").write_text("mine")
+        self.git("add", "page.js")
+        (self.live / "page.js").write_text("new")
+        with self.assertRaisesRegex(RuntimeError, "in the way: page.js"):
+            self.go()
+        self.assertEqual((self.git("rev-parse", "HEAD"), self.git("show", ":page.js")), (self.old, "mine"))
+
+    def test_staged_work_is_waited_for_though_the_folder_looks_old(self):
+        (self.live / "page.js").write_text("mine")
+        self.git("add", "page.js")
+        (self.live / "page.js").write_text("old")
+        told = self.go(lambda t: t == 60 and self.git("reset", "-q", "--", "page.js"))
+        self.assertEqual((told["ok"], self.git("rev-parse", "HEAD")), (True, self.new))
+        self.assertGreaterEqual(self.clock.t, 60 + roll.QUIET_S)
+
+    def test_the_new_version_staged_already_holds_nothing_up(self):
+        for name in ("page.js", "added.js"):
+            (self.live / name).write_text("new")
+        self.git("add", "page.js", "added.js")
+        self.assertTrue(self.go()["ok"])
+        self.assertEqual((self.git("rev-parse", "HEAD"), self.git("status", "--porcelain"), self.clock.t), (self.new, "", 0.0))
+
+    def just_before_every_move(self, file: str, times: int = 1000):
+        """Somebody writes into ``file`` right before the folder is moved."""
+        real, struck = roll.run, []
+
+        def run(*argv, **more):
+            if argv[:2] == ("git", "merge") and len(struck) < times:
+                struck.append(True)
+                (self.live / file).write_text("mine")
+            return real(*argv, **more)
+
+        return mock.patch.object(roll, "run", run)
+
+    def ignore(self, name: str) -> None:
+        (self.live / ".git/info/exclude").write_text(name + "\n")
+
+    def test_an_ignored_file_is_work_too(self):
+        self.ignore("added.js")
+        (self.live / "added.js").write_text("mine")
+        with self.assertRaisesRegex(RuntimeError, "in the way: added.js"):
+            self.go()
+        self.assertEqual((self.git("rev-parse", "HEAD"), (self.live / "added.js").read_text()), (self.old, "mine"))
+
+    def test_an_ignored_file_that_arrives_just_before_the_move_is_not_written_over(self):
+        self.ignore("added.js")
+        with self.just_before_every_move("added.js", times=1), self.assertRaisesRegex(RuntimeError, "in the way: added.js"):
+            self.go()
+        self.assertEqual((self.git("rev-parse", "HEAD"), (self.live / "added.js").read_text()), (self.old, "mine"))
+
+    def test_an_ignored_file_that_is_the_new_one_already_holds_nothing_up(self):
+        self.ignore("added.js")
+        (self.live / "added.js").write_text("new")
+        self.assertTrue(self.go()["ok"])
+        self.assertEqual((self.git("rev-parse", "HEAD"), self.git("status", "--porcelain"), self.clock.t), (self.new, "", 0.0))
+
+    def test_the_time_given_is_all_there_is_however_often_somebody_comes_in_between(self):
+        def meanwhile(t):
+            self.assertLess(t, 1000, "it waits past the time it was given")
+            if t % 60 == 0:
+                self.git("checkout", "-q", "HEAD", "--", "page.js")
+
+        with self.just_before_every_move("page.js"), self.assertRaises(RuntimeError):
+            self.go(meanwhile)
+        self.assertLessEqual(self.clock.t, 0.1 * 3600 + 2)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.old)
+
+    def test_a_folder_where_the_new_version_has_a_file_is_waited_for(self):
+        (self.live / "added.js").mkdir()
+        (self.live / "added.js/inner.txt").write_text("mine")
+        told = self.go(lambda t: t == 60 and shutil.rmtree(self.live / "added.js"))
+        self.assertEqual((told["ok"], self.git("rev-parse", "HEAD")), (True, self.new))
+        self.assertGreaterEqual(self.clock.t, 60 + roll.QUIET_S)
+
+    def test_a_file_or_link_where_the_new_version_needs_a_folder_is_waited_for(self):
+        self.new = self.commit(self.live.parent / "origin", {"sub/deeper/x.js": "new"})
+        for name, put in (("file", lambda at: at.write_text("mine")), ("link", lambda at: at.symlink_to(self.live.parent))):
+            with self.subTest(name):
+                self.git("reset", "-q", "--hard", self.old)
+                self.clock.t = 0.0
+                put(self.live / "sub")
+                told = self.go(lambda t: t == 60 and (self.live / "sub").unlink())
+                self.assertEqual((told["ok"], self.git("rev-parse", "HEAD")), (True, self.new))
+                self.assertGreaterEqual(self.clock.t, 60 + roll.QUIET_S)
+
+    def test_a_link_that_the_new_version_has_already_holds_nothing_up(self):
+        origin = self.live.parent / "origin"
+        (origin / "link.js").symlink_to("page.js")
+        self.git("add", "link.js", at=origin)
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x", at=origin)
+        self.new = self.git("rev-parse", "HEAD", at=origin)
+        (self.live / "link.js").symlink_to("other.txt")
+        with self.assertRaisesRegex(RuntimeError, "in the way: link.js"):
+            self.go()
+        (self.live / "link.js").unlink()
+        (self.live / "link.js").symlink_to("page.js")
+        self.clock.t = 0.0
+        self.assertTrue(self.go()["ok"])
+        self.assertEqual((self.git("rev-parse", "HEAD"), self.git("status", "--porcelain"), self.clock.t), (self.new, "", 0.0))
+
+
+class WhatReallyRunsTest(unittest.TestCase):
+    """The folder is a real repository, with git's own record of when it moved; the services are made up. No real one is asked or restarted."""
+
+    T0 = 1_700_000_000
+    BOTH = ["velody-stage", "velody-gateway"]
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        alone = mock.patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        alone.start()
+        self.addCleanup(alone.stop)
+        self.origin, self.live = Path(folder.name) / "origin", Path(folder.name) / "live"
+        self.git(0, "init", "-q", "-b", "main", str(self.origin), at=folder.name)
+        unit = "[Service]\nExecStart=/usr/bin/python3 %h/yhzion/velody-android/{}\n"
+        self.one = self.commit({"backend/actions.py": "1", "backend/stage/web/stage.js": "1", "tools/systemd/velody-gateway.service": unit.format("backend/voice_gateway.py"),
+                                "tools/systemd/velody-stage.service": unit.format("backend/stage/director.py")})
+        self.git(0, "clone", "-q", str(self.origin), str(self.live), at=folder.name)
+        self.since = dict.fromkeys(self.BOTH, self.T0 + 100)
+        self.activating = set()
+        self.done, self.busy, self.cast, self.heads = [], [], [], []  # heads: where the folder was while the screen was on the slides
+        self.meanwhile = lambda service: None  # what happens while it is restarted
+
+    def git(self, second, *argv, at=None):
+        when = {"GIT_COMMITTER_DATE": f"@{self.T0 + second} +0000", "GIT_AUTHOR_DATE": f"@{self.T0 + second} +0000"}
+        return subprocess.run(("git", *argv), cwd=at or self.live, check=True, capture_output=True, text=True, env={**os.environ, **when}).stdout.strip()
+
+    def commit(self, files):
+        for name, text in files.items():
+            (self.origin / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.origin / name).write_text(text)
+        self.git(0, "add", ".", at=self.origin)
+        self.git(0, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x", at=self.origin)
+        return self.git(0, "rev-parse", "HEAD", at=self.origin)
+
+    def head(self):
+        return self.git(0, "rev-parse", "HEAD")
+
+    def go(self, to="origin/main", falls="", dry=False, look=False):
+        clock, wait, real = Clock(), roll.wait_for_quiet, roll.run
+
+        def run(*argv, **more):
+            if argv[:3] == ("systemctl", "--user", "is-active"):
+                service = argv[-1]
+                return "activating" if service in self.activating else "active" if service in self.since else "inactive"
+            if argv[:3] == ("systemctl", "--user", "restart"):
+                self.done.append(argv[-1])
+                return ""
+            self.assertNotEqual(argv[0], "systemctl")
+            return real(*argv, **more)
+
+        def restart(service):
+            self.done.append(service)
+            self.meanwhile(service)
+            if service == falls:
+                raise RuntimeError(f"{service} does not come back")
+
+        def asked(answers):
+            return bool(answers) and answers.pop(0)
+
+        with mock.patch.multiple(roll, LIVE=self.live, run=run, restart=restart, started=lambda s: self.since[s], look_at=roll.look_at if look else lambda target, dry, **_: None, TICK_S=0,
+                                 put_units=lambda *a: None, busy=lambda: asked(self.busy), casting=lambda: asked(self.cast) and not self.heads.append(self.head()),
+                                 wait_for_quiet=lambda hours, busy, then=lambda: True: wait(hours, busy, clock, clock.sleep, then)):
+            told = roll.roll(to, 0.1, dry)
+        self.waited = clock.t
+        return told
+
+    def test_after_a_pull_by_hand_those_are_restarted_whose_files_differ(self):
+        for files, whom in (({"backend/stage/web/stage.js": "2"}, ["velody-stage"]), ({"backend/actions.py": "2"}, self.BOTH)):
+            with self.subTest(whom):
+                self.commit(files)
+                self.git(200, "pull", "-q")
+                told = self.go()
+                self.assertEqual((told["ok"], told["services"], told["from"], self.done), (True, whom, self.one, whom))
+                self.done.clear()
+
+    def test_nothing_is_restarted_that_runs_the_new_version(self):
+        self.commit({"backend/actions.py": "2"})
+        self.git(200, "pull", "-q")
+        self.since = dict.fromkeys(self.BOTH, self.T0 + 300)
+        self.assertEqual((self.go()["services"], self.done), ([], []))
+
+    def test_one_that_was_started_at_another_version_meanwhile_is_seen(self):
+        two = self.commit({"backend/actions.py": "2"})
+        self.git(200, "pull", "-q")
+        self.since["velody-gateway"] = self.T0 + 300
+        told = self.go()
+        self.assertEqual((told["services"], told["from"]), (["velody-stage"], two))
+
+    def test_where_nobody_can_tell_it_is_restarted(self):
+        two = self.commit({"backend/actions.py": "2"})
+        self.git(200, "pull", "-q")
+        for why, start in (("older than the record", self.T0 - 5), ("not told", 0), ("in the second of the move", self.T0 + 200), ("the folder moved while it was loading", self.T0 + 195)):
+            with self.subTest(why):
+                self.since = {"velody-gateway": self.T0 + 300, "velody-stage": start}
+                self.assertEqual((self.go()["services"], self.head()), (["velody-stage"], two))
+
+    def test_the_way_back_leads_to_what_ran_and_not_to_what_was_pulled(self):
+        two = self.commit({"backend/actions.py": "2"})
+        self.git(200, "pull", "-q")
+        three = self.commit({"backend/actions.py": "3"})
+        told = self.go(falls="velody-gateway")
+        self.assertEqual((told["ok"], told["from"], told["to"], self.head()), (False, self.one, three, self.one), two)
+        self.assertEqual(self.done, self.BOTH + self.BOTH)
+
+    def test_a_folder_that_was_pulled_further_comes_to_the_release(self):
+        two = self.commit({"backend/actions.py": "2"})
+        self.commit({"backend/actions.py": "3"})
+        self.git(200, "pull", "-q")
+        self.assertEqual((self.go(to=two)["services"], self.head()), (self.BOTH, two))
+
+    def test_a_late_roll_does_not_bring_an_older_version_back(self):
+        two = self.commit({"backend/actions.py": "2"})
+        three = self.commit({"backend/actions.py": "3"})
+        self.git(200, "pull", "-q")
+        self.since = dict.fromkeys(self.BOTH, self.T0 + 300)
+        self.assertEqual((self.go(to=two)["services"], self.head(), self.done), ([], three, []))
+
+    def test_a_late_roll_still_brings_the_others_to_what_runs(self):
+        two = self.commit({"backend/actions.py": "2"})
+        three = self.commit({"backend/actions.py": "3"})
+        self.git(200, "pull", "-q")
+        self.since["velody-gateway"] = self.T0 + 300
+        told = self.go(to=two)
+        self.assertEqual((told["services"], told["to"], self.head(), self.done), (["velody-stage"], three, three, ["velody-stage"]))
+
+    def test_the_way_back_holds_though_somebody_works_in_the_folder(self):
+        self.commit({"backend/actions.py": "2", "backend/stage/web/stage.js": "2", "backend/added.py": "2"})
+        self.meanwhile = lambda service: (self.live / "backend/actions.py").write_text("mine")
+        told = self.go(falls="velody-gateway")
+        self.assertEqual((told["ok"], told["problem"], self.head(), self.done), (False, "velody-gateway does not come back", self.one, self.BOTH + self.BOTH))
+        self.assertEqual([(self.live / name).read_text() for name in ("backend/actions.py", "backend/stage/web/stage.js")], ["mine", "1"])
+        self.assertEqual(self.git(0, "status", "--porcelain"), "M backend/actions.py")
+
+    def test_staged_work_can_be_had_again_after_the_way_back(self):
+        self.commit({"backend/actions.py": "2"})
+
+        def meanwhile(service):
+            (self.live / "backend/actions.py").write_text("staged")
+            self.git(0, "add", "backend/actions.py")
+            (self.live / "backend/actions.py").write_text("later")
+
+        self.meanwhile = meanwhile
+        self.go(falls="velody-stage")
+        self.assertEqual((self.head(), (self.live / "backend/actions.py").read_text(), self.git(0, "show", "stash@{0}^2:backend/actions.py")), (self.one, "later", "staged"))
+
+    def test_what_somebody_tried_on_a_branch_is_never_gone_back_to(self):
+        self.git(110, "checkout", "-q", "-b", "fix/x")
+        (self.live / "backend/actions.py").write_text("mine")
+        self.git(110, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "x")
+        self.since["velody-gateway"] = self.T0 + 150
+        self.git(200, "checkout", "-q", "main")
+        self.commit({"backend/actions.py": "2"})
+        told = self.go(falls="velody-gateway")
+        self.assertEqual((told["ok"], told["from"], self.head(), self.git(0, "branch", "--show-current")), (False, self.one, self.one, "main"))
+
+    def test_work_in_a_folder_that_was_pulled_further_is_waited_for(self):
+        two = self.commit({"backend/actions.py": "2"})
+        self.commit({"backend/actions.py": "3"})
+        self.git(200, "pull", "-q")
+        (self.live / "backend/actions.py").write_text("mine")
+        with self.assertRaisesRegex(RuntimeError, "in the way: backend/actions.py"):
+            self.go(to=two)
+        self.assertEqual(((self.live / "backend/actions.py").read_text(), self.done), ("mine", []))
+
+    def test_the_stage_is_restarted_first_so_that_no_cast_begins_before_it(self):
+        """What is asked before the move is soon out of date: other services take a minute to come back."""
+        self.commit({"tools/systemd/velody-senses.service": "[Service]\nExecStart=/usr/bin/python3 %h/yhzion/velody-android/backend/senses.py\n", "backend/senses.py": "1"})
+        self.git(50, "pull", "-q")
+        self.since["velody-senses"] = self.T0 + 100
+        self.commit({"backend/senses.py": "2", "backend/actions.py": "2"})
+        self.assertEqual(self.go()["services"], ["velody-senses", *self.BOTH])
+        self.assertEqual(self.done, ["velody-stage", "velody-senses", "velody-gateway"])
+
+    def test_the_way_back_spares_what_git_does_not_know(self):
+        """The new version has no such file any more; somebody makes one there while the services restart."""
+        page = "backend/stage/web/stage.js"
+        for name, make, kept in (("a file", lambda at: at.write_text("mine"), lambda at: at.read_text()), ("a folder", lambda at: (at.mkdir(), (at / "x").write_text("mine")), lambda at: (at / "x").read_text())):
+            for ignored in (False, True):
+                with self.subTest(name, ignored=ignored):
+                    self.setUp()
+                    if ignored:
+                        (self.live / ".git/info/exclude").write_text("stage.js\n")
+                    self.git(0, "rm", "-q", page, at=self.origin)
+                    self.commit({"backend/actions.py": "2"})
+
+                    def meanwhile(service, make=make):
+                        if service == "velody-gateway" and not (self.live / page).exists():
+                            (self.live / page).parent.mkdir(parents=True, exist_ok=True)
+                            make(self.live / page)
+
+                    self.meanwhile = meanwhile
+                    told = self.go(falls="velody-gateway")
+                    self.assertEqual((told["ok"], self.head(), (self.live / "backend/actions.py").read_text(), kept(self.live / page)), (False, self.one, "1", "mine"))
+
+    def test_a_stage_that_dies_while_it_answers_is_no_reason_to_give_up(self):
+        answer = mock.MagicMock()
+        answer.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b"{")
+        with mock.patch("urllib.request.urlopen", return_value=answer):
+            self.assertEqual((roll.casting(), roll.busy(), roll.answers("http://127.0.0.1:9/")), (False, False, False))
+
+    def test_it_waits_while_the_phones_screen_is_on_the_slides(self):
+        self.commit({"backend/stage/web/stage.js": "2"})
+        self.cast = [True] * 30
+        self.assertEqual(self.go()["services"], ["velody-stage"])
+        self.assertGreaterEqual(self.waited, 60 + roll.QUIET_S)
+        self.assertEqual(set(self.heads), {self.one}, "the page's files are read from the folder: it does not move either")
+
+    def test_a_stage_that_does_not_know_the_question_holds_nothing_up(self):
+        for answer, there in ((b'{"casting": true}', True), (b'{"casting": false}', False), (b"not found", False), (OSError(), False)):
+            with self.subTest(answer), mock.patch.object(roll, "fetch", side_effect=[answer]):
+                self.assertEqual(roll.casting(), there)
+
+    def native(self, digit="a", build=None, source_id=None, before=""):
+        self.id = digit * 64 if source_id is None else source_id
+        self.installed = self.live / roll.NATIVE / self.id[:16]
+        loader = f'''import os, sys
+from pathlib import Path
+ID = {self.id!r}
+file = Path(__file__).parent / ".native" / ID[:16] / "velody_native.abi3.so"
+if __name__ == "__main__":
+    print(Path(sys.argv[1]).read_text() if len(sys.argv) > 1 else ID)
+else:
+    assert file.read_text() == ID
+    assert str(Path.home() / ".cargo/bin") not in os.environ["PATH"].split(os.pathsep)
+'''
+        build = build or '''id=$(python3 backend/velody_native.py)
+case ":$PATH:" in *":$HOME/.cargo/bin:"*) ;; *) exit 9;; esac
+at=backend/.native/$(printf %s "$id" | cut -c1-16)
+mkdir -p "$at"
+printf %s "$id" > "$at/velody_native.abi3.so"
+printf '#!/bin/sh\\n' > "$at/velody-bridge"
+chmod +x "$at/velody-bridge"
+'''
+        script = self.origin / "tools/native/build.sh"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.touch()
+        script.chmod(0o755)
+        return self.commit({"tools/native/build.sh": "#!/bin/sh\nset -eu\n" + before + build, roll.LOADER: loader,
+                            "backend/native/Cargo.toml": '[workspace]\nmembers = ["velody-bridge"]\n',
+                            "backend/native/velody-bridge/src/main.rs": digit,
+                            "backend/native/velody-bridge/README.md": "some words\n",
+                            "deploy/systemd/velody-bridge.service": "[Service]\nExecStart=%h/yhzion/velody-android/tools/native/run.sh velody-bridge\n",
+                            ".gitignore": "/backend/.native/\n*.scratch.rs\n"})
+
+    def native_go(self, **asked):
+        with mock.patch.dict(os.environ, HOME=str(self.live.parent), PATH=os.defpath), \
+             mock.patch.object(roll, "LOOK", "import sys; sys.path.insert(0, 'backend'); import velody_native"):
+            return self.go(look=True, **asked)
+
+    def test_dry_proves_the_build_without_putting_anything_in_the_live_folder(self):
+        self.native()
+        exclude = self.live / ".git/info/exclude"
+        before = exclude.read_bytes()
+        told = self.native_go(dry=True)
+        self.assertEqual((told["ok"], self.head(), self.done, exclude.read_bytes()), (True, self.one, [], before))
+        self.assertFalse(self.installed.parent.exists())
+        self.assertTrue(self.native_go()["ok"])
+        with mock.patch.object(roll, "build_native", side_effect=RuntimeError("the build was tried")), self.assertRaisesRegex(RuntimeError, "the build was tried"):
+            self.since = dict.fromkeys(self.BOTH, int(time.time()) + 60)
+            self.native_go(dry=True)
+
+    def test_the_build_is_in_place_before_waiting_and_after_moving(self):
+        new = self.native()
+        wait = roll.wait_for_quiet
+
+        def before_wait(*args):
+            self.assertEqual(self.head(), self.one)
+            self.assertEqual((self.installed / roll.MODULE).read_text(), self.id)
+            self.assertEqual(self.git(0, "status", "--porcelain"), "")
+            self.assertFalse((self.live / ".git/info/exclude").read_bytes().endswith(b"\n\n/backend/.native/\n"))
+            self.assertEqual(roll.what_holds(new), "")
+            self.assertEqual(roll.in_the_way(new), ([], []))
+            return wait(*args)
+
+        def after_move(service):
+            self.assertEqual(self.head(), new)
+            self.assertEqual((self.installed / roll.MODULE).read_text(), self.id)
+            self.assertTrue(os.access(self.installed / "velody-bridge", os.X_OK))
+            self.assertEqual(self.git(0, "status", "--porcelain"), "")
+
+        self.meanwhile = after_move
+        with mock.patch.object(roll, "wait_for_quiet", before_wait):
+            self.assertEqual(self.native_go()["services"], self.BOTH)
+        self.assertEqual(self.done, self.BOTH)
+
+    def test_each_native_service_is_compared_with_the_version_it_loaded(self):
+        new = self.native()
+        self.git(200, "pull", "-q")
+        self.since["velody-gateway"] = self.T0 + 300
+        told = self.native_go()
+        self.assertEqual((told["from"], self.head(), self.done), (new, new, ["velody-stage"]))
+
+    def test_a_failed_build_says_why_and_nothing_moves(self):
+        self.native(build="printf 'cargo is missing\\ninstall Rust\\n' >&2; exit 1\n")
+        with self.assertRaisesRegex(RuntimeError, r"the Rust build failed: cargo is missing install Rust$"):
+            self.native_go()
+        self.assertEqual((self.head(), self.done, self.git(0, "status", "--porcelain")), (self.one, [], ""))
+        self.assertFalse(self.installed.parent.exists())
+
+    def test_the_build_runs_at_lower_priority(self):
+        priority = min(os.getpriority(os.PRIO_PROCESS, 0) + 10, 19)
+        self.native(before=f"python3 -c 'import os; assert os.getpriority(os.PRIO_PROCESS, 0) == {priority}'\n")
+        self.assertTrue(self.native_go()["ok"])
+
+    def test_the_source_id_is_64_lowercase_hex_digits(self):
+        for source_id in ("a" * 63, "a" * 65, "A" * 64, "g" * 64):
+            with self.subTest(source_id):
+                self.native(source_id=source_id)
+                with self.assertRaisesRegex(RuntimeError, "the Rust loader did not give a source ID"):
+                    self.native_go()
+                self.assertEqual((self.head(), self.done, self.installed.parent.exists()), (self.one, [], False))
+
+    def test_a_timed_out_build_ends_its_children(self):
+        child = self.live.parent / "child"
+        self.native(build=f'sleep 30 & echo $! > "{child}"; wait\n')
+        with mock.patch.object(roll, "BUILD_S", 1), self.assertRaisesRegex(RuntimeError, "the Rust build took more than 1 seconds"):
+            self.native_go()
+        state = Path(f"/proc/{child.read_text().strip()}/stat")
+        end = time.monotonic() + 2
+        while state.exists() and time.monotonic() < end:
+            try:
+                if state.read_text().split()[2] in ("Z", "X"):
+                    break
+            except FileNotFoundError:
+                break
+            time.sleep(0.02)
+        else:
+            self.assertFalse(state.exists(), "the build's child is still running")
+        self.assertEqual((self.head(), self.done, self.installed.parent.exists()), (self.one, [], False))
+
+    def test_a_broken_build_is_not_replaced(self):
+        self.native()
+        self.installed.mkdir(parents=True)
+        module = self.installed / roll.MODULE
+        module.write_text("a different source ID")
+        binary = self.installed / "velody-bridge"
+        binary.write_text("#!/bin/sh\n")
+        binary.chmod(0o755)
+        with self.assertRaisesRegex(RuntimeError, "is broken: the module has a different source ID"):
+            self.native_go()
+        self.assertEqual((self.head(), self.done, module.read_text()), (self.one, [], "a different source ID"))
+
+    def test_a_bad_copy_is_not_published(self):
+        self.native()
+        copy = shutil.copy2
+        exclude = self.live / ".git/info/exclude"
+        before = exclude.read_bytes()
+
+        for fault, name, damage in (
+            ("missing", roll.MODULE, lambda at, src: at.unlink()),
+            ("empty", roll.MODULE, lambda at, src: at.write_bytes(b"")),
+            ("linked", roll.MODULE, lambda at, src: (at.unlink(), at.symlink_to(src))),
+            ("not executable", "velody-bridge", lambda at, src: at.chmod(0o644)),
+            ("different ID", roll.MODULE, lambda at, src: at.write_text("a different source ID")),
+        ):
+            def copied(src, at):
+                there = Path(copy(src, at))
+                if src.name == name:
+                    damage(there, src)
+                return there
+
+            why = "the module has a different source ID" if fault == "different ID" else "a build file is missing, empty, linked or not executable"
+            with self.subTest(fault=fault), mock.patch.object(roll.shutil, "copy2", copied), self.assertRaisesRegex(RuntimeError, f"is broken: {why}$"):
+                self.native_go()
+            self.assertEqual((self.head(), self.done, list(self.installed.parent.iterdir()), exclude.read_bytes()), (self.one, [], [], before))
+
+    def test_a_build_published_by_somebody_else_is_not_replaced(self):
+        self.native()
+        real = roll.run
+        won = []
+
+        def run(*argv, **more):
+            if argv[0] == "mv":
+                self.installed.mkdir()
+                won.append(self.installed.stat().st_ino)
+            return real(*argv, **more)
+
+        with mock.patch.object(roll, "run", run), self.assertRaisesRegex(RuntimeError, "is broken: a build file is missing"):
+            self.native_go()
+        self.assertEqual((self.head(), self.done, list(self.installed.iterdir()), [self.installed.stat().st_ino]), (self.one, [], [], won))
+
+    def test_the_way_back_and_the_next_try_keep_both_builds(self):
+        old = self.native()
+        self.assertTrue(self.native_go()["ok"])
+        was = self.installed
+        self.since = dict.fromkeys(self.BOTH, int(time.time()) + 60)
+        new = self.native("b")
+        self.assertFalse(self.native_go(falls="velody-gateway")["ok"])
+        self.assertEqual(self.head(), old)
+        self.assertEqual({at.name for at in was.parent.iterdir()}, {was.name, self.installed.name})
+        module = self.installed / roll.MODULE
+        inode = module.stat().st_ino
+        self.assertTrue(self.native_go()["ok"])
+        self.assertEqual((self.head(), module.stat().st_ino, self.git(0, "status", "--porcelain")), (new, inode, ""))
+
+    def test_only_work_in_the_loaders_rust_inputs_holds_up_a_roll(self):
+        old = self.native()
+        self.git(200, "pull", "-q")
+        new = self.commit({"README.md": "some words"})
+        self.since = dict.fromkeys(self.BOTH, self.T0 + 300)
+        member = "backend/native/velody-bridge"
+        files = {f"{member}/README.md": "mine", f"{member}/src/target/scratch.rs": "mine", "backend/native/other/src/scratch.rs": "mine"}
+        for file, text in files.items():
+            at = self.live / file
+            at.parent.mkdir(parents=True, exist_ok=True)
+            at.write_text(text)
+
+        for file, kind in ((f"{member}/src/main.rs", "changed"), (roll.LOADER, "staged"), (f"{member}/src/extra.scratch.rs", "untracked and ignored")):
+            with self.subTest(file=file, kind=kind):
+                at = self.live / file
+                at.write_text("unfinished work")
+                if kind == "staged":
+                    self.git(0, "add", file)
+                    self.git(0, "restore", "--worktree", "--source=HEAD", file)
+                with self.assertRaisesRegex(RuntimeError, f"in the way: {file}$"):
+                    self.native_go()
+                self.assertEqual((self.head(), self.done), (old, []))
+                if kind == "untracked and ignored":
+                    at.unlink()
+                else:
+                    self.git(0, "restore", "--staged", "--worktree", file)
+        self.assertEqual((self.native_go()["ok"], self.head(), self.done), (True, new, []))
+
+    def test_the_way_back_has_its_own_build_before_waiting_even_when_guessed(self):
+        old = self.native()
+        was = self.installed
+        self.git(200, "pull", "-q")
+        self.native("b")
+        wait = roll.wait_for_quiet
+
+        def before_wait(*args):
+            self.assertEqual((self.head(), (was / roll.MODULE).read_text()), (old, "a" * 64))
+            return wait(*args)
+
+        for start in (self.T0 + 300, 0):
+            with self.subTest(start), mock.patch.object(roll, "wait_for_quiet", before_wait):
+                self.since = dict.fromkeys(self.BOTH, start)
+                self.assertFalse(self.native_go(falls="velody-gateway")["ok"])
+                self.assertEqual(self.head(), old)
+                shutil.rmtree(was)
+
+    def test_a_broken_build_for_the_way_back_stops_the_roll(self):
+        old = self.native()
+        self.git(200, "pull", "-q")
+        self.since = dict.fromkeys(self.BOTH, self.T0 + 300)
+        was = self.installed
+        was.mkdir(parents=True)
+        self.native("b")
+        with self.assertRaisesRegex(RuntimeError, f"{was} is broken:"):
+            self.native_go()
+        self.assertEqual((self.head(), self.done, self.installed.exists(), list(was.iterdir())), (old, [], False, []))
+
+    def test_both_builds_must_still_be_whole_after_waiting(self):
+        for source in ("old", "new"):
+            with self.subTest(source):
+                self.setUp()
+                old = self.native()
+                self.git(200, "pull", "-q")
+                self.since = dict.fromkeys(self.BOTH, self.T0 + 300)
+                was = self.installed
+                self.native("b")
+                wait = roll.wait_for_quiet
+
+                def while_waiting(*args):
+                    if source == "old":
+                        (was / roll.MODULE).write_text("b" * 64)
+                    else:
+                        shutil.rmtree(self.installed)
+                    return wait(*args)
+
+                with mock.patch.object(roll, "wait_for_quiet", while_waiting), self.assertRaisesRegex(RuntimeError, "is broken: the module has a different source ID|is missing; the checkout was not moved"):
+                    self.native_go()
+                self.assertEqual((self.head(), self.done), (old, []))
+
+    def test_a_pull_by_hand_gets_its_missing_build_without_restarting_anybody(self):
+        new = self.native()
+        self.git(200, "pull", "-q")
+        self.since = {"velody-stage": self.T0 + 300}
+        self.activating = {"velody-stage"}
+        self.assertEqual((self.native_go()["services"], self.head(), self.done), ([], new, []))
+        self.assertEqual((self.installed / roll.MODULE).read_text(), self.id)
+        with mock.patch.object(roll, "build_native", side_effect=AssertionError("the working build should be reused")):
+            self.assertEqual((self.native_go()["ok"], self.done), (True, []))
+            (self.installed / roll.MODULE).unlink()
+            with self.assertRaisesRegex(RuntimeError, "is broken: a build file is missing"):
+                self.native_go()
 
 
 if __name__ == "__main__":

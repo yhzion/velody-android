@@ -95,6 +95,11 @@ def _slug(text: str) -> str:
     return slug[:32].strip("-") or "task"
 
 
+def _numbers(version: str) -> tuple[int, ...]:
+    """(1, 2, 50) of "v1.2.50", () of what is no version."""
+    return tuple(map(int, version.removeprefix("v").split("."))) if re.fullmatch(r"v?\d+(\.\d+)*", version) else ()
+
+
 def _detail(code: int, out: str, err: str) -> str:
     text = (err or out or "").strip().splitlines()
     message = text[-1] if text else f"exit {code}"
@@ -920,13 +925,15 @@ class DevLoop:
             twin = self.load(twin_id)
             if twin is not None and twin.stage in UNDECIDED:
                 self.reject(twin, f"같은 일을 한 #{task.issue_number} 를 적용했어요")
+        self._roll(task)  # its code has passed the checks: the server does not wait for the app to be built
         return task
 
     def release_status(self, task: DevTask) -> DevTask:
+        """Released is a merged change with the first app that holds it: its own, or a later one when the build of its own has failed."""
         if task.stage != "merged" or not task.version:
             return task
         code, out, err = self.runner(
-            ["gh", "run", "list", "--workflow", "Release", "--limit", "5",
+            ["gh", "run", "list", "--workflow", "Release", "--limit", "20",
              "--json", "headBranch,status,conclusion"],
             cwd=str(self.checkout), timeout=60,
         )
@@ -936,15 +943,14 @@ class DevLoop:
             runs = json.loads(out or "[]")
         except ValueError:
             return task
-        tag = f"v{task.version}"
-        for run in runs if isinstance(runs, list) else []:
-            if run.get("headBranch") == tag and run.get("conclusion") == "success":
-                task.stage = "released"
-                task.error = ""
-                self._save(task)
-                self._cleanup_released(task)
-                self._roll(task)
-                return task
+        built = {_numbers(str(run.get("headBranch"))) for run in runs if run.get("conclusion") == "success"} if isinstance(runs, list) else set()
+        own = _numbers(task.version)
+        if holding := [version for version in built if own and version >= own]:
+            task.version = ".".join(map(str, own if own in holding else max(holding)))  # what he gets when he updates
+            task.stage = "released"
+            task.error = ""
+            self._save(task)
+            self._cleanup_released(task)
         return task
 
     def _roll(self, task: DevTask) -> None:

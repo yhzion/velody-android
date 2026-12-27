@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "stage"))
+import test_stage_sandbox  # noqa: E402, F401 (first: the stage gets an empty home and not the live one)
 import director  # noqa: E402
 from waits import settled
 

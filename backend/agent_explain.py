@@ -36,7 +36,9 @@ def explain(where: str, code: list[tuple[str, str]]) -> str:
         said = " ".join(model_choice.answer("agent", [{"role": "system", "content": ASKS}, {"role": "user", "content": given}], 500, WITHIN_S).split())
     except (OSError, ValueError) as exc:
         raise Refused(NOT_SAID) from exc
-    read_back = any(row in said for _, text in code for row in map(str.strip, text.split("\n")) if len(row) >= QUOTED)
-    if not re.search("[가-힣]", said) or len(said) > SAID or "`" in said or UNSEEN_RE.search(said) or not said.isprintable() or read_back:
+    if not re.search("[가-힣]", said) or len(said) > SAID or "`" in said or UNSEEN_RE.search(said) or not said.isprintable():
+        raise Refused(NOT_SAID)
+    compact = "".join(said.split())
+    if any("".join(row.split()) in compact for _, text in code for row in map(str.strip, text.splitlines()) if len(row) >= QUOTED):
         raise Refused(NOT_SAID)
     return " ".join([said, *(words for found, words in MUST if any(found.search(text) for _, text in code))])

@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "stage"))
 
+import test_stage_sandbox  # noqa: F401 (first: the stage gets an empty home and not the live one)
 import song_space
 
 TOOLS = Path(__file__).resolve().parents[2] / "tools/stage"

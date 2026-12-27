@@ -10,6 +10,7 @@ from unittest import mock
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(BACKEND), str(BACKEND / "stage")]
 
+import test_stage_sandbox  # noqa: F401 (first: the stage gets an empty home and not the live one)
 import cards
 import finder
 from support_store import Store

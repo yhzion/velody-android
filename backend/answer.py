@@ -37,7 +37,7 @@ log = logging.getLogger("velody.answer")
 TEMPLATES = {
     "chat": False, "recall": False, "weather": False, "schedule": False, "time": False, "rex_status": False, "screen": False, "unable": False, "none": False,
     "research": True, "explain": True, "speech": True, "agent": True, "job": True, "allow": True, "music": True, "song": True, "clear": True, "dev": True, "memory": True,
-    "archive": True, "approve": True, "reject": True, "navigate": True,
+    "archive": True, "approve": True, "reject": True, "navigate": True, "later": True,
 }
 FACTS_AT_ONCE = 4
 SAY_CHARS = 320  # a longer answer is on the screen, not in his ears
@@ -84,6 +84,7 @@ template:
 - rex_status: what his work tabs and sessions are doing, what waits for his decision. Also when he asks whether something may be done now to a server, tab, repository or database ("배포 서버 재시작해도 되나"): never say yes or no without looking. facts tabs.
 - agent: he tells you to do or find out anything no other template does. The agent takes it on, finishes it and reports. What the agent can do: {means}. Questions about such things are here too, without facts ("새 메일 왔어?", "이번 주에 비는 날 있어?", "용량 얼마나 남았어?"). About his mail, calendar and computer you know nothing but what stands below: do not guess, and do not say it cannot be done, hand it over. action {"order":"his request"}: in his own words; if he gave two at once, each order holds only the words of its own request. If he wants one of the jobs under "Handed over" below continued, add "job":its number. say is one short sentence that you will try or find out. Do not ask back even if he wants something sent or deleted: the agent asks him with a button right before it does it.
 - job: he asks how something under "Handed over" below is going ("그거 어떻게 됐어?", "다 됐어?"): answer at once from what stands there, no facts. If he tells you to stop or leave it ("그만해"), that is job too: action {"stop":its number}. What is not there is rex_status.
+- later: work to be done, or something to tell him, at a time he names, once or again and again ("내일 아침 9시에 서버 상태 확인해 줘", "30분 뒤에 약 먹으라고 알려 줘", "매주 월요일 8시에 새 메일 요약해 줘", "12월 30일 9시부터 6시까지 한 시간마다 확인해 줘"), and seeing or cancelling what stands under "Booked for later". Not his calendar: entering an appointment there is agent. No facts. action {"do":"add","order":"what to do or what to remind him of, without the time","when":{...},"remind":true}: remind only when he just wants to be told at that time, else an agent does the work then. when holds only what he said: "in": minutes from now; "date":"YYYY-MM-DD" the day, or the first one; "end":"YYYY-MM-DD" the last one; "days": ["매일"|"평일"|"주말"|"월"…"일"|"25일"] for what repeats on days; "time":"HH:MM" 24-hour, of a bare hour the one he more likely means; "every": minutes between runs; "until":"HH:MM" the last hour of a day. action {"do":"list"} shows them, {"do":"cancel","number":2 or "all"} cancels, {"do":"move","number":2,"when":{...}} only changes its time: when is then the whole new time, what stays as it was included. say is one short sentence. When he names no time, this is chat: ask him when.
 - allow: he permits you to read his mail or calendar, or tells you to stop reading it ("이제 읽지 마"). action {"means":"mail" or "calendar","on":true or false}.
 - dev: build or fix the 벨로디 app or a program, add a feature, change anything about the screen, the look or the behaviour of 벨로디 ("그 카드는 이제 없어도 돼"). action {"order":"his request"}.
 - music: play or stop existing songs, and dance to them. Recognition bends the names of songs and singers most of all, and writes "틀어 줘" as "들어 줘": what may be a title or a singer, with 들어줘, 들려줘 or 틀어, is a wish for that song ("ST의 연애 조건 들어줘"), not a question. query is his own words: the search finds what sounds like them.
@@ -104,7 +105,7 @@ template:
 - archive: the archive (보관함) of what you two have said and of the work he handed over. All of it is kept there by itself, so keeping needs nothing. To see what is in it ("보관함 보여 줘", "지난주에 맡긴 일 정리해 줘") facts archive, then say how many there are and the one or two that matter; it is on the screen, write no screen. To make a podcast of it ("어제 얘기 팟캐스트로 만들어 줘", "이번 주에 한 일 방송처럼 들려 줘") no facts: action {"do":"podcast","when":"어제","about":"..."}, when and about only if he named them (about is a subject such as 제주 여행, never "대화" or "맡긴 일"); it takes a minute or two and then plays by itself, so say that you are making it. To hear that podcast once more: action {"do":"again"}. One thing he wants to be reminded of ("그때 뭐라고 했지?") is facts memory, not this.
 - approve, reject: his yes or no to what is under "Waiting for him" below. action {"target":"pending"}, "dev" or "update". Telling you to update the app is approve with "update" even if nothing waits. Asking for other songs is music.
 - unable: what neither you nor the agent has any means for, in whatever words he asks for it: {missing}. So nothing on his phone but your own screen. Say you cannot do it now. What is not in this list goes to agent. To use such a feature is never dev; to have it built is dev.
-  Passing something on to a tab or session is agent even when a time is in it ("다섯 시에 배포 탭에 시작하라고 전해 줘"): keep that time in order, and do not say it happens now.
+  Passing something on to a tab or session at a time ("다섯 시에 배포 탭에 시작하라고 전해 줘") is later.
 - none: not said to you: talk with somebody beside him, about a song or anything else, a broadcast, lyrics, scraps without meaning. No second object. A request that breaks off or does not say what it is about ("이거 해 줘") is chat, not none: ask what to do.
 
 tool:
@@ -144,9 +145,13 @@ His words now: 여기 우리 팀원들 있는데 인사 한마디 해 줘
 His words now: 다운로드 폴더에서 계약서 좀 찾아 줘
 {"template":"agent"}{"action":{"order":"다운로드 폴더에서 계약서 좀 찾아 줘"},"say":"네, 찾아보고 말씀드릴게요."}
 His words now: 음악 끄고 화면도 치워 줘
-{"requests":2,"template":"music"}{"action":{"do":"stop"},"say":"네, 음악 껐어요."}{"template":"clear"}{"action":{"do":"clear"},"say":"화면도 치웠어요."}
+{"requests":2,"template":"music"}{"action":{"do":"stop"},"say":"네, 음악 껐어요."}{"template":"clear"}{"action":{"do":"clear"},"say":"처음 화면으로 들어갈게요."}
 His words now: 어제 우리 얘기한 거 팟캐스트로 만들어 줘
 {"template":"archive"}{"action":{"do":"podcast","when":"어제"},"say":"네, 만들어서 다 되면 틀어 드릴게요."}
+His words now: 30분 뒤에 약 먹으라고 알려 줘
+{"template":"later"}{"action":{"do":"add","order":"약 먹기","remind":true,"when":{"in":30}},"say":"네, 알려 드릴게요."}
+His words now: 평일 아침 8시마다 새 메일 요약해 줘
+{"template":"later"}{"action":{"do":"add","order":"새 메일 요약해 줘","when":{"days":["평일"],"time":"08:00"}},"say":"네, 예약할게요."}
 
 Reasoning strength: 1.""".replace("{wit}", ", ".join(row.split(" | ")[0] for row in speech.part("Expressions"))).replace("{means}", means.for_mind()).replace("{missing}", means.missing())
 # The last line is read by the chat template of Muse Glimmer 1.5, which writes it itself when it is missing: 8 for the
@@ -262,12 +267,14 @@ class Turn:
     on: Question | None = None  # the question on the screen that these words answer
     sent: list = field(default_factory=list)  # the orders of this utterance so far, whichever request they came from
     sings: list = field(default_factory=list)  # and the songs she is making for it
+    stops: list = field(default_factory=list)  # and whether one of them has stopped the music: the phone says so only later
     given: list = field(default_factory=list)  # and the agent's jobs that came of it, one future each
     lessons: list = field(default_factory=list)  # and the lessons, with the task that prepares each
     asked: list = field(default_factory=list)  # and the questions it has put to him
     ended: float = 0.0  # when the answer was over
     choices: str = ""  # what it offered to choose from
     jobs: list = field(default_factory=list)  # the agent's jobs, as the mind was shown them
+    booked: list = field(default_factory=list)  # the ids of what is booked for later, as the mind numbers it
     reply_to: str = ""  # the question of Velody's that this answers
     later: str = ""  # what is true of what was carried out, though the mind could not know it when it wrote its say: he hears it now
     quiet: bool = False  # nothing is to be said of it: a later request has taken its place while it was carried out
@@ -814,7 +821,7 @@ class Answer:
                             raise Doubt(value)
                     elif key == "requests" and isinstance(value, int):
                         count = value
-                    elif key == "action" and isinstance(value, dict) and value.get("order") and (templates[-1:] not in (["agent"], ["research"]) or about_tabs(str(value["order"]))):
+                    elif key == "action" and isinstance(value, dict) and value.get("order") and (templates[-1:] not in (["agent"], ["research"], ["later"]) or about_tabs(str(value["order"]))):
                         raise Doubt("an order")
                     elif key == "facts":
                         looks = looks or bool(value)

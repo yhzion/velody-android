@@ -34,6 +34,7 @@ import agent_acts
 import agent_reach
 import model_choice
 import private_read
+import remote_phone
 
 HERE = Path(__file__).resolve().parent
 PROXY = ("127.0.0.1", int(os.environ.get("VELODY_MODEL_PORT", "10100")))
@@ -54,7 +55,7 @@ def reach(spec: dict) -> set[str]:
     if spec["private"]:
         read = {name for name, consents in private_read.TOOLS.items() if any(consent in spec["means"] for consent in consents)}
         return read | {"propose"} if read else read  # what it proposes is only about his mail and calendar (``agent_acts.PRIVATE_ACTS``), and he presses for it
-    return {"search_web", "open_page"} if spec["chore"] else {*READS, "progress", "propose"}
+    return {"search_web", "open_page"} if spec["chore"] else {*READS, "phone", "progress", "propose"}
 
 
 def model_request(body: bytes, models: list[str]) -> bytes:
@@ -113,6 +114,8 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.shown: list[str] = []  # what he knew that it had read when he let it use the web
         self.known: dict[str, object] = {}  # what each of it held when it was last looked at
         self.asked = self.forbidden = False
+        self.touching = threading.Lock()  # one thing at a time on a phone
+        self.phones: dict[str, bool] = {}  # serial -> what he said when asked whether this job may look at it and touch it
         super().__init__(str(path), Request)
 
     def read(self) -> list[str]:
@@ -147,6 +150,13 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         agent_acts.freeze(kind, given, self.box, self.acts_dir / str(number), self.read() if read is None else read)
         return number
 
+    def answered(self, number: int) -> dict:
+        """What came of a proposal that this broker waits for itself."""
+        done = self.acts_dir / str(number) / "done.json"
+        while not done.exists():
+            time.sleep(0.3)
+        return json.loads(done.read_text())
+
     def may_search(self, name: str, given: dict) -> None:
         """What a job has read of his could leave in what it searches for, and in which pages it opens. So he is asked, with the first
         of it before his eyes, and then it is little. His yes is for what was named to him: when the job has read more since, he is asked again."""
@@ -156,12 +166,40 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
                 self.web.little()
                 self.web.check(name, given)
                 about = {"what": name, "text": given.get("query" if name == "search_web" else "url"), "searches": self.web.searches, "pages": self.web.pages, "more": self.asked}
-                done = self.acts_dir / str(self.propose("web", about, new + [one for one in read if one in self.shown])) / "done.json"
-                while not done.exists():
-                    time.sleep(0.3)
-                self.asked, self.forbidden, self.shown = True, not json.loads(done.read_text())["ok"], read
+                agreed = self.answered(self.propose("web", about, new + [one for one in read if one in self.shown]))["ok"]
+                self.asked, self.forbidden, self.shown = True, not agreed, read
         if self.forbidden:
             raise agent_reach.Refused("보스의 파일을 읽은 일이라 인터넷을 써도 되는지 물었는데 보스가 허락하지 않았다. 찾지 않고 끝낸다")
+
+    def phone(self, given: dict) -> str:
+        """A phone over adb (``remote_phone``). He lets this job at it once, unless he has let every job at it; a step that is hard to take back, or of which the screen does not say
+        what it does, is put to him again, and the gateway does it after his press."""
+        with self.touching:
+            if not given.get("device"):
+                return remote_phone.devices()
+            serial, step = remote_phone.named(given["device"]), remote_phone.step(given)
+            remote_phone.reach(serial)  # which phone it is, is told only once it is connected
+            if serial not in self.phones:
+                self.phones[serial] = remote_phone.standing(serial) or self.answered(self.propose("phone_use", {"device": serial}))["ok"]
+            if not self.phones[serial]:
+                raise agent_reach.Refused("보스가 이 폰을 원격으로 조작해도 된다고 하지 않았다. 하지 않았다")
+            if step["do"] == "apps":
+                text = remote_phone.apps(serial)
+                with self.asking:
+                    self.has_read(f"폰의 앱 목록: {serial}")
+                return text
+            if step["do"] != "look":
+                if remote_phone.judge(serial, step)["ask"]:
+                    done = self.answered(self.propose("phone_step", {"device": serial, "step": step}))
+                    if not done["ok"]:
+                        raise agent_reach.Refused(done["text"])
+                else:
+                    remote_phone.perform(serial, step)
+                remote_phone.settle()
+            text = remote_phone.view(serial, self.shared / "phone", given.get("picture") is True)
+            with self.asking:
+                self.has_read(f"폰 화면: {serial}", text)
+            return text
 
     def look(self, name: str, given: dict) -> str:
         if name not in self.reach and not (name == "outcome" and "propose" in self.reach):
@@ -175,8 +213,8 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             return "ok"
         if name == "propose":
             kind = str(given.get("kind"))
-            if kind == "web":
-                raise agent_reach.Refused("그런 일은 없다: web")
+            if kind in ("web", "phone_use", "phone_step"):  # the broker asks these itself
+                raise agent_reach.Refused(f"그런 일은 없다: {kind}")
             if self.spec["private"] and kind not in agent_acts.PRIVATE_ACTS and kind != "choose":
                 raise agent_reach.Refused("메일이나 일정을 읽는 일에서는 메일과 일정 말고는 바꿀 수 없다")
             if not self.spec["private"] and kind in agent_acts.SEEN_ACTS:
@@ -193,6 +231,8 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
                 with self.asking:
                     self.has_read(agent_reach.seen("command", about, done), done)
             return done
+        if name == "phone":
+            return self.phone(given)
         if name in ("search_web", "open_page"):
             self.may_search(name, given)
         if name == "search_web":

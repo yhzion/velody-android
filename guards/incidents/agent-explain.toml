@@ -1,0 +1,10 @@
+[[incident]]
+fixed = "1.2.49"
+says = "코드나 명령의 공백만 바꿔"
+cause = "the approval explanation compared literal source lines after collapsing whitespace only in the model response"
+kind = "model-words"
+guards = ["test:test_agent_explain.ExplanationTest.test_reformatted_source_is_not_an_explanation"]
+[incident.replant]
+file = "backend/agent_explain.py"
+old = '"".join(row.split()) in compact'
+new = 'row in said'
