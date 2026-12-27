@@ -14,6 +14,7 @@ from test_gateway_faults import FaultCase, tone
 import actions
 import speech
 from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, Frame
+from waits import settled
 
 ASKED = "오늘 데이터메이커 직원들이 신년을 맞아 모였는데 자기소개랑 힘이 되는 말 좀 해 줘"
 WHO = {"names": ["데이터메이커"], "to": "데이터메이커 직원들", "occasion": "신년 모임", "wish": "힘이 되는 말"}
@@ -236,7 +237,7 @@ class SpeechTest(FaultCase):
         await self.until(lambda: self.session().speech is None, 3)
         self.assertIsNone(self.session().speech)
         said = self.words()
-        await asyncio.sleep(0.5)
+        await settled(0.5)
         self.assertEqual(self.words(), said, "nothing comes after it")
         self.assertEqual(len(self.actions.roles.minds), minds, "nobody read any of it as a request")
 
@@ -313,11 +314,11 @@ class SpeechTest(FaultCase):
             handed.enter()
             await self.actions.on_user_text(session, handed.text)
         asking = asyncio.create_task(request())
-        await asyncio.sleep(0.4)
+        await settled(0.4)
         self.assertEqual(self.link.said(), [])
         handed.withdraw()
         await asyncio.wait({asking}, timeout=2)
-        await asyncio.sleep(0.3)
+        await settled(0.3)
         self.assertEqual((self.link.said(), self.actions.stage.of("speech")), ([], []))
         self.assertEqual(TalkingHaru.open_now, 0)
 

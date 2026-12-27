@@ -1,0 +1,10 @@
+[[incident]]
+fixed = "1.2.46"
+says = "질문이 떠도 일시정지와 곡 이동"
+cause = "the question card reserved only the microphone strip and covered the player transport while a song was playing"
+kind = "layout"
+guards = ["test:test_stage_question_player.PlayerQuestionTest.test_question_leaves_player_buttons_free"]
+[incident.replant]
+file = "backend/stage/web/stage.js"
+old = "questionRoom(W, H, APP, controlsTop)"
+new = "questionRoom(W, H, APP)"

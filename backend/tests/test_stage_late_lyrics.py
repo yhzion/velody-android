@@ -12,6 +12,7 @@ import music
 import performance
 import songs
 from cues import words
+from waits import settled
 
 LENGTH = 60
 BEATS = {"tempo": 120, "beats": [0.0], "downbeats": [0], "downbeatPhase": 0, "sections": [0.0], "duration": float(LENGTH), "fps": 1,
@@ -273,7 +274,7 @@ class LateLyricsTest(LateCase):
             session.perform(self.track(lyrics_late=True))
             await settle()
             self.late(lyrics=[])
-            await asyncio.sleep(0.05)
+            await settled(0.05)
             await settle()
             self.assertEqual(page.known(), WORDS)
         self.play(story)

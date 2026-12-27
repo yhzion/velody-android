@@ -23,6 +23,7 @@ import motion
 import performance
 import point_dance
 import skeleton
+from waits import settled
 
 ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("learn_dances", ROOT / "tools/dance/learn.py")
@@ -547,13 +548,13 @@ class PreparedTest(Dances):
                 async for _ in point_dance.of(TRACK, heard):
                     pass
             task = asyncio.create_task(follow())
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             for _ in range(100):
                 if ended:
                     return
-                await asyncio.sleep(0.02)
+                await settled(0.02)
         with mock.patch.object(point_dance, "learn", side_effect=learned), mock.patch.object(point_dance, "scout"), mock.patch.object(point_dance, "GRACE_S", 0.1):
             asyncio.run(go())
         self.assertTrue(ended)
@@ -588,7 +589,7 @@ class PreparedTest(Dances):
 
         async def story(begin) -> None:
             prepared, later = begin(next_one, lambda: False)
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             played, now = begin(TRACK, lambda: True)
             await asyncio.gather(prepared, played)
             self.assertEqual((now, later), (["arm-eight"], ["arm-eight"]))
@@ -609,10 +610,10 @@ class PreparedTest(Dances):
 
         async def story(begin) -> None:
             first, _ = begin(TRACK, lambda: True)
-            await asyncio.sleep(0.2)
+            await settled(0.2)
             first.cancel()
             await asyncio.gather(first, return_exceptions=True)
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             again, got = begin(TRACK, lambda: True)
             await again
             self.assertEqual(got, ["arm-eight"])

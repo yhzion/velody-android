@@ -11,6 +11,7 @@ import websockets
 
 import stage_link
 from stage_link import StageLink
+from waits import settled
 
 
 class Stage:
@@ -124,7 +125,7 @@ class StageLinkTest(unittest.IsolatedAsyncioTestCase):
         link.queue("fold", [{"id": "a", "t": "새 메일", "s": "run", "p": True}])
         try:
             with mock.patch.object(stage_link, "FRESH_S", 0.05):
-                await asyncio.sleep(0.2)  # the list grew stale while there was no line
+                await settled(0.2)  # the list grew stale while there was no line
                 await self.stage.up()
                 await until(lambda: back.called)
             back.assert_called_once_with()  # so what still stands is asked for again
@@ -192,7 +193,7 @@ class StageLinkTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(stage_link, "FRESH_S", 0.05):
             stale = self.link.show("fold", "옛 물음", look_up=True)
             self.assertIsNone(await self.link.looked_up(stale, 2.0))
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             await self.stage.up()
             self.link.show("fold", "새 물음")
             await until(lambda: self.stage.heard)
@@ -219,10 +220,10 @@ class StageLinkTest(unittest.IsolatedAsyncioTestCase):
         link.start()
         with mock.patch.object(stage_link, "FRESH_S", 0.05):
             stale = link.show("fold", "옛 물음", look_up=True)
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             opened.set()
             await until(lambda: link.connected)
-            await asyncio.sleep(0.05)
+            await settled(0.05)
             self.assertIsNone(await asyncio.wait_for(link.looked_up(stale, 30), 1), "it was never asked")
         await link.close()
 

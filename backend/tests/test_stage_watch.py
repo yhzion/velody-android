@@ -10,6 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "stage"))
 import director  # noqa: E402
+from waits import settled
 
 
 class Link:
@@ -78,11 +79,11 @@ class Watching(unittest.IsolatedAsyncioTestCase):
         await self.s.send({"type": "moment"})
         await self.s.send({"type": "cue", "stream": "q", "xml": '<cue id="a">one</cue>'})
         self.open(director.watch_link, self.big)
-        await asyncio.sleep(0.02)
+        await settled(0.02)
         self.assertEqual(self.big.kinds(), ["shape", "moment", "cue"])
         self.assertEqual((self.big.got[0]["w"], self.big.got[0]["h"], self.big.got[0]["here"]), (412, 915, True))
         await self.s.send({"type": "cue", "stream": "q", "xml": '<cue id="b">two</cue>'})
-        await asyncio.sleep(0.02)
+        await settled(0.02)
         self.assertEqual(self.big.got[-1], self.phone.got[-1])
 
     async def test_one_that_comes_back_leaves_what_it_had_shown(self) -> None:
@@ -93,7 +94,7 @@ class Watching(unittest.IsolatedAsyncioTestCase):
         await self.s.send({"type": "clear"})
         again = Link()
         self.open(director.watch_link, again)
-        await asyncio.sleep(0.02)
+        await settled(0.02)
         self.assertEqual((again.kinds(), again.got[1]["id"]), (["shape", "clear"], self.s.moment))
 
     async def test_a_song_whose_stage_is_set_up_anew_is_so_there_too(self) -> None:
@@ -102,11 +103,11 @@ class Watching(unittest.IsolatedAsyncioTestCase):
         await self.s.send({"type": "cue", "stream": "song", "xml": '<cue id="l1">la</cue>'})
         self.s.play = asyncio.create_task(asyncio.sleep(9))
         self.links.append(self.s.play)
-        await asyncio.sleep(0.02)
+        await settled(0.02)
         self.phone.got.clear()
         self.big.got.clear()
         await self.s.clear(song=True)
-        await asyncio.sleep(0.02)
+        await settled(0.02)
         self.assertEqual(self.big.kinds(), ["clear", "moment", "cue"])
         self.assertEqual(self.big.got, self.phone.got)
 
@@ -132,7 +133,7 @@ class Watching(unittest.IsolatedAsyncioTestCase):
 
     async def test_folding_and_what_the_app_knows_reach_it_only_while_it_watches(self) -> None:
         self.open(director.watch_link, self.big)
-        await asyncio.sleep(0.02)
+        await settled(0.02)
         self.assertEqual(self.phone.got[-1], {"type": "watched", "on": True})
         await self.tell(self.phone, {**HELLO, "w": 930, "h": 702})
         self.assertEqual([(m["w"], m["h"]) for m in self.big.got if m["type"] == "shape"][-1], (930, 702))
@@ -170,7 +171,7 @@ class Watching(unittest.IsolatedAsyncioTestCase):
         nameless = Link()
         nameless.request = SimpleNamespace(path="/ws?watch=")
         self.links.append(asyncio.create_task(director.ws_handler(nameless)))
-        await asyncio.sleep(0.02)
+        await settled(0.02)
         self.assertEqual(director.session("browser").pages, [])
         self.assertEqual(nameless.kinds(), ["shape", "clear"])
 
@@ -179,7 +180,7 @@ class Watching(unittest.IsolatedAsyncioTestCase):
         await self.s.send({"type": "moment"})
         await self.s.send({"type": "cue", "stream": "q", "xml": '<cue id="a">one</cue>'})
         self.open(director.watch_link, self.big)
-        await asyncio.sleep(0.02)
+        await settled(0.02)
         await self.s.send({"type": "cue", "stream": "q", "xml": '<cue id="b">two</cue>'})
         await self.tell(self.phone, {"type": "show", "m": {"type": "voice", "state": "listening"}})
         before = len(self.phone.got)
@@ -193,7 +194,7 @@ class Watching(unittest.IsolatedAsyncioTestCase):
         await self.s.send({"type": "moment"})
         await self.s.send({"type": "cue", "stream": "q", "xml": '<cue id="a">one</cue>'})
         self.open(director.watch_link, self.big)
-        await asyncio.sleep(0.02)
+        await settled(0.02)
         self.big.got.clear()
         await self.tell(self.phone, {"type": "onair", "on": True})
         self.assertEqual(self.big.kinds(), ["shape", "moment", "cue", "onair"])
@@ -202,14 +203,14 @@ class Watching(unittest.IsolatedAsyncioTestCase):
         await self.tell(self.phone, {"type": "onair", "on": True})  # said twice is one press
         await self.tell(self.phone, {"type": "onair", "on": False})
         await self.s.send({"type": "cue", "stream": "q", "xml": '<cue id="b">two</cue>'})
-        await asyncio.sleep(0.02)
+        await settled(0.02)
         self.assertEqual(self.big.kinds(), ["shape", "clear"])
         self.assertFalse(self.big.got[0]["here"])
 
     async def test_a_server_started_anew_learns_it_from_the_phone_without_turning_the_slides(self) -> None:
         director.SESSIONS.clear()
         self.open(director.watch_link, self.big)
-        await asyncio.sleep(0.02)
+        await settled(0.02)
         self.open(director.page_link, phone := Link())
         await self.tell(phone, HELLO)
         self.assertTrue([m for m in self.big.got if m["type"] == "shape"][-1]["here"])
@@ -271,7 +272,7 @@ class Watching(unittest.IsolatedAsyncioTestCase):
     async def test_slides_that_look_on_and_slides_that_receive_keep_the_switch_on_until_both_are_gone(self) -> None:
         await self.receive(self.big)
         self.open(director.watch_link, looking := Link())
-        await asyncio.sleep(0.02)
+        await settled(0.02)
         await self.tell(self.big, None)
         self.assertEqual(self.phone.got[-1], {"type": "watched", "on": True})
         await self.tell(looking, None)
@@ -286,7 +287,7 @@ class Watching(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_big_screen_is_told_whether_he_looks_at_the_app(self) -> None:
         self.open(director.watch_link, self.big)
-        await asyncio.sleep(0.02)
+        await settled(0.02)
         self.assertTrue(self.big.got[0]["seen"])
         await self.tell(self.phone, {"type": "signal", "seen": False})
         self.assertEqual([self.big.got[-1][k] for k in ("type", "here", "seen")], ["shape", True, False])
