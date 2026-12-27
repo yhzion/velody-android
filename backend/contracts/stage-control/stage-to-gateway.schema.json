@@ -708,6 +708,7 @@
             "ask",
             "card_away",
             "card_read",
+            "day",
             "dev_apart",
             "dev_ask",
             "dev_drop",

@@ -15,6 +15,8 @@ from typing import Iterator
 
 PATH = Path(os.environ.get("VELODY_SUPPORT_DB", Path.home() / ".local/share/velody/support.db"))
 KINDS = ("said", "asked", "song")  # talk of the people there, words for Velody, the words of a song that plays
+DAY_S = 86400
+WORTH_CHARS = 60  # with less said than this there is nothing to sum up
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS modes (device TEXT PRIMARY KEY, is_on INTEGER NOT NULL, situation TEXT NOT NULL DEFAULT '', hint TEXT NOT NULL DEFAULT '', at REAL NOT NULL);
@@ -25,6 +27,7 @@ CREATE TABLE IF NOT EXISTS cards (id TEXT PRIMARY KEY, record TEXT NOT NULL, at 
     form TEXT NOT NULL DEFAULT '', outcome TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS lines_of ON lines(record, id);
 CREATE INDEX IF NOT EXISTS cards_of ON cards(record, at);
+CREATE TABLE IF NOT EXISTS days (device TEXT NOT NULL, since REAL NOT NULL, upto INTEGER NOT NULL, at REAL NOT NULL, summary TEXT NOT NULL, PRIMARY KEY (device, since));
 CREATE INDEX IF NOT EXISTS records_last ON records(last);
 """
 
@@ -152,12 +155,19 @@ class Store:
             cards = db.execute("SELECT id, at, kind, title, text, form, outcome FROM cards WHERE record = ? ORDER BY at", (record,)).fetchall()
         return {**self._head(head), "lines": self.lines(record, after), "cards": [{**dict(card), "form": json.loads(card["form"]) if card["form"] else None} for card in cards]}
 
-    def records(self, device: str = "", words: str = "", limit: int = 60) -> list[dict]:
-        """The latest first; with ``words`` only those in which all of them occur, somewhere in the title, the summary or what was said."""
+    def records(self, device: str = "", words: str = "", limit: int = 60, before: float | None = None, since: float | None = None) -> list[dict]:
+        """The latest first; with ``words`` only those in which all of them occur, somewhere in the title, the summary or what was said. ``before``: only those whose
+        last word is older than that. ``since``: only those that began in the day from then on."""
         where, given = ["EXISTS (SELECT 1 FROM lines WHERE record = r.id)"], []
         if device:
             where.append("r.device = ?")
             given.append(device)
+        if before is not None:
+            where.append("r.last < ?")
+            given.append(before)
+        if since is not None:
+            where.append("r.began >= ? AND r.began < ?")
+            given += [since, since + DAY_S]
         for word in words.split():
             like = "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
             where.append("(r.title LIKE ? ESCAPE '\\' OR r.summary LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM lines WHERE record = r.id AND text LIKE ? ESCAPE '\\'))")
@@ -167,6 +177,27 @@ class Store:
                               f"FROM records r WHERE {' AND '.join(where)} ORDER BY r.last DESC LIMIT ?", (*given, limit)).fetchall()
         return [{**self._head(row), "said": row["said"], "first": row["first"]} for row in rows]
 
+    def day(self, device: str, since: float) -> dict:
+        """The day that begins at ``since``, midnight where his phone is: its records, the first first, the account that was written of it (``summary``), whether enough was
+        said for one (``worth``) and whether more has been said than is in it (``stale``)."""
+        records = sorted(self.records(device, limit=-1, since=since), key=lambda record: record["began"])
+        with self._open() as db:
+            said = db.execute("SELECT COALESCE(SUM(LENGTH(l.text)), 0) AS chars, COALESCE(MAX(l.id), 0) AS upto FROM records r JOIN lines l ON l.record = r.id "
+                              "WHERE r.device = ? AND r.began >= ? AND r.began < ? AND l.kind <> 'song'", (device, since, since + DAY_S)).fetchone()
+            row = db.execute("SELECT upto, at, summary FROM days WHERE device = ? AND since = ?", (device, since)).fetchone()
+        worth = said["chars"] >= WORTH_CHARS
+        summary = {**json.loads(row["summary"]), "at": row["at"]} if row else None
+        return {"records": records, "summary": summary, "worth": worth, "stale": worth and said["upto"] > (row["upto"] if row else 0)}
+
+    def keep_day(self, device: str, since: float, upto: int, summary: dict, records: list[str]) -> bool:
+        """The account of one day, written from ``records`` up to line ``upto``; not kept when one of them has been forgotten meanwhile."""
+        with self._open() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute(f"SELECT COUNT(*) FROM records WHERE id IN ({','.join('?' * len(records))})", records).fetchone()[0] != len(records):
+                return False
+            db.execute("INSERT OR REPLACE INTO days VALUES (?,?,?,?,?)", (device, since, upto, time.time(), json.dumps(summary, ensure_ascii=False)))
+        return True
+
     def newer_lines(self, after: int, limit: int = 500) -> list[dict]:
         """What was said after line ``after``, in every record: for the memory (``recall.py``)."""
         with self._open() as db:
@@ -174,7 +205,10 @@ class Store:
         return [dict(row) for row in rows]
 
     def forget(self, record: str) -> bool:
+        """Takes a record away, and with it the account of its day."""
         with self._open() as db:
+            db.execute("DELETE FROM days WHERE EXISTS (SELECT 1 FROM records r WHERE r.id = ? AND r.device = days.device AND r.began >= days.since AND r.began < days.since + ?)",
+                       (record, DAY_S))
             for table in ("lines", "cards"):
                 db.execute(f"DELETE FROM {table} WHERE record = ?", (record,))
             return db.execute("DELETE FROM records WHERE id = ?", (record,)).rowcount > 0
