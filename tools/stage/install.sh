@@ -3,6 +3,7 @@
 # (The voice side, i.e. gateway, bridge and transcription, is installed by deploy/install-services.sh.)
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+"$here/../native/build.sh"
 units="$HOME/.config/systemd/user"
 
 mkdir -p "$units" "$HOME"/.local/share/velody/{images,songs/stage,stage/{fonts,materials,recordings}}

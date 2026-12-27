@@ -184,6 +184,14 @@ class HappyPathTest(unittest.TestCase):
         self.rex.on(["rex", "block", "call"], (0, json.dumps({"child": {"name": "omp"}}), ""))
         self.assertEqual(self.loop.poll(task).stage, "implementing")
 
+    def test_new_worktree_can_use_the_published_native_module(self):
+        module = Path("backend/.native/0123456789abcdef/velody_native.abi3.so")
+        source = self.checkout / module
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"published module")
+        task = self.loop.start("Add a sample")
+        self.assertEqual((Path(task.worktree) / module).read_bytes(), source.read_bytes())
+
     def test_new_worktree_gets_the_ignored_sdk_path_file(self):
         (self.checkout / "local.properties").write_text("sdk.dir=/opt/android-sdk\n")
         task = self.loop.start("알람 기능 넣어줘", title="Add alarm feature")
@@ -911,6 +919,15 @@ class CoordinatedTaskTest(unittest.TestCase):
         self.tab_of("벨로디 검토 #9", {"child": {"name": "python3"}, "foreground": {"name": "python3"}})
         self.assertEqual((self.loop.poll(task).stage, len(self.reviews())), ("reviewing", 1))
         self.assertIn(task.id, [t.id for t in self.loop.open_tasks({})], "his words may still belong to it")
+
+    def test_review_can_use_a_module_built_by_the_implementer(self):
+        task = self.loop.start("Add a sample")
+        module = Path("backend/.native/0123456789abcdef/velody_native.abi3.so")
+        source = Path(task.worktree) / module
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"published module")
+        task = self.again(task)
+        self.assertEqual((self.loop.review_tree(task) / module).read_bytes(), source.read_bytes())
 
     def tab_of(self, label, process):
         self.tab(SimpleNamespace(issue_number=0), process)

@@ -3,6 +3,7 @@
 # Haru (haru-122b.service) and the TTS server (tts-serve.service) are managed outside this repo.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+"$here/../tools/native/build.sh"
 dest="$HOME/.config/systemd/user"
 mkdir -p "$dest"
 # The boss's agent works in a box; without bubblewrap it does not work at all.

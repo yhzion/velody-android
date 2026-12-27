@@ -1,0 +1,99 @@
+{"old": {"memory.is_secret": "e03cff3a60c4182f63a3065b58ef8acf6042b2cf"}, "file": "backend/memory.py", "module": "memory", "seed": 20261227, "random": 20000, "sweep": {"memory.is_secret": ["{}xoxb-1", "xox{}-1", "{}AKIA12345678", "AKIA1234567{}", "{}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa{}", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa{}", "비밀{}번호", "{}password: x", "password{}: x", "password{}x", "ap{}_key: x", "api{}key=1", "pa{}{}word:", "to{}en", "access_to{}en:", "secret{}key =", "passwd{}=", "sk-abc{}", "ghp_abc{}", "{}sk-abcd", "x{}api_key:"]}}
+{"call": "memory.is_secret", "args": ["sk-abcd"]}
+{"call": "memory.is_secret", "args": ["key sk-_ab-12."]}
+{"call": "memory.is_secret", "args": ["sk-abc"]}
+{"call": "memory.is_secret", "args": ["가sk-abcd"]}
+{"call": "memory.is_secret", "args": ["ghp_abcd"]}
+{"call": "memory.is_secret", "args": ["ghp_1234"]}
+{"call": "memory.is_secret", "args": ["ghp_abc"]}
+{"call": "memory.is_secret", "args": ["ghp_ab-d"]}
+{"call": "memory.is_secret", "args": ["xoxo-"]}
+{"call": "memory.is_secret", "args": ["-xoxo-"]}
+{"call": "memory.is_secret", "args": ["XOXO-"]}
+{"call": "memory.is_secret", "args": ["xoxoabc"]}
+{"call": "memory.is_secret", "args": ["xoxo"]}
+{"call": "memory.is_secret", "args": ["xox--"]}
+{"call": "memory.is_secret", "args": ["xox.KR"]}
+{"call": "memory.is_secret", "args": ["가xoxo-"]}
+{"call": "memory.is_secret", "args": ["\u0301xoxo-"]}
+{"call": "memory.is_secret", "args": ["\u0345xoxo-"]}
+{"call": "memory.is_secret", "args": ["xox\u0131-"]}
+{"call": "memory.is_secret", "args": ["AKIA12345678"]}
+{"call": "memory.is_secret", "args": ["AKIAABCDEFGHIJ"]}
+{"call": "memory.is_secret", "args": ["AKIA1234567"]}
+{"call": "memory.is_secret", "args": ["AKIA1234567a"]}
+{"call": "memory.is_secret", "args": ["aAKIA12345678"]}
+{"call": "memory.is_secret", "args": ["-AKIA12345678"]}
+{"call": "memory.is_secret", "args": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}
+{"call": "memory.is_secret", "args": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}
+{"call": "memory.is_secret", "args": ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]}
+{"call": "memory.is_secret", "args": ["0123456789abcdef0123456789abcdef01234567"]}
+{"call": "memory.is_secret", "args": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}
+{"call": "memory.is_secret", "args": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaag"]}
+{"call": "memory.is_secret", "args": ["가aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}
+{"call": "memory.is_secret", "args": ["_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}
+{"call": "memory.is_secret", "args": [" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}
+{"call": "memory.is_secret", "args": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!"]}
+{"call": "memory.is_secret", "args": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_"]}
+{"call": "memory.is_secret", "args": ["비밀번호"]}
+{"call": "memory.is_secret", "args": ["비밀 번호"]}
+{"call": "memory.is_secret", "args": ["비밀\t번호"]}
+{"call": "memory.is_secret", "args": ["비밀번호는 password=hunter2secret 이야"]}
+{"call": "memory.is_secret", "args": ["비밀말"]}
+{"call": "memory.is_secret", "args": ["비밀\u00a0번호"]}
+{"call": "memory.is_secret", "args": ["password: x"]}
+{"call": "memory.is_secret", "args": ["password = x"]}
+{"call": "memory.is_secret", "args": ["PASSWORD:x"]}
+{"call": "memory.is_secret", "args": ["api_key=x"]}
+{"call": "memory.is_secret", "args": ["apikey:x"]}
+{"call": "memory.is_secret", "args": ["api-key:x"]}
+{"call": "memory.is_secret", "args": ["secret_key: x"]}
+{"call": "memory.is_secret", "args": ["secretkey: x"]}
+{"call": "memory.is_secret", "args": ["access_token=x"]}
+{"call": "memory.is_secret", "args": ["accesstoken=x"]}
+{"call": "memory.is_secret", "args": ["passwd: x"]}
+{"call": "memory.is_secret", "args": ["password x"]}
+{"call": "memory.is_secret", "args": ["passwords: x"]}
+{"call": "memory.is_secret", "args": ["password:"]}
+{"call": "memory.is_secret", "args": ["password \t: x"]}
+{"call": "memory.is_secret", "args": ["xpassword: x"]}
+{"call": "memory.is_secret", "args": ["가password: x"]}
+{"call": "memory.is_secret", "args": ["-password: x"]}
+{"call": "memory.is_secret", "args": ["password;x"]}
+{"call": "memory.is_secret", "args": ["my_password: x"]}
+{"call": "memory.is_secret", "args": ["apİ key:"]}
+{"call": "memory.is_secret", "args": ["ap\u0131_key:"]}
+{"call": "memory.is_secret", "args": ["\u0345password: x"]}
+{"call": "memory.is_secret", "kwargs": {"text": "pass\u017fword: x"}}
+{"call": "memory.is_secret", "args": ["pa\u017f\u017fword: x"]}
+{"call": "memory.is_secret", "args": ["api_\u212aey:"]}
+{"call": "memory.is_secret", "args": ["API KEY: x"]}
+{"call": "memory.is_secret", "args": ["secret\u017fkey: x"]}
+{"call": "memory.is_secret", "args": ["None"]}
+{"call": "memory.is_secret", "args": [null]}
+{"call": "memory.is_secret", "args": [0]}
+{"call": "memory.is_secret", "args": [""]}
+{"call": "memory.is_secret", "args": [[]]}
+{"call": "memory.is_secret", "args": [{}]}
+{"call": "memory.is_secret", "args": [false]}
+{"call": "memory.is_secret", "args": [0.0]}
+{"call": "memory.is_secret", "args": [12345]}
+{"call": "memory.is_secret", "args": [3.5]}
+{"call": "memory.is_secret", "args": [{"$make": "bytes", "text": "sk-abcd"}]}
+{"call": "memory.is_secret", "args": [{"$make": "bytes", "text": "plain"}]}
+{"call": "memory.is_secret", "args": [[1, "sk-abcd"]]}
+{"call": "memory.is_secret", "args": [["비밀번호"]]}
+{"call": "memory.is_secret", "args": [["ghp_abcd"]]}
+{"call": "memory.is_secret", "args": [{"password": "x"}]}
+{"call": "memory.is_secret", "args": [{"api_key": 1}]}
+{"call": "memory.is_secret", "args": [{"$make": "int", "digits": 5000}]}
+{"call": "memory.is_secret", "args": [{"$make": "int", "digits": 400}]}
+{"call": "memory.is_secret", "args": [{"$make": "str_raiser"}]}
+{"call": "memory.is_secret", "args": [{"$make": "bool_raiser"}]}
+{"call": "memory.is_secret", "args": [{"$make": "falsy_str", "text": "sk-abcd"}]}
+{"call": "memory.is_secret", "args": [{"$make": "falsy_str", "text": "plain"}]}
+{"call": "memory.is_secret", "args": [{"$make": "str_sub", "of": "plain", "text": "sk-from-sub"}]}
+{"call": "memory.is_secret", "args": [{"$make": "str_sub", "of": "sk-abcd", "text": "plain"}]}
+{"call": "memory.is_secret", "args": [{"$make": "long", "text": "x", "times": 1000000}]}
+{"call": "memory.is_secret", "args": [{"$make": "long", "text": "x", "times": 500000, "then": "sk-abcd", "after": 499999}]}
+{"call": "memory.is_secret", "args": [{"$make": "long", "text": "비밀번호\n", "times": 200000, "then": "password: x"}]}

@@ -13,6 +13,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_BUILD_JOBS: 6
+  VELODY_TESTS_AT_ONCE: 6
+
 jobs:
   guards:
     runs-on: [self-hosted, linux, x64, velody]
@@ -33,12 +37,31 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # tools/native/same.py reads the Python a port replaces from the history, by revision
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+
+      - name: Add Cargo to PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Rust module of the backend
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          VELODY_SOURCE_ID="$(python3 backend/velody_native.py)"
+          export VELODY_SOURCE_ID
+          cd backend/native
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cd ../..
+          tools/native/build.sh
 
       - name: Backend unit tests
         shell: bash
@@ -63,7 +86,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export PATH="$HOME/.cargo/bin:$PATH"
           cd backend/contracts/checker
           cargo fmt --check
           cargo clippy --locked -- -D warnings
@@ -88,6 +110,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Add Cargo to PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       - name: Put the past failures back
         shell: bash
         env:
@@ -98,4 +123,5 @@ jobs:
             echo "No guard has changed."
             exit 0
           fi
+          tools/native/build.sh
           python3 guards/prove.py

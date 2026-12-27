@@ -33,6 +33,8 @@ def copy(to: Path) -> None:
         if name.startswith(NEEDED) and (ROOT / name).is_file():
             (to / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, to / name)
+    if (native := ROOT / "backend/.native").is_dir():
+        shutil.copytree(native, to / "backend/.native")
 
 
 def replants(one: dict) -> list[dict]:
@@ -80,7 +82,8 @@ def command(guard: str, one: dict) -> list[str]:
 
 def red(where: Path, guard: str, one: dict) -> bool:
     """Whether the guard fails, and because of what it looks at: a test that could not even be loaded has not looked."""
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, (where / "backend/tests", where / "backend"))), "PYTHONDONTWRITEBYTECODE": "1"}
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, (where / "backend/tests", where / "backend"))),
+           "PYTHONDONTWRITEBYTECODE": "1", "VELODY_GIT": str(ROOT)}
     try:
         done = subprocess.run(command(guard, one), cwd=where / "backend" if guard.startswith("test:") else where, env=env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=240)
@@ -163,6 +166,13 @@ def main(args: list[str]) -> int:
     words = [a for a in args if not a.startswith("--")]
     entries = [e for e in ledger.incidents() if e.get("guards") and (not words or any(w in e["at"] + " " + e["cause"] for w in words))]
     here = [e for e in entries if replants(e) and app == all(g.startswith(("app:", "lint:")) for g in e["guards"])]
+    backend = ROOT / "backend"
+    if (not app or "--wide" in args) and (backend / "velody_native.py").is_file():
+        native = subprocess.run([sys.executable, "-E", "-B", "-c", "import velody_native"], cwd=backend, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=30)
+        if native.returncode:
+            print(f"Rust module missing or unusable in {backend}:\n{native.stderr.strip()}", file=sys.stderr)
+            return 1
     began = time.monotonic()
     if "--wide" in args:
         with ThreadPoolExecutor(max(1, AT_ONCE // 2)) as pool:

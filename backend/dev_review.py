@@ -43,6 +43,8 @@ Work in this order.
    - Something private gets out, or he is told something that is not true.
    - Something that worked before is broken.
 5. Run each probe on this commit and on the one before the change (`mkdir {folder}/before && git archive $(git merge-base origin/main HEAD) | tar -x -C {folder}/before`).
+   Copy `backend/.native` from the review tree into the baseline if present. If either revision still needs its Rust module, run `PATH="$HOME/.cargo/bin:$PATH" CARGO_NET_OFFLINE=true tools/native/build.sh`
+   inside its archive under {folder} (extract HEAD separately if needed); do not build in the review worktree. Report a blocked probe if the local toolchain or cached crates are missing.
 
 A fault counts only when your probe has SHOWN it on this commit. Leave out: style, wishes, missing tests, what was the same before the change unless it is the very thing he asked for,
 and what a test older than the change holds on purpose. To find none is a good answer.
