@@ -1,4 +1,4 @@
-<img src="docs/design/icon.png" width="128" alt="헤드폰을 쓰고 웃는 벨로디">
+<img src="docs/design/icon.png" width="128" alt="보라색 바탕에 진주빛 물방울 모양의 벨로디">
 
 # Velody for Android
 
