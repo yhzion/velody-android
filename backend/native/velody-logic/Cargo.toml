@@ -6,7 +6,9 @@ license.workspace = true
 description = "What the Python backend works out, apart from Python. No Python here, so the queue service uses it too."
 
 [dependencies]
-regex = "1"
+regex = "=1.13.2"
+fancy-regex = "=0.21.0"
+unicode-normalization = "=0.1.25"
 
 [lints]
 workspace = true

@@ -1,0 +1,3 @@
+[phrases]
+from = "16a8d92"
+functions = ["in_3d", "takes_back", "normalize", "match_wake", "called", "without_call", "asks", "requests", "needs_checking", "complete", "withdraws", "without_fillers", "leans", "nth_choice", "is_hallucination", "_is_session_instruction", "_strip_address", "_stop_core", "strip_wake", "match_stop", "hour_ko", "spoken", "sentences", "breaths", "so_far", "brief", "not_yet_said", "another", "_value", "numbers_in", "misquotes"]

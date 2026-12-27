@@ -1,0 +1,36 @@
+mod args;
+mod phrases;
+
+use args::{Answer, Args};
+use std::io::{BufRead, Write};
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let answer = match serde_json::from_str::<serde_json::Value>(&line) {
+            Ok(case) => {
+                let call = case.get("call").and_then(serde_json::Value::as_str).unwrap_or("");
+                match call.split_once('.') {
+                    Some(("phrases", name)) => phrases::call(name, &Args::from_line(&case)),
+                    Some((part, _)) => Answer::NotAsked(format!("unknown part: {part}")),
+                    None => Answer::NotAsked("no part in call".to_owned()),
+                }
+            }
+            Err(error) => Answer::NotAsked(format!("bad case line: {error}")),
+        };
+        if writeln!(out, "{}", answer.into_json()).is_err() {
+            return ExitCode::FAILURE;
+        }
+        if out.flush().is_err() {
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}

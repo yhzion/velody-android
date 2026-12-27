@@ -1,0 +1,16 @@
+[package]
+name = "velody-door"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "velody-door"
+path = "src/main.rs"
+
+[dependencies]
+velody-logic = { path = "../velody-logic" }
+serde_json = "=1.0.157"
+
+[lints]
+workspace = true
