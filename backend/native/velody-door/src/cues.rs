@@ -5,7 +5,7 @@ use velody_logic::cues::{self, Box, CueParser, Patterns};
 
 static PATTERNS: LazyLock<Result<Patterns, String>> = LazyLock::new(Patterns::load);
 
-pub fn call(name: &str, args: &Args) -> Asked {
+pub(crate) fn call(name: &str, args: &Args) -> Asked {
     let p = PATTERNS.as_ref().map_err(|wrong| NotAsked(wrong.clone()))?;
     let cue = || args.read::<String>(0, "cue", None);
     match name {

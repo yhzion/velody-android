@@ -18,10 +18,10 @@ mod support;
 use support::TestDir;
 
 fn until(mut ready: impl FnMut() -> bool) {
-    let end = Instant::now() + WAIT;
+    let end = Instant::now().checked_add(WAIT).expect("bounded wait");
     while !ready() {
         assert!(Instant::now() < end, "condition did not become true");
-        std::thread::sleep(Duration::from_millis(15));
+        velody_queue::sys::sleep(Duration::from_millis(15));
     }
 }
 
@@ -85,7 +85,7 @@ esac
         self.0.join(name)
     }
     fn write(&self, name: &str, value: &str) {
-        fs::write(self.path(name), value).unwrap();
+        velody_queue::sys::write_file(self.path(name), value).unwrap();
     }
     fn executable(&self, name: &str, value: &str) {
         self.write(name, value);
@@ -95,7 +95,7 @@ esac
         self.path("velody-queue-test-vqt-regress/disk-full.sock")
     }
     fn db(&self) -> Connection {
-        Connection::open(self.path("home/queue.db")).unwrap()
+        velody_queue::db::connect_default(self.path("home/queue.db")).unwrap()
     }
     fn actions(&self) -> String {
         fs::read_to_string(self.path("actions")).unwrap_or_default()
@@ -154,34 +154,37 @@ struct Driver {
     replies: Receiver<Value>,
     /// Said, or dropped, once the driver's stdout is closed: nothing of it writes any more.
     closed: Receiver<()>,
+    reader: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Driver {
     fn start(mut cmd: Command) -> Self {
-        let mut child = cmd
-            .stdin(Stdio::piped())
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let (tx, replies) = mpsc::channel();
-        let (said, closed) = mpsc::channel();
+            .stderr(Stdio::null());
+        let mut child = velody_queue::sys::spawn(&mut cmd).unwrap();
+        let (tx, replies) = mpsc::sync_channel(256);
+        let (said, closed) = mpsc::sync_channel(1);
         let out = BufReader::new(child.stdout.take().unwrap());
-        std::thread::spawn(move || {
+        let reader = velody_queue::sys::thread("driver-out", move || {
             for line in out.lines() {
                 let value = serde_json::from_str(&line.unwrap()).unwrap();
                 if tx.send(value).is_err() {
                     break;
                 }
             }
-            let _ = said.send(());
-        });
+            match said.send(()) {
+                Ok(()) | Err(_) => {}
+            }
+        })
+        .unwrap();
         let send = child.stdin.take();
         Self {
             child,
             send,
             replies,
             closed,
+            reader: Some(reader),
         }
     }
     fn finish(mut self) {
@@ -213,16 +216,19 @@ impl Drop for Driver {
         // The driver and every stand-in it started are one process group: they end
         // together, before the room's folder goes, so that none writes into it.
         let group = format!("-{}", self.child.id());
-        let _ = Command::new("/usr/bin/kill")
-            .args(["-s", "KILL", "--", &group])
-            .status();
-        let _ = self.child.wait();
+        let mut kill = Command::new("/usr/bin/kill");
+        kill.args(["-s", "KILL", "--", &group]);
+        drop(velody_queue::sys::status(&mut kill));
+        drop(self.child.wait());
         // The reply thread ends when the driver's stdout is closed.
         let closed = self.closed.recv_timeout(WAIT);
         assert!(
             matches!(closed, Ok(()) | Err(RecvTimeoutError::Disconnected)),
             "the driver's pipes are closed"
         );
+        if let Some(reader) = self.reader.take() {
+            drop(reader.join());
+        }
     }
 }
 
@@ -244,7 +250,7 @@ fn deadline_can_pass_while_systemd_answers() {
     let mut svc = room.driver(true);
     svc.read();
     until(|| room.path("listing").exists());
-    std::thread::sleep(Duration::from_secs(2));
+    velody_queue::sys::sleep(Duration::from_secs(2));
     room.write("release", "");
     until(|| svc.ask(json!({"cmd":"get", "id":job}))["job"]["state"] == "expired");
     assert!(!room.actions().contains("run"));
@@ -278,10 +284,10 @@ fn replacement_between_scan_and_send_gets_neither_stop_nor_kill() {
             } else {
                 room.shown(&unit, "show", "second", &dir);
             }
-            std::thread::sleep(Duration::from_millis(1100));
+            velody_queue::sys::sleep(Duration::from_millis(1100));
             room.write("release", "");
             until(|| room.path(&format!("{unit}.initial")).exists());
-            std::thread::sleep(Duration::from_millis(300));
+            velody_queue::sys::sleep(Duration::from_millis(300));
             assert!(!room.actions().contains("kill "), "{}", room.actions());
             if change_dir {
                 assert!(room.actions().is_empty());
@@ -321,7 +327,7 @@ fn failed_stops_do_not_authorize_kill() {
             [],
         )
         .unwrap();
-    std::thread::sleep(Duration::from_millis(1300));
+    velody_queue::sys::sleep(Duration::from_millis(1300));
     assert!(!room.actions().contains("kill "));
     fs::remove_file(room.path("reject_stop")).unwrap();
     until(|| room.actions().contains("kill "));
@@ -371,7 +377,7 @@ fn an_idle_listing_failure_does_not_postpone_the_next_scan() {
 #[test]
 fn store_drive_run_never_copies_a_degraded_database() {
     let room = Room::new();
-    let con = Connection::open(room.path("home/queue.db")).unwrap();
+    let con = velody_queue::db::connect_default(room.path("home/queue.db")).unwrap();
     con.execute_batch(
         "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
          INSERT INTO meta VALUES ('order_no', '0');
@@ -383,7 +389,7 @@ fn store_drive_run_never_copies_a_degraded_database() {
     let svc = room.driver(true);
     let opened = svc.read();
     assert_eq!(opened["opened"], "degraded");
-    std::thread::sleep(Duration::from_millis(300));
+    velody_queue::sys::sleep(Duration::from_millis(300));
     let names: Vec<_> = fs::read_dir(room.path("home/backups"))
         .map(|it| it.flatten().map(|e| e.file_name()).collect())
         .unwrap_or_default();
@@ -465,16 +471,12 @@ int bind(int fd, const struct sockaddr *addr, socklen_t len) {
 "#,
     );
     let library = room.path("fault.so");
-    assert!(
-        Command::new("cc")
-            .args(["-shared", "-fPIC"])
-            .arg(room.path("fault.c"))
-            .arg("-o")
-            .arg(&library)
-            .status()
-            .unwrap()
-            .success()
-    );
+    let mut cc = Command::new("cc");
+    cc.args(["-shared", "-fPIC"])
+        .arg(room.path("fault.c"))
+        .arg("-o")
+        .arg(&library);
+    assert!(velody_queue::sys::status(&mut cc).unwrap().success());
     library
 }
 
@@ -553,10 +555,12 @@ fn database_without_read_permission_or_with_a_directory_in_its_place_exits_two()
         if directory {
             fs::create_dir(path).unwrap();
         } else {
-            fs::write(&path, "made up").unwrap();
+            velody_queue::sys::write_file(&path, "made up").unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
         }
-        let output = room.cmd(true).stdin(Stdio::null()).output().unwrap();
+        let mut cmd = room.cmd(true);
+        cmd.stdin(Stdio::null());
+        let output = velody_queue::sys::output(&mut cmd).unwrap();
         assert_eq!(output.status.code(), Some(2));
     }
 }
@@ -571,7 +575,7 @@ fn a_fenced_late_unit_blocks_through_its_grace_period() {
     door.apply(&job, "never_ran", json!({"attempt":1}), 2);
     drop(door);
     let (unit, dir) = room.attempt(&job);
-    fs::write(dir.join("claim"), "revoked\n").unwrap();
+    velody_queue::sys::write_file(dir.join("claim"), "revoked\n").unwrap();
     room.shown(&unit, "show", "fenced-invocation", &dir);
     room.listed(&[&unit]);
     let svc = room.driver(true);
@@ -584,7 +588,7 @@ fn a_fenced_late_unit_blocks_through_its_grace_period() {
             .unwrap()
             == 1
     });
-    std::thread::sleep(Duration::from_millis(250));
+    velody_queue::sys::sleep(Duration::from_millis(250));
     assert!(room.actions().is_empty(), "{}", room.actions());
     until(|| room.actions().starts_with("stop "));
     assert!(

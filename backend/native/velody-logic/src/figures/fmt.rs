@@ -3,7 +3,18 @@
 //! replace these; keep the names `general`, `comma_general`, `round_to`,
 //! `fixed`, `split`.
 
-#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::integer_division,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    reason = "pure reckoning over figure coordinates and canvas indices; bounds come from the parsed figure and the byte-for-byte parity tests"
+)]
 
 /// Python's `str.split()` whitespace: Unicode whitespace plus 0x1c-0x1f,
 /// which Python also treats as whitespace.

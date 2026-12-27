@@ -44,6 +44,10 @@ struct Gone<'a> {
     list: &'a reads::Gone,
 }
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "the stream permit is moved into the reader task and released when that task ends"
+)]
 pub(super) fn get(app: &AppState, query: Option<&str>) -> Reply {
     let invalid = || Failure::invalid("snapshot");
     let pairs: Vec<(&str, &str)> = match query {
@@ -68,7 +72,10 @@ pub(super) fn get(app: &AppState, query: Option<&str>) -> Reply {
         .streams
         .clone()
         .try_acquire_owned()
-        .map_err(|_| Failure::new(503, "too_many_streams", "four streams are open"))?;
+        .map_err(|error| {
+            tracing::debug!("stream slot: {error}");
+            Failure::new(503, "too_many_streams", "four streams are open")
+        })?;
     // Under the lock, with the gate (9.4): where the reader starts, and the number of the
     // degrading the stream begins under (4.6).
     let (era, after) = match storage(app, None, |conn| {
@@ -93,8 +100,8 @@ pub(super) fn get(app: &AppState, query: Option<&str>) -> Reply {
     let (tx, rx) = mpsc::channel(MAX_QUEUED);
     let runner = Arc::clone(&app.runner);
     let woke = runner.news.subscribe();
-    tokio::spawn(read(runner, woke, tx, era, after, place));
-    let mut response = Response::new(Body::new(Frames(rx)));
+    let task = crate::sys::task(read(runner, woke, tx, era, after, place));
+    let mut response = Response::new(Body::new(Frames { rx, task }));
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/event-stream"),
@@ -116,15 +123,17 @@ async fn read(
     mut sent: i64,
     _place: OwnedSemaphorePermit,
 ) {
-    let mut beat = Instant::now() + BEAT;
+    let mut beat = Instant::now()
+        .checked_add(BEAT)
+        .unwrap_or_else(Instant::now);
     loop {
         // Marked as seen before the file is read: a wake that comes during the read is kept.
         woke.borrow_and_update();
         // What the queue has room for, at most 256: a reader holds no more than that. The
         // lock is taken on a thread of the blocking pool and never over an await; the
         // number of the degrading is read under it, as the rows are.
-        let limit = tx.capacity().clamp(1, MAX_QUEUED) as i64;
-        let reading = tokio::task::spawn_blocking({
+        let limit = i64::try_from(tx.capacity().clamp(1, MAX_QUEUED)).unwrap_or(i64::MAX);
+        let reading = crate::sys::blocking({
             let run = Arc::clone(&run);
             move || {
                 run.with(|conn| {
@@ -154,7 +163,9 @@ async fn read(
                 // The socket is gone: the place goes back at once, not at the next beat.
                 _ = tx.closed() => return,
                 _ = tokio::time::sleep_until(beat) => {
-                    beat = Instant::now() + BEAT;
+                    beat = Instant::now()
+                        .checked_add(BEAT)
+                        .unwrap_or_else(Instant::now);
                     // A full queue belongs to a reader that does not read: it gets no beat.
                     if matches!(
                         tx.try_send(Bytes::from_static(BEAT_FRAME)),
@@ -168,7 +179,10 @@ async fn read(
             }
         } else {
             for row in rows {
-                let data = serde_json::to_string(&row).expect("a row of news serializes");
+                let Ok(data) = serde_json::to_string(&row) else {
+                    warn!("a row of news does not serialize");
+                    return bye(&tx);
+                };
                 if tx
                     .send(Bytes::from(format!("data: {data}\n\n")))
                     .await
@@ -178,7 +192,9 @@ async fn read(
                 }
                 sent = row.seq;
             }
-            beat = Instant::now() + BEAT;
+            beat = Instant::now()
+                .checked_add(BEAT)
+                .unwrap_or_else(Instant::now);
         }
     }
 }
@@ -186,11 +202,22 @@ async fn read(
 /// `: bye` is the last frame where it can still be written (9.4): a full queue belongs to
 /// a reader that does not read. The end of the body ends the stream either way.
 fn bye(tx: &mpsc::Sender<Bytes>) {
-    let _ = tx.try_send(Bytes::from_static(BYE_FRAME));
+    if let Err(error) = tx.try_send(Bytes::from_static(BYE_FRAME)) {
+        tracing::debug!("bye not queued: {error}");
+    }
 }
 
 /// The queue of one reader as a body: a frame per event, of a size hyper cannot know.
-struct Frames(mpsc::Receiver<Bytes>);
+struct Frames {
+    rx: mpsc::Receiver<Bytes>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Frames {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
 
 impl HttpBody for Frames {
     type Data = Bytes;
@@ -200,7 +227,7 @@ impl HttpBody for Frames {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
-        self.0
+        self.rx
             .poll_recv(cx)
             .map(|frame| frame.map(|data| Ok(Frame::data(data))))
     }

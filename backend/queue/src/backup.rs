@@ -45,66 +45,128 @@ struct Copy {
     name: String,
 }
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = y - i64::from(m <= 2);
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = m + if m > 2 { -3 } else { 9 };
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+fn days_from_civil(y: i64, m: i64, d: i64) -> Option<i64> {
+    let y = y.checked_sub(i64::from(m <= 2))?;
+    let era = if y >= 0 { y } else { y.checked_sub(399)? }.checked_div(400)?;
+    let yoe = y.checked_sub(era.checked_mul(400)?)?;
+    let mp = m.checked_add(if m > 2 { -3 } else { 9 })?;
+    let doy = 153i64
+        .checked_mul(mp)?
+        .checked_add(2)?
+        .checked_div(5)?
+        .checked_add(d)?
+        .checked_sub(1)?;
+    let doe = yoe
+        .checked_mul(365)?
+        .checked_add(yoe.checked_div(4)?)?
+        .checked_sub(yoe.checked_div(100)?)?
+        .checked_add(doy)?;
+    era.checked_mul(146_097)?
+        .checked_add(doe)?
+        .checked_sub(719_468)
+}
+
+fn number_of(digits: &[u8]) -> Option<i64> {
+    let mut value = 0i64;
+    for &c in digits {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        value = value
+            .checked_mul(10)?
+            .checked_add(i64::from(c.checked_sub(b'0')?))?;
+    }
+    Some(value)
+}
+
+fn unix_of(y: i64, m: i64, d: i64, h: i64, mi: i64, s: i64) -> Option<u64> {
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 59 {
+        return None;
+    }
+    let day = i64::try_from(DAY).ok()?;
+    let unix = days_from_civil(y, m, d)?
+        .checked_mul(day)?
+        .checked_add(h.checked_mul(3600)?)?
+        .checked_add(mi.checked_mul(60)?)?
+        .checked_add(s)?;
+    u64::try_from(unix).ok()
 }
 
 /// Unix seconds of `YYYY-MM-DDTHH:MM:SSZ`.
 pub(crate) fn parse_utc(text: &str) -> Option<u64> {
-    let b = text.as_bytes();
-    if b.len() != 20
-        || (b[4], b[7], b[10], b[13], b[16], b[19]) != (b'-', b'-', b'T', b':', b':', b'Z')
-    {
+    let bytes: [u8; 20] = text.as_bytes().try_into().ok()?;
+    let [
+        y0,
+        y1,
+        y2,
+        y3,
+        b'-',
+        m0,
+        m1,
+        b'-',
+        d0,
+        d1,
+        b'T',
+        h0,
+        h1,
+        b':',
+        mi0,
+        mi1,
+        b':',
+        s0,
+        s1,
+        b'Z',
+    ] = bytes
+    else {
         return None;
-    }
-    let number = |range: std::ops::Range<usize>| -> Option<i64> {
-        let mut value = 0i64;
-        for &c in &b[range] {
-            if !c.is_ascii_digit() {
-                return None;
-            }
-            value = value * 10 + i64::from(c - b'0');
-        }
-        Some(value)
     };
-    let (y, m, d) = (number(0..4)?, number(5..7)?, number(8..10)?);
-    let (h, mi, s) = (number(11..13)?, number(14..16)?, number(17..19)?);
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 59 {
-        return None;
-    }
-    let unix = days_from_civil(y, m, d) * DAY as i64 + h * 3600 + mi * 60 + s;
-    (unix >= 0).then_some(unix as u64)
+    let (y, m, d) = (
+        number_of(&[y0, y1, y2, y3])?,
+        number_of(&[m0, m1])?,
+        number_of(&[d0, d1])?,
+    );
+    let (h, mi, s) = (
+        number_of(&[h0, h1])?,
+        number_of(&[mi0, mi1])?,
+        number_of(&[s0, s1])?,
+    );
+    unix_of(y, m, d, h, mi, s)
 }
 
 /// Unix seconds of `YYYYMMDD-HHMMSS`.
 pub(crate) fn parse_stamp(text: &str) -> Option<u64> {
-    let b = text.as_bytes();
-    if b.len() != 15 || b[8] != b'-' {
+    let bytes: [u8; 15] = text.as_bytes().try_into().ok()?;
+    let [
+        y0,
+        y1,
+        y2,
+        y3,
+        m0,
+        m1,
+        d0,
+        d1,
+        b'-',
+        h0,
+        h1,
+        mi0,
+        mi1,
+        s0,
+        s1,
+    ] = bytes
+    else {
         return None;
-    }
-    let number = |range: std::ops::Range<usize>| -> Option<i64> {
-        let mut value = 0i64;
-        for &c in &b[range] {
-            if !c.is_ascii_digit() {
-                return None;
-            }
-            value = value * 10 + i64::from(c - b'0');
-        }
-        Some(value)
     };
-    let (y, m, d) = (number(0..4)?, number(4..6)?, number(6..8)?);
-    let (h, mi, s) = (number(9..11)?, number(11..13)?, number(13..15)?);
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 59 {
-        return None;
-    }
-    let unix = days_from_civil(y, m, d) * DAY as i64 + h * 3600 + mi * 60 + s;
-    (unix >= 0).then_some(unix as u64)
+    let (y, m, d) = (
+        number_of(&[y0, y1, y2, y3])?,
+        number_of(&[m0, m1])?,
+        number_of(&[d0, d1])?,
+    );
+    let (h, mi, s) = (
+        number_of(&[h0, h1])?,
+        number_of(&[mi0, mi1])?,
+        number_of(&[s0, s1])?,
+    );
+    unix_of(y, m, d, h, mi, s)
 }
 
 fn stamp_text(unix: u64) -> String {
@@ -113,7 +175,8 @@ fn stamp_text(unix: u64) -> String {
         .chars()
         .filter(char::is_ascii_digit)
         .collect();
-    format!("{}-{}", &digits[..8], &digits[8..])
+    let (day, time) = digits.split_at_checked(8).unwrap_or((digits.as_str(), ""));
+    format!("{day}-{time}")
 }
 
 fn parse_copy(name: &str, prefix: &str) -> Option<Copy> {
@@ -261,7 +324,7 @@ fn publish(
             )
         })?;
         conn.execute("VACUUM INTO ?1", [part_text])?;
-        let check_conn = Connection::open_with_flags(&part, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let check_conn = crate::db::connect(&part, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let check: String = check_conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
         drop(check_conn);
         if check != "ok" {
@@ -274,16 +337,24 @@ fn publish(
             return Err(DbError::CopyRefused("the database is degraded or stopping"));
         }
         real_dir(folder)?;
-        fs::rename(&part, &final_path).map_err(|e| DbError::Io(part.clone(), e))?;
+        crate::sys::rename_file(&part, &final_path).map_err(|e| DbError::Io(part.clone(), e))?;
         helpers::sync_dir(folder).map_err(|e| DbError::Io(folder.to_owned(), e))?;
         Ok(())
     })();
     if let Err(e) = copied {
-        let _ = fs::remove_file(&part);
+        if let Err(error) = fs::remove_file(&part)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!("stale backup part {} stays: {error}", part.display());
+        }
         for suffix in ["-journal", "-wal", "-shm"] {
             let mut sidecar = part.as_os_str().to_owned();
             sidecar.push(suffix);
-            let _ = fs::remove_file(PathBuf::from(sidecar));
+            if let Err(error) = fs::remove_file(PathBuf::from(sidecar))
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                tracing::warn!("stale backup sidecar of {} stays: {error}", part.display());
+            }
         }
         return Err(e);
     }
@@ -315,7 +386,7 @@ pub fn check(
     if newest.is_some_and(|stamp| now.saturating_sub(stamp) <= DAY) {
         return Ok(None);
     }
-    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let conn = crate::db::connect(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     conn.busy_timeout(Duration::from_millis(1000))?;
     conn.execute_batch("PRAGMA secure_delete = ON;")?;
     let stem = format!("queue-{}", stamp_text(now));
@@ -392,7 +463,7 @@ mod tests {
     #[test]
     fn a_taken_name_is_never_reused() {
         let folder = helpers::test_folder("backup-name");
-        fs::write(folder.join("queue-20260101-000000.db"), "").unwrap();
+        crate::sys::write_file(folder.join("queue-20260101-000000.db"), "").unwrap();
         let name = free_name(&folder, "queue-20260101-000000").unwrap();
         assert_eq!(name, "queue-20260101-000000-1.db");
     }
@@ -412,7 +483,7 @@ mod tests {
             (1, 1),
             "the copy must be rollback mode"
         );
-        let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let conn = crate::db::connect(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let check_text: String = conn
             .query_row("PRAGMA quick_check", [], |r| r.get(0))
             .unwrap();
@@ -456,10 +527,10 @@ mod tests {
         let folder = helpers::test_folder("backup-future");
         let now = 1_700_000_000u64;
         for i in 1..=7 {
-            fs::write(folder.join(format!("queue-2030010{i}-000000.db")), "").unwrap();
+            crate::sys::write_file(folder.join(format!("queue-2030010{i}-000000.db")), "").unwrap();
         }
         let current = format!("queue-{}.db", stamp_text(now));
-        fs::write(folder.join(&current), "").unwrap();
+        crate::sys::write_file(folder.join(&current), "").unwrap();
         keep(&folder, now);
         assert!(folder.join(&current).exists());
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 8);

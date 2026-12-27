@@ -9,7 +9,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread::{self, Thread};
+
 use std::time::Duration;
 
 use tokio::net::UnixDatagram;
@@ -32,11 +32,11 @@ pub(crate) fn listen(run: &Arc<Runner>) -> io::Result<tokio::task::JoinHandle<()
     let socket = UnixDatagram::bind(&path)?;
     fs::set_permissions(&path, Permissions::from_mode(0o600))?;
     let run = Arc::clone(run);
-    Ok(tokio::spawn(async move {
+    Ok(crate::sys::task(async move {
         let mut message = [0; 64];
         loop {
             match socket.recv(&mut message).await {
-                Ok(length) if message[..length] == *b"disk_full" => {
+                Ok(length) if message.get(..length) == Some(&b"disk_full"[..]) => {
                     run.degrade(DegradedReason::DiskFull, "a helper reports disk_full");
                 }
                 Ok(_) => {}
@@ -94,7 +94,7 @@ pub fn watch(
     interval: Duration,
     stopping: Arc<AtomicBool>,
     mut back: impl FnMut() -> io::Result<()> + Send + 'static,
-) -> Thread {
+) -> io::Result<std::thread::JoinHandle<()>> {
     let run = move || {
         let lock = || database.lock().unwrap_or_else(PoisonError::into_inner);
         let path = db_path.display();
@@ -105,7 +105,7 @@ pub fn watch(
                 Database::Degraded { reason, cause } => Some((*reason, cause.clone())),
             };
             let Some((reason, cause)) = found else {
-                thread::park();
+                std::thread::park();
                 continue;
             };
             error!(
@@ -113,7 +113,7 @@ pub fn watch(
                 reason.as_str(),
                 reason.advice()
             );
-            thread::sleep(interval);
+            crate::sys::sleep(interval);
             if stopping.load(Ordering::SeqCst) {
                 return;
             }
@@ -130,7 +130,6 @@ pub fn watch(
             match reopen_database(&db_path, &backups_dir) {
                 Ok(found) => {
                     let ready = matches!(found, Database::Ready(_));
-                    let mut db = lock();
                     if stopping.load(Ordering::SeqCst) {
                         return;
                     }
@@ -140,7 +139,12 @@ pub fn watch(
                         );
                         continue;
                     }
+                    let mut db = lock();
+                    if stopping.load(Ordering::SeqCst) {
+                        return;
+                    }
                     *db = found;
+                    drop(db);
                     if ready {
                         info!("database {path} is open again; serving");
                     }
@@ -149,7 +153,7 @@ pub fn watch(
             }
         }
     };
-    thread::spawn(run).thread().clone()
+    crate::sys::thread("degraded-watch", run)
 }
 
 #[cfg(test)]
@@ -176,7 +180,9 @@ mod tests {
             assert_eq!(run.degraded(), degraded, "{message}");
         }
         listener.abort();
-        let _ = listener.await;
+        match listener.await {
+            Ok(()) | Err(_) => {}
+        }
     }
 
     #[test]
@@ -194,7 +200,7 @@ mod tests {
         // A folder that is gone is made again; a file in its place takes nothing.
         assert!(probe_both(&home, &runtime.join("gone"), "probe-test").is_ok());
         let file = home.join("file");
-        fs::write(&file, "").unwrap();
+        crate::sys::write_file(&file, "").unwrap();
         assert!(probe_both(&home, &file, "probe-test").is_err());
     }
 }

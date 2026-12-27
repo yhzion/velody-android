@@ -263,16 +263,16 @@ impl Patterns {
         if self.not_3d_at(&chars(words), end_char) {
             return false;
         }
-        !self.takes_back(words, end_char as i64)
+        !self.takes_back(words, i64::try_from(end_char).unwrap_or(i64::MAX))
     }
 
     pub fn takes_back(&self, words: &str, since: i64) -> bool {
-        let cs_len = words.chars().count() as i64;
+        let cs_len = i64::try_from(words.chars().count()).unwrap_or(i64::MAX);
         let start_char: i64 = if since < 0 { 0 } else { since };
         if start_char > cs_len {
             return false;
         }
-        let start_byte = words.char_indices().nth(start_char as usize).map(|(b, _)| b).unwrap_or(words.len());
+        let start_byte = words.char_indices().nth(usize::try_from(start_char).unwrap_or(usize::MAX)).map(|(b, _)| b).unwrap_or(words.len());
         self.takes_back.search_at(words, start_byte).map(|m| m.is_some()).unwrap_or(false)
     }
 
@@ -336,7 +336,7 @@ impl Patterns {
         {
             for (i, ways) in NTH.iter().enumerate() {
                 if ways.contains(&m) {
-                    return Some(i as i64);
+                    return Some(i64::try_from(i).unwrap_or(i64::MAX));
                 }
             }
         }
@@ -384,7 +384,7 @@ impl Patterns {
                 }
             }
             match hit {
-                Some(p) => s = s[p.len()..].to_owned(),
+                Some(p) => s = s.get(p.len()..).unwrap_or("").to_owned(),
                 None => return s,
             }
         }
@@ -498,9 +498,10 @@ impl Patterns {
         if end >= text.chars().count() as i128 {
             return text.to_owned();
         }
-        let prefix = text::slice_chars(text, Some(0), Some(end.saturating_add(1) as i64));
+        let end_i64 = i64::try_from(end.saturating_add(1)).unwrap_or(i64::MAX);
+        let prefix = text::slice_chars(text, Some(0), Some(end_i64));
         match prefix.rfind(' ') {
-            Some(pos) => prefix[..pos].to_owned(),
+            Some(pos) => prefix.get(..pos).unwrap_or("").to_owned(),
             None => String::new(),
         }
     }
@@ -509,7 +510,9 @@ impl Patterns {
         let joined = text::split(text).join(" ");
         let mut out = String::new();
         for sentence in self.sentences(&joined) {
-            if !out.is_empty() && (out.chars().count() as i64).saturating_add(sentence.chars().count() as i64) > limit {
+            let out_len = i64::try_from(out.chars().count()).unwrap_or(i64::MAX);
+            let sentence_len = i64::try_from(sentence.chars().count()).unwrap_or(i64::MAX);
+            if !out.is_empty() && out_len.saturating_add(sentence_len) > limit {
                 break;
             }
             out.push_str(&sentence);
@@ -706,7 +709,8 @@ impl Patterns {
 }
 
 fn num_value(run: &str, end: usize) -> i128 {
-    value(&text::slice_chars(run, Some(0), Some(end as i64)))
+    let end_i64 = i64::try_from(end).unwrap_or(i64::MAX);
+    value(&text::slice_chars(run, Some(0), Some(end_i64)))
 }
 
 fn clean_unit_space(said: &str) -> String {
@@ -782,7 +786,7 @@ mod tests {
     fn patterns() -> Patterns {
         match Patterns::load() {
             Ok(p) => p,
-            Err(_) => std::process::exit(1),
+            Err(error) => panic!("patterns: {error}"),
         }
     }
 

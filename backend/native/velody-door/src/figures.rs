@@ -1,7 +1,12 @@
 //! The door for `figures`: answers in the language of the cases,
 //! `{"got": NODE}` or `{"raises": ["Wrong", "the words"]}`.
 
-#![allow(clippy::arithmetic_side_effects, clippy::collapsible_if, clippy::indexing_slicing)]
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::collapsible_if,
+    clippy::indexing_slicing,
+    reason = "translates figure test cases into pure reckoning; no service state, IO or waits"
+)]
 
 use crate::args::{Answer, Args, NotAsked};
 use serde_json::{Value as J, json};
@@ -50,7 +55,7 @@ fn decode(value: &J) -> Result<Value, NotAsked> {
                 }
                 "$float" => {
                     if let J::String(s) = v {
-                        return s.parse::<f64>().map(Value::Float).map_err(|_| NotAsked("bad float".into()));
+                        return s.parse::<f64>().map(Value::Float).map_err(|_error| NotAsked("bad float".into()));
                     }
                 }
                 "$str" => {
@@ -63,8 +68,8 @@ fn decode(value: &J) -> Result<Value, NotAsked> {
                         if pair.len() == 2 {
                             if let (J::String(a), J::String(b)) = (&pair[0], &pair[1]) {
                                 return Ok(Value::Complex(Pt::new(
-                                    a.parse().map_err(|_| NotAsked("bad complex".into()))?,
-                                    b.parse().map_err(|_| NotAsked("bad complex".into()))?,
+                                    a.parse().map_err(|_error| NotAsked("bad complex".into()))?,
+                                    b.parse().map_err(|_error| NotAsked("bad complex".into()))?,
                                 )));
                             }
                         }
@@ -196,7 +201,7 @@ fn decode_f64(value: &J) -> Result<f64, NotAsked> {
 }
 fn decode_i64(value: &J) -> Result<i64, NotAsked> {
     match decode(value)? {
-        Value::Int(i) => i64::try_from(i).map_err(|_| NotAsked("integer out of range".into())),
+        Value::Int(i) => i64::try_from(i).map_err(|_error| NotAsked("integer out of range".into())),
         _ => Err(NotAsked(format!("not an integer: {value}"))),
     }
 }
@@ -447,7 +452,7 @@ fn answer_result(r: Result<Value, Fault>) -> Answer {
     }
 }
 
-pub fn call(name: &str, args: &Args) -> Answer {
+pub(crate) fn call(name: &str, args: &Args) -> Answer {
     match name {
         "Figure" => {
             if !args.positional.is_empty() || !args.named.is_empty() {

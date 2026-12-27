@@ -121,7 +121,7 @@ pub fn round_to(x: f64, ndigits: i64) -> Result<f64, NumError> {
     } else {
         out.push_str(&rounded);
     }
-    out.parse::<f64>().map_err(|_| NumError::Value)
+    out.parse::<f64>().map_err(|_error| NumError::Value)
 }
 
 fn digits_and_exp(x: f64) -> (String, i32) {
@@ -402,7 +402,7 @@ pub fn float_of(s: &str) -> Result<f64, NumError> {
     if neg {
         norm.insert(0, '-');
     }
-    norm.parse::<f64>().map_err(|_| NumError::Value)
+    norm.parse::<f64>().map_err(|_error| NumError::Value)
 }
 
 pub fn repr_num(x: f64) -> String {

@@ -71,10 +71,10 @@ fn ms(ms: Option<u64>, default: u64) -> Duration {
     Duration::from_millis(ms.unwrap_or(default))
 }
 fn bytes(text: &str) -> Result<Vec<u8>, OutError> {
-    STANDARD.decode(text).map_err(|_| OutError::InvalidArg)
+    STANDARD.decode(text).map_err(|_no_base64| OutError::InvalidArg)
 }
 fn parse<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, OutError> {
-    serde_json::from_value(args).map_err(|_| OutError::InvalidArg)
+    serde_json::from_value(args).map_err(|_wrong_shape| OutError::InvalidArg)
 }
 
 #[derive(Default, Deserialize)]
@@ -502,9 +502,12 @@ fn helper_result(result: Answer, pid: Option<u32>) -> Value {
     match result {
         Ok(value) => json!({"ok":true,"value":value,"error":null,"pid":pid}),
         Err(error) => {
-            let tag = match error.kind() {
-                OutError::HelperError(text) if !text.is_empty() => text,
-                other => other.name(),
+            let tag = if let OutError::HelperError(text) = error.kind()
+                && !text.is_empty()
+            {
+                text
+            } else {
+                error.name()
             };
             json!({"ok":false,"value":null,"error":tag,"pid":pid})
         }
@@ -620,15 +623,20 @@ fn serve(runtime: &tokio::runtime::Runtime) -> io::Result<()> {
         Ok(())
     })();
     if let Err(error) = runtime.block_on(running.close(Duration::from_secs(2))) {
-        eprintln!("{error}");
+        report(format_args!("{error}"));
     }
     sent
+}
+
+/// A closed stderr must not end the program.
+fn report(words: std::fmt::Arguments<'_>) {
+    drop(writeln!(io::stderr(), "{words}"));
 }
 
 fn main() -> std::process::ExitCode {
     let result = tokio::runtime::Builder::new_current_thread().enable_all().build().and_then(|runtime| serve(&runtime));
     if let Err(error) = result {
-        eprintln!("run.protocol (velody-out-door): {:?}", error.kind());
+        report(format_args!("run.protocol (velody-out-door): {:?}", error.kind()));
         return std::process::ExitCode::FAILURE;
     }
     std::process::ExitCode::SUCCESS

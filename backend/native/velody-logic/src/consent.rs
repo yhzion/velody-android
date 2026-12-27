@@ -1,40 +1,61 @@
 //! The patterns of `backend/consent.py`, matched with `crate::py::re`.
 
-use crate::py::{re::Flags, re::Re, text};
+use crate::py::{re::Flags, re::Re, re::ReError, text};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 const VOWELS: &str = "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ";
 
-pub type Result<T, E = &'static str> = std::result::Result<T, E>;
+/// Why there is no answer. A caller must not take it for a no, and never for a yes.
+#[derive(Clone, Debug)]
+pub enum Wrong {
+    Pattern(ReError),
+    /// The source of the patterns does not hold what is read from it.
+    Source,
+    /// A place outside the text, or of no letter.
+    Place,
+    Value,
+    /// A question of this kind has no such answer.
+    Kind,
+    /// A question that is told of, where one that waits is needed.
+    Heard,
+}
+
+impl From<ReError> for Wrong {
+    fn from(wrong: ReError) -> Self {
+        Self::Pattern(wrong)
+    }
+}
+
+pub type Result<T, E = Wrong> = std::result::Result<T, E>;
 
 macro_rules! regex {
     ($pattern:expr) => {{
-        static RE: LazyLock<Result<Re>> = LazyLock::new(|| Re::new($pattern, Flags::EMPTY).map_err(|_| "RuntimeError"));
-        RE.as_ref().map_err(|&error| error)?
+        static RE: LazyLock<Result<Re>> = LazyLock::new(|| Re::new($pattern, Flags::EMPTY).map_err(Wrong::from));
+        RE.as_ref().map_err(Wrong::clone)?
     }};
 }
 
 fn find_words(pattern: &Re, text: &str) -> Result<Vec<String>> {
-    Ok(pattern.finditer(text).map_err(|_| "RuntimeError")?.iter().filter_map(|m| m.group(0).map(str::to_owned)).collect())
+    Ok(pattern.finditer(text)?.iter().filter_map(|m| m.group(0).map(str::to_owned)).collect())
 }
 
 fn hit(pattern: &Re, s: &str) -> Result<bool> {
-    Ok(pattern.search(s).map_err(|_| "RuntimeError")?.is_some())
+    Ok(pattern.search(s)?.is_some())
 }
 
 fn full(pattern: &Re, s: &str) -> Result<bool> {
-    Ok(pattern.fullmatch(s).map_err(|_| "RuntimeError")?.is_some())
+    Ok(pattern.fullmatch(s)?.is_some())
 }
 
 fn sub(pattern: &Re, repl: &str, s: &str) -> Result<String> {
-    pattern.sub(repl, s).map_err(|_| "RuntimeError")
+    Ok(pattern.sub(repl, s)?)
 }
 
 fn py_char(s: &str, index: i64) -> Result<char> {
-    let at = if index < 0 { (s.chars().count() as i64).saturating_add(index) } else { index };
-    s.chars().nth(usize::try_from(at).map_err(|_| "IndexError")?).ok_or("IndexError")
+    let at = if index < 0 { i64::try_from(text::len_chars(s)).unwrap_or(i64::MAX).saturating_add(index) } else { index };
+    s.chars().nth(usize::try_from(at).map_err(|_before| Wrong::Place)?).ok_or(Wrong::Place)
 }
 
 pub struct Patterns {
@@ -60,7 +81,7 @@ pub fn infinitive(stem: &str) -> Result<String> {
     if stem.ends_with('하') {
         return Ok(format!("{}해", text::slice_chars(stem, None, Some(-1))));
     }
-    let last = stem.chars().last().ok_or("IndexError")?;
+    let last = stem.chars().last().ok_or(Wrong::Place)?;
     let (lead, vowel, last_final) = _syllable(last);
     let name = py_char(VOWELS, vowel)?;
     if last_final != 0 {
@@ -79,10 +100,11 @@ pub fn infinitive(stem: &str) -> Result<String> {
         }
         other => other,
     };
-    let index = VOWELS.chars().position(|c| c == into).ok_or("ValueError")?;
-    let code = 0xAC00i64.saturating_add(lead.saturating_mul(588)).saturating_add((index as i64).saturating_mul(28));
+    let index = VOWELS.chars().position(|c| c == into).ok_or(Wrong::Value)?;
+    let code =
+        0xAC00i64.saturating_add(lead.saturating_mul(588)).saturating_add(i64::try_from(index).unwrap_or(i64::MAX).saturating_mul(28));
     let mut out = text::slice_chars(stem, None, Some(-1));
-    out.push(u32::try_from(code).ok().and_then(char::from_u32).ok_or("ValueError")?);
+    out.push(u32::try_from(code).ok().and_then(char::from_u32).ok_or(Wrong::Value)?);
     Ok(out)
 }
 
@@ -193,16 +215,16 @@ const PLAIN: &str = r#"0-9A-Za-z가-힣\s.,?!'\"‘’“”()~%:·…+\-"#;
 
 fn vocabulary(name: &str) -> Result<Vec<&'static str>> {
     let declaration = format!("\n{name} = ");
-    let rest = SOURCE.split_once(&declaration).ok_or("RuntimeError")?.1;
+    let rest = SOURCE.split_once(&declaration).ok_or(Wrong::Source)?.1;
     let closing = if rest.starts_with('(') { ')' } else { '}' };
-    let body = rest.split_once(closing).ok_or("RuntimeError")?.0;
+    let body = rest.split_once(closing).ok_or(Wrong::Source)?.0;
     Ok(body.split('"').skip(1).step_by(2).collect())
 }
 
 macro_rules! vocab {
     ($name:literal) => {{
         static WORDS: LazyLock<Result<Vec<&'static str>>> = LazyLock::new(|| vocabulary($name));
-        WORDS.as_ref().map_err(|&error| error)?
+        WORDS.as_ref().map_err(Wrong::clone)?
     }};
 }
 
@@ -262,7 +284,7 @@ pub fn known(clause: &str, kind: &str, tabs: &[String], anywhere: bool) -> Resul
                     break;
                 }
             }
-            let mut name = words.get(begin..at).ok_or("IndexError")?.to_vec();
+            let mut name = words.get(begin..at).ok_or(Wrong::Place)?.to_vec();
             if !inside.is_empty() {
                 name.push(inside);
             }
@@ -286,7 +308,7 @@ pub fn known(clause: &str, kind: &str, tabs: &[String], anywhere: bool) -> Resul
     let (first, second) = match kind {
         "order" => (vocab!("_LOOKS"), vocab!("_RUNS")),
         "build" => (vocab!("_BUILDS"), vocab!("_REMOVES")),
-        _ => return Err("KeyError"),
+        _ => return Err(Wrong::Kind),
     };
     let acts = acts(&words, first.iter().chain(second).copied(), tells)?;
     let last = words.len().saturating_sub(1);
@@ -380,7 +402,7 @@ fn search_tail(s: &str) -> Result<Option<usize>> {
     let pattern = regex!(&format!(
         r"(?:(?:^|\s)(?:깊이|자세히|꼼꼼히|한번|한\s번|좀|더))*(?:^|\s)(?:{SEARCHES}|알려)[가-힣]*(?:\s(?:(?:{SEARCHES}|알려)|봐|보고|정리|요약)[가-힣]*)*(?:\s(?:줘|줄래|주세요|달라고))?[\s.!]*$"
     ));
-    Ok(pattern.search(s).map_err(|_| "RuntimeError")?.and_then(|m| m.byte_span(0)).map(|(start, _)| start))
+    Ok(pattern.search(s)?.and_then(|m| m.byte_span(0)).map(|(start, _)| start))
 }
 
 pub fn searched(words: &str, order: &str) -> Result<String> {
@@ -388,7 +410,7 @@ pub fn searched(words: &str, order: &str) -> Result<String> {
     if !hit(regex!(&format!(r"(?:{SEARCHES}|알려)")), words)? || hit(regex!(r"지\s?(?:마|말)|말고|필요\s?없"), words)? {
         return Ok(String::new());
     }
-    let thing = text::strip_of(order.get(..start).ok_or("IndexError")?, " ,.");
+    let thing = text::strip_of(order.get(..start).ok_or(Wrong::Place)?, " ,.");
     Ok(if !thing.is_empty() && only_a_thing(thing)? { thing.to_owned() } else { String::new() })
 }
 
@@ -401,7 +423,7 @@ pub fn looks_up(words: &str, order: &str) -> Result<bool> {
     for said in [words, order] {
         let said = text::rstrip_of(said, " .!?");
         let Some(start) = search_tail(said)? else { return Ok(false) };
-        let before = said.get(..start).ok_or("IndexError")?;
+        let before = said.get(..start).ok_or(Wrong::Place)?;
         if hit(
             regex!(
                 r"(?:탭|세션)(?:에게|한테|에다|에(?![가-힣])(?!\s*(?:대해|관해)))|(?:라|다|자|냐)고\s*(?:좀\s*)?(?:해|하|전|말해|시켜|부탁)"
@@ -489,7 +511,7 @@ impl Patterns {
     }
 
     pub fn held_back(&self, words: &str) -> Result<bool> {
-        let put_off = regex!(r"\s*(?:나중에|다음에|이따가?)\s+([가-힣]+)").match_(words).map_err(|_| "RuntimeError")?;
+        let put_off = regex!(r"\s*(?:나중에|다음에|이따가?)\s+([가-힣]+)").match_(words)?;
         if put_off.and_then(|m| m.group(1)).and_then(|w| w.chars().last()).is_some_and(|c| _syllable(c).2 != 8) {
             return Ok(true);
         }
@@ -524,11 +546,8 @@ impl Patterns {
 
     pub fn agrees(&self, words: &str, part: bool) -> Result<bool> {
         let mut words = words;
-        if part
-            && let Some((start, _)) =
-                regex!(r"[\s,.]+(?:그리고|또)\s").search(words).map_err(|_| "RuntimeError")?.and_then(|m| m.byte_span(0))
-        {
-            words = words.get(..start).ok_or("IndexError")?;
+        if part && let Some((start, _)) = regex!(r"[\s,.]+(?:그리고|또)\s").search(words)?.and_then(|m| m.byte_span(0)) {
+            words = words.get(..start).ok_or(Wrong::Place)?;
         }
         if text::rstrip(words).ends_with('?') || text::rstrip_of(words, " .!…").ends_with(" 좀") {
             return Ok(false);
@@ -555,7 +574,7 @@ impl Patterns {
     }
 
     pub fn approves_aloud(&self, words: &str) -> Result<bool> {
-        let said = text::normalize("NFC", words).map_err(|e| e.0)?;
+        let said = text::normalize("NFC", words).map_err(|_form| Wrong::Value)?;
         Ok(self.phrases.called(&said)
             && !text::rstrip(&said).ends_with('?')
             && vocab!("_APPROVES").contains(&self.phrases.normalize(&self.phrases.without_call(&said)).as_str()))
@@ -583,16 +602,16 @@ pub fn several(words: &str) -> Result<bool> {
 
 fn do_forms() -> Result<&'static BTreeSet<String>> {
     static FORMS: LazyLock<Result<BTreeSet<String>>> = LazyLock::new(|| {
-        let (_, definition) = SOURCE.split_once("\n_DO = ").ok_or("RuntimeError")?;
-        let (stems, extras) = definition.split_once("} | {").ok_or("RuntimeError")?;
+        let (_, definition) = SOURCE.split_once("\n_DO = ").ok_or(Wrong::Source)?;
+        let (stems, extras) = definition.split_once("} | {").ok_or(Wrong::Source)?;
         let mut forms = BTreeSet::new();
         for stem in stems.split('"').skip(1).step_by(2) {
             forms.extend(_finished(&infinitive(stem)?));
         }
-        forms.extend(extras.split_once('}').ok_or("RuntimeError")?.0.split('"').skip(1).step_by(2).map(str::to_owned));
+        forms.extend(extras.split_once('}').ok_or(Wrong::Source)?.0.split('"').skip(1).step_by(2).map(str::to_owned));
         Ok(forms)
     });
-    FORMS.as_ref().map_err(|&error| error)
+    FORMS.as_ref().map_err(Wrong::clone)
 }
 
 pub fn _telling(s: &str) -> Result<Vec<String>> {
@@ -615,7 +634,7 @@ pub fn _telling(s: &str) -> Result<Vec<String>> {
 impl Patterns {
     pub fn parts(&self, words: &str) -> Result<Vec<String>> {
         let said = self.phrases.without_call(words);
-        let pieces = regex!(r"(?:^|[\s,.?!]+)(?:아\s+|그리고\s+)?(?:그리고|또|그\s*다음에?|그러고\s*나서|그리고\s*나서|그런\s*다음에?|참|아\s*맞다|아\s*참|그럼|그러면|근데|그런데)[\s,]+").split(&said).map_err(|_| "RuntimeError")?;
+        let pieces = regex!(r"(?:^|[\s,.?!]+)(?:아\s+|그리고\s+)?(?:그리고|또|그\s*다음에?|그러고\s*나서|그리고\s*나서|그런\s*다음에?|참|아\s*맞다|아\s*참|그럼|그러면|근데|그런데)[\s,]+").split(&said)?;
         let mut out = Vec::new();
         for piece in pieces.iter().flatten() {
             let mut part = String::new();
@@ -653,7 +672,7 @@ pub fn forbids(words: &str, deed: &str) -> Result<bool> {
             r"(?:(?:(?:취소|삭제)(?:는|를)?\s?(?:하|시키)|지우|없애|빼)지\s?(?:마(?:라|세요|요)?|말아\S*|말고)|(?:취소|삭제)\s?(?:안\s?해요?|말고)|{AFTER})[\s.,!?]*$"
         )),
         "move" => regex!(&format!(r"(?:(?:바꾸|옮기|미루|당기|변경하|하)지\s?(?:마(?:라|세요|요)?|말아\S*|말고)|{AFTER})[\s.,!?]*$")),
-        _ => return Err("KeyError"),
+        _ => return Err(Wrong::Kind),
     };
     hit(re, words)
 }
@@ -726,7 +745,7 @@ pub fn strange(order: &str, words: &str) -> Result<bool> {
 }
 
 fn sound(word: &str) -> Result<std::borrow::Cow<'_, str>> {
-    if word >= "가" { Ok(text::normalize("NFD", &head(word)).map_err(|e| e.0)?.into()) } else { Ok(word.into()) }
+    if word >= "가" { Ok(text::normalize("NFD", &head(word)).map_err(|_form| Wrong::Value)?.into()) } else { Ok(word.into()) }
 }
 
 pub fn _sounds_like(word: &str, words: &[String]) -> Result<bool> {
@@ -788,12 +807,11 @@ pub fn _names(order: &str, tab: &str, others: &[String]) -> Result<Option<(usize
     let other_words = others.iter().map(|other| word_words(&text::lower(other))).collect::<Result<Vec<_>>>()?;
     for (at, word) in words.iter().enumerate() {
         let found = regex!(r"([0-9a-z가-힣]*?)(?:탭|세션)(?:에|에게|한테|에다|에다가|에서|을|를|은|는|도|이|가|에는|에도|으로)?")
-            .fullmatch(text::strip_of(word, ENDS))
-            .map_err(|_| "RuntimeError")?;
+            .fullmatch(text::strip_of(word, ENDS))?;
         let Some(inside) = found.and_then(|m| m.group(1)) else { continue };
         for begin in at.saturating_sub(4)..=at {
             let mut name = Vec::new();
-            for piece in words.get(begin..at).ok_or("IndexError")?.iter().map(String::as_str).chain([inside]) {
+            for piece in words.get(begin..at).ok_or(Wrong::Place)?.iter().map(String::as_str).chain([inside]) {
                 name.extend(word_words(piece)?);
             }
             if named(&name, &tabs)?
@@ -815,13 +833,12 @@ impl Patterns {
     pub fn handed_on(&self, order: &str, tab: &str, others: &[String]) -> Result<Vec<String>> {
         let mut rest = if tab.is_empty() {
             let found = regex!(r"(?:.*\s)?(?:새|새로운|새로)\s*(?:탭|세션)(?:을|를|에|에서)?(?:\s*하나)?(?:\s*(?:만들|열)[가-힣]*)?\s")
-                .match_(order)
-                .map_err(|_| "RuntimeError")?;
+                .match_(order)?;
             let Some((_, end)) = found.and_then(|m| m.byte_span(0)) else { return Ok(Vec::new()) };
-            _pieces(order.get(end..).ok_or("IndexError")?)
+            _pieces(order.get(end..).ok_or(Wrong::Place)?)
         } else if let Some((begin, end)) = _names(order, tab, others)? {
             let words = _pieces(order);
-            let ahead = words.get(..begin).ok_or("IndexError")?;
+            let ahead = words.get(..begin).ok_or(Wrong::Place)?;
             let skip = usize::from(ahead.first().is_some_and(|first| {
                 self.phrases.without_call(first).is_empty() && (ahead.len() == 1 || first.ends_with(|c| ENDS.contains(c)))
             }));
@@ -884,7 +901,7 @@ impl Line {
     fn text(&self) -> Result<&str> {
         match self {
             Self::Text(line) => Ok(line),
-            Self::Heard { .. } => Err("TypeError"),
+            Self::Heard { .. } => Err(Wrong::Heard),
         }
     }
 
@@ -984,7 +1001,7 @@ impl Patterns {
             }
         }
         let Some((first, last)) = meant else { return Ok(String::new()) };
-        let clause = found.get(first..=last).ok_or("IndexError")?.join(" ");
+        let clause = found.get(first..=last).ok_or(Wrong::Place)?.join(" ");
         let clause = text::rstrip_of(&clause, " ,");
         if names_object(clause)? { self._mended(clause, order) } else { Ok(String::new()) }
     }
@@ -999,7 +1016,10 @@ impl Patterns {
             if a != b
                 && (text::len_chars(a) != text::len_chars(b)
                     || !full(regex!("[가-힣]+"), &format!("{a}{b}"))?
-                    || text::ratio(&text::normalize("NFD", a).map_err(|e| e.0)?, &text::normalize("NFD", b).map_err(|e| e.0)?) < 0.65)
+                    || text::ratio(
+                        &text::normalize("NFD", a).map_err(|_form| Wrong::Value)?,
+                        &text::normalize("NFD", b).map_err(|_form| Wrong::Value)?,
+                    ) < 0.65)
             {
                 return Ok(his.to_owned());
             }

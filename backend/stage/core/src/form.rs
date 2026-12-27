@@ -19,8 +19,9 @@ struct Work {
 }
 
 struct Only(UnsafeCell<Work>);
-// A page has one thread for its instance.
+// SAFETY: a page has one thread for its instance; no exported function runs beside another.
 unsafe impl Sync for Only {}
+// SAFETY: numbers only, and all of them zero is the empty state.
 static WORK: Only = Only(UnsafeCell::new(unsafe { core::mem::zeroed() }));
 
 fn work() -> &'static mut Work {

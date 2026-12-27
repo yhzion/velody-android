@@ -110,7 +110,7 @@ pub fn admit(conn: &mut Connection, key: &str, body: Submission) -> Result<Admit
 /// high-water of the attempts stays (4.1).
 fn merge(conn: &Connection, before: &Job, order: &Order, now: Now) -> Result<String, Error> {
     let mut job = before.clone();
-    let order_no = rows::meta_int(conn, "order_no")? + 1;
+    let order_no = rows::meta_int(conn, "order_no")?.saturating_add(1);
     rules::merge(&mut job, order, order_no, now);
     conn.execute(
         "DELETE FROM attempts WHERE job = ?1 AND revision < ?2",

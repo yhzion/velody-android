@@ -1,6 +1,5 @@
 //! `velody-queue claim|exit-record` as a unit runs it (design 4.2, 4.6), without a unit.
 
-use std::fs;
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::process::Command;
@@ -12,16 +11,17 @@ use support::TestDir;
 /// The exit status of one helper in the attempt folder `dir`, under the helper faults.
 fn helper(dir: &Path, mode: &str, faults: &str) -> Option<i32> {
     let config = dir.join("test.json");
-    fs::write(&config, format!(r#"{{"helper_faults": {faults}}}"#)).expect("config");
-    Command::new(env!("CARGO_BIN_EXE_velody-queue"))
-        .arg(mode)
+    velody_queue::sys::write_file(&config, format!(r#"{{"helper_faults": {faults}}}"#))
+        .expect("config");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_velody-queue"));
+    cmd.arg(mode)
         .arg(dir)
         .env("INVOCATION_ID", "inv-made-up")
         .env("VELODY_QUEUE_TEST_CONFIG", &config)
         .env("VELODY_QUEUE_HOME", dir)
         .env("VELODY_QUEUE_UNIT_PREFIX", "vqt-helpers")
-        .env("VELODY_QUEUE_RUNTIME_DIR", dir)
-        .status()
+        .env("VELODY_QUEUE_RUNTIME_DIR", dir);
+    velody_queue::sys::status(&mut cmd)
         .expect("the helper runs")
         .code()
 }

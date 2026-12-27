@@ -100,7 +100,7 @@ impl Shutdown {
         let mut first = None;
         let finished = bounded(Some(bound), async {
             while let Some(result) = jobs.join_next().await {
-                let result = result.map_err(|_| actor.error(OutError::Spawn(io::Error::other("shutdown task failed")))).and_then(|r| r);
+                let result = result.map_err(|e| actor.error(OutError::Spawn(io::Error::other(e)))).and_then(|r| r);
                 if let Err(error) = result {
                     if first.is_none() {
                         first = Some(error);

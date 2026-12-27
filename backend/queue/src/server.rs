@@ -94,7 +94,7 @@ async fn handle(
     } else {
         // Once started, SQLite work and its post-commit wake run together even if the
         // caller has hung up. A busy database does not park an async executor thread.
-        tokio::task::spawn_blocking(move || {
+        crate::sys::blocking(move || {
             let _permit = permit;
             http::dispatch(&app, parts, bytes)
         })
@@ -116,6 +116,10 @@ async fn handle(
 /// `MAX_CONNECTIONS` sockets are held; each connection is a task of the set, and finished
 /// tasks are taken out here. After the signal connections are still accepted, so that an
 /// authenticated call gets `503 stopping`, until the set is empty or `drain_bound` passed.
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "the accept permit is reused each turn and moved into the connection task"
+)]
 pub async fn serve(
     listener: TcpListener,
     state: AppState,
@@ -134,7 +138,11 @@ pub async fn serve(
         tokio::select! {
             biased;
             _ = shutdown.notified(), if deadline.is_none() => {
-                deadline = Some(Instant::now() + drain_bound);
+                deadline = Some(
+                    Instant::now()
+                        .checked_add(drain_bound)
+                        .unwrap_or_else(Instant::now),
+                );
                 // The streams look, see that the service stops, and end with `: bye` (9.6).
                 state.wake();
             }
@@ -143,9 +151,12 @@ pub async fn serve(
             acquired = permits.clone().acquire_owned(), if permit.is_none() => permit = acquired.ok(),
             accepted = listener.accept(), if permit.is_some() => match accepted {
                 Ok((stream, _)) => {
-                    let permit = Arc::new(permit.take().expect("a permit was taken before accept"));
+                    let Some(taken) = permit.take() else { continue };
+                    let permit = Arc::new(taken);
                     let app = state.clone();
-                    let until = Instant::now() + pre_auth_wait;
+                    let until = Instant::now()
+                        .checked_add(pre_auth_wait)
+                        .unwrap_or_else(Instant::now);
                     set.spawn(async move {
                         let first_head = AtomicBool::new(false);
                         let service = service_fn(|req| {
@@ -165,8 +176,10 @@ pub async fn serve(
                             _ = tokio::time::sleep_until(until) => {
                                 // Once parsed, the first body uses the same deadline. Later
                                 // requests only get here on an authenticated connection.
-                                if first_head.load(Ordering::Relaxed) {
-                                    let _ = conn.await;
+                                if first_head.load(Ordering::Relaxed)
+                                    && let Err(error) = conn.await
+                                {
+                                    tracing::debug!("connection after first deadline: {error}");
                                 }
                             }
                             _ = &mut conn => {}
@@ -176,7 +189,11 @@ pub async fn serve(
                 Err(err) => {
                     if next_log.is_none_or(|at| Instant::now() >= at) {
                         tracing::warn!("accept failed: {err}; trying again every {ACCEPT_RETRY:?}");
-                        next_log = Some(Instant::now() + ACCEPT_LOG_EVERY);
+                        next_log = Some(
+                            Instant::now()
+                                .checked_add(ACCEPT_LOG_EVERY)
+                                .unwrap_or_else(Instant::now),
+                        );
                     }
                     tokio::time::sleep(ACCEPT_RETRY).await;
                 }

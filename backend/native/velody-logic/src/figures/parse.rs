@@ -5,7 +5,19 @@
 //! node the evaluator rejects; anything Python cannot parse is a
 //! `SyntaxError`, which `add` turns into "it cannot be read".
 
-#![allow(clippy::arithmetic_side_effects, clippy::collapsible_if, clippy::indexing_slicing)]
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::integer_division,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::collapsible_if,
+    reason = "pure reckoning over figure coordinates and canvas indices; bounds come from the parsed figure and the byte-for-byte parity tests"
+)]
 
 use super::shapes::{Fault, Value};
 
@@ -666,7 +678,7 @@ impl Parser {
         }
         if self.is_op("*") {
             self.bump();
-            let _ = self.parse_target()?;
+            let _parsed = self.parse_target()?;
             return Ok(Target::Other);
         }
         // subscript / attribute target: valid Python, rejected by _do.
@@ -968,16 +980,16 @@ impl Parser {
                             _ => {}
                         }
                     }
-                    let _ = self.parse_expr()?;
+                    let _parsed = self.parse_expr()?;
                     Ok(Expr::Lambda)
                 }
                 "await" => {
-                    let _ = self.parse_unary()?;
+                    let _parsed = self.parse_unary()?;
                     Ok(Expr::Other)
                 }
                 "yield" => {
                     if !matches!(self.peek(), Tok::Op(_) | Tok::Newline | Tok::Eof) {
-                        let _ = self.parse_expr();
+                        let _parsed = self.parse_expr();
                     }
                     Ok(Expr::Other)
                 }

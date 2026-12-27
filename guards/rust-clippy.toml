@@ -1,0 +1,60 @@
+# Forbidden calls and test allowances for every Rust workspace of Velody.
+# One text; guards/rust.py refuses a workspace whose clippy.toml differs.
+# Every reason names the failure that taught it and the one function to use instead.
+
+# Tests may panic with a message on a broken fixture; production code may not.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-print-in-tests = true
+allow-dbg-in-tests = true
+
+disallowed-methods = [
+  # A child that was dropped or not waited for left a unit or rex behind and
+  # nobody heard it fail; one guarded wrapper starts it, holds it and waits.
+  { path = "std::process::Command::spawn", reason = "a started child must be held and waited for; use sys::spawn", replacement = "sys::spawn" },
+  { path = "std::process::Command::output", reason = "an unbounded wait for a child held the request; use sys::output", replacement = "sys::output" },
+  { path = "std::process::Command::status", reason = "an unbounded wait for a child held the request; use sys::status", replacement = "sys::status" },
+  { path = "tokio::process::Command::spawn", reason = "a started child must be held and waited for; use sys::tokio_spawn", replacement = "sys::tokio_spawn" },
+  { path = "tokio::process::Command::output", reason = "an unbounded wait for systemctl held shutdown; use sys::tokio_output", replacement = "sys::tokio_output" },
+  { path = "tokio::process::Command::status", reason = "an unbounded wait for systemd-run held the pass; use sys::tokio_status", replacement = "sys::tokio_status" },
+  # The upkeep thread died of a panic and nobody heard; every thread is held and its
+  # death logged, and every task is held or awaited.
+  { path = "std::thread::spawn", reason = "a detached thread that died was unheard; use sys::thread", replacement = "sys::thread" },
+  { path = "std::thread::Builder::spawn", reason = "a detached named thread that died was unheard; use sys::thread_named", replacement = "sys::thread_named" },
+  { path = "tokio::spawn", reason = "a task that nobody holds vanishes while it runs; use sys::task", replacement = "sys::task" },
+  { path = "tokio::task::spawn_blocking", reason = "a blocking task dropped without awaiting dies unheard; use sys::blocking", replacement = "sys::blocking" },
+  # An unbounded queue grew with every event that waited; bound it.
+  { path = "std::sync::mpsc::channel", reason = "std mpsc::channel is unbounded; use std::sync::mpsc::sync_channel", replacement = "std::sync::mpsc::sync_channel" },
+  { path = "tokio::sync::mpsc::unbounded_channel", reason = "an unbounded queue pinned memory without end; use tokio::sync::mpsc::channel", replacement = "tokio::sync::mpsc::channel" },
+  # A write or rename that has to survive goes through one function with fsync.
+  { path = "std::fs::write", reason = "a write without fsync vanished on power loss; use sys::write_file", replacement = "sys::write_file" },
+  { path = "std::fs::rename", reason = "a rename without an fsync of the folder was lost; use sys::rename_file", replacement = "sys::rename_file" },
+  # The settable wall clock outside the program clock, and lenient env reads.
+  { path = "std::time::SystemTime::now", reason = "a deadline read the settable wall clock; use sys::now_secs only for signed time", replacement = "sys::now_secs" },
+  { path = "std::env::var", reason = "env::var collapsed NotUnicode into a default; use sys::env_var", replacement = "sys::env_var" },
+  # Every SQLite open goes through the one function that records flags and path.
+  { path = "rusqlite::Connection::open", reason = "an unguarded open skipped the header and flags checks; use db::connect", replacement = "db::connect" },
+  { path = "rusqlite::Connection::open_with_flags", reason = "an unguarded open skipped the header and flags checks; use db::connect", replacement = "db::connect" },
+  { path = "rusqlite::Connection::open_in_memory", reason = "tests and tools open through one function; use db::connect", replacement = "db::connect" },
+  { path = "rusqlite::Connection::open_in_memory_with_flags", reason = "tests and tools open through one function; use db::connect", replacement = "db::connect" },
+  # Sleeping on a runtime or scheduler thread holds up everything behind it.
+  { path = "std::thread::sleep", reason = "a blocking sleep on a worker held up the service; use sys::sleep (or tokio::time::sleep)", replacement = "sys::sleep" },
+  # Process::exit skips cleanup and its code is easy to get wrong; one sys::exit does it.
+  { path = "std::process::exit", reason = "process::exit skips cleanup and returns an easy-to-miss code; use sys::exit", replacement = "sys::exit" },
+]
+
+disallowed-types = [
+  # An unbounded channel's Sender is the shape of a queue without a bound.
+  { path = "std::sync::mpsc::Sender", reason = "an unbounded std channel has no bound; use std::sync::mpsc::SyncSender", replacement = "std::sync::mpsc::SyncSender" },
+  { path = "tokio::sync::mpsc::UnboundedSender", reason = "an unbounded tokio channel has no bound; use tokio::sync::mpsc::Sender", replacement = "tokio::sync::mpsc::Sender" },
+  { path = "tokio::sync::mpsc::UnboundedReceiver", reason = "an unbounded tokio channel has no bound; use tokio::sync::mpsc::Receiver", replacement = "tokio::sync::mpsc::Receiver" },
+]
+
+disallowed-macros = [
+  # Eprintln! panicked on EPIPE or a full disk and killed the service (exit 101).
+  { path = "std::eprintln", reason = "a failed stderr write panicked and killed the service; use sys::report", replacement = "sys::report" },
+  # stdout is the protocol of a tool, not a log; write it through one checked function.
+  { path = "std::println", reason = "println! panicked on a closed stdout and mixed logs into protocol output; use sys::stdout_line", replacement = "sys::stdout_line" },
+]

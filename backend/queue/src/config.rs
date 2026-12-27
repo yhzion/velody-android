@@ -88,7 +88,7 @@ impl Config {
         let token_file = path_from_env("VELODY_GATEWAY_TOKEN_FILE", |home| {
             home.join(".config/velody/gateway.token")
         })?;
-        let port = match env::var("VELODY_QUEUE_PORT") {
+        let port = match crate::sys::env_var("VELODY_QUEUE_PORT") {
             Ok(value) => parse_port(&value)?,
             Err(env::VarError::NotPresent) => DEFAULT_PORT,
             Err(env::VarError::NotUnicode(_)) => Err(ConfigError::BadPort("not UTF-8".into()))?,
@@ -212,8 +212,20 @@ impl TestConfig {
             return Err(ConfigError::TestGuard);
         }
         let unread = || ConfigError::TestConfig(path.display().to_string());
-        let text = fs::read(&path).map_err(|_| unread())?;
-        let mut config: Self = serde_json::from_slice(&text).map_err(|_| unread())?;
+        let text = fs::read(&path).map_err(|error| {
+            tracing::warn!(
+                "test configuration {} cannot be read: {error}",
+                path.display()
+            );
+            unread()
+        })?;
+        let mut config: Self = serde_json::from_slice(&text).map_err(|error| {
+            tracing::warn!(
+                "test configuration {} cannot be read: {error}",
+                path.display()
+            );
+            unread()
+        })?;
         config.path = path;
         Ok(Some(config))
     }
@@ -322,7 +334,9 @@ impl Settings {
             times: Times {
                 settle_every: seconds(times.settle_every, 5),
                 launch_limit: seconds(times.launch_limit, 20),
-                stop_escalate: times.stop_escalate.map_or(30, |secs| secs.ceil() as u64),
+                stop_escalate: times.stop_escalate.map_or(30, |secs| {
+                    Duration::try_from_secs_f64(secs.ceil()).map_or(30, |d| d.as_secs())
+                }),
                 runtime_max: times.runtime_max.unwrap_or(1_800),
                 timeout_stop: times.timeout_stop.unwrap_or(10),
                 stray_every: seconds(times.stray_every, 300),

@@ -2,7 +2,7 @@ use crate::args::{Args, Asked, NotAsked, got};
 use std::collections::BTreeSet;
 use velody_logic::roles::{self, Entry};
 
-pub fn call(name: &str, args: &Args) -> Asked {
+pub(crate) fn call(name: &str, args: &Args) -> Asked {
     let entry = || args.read::<Entry>(0, "entry", None);
     match name {
         "extract_json_object" => got(roles::extract_json_object(&args.read::<String>(0, "text", None)?)),

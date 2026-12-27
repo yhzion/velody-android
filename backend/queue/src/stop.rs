@@ -28,7 +28,7 @@ pub(crate) async fn systemctl(args: &[&str]) -> Option<Vec<u8>> {
     // For the log: what was asked, without the unit names.
     let verb = args.iter().find(|a| !a.starts_with('-')).copied();
     let verb = verb.unwrap_or_default();
-    match tokio::time::timeout(CALL_LIMIT, call.output()).await {
+    match tokio::time::timeout(CALL_LIMIT, crate::sys::tokio_output(&mut call)).await {
         Ok(Ok(answer)) if answer.status.success() => return Some(answer.stdout),
         Ok(Ok(answer)) => warn!("systemctl {verb}: {}", answer.status),
         Ok(Err(e)) => warn!("systemctl {verb}: {e}"),

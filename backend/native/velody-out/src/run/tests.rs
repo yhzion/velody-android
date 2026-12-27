@@ -36,7 +36,7 @@ async fn invalid_executable_format_is_never_interpreted_as_shell() -> Result<(),
     impl Drop for Remove {
         fn drop(&mut self) {
             if let Err(error) = std::fs::remove_file(&self.0) {
-                eprintln!("run.collect (test program): cleanup {:?}", error.kind());
+                tracing::warn!("run.collect (test program): cleanup {:?}", error.kind());
             }
         }
     }

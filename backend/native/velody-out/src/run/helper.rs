@@ -75,7 +75,7 @@ impl Resident {
     fn new(mut process: Process) -> Self {
         let pid = process.pid();
         let (stop, closed) = oneshot::channel();
-        let wait = tokio::spawn(async move {
+        let wait = sys::task(async move {
             let result = tokio::select! {
                 result = process.wait() => result,
                 _ = closed => process.kill_and_wait().await,
@@ -90,7 +90,7 @@ impl Resident {
 
     async fn close(self) -> Result<(), OutError> {
         drop(self.stop);
-        self.wait.await.map_err(|_| OutError::Spawn(io::Error::other("helper wait task failed")))?
+        self.wait.await.map_err(|e| OutError::Spawn(io::Error::other(e)))?
     }
 }
 
@@ -259,7 +259,7 @@ impl Session {
         let row = if framing == ReplyFraming::EmptyLine {
             Value::Bool(line == b"\n")
         } else {
-            serde_json::from_slice(line).map_err(|_| protocol_error())?
+            serde_json::from_slice(line).map_err(|_no_json| protocol_error())?
         };
         if !framing.tagged()
             && let Some(old) = self.abandoned.front_mut()

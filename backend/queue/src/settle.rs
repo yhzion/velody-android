@@ -426,7 +426,7 @@ fn classify(case: Case, revoked: bool, records: Records) -> Event {
                 report.code = code(Code::Lost);
                 Event::AttemptLost(report)
             }
-            _ => {
+            Meaning::Done | Meaning::Retry(_) | Meaning::Fatal(_) | Meaning::Unusable => {
                 report.effect = Some(number);
                 Event::EffectUnknown(report)
             }
@@ -479,7 +479,7 @@ async fn commit(run: &Arc<Runner>, item: &Unsettled, revoked: bool) {
         };
         Ok::<_, io::Error>((records, probe))
     };
-    let (records, probe) = match tokio::task::spawn_blocking(read).await {
+    let (records, probe) = match crate::sys::blocking(read).await {
         Ok(Ok(found)) => found,
         Ok(Err(e)) => return warn!("{} a{}: a record cannot be read: {e}", item.job, item.n),
         Err(e) => return warn!("{} a{}: reading failed: {e}", item.job, item.n),
@@ -499,7 +499,7 @@ async fn commit(run: &Arc<Runner>, item: &Unsettled, revoked: bool) {
                 probing.degrade(DegradedReason::DiskFull, &cause);
             })
         };
-        match tokio::task::spawn_blocking(probe).await {
+        match crate::sys::blocking(probe).await {
             Ok(Ok(())) => {}
             Ok(Err(_)) => return,
             Err(e) => return warn!("{} a{}: the probe failed: {e}", item.job, item.n),
@@ -532,7 +532,7 @@ pub(crate) async fn settle(run: &Arc<Runner>, items: &[Unsettled]) -> HashMap<St
         .collect();
     let home = run.settings.home.clone();
     let fenced = Arc::clone(run);
-    let closing = tokio::task::spawn_blocking(move || {
+    let closing = crate::sys::blocking(move || {
         found
             .into_iter()
             .map(|(job, n, held, ran, open, flight)| {
@@ -628,7 +628,7 @@ fn tmp_folders(runtime: &Path) -> Vec<(String, i64, PathBuf)> {
 /// the pass that sees it. An attempt that may still run keeps its own.
 pub(crate) async fn sweep_tmp(run: &Arc<Runner>) {
     let runtime = run.settings.runtime.clone();
-    let Ok(mut found) = tokio::task::spawn_blocking(move || tmp_folders(&runtime)).await else {
+    let Ok(mut found) = crate::sys::blocking(move || tmp_folders(&runtime)).await else {
         return;
     };
     found.retain(|(job, n, _)| run.with_logged(|conn| reads::open(conn, job, *n)) == Some(false));
@@ -636,7 +636,7 @@ pub(crate) async fn sweep_tmp(run: &Arc<Runner>) {
         return;
     }
     let run = Arc::clone(run);
-    let removal = tokio::task::spawn_blocking(move || {
+    let removal = crate::sys::blocking(move || {
         for (job, n, folder) in found {
             if run.stopping() || run.degraded() {
                 return;
@@ -674,7 +674,26 @@ mod tests {
             Event::AttemptLost(r) => ("attempt_lost", r.code),
             Event::EffectUnknown(r) => ("effect_unknown", r.code),
             Event::StopConfirmed(r) => ("stop_confirmed", r.code),
-            _ => ("other", None),
+            Event::Enqueue { .. }
+            | Event::Merge { .. }
+            | Event::Replace { .. }
+            | Event::UserRetry { .. }
+            | Event::Cancel { .. }
+            | Event::Approve { .. }
+            | Event::Decline { .. }
+            | Event::ResolveApplied { .. }
+            | Event::ResolveNotApplied { .. }
+            | Event::ResolveDismiss { .. }
+            | Event::Told { .. }
+            | Event::Start { .. }
+            | Event::RetryDue { .. }
+            | Event::LaunchOk { .. }
+            | Event::LaunchUnconfirmed { .. }
+            | Event::ApprovalDeadline { .. }
+            | Event::AgeDeadline { .. }
+            | Event::UncertainDeadline { .. }
+            | Event::StopOverdue { .. }
+            | Event::StopSent { .. } => ("other", None),
         }
     }
 
@@ -765,7 +784,7 @@ mod tests {
         fs::create_dir(&procs).unwrap();
         assert!(occupied(&top).is_err(), "its own list");
         fs::remove_dir(&procs).unwrap();
-        fs::write(&procs, "").unwrap();
+        crate::sys::write_file(&procs, "").unwrap();
         let mode = |mode| fs::set_permissions(&top, fs::Permissions::from_mode(mode)).unwrap();
         mode(0o100);
         let below = occupied(&top);
@@ -782,7 +801,7 @@ mod tests {
         fence(&home, "q", 1).unwrap();
         launch::make_folders(&home, "q", 2).unwrap();
         let run = attempt_folder(&home, "q", 2);
-        fs::write(run.join("claim"), "inv-made-up").unwrap();
+        crate::sys::write_file(run.join("claim"), "inv-made-up").unwrap();
         fence(&home, "q", 2).unwrap();
         assert_eq!(claim_of(&run).unwrap().as_deref(), Some("inv-made-up"));
         // A folder cannot be hard-linked.
@@ -797,7 +816,8 @@ mod tests {
     fn a_record_of_the_greatest_size_is_read_and_a_longer_one_says_nothing() {
         let folder = helpers::test_folder("size");
         let read = |length: u64| {
-            fs::write(folder.join("r"), vec![b'x'; length as usize]).unwrap();
+            let size = usize::try_from(length).unwrap_or(usize::MAX);
+            crate::sys::write_file(folder.join("r"), vec![b'x'; size]).unwrap();
             record(&folder, "r").unwrap().map(|r| r.len() as u64)
         };
         assert_eq!(read(MAX_RECORD), Some(MAX_RECORD));
@@ -883,12 +903,12 @@ mod tests {
         let (run, _home) = crate::sched::test_runner("commit");
         let (item, folder) = started(&run, "a", 0);
         let ok = r#"{"result":"success","code":"exited","status":"0"}"#;
-        fs::write(folder.join("exit.json"), ok).unwrap();
-        fs::write(folder.join("result.json"), r#"{"made":"up"}"#).unwrap();
+        crate::sys::write_file(folder.join("exit.json"), ok).unwrap();
+        crate::sys::write_file(folder.join("result.json"), r#"{"made":"up"}"#).unwrap();
         // The numbers of a proposal begin at 1.
         let hash = "0".repeat(64);
         let proposal = format!(r#"{{"effects":[{{"n":2,"payload_hash":"{hash}","keyed":true}}]}}"#);
-        fs::write(folder.join("proposal.json"), proposal).unwrap();
+        crate::sys::write_file(folder.join("proposal.json"), proposal).unwrap();
         assert!(!run.take_wake().await);
         commit(&run, &item, false).await;
         let job = job_of(&run, &item.job);
@@ -917,7 +937,7 @@ mod tests {
     async fn a_missing_record_settles_nothing_on_a_filesystem_that_takes_no_write() {
         let (run, _home) = crate::sched::test_runner("noroom");
         let (item, _) = started(&run, "a", 0);
-        fs::write(&run.settings.runtime, "no folder").unwrap();
+        crate::sys::write_file(&run.settings.runtime, "no folder").unwrap();
         commit(&run, &item, false).await;
         assert!(run.degraded(), "nothing was settled");
     }
@@ -927,7 +947,7 @@ mod tests {
         for on_runtime in [false, true] {
             let (run, home) = crate::sched::test_runner("marked-full");
             let (item, folder) = started(&run, "a", 0);
-            fs::write(folder.join("launching"), "launching\n").unwrap();
+            crate::sys::write_file(folder.join("launching"), "launching\n").unwrap();
             fence(&home, &item.job, item.n).unwrap();
             let blocked = if on_runtime {
                 run.settings.runtime.clone()
@@ -935,7 +955,7 @@ mod tests {
                 home.join("probe-settle")
             };
             if on_runtime {
-                fs::write(&blocked, "not a folder").unwrap();
+                crate::sys::write_file(&blocked, "not a folder").unwrap();
             } else {
                 fs::create_dir(&blocked).unwrap();
             }
@@ -976,10 +996,10 @@ mod tests {
         let below = top.join("a").join("b");
         fs::create_dir_all(&below).unwrap();
         for folder in [top.as_ref(), &top.join("a"), &below] {
-            fs::write(folder.join("cgroup.procs"), "").unwrap();
+            crate::sys::write_file(folder.join("cgroup.procs"), "").unwrap();
         }
         assert!(!occupied(&top).unwrap());
-        fs::write(below.join("cgroup.procs"), "4711\n").unwrap();
+        crate::sys::write_file(below.join("cgroup.procs"), "4711\n").unwrap();
         assert!(occupied(&top).unwrap());
         fs::remove_dir_all(&top).unwrap();
         assert!(!occupied(&top).unwrap());
@@ -1093,11 +1113,13 @@ mod tests {
             result: Some(json!({"text": "made up"})),
             ..ran(exit)
         };
-        let evidence = |case, records| match classify(case, false, records) {
-            Event::ExitRetryable(r) | Event::AttemptLost(r) => {
+        let evidence = |case, records| {
+            if let Event::ExitRetryable(r) | Event::AttemptLost(r) = classify(case, false, records)
+            {
                 (r.result.map(|r| r.0), r.exit.and_then(|e| e.result))
+            } else {
+                panic!("unexpected event");
             }
-            other => panic!("{other:?}"),
         };
         let text = Some(r#"{"text":"made up"}"#.to_owned());
         let later = left(exit("exit-code", "exited", "75"));
@@ -1211,7 +1233,7 @@ mod tests {
         fs::create_dir(&claim).unwrap();
         assert!(claim_of(&folder).is_err(), "no regular file");
 
-        fs::write(
+        crate::sys::write_file(
             top.join("forged"),
             r#"{"result":"success","code":"exited","status":"0"}"#,
         )

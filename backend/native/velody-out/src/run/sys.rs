@@ -1,4 +1,4 @@
-#![allow(unsafe_code)]
+#![allow(unsafe_code, reason = "fork, exec and descriptors by hand; nothing else in this crate may")]
 
 use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr, OsString, c_char};
@@ -17,6 +17,15 @@ use tokio::process::{Child, Command};
 
 use super::spec::{Actor, CommandSpec, Exit, OutError, validate_argv, validate_os};
 
+#[expect(clippy::disallowed_methods, reason = "the one start of a task; callers hold the handle and await it")]
+pub(crate) fn task<F>(future: F) -> tokio::task::JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    tokio::spawn(future)
+}
+
 pub(crate) struct Launch<'a> {
     pub command: &'a CommandSpec,
     pub stdin: Stdio,
@@ -29,7 +38,7 @@ pub(crate) struct Launch<'a> {
 }
 
 impl<'a> Launch<'a> {
-    pub fn new(command: &'a CommandSpec) -> Self {
+    pub(crate) fn new(command: &'a CommandSpec) -> Self {
         Self {
             command,
             stdin: Stdio::null(),
@@ -62,7 +71,7 @@ impl Strings {
 }
 
 fn cstr(value: &OsStr) -> Result<CString, OutError> {
-    CString::new(value.as_bytes()).map_err(|_| OutError::InvalidArg)
+    CString::new(value.as_bytes()).map_err(|_nul| OutError::InvalidArg)
 }
 
 struct Exec {
@@ -161,6 +170,7 @@ pub(crate) fn spawn(launch: Launch<'_>, actor: Actor) -> Result<Process, OutErro
             exec.exec()
         });
     }
+    #[expect(clippy::disallowed_methods, reason = "the one start of a program; `Process` holds the child and ends it")]
     let child = command.spawn().map_err(classify)?;
     let pid = child.id().and_then(|id| i32::try_from(id).ok()).and_then(Pid::from_raw);
     // Older kernels or FD pressure can prevent pidfd setup; waitid is
@@ -208,11 +218,11 @@ pub(crate) struct Process {
 }
 
 impl Process {
-    pub fn pid(&self) -> Option<u32> {
+    pub(crate) fn pid(&self) -> Option<u32> {
         self.pid.and_then(|pid| u32::try_from(pid.as_raw_pid()).ok())
     }
 
-    pub fn term(&mut self) -> Result<(), OutError> {
+    pub(crate) fn term(&mut self) -> Result<(), OutError> {
         self.signal(Signal::TERM)
     }
 
@@ -228,17 +238,17 @@ impl Process {
         }
     }
 
-    pub async fn wait(&mut self) -> Result<Exit, OutError> {
+    pub(crate) async fn wait(&mut self) -> Result<Exit, OutError> {
         self.child.wait().await.map(Exit::from).map_err(OutError::Spawn)
     }
 
-    pub async fn kill_and_wait(&mut self) -> Result<Exit, OutError> {
+    pub(crate) async fn kill_and_wait(&mut self) -> Result<Exit, OutError> {
         self.signal(Signal::KILL)?;
         self.wait().await
     }
 
     /// Observe exit without releasing the PID/PGID while termination can still be requested.
-    pub async fn exited(&self) -> Result<(), OutError> {
+    pub(crate) async fn exited(&self) -> Result<(), OutError> {
         let Some(pid) = self.pid.filter(|_| self.child.id().is_some()) else {
             return Ok(());
         };
@@ -323,7 +333,8 @@ pub(crate) async fn ready_file(path: &Path) -> Result<bool, OutError> {
     use std::io::Read;
 
     let path = path.to_owned();
-    tokio::task::spawn_blocking(move || {
+    #[expect(clippy::disallowed_methods, reason = "awaited right here")]
+    let read = tokio::task::spawn_blocking(move || {
         let fd = match rustix::fs::open(&path, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK, Mode::empty()) {
             Ok(fd) => fd,
             Err(Errno::NOENT) => return Ok(false),
@@ -344,7 +355,6 @@ pub(crate) async fn ready_file(path: &Path) -> Result<bool, OutError> {
                 Err(e) => return Err(OutError::Spawn(e)),
             }
         }
-    })
-    .await
-    .map_err(|_| OutError::Spawn(io::Error::other("ready-file task failed")))?
+    });
+    read.await.map_err(|e| OutError::Spawn(io::Error::other(e)))?
 }

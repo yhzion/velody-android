@@ -26,7 +26,7 @@ impl ReplyFraming {
             }
             Self::KeyMatch | Self::EmptyLine => serde_json::to_vec(payload),
         }
-        .map_err(|_| OutError::InvalidArg)?;
+        .map_err(|_no_json| OutError::InvalidArg)?;
         bytes.push(b'\n');
         Ok(bytes)
     }

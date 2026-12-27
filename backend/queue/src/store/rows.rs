@@ -34,7 +34,7 @@ fn object(row: &Row) -> rusqlite::Result<Value> {
 
 fn typed<T: DeserializeOwned>(row: Value) -> Result<T, Error> {
     serde_json::from_value(row)
-        .map_err(|_| Error::Corrupt("a stored row has an invalid value".into()))
+        .map_err(|error| Error::Corrupt(format!("a stored row has an invalid value: {error}")))
 }
 
 pub(super) fn all<T: DeserializeOwned>(
@@ -67,7 +67,10 @@ fn fields(row: &impl Serialize) -> Result<Map<String, Value>, Error> {
 fn execute(conn: &Connection, sql: &str, row: &Map<String, Value>) -> Result<usize, Error> {
     let mut stmt = conn.prepare(sql)?;
     for i in 1..=stmt.parameter_count() {
-        let field = stmt.parameter_name(i).and_then(|name| row.get(&name[1..]));
+        let field = stmt
+            .parameter_name(i)
+            .and_then(|name| name.strip_prefix(':'))
+            .and_then(|name| row.get(name));
         let value = match field {
             None => return Err(Error::Corrupt(format!("no field for parameter {i}"))),
             Some(Value::Null) => Sql::Null,
@@ -127,7 +130,7 @@ pub(super) fn unfinished(conn: &Connection) -> Result<i64, Error> {
 
 /// A new job's id (16 random bytes), the last `seq` and the next `order_no`.
 pub(super) fn next_ids(conn: &Connection) -> Result<Ids, Error> {
-    let order_no = meta_int(conn, "order_no")? + 1;
+    let order_no = meta_int(conn, "order_no")?.saturating_add(1);
     let sql = "SELECT 'q-' || lower(hex(randomblob(16))) AS id, COALESCE(MAX(seq), 0) + 1 AS seq,
         ?1 AS order_no FROM jobs";
     let ids = one(conn, sql, [order_no])?;
@@ -167,7 +170,29 @@ pub(super) fn others(conn: &Connection, job: &Job, event: &Event) -> Result<Othe
         Event::NeverRan(_) | Event::ExitRetryable(_) | Event::AttemptLost(_) => {
             others.rival = rival(conn, job)?;
         }
-        _ => {}
+        Event::Enqueue { .. }
+        | Event::Merge { .. }
+        | Event::Replace { .. }
+        | Event::Cancel { .. }
+        | Event::Approve { .. }
+        | Event::Decline { .. }
+        | Event::ResolveApplied { .. }
+        | Event::ResolveNotApplied { .. }
+        | Event::ResolveDismiss { .. }
+        | Event::Told { .. }
+        | Event::RetryDue { .. }
+        | Event::LaunchOk { .. }
+        | Event::LaunchUnconfirmed { .. }
+        | Event::ApprovalDeadline { .. }
+        | Event::AgeDeadline { .. }
+        | Event::UncertainDeadline { .. }
+        | Event::StopOverdue { .. }
+        | Event::StopSent { .. }
+        | Event::ExitOk(_)
+        | Event::ExitProposal(_)
+        | Event::ExitFatal(_)
+        | Event::EffectUnknown(_)
+        | Event::StopConfirmed(_) => {}
     }
     Ok(others)
 }
@@ -217,7 +242,7 @@ pub(super) fn write_job(
         if before == job && !touched {
             return Ok(false);
         }
-        job.version = before.version + 1;
+        job.version = before.version.saturating_add(1);
     }
     let mut row = fields(job)?;
     let read = before.map(|b| (b.version, b.state));

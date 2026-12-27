@@ -22,7 +22,7 @@ pub(crate) async fn drain(pipe: Option<impl AsyncRead + Unpin>, capture: &mut Ca
     let Some(mut pipe) = pipe else {
         return Ok(());
     };
-    let mut buf = [0; 8192];
+    let mut buf = vec![0; 8192]; // on the heap: every future that holds this one would carry it
     loop {
         let count = pipe.read(&mut buf).await.map_err(OutError::Spawn)?;
         if count == 0 {

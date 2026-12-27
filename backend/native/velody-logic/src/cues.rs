@@ -157,7 +157,7 @@ pub fn with_attr(patterns: &Patterns, cue: &str, name: &str, value: &str) -> Res
         "{} {name}=\"{value}\"{}{}",
         text::slice_chars(&bare, Some(0), Some(4)),
         text::slice_chars(&bare, Some(4), None),
-        text::slice_chars(cue, Some(text::len_chars(head_text) as i64), None)
+        text::slice_chars(cue, Some(i64::try_from(text::len_chars(head_text)).unwrap_or(i64::MAX)), None)
     )))
 }
 
@@ -359,7 +359,7 @@ pub fn share(n: i64, wide: bool) -> Vec<Box> {
         return vec![FULL];
     }
     let (across, down) = if n > 3 {
-        (2, n.saturating_add(1) / 2)
+        (2, n.saturating_add(1).div_euclid(2))
     } else if wide {
         (n, 1)
     } else {

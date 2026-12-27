@@ -49,7 +49,7 @@ impl Decode {
         match self {
             Self::Bytes => Ok(OutputData::Bytes(bytes)),
             Self::OsBytes => Ok(OutputData::OsBytes(bytes)),
-            Self::Utf8Strict => String::from_utf8(bytes).map(OutputData::Text).map_err(|_| OutError::Decode),
+            Self::Utf8Strict => String::from_utf8(bytes).map(OutputData::Text).map_err(|_place| OutError::Decode),
             Self::Utf8Lossy => Ok(OutputData::Text(match String::from_utf8(bytes) {
                 Ok(text) => text,
                 Err(invalid) => String::from_utf8_lossy(invalid.as_bytes()).into_owned(),
@@ -190,7 +190,15 @@ impl OutError {
     pub fn kind(&self) -> &Self {
         match self {
             Self::Context { error, .. } => error.kind(),
-            other => other,
+            Self::InvalidArg
+            | Self::NotFound
+            | Self::NotExecutable
+            | Self::Timeout { .. }
+            | Self::Cancelled
+            | Self::Decode
+            | Self::HelperEnded
+            | Self::HelperError(_)
+            | Self::Spawn(_) => self,
         }
     }
 
@@ -222,7 +230,14 @@ impl fmt::Display for OutError {
                 Some(errno) => write!(f, "Spawn (errno {errno})"),
                 None => write!(f, "Spawn ({:?})", error.kind()),
             },
-            other => f.write_str(other.name()),
+            Self::InvalidArg
+            | Self::NotFound
+            | Self::NotExecutable
+            | Self::Timeout { .. }
+            | Self::Cancelled
+            | Self::Decode
+            | Self::HelperEnded
+            | Self::HelperError(_) => f.write_str(self.name()),
         }
     }
 }
@@ -242,11 +257,11 @@ pub(crate) struct Actor {
 }
 
 impl Actor {
-    pub fn new(shape: &'static str, command: &CommandSpec) -> Self {
+    pub(crate) fn new(shape: &'static str, command: &CommandSpec) -> Self {
         Self { shape, program: command.program_label.unwrap_or("child program") }
     }
 
-    pub fn error(self, error: OutError) -> OutError {
+    pub(crate) fn error(self, error: OutError) -> OutError {
         if matches!(error, OutError::Context { .. }) {
             error
         } else {
@@ -254,7 +269,7 @@ impl Actor {
         }
     }
 
-    pub fn log(self, error: OutError) {
+    pub(crate) fn log(self, error: OutError) {
         tracing::warn!("{}", self.error(error));
     }
 }

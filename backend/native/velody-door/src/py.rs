@@ -93,7 +93,7 @@ fn opt_int(args: &Args, place: usize, name: &str) -> Result<Option<i64>, NotAske
     }
 }
 
-pub fn call(name: &str, args: &Args) -> Answer {
+pub(crate) fn call(name: &str, args: &Args) -> Answer {
     if name == "split" && args.positional.len() < 3 {
         return match args.text(0, "text") {
             Ok(text) => Answer::Got(Value::Array(text::split(&text).into_iter().map(str::to_owned).map(Value::String).collect())),

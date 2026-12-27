@@ -5,7 +5,22 @@
 //! four. Pillow stores the multi-band modes in four-byte pixels; the
 //! unused fourth byte of `RGB` never affects any result here.
 
-#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+#![allow(
+    unsafe_code,
+    reason = "calls the C libraries libwebp and libjpeg-turbo at the FFI boundary; each call is in its own documented unsafe block"
+)]
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::integer_division,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    reason = "pure pixel reckoning ported from Pillow; dimensions and offsets are bounded by Picture and verified byte for byte against Pillow"
+)]
 pub mod convert;
 pub mod decode;
 pub mod filter;

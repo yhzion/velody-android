@@ -77,7 +77,7 @@ pub(crate) fn finish(run: &Arc<Runner>, items: &[Unsettled]) {
 
 pub(crate) fn begin(run: &Arc<Runner>, job: &str, n: i64) {
     if let Some(flight) = run.take(job, n) {
-        tokio::spawn(launch(Arc::clone(run), flight, job.to_owned(), n));
+        crate::sys::task(launch(Arc::clone(run), flight, job.to_owned(), n));
     }
 }
 
@@ -157,11 +157,16 @@ fn prepare(settings: &Settings, job: &str, n: i64, order: Dispatch) -> io::Resul
         "gpu": order.gpu, "episode_dir": settings.episodes, "payload_dir": payload,
         "result_dir": result,
     });
-    if let Some(effect) = order.effect_n {
-        text["effect"] = json!({
-            "n": effect, "key": order.receiver_key, "payload_hash": order.payload_hash,
-            "payload_path": payload.join(format!("effect-{effect}.json")),
-        });
+    if let Some(effect) = order.effect_n
+        && let Some(fields) = text.as_object_mut()
+    {
+        fields.insert(
+            "effect".into(),
+            json!({
+                "n": effect, "key": order.receiver_key, "payload_hash": order.payload_hash,
+                "payload_path": payload.join(format!("effect-{effect}.json")),
+            }),
+        );
     }
     helpers::publish(&folder, "order.json", text.to_string().as_bytes())?;
     sync_above(&settings.home, &job_folder)?;
@@ -242,7 +247,7 @@ async fn launch(run: Arc<Runner>, _flight: Flight, job: String, n: i64) {
     };
     let prepared = {
         let (run, job) = (Arc::clone(&run), job.clone());
-        tokio::task::spawn_blocking(move || {
+        crate::sys::blocking(move || {
             prepare(&run.settings, &job, n, order)
                 .inspect_err(|e| degraded::on_write_error(&run, e))
         })
@@ -277,7 +282,7 @@ async fn launch(run: Arc<Runner>, _flight: Flight, job: String, n: i64) {
     };
     let folder = prepared.folder.clone();
     let sync_run = Arc::clone(&run);
-    let durable = tokio::task::spawn_blocking(move || {
+    let durable = crate::sys::blocking(move || {
         let mut sync = || {
             mark.write_all(b"launching\n")?;
             mark.sync_all()?;
@@ -296,7 +301,11 @@ async fn launch(run: Arc<Runner>, _flight: Flight, job: String, n: i64) {
 
     // Step 4: the one call. At the limit the client is killed, never the unit.
     let mut call = unit_command(&run.settings, &prepared);
-    let answer = tokio::time::timeout(run.settings.times.launch_limit, call.status()).await;
+    let answer = tokio::time::timeout(
+        run.settings.times.launch_limit,
+        crate::sys::tokio_status(&mut call),
+    )
+    .await;
     if let Some(event) = heard(answer.ok(), &prepared.folder, &job, n) {
         run.report(&job, event);
     }
@@ -358,7 +367,7 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert_eq!(yes(), None, "launch_ok all the same");
-        fs::write(folder.join("claim"), "inv-made-up").unwrap();
+        crate::sys::write_file(folder.join("claim"), "inv-made-up").unwrap();
         assert_eq!(yes().as_deref(), Some("inv-made-up"));
         // Exit 1, a signal, no start and no answer are no yes, whatever lies there.
         let failed = Some(Err(io::Error::other("made up")));
@@ -429,7 +438,7 @@ mod tests {
         };
         let long = "a".repeat(33);
         for file in ["plain_1.py", "../outside.py", &format!("{long}.py")] {
-            fs::write(workers.join(file), "").unwrap();
+            crate::sys::write_file(workers.join(file), "").unwrap();
         }
         assert!(prepare(&run.settings, "q", 1, order("plain_1")).is_ok());
         for kind in ["../outside", &long] {

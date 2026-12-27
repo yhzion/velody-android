@@ -51,7 +51,7 @@ fn lookup(spec: &ResolveSpec) -> Result<Option<PathBuf>, OutError> {
         let pattern = pattern.to_str().ok_or(OutError::InvalidArg)?;
         let opts = glob::MatchOptions { require_literal_leading_dot: false, ..glob::MatchOptions::new() };
         let mut best = None;
-        for file in glob::glob_with(pattern, opts).map_err(|_| OutError::InvalidArg)? {
+        for file in glob::glob_with(pattern, opts).map_err(|_bad_pattern| OutError::InvalidArg)? {
             let file = file.map_err(|e| OutError::Spawn(e.into()))?;
             if best.as_ref().is_none_or(|prev| &file > prev) {
                 best = Some(file);

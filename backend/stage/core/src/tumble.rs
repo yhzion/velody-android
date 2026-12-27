@@ -52,9 +52,10 @@ const NOBODY: usize = usize::MAX;
 const NONE: Touch = Touch { a: 0, b: NOBODY, x: 0., y: 0., nx: 0., ny: 0., depth: 0., vx: 0., vy: 0., jn: 0., jt: 0., mn: 0., mt: 0., bias: 0., mu: 0. };
 
 struct Only(UnsafeCell<World>);
-// A page has one thread for this module.
+// SAFETY: a page has one thread for this module; no exported function runs beside another.
 unsafe impl Sync for Only {}
 // Every column is a number, and a world of zeros is an empty one; `clear` sets what is not zero.
+// SAFETY: numbers only, and all of them zero is the empty state.
 static WORLD: Only = Only(UnsafeCell::new(unsafe { core::mem::zeroed() }));
 
 fn world() -> &'static mut World {
@@ -168,7 +169,7 @@ impl World {
     }
 
     /// The normal points from a to b.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "numbers of one touch, called in the innermost loop")]
     fn touch(&mut self, a: usize, b: usize, x: f64, y: f64, nx: f64, ny: f64, depth: f64, vx: f64, vy: f64) {
         if self.touching < CONTACTS {
             self.touches[self.touching] = Touch { a, b, x, y, nx, ny, depth, vx, vy, ..NONE };
@@ -278,7 +279,7 @@ impl World {
     }
 
     /// An edge of the world; `side` is 1 when what is beyond it is larger.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "numbers of one touch, called in the innermost loop")]
     fn wall(&mut self, i: usize, at: usize, n: usize, limit: f64, side: f64, ix: f64, iy: f64) {
         if limit.is_nan() {
             return;

@@ -69,11 +69,8 @@ impl IntoResponse for Failure {
 }
 
 fn json(status: u16, shape: impl Serialize) -> Response {
-    (
-        StatusCode::from_u16(status).expect("known status"),
-        Json(shape),
-    )
-        .into_response()
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(shape)).into_response()
 }
 
 fn conflict(err: &store::Error) -> Option<&'static str> {
@@ -91,7 +88,13 @@ fn conflict(err: &store::Error) -> Option<&'static str> {
             | "not_terminal"
             | "stale"),
         ) => Some(code),
-        _ => None,
+        store::Error::Refused(_)
+        | store::Error::NotFound
+        | store::Error::Busy
+        | store::Error::DiskFull
+        | store::Error::Corrupt(_)
+        | store::Error::Degraded(_)
+        | store::Error::Sqlite(_) => None,
     }
 }
 
@@ -108,7 +111,7 @@ pub(crate) fn storage_error(err: store::Error) -> Failure {
             Failure::new(503, "snapshot_required", "take a snapshot first")
         }
         Refused("queue_full") => Failure::new(429, "queue_full", "queue is full"),
-        _ => INTERNAL,
+        Refused(_) | Sqlite(_) => INTERNAL,
     }
 }
 
@@ -348,7 +351,7 @@ mod tests {
             "ALTER TABLE jobs RENAME COLUMN state TO former_state",
         ] {
             let (app, home) = app("http-schema");
-            Connection::open(home.join("queue.db"))
+            crate::db::connect_default(home.join("queue.db"))
                 .unwrap()
                 .execute_batch(sql)
                 .unwrap();
@@ -366,7 +369,7 @@ mod tests {
     async fn a_foreign_writer_costs_one_second_and_reports_busy() {
         use std::time::{Duration, Instant};
         let (app, home) = app("http-busy");
-        let holder = Connection::open(home.join("queue.db")).unwrap();
+        let holder = crate::db::connect_default(home.join("queue.db")).unwrap();
         holder.execute_batch("BEGIN IMMEDIATE").unwrap();
         let started = Instant::now();
         let (status, body) = request(&app, Method::GET, SNAPSHOT, Bytes::new()).await;
@@ -415,7 +418,7 @@ mod tests {
             .join("result/result.txt");
         fs::create_dir_all(result.parent().unwrap()).unwrap();
         let target = home.join("record");
-        fs::write(&target, "made up").unwrap();
+        crate::sys::write_file(&target, "made up").unwrap();
         for n in 0..5 {
             let bytes = if n == 4 {
                 b"\xff".as_slice()
@@ -439,18 +442,16 @@ mod tests {
                 match n {
                     0 => std::os::unix::fs::symlink(&target, path).unwrap(),
                     1 => fs::create_dir(path).unwrap(),
-                    2 => assert!(
-                        std::process::Command::new("mkfifo")
-                            .arg(path)
-                            .status()
-                            .unwrap()
-                            .success()
-                    ),
+                    2 => {
+                        let mut cmd = std::process::Command::new("mkfifo");
+                        cmd.arg(path);
+                        assert!(crate::sys::status(&mut cmd).unwrap().success());
+                    }
                     3 => fs::File::create(path)
                         .unwrap()
                         .set_len((1 << 20) + 1)
                         .unwrap(),
-                    _ => fs::write(path, bytes).unwrap(),
+                    _ => crate::sys::write_file(path, bytes).unwrap(),
                 }
             }
             let inspect = format!("/v1/jobs/{job}");
@@ -483,7 +484,7 @@ mod tests {
             }
         }
         use std::os::unix::fs::PermissionsExt;
-        fs::write(&result, "made up").unwrap();
+        crate::sys::write_file(&result, "made up").unwrap();
         fs::set_permissions(&result, fs::Permissions::from_mode(0o000)).unwrap();
         if fs::File::open(&result).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
         {
@@ -507,7 +508,7 @@ mod tests {
         // More rows than a reader's queue holds: its task parks on the full queue while the
         // disk is full and comes back, and never sees the database degraded.
         let job = crate::sched::test_job(&app.runner, "backlog", 0);
-        let outside = Connection::open(home.join("queue.db")).unwrap();
+        let outside = crate::db::connect_default(home.join("queue.db")).unwrap();
         for _ in 0..400 {
             outside
                 .execute(
@@ -594,11 +595,12 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let storm = {
             let (run, stop) = (Arc::clone(&app.runner), Arc::clone(&stop));
-            std::thread::spawn(move || {
+            crate::sys::thread("storm", move || {
                 while !stop.load(Ordering::SeqCst) {
                     run.wake();
                 }
             })
+            .expect("storm thread")
         };
         let _stop = Stop(Arc::clone(&stop));
         let mut place = false;

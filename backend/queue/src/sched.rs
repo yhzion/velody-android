@@ -59,6 +59,10 @@ pub struct Runner {
     strays: Mutex<strays::Watch>,
     /// The thread that brings a degraded database back.
     watcher: OnceLock<Thread>,
+    /// The upkeep thread, the watcher thread and the pass loop, held so their death is heard.
+    watcher_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
+    upkeep: Mutex<Option<std::thread::JoinHandle<()>>>,
+    passes: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 /// Held by a launch task. Its drop, however the task ends (return, panic, a dropped
@@ -104,6 +108,9 @@ impl Runner {
             flights: Mutex::default(),
             strays,
             watcher: OnceLock::new(),
+            watcher_handle: Mutex::new(None),
+            upkeep: Mutex::new(None),
+            passes: Mutex::new(None),
         }))
     }
 
@@ -117,7 +124,8 @@ impl Runner {
     /// A change is news (9.4): every reader looks at the file again. The scheduler's own
     /// events tell the readers alone.
     pub(crate) fn tell(&self) {
-        self.news.send_modify(|count| *count += 1);
+        self.news
+            .send_modify(|count| *count = count.saturating_add(1));
     }
 
     pub(crate) fn stopping(&self) -> bool {
@@ -241,8 +249,16 @@ impl Runner {
             Err(Error::Corrupt(why)) => {
                 self.give_up(&mut db, DegradedReason::DatabaseCorrupt, why);
             }
-            _ => {}
+            Ok(_)
+            | Err(
+                Error::Refused(_)
+                | Error::NotFound
+                | Error::Busy
+                | Error::Degraded(_)
+                | Error::Sqlite(_),
+            ) => {}
         }
+        drop(db);
         answer
     }
 
@@ -316,7 +332,7 @@ pub fn serve(run: Arc<Runner>) {
             Ok(())
         }
     };
-    let watcher = degraded::watch(
+    match degraded::watch(
         Arc::clone(&run.db),
         run.db_path.clone(),
         run.backups_dir.clone(),
@@ -324,21 +340,41 @@ pub fn serve(run: Arc<Runner>) {
         run.settings.times.disk_recheck,
         Arc::clone(&run.stopping),
         back,
-    );
-    // `serve` is called once for a runner.
-    let _ = run.watcher.set(watcher);
+    ) {
+        Ok(watcher) => {
+            // `serve` is called once for a runner.
+            drop(run.watcher.set(watcher.thread().clone()));
+            let mut held = run
+                .watcher_handle
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *held = Some(watcher);
+        }
+        Err(e) => error!("the watcher thread cannot start: {e}"),
+    }
     let upkeep = Arc::clone(&run);
-    std::thread::spawn(move || crate::keep::upkeep(upkeep));
-    tokio::spawn(passes(run));
+    match crate::sys::thread("upkeep", move || crate::keep::upkeep(upkeep)) {
+        Ok(handle) => {
+            let mut held = run.upkeep.lock().unwrap_or_else(PoisonError::into_inner);
+            *held = Some(handle);
+        }
+        Err(e) => error!("the upkeep thread cannot start: {e}"),
+    }
+    let pass_run = Arc::clone(&run);
+    let task = crate::sys::task(passes(pass_run));
+    let mut held = run.passes.lock().unwrap_or_else(PoisonError::into_inner);
+    *held = Some(task);
 }
 
 async fn passes(run: Arc<Runner>) {
     while !run.stopping() {
         // A task of its own: a panic ends this pass, not the loop.
-        if let Err(e) = tokio::spawn(pass(Arc::clone(&run))).await {
+        if let Err(e) = crate::sys::task(pass(Arc::clone(&run))).await {
             error!("a pass ended early: {e}");
         }
-        let _ = tokio::time::timeout(run.next_wait(), run.wake.notified()).await;
+        match tokio::time::timeout(run.next_wait(), run.wake.notified()).await {
+            Ok(()) | Err(_) => {}
+        }
     }
 }
 
@@ -383,7 +419,21 @@ fn due(job: &Timed, now: &str) -> Option<Event> {
         State::RetryWait if passed(&job.retry_at) => Some(Event::RetryDue {}),
         State::AwaitingUser if passed(&job.approval_deadline) => Some(Event::ApprovalDeadline {}),
         State::Uncertain if passed(&job.uncertain_deadline) => Some(Event::UncertainDeadline {}),
-        _ => None,
+        State::Queued
+        | State::Starting
+        | State::Running
+        | State::AwaitingUser
+        | State::RetryWait
+        | State::Cancelling
+        | State::Uncertain
+        | State::Succeeded
+        | State::Failed
+        | State::Cancelled
+        | State::Declined
+        | State::Unanswered
+        | State::Expired
+        | State::Replaced
+        | State::Unknown => None,
     }
 }
 
@@ -504,7 +554,7 @@ fn runner_for_test(tag: &str, workers: bool) -> (Arc<Runner>, crate::test_suppor
             stop_escalate: 30,
             runtime_max: 30,
             timeout_stop: 1,
-            stray_every: long * 2,
+            stray_every: long.saturating_mul(2),
             disk_recheck: long,
             sweep_every: Duration::from_secs(300),
             backup_check: Duration::from_secs(3600),
@@ -530,6 +580,7 @@ impl Runner {
                 stopping,
                 back,
             )
+            .expect("watcher thread")
         })
     }
 }

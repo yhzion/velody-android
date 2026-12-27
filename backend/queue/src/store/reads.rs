@@ -12,7 +12,10 @@ use super::{Error, State, rows, transaction};
 
 /// Columns no rule reads back, read to see that they read.
 #[derive(Deserialize)]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "columns read only to prove the stored shape deserializes"
+)]
 struct Unread {
     state: Option<State>,
     applied: Option<Vec<i64>>,
@@ -23,7 +26,11 @@ struct Unread {
 pub fn check(conn: &Connection, version: i64) -> Result<(), Error> {
     let tables = "meta jobs order_keys attempts effects slots news stray_limits";
     // A version 1 file has `meta` alone; before it there is nothing of ours.
-    let known = [0, 1, 8][version.clamp(0, 2) as usize];
+    let known = match version.clamp(0, 2) {
+        0 => 0,
+        1 => 1,
+        _ => 8,
+    };
     let sql = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1";
     let mut found = conn.prepare(sql)?;
     for table in tables.split(' ').take(known) {
@@ -71,28 +78,32 @@ pub fn counters(conn: &Connection) -> Result<Counters, Error> {
 }
 
 /// Section 9.2, operation 3: the job, its attempts and its effects by number; strict
-/// payload text is a file (Q4, Q5).
+/// payload text is a file.
 pub fn get(conn: &Connection, id: &str) -> Result<Value, Error> {
     rows::facts(conn, rows::job(conn, id)?.ok_or(Error::NotFound)?)?;
     let sql = "SELECT id, seq, order_no, kind, state, title, device, strict, revision, gpu,
         request, result, result_state, last_code, never_ran, admitted_at, ended_at, told_at,
         retry_of, replaced_by, version FROM jobs WHERE id = ?1";
     let mut job: Value = rows::one(conn, sql, [id])?.ok_or(Error::NotFound)?;
-    job["strict"] = json!(job["strict"] != 0);
-    job["attempts"] = rows::all::<Value>(
+    let Some(fields) = job.as_object_mut() else {
+        return Err(Error::Corrupt("a job is no object".into()));
+    };
+    let strict = fields.get("strict").is_some_and(|v| v != &json!(0));
+    fields.insert("strict".into(), json!(strict));
+    let attempts = rows::all::<Value>(
         conn,
         "SELECT n, kind, effect_n, outcome, exit_result, exit_code, exit_status, result,
          receipt FROM attempts WHERE job = ?1 ORDER BY n",
         [id],
-    )?
-    .into();
-    job["effects"] = rows::all::<Value>(
+    )?;
+    fields.insert("attempts".into(), json!(attempts));
+    let effects = rows::all::<Value>(
         conn,
         "SELECT n, state, receiver, keyed, payload_hash, resolved FROM effects
          WHERE job = ?1 ORDER BY n",
         [id],
-    )?
-    .into();
+    )?;
+    fields.insert("effects".into(), json!(effects));
     Ok(json!({"ok": true, "job": job}))
 }
 
@@ -147,9 +158,9 @@ pub fn snapshot(
     transaction(conn, |tx| {
         let c = counters(tx)?;
         if order_no >= c.order_no {
-            meta_set(tx, "order_no", order_no + 1)?;
+            meta_set(tx, "order_no", order_no.saturating_add(1))?;
         }
-        let latest_seq = c.latest_seq.max(after + 1);
+        let latest_seq = c.latest_seq.max(after.saturating_add(1));
         if latest_seq > c.latest_seq {
             let changed = tx.execute(
                 "UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'news'",
@@ -163,7 +174,7 @@ pub fn snapshot(
             }
         }
         if let Some(id) = episode {
-            adopt_episode(tx, id, order_no + 1, Now::take(), true)?;
+            adopt_episode(tx, id, order_no.saturating_add(1), Now::take(), true)?;
         }
         if restore_pending(tx)? {
             meta_set(tx, "gap_seq", c.gap_seq.max(latest_seq))?;
@@ -184,7 +195,14 @@ fn summaries(conn: &Connection) -> Result<Vec<Summary>, Error> {
             State::Queued | State::RetryWait => Some("wait"),
             State::Starting | State::Running | State::Cancelling => Some("run"),
             State::AwaitingUser | State::Uncertain => Some("ask"),
-            _ => None,
+            State::Succeeded
+            | State::Failed
+            | State::Cancelled
+            | State::Declined
+            | State::Unanswered
+            | State::Expired
+            | State::Replaced
+            | State::Unknown => None,
         };
     }
     Ok(jobs)

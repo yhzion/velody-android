@@ -1,11 +1,11 @@
 use super::args::{Answer, Args, NotAsked};
 use std::sync::LazyLock;
-use velody_logic::consent::{self, Patterns};
+use velody_logic::consent::{self, Patterns, Wrong};
 
 static CONSENT: LazyLock<Result<Patterns, String>> = LazyLock::new(Patterns::load);
 
 fn patterns() -> Result<&'static Patterns, DispatchError> {
-    CONSENT.as_ref().map_err(|_| DispatchError::Patterns)
+    CONSENT.as_ref().map_err(|_refused| DispatchError::Patterns)
 }
 
 fn got<T: serde::Serialize>(value: T) -> Answer {
@@ -29,11 +29,17 @@ impl From<NotAsked> for DispatchError {
 fn result<T: serde::Serialize>(answer: consent::Result<T>) -> Answer {
     match answer {
         Ok(value) => got(value),
-        Err(error) => Answer::Raises(error),
+        Err(error) => Answer::Raises(match error {
+            Wrong::Pattern(_) | Wrong::Source => "RuntimeError",
+            Wrong::Place => "IndexError",
+            Wrong::Value => "ValueError",
+            Wrong::Kind => "KeyError",
+            Wrong::Heard => "TypeError",
+        }),
     }
 }
 
-pub fn call(name: &str, args: &Args) -> Answer {
+pub(crate) fn call(name: &str, args: &Args) -> Answer {
     match dispatch(name, args) {
         Ok(answer) => answer,
         Err(DispatchError::Argument(error)) => Answer::NotAsked(error.0),

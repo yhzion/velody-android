@@ -16,7 +16,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 pub(crate) const MARKER: &str = "restore-in-progress";
 const PART: &str = "queue.db.part";
 const MOVES: [&str; 9] = [
@@ -83,16 +83,20 @@ type R<T> = Result<T, Fail>;
 /// installation, 1 any other refusal.
 pub fn run(arg: Option<&OsStr>) -> i32 {
     let Some(arg) = arg.and_then(|a| a.to_str()) else {
-        eprintln!("usage: velody-queue restore backups/<file>.db");
+        crate::sys::report(format_args!(
+            "usage: velody-queue restore backups/<file>.db"
+        ));
         return 2;
     };
     match restore(arg) {
         Ok(aside) => {
-            eprintln!("restored {arg}; the earlier files are in {aside}");
+            crate::sys::report(format_args!(
+                "restored {arg}; the earlier files are in {aside}"
+            ));
             0
         }
         Err(f) => {
-            eprintln!("{}", f.message);
+            crate::sys::report(format_args!("{}", f.message));
             f.code
         }
     }
@@ -147,7 +151,7 @@ fn ro_conn(path: &Path, immutable: bool) -> Result<Connection, String> {
     };
     let uri = uri(path, query).map_err(|e| e.to_string())?;
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
-    Connection::open_with_flags(&uri, flags).map_err(|e| e.to_string())
+    crate::db::connect(&uri, flags).map_err(|e| e.to_string())
 }
 fn validate(path: &Path) -> R<i64> {
     let bad = |e: rusqlite::Error| Fail::one(format!("not a database: {e}"));
@@ -192,38 +196,13 @@ fn validate(path: &Path) -> R<i64> {
     Ok(version)
 }
 fn call_systemctl(args: &[&str]) -> Option<Vec<u8>> {
-    let mut child = Command::new("systemctl")
-        .arg("--user")
+    let mut call = Command::new("systemctl");
+    call.arg("--user")
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut out = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = out.read_to_end(&mut buf);
-        buf
-    });
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let buf = reader.join().ok()?;
-                return status.success().then_some(buf);
-            }
-            Ok(None) if start.elapsed() < Duration::from_secs(5) => {
-                std::thread::sleep(Duration::from_millis(20))
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = reader.join();
-                return None;
-            }
-        }
-    }
+        .stderr(Stdio::null());
+    crate::sys::capture_within(&mut call, Duration::from_secs(5))
 }
 struct Shown {
     id: String,
@@ -275,9 +254,9 @@ fn units_stopped(prefix: &str) -> R<()> {
     struct Listed {
         unit: String,
     }
-    let units: Vec<Listed> = serde_json::from_slice(&listing).map_err(|_| {
+    let units: Vec<Listed> = serde_json::from_slice(&listing).map_err(|error| {
         Fail::one(format!(
-            "the manager's list of units of {prefix} cannot be read"
+            "the manager's list of units of {prefix} cannot be read: {error}"
         ))
     })?;
     let own = format!("{prefix}-");
@@ -297,8 +276,11 @@ fn units_stopped(prefix: &str) -> R<()> {
     ];
     args.extend(targets.iter().map(String::as_str));
     let text = call_systemctl(&args).ok_or_else(silent)?;
-    let text = std::str::from_utf8(&text)
-        .map_err(|_| Fail::one("the manager's answer about units cannot be read"))?;
+    let text = std::str::from_utf8(&text).map_err(|error| {
+        Fail::one(format!(
+            "the manager's answer about units cannot be read: {error}"
+        ))
+    })?;
     let shown = parse_show(text)
         .map_err(|()| Fail::one("the manager's answer about units cannot be read"))?;
     let got: HashSet<&str> = shown.iter().map(|u| u.id.as_str()).collect();
@@ -384,7 +366,10 @@ fn copy_backup(backup: &Path, part: &Path) -> R<()> {
         if n == 0 {
             break;
         }
-        dst.write_all(&buf[..n])?;
+        let chunk = buf
+            .get(..n)
+            .ok_or_else(|| io::Error::other("short read from the backup"))?;
+        dst.write_all(chunk)?;
     }
     dst.sync_all()?;
     Ok(())
@@ -495,7 +480,7 @@ fn part_num(conn: &Connection, key: &str) -> R<i64> {
         None => Ok(0),
         Some(t) => t
             .parse()
-            .map_err(|_| Fail::one(format!("meta.{key} is no number"))),
+            .map_err(|error| Fail::one(format!("meta.{key} is no number: {error}"))),
     }
 }
 struct JobRow {
@@ -516,7 +501,7 @@ struct Waiting {
     counted: i64,
 }
 fn mark(part: &Path, home: &Path, now: Now) -> R<()> {
-    let mut conn = Connection::open_with_flags(part, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let mut conn = crate::db::connect(part, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.busy_timeout(Duration::from_secs(1))?;
     conn.execute_batch("PRAGMA secure_delete = ON; PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -688,7 +673,15 @@ fn restore(arg: &str) -> R<String> {
     }
     let _lock = db::take_lock(&home).map_err(|e| match e {
         DbError::Locked => Fail::new(5, "queue.lock is held by another instance; stop it first"),
-        other => Fail::new(2, format!("queue.lock in {}: {other}", home.display())),
+        DbError::Corrupt(_)
+        | DbError::Sqlite(_)
+        | DbError::Io(..)
+        | DbError::FutureSchema(..)
+        | DbError::Symlink(_)
+        | DbError::Marker(_)
+        | DbError::NoBackupName(_)
+        | DbError::CopyRefused(_)
+        | DbError::Store(_) => Fail::new(2, format!("queue.lock in {}: {e}", home.display())),
     })?;
     validate(&backup)?;
     let prefix = UnitPrefix::from_env().map_err(|e| Fail::new(2, e.to_string()))?;
@@ -699,7 +692,7 @@ fn restore(arg: &str) -> R<String> {
     for name in MOVES {
         let src = home.join(name);
         if fs::symlink_metadata(&src).is_ok() {
-            fs::rename(&src, aside.join(name))?;
+            crate::sys::rename_file(&src, aside.join(name))?;
         }
     }
     helpers::sync_dir(&home)?;
@@ -708,7 +701,7 @@ fn restore(arg: &str) -> R<String> {
     copy_backup(&backup, &part)?;
     mark(&part, &home, Now::take())?;
     File::open(&part)?.sync_all()?;
-    fs::rename(&part, home.join("queue.db"))?;
+    crate::sys::rename_file(&part, home.join("queue.db"))?;
     helpers::sync_dir(&home)?;
     fs::remove_file(&marker)?;
     helpers::sync_dir(&home)?;
@@ -763,7 +756,7 @@ mod tests {
     }
 
     fn older_file(path: &Path) {
-        let conn = Connection::open(path).unwrap();
+        let conn = crate::db::connect_default(path).unwrap();
         conn.execute_batch(
             "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              INSERT INTO meta VALUES ('order_no', '7');
@@ -781,7 +774,7 @@ mod tests {
         let aside = home.join("aside-20260101-000000-0");
         fs::create_dir(&aside).unwrap();
         let db = aside.join("queue.db");
-        let conn = Connection::open(&db).unwrap();
+        let conn = crate::db::connect_default(&db).unwrap();
         conn.execute_batch(
             "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              INSERT INTO meta VALUES ('order_no', '9');
@@ -795,7 +788,7 @@ mod tests {
         let part = home.join(PART);
         older_file(&part);
         mark(&part, &home, Now(1_700_000_000)).unwrap();
-        let conn = Connection::open(&part).unwrap();
+        let conn = crate::db::connect_default(&part).unwrap();
         let num = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
         assert_eq!(num("PRAGMA user_version"), 2);
         assert_eq!(
@@ -828,7 +821,7 @@ mod tests {
         fs::create_dir_all(aside.join("work/q-x1/a5")).unwrap();
         let part = home.join(PART);
         older_file(&part);
-        let mut conn = Connection::open(&part).unwrap();
+        let mut conn = crate::db::connect_default(&part).unwrap();
         db::migrate(&mut conn).unwrap();
         conn.execute_batch(
             "INSERT INTO jobs (id,seq,order_no,kind,strict,request,title,device,match_key,replaces,state,version,revision,admitted_at,never_ran,current_attempt,result_state)
@@ -854,7 +847,7 @@ mod tests {
         .unwrap();
         drop(conn);
         mark(&part, &home, Now(1_700_000_000)).unwrap();
-        let conn = Connection::open(&part).unwrap();
+        let conn = crate::db::connect_default(&part).unwrap();
         let field = |id: &str, col: &str| -> Option<String> {
             conn.query_row(
                 &format!("SELECT CAST({col} AS TEXT) FROM jobs WHERE id = ?1"),

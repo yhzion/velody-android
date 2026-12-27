@@ -132,11 +132,11 @@ pub(crate) struct Lines<R> {
 }
 
 impl<R: AsyncRead + Unpin> Lines<R> {
-    pub fn new(reader: R, max: usize) -> Self {
+    pub(crate) fn new(reader: R, max: usize) -> Self {
         Self { reader: BufReader::new(reader), max, partial: Vec::new(), overflow: false }
     }
 
-    pub async fn next(&mut self) -> Result<Line, OutError> {
+    pub(crate) async fn next(&mut self) -> Result<Line, OutError> {
         loop {
             let buf = self.reader.fill_buf().await.map_err(OutError::Spawn)?;
             let end = buf.iter().position(|b| *b == b'\n');

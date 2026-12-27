@@ -1,8 +1,6 @@
 //! The rules of the queue on plain structs; no database here. `decide` takes the facts of
 //! one job and changes them as the event demands; `rows` writes what differs.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -29,8 +27,7 @@ pub struct Now(pub u64);
 
 impl Now {
     pub fn take() -> Self {
-        let since = SystemTime::now().duration_since(UNIX_EPOCH);
-        Self(since.map_or(0, |d| d.as_secs()))
+        Self(u64::try_from(crate::sys::now_secs()).unwrap_or(0))
     }
 
     pub fn text(self) -> String {
@@ -39,17 +36,56 @@ impl Now {
 
     /// UTC text `2026-12-27T09:00:00Z`, `secs` from now (design 10).
     pub fn after(self, secs: u64) -> String {
-        let unix = self.0 + secs;
-        let (secs, days) = (unix % 86_400, unix / 86_400);
-        let z = days + 719_468;
-        let (era, doe) = (z / 146_097, z % 146_097);
-        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = doy - (153 * mp + 2) / 5 + 1;
-        let m = if mp < 10 { mp + 3 } else { mp - 9 };
-        let y = yoe + era * 400 + u64::from(m <= 2);
-        let (h, min, s) = (secs / 3_600, secs % 3_600 / 60, secs % 60);
+        let unix = self.0.saturating_add(secs);
+        let (secs, days) = (
+            unix.checked_rem(86_400).unwrap_or(0),
+            unix.checked_div(86_400).unwrap_or(0),
+        );
+        let z = days.saturating_add(719_468);
+        let era = z.checked_div(146_097).unwrap_or(0);
+        let doe = z.checked_rem(146_097).unwrap_or(0);
+        let yoe = doe
+            .saturating_sub(doe.checked_div(1_460).unwrap_or(0))
+            .saturating_add(doe.checked_div(36_524).unwrap_or(0))
+            .saturating_sub(doe.checked_div(146_096).unwrap_or(0))
+            .checked_div(365)
+            .unwrap_or(0);
+        let doy = doe.saturating_sub(
+            365u64
+                .saturating_mul(yoe)
+                .saturating_add(yoe.checked_div(4).unwrap_or(0))
+                .saturating_sub(yoe.checked_div(100).unwrap_or(0)),
+        );
+        let mp = 5u64
+            .saturating_mul(doy)
+            .saturating_add(2)
+            .checked_div(153)
+            .unwrap_or(0);
+        let d = doy
+            .saturating_sub(
+                153u64
+                    .saturating_mul(mp)
+                    .saturating_add(2)
+                    .checked_div(5)
+                    .unwrap_or(0),
+            )
+            .saturating_add(1);
+        let m = if mp < 10 {
+            mp.saturating_add(3)
+        } else {
+            mp.saturating_sub(9)
+        };
+        let y = yoe
+            .saturating_add(era.saturating_mul(400))
+            .saturating_add(u64::from(m <= 2));
+        let (h, min, s) = (
+            secs.checked_div(3_600).unwrap_or(0),
+            secs.checked_rem(3_600)
+                .unwrap_or(0)
+                .checked_div(60)
+                .unwrap_or(0),
+            secs.checked_rem(60).unwrap_or(0),
+        );
         format!("{y:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}Z")
     }
 }
@@ -217,7 +253,7 @@ fn no_parameters() -> JsonText {
     JsonText("{}".into())
 }
 
-/// Section 1's order, read strictly. The gateway (Q5) validates the values.
+/// Section 1's order, read strictly. The gateway validates the values.
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Order {
@@ -282,7 +318,7 @@ pub fn merge(job: &mut Job, order: &Order, order_no: i64, now: Now) {
     job.gpu = order.gpu;
     job.replaces.clone_from(&order.replaces);
     job.order_no = order_no;
-    job.revision += 1;
+    job.revision = job.revision.saturating_add(1);
     job.never_ran = 0;
     job.age_deadline = Some(now.after(AGE));
     if job.state == State::RetryWait {
@@ -361,7 +397,7 @@ pub fn decide(
                 answered,
             },
         ) => launch_ok(f, attempt, claim, answered, now),
-        // The settlement it wakes is Q4's (M2).
+        // What wakes the settlement is the scheduler.
         (Next::LaunchUnconfirmed, _) => {}
         (Next::RetryDue, _) => {
             f.job.retry_at = None;
@@ -413,7 +449,9 @@ pub fn decide(
                             .result
                             .as_ref()
                             .and_then(|r| serde_json::from_str::<Value>(&r.0).ok())
-                            .and_then(|r| r["id"].as_str().map(|s| s == episode.id))
+                            .and_then(|r| {
+                                r.get("id").and_then(Value::as_str).map(|s| s == episode.id)
+                            })
                             != Some(true)
                 })
             {
@@ -746,7 +784,7 @@ fn start(f: &mut Facts, others: &Others, resource: String, now: Now) -> Result<i
     if counted(f, effect_n) >= MAX_ATTEMPTS {
         return Err("phase_limit");
     }
-    let n = f.job.current_attempt + 1;
+    let n = f.job.current_attempt.saturating_add(1);
     f.attempts.push(Attempt {
         n,
         effect_n,
@@ -847,14 +885,17 @@ fn settle(
         evidence(f, &report);
         return Ok(());
     };
-    let effect_n = f.attempts[i].effect_n;
+    let Some(attempt) = f.attempts.get(i) else {
+        return Err("bad_args");
+    };
+    let (effect_n, claimed) = (attempt.effect_n, attempt.claim.is_some());
     let cancelling = f.job.state == State::Cancelling;
     // What the move needs of the arguments the plan names.
     let missing = match outcome {
         Outcome::Success => effect_n.is_none() && report.result.is_none(),
         Outcome::Proposal => report.effects.is_none(),
         Outcome::Unknown => report.effect.is_none(),
-        _ => false,
+        Outcome::NeverRan | Outcome::Retryable | Outcome::Fatal | Outcome::Lost => false,
     };
     if missing {
         return Err("bad_args");
@@ -871,11 +912,13 @@ fn settle(
         return Err(if exists { "bad_args" } else { "not_found" });
     }
     // 4.5 step 4: a claim in the database says the attempt has run.
-    if outcome == Outcome::NeverRan && f.attempts[i].claim.is_some() {
+    if outcome == Outcome::NeverRan && claimed {
         return Err("not_applicable");
     }
     let strict = f.job.strict;
-    let a = &mut f.attempts[i];
+    let Some(a) = f.attempts.get_mut(i) else {
+        return Err("bad_args");
+    };
     a.outcome = Some(outcome);
     let exit = report.exit.unwrap_or_default();
     (a.exit_result, a.exit_code, a.exit_status) = (exit.result, exit.code, exit.status);
@@ -886,7 +929,11 @@ fn settle(
     let answered = a.receipt.is_some_and(|r| r.source == Source::Receiver);
     f.slot = None;
     let never = outcome == Outcome::NeverRan;
-    f.job.never_ran = if never { f.job.never_ran + 1 } else { 0 };
+    f.job.never_ran = if never {
+        f.job.never_ran.saturating_add(1)
+    } else {
+        0
+    };
     if !never {
         f.job.age_deadline = None;
     }
@@ -916,7 +963,9 @@ fn settle(
             None if cancelling => end(f, now, State::Cancelled, None),
             None => {
                 end(f, now, State::Succeeded, None);
-                f.job.result.clone_from(&f.attempts[i].result);
+                if let Some(a) = f.attempts.get(i) {
+                    f.job.result.clone_from(&a.result);
+                }
             }
         },
         Outcome::Proposal if cancelling => end(f, now, State::Cancelled, None),

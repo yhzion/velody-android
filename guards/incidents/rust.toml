@@ -1,6 +1,6 @@
 [[incident]]
 fixed = "0c928f8"
-cause = "the daily copy copied raw WAL pages, so a published backup remained in WAL mode and needed sidecars even for read-only use (Q10 review 1, finding 2)"
+cause = "the daily copy copied raw WAL pages, so a published backup remained in WAL mode and needed sidecars even for read-only use"
 kind = "silent"
 [incident.rust]
 guards = ["cargo:velody-queue::backup::tests::a_copy_is_vacuum_into_rollback_mode_without_sidecars"]
@@ -36,7 +36,7 @@ new = '''        let _ = tokio::spawn(drain(child.0.stdout.take()));
 
 [[incident]]
 fixed = "0c928f8"
-cause = "a pending checkpoint could still truncate WAL on a degraded queue; the repaired checkpoint requires the runner, not just its database path, so it can check the state before writing (Q10 review 1, finding 5)"
+cause = "a pending checkpoint could still truncate WAL on a degraded queue; the repaired checkpoint requires the runner, not just its database path, so it can check the state before writing"
 kind = "lost-state"
 [incident.rust]
 guards = ["rustc:E0308"]
