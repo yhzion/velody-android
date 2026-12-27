@@ -1,6 +1,6 @@
 {
  "fixed-wait backend/tests/test_company_read.py": 1,
- "fixed-wait backend/tests/test_gateway_faults.py": 31,
+ "fixed-wait backend/tests/test_gateway_faults.py": 9,
  "fixed-wait backend/tests/test_planted_text.py": 1,
  "fixed-wait backend/tests/test_question_first.py": 4,
  "fixed-wait backend/tests/test_rt5_handover.py": 6,
