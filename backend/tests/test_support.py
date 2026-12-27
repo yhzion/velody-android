@@ -478,8 +478,7 @@ class LogTest(Room):
                 await until(lambda: len(self.model.asked) == count)
             await self.speak(ws, 1.2, quiet=1.0)
             await session.support.touched("off", "")
-            await until(lambda: not session.support.record and any(role == "notes" for role, *_ in self.model.asked))
-            await asyncio.sleep(0.1)
+            await until(lambda: "summary" in self.screen.kinds())  # the card comes after the summary has been written and logged
 
         log = self.logged(script, on=False, heard=["노바엣지 제안서를 다시 검토해 보도록 합시다 예산은 삼백만 원입니다", "노바엣지 담당은 김 대리가 맡기로 합시다",
                                                     "그러면 다음 주 금요일까지 정리해서 다시 모이는 것으로 합시다", "뚝 뚝 뚝"])
