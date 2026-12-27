@@ -62,7 +62,7 @@ class RollTest(unittest.TestCase):
         def run(*argv, **more):
             done.append(" ".join(argv))
             if argv[:2] == ("git", "rev-parse"):
-                return "old" if argv[2] == "HEAD" else "new"
+                return "old" if argv[2] == "main" else "new"
             return {"git branch": branch, "git diff": "backend/actions.py"}.get(" ".join(argv[:2]), "")
 
         def restart(service):
@@ -70,7 +70,7 @@ class RollTest(unittest.TestCase):
             if service == falls:
                 raise RuntimeError(f"{service} does not come back")
 
-        with mock.patch.multiple(roll, run=run, restart=restart, active=active, look_at=lambda target: None, wait_for_quiet=lambda hours, busy: True, in_the_way=lambda new, changed: ([], []), units=lambda root: {}, put_units=lambda *a: None):
+        with mock.patch.multiple(roll, run=run, restart=restart, active=active, look_at=lambda target: None, wait_for_quiet=lambda hours, busy: not busy(), busy=lambda: False, in_the_way=lambda new: ([], []), units=lambda root: {}, put_units=lambda *a: None):
             return roll.roll("origin/main", 1, False), done
 
     def test_the_new_version_runs(self):
@@ -161,6 +161,83 @@ class SomebodyWorksThereTest(unittest.TestCase):
 
         self.assertTrue(self.go(meanwhile)["ok"])
         self.assertEqual((self.git("rev-parse", "fix/mine"), self.git("rev-parse", "main")), (theirs[0], self.new))
+
+    def test_it_waits_for_the_folder_to_come_back_to_main(self):
+        self.git("checkout", "-q", "-b", "fix/mine")
+        theirs = self.commit(self.live, {"other.txt": "mine"})
+        told = self.go(lambda t: t == 60 and self.git("checkout", "-q", "main"))
+        self.assertEqual((told["ok"], told["from"], self.git("rev-parse", "main"), self.git("rev-parse", "fix/mine")), (True, self.old, self.new, theirs))
+        self.assertGreaterEqual(self.clock.t, 60 + roll.QUIET_S)
+
+    def test_a_folder_on_another_branch_is_waited_for_though_main_is_new_already(self):
+        self.git("pull", "-q")
+        self.git("checkout", "-q", "-b", "fix/mine", self.old)
+        with self.assertRaisesRegex(RuntimeError, "is on fix/mine"):
+            self.go()
+
+    def test_work_that_arrives_just_before_the_move_is_waited_for(self):
+        real, struck = roll.run, []
+
+        def run(*argv, **more):
+            if argv[:2] == ("git", "merge") and not struck:
+                struck.append(True)
+                (self.live / "page.js").write_text("mine")
+            return real(*argv, **more)
+
+        with mock.patch.object(roll, "run", run):
+            told = self.go(lambda t: t == 60 and self.git("checkout", "-q", "HEAD", "--", "page.js"))
+        self.assertEqual((told["ok"], self.git("rev-parse", "HEAD")), (True, self.new))
+        self.assertGreaterEqual(self.clock.t, 60 + roll.QUIET_S)
+
+    def test_a_commit_made_in_the_folder_meanwhile_is_waited_for(self):
+        (self.live / "page.js").write_text("mine")
+        theirs = []
+
+        def meanwhile(t):
+            if t == 10:
+                theirs.append(self.commit(self.live, {"page.js": "mine"}))
+            if t == 60:  # they take it elsewhere
+                self.git("branch", "fix/mine")
+                self.git("reset", "-q", "--keep", self.old)
+
+        self.assertTrue(self.go(meanwhile)["ok"])
+        self.assertEqual((self.git("rev-parse", "fix/mine"), self.git("rev-parse", "main")), (theirs[0], self.new))
+
+    def test_a_commit_that_stays_is_named(self):
+        theirs = self.commit(self.live, {"other.txt": "mine"})
+        with self.assertRaisesRegex(RuntimeError, "commits that are not in origin/main"):
+            self.go()
+        self.assertEqual(self.git("rev-parse", "HEAD"), theirs)
+
+    def test_another_mode_is_work_too(self):
+        (self.live / "page.js").write_text("new")
+        (self.live / "page.js").chmod(0o755)
+        with self.assertRaisesRegex(RuntimeError, "in the way: page.js"):
+            self.go()
+        self.assertEqual((self.git("rev-parse", "HEAD"), self.git("diff", "--cached", "--name-only")), (self.old, ""))
+
+    def test_staged_work_is_not_lost_to_a_folder_that_looks_new(self):
+        (self.live / "page.js").write_text("mine")
+        self.git("add", "page.js")
+        (self.live / "page.js").write_text("new")
+        with self.assertRaisesRegex(RuntimeError, "in the way: page.js"):
+            self.go()
+        self.assertEqual((self.git("rev-parse", "HEAD"), self.git("show", ":page.js")), (self.old, "mine"))
+
+    def test_staged_work_is_waited_for_though_the_folder_looks_old(self):
+        (self.live / "page.js").write_text("mine")
+        self.git("add", "page.js")
+        (self.live / "page.js").write_text("old")
+        told = self.go(lambda t: t == 60 and self.git("reset", "-q", "--", "page.js"))
+        self.assertEqual((told["ok"], self.git("rev-parse", "HEAD")), (True, self.new))
+        self.assertGreaterEqual(self.clock.t, 60 + roll.QUIET_S)
+
+    def test_the_new_version_staged_already_holds_nothing_up(self):
+        for name in ("page.js", "added.js"):
+            (self.live / name).write_text("new")
+        self.git("add", "page.js", "added.js")
+        self.assertTrue(self.go()["ok"])
+        self.assertEqual((self.git("rev-parse", "HEAD"), self.git("status", "--porcelain"), self.clock.t), (self.new, "", 0.0))
 
 
 if __name__ == "__main__":

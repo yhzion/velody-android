@@ -6,14 +6,16 @@ It looks at the new code first, in a folder of its own. Then it waits until nobo
 only those whose files have changed, one after another; the phone is back on its line within some seconds and conversation support goes on where it was. When one of them does
 not come back, all of it returns to the version before. The gateway starts this apart from itself (``dev_loop.py``), because it is restarted here, too.
 
-It never merges, tags or releases anything, and it leaves the checkout alone when somebody works in it: while the folder is on another branch, or has uncommitted work in a file
-the new version changes, it waits for that, too. Work that is exactly what the new version has holds nothing up."""
+It never merges branches, tags or releases anything, and it leaves the checkout alone when somebody works in it: while the folder is on another branch, has commits that
+origin/main does not have, or has uncommitted work (staged or not) in a file the new version changes, it waits for that, too. Work that is exactly what the new version has
+holds nothing up."""
 
 from __future__ import annotations
 
 import argparse
 import fcntl
 import json
+import os
 import re
 import subprocess
 import sys
@@ -141,30 +143,51 @@ def paths(*argv: str) -> list[str]:
     return [name for name in run(*argv, cwd=LIVE).split("\0") if name]
 
 
-def in_the_way(new: str, changed: list[str]) -> tuple[list[str], list[str]]:
-    """Of the files the move to ``new`` writes, those with uncommitted work: that which differs from ``new``, and that which is in ``new`` already."""
-    work = {*paths("git", "diff", "--name-only", "--no-renames", "-z", "HEAD"), *paths("git", "ls-files", "--others", "--exclude-standard", "-z")}
+def as_it_lies(file: str) -> str:
+    """What a commit of the file in the folder would record, as ``git ls-tree`` says it; "" when there is nothing."""
+    at = LIVE / file
+    if not os.path.lexists(at):
+        return ""
+    if at.is_symlink() or not at.is_file():
+        return "no plain file"
+    mode = "100755" if at.stat().st_mode & 0o100 else "100644"
+    return f"{mode} blob {run('git', 'hash-object', '--', file, cwd=LIVE)}"
+
+
+def in_the_way(new: str) -> tuple[list[str], list[str]]:
+    """Of the files the move to ``new`` writes, those with uncommitted work: that which is in the way, and that which is ``new`` already, in the folder and in whatever
+    of it is staged."""
+
+    def differ(*what: str) -> set[str]:
+        return set(paths("git", "diff", "--name-only", "--no-renames", "-z", *what))
+
+    staged = differ("--cached", "HEAD")
+    work = differ("HEAD") | staged | set(paths("git", "ls-files", "--others", "--exclude-standard", "-z"))
+    staged_otherwise = staged & differ("--cached", new)  # would be lost when the folder's content is noted over it
     differs, same = [], []
-    for file in sorted(work.intersection(changed)):
-        here = run("git", "hash-object", "--", file, cwd=LIVE) if (LIVE / file).is_file() else ""
-        there = run("git", "rev-parse", "--verify", "-q", f"{new}:{file}", cwd=LIVE, check=False)
-        (same if here == there else differs).append(file)
+    for file in sorted(work & differ(f"HEAD...{new}")):
+        there = run("git", "ls-tree", new, "--", file, cwd=LIVE).partition("\t")[0]
+        (same if file not in staged_otherwise and as_it_lies(file) == there else differs).append(file)
     return differs, same
+
+
+def what_holds(new: str) -> str:
+    """Why the folder cannot be moved to ``new`` now, "" when it can."""
+    if (branch := run("git", "branch", "--show-current", cwd=LIVE)) != "main":
+        return f"the live checkout is on {branch or 'no branch'}"
+    if run("git", "rev-list", "-n1", "HEAD", "^origin/main", f"^{new}", cwd=LIVE):
+        return "the live checkout has commits that are not in origin/main"
+    if files := in_the_way(new)[0]:
+        return f"uncommitted work in the live checkout is in the way: {', '.join(files)}"
+    return ""
 
 
 def roll(to: str, hours: float, dry: bool) -> dict:
     run("git", "fetch", "origin", "main", "--tags", cwd=LIVE)
-    old, new = (run("git", "rev-parse", name, cwd=LIVE) for name in ("HEAD", f"{to}^{{commit}}"))
+    old, new = (run("git", "rev-parse", name, cwd=LIVE) for name in ("main", f"{to}^{{commit}}"))  # main, not HEAD: somebody may have the folder elsewhere for now
     told = {"from": old, "to": new, "services": [], "ok": True, "problem": ""}
-    if old == new:
+    if old == new and not what_holds(new):
         return told
-
-    def elsewhere() -> str:
-        branch = run("git", "branch", "--show-current", cwd=LIVE)
-        return "" if branch == "main" else f"the live checkout is on {branch or 'no branch'}"
-
-    if problem := elsewhere():
-        raise RuntimeError(problem)
     changed = paths("git", "diff", "--name-only", "--no-renames", "-z", old, new)
     look_at(new)
     starts = {name: runs(file.read_text()) for name, file in units(LIVE).items()}
@@ -176,18 +199,22 @@ def roll(to: str, hours: float, dry: bool) -> dict:
 
     def hold() -> bool:
         nonlocal held
-        before, held = held, elsewhere()
-        if not held and (files := in_the_way(new, changed)[0]):
-            held = f"uncommitted work in the live checkout is in the way: {', '.join(files)}"
+        before, held = held, what_holds(new)
         if held and held != before:
             print(f"waiting: {held}", file=sys.stderr, flush=True)
         return bool(held)
 
-    if (told["services"] or hold()) and not wait_for_quiet(hours, lambda: hold() or bool(told["services"]) and busy()):
-        raise RuntimeError(held or "it was never quiet long enough")
-    if same := in_the_way(new, changed)[1]:
-        run("git", "update-index", "--add", "--remove", "--", *same, cwd=LIVE)  # noted as what it is to be: the merge then has nothing to write over
-    run("git", "merge", "--ff-only", new, cwd=LIVE)
+    while True:
+        if (hold() or told["services"]) and not wait_for_quiet(hours, lambda: hold() or bool(told["services"]) and busy()):
+            raise RuntimeError(held or "it was never quiet long enough")
+        try:
+            if same := in_the_way(new)[1]:
+                run("git", "update-index", "--add", "--remove", "--", *same, cwd=LIVE)  # noted as what it is to be: the merge then has nothing to write over
+            run("git", "merge", "--ff-only", new, cwd=LIVE)
+            break
+        except RuntimeError:
+            if not hold():  # somebody came in between: that is waited for like any other
+                raise
     done = []
     try:
         put_units(LIVE, changed)
