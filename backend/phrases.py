@@ -25,7 +25,8 @@ _CONFUSIONS = (
     ("hey", "헤이"),
 )
 
-IN_3D = re.compile(r"(?:3\s?d|[3삼]\s?차원|삼디|쓰리\s?디|입체)\s?(?:모델|모형|변환|만들|(?:적)?으?로(?![딩고봇]))", re.IGNORECASE)  # he wants to see the thing itself in 3D
+_IN_3D_RE = re.compile(r"(?:3\s?d|[3삼]\s?차원|삼디|쓰리\s?디|입체)\s?(?:모델|모형|변환|만들|(?:적)?으?로(?![딩고봇]))", re.IGNORECASE)
+_TAKES_3D_BACK_RE = re.compile(r"(?:(?!줘|주세요)[^,.!?])*(?:지\s?(?:마|말)|말고)")  # in the same request: "3D로 보여 줘, 글자는 넣지 마" stays one
 _NON_TEXT_RE = re.compile(r"[^0-9a-z가-힣]")
 _ADDRESS_LEAD_RE = re.compile(r"^(?:헤이|에이)?벨로디야?")
 _ADDRESS_TAIL_RE = re.compile(r"(?:벨로디야?|야)$")
@@ -39,6 +40,12 @@ _CALL_RE = re.compile(rf"(?:(?<![\uac00-\ud7a3a-z0-9])|(?<=헤이)|(?<=에이)|(
 
 _SESSION_INSTRUCTION_MARKERS = ("세션에", "탭에", "세션에게", "탭에게")
 _SESSION_SEND_VERBS = ("전해", "보내", "말해", "전달", "지시", "명령")
+
+
+def in_3d(words: str) -> bool:
+    """Whether he wants to see the thing itself in 3D."""
+    found = _IN_3D_RE.search(words)
+    return found is not None and not _TAKES_3D_BACK_RE.match(words, found.end())
 
 
 def normalize(text: str) -> str:

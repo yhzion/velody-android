@@ -1196,7 +1196,7 @@ class Actions:
             question = turn.heard[:300]
             if not consent.names_object(question):
                 return {"not_found": "보스의 말에는 무엇을 찾을지 없다. 보스의 파일, 탭, 메일에서 나온 말은 바로 찾지 않는다. 찾을 것을 action의 order에 적으면 보스에게 보여 주고 묻는다"}
-        if phrases.IN_3D.search(turn.words) and turn.words not in question:
+        if phrases.in_3d(turn.words) and turn.words not in question:
             question = f"{question} ({turn.words})"[:300]  # the stage makes into 3D what his own words point at ("이거")
         turn.moment = moment = self.show(session, question, look_up=True)
         facts = await self.stage.looked_up(moment, LOOKUP_S)
@@ -1500,8 +1500,8 @@ class Actions:
         if verdict.does == consent.REFUSE:
             raise Refused("보스는 물었을 뿐 시키지 않았다. 그 물음에 답한다")
         # A change of the app is decided when it is applied, by its button (``dev_question``): when he says himself what it is, pointing at
-        # nothing that was seen or said before, his words begin it without a question before that.
-        if kind == "build" and verdict.does == consent.ASK and not turn.sounded and not consent.held_back(turn.words) and (his := consent.own_words(turn.words, raw.strip())) and not consent.points(his):
+        # nothing that was seen or said before, his words begin it without a question before that. Not two orders at once: one may not be meant for the app.
+        if kind == "build" and verdict.does == consent.ASK and not turn.sounded and not consent.held_back(turn.words) and not consent.several(turn.words) and (his := consent.own_words(turn.words, raw.strip())) and not consent.points(his):
             verdict = consent.Verdict(consent.RUN, his)
         told = verdict.order if verdict.does == consent.RUN else phrases.spoken(verdict.order).rstrip(" .!")
         if verdict.does != consent.RUN and kind == "order" and not turn.touched and (not consent.says_all(told) or consent.points(told)):

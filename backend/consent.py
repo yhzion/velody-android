@@ -289,12 +289,19 @@ def wonders(words: str) -> bool:
     return asks(words) or _WONDERS_RE.search(words) is not None
 
 
-_HELD_BACK_RE = re.compile(r"(?:지\s?마(?:라|세요|요)?|필요\s?없(?:어요?|는데|겠다)|[줘래]\s*말고|수\s?있(?:어|나|니|어요|나요)|모르겠(?:어요?|네|다))[\s.,!?]*$")
+_HELD_BACK_RE = re.compile(r"(?:지\s?마(?:라|세요|요)?|필요\s?없(?:어요?|는데|겠다)|[줘래]\s*말고|수\s?있(?:어|나|니|어요|나요)|모르겠(?:어요?|네|다)|취소\s?해(?:\s?줘|\s?주세요)?)[\s.,!?]*$")
+_LATER_RE = re.compile(r"(?:그건\s*)?(?:나중|다음)에(?:\s*(?:할게|하자|할래|해|해\s?줘))?요?[\s.,!?]*")
+_ORDER_RE = re.compile(r"(?:줘요?|주세요|줄래|[가-힣]*(?:지워|비워|없애|꺼|켜|돌려|보내|열어|닫아|옮겨|바꿔|해|해라|해봐))[\s.,!?]*$")
 
 
 def held_back(words: str) -> bool:
-    """Whether he takes a wish back or weighs it, in any part of what he says: "하지 마", "근데 괜찮을까", "할 수 있어"."""
-    return words.rstrip(" .,!?").endswith("말고") or any(wonders(part) or _HELD_BACK_RE.search(part) for part in [words, *parts(words)])
+    """Whether he takes a wish back, puts it off or weighs it, in any part of what he says: "하지 마", "취소", "나중에", "근데 괜찮을까", "할 수 있어"."""
+    return words.rstrip(" .,!?").endswith("말고") or any(wonders(part) or _HELD_BACK_RE.search(part) or refuses(part) or _LATER_RE.fullmatch(part) for part in [words, *parts(words)])
+
+
+def several(words: str) -> bool:
+    """Whether he orders more than one thing in one breath: "글씨 키워 줘, 그리고 다운로드 폴더 지워"."""
+    return sum(_ORDER_RE.search(part) is not None for part in parts(words)) > 1
 
 
 _MORE_RE = re.compile(r"[\s,.]+(?:그리고|또)\s")
