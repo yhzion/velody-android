@@ -133,7 +133,11 @@ pub async fn serve(
         }
         tokio::select! {
             biased;
-            _ = shutdown.notified(), if deadline.is_none() => deadline = Some(Instant::now() + drain_bound),
+            _ = shutdown.notified(), if deadline.is_none() => {
+                deadline = Some(Instant::now() + drain_bound);
+                // The streams look, see that the service stops, and end with `: bye` (9.6).
+                state.wake();
+            }
             _ = set.join_next(), if !set.is_empty() => {}
             _ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {}
             acquired = permits.clone().acquire_owned(), if permit.is_none() => permit = acquired.ok(),

@@ -1,6 +1,7 @@
 mod admission;
 mod job;
 pub(crate) mod limits;
+pub(crate) mod news;
 mod snapshot;
 
 use std::sync::atomic::Ordering;
@@ -225,6 +226,11 @@ fn route(app: &AppState, parts: Parts, body: Bytes) -> Reply {
             admission::post(app, &parts.headers, &body)
         }
         "/v1/jobs" => Err(wrong_method()),
+        "/v1/news" if method == Method::GET => {
+            require_snapshot(app).map_err(storage_error)?;
+            news::get(app, parts.uri.query())
+        }
+        "/v1/news" => Err(wrong_method()),
         _ => {
             let mut segments = path
                 .strip_prefix("/v1/jobs/")

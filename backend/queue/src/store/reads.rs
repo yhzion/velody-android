@@ -169,19 +169,67 @@ pub fn snapshot(
             meta_set(tx, "gap_seq", c.gap_seq.max(latest_seq))?;
             meta_set(tx, "restore_pending", 0)?;
         }
-        let sql = "SELECT id, seq, order_no, kind, state, title, device, strict FROM jobs
-            WHERE told_at IS NULL OR state IN ('queued','retry_wait','starting','running','cancelling','awaiting_user','uncertain') ORDER BY seq";
-        let mut jobs: Vec<Summary> = rows::all(tx, sql, [])?;
-        for j in &mut jobs {
-            j.s = match j.state {
-                State::Queued | State::RetryWait => Some("wait"),
-                State::Starting | State::Running | State::Cancelling => Some("run"),
-                State::AwaitingUser | State::Uncertain => Some("ask"),
-                _ => None,
-            };
-        }
+        let jobs = summaries(tx)?;
         Ok(Snapshot { latest_seq, jobs })
     })
+}
+
+/// The list of the handshake (9.4): the unfinished and the untold terminal jobs, with pills (9.5).
+fn summaries(conn: &Connection) -> Result<Vec<Summary>, Error> {
+    let sql = "SELECT id, seq, order_no, kind, state, title, device, strict FROM jobs
+        WHERE told_at IS NULL OR state IN ('queued','retry_wait','starting','running','cancelling','awaiting_user','uncertain') ORDER BY seq";
+    let mut jobs: Vec<Summary> = rows::all(conn, sql, [])?;
+    for j in &mut jobs {
+        j.s = match j.state {
+            State::Queued | State::RetryWait => Some("wait"),
+            State::Starting | State::Running | State::Cancelling => Some("run"),
+            State::AwaitingUser | State::Uncertain => Some("ask"),
+            _ => None,
+        };
+    }
+    Ok(jobs)
+}
+
+/// What a 410 carries (9.4): the watermark and the handshake's list.
+#[derive(Serialize)]
+pub struct Gone {
+    pub latest_seq: i64,
+    jobs: Vec<Summary>,
+}
+
+/// The cursor of a stream, or why it is gone: none, below `gap_seq` or above `latest_seq`
+/// (9.4). The list comes from the same read as the verdict, as the handshake's would.
+pub fn gone(conn: &mut Connection, after: Option<i64>) -> Result<Result<i64, Gone>, Error> {
+    let tx = conn.transaction()?;
+    let c = counters(&tx)?;
+    if let Some(after) = after.filter(|after| (c.gap_seq..=c.latest_seq).contains(after)) {
+        return Ok(Ok(after));
+    }
+    Ok(Err(Gone {
+        latest_seq: c.latest_seq,
+        jobs: summaries(&tx)?,
+    }))
+}
+
+/// One row of `news` as a frame shows it (9.4): nothing else leaves.
+#[derive(Deserialize, Serialize)]
+pub struct News {
+    pub seq: i64,
+    id: String,
+    state: State,
+    at: String,
+    applied: Vec<i64>,
+}
+
+/// The rows above `sent`, in order, at most `limit` of them. `None`: pruning took rows the
+/// reader had not sent; it ends and comes back by the handshake.
+pub fn news(conn: &Connection, sent: i64, limit: i64) -> Result<Option<Vec<News>>, Error> {
+    if rows::meta_int(conn, "gap_seq")? > sent {
+        return Ok(None);
+    }
+    let sql = "SELECT seq, job AS id, state, at, applied FROM news
+        WHERE seq > ?1 ORDER BY seq LIMIT ?2";
+    rows::all(conn, sql, params![sent, limit]).map(Some)
 }
 
 fn meta(conn: &Connection, key: &str) -> Result<Option<String>, Error> {

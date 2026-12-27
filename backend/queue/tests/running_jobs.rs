@@ -1,9 +1,10 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
@@ -102,6 +103,8 @@ esac
 
     fn cmd(&self, run: bool) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_store-drive"));
+        // A process group of its own, with every stand-in it starts: they end together.
+        c.process_group(0);
         c.arg(self.path("home"))
             .env_clear()
             .env("PATH", format!("{}:/usr/bin:/bin", self.0.display()))
@@ -149,6 +152,8 @@ struct Driver {
     child: Child,
     send: Option<ChildStdin>,
     replies: Receiver<Value>,
+    /// Said, or dropped, once the driver's stdout is closed: nothing of it writes any more.
+    closed: Receiver<()>,
 }
 
 impl Driver {
@@ -160,6 +165,7 @@ impl Driver {
             .spawn()
             .unwrap();
         let (tx, replies) = mpsc::channel();
+        let (said, closed) = mpsc::channel();
         let out = BufReader::new(child.stdout.take().unwrap());
         std::thread::spawn(move || {
             for line in out.lines() {
@@ -168,12 +174,14 @@ impl Driver {
                     break;
                 }
             }
+            let _ = said.send(());
         });
         let send = child.stdin.take();
         Self {
             child,
             send,
             replies,
+            closed,
         }
     }
     fn finish(mut self) {
@@ -201,8 +209,20 @@ impl Driver {
 
 impl Drop for Driver {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        drop(self.send.take());
+        // The driver and every stand-in it started are one process group: they end
+        // together, before the room's folder goes, so that none writes into it.
+        let group = format!("-{}", self.child.id());
+        let _ = Command::new("/usr/bin/kill")
+            .args(["-s", "KILL", "--", &group])
+            .status();
         let _ = self.child.wait();
+        // The reply thread ends when the driver's stdout is closed.
+        let closed = self.closed.recv_timeout(WAIT);
+        assert!(
+            matches!(closed, Ok(()) | Err(RecvTimeoutError::Disconnected)),
+            "the driver's pipes are closed"
+        );
     }
 }
 

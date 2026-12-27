@@ -18,7 +18,7 @@ use std::thread::Thread;
 use std::time::Duration;
 
 use rusqlite::Connection;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore, broadcast};
 use tracing::{error, warn};
 
 use crate::config::Settings;
@@ -40,6 +40,10 @@ pub struct Runner {
     /// One permit: a wake that comes during a pass makes the next one follow at once, and
     /// any number of them are one. Nothing is queued, so nothing overflows.
     wake: Notify,
+    /// Says "look" to the readers of news (9.4); the file is the truth, a wake is a hint.
+    pub(crate) news: broadcast::Sender<()>,
+    /// The places of the streams of news (9.4).
+    pub(crate) streams: Arc<Semaphore>,
     stopping: Arc<AtomicBool>,
     // Read or changed under the database lock when admitting a write or taking a snapshot.
     pub(crate) snapshot_taken: AtomicBool,
@@ -84,6 +88,9 @@ impl Runner {
             db_path: storage.db_path.clone(),
             backups_dir: storage.backups_dir.clone(),
             wake: Notify::new(),
+            // More wakes than this before a reader looks again make it lag, nothing more.
+            news: broadcast::channel(256).0,
+            streams: Arc::new(Semaphore::new(crate::http::news::MAX_STREAMS)),
             stopping,
             snapshot_taken: AtomicBool::new(false),
             warn_no_workers: LazyLock::new(|| {
@@ -95,9 +102,17 @@ impl Runner {
         }))
     }
 
-    /// After every committed change of a job, and when a record may be there.
+    /// After every committed change of a job, and when a record may be there. The readers
+    /// of the news hear it too.
     pub fn wake(&self) {
         self.wake.notify_one();
+        self.tell();
+    }
+
+    /// A change is news (9.4): every reader looks at the file again. The scheduler's own
+    /// events tell the readers alone; the send fails when no reader is open.
+    fn tell(&self) {
+        let _ = self.news.send(());
     }
 
     pub(crate) fn stopping(&self) -> bool {
@@ -157,6 +172,8 @@ impl Runner {
         if db.degrade(reason, cause) {
             self.snapshot_taken.store(false, Ordering::Relaxed);
             warn!("degraded ({}): {cause}", reason.as_str());
+            // 4.6: every stream ends with `: bye`; the readers look and see why.
+            self.tell();
             if let Some(watcher) = self.watcher.get() {
                 watcher.unpark();
             }
@@ -206,12 +223,17 @@ impl Runner {
         }
     }
 
-    /// An event on the job as it stands now; the rules guard state and attempt.
+    /// An event on the job as it stands now; the rules guard state and attempt. What it
+    /// commits is news: the readers look.
     pub(crate) fn raise(&self, job: &str, event: Event) -> Result<Answer, Error> {
-        self.with(|conn| {
+        let answer = self.with(|conn| {
             let version = reads::version(conn, job)?;
             store::apply(conn, &self.settings.prefix, job, version, event)
-        })
+        });
+        if answer.as_ref().is_ok_and(|a| a.changed) {
+            self.tell();
+        }
+        answer
     }
 
     /// `raise` where a refusal means only that the job has moved on.
@@ -326,16 +348,21 @@ fn due(job: &Timed, now: &str) -> Option<Event> {
 }
 
 /// Raises every due time, each at the version it was read at: the door writes nothing in
-/// between.
+/// between. A job that moved is news: the readers look.
 fn raise_due(run: &Runner) {
-    run.with_logged(|conn| {
+    let moved = run.with_logged(|conn| {
+        let mut moved = false;
         for job in reads::timed(conn)? {
             if let Some(event) = due(&job, &Now::take().text()) {
-                store::apply(conn, &run.settings.prefix, &job.id, job.version, event)?;
+                moved |=
+                    store::apply(conn, &run.settings.prefix, &job.id, job.version, event)?.changed;
             }
         }
-        Ok(())
+        Ok(moved)
     });
+    if moved == Some(true) {
+        run.tell();
+    }
 }
 
 /// The resource the queued job would start on now: none past its age, none taken by a slot
