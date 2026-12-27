@@ -741,10 +741,10 @@ class GrowthTest(unittest.TestCase):
         async def flow(press):
             a = Loop(self.repairs)
             phone = a.phones["p"] = mock.Mock(device="p", closed=False, mode="idle", silent=False, busy=lambda: talks[0])
-            talks = [True]
-            with mock.patch.object(actions, "datetime", mock.Mock(now=lambda: mock.Mock(hour=10))):
+            talks, looks = [True], []
+            with mock.patch.object(actions, "datetime", mock.Mock(now=lambda: looks.append(1) or mock.Mock(hour=10))):
                 asking = asyncio.ensure_future(a.offer_repairs(0.01))
-                await settled(0.08)
+                await until(lambda: len(looks) > 1)  # it looks again: whatever its first look would lay is laid by now
                 self.assertEqual(cards, [], "not while he talks")
                 talks[0] = False
                 await until(lambda: cards)
