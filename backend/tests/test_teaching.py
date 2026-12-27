@@ -8,6 +8,7 @@ from test_gateway_faults import FaultCase, tone
 
 import handover
 import teaching
+from waits import settled
 
 STEPS = [{"n": 10, "say": "여기 삼각형이 있어요."}, {"n": 20, "say": "넓이는 얼마일까요?", "ask": ["6", "12"]}, {"n": 30, "say": "그래서 6이에요."}]
 
@@ -80,12 +81,12 @@ class TeachingTest(FaultCase):
         for goes_on in (True, False):
             handed = handover.Handed("삼각형 넓이 알려줘", 0.0)
             asking = asyncio.create_task(request())
-            await asyncio.sleep(0.3)
+            await settled(0.3)
             self.assertEqual((self.link.said(), self.stage.sent), ([], []))
             if goes_on:
                 handed.withdraw()
                 await asyncio.wait({asking}, timeout=2)
-                await asyncio.sleep(0.1)
+                await settled(0.1)
                 self.assertEqual((self.link.said(), self.stage.sent), ([], []), "he went on: it was never announced")
         handed.settle()
         await self.until(lambda: self.stage.of("teach") and self.link.said())
@@ -216,7 +217,7 @@ class TeachingTest(FaultCase):
         await self.until(lambda: self.told() == [10])
         self.actions.on_lesson({"type": "steer", "id": self.lesson.moment, "do": "pause"})
         await asyncio.wait_for(playing, 3)
-        await asyncio.sleep(0.15)
+        await settled(0.15)
         self.assertEqual(self.told(), [10])
         self.actions.on_lesson({"type": "steer", "id": self.lesson.moment, "do": "pause"})
         await self.until(lambda: self.told() == [10, 10, 30])

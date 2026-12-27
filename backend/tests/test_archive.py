@@ -1,6 +1,5 @@
 """The archive of his talks with Velody and of the work he handed over, and the podcast made of it (#303)."""
 
-import asyncio
 import json
 import sys
 import tempfile
@@ -18,6 +17,7 @@ import actions
 import memory as memory_mod
 import podcast
 from test_actions import ActionsCase, FakeAgent, fact, run
+from waits import settled
 
 
 def at(*when):
@@ -220,7 +220,7 @@ class ArchiveActionsTest(ActionsCase):
             await a.air(session, a.state["episode"])
             a.continue_local(session, {"track_id": EPISODE, "remaining": 0})
             a.on_playback(session, EPISODE)
-            await asyncio.sleep(0.05)
+            await settled(0.05)
 
         run(flow())
         self.assertEqual(self.music(session), [("play", EPISODE)])
