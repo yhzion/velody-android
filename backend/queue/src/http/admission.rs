@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::store::{self, Submission};
 
-use super::{AppState, BAD_JSON, Failure, Reply, json, storage};
+use super::{AppState, BAD_JSON, Failure, Reply, json, mutate};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -227,7 +227,7 @@ pub(super) fn post(app: &AppState, headers: &HeaderMap, body: &[u8]) -> Reply {
     let key = check_key(headers)?;
     check_order(body, &value)?;
     let submission = Submission::read(&value);
-    let answer = storage(app, None, |conn| store::admit(conn, key, submission))?;
+    let answer = mutate(app, None, |conn| store::admit(conn, key, submission))?;
     if answer.changed {
         app.wake();
     }

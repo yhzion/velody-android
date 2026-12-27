@@ -11,7 +11,7 @@ use velody_queue::config::{Config, Settings};
 use velody_queue::db;
 use velody_queue::helpers;
 use velody_queue::sched::{self, Runner};
-use velody_queue::server::{AppState, DRAIN_BOUND, HEADER_TIMEOUT, serve};
+use velody_queue::server::{AppState, DRAIN_BOUND, PRE_AUTH_WAIT, serve};
 
 /// What the operator can do about an exit code of the start.
 fn advice(code: i32) -> &'static str {
@@ -125,7 +125,7 @@ async fn service() -> db::Storage {
         runner: Arc::clone(&runner),
     };
     tracing::info!("serving 127.0.0.1:{} from {dir}", config.port);
-    serve(listener, state, shutdown, HEADER_TIMEOUT, DRAIN_BOUND).await;
+    serve(listener, state, shutdown, PRE_AUTH_WAIT, DRAIN_BOUND).await;
     // 9.6: an open transaction ends first, and none begins after it.
     runner.close();
     storage

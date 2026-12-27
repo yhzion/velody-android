@@ -365,7 +365,6 @@ mod tests {
         for answer in [status(0x100), status(9), failed, None] {
             assert!(heard(answer, &folder, "q", 1).is_none());
         }
-        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
@@ -377,8 +376,8 @@ mod tests {
             (None, None, ""),
         ] {
             let prepared = Prepared {
-                folder: home.clone(),
-                tmp: home.clone(),
+                folder: home.to_path_buf(),
+                tmp: home.to_path_buf(),
                 worker: home.join("made_up.py"),
                 order: Dispatch {
                     kind: "made_up".into(),
@@ -409,7 +408,6 @@ mod tests {
                 cuda.is_empty()
             );
         }
-        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -438,6 +436,5 @@ mod tests {
             let refused = prepare(&run.settings, "q", 2, order(kind));
             assert!(refused.is_err(), "{kind}");
         }
-        fs::remove_dir_all(&home).unwrap();
     }
 }

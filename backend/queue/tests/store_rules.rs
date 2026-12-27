@@ -9,6 +9,9 @@ use velody_queue::store::rules::{Facts, Ids, Job, Now, Order, Others, Reply, Riv
 use velody_queue::store::table::{EffectState, JsonText};
 use velody_queue::store::{self, Event, State, Submission};
 
+mod support;
+use support::TestDir;
+
 const HASH: &str = "abababababababababababababababababababababababababababababababab";
 
 fn facts(kind: &str, gpu: Option<i64>) -> Facts {
@@ -286,12 +289,11 @@ fn a_strict_result_is_never_kept() {
     assert_eq!(f.attempts[0].result, None);
 }
 
-fn open(tag: &str) -> rusqlite::Connection {
-    let dir = std::env::temp_dir().join(format!("q3-test-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn open(tag: &str) -> (TestDir, rusqlite::Connection) {
+    let dir = TestDir::new(&format!("q3-test-{tag}"));
     std::fs::create_dir_all(dir.join("backups")).unwrap();
     match db::open_database(&dir.join("queue.db"), &dir.join("backups")).unwrap() {
-        Database::Ready(conn) => conn,
+        Database::Ready(conn) => (dir, conn),
         Database::Degraded { cause, .. } => panic!("degraded: {cause}"),
     }
 }
@@ -320,7 +322,7 @@ fn apply(
 
 #[test]
 fn the_slot_stays_until_the_settle_commit_and_late_evidence_is_written_once() {
-    let mut conn = open("slot");
+    let (_dir, mut conn) = open("slot");
     let a = store::admit(&mut conn, "k1", order("m1")).unwrap().id;
     let b = store::admit(&mut conn, "k2", order("m2")).unwrap().id;
     apply(&mut conn, &a, 1, "start", json!({"resource": "gpu0"}));
@@ -343,7 +345,7 @@ fn the_slot_stays_until_the_settle_commit_and_late_evidence_is_written_once() {
 
 #[test]
 fn repeats_answer_without_writing() {
-    let mut conn = open("repeat");
+    let (_dir, mut conn) = open("repeat");
     let first = store::admit(&mut conn, "k1", order("m1")).unwrap();
     let repeat = store::admit(&mut conn, "k1", order("m1")).unwrap();
     assert_eq!(
@@ -368,7 +370,7 @@ fn repeats_answer_without_writing() {
 
 #[test]
 fn a_column_we_wrote_that_does_not_read_back_is_a_corrupt_database() {
-    let mut conn = open("corrupt");
+    let (_dir, mut conn) = open("corrupt");
     let id = store::admit(&mut conn, "k1", order("m1")).unwrap().id;
     conn.execute_batch("UPDATE jobs SET request = 'not json'")
         .unwrap();
@@ -505,7 +507,7 @@ fn a_failed_job_has_the_outcomes_word_where_recovery_names_no_code() {
 
 #[test]
 fn a_match_is_of_the_same_kind_and_takes_the_later_gpu_and_replaces() {
-    let mut conn = open("match");
+    let (_dir, mut conn) = open("match");
     let order = |kind: &str, gpu: i64, replaces: &[&str]| {
         Submission::read(&json!({
             "kind": kind, "gpu": gpu, "match_key": "m", "replaces": replaces,
@@ -541,7 +543,7 @@ fn a_match_is_of_the_same_kind_and_takes_the_later_gpu_and_replaces() {
 
 #[test]
 fn an_order_is_read_strictly_and_a_receiver_has_a_name() {
-    let mut conn = open("strict");
+    let (_dir, mut conn) = open("strict");
     for (field, value) in [
         ("gpu", json!("0")),
         ("title", json!(7)),
@@ -587,11 +589,10 @@ fn a_name_that_is_no_event_is_told_from_bad_arguments() {
 
 /// Opens a version 2 file again after `damage`; the cause, when it is given up.
 fn reopened(tag: &str, damage: &str) -> Option<String> {
-    let mut conn = open(tag);
+    let (dir, mut conn) = open(tag);
     store::admit(&mut conn, "k1", order("m1")).unwrap();
     conn.execute_batch(damage).unwrap();
     drop(conn);
-    let dir = std::env::temp_dir().join(format!("q3-test-{}-{tag}", std::process::id()));
     match db::open_database(&dir.join("queue.db"), &dir.join("backups")).unwrap() {
         Database::Ready(_) => None,
         Database::Degraded { cause, .. } => Some(cause),
@@ -632,7 +633,7 @@ fn what_cannot_be_read_degrades_the_start() {
 
 #[test]
 fn a_bad_snapshot_read_rolls_back_counters_and_episode() {
-    let mut conn = open("snapshot-rollback");
+    let (_dir, mut conn) = open("snapshot-rollback");
     store::admit(&mut conn, "k1", order("m1")).unwrap();
     conn.execute_batch("UPDATE jobs SET title = x'CAFE'")
         .unwrap();
@@ -652,7 +653,7 @@ fn a_bad_snapshot_read_rolls_back_counters_and_episode() {
 
 #[test]
 fn a_whole_job_resolution_is_durable_and_does_not_dispatch() {
-    let mut conn = open("whole-job");
+    let (_dir, mut conn) = open("whole-job");
     let id = store::admit(&mut conn, "k1", order("m1")).unwrap().id;
     conn.execute_batch("UPDATE jobs SET state = 'uncertain', restore_question = 1")
         .unwrap();

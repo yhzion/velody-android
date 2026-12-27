@@ -6,7 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
+
+use crate::auth::sha256_hex;
 
 use super::table::{
     EffectState, Event, JsonText, Next, Outcome, Proposed, Receipt, ReceiptState, Report,
@@ -51,14 +52,6 @@ impl Now {
         let (h, min, s) = (secs / 3_600, secs % 3_600 / 60, secs % 60);
         format!("{y:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}Z")
     }
-}
-
-/// Hex SHA-256, as the body hash of an order key and the effect keys use it.
-pub(super) fn sha256_hex(text: &[u8]) -> String {
-    Sha256::digest(text)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 /// A column of 0 or 1.
@@ -309,7 +302,6 @@ pub fn replace(job: &mut Job, by: &str, now: Now) {
 #[derive(Default, Debug)]
 pub struct Reply {
     pub already: bool,
-    pub effect: Option<i64>,
     pub attempt: Option<i64>,
     /// A write that counts even when it changes no text (`stop_overdue` in one second).
     pub touched: bool,
@@ -396,11 +388,9 @@ pub fn decide(
                 payload,
             },
         ) => {
-            reply.effect = Some(effect);
             reply.already = approve(f, effect, &payload_hash, payload, now)?;
         }
         (Next::Decline, E::Decline { effect }) => {
-            reply.effect = Some(effect);
             reply.already = decline(f, effect, now)?;
         }
         (
@@ -409,7 +399,6 @@ pub fn decide(
             | E::ResolveNotApplied { effect }
             | E::ResolveDismiss { effect },
         ) => {
-            reply.effect = Some(effect);
             reply.already = resolve(f, effect, answer, now)?;
         }
         (Next::Told, E::Told { state, episode }) => {

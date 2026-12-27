@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::convert::Infallible;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -15,8 +15,9 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-/// How long a request head may take to arrive, the idle time before it included.
-pub const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
+/// One budget for the first request, before a signature can be verified.
+pub const PRE_AUTH_WAIT: Duration = Duration::from_millis(1500);
+const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 /// After a signal the end waits this long for the connections that are open.
 pub const DRAIN_BOUND: Duration = Duration::from_secs(9);
 /// After a failed `accept`: the pause before the next try, and the least time between two
@@ -49,22 +50,19 @@ fn unsigned(error: Failure) -> Response {
 /// Outside the router: only transport limits and the signature see the raw request.
 async fn handle(
     app: AppState,
-    gate: Arc<AtomicBool>,
     permit: Arc<OwnedSemaphorePermit>,
-    framing_ok: bool,
+    first_deadline: Option<Instant>,
     req: Request<hyper::body::Incoming>,
 ) -> Response {
     let (parts, body) = req.into_parts();
-    if let Err(error) = limits::headers(&parts.headers) {
+    let target = parts.uri.to_string();
+    if let Err(error) = limits::headers(&parts, &target) {
         return unsigned(error);
     }
     let Some(credentials) = credentials(&parts.headers) else {
         return unsigned(limits::BAD_TOKEN);
     };
-    if !framing_ok {
-        return unsigned(limits::BAD_REQUEST);
-    }
-    let bytes = match limits::body(Body::new(body)).await {
+    let bytes = match limits::body(Body::new(body), first_deadline).await {
         Ok(bytes) => bytes,
         Err(error) => return unsigned(error),
     };
@@ -75,7 +73,7 @@ async fn handle(
         &app.key,
         &app.nonces,
         parts.method.as_str(),
-        &parts.uri.to_string(),
+        &target,
         credentials,
         &bytes,
     ) else {
@@ -98,12 +96,10 @@ async fn handle(
         // caller has hung up. A busy database does not park an async executor thread.
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            http::dispatch(&app, &gate, parts, bytes)
+            http::dispatch(&app, parts, bytes)
         })
         .await
-        .unwrap_or_else(|_| {
-            Failure::new(500, "internal", "the operation could not be completed").into_response()
-        })
+        .unwrap_or_else(|_| http::INTERNAL.into_response())
     };
     if runner.stopping() {
         response
@@ -124,10 +120,9 @@ pub async fn serve(
     listener: TcpListener,
     state: AppState,
     shutdown: Arc<Notify>,
-    header_timeout: Duration,
+    pre_auth_wait: Duration,
     drain_bound: Duration,
 ) {
-    let gate = Arc::new(AtomicBool::new(false));
     let permits = Arc::new(Semaphore::new(limits::MAX_CONNECTIONS));
     let mut set: JoinSet<()> = JoinSet::new();
     let mut permit = None::<OwnedSemaphorePermit>;
@@ -145,20 +140,33 @@ pub async fn serve(
             accepted = listener.accept(), if permit.is_some() => match accepted {
                 Ok((stream, _)) => {
                     let permit = Arc::new(permit.take().expect("a permit was taken before accept"));
-                    let (app, gate) = (state.clone(), Arc::clone(&gate));
-                    let (stream, wire) = limits::wire::observe(stream);
-                    let service = service_fn(move |req| {
-                        let (app, gate) = (app.clone(), Arc::clone(&gate));
-                        let (permit, ok) = (Arc::clone(&permit), wire.next());
-                        async move { Ok::<_, Infallible>(handle(app, gate, permit, ok, req).await) }
-                    });
+                    let app = state.clone();
+                    let until = Instant::now() + pre_auth_wait;
                     set.spawn(async move {
-                        let _ = hyper::server::conn::http1::Builder::new()
+                        let first_head = AtomicBool::new(false);
+                        let service = service_fn(|req| {
+                            let first = !first_head.swap(true, Ordering::Relaxed);
+                            let call = handle(app.clone(), Arc::clone(&permit), first.then_some(until), req);
+                            async { Ok::<_, Infallible>(call.await) }
+                        });
+                        let conn = hyper::server::conn::http1::Builder::new()
                             .timer(TokioTimer::new())
-                            .header_read_timeout(header_timeout)
-                            .max_buf_size(limits::wire::WIRE_HEAD)
-                            .serve_connection(TokioIo::new(stream), service)
-                            .await;
+                            .header_read_timeout(HEADER_TIMEOUT)
+                            // Let the application return its size error for a parsed 8 KiB head.
+                            .max_buf_size(32 * 1024)
+                            .serve_connection(TokioIo::new(limits::wire::Wire::new(stream)), service);
+                        tokio::pin!(conn);
+                        tokio::select! {
+                            biased;
+                            _ = tokio::time::sleep_until(until) => {
+                                // Once parsed, the first body uses the same deadline. Later
+                                // requests only get here on an authenticated connection.
+                                if first_head.load(Ordering::Relaxed) {
+                                    let _ = conn.await;
+                                }
+                            }
+                            _ = &mut conn => {}
+                        }
                     });
                 }
                 Err(err) => {
@@ -172,34 +180,4 @@ pub async fn serve(
         }
     }
     set.abort_all();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::http::StatusCode;
-    use rusqlite::Connection;
-
-    /// A database another program holds is busy, not corrupt.
-    #[tokio::test]
-    async fn a_busy_database_is_not_told_as_corrupt() {
-        let path = std::env::temp_dir().join(format!("velody-queue-busy-{}", std::process::id()));
-        let holder = Connection::open(&path).expect("holder");
-        holder
-            .execute_batch("CREATE TABLE IF NOT EXISTS meta (key, value); BEGIN EXCLUSIVE")
-            .expect("exclusive lock");
-        let reader = Connection::open(&path).expect("reader");
-        reader.busy_timeout(Duration::ZERO).expect("no wait");
-        let err = crate::store::counters(&reader).expect_err("the lock is held");
-        let response = http::storage_error(err).into_response();
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let body = axum::body::to_bytes(response.into_body(), 1024)
-            .await
-            .expect("body");
-        let body: serde_json::Value = serde_json::from_slice(&body).expect("json");
-        assert_eq!(body["error"], "busy");
-        assert!(body.get("reason").is_none());
-        drop((holder, reader));
-        let _ = std::fs::remove_file(path);
-    }
 }

@@ -3,13 +3,14 @@ use rusqlite::{Connection, Error as SqlError, OpenFlags};
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use thiserror::Error;
 
 use crate::store;
 use crate::{degraded, helpers::ENOSPC};
 
 pub const SCHEMA_VERSION: i64 = 2;
-pub const BUSY_TIMEOUT_MS: i64 = 5_000;
+const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 pub(crate) const O_NOFOLLOW: i32 = 0o400_000;
 pub(crate) const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 /// The entries of the data dir that must not be symbolic links.
@@ -128,11 +129,15 @@ pub enum Fault {
 
 pub fn fault(err: &SqlError) -> Fault {
     use rusqlite::{ErrorCode, ffi};
-    if matches!(err, SqlError::SqliteFailure(e, _) if matches!(e.extended_code.get(),
-        ffi::SQLITE_IOERR_READ | ffi::SQLITE_IOERR_SHORT_READ | ffi::SQLITE_IOERR_IN_PAGE))
-    {
-        // A failed read of the database is not evidence that more space will help.
-        return Fault::Corrupt;
+    if let SqlError::SqliteFailure(e, _) | SqlError::SqlInputError { error: e, .. } = err {
+        match e.extended_code.get() {
+            // The queue executes fixed SQL. A missing table or column is not retryable.
+            ffi::SQLITE_ERROR
+            | ffi::SQLITE_IOERR_READ
+            | ffi::SQLITE_IOERR_SHORT_READ
+            | ffi::SQLITE_IOERR_IN_PAGE => return Fault::Corrupt,
+            _ => {}
+        }
     }
     match err.sqlite_error_code() {
         Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => Fault::Busy,
@@ -178,7 +183,19 @@ fn degrade(db_path: &Path, err: DbError) -> Result<Database, DbError> {
 }
 
 pub fn open_database(db_path: &Path, backups_dir: &Path) -> Result<Database, DbError> {
-    open_inner(db_path, backups_dir)
+    open_database_inner(db_path, backups_dir, true)
+}
+
+pub(crate) fn reopen_database(db_path: &Path, backups_dir: &Path) -> Result<Database, DbError> {
+    open_database_inner(db_path, backups_dir, false)
+}
+
+fn open_database_inner(
+    db_path: &Path,
+    backups_dir: &Path,
+    create: bool,
+) -> Result<Database, DbError> {
+    open_inner(db_path, backups_dir, create)
         .map(Database::Ready)
         .or_else(|err| degrade(db_path, err))
 }
@@ -188,11 +205,8 @@ pub fn open_database(db_path: &Path, backups_dir: &Path) -> Result<Database, DbE
 /// checkpoint on close off, so giving up writes nothing; a `-journal` or `-wal` a sudden
 /// end left is rolled back by SQLite. Good: checkpoint back, backup, pragmas, then
 /// migration and `boot_id` on this connection.
-fn open_inner(db_path: &Path, backups_dir: &Path) -> Result<Connection, DbError> {
+fn open_inner(db_path: &Path, backups_dir: &Path, create: bool) -> Result<Connection, DbError> {
     reject_symlinks(DATABASE_FILES.map(|suffix| beside(db_path, suffix)))?;
-    for path in DATABASE_FILES.map(|suffix| beside(db_path, suffix)) {
-        correct_mode(&path)?;
-    }
     let len = match fs::metadata(db_path) {
         Ok(meta) if meta.is_file() => meta.len(),
         Ok(_) => {
@@ -204,6 +218,14 @@ fn open_inner(db_path: &Path, backups_dir: &Path) -> Result<Connection, DbError>
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
         Err(e) => return Err(DbError::Io(db_path.to_owned(), e)),
     };
+    if len == 0 && !create {
+        return Err(DbError::Corrupt(format!(
+            "{db_path:?} is missing or empty on recovery"
+        )));
+    }
+    for path in DATABASE_FILES.map(|suffix| beside(db_path, suffix)) {
+        correct_mode(&path)?;
+    }
     let mut version = 0;
     if len > 0 {
         // The first 100 bytes of the file, read before anything is opened: too short, or
@@ -223,12 +245,18 @@ fn open_inner(db_path: &Path, backups_dir: &Path) -> Result<Connection, DbError>
         drop(open_private(db_path, true)?);
     }
     let mut conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    conn.execute_batch(&format!("PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}"))?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     if len > 0 {
         version = one(&conn, "PRAGMA user_version")?;
         if version > SCHEMA_VERSION {
             return Err(DbError::FutureSchema(version, SCHEMA_VERSION));
+        }
+        // The file can have been truncated since we read its header.
+        if !create && one::<i64>(&conn, "PRAGMA page_count")? == 0 {
+            return Err(DbError::Corrupt(format!(
+                "{db_path:?} became empty on recovery"
+            )));
         }
         let check: String = one(&conn, "PRAGMA quick_check")?;
         if check != "ok" {
@@ -274,7 +302,7 @@ pub fn prepare_storage(data_dir: &Path) -> Result<Storage, DbError> {
 /// so a short lock held by another program is waited for.
 pub fn open(path: &Path) -> Result<Connection, DbError> {
     let conn = Connection::open(path)?;
-    conn.execute_batch(&format!("PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}"))?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
     apply_pragmas(&conn)?;
     Ok(conn)
 }
@@ -284,7 +312,6 @@ fn apply_pragmas(conn: &Connection) -> Result<(), DbError> {
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = FULL;
          PRAGMA foreign_keys = ON;
-         PRAGMA busy_timeout = 5000;
          PRAGMA wal_autocheckpoint = 1000;
          PRAGMA journal_size_limit = 67108864;",
     )?;

@@ -2,16 +2,12 @@
 
 use std::fs;
 use std::os::unix::net::UnixDatagram;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-fn fresh_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("velody-queue-helpers-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("test dir");
-    dir
-}
+mod support;
+use support::TestDir;
 
 /// The exit status of one helper in the attempt folder `dir`, under the helper faults.
 fn helper(dir: &Path, mode: &str, faults: &str) -> Option<i32> {
@@ -32,7 +28,7 @@ fn helper(dir: &Path, mode: &str, faults: &str) -> Option<i32> {
 
 #[test]
 fn a_full_disk_is_said_by_both_helpers_and_a_record_wakes() {
-    let dir = fresh_dir();
+    let dir = TestDir::new("velody-queue-helpers");
     let socket = UnixDatagram::bind(dir.join("disk-full.sock")).expect("socket");
     socket
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -61,5 +57,4 @@ fn a_full_disk_is_said_by_both_helpers_and_a_record_wakes() {
     assert_eq!(helper(&dir, "exit-record", "{}"), Some(0));
     assert_eq!(said(), "exit");
     assert!(dir.join("exit.json").is_file());
-    fs::remove_dir_all(&dir).expect("cleanup");
 }

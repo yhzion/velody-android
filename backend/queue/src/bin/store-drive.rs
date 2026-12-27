@@ -26,7 +26,14 @@ fn refuse(code: &str) -> Value {
 
 /// Every fault of the store becomes a refusal code; nothing is half written.
 fn wrap(r: Result<impl Serialize, store::Error>) -> Value {
-    r.map_or_else(|e| refuse(e.code()), |v| json!(v))
+    r.map_or_else(
+        |e| refuse(e.code()),
+        |v| {
+            let mut answer = json!(v);
+            answer["ok"] = json!(true);
+            answer
+        },
+    )
 }
 
 fn print_line(v: &Value) {
@@ -182,12 +189,27 @@ fn command(
                 "bad_args" => store::refuse_args(conn, id, version),
                 _ => store::Error::Refused(code),
             })?;
-            store::apply(conn, prefix, id, version, event).map(|a| json!(a))
+            let effect = match &event {
+                Event::Approve { effect, .. }
+                | Event::Decline { effect }
+                | Event::ResolveApplied { effect }
+                | Event::ResolveNotApplied { effect }
+                | Event::ResolveDismiss { effect } => Some(*effect),
+                _ => None,
+            };
+            store::apply(conn, prefix, id, version, event).map(|a| {
+                let mut answer = json!(a);
+                // The storage door names the effect from the request, as HTTP does.
+                if let Some(effect) = effect {
+                    answer["effect"] = json!(effect);
+                }
+                answer
+            })
         }
         "get" => store::get(conn, text("id")),
         "list" => store::list(conn),
-        "counters" => store::counters(conn).map(|c| ok(json!(c))),
-        "startup" => store::startup(conn).map(ok),
+        "counters" => store::counters(conn).map(|c| json!(c)),
+        "startup" => store::startup(conn),
         _ => Err(store::Error::Refused("bad_command")),
     };
     let answer = match runner {
@@ -200,14 +222,6 @@ fn command(
         && answer["ok"] == true
     {
         runner.wake();
-    }
-    answer
-}
-
-/// An answer that carries no `ok` of its own gets one, unless it is a refusal.
-fn ok(mut answer: Value) -> Value {
-    if answer.get("ok").is_none() {
-        answer["ok"] = json!(true);
     }
     answer
 }

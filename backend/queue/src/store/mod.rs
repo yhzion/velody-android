@@ -79,14 +79,11 @@ impl From<rusqlite::Error> for Error {
 /// What `apply` answers: the job (after a user retry, the linked one) as it now stands.
 #[derive(Debug, Serialize)]
 pub struct Answer {
-    pub ok: bool,
     pub state: State,
     pub version: i64,
     pub changed: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub already: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub effect: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attempt: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -147,12 +144,10 @@ pub fn apply(
         let now = Now::take();
         let reply = rules::decide(&mut after, &mut others, event, now).map_err(Error::Refused)?;
         let mut answer = Answer {
-            ok: true,
             state: after.job.state,
             version: 0,
             changed: rows::write(tx, now, &before, &mut after, reply.touched)?,
             already: reply.already,
-            effect: reply.effect,
             attempt: reply.attempt,
             id: None,
             retry_of: None,

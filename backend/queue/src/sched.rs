@@ -41,6 +41,8 @@ pub struct Runner {
     /// any number of them are one. Nothing is queued, so nothing overflows.
     wake: Notify,
     stopping: Arc<AtomicBool>,
+    // Read or changed under the database lock when admitting a write or taking a snapshot.
+    pub(crate) snapshot_taken: AtomicBool,
     warn_no_workers: LazyLock<()>,
     /// The dispatches this process has taken up; true while the task runs. Such a number is
     /// not fenced, and it is never taken up twice.
@@ -83,6 +85,7 @@ impl Runner {
             backups_dir: storage.backups_dir.clone(),
             wake: Notify::new(),
             stopping,
+            snapshot_taken: AtomicBool::new(false),
             warn_no_workers: LazyLock::new(|| {
                 warn!("no worker folder configured; queued jobs will not be launched");
             }),
@@ -152,6 +155,7 @@ impl Runner {
 
     fn give_up(&self, db: &mut Database, reason: DegradedReason, cause: &str) {
         if db.degrade(reason, cause) {
+            self.snapshot_taken.store(false, Ordering::Relaxed);
             warn!("degraded ({}): {cause}", reason.as_str());
             if let Some(watcher) = self.watcher.get() {
                 watcher.unpark();
@@ -405,12 +409,12 @@ impl Runner {
 
 /// A runner on a fresh folder and database, for a unit test; nothing runs by itself.
 #[cfg(test)]
-pub(crate) fn test_runner(tag: &str) -> (Arc<Runner>, PathBuf) {
+pub(crate) fn test_runner(tag: &str) -> (Arc<Runner>, crate::test_support::TestDir) {
     runner_for_test(tag, true)
 }
 
 #[cfg(test)]
-fn runner_for_test(tag: &str, workers: bool) -> (Arc<Runner>, PathBuf) {
+fn runner_for_test(tag: &str, workers: bool) -> (Arc<Runner>, crate::test_support::TestDir) {
     use crate::config::{Times, UnitPrefix};
 
     let home = crate::helpers::test_folder(tag);
@@ -418,9 +422,9 @@ fn runner_for_test(tag: &str, workers: bool) -> (Arc<Runner>, PathBuf) {
     let db = crate::db::open_database(&storage.db_path, &storage.backups_dir).unwrap();
     let long = Duration::from_secs(30);
     let settings = Settings {
-        home: home.clone(),
+        home: home.to_path_buf(),
         runtime: home.join("runtime"),
-        xdg_runtime: home.clone(),
+        xdg_runtime: home.to_path_buf(),
         prefix: UnitPrefix::parse(&format!("vqt-{tag}")).unwrap(),
         worker_dir: workers.then(|| home.join("workers")),
         python: "python3".into(),
@@ -442,6 +446,23 @@ fn runner_for_test(tag: &str, workers: bool) -> (Arc<Runner>, PathBuf) {
     let db = Arc::new(Mutex::new(db));
     let run = Runner::new(settings, &storage, db, Arc::default()).unwrap();
     (run, home)
+}
+
+#[cfg(test)]
+impl Runner {
+    pub(crate) fn test_recovery(&self) -> crate::test_watch::WatchStop {
+        crate::test_watch::WatchStop::start(Arc::clone(&self.stopping), |stopping, back| {
+            degraded::watch(
+                Arc::clone(&self.db),
+                self.db_path.clone(),
+                self.backups_dir.clone(),
+                self.settings.runtime.clone(),
+                Duration::from_millis(10),
+                stopping,
+                back,
+            )
+        })
+    }
 }
 
 /// A podcast job admitted through `run`, its id.
@@ -541,7 +562,7 @@ mod tests {
 
     #[test]
     fn the_loop_waits_a_tick_and_a_second_only_while_a_time_is_pending() {
-        let (run, home) = test_runner("wait");
+        let (run, _home) = test_runner("wait");
         assert_eq!(run.next_wait(), Duration::from_secs(30));
         let job = test_job(&run, "a", 0);
         assert_eq!(run.next_wait(), Duration::from_secs(30));
@@ -549,12 +570,11 @@ mod tests {
         run.raise(&job, Event::Start { resource }).unwrap();
         run.raise(&job, Event::Cancel {}).unwrap();
         assert_eq!(run.next_wait(), Duration::from_secs(1));
-        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
     fn a_due_time_of_the_file_moves_the_job() {
-        let (run, home) = test_runner("due");
+        let (run, _home) = test_runner("due");
         let job = test_job(&run, "a", 0);
         raise_due(&run);
         assert_eq!(state(&run, &job), "queued");
@@ -562,12 +582,11 @@ mod tests {
         run.with(|conn| Ok(conn.execute(sql, [])?)).unwrap();
         raise_due(&run);
         assert_eq!(state(&run, &job), "expired");
-        fs::remove_dir_all(home).unwrap();
     }
 
     #[tokio::test]
     async fn no_worker_folder_leaves_jobs_queued_but_deadlines_run() {
-        let (run, home) = runner_for_test("no-workers", false);
+        let (run, _home) = runner_for_test("no-workers", false);
         let queued = test_job(&run, "a", 0);
         let due = test_job(&run, "b", 1);
         run.with(|conn| {
@@ -584,12 +603,11 @@ mod tests {
         assert_eq!(job["job"]["attempts"], serde_json::json!([]));
         assert_eq!(state(&run, &due), "expired");
         assert!(run.with(|conn| reads::taken(conn)).unwrap().is_empty());
-        fs::remove_dir_all(home).unwrap();
     }
 
     #[tokio::test]
     async fn restore_waits_to_advance_jobs_until_snapshot_commits() {
-        let (run, home) = runner_for_test("restore-gate", false);
+        let (run, _home) = runner_for_test("restore-gate", false);
         let job = test_job(&run, "a", 0);
         run.with(|conn| {
             conn.execute_batch(
@@ -604,12 +622,11 @@ mod tests {
         run.with(|conn| reads::snapshot(conn, 0, 20, None)).unwrap();
         pass(Arc::clone(&run)).await;
         assert_eq!(state(&run, &job), "expired");
-        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
     fn nothing_is_written_once_closed_or_degraded() {
-        let (run, home) = test_runner("closed");
+        let (run, _home) = test_runner("closed");
         let read = || run.with(|conn| reads::taken(conn));
         assert!(read().is_ok());
         // What the store finds full or corrupt gives the database up.
@@ -623,6 +640,5 @@ mod tests {
         run.close();
         assert!(run.stopping());
         assert!(matches!(read(), Err(Error::Refused("stopping"))));
-        fs::remove_dir_all(home).unwrap();
     }
 }

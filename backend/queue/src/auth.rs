@@ -28,6 +28,10 @@ pub fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    hex_encode(&Sha256::digest(bytes))
+}
+
 fn hex_digit(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
@@ -56,7 +60,7 @@ pub fn signed_text(method: &str, target: &str, time: &str, nonce: &str, body: &[
         target,
         time,
         nonce,
-        &hex_encode(&Sha256::digest(body)),
+        &sha256_hex(body),
     ]
     .join("\n")
 }

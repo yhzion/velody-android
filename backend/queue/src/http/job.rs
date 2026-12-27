@@ -1,20 +1,19 @@
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
-use crate::auth::hex_encode;
+use crate::auth::sha256_hex;
 use crate::db::O_NOFOLLOW;
 use crate::store::table::{ResolveAnswer, SavedEpisode};
 use crate::store::{self, Answer, Event, State, reads};
 
 use super::{
     AppState, BUSY, Failure, INTERNAL, MAX_COUNTER, Reply, decimal, decode, episode_id, hex, json,
-    storage,
+    mutate, storage,
 };
 
 pub(super) enum Action {
@@ -63,37 +62,48 @@ fn payload(app: &AppState, id: &str, strict: bool, n: i64) -> PathBuf {
         .join(format!("effect-{n}.json"))
 }
 
-/// These are regular files, not a place for a worker or a caller to hold a reader.
-fn read_file(path: &Path) -> Reply<Option<Vec<u8>>> {
+/// A replacement is not a record. Check before opening (e.g. a device or pipe),
+/// then check the actual file again and bound the read in case it grows.
+fn read_text(path: &Path) -> Reply<Option<String>> {
     const MAX_RECORD: u64 = 1 << 20;
     const O_NONBLOCK: i32 = 0o4000;
+    const ELOOP: i32 = 40;
+    let absent = |e: &io::Error| {
+        matches!(
+            e.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        ) || e.raw_os_error() == Some(ELOOP)
+    };
+    let record = |md: &fs::Metadata| md.is_file() && md.len() <= MAX_RECORD;
+    match fs::symlink_metadata(path) {
+        Ok(md) if !record(&md) => return Ok(None),
+        Err(e) if absent(&e) => return Ok(None),
+        Err(_) => return Err(INTERNAL),
+        _ => {}
+    }
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(O_NOFOLLOW | O_NONBLOCK)
         .open(path)
     {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if absent(&e) => return Ok(None),
         file => file.map_err(|_| INTERNAL)?,
     };
-    let metadata = file.metadata().map_err(|_| INTERNAL)?;
-    if !metadata.is_file() || metadata.len() > MAX_RECORD {
-        return Err(INTERNAL);
+    if !record(&file.metadata().map_err(|_| INTERNAL)?) {
+        return Ok(None);
     }
     let mut bytes = Vec::new();
     file.take(MAX_RECORD + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| INTERNAL)?;
     if bytes.len() as u64 > MAX_RECORD {
-        return Err(INTERNAL);
+        return Ok(None);
     }
-    Ok(Some(bytes))
+    Ok(String::from_utf8(bytes).ok())
 }
 
-fn text(bytes: Vec<u8>) -> Reply<String> {
-    String::from_utf8(bytes).map_err(|_| INTERNAL)
-}
-fn hash_matches(bytes: &[u8], hash: &str) -> bool {
-    hex_encode(&Sha256::digest(bytes)) == hash
+fn hash_matches(text: &str, hash: &str) -> bool {
+    sha256_hex(text.as_bytes()) == hash
 }
 
 pub(super) fn inspect(app: &AppState, id: &str) -> Reply {
@@ -104,22 +114,19 @@ pub(super) fn inspect(app: &AppState, id: &str) -> Reply {
         strict && j.state == State::Succeeded && j.told_at.is_none() && j.result_state == "strict";
     if wants_text {
         let runtime = &app.runner.settings.runtime;
-        let bytes = if j.text_due {
-            read_file(&runtime.join(id).join("result/result.txt"))?
+        let text = if j.text_due {
+            read_text(&runtime.join(id).join("result/result.txt"))?
         } else {
             None
         };
-        if bytes.is_none() {
+        if text.is_none() {
             j.result_state = "lost".into();
         }
-        view.result_text = bytes.map(text).transpose()?;
+        view.result_text = text;
     }
     if let Some(e) = view.proposed() {
-        let bytes = read_file(&payload(app, id, strict, e.n))?;
-        e.payload_text = bytes
-            .filter(|b| hash_matches(b, &e.payload_hash))
-            .map(text)
-            .transpose()?;
+        e.payload_text = read_text(&payload(app, id, strict, e.n))?
+            .filter(|text| hash_matches(text, &e.payload_hash));
     }
     Ok(json(200, view))
 }
@@ -138,14 +145,14 @@ fn approve(app: &AppState, id: &str, n: i64, hash: &str) -> Reply<Answer> {
     for _ in 0..3 {
         let show = storage(app, Some(id), |conn| reads::approval(conn, id, n))?;
         let payload = if show.hash.as_deref() == Some(hash) {
-            read_file(&payload(app, id, show.strict, n))
-                .map(|bytes| bytes.is_some_and(|b| hash_matches(&b, hash)))
+            read_text(&payload(app, id, show.strict, n))
+                .map(|text| text.is_some_and(|text| hash_matches(&text, hash)))
         } else {
             Ok(false)
         };
         // A changed version needs new evidence, not an approval for a different proposal.
         // The worker must hash the bytes it actually sends, after dispatch (section 7).
-        let answer = storage(app, Some(id), |conn| {
+        let answer = mutate(app, Some(id), |conn| {
             let v = reads::version(conn, id)?;
             if v != show.version {
                 return Ok(None);
@@ -294,7 +301,7 @@ pub(super) fn post(app: &AppState, id: &str, action: Action, body: &[u8]) -> Rep
             }
         }
     };
-    let a = storage(app, Some(id), |conn| {
+    let a = mutate(app, Some(id), |conn| {
         let v = reads::version(conn, id)?;
         apply(conn, app, id, v, event)
     })?;

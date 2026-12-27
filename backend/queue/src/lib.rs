@@ -13,3 +13,10 @@ mod settle;
 mod stop;
 pub mod store;
 mod strays;
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod test_support;
+#[cfg(test)]
+#[path = "../tests/support/watch.rs"]
+mod test_watch;

@@ -771,7 +771,6 @@ mod tests {
         let below = occupied(&top);
         mode(0o700);
         assert!(below.is_err(), "what is below it");
-        fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]
@@ -792,7 +791,6 @@ mod tests {
         fs::remove_file(&revoked).unwrap();
         fs::create_dir(&revoked).unwrap();
         assert!(fence(&home, "r", 1).is_err());
-        fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]
@@ -805,7 +803,6 @@ mod tests {
         assert_eq!(read(MAX_RECORD), Some(MAX_RECORD));
         assert_eq!(read(MAX_RECORD + 1), Some(0));
         assert_eq!(read(MAX_RECORD + 2), Some(0));
-        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
@@ -883,7 +880,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_proposal_keeps_what_the_attempt_left_and_wakes_once() {
-        let (run, home) = crate::sched::test_runner("commit");
+        let (run, _home) = crate::sched::test_runner("commit");
         let (item, folder) = started(&run, "a", 0);
         let ok = r#"{"result":"success","code":"exited","status":"0"}"#;
         fs::write(folder.join("exit.json"), ok).unwrap();
@@ -902,7 +899,6 @@ mod tests {
         assert!(run.take_wake().await, "the slot is free");
         commit(&run, &item, false).await;
         assert!(!run.take_wake().await, "nothing changed");
-        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -919,12 +915,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_record_settles_nothing_on_a_filesystem_that_takes_no_write() {
-        let (run, home) = crate::sched::test_runner("noroom");
+        let (run, _home) = crate::sched::test_runner("noroom");
         let (item, _) = started(&run, "a", 0);
         fs::write(&run.settings.runtime, "no folder").unwrap();
         commit(&run, &item, false).await;
         assert!(run.degraded(), "nothing was settled");
-        fs::remove_dir_all(home).unwrap();
     }
 
     #[tokio::test]
@@ -952,13 +947,12 @@ mod tests {
             let conn = crate::db::open(&home.join("queue.db")).unwrap();
             assert_eq!(reads::unsettled(&conn).unwrap()[0].n, item.n);
             assert_eq!(reads::taken(&conn).unwrap(), ["gpu0"]);
-            fs::remove_dir_all(home).unwrap();
         }
     }
 
     #[tokio::test]
     async fn the_tmp_folder_of_a_settled_attempt_goes_and_an_open_one_stays() {
-        let (run, home) = crate::sched::test_runner("sweep");
+        let (run, _home) = crate::sched::test_runner("sweep");
         let (open, _) = started(&run, "a", 0);
         let (settled, _) = started(&run, "b", 1);
         run.raise(&settled.job, Event::Cancel {}).unwrap();
@@ -974,15 +968,14 @@ mod tests {
         }
         sweep_tmp(&run).await;
         assert!(tmp(&open).exists() && !tmp(&settled).exists());
-        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
     fn a_cgroup_is_empty_only_with_everything_below_it() {
-        let top = std::env::temp_dir().join(format!("velody-queue-cg-{}", std::process::id()));
+        let top = helpers::test_folder("cg");
         let below = top.join("a").join("b");
         fs::create_dir_all(&below).unwrap();
-        for folder in [&top, &top.join("a"), &below] {
+        for folder in [top.as_ref(), &top.join("a"), &below] {
             fs::write(folder.join("cgroup.procs"), "").unwrap();
         }
         assert!(!occupied(&top).unwrap());
@@ -1150,7 +1143,6 @@ mod tests {
         // Without it the number is closed by the fence.
         let claim = close(&home, "q", 1, None, false, false, None).unwrap();
         assert_eq!(claim, Some(Closed::Fenced));
-        fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]
@@ -1183,7 +1175,6 @@ mod tests {
         let records = read_records(&attempt_folder(&home, "q", 1)).unwrap();
         let found = told(classify(WORK, false, records));
         assert_eq!(found, ("attempt_lost", Some("lost".into())));
-        fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]
@@ -1238,6 +1229,5 @@ mod tests {
         fs::create_dir(runtime.join("own").join("a3")).unwrap();
         assert_eq!(tmp_folders(&runtime).len(), 1);
         assert!(tmp_folders(&top.join("runtime-link")).is_empty());
-        fs::remove_dir_all(&top).unwrap();
     }
 }

@@ -189,11 +189,8 @@ pub fn run(mode: &str, folder: &Path) -> i32 {
 
 /// A fresh, empty folder of a unit test.
 #[cfg(test)]
-pub(crate) fn test_folder(tag: &str) -> PathBuf {
-    let folder = env::temp_dir().join(format!("velody-queue-{tag}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&folder);
-    fs::create_dir_all(&folder).unwrap();
-    folder
+pub(crate) fn test_folder(tag: &str) -> crate::test_support::TestDir {
+    crate::test_support::TestDir::new(&format!("velody-queue-{tag}"))
 }
 
 #[cfg(test)]
@@ -216,6 +213,23 @@ mod tests {
     }
 
     #[test]
+    fn a_test_folder_is_removed_during_unwind() {
+        let folder = test_folder("unwind");
+        let path = folder.to_path_buf();
+        let another = test_folder("unwind");
+        assert_ne!(path, another.as_ref());
+        fs::write(folder.join("record"), "made up").unwrap();
+        fs::set_permissions(&folder, Permissions::from_mode(0o500)).unwrap();
+        let failed = std::panic::catch_unwind(move || {
+            let _folder = folder;
+            panic!("fixture failure");
+        });
+        assert!(failed.is_err());
+        assert!(!path.exists());
+        assert!(another.is_dir());
+    }
+
+    #[test]
     fn the_first_claim_holds_the_number() {
         let folder = test_folder("claim");
         assert!(claim(&folder, "inv-a").unwrap());
@@ -226,7 +240,6 @@ mod tests {
         symlink(folder.join("nowhere"), folder.join("claim")).unwrap();
         assert!(!claim(&folder, "inv-a").unwrap(), "a link takes the name");
         assert!(!folder.join("nowhere").exists());
-        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
@@ -242,7 +255,6 @@ mod tests {
         assert!(link_new(&candidate, &folder, "s").unwrap());
         assert_eq!(read(&folder, "s"), "third");
         assert_eq!(names(&folder), ["r", "s"]);
-        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
@@ -262,7 +274,6 @@ mod tests {
         fs::write(folder.join("exit.json"), "first").unwrap();
         exit_record(&folder, "inv-a").unwrap();
         assert_eq!(read(&folder, "exit.json"), "first");
-        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
@@ -280,7 +291,6 @@ mod tests {
         symlink(folder.join("nowhere"), folder.join("exit.json")).unwrap();
         assert!(exit_record(&folder, "inv-a").is_err(), "the name is taken");
         assert!(!folder.join("nowhere").exists());
-        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
@@ -291,7 +301,6 @@ mod tests {
         let linked = link_new(&candidate, &folder, "gone/claim");
         assert!(linked.is_err(), "that is not a name that is taken");
         assert!(sync_dir(&folder.join("gone")).is_err());
-        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
@@ -304,6 +313,5 @@ mod tests {
         assert!(make_dir(&top.join("link")).is_err());
         let mode = fs::metadata(&target).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755, "what it links to is not touched");
-        fs::remove_dir_all(&top).unwrap();
     }
 }

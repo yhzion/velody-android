@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 use serde::Deserialize;
 
@@ -15,7 +15,7 @@ struct Query {
     episode: String,
 }
 
-pub(super) fn get(app: &AppState, gate: &AtomicBool, query: Option<&str>) -> Reply {
+pub(super) fn get(app: &AppState, query: Option<&str>) -> Reply {
     use serde::de::value::{Error, MapDeserializer};
     let invalid = || Failure::invalid("snapshot");
     let pairs = query
@@ -33,7 +33,7 @@ pub(super) fn get(app: &AppState, gate: &AtomicBool, query: Option<&str>) -> Rep
     }
     let answer = storage(app, None, |conn| {
         let answer = reads::snapshot(conn, order_no, after, episode)?;
-        gate.store(true, Ordering::Release);
+        app.runner.snapshot_taken.store(true, Ordering::Relaxed);
         Ok(answer)
     })?;
     app.wake();

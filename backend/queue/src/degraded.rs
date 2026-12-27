@@ -15,7 +15,7 @@ use std::time::Duration;
 use tokio::net::UnixDatagram;
 use tracing::{error, info};
 
-use crate::db::{Database, DegradedReason, open_database};
+use crate::db::{Database, DegradedReason, reopen_database};
 use crate::helpers;
 use crate::sched::Runner;
 
@@ -127,7 +127,7 @@ pub fn watch(
             if stopping.load(Ordering::SeqCst) {
                 return;
             }
-            match open_database(&db_path, &backups_dir) {
+            match reopen_database(&db_path, &backups_dir) {
                 Ok(found) => {
                     let ready = matches!(found, Database::Ready(_));
                     let mut db = lock();
@@ -160,8 +160,8 @@ mod tests {
 
     #[tokio::test]
     async fn only_disk_full_degrades_and_every_datagram_wakes() {
-        let (run, home) = crate::sched::test_runner("listen");
-        listen(&run).unwrap();
+        let (run, _home) = crate::sched::test_runner("listen");
+        let listener = listen(&run).unwrap();
         let socket = std::os::unix::net::UnixDatagram::unbound().unwrap();
         let path = run.settings.runtime.join(helpers::SOCKET);
         for (message, degraded) in [("exit", false), ("disk_full", true)] {
@@ -175,7 +175,8 @@ mod tests {
             woken.await.expect("a wake");
             assert_eq!(run.degraded(), degraded, "{message}");
         }
-        fs::remove_dir_all(&home).unwrap();
+        listener.abort();
+        let _ = listener.await;
     }
 
     #[test]
@@ -195,7 +196,5 @@ mod tests {
         let file = home.join("file");
         fs::write(&file, "").unwrap();
         assert!(probe_both(&home, &file, "probe-test").is_err());
-        fs::remove_dir_all(&home).unwrap();
-        fs::remove_dir_all(&runtime).unwrap();
     }
 }

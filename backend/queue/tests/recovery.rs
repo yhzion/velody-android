@@ -5,16 +5,15 @@ use std::time::Duration;
 use velody_queue::db::{Database, DegradedReason, open_database};
 use velody_queue::degraded;
 
-static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+mod support;
+#[path = "support/watch.rs"]
+mod watch;
+use support::TestDir;
+use watch::WatchStop;
 
-fn fresh_dir(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!(
-        "velody-queue-test-{}-{tag}-{n}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("backups")).expect("test dirs");
+fn fresh_dir(tag: &str) -> TestDir {
+    let dir = TestDir::new(&format!("velody-queue-test-{tag}"));
+    std::fs::create_dir(dir.join("backups")).expect("backups dir");
     dir
 }
 
@@ -27,78 +26,75 @@ fn make_healthy(dir: &Path) -> PathBuf {
     }
 }
 
-fn hold_lock(db_path: PathBuf, hold: Duration) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let conn = velody_queue::db::open(&db_path).expect("holder connection");
-        conn.execute_batch("PRAGMA journal_mode = DELETE")
-            .expect("rollback journal for a blocking lock");
-        conn.execute("BEGIN EXCLUSIVE", []).expect("exclusive lock");
-        std::thread::sleep(hold);
-        conn.execute("COMMIT", []).expect("commit");
-    })
-}
-
 #[test]
-fn busy_database_waits_and_recovers_within_timeout() {
-    let dir = fresh_dir("busy-short");
+fn startup_obeys_the_busy_timeout() {
+    let dir = fresh_dir("busy");
     let db_path = make_healthy(&dir);
-    let holder = hold_lock(db_path.clone(), Duration::from_secs(2));
-    std::thread::sleep(Duration::from_millis(200));
+    let holder = velody_queue::db::open(&db_path).unwrap();
+    holder
+        .execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE")
+        .unwrap();
     let started = std::time::Instant::now();
-    let outcome = open_database(&db_path, &dir.join("backups"));
-    holder.join().expect("holder thread");
-    assert!(
-        started.elapsed() >= Duration::from_millis(1500),
-        "opening did not wait for the foreign lock"
-    );
-    assert!(
-        matches!(outcome, Ok(Database::Ready(_))),
-        "expected Ready after the lock clears"
-    );
+    let err = open_database(&db_path, &dir.join("backups"))
+        .err()
+        .expect("opening must report the lock");
+    assert_eq!(err.exit_code(), 2);
+    assert!((Duration::from_millis(950)..Duration::from_secs(2)).contains(&started.elapsed()));
 }
 
 #[test]
-fn busy_database_longer_than_timeout_is_fatal_not_degraded() {
-    let dir = fresh_dir("busy-long");
-    let db_path = make_healthy(&dir);
-    let holder = hold_lock(db_path.clone(), Duration::from_millis(6500));
-    std::thread::sleep(Duration::from_millis(200));
-    let err = match open_database(&db_path, &dir.join("backups")) {
-        Ok(_) => panic!("busy past timeout must neither open nor degrade"),
-        Err(err) => err,
-    };
-    assert_eq!(err.exit_code(), 2, "busy past timeout exits 2, got {err}");
-    holder.join().expect("holder thread");
-}
-
-#[test]
-fn disk_full_recovers_when_space_returns_with_short_interval() {
-    let dir = fresh_dir("recover");
-    let db_path = make_healthy(&dir);
-    let database = Arc::new(Mutex::new(Database::Degraded {
-        reason: DegradedReason::DiskFull,
-        cause: "made up for the test".into(),
-    }));
-    degraded::watch(
-        Arc::clone(&database),
-        db_path.clone(),
-        dir.join("backups"),
-        dir.join("runtime"),
-        Duration::from_millis(50),
-        Arc::default(),
-        || Ok(()),
-    );
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
-    loop {
-        let ready = matches!(*database.lock().expect("database lock"), Database::Ready(_));
-        if ready {
-            break;
+fn recovery_reopens_only_a_nonempty_database() {
+    for (tag, state) in [
+        ("present", None),
+        ("absent", Some(false)),
+        ("empty", Some(true)),
+    ] {
+        let dir = fresh_dir(tag);
+        let path = dir.join("queue.db");
+        match state {
+            None => {
+                make_healthy(&dir);
+            }
+            Some(true) => {
+                std::fs::File::create(&path).unwrap();
+            }
+            Some(false) => {}
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "recovery did not turn Ready"
-        );
-        std::thread::sleep(Duration::from_millis(20));
+        let db = Arc::new(Mutex::new(Database::Degraded {
+            reason: DegradedReason::DiskFull,
+            cause: "fixture".into(),
+        }));
+        let _watch = WatchStop::start(Arc::default(), |stopping, back| {
+            degraded::watch(
+                Arc::clone(&db),
+                path.clone(),
+                dir.join("backups"),
+                dir.join("run"),
+                Duration::from_millis(10),
+                stopping,
+                back,
+            )
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let corrupt = loop {
+            match &*db.lock().unwrap() {
+                Database::Ready(_) => break false,
+                Database::Degraded {
+                    reason: DegradedReason::DatabaseCorrupt,
+                    ..
+                } => break true,
+                _ => {}
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "recovery did not examine the database"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(corrupt, state.is_some(), "{tag}");
+        if let Some(empty) = state {
+            assert_eq!(path.metadata().ok().map(|m| m.len()), empty.then_some(0));
+        }
     }
 }
 

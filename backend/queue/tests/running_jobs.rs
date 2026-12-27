@@ -3,7 +3,6 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -13,7 +12,9 @@ use velody_queue::store::rules::Now;
 
 const PREFIX: &str = "vqt-regress";
 const WAIT: Duration = Duration::from_secs(8);
-static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+mod support;
+use support::TestDir;
 
 fn until(mut ready: impl FnMut() -> bool) {
     let end = Instant::now() + WAIT;
@@ -23,19 +24,13 @@ fn until(mut ready: impl FnMut() -> bool) {
     }
 }
 
-struct Room(PathBuf);
+struct Room(TestDir);
 
 impl Room {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "vqt-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).unwrap();
-        fs::create_dir(root.join("home")).unwrap();
-        fs::create_dir(root.join("workers")).unwrap();
-        let room = Self(root);
+        let room = Self(TestDir::new("vqt"));
+        fs::create_dir(room.path("home")).unwrap();
+        fs::create_dir(room.path("workers")).unwrap();
         room.write("workers/podcast.py", "");
         room.write(
             "test.json",
@@ -111,11 +106,11 @@ esac
             .env_clear()
             .env("PATH", format!("{}:/usr/bin:/bin", self.0.display()))
             .env("HOME", self.path("home"))
-            .env("ROOM", &self.0)
+            .env("ROOM", self.0.as_os_str())
             .env("VELODY_QUEUE_HOME", self.path("home"))
             .env("VELODY_QUEUE_UNIT_PREFIX", PREFIX)
             .env("VELODY_QUEUE_TEST_CONFIG", self.path("test.json"))
-            .env("XDG_RUNTIME_DIR", &self.0);
+            .env("XDG_RUNTIME_DIR", self.0.as_os_str());
         if run {
             c.arg("--run");
         }
@@ -147,12 +142,6 @@ esac
             .map(|u| json!({"unit": format!("{u}.service")}))
             .collect();
         self.write("listing_json", &json!(list).to_string());
-    }
-}
-
-impl Drop for Room {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

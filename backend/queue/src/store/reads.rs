@@ -190,7 +190,7 @@ fn meta(conn: &Connection, key: &str) -> Result<Option<String>, Error> {
         .optional()?)
 }
 
-/// Restored jobs wait for the snapshot that reconciles their counters (4.5 step 6).
+/// Restored jobs wait for the snapshot that reconciles their counters (9.4).
 pub(crate) fn restore_pending(conn: &Connection) -> Result<bool, Error> {
     match meta(conn, "restore_pending")?.as_deref() {
         Some("1") => Ok(true),
@@ -566,6 +566,5 @@ mod tests {
             "cancelled before the mark"
         );
         assert!(awaits_time(&conn).unwrap(), "an escalation is pending");
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

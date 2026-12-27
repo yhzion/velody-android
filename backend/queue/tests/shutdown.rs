@@ -11,13 +11,16 @@ use velody_queue::auth::{
 use velody_queue::config::{Settings, Times, UnitPrefix};
 use velody_queue::db::{open_database, prepare_storage};
 use velody_queue::sched::Runner;
-use velody_queue::server::{AppState, serve};
+use velody_queue::server::{AppState, PRE_AUTH_WAIT, serve};
+
+mod support;
+use support::TestDir;
 
 const TOKEN: &[u8] = b"made-up-test-token-0123456789";
 
 /// A listener with the `serve` task behind it and one connected client.
 async fn start_serve(
-    header_timeout: Duration,
+    pre_auth_wait: Duration,
     drain_bound: Duration,
 ) -> (
     TcpStream,
@@ -28,28 +31,21 @@ async fn start_serve(
 ) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("local addr").port();
-    let dir = std::env::temp_dir().join(format!(
-        "velody-queue-shutdown-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("time")
-            .as_nanos()
-    ));
+    let dir = TestDir::new("velody-queue-shutdown");
     let storage = prepare_storage(&dir).expect("test storage");
     let db = open_database(&storage.db_path, &storage.backups_dir).expect("db connection");
     let stopping = Arc::new(AtomicBool::new(false));
     let shutdown = Arc::new(Notify::new());
     let db = Arc::new(Mutex::new(db));
     let settings = Settings {
-        home: dir.clone(),
-        runtime: dir.clone(),
-        xdg_runtime: dir.clone(),
+        home: dir.to_path_buf(),
+        runtime: dir.to_path_buf(),
+        xdg_runtime: dir.to_path_buf(),
         prefix: UnitPrefix::parse("test-queue").expect("prefix"),
         worker_dir: None,
         python: "python3".into(),
         memory_max: "1G".into(),
-        episodes: dir.clone(),
+        episodes: dir.to_path_buf(),
         helper: dir.join("velody-queue"),
         times: Times {
             settle_every: Duration::from_secs(5),
@@ -70,13 +66,12 @@ async fn start_serve(
         nonces: Arc::new(Mutex::new(NonceCache::new(NONCE_CAPACITY))),
         runner,
     };
-    let handle = tokio::spawn(serve(
-        listener,
-        state,
-        Arc::clone(&shutdown),
-        header_timeout,
-        drain_bound,
-    ));
+    let notify = Arc::clone(&shutdown);
+    let handle = tokio::spawn(async move {
+        let _dir = dir;
+        let _storage = storage;
+        serve(listener, state, notify, pre_auth_wait, drain_bound).await;
+    });
     let client = TcpStream::connect(("127.0.0.1", port))
         .await
         .expect("connect");
@@ -144,26 +139,8 @@ async fn request_running_at_shutdown_gets_stopping_answer() {
 }
 
 #[tokio::test]
-async fn idle_connection_does_not_block_shutdown() {
-    // The client sends half a head and keeps its connection open until `serve` has ended.
-    let (mut client, port, handle, stopping, shutdown) =
-        start_serve(Duration::from_secs(2), Duration::from_secs(10)).await;
-    client
-        .write_all(&partial_head(port))
-        .await
-        .expect("partial head");
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    stop(&stopping, &shutdown);
-    tokio::time::timeout(Duration::from_secs(4), handle)
-        .await
-        .expect("serve ends although the idle connection stays open")
-        .expect("serve task");
-    drop(client);
-}
-
-#[tokio::test]
 async fn drain_bound_ends_serving_while_a_connection_is_open() {
-    // A head that would take 60 s is cut by the drain bound alone.
+    // The unfinished head is cut by the drain bound, not its read budget.
     let (mut client, port, handle, stopping, shutdown) =
         start_serve(Duration::from_secs(60), Duration::from_millis(500)).await;
     client
@@ -179,46 +156,121 @@ async fn drain_bound_ends_serving_while_a_connection_is_open() {
     drop(client);
 }
 
-#[tokio::test]
-async fn ambiguous_framing_does_not_consume_the_nonce() {
-    let (mut client, port, handle, stopping, shutdown) =
-        start_serve(Duration::from_secs(2), Duration::from_secs(3)).await;
-    let t = velody_queue::auth::now_secs().to_string();
-    let key = derive_key(TOKEN);
-    let nonce = "ab".repeat(16);
+fn signed_health(port: u16, target: &str, n: usize, body: &[u8]) -> String {
+    let time = velody_queue::auth::now_secs().to_string();
+    let nonce = format!("{n:032x}");
     let sig = hex_encode(&compute_signature(
-        &key,
-        &signed_text("GET", "/v1/health", &t, &nonce, b""),
+        &derive_key(TOKEN),
+        &signed_text("GET", target, &time, &nonce, body),
     ));
-    let head = format!(
-        "GET /v1/health HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\nX-Velody-Time: {t}\r\nX-Velody-Nonce: {nonce}\r\nAuthorization: Velody-Queue {sig}\r\nContent-Length: 0\r\n"
+    format!(
+        "GET {target} HTTP/1.1\r\nHost: localhost:{port}\r\nX-Velody-Time: {time}\r\nX-Velody-Nonce: {nonce}\r\nAuthorization: Velody-Queue {sig}\r\n"
+    )
+}
+
+async fn answer(client: &mut TcpStream, wait: Duration) -> String {
+    let mut response = String::new();
+    tokio::time::timeout(wait, client.read_to_string(&mut response))
+        .await
+        .expect("connection should close")
+        .unwrap();
+    response
+}
+
+#[tokio::test]
+async fn first_head_and_body_share_one_budget() {
+    let budget = PRE_AUTH_WAIT;
+    let (mut client, port, handle, stopping, shutdown) = start_serve(budget, budget).await;
+    client.write_all(&partial_head(port)).await.unwrap();
+    assert!(answer(&mut client, budget * 2).await.is_empty());
+    let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let head = signed_health(port, "/v1/health", 1, b"abc");
+    let (first, rest) = head.split_at(10);
+    client.write_all(first.as_bytes()).await.unwrap();
+    tokio::time::sleep(budget / 2).await;
+    client
+        .write_all(format!("{rest}Content-Length: 3\r\n\r\na").as_bytes())
+        .await
+        .unwrap();
+    let reply = answer(&mut client, budget).await;
+    assert!(
+        reply.starts_with("HTTP/1.1 408") && !reply.contains("x-velody-proof"),
+        "{reply:?}"
     );
-    for extra in [
-        "Content-Length: 0\r\n\r\n",
-        "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
-        "\r\n",
-    ] {
-        client
-            .write_all(format!("{head}{extra}").as_bytes())
-            .await
-            .expect("request");
-        let mut answer = String::new();
-        tokio::time::timeout(Duration::from_secs(2), client.read_to_string(&mut answer))
-            .await
-            .expect("not stalled")
-            .expect("answer");
-        if extra == "\r\n" {
-            assert!(answer.starts_with("HTTP/1.1 200"));
-            assert!(answer.contains(&proof_hex(&key, &nonce)));
-        } else {
-            assert!(answer.starts_with("HTTP/1.1 400"));
-            assert!(answer.contains(r#""error":"bad_request""#));
-            assert!(!answer.contains("x-velody-proof"));
-            client = TcpStream::connect(("127.0.0.1", port))
-                .await
-                .expect("connect");
-        }
+    stop(&stopping, &shutdown);
+    handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn hyper_frames_each_request_on_a_signed_connection() {
+    let budget = Duration::from_secs(1);
+    let (mut client, port, handle, stopping, shutdown) = start_serve(budget, budget).await;
+    let head = signed_health(port, "/v1/health", 4, b"");
+    client
+        .write_all(format!("{head}\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut status = [0; 12];
+    tokio::time::timeout(budget, client.read_exact(&mut status))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&status, b"HTTP/1.1 200");
+    // The next request starts after the original accept deadline.
+    tokio::time::sleep(budget * 2).await;
+    let cases = [
+        "Content-Length: 3\r\nContent-Length: 3\r\n\r\nabc".to_owned(),
+        "Transfer-Encoding: gzip, chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n".to_owned(),
+        format!(
+            "Transfer-Encoding: chunked\r\n\r\n{}3\r\nabc\r\n0\r\n\r\n",
+            "0".repeat(33_000)
+        ),
+        "Content-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n".to_owned(),
+    ];
+    let mut pipeline = String::new();
+    for (n, frame) in cases.into_iter().enumerate() {
+        let head = signed_health(port, "/v1/health", n, b"abc");
+        pipeline += &head;
+        pipeline += &frame;
+    }
+    client.write_all(pipeline.as_bytes()).await.unwrap();
+    let response = answer(&mut client, Duration::from_secs(2)).await;
+    assert_eq!(
+        response.matches("HTTP/1.1 200 OK").count(),
+        4,
+        "{response:?}"
+    );
+    assert!(response.contains("connection: close\r\n"));
+    for n in 0..4 {
+        let proof = proof_hex(&derive_key(TOKEN), &format!("{n:032x}"));
+        assert!(response.contains(&proof));
     }
     stop(&stopping, &shutdown);
-    handle.await.expect("serve drains");
+    handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn request_line_counts_toward_the_head_limit() {
+    let wait = Duration::from_secs(2);
+    let (mut client, port, handle, stopping, shutdown) = start_serve(wait, wait).await;
+    let base = "/v1/health?x=";
+    let close = "Connection: close\r\n\r\n";
+    let pad = 8192 - signed_health(port, base, 0, b"").len() - close.len();
+    for (n, status) in ["200", "413"].into_iter().enumerate() {
+        let target = format!("{base}{}", "x".repeat(pad + n));
+        let head = signed_health(port, &target, n, b"");
+        client
+            .write_all(format!("{head}{close}").as_bytes())
+            .await
+            .unwrap();
+        assert!(
+            answer(&mut client, wait)
+                .await
+                .starts_with(&format!("HTTP/1.1 {status}"))
+        );
+        client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    }
+    drop(client);
+    stop(&stopping, &shutdown);
+    handle.await.unwrap();
 }

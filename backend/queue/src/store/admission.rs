@@ -5,6 +5,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::auth::sha256_hex;
+
 use super::rules::{self, Job, MAX_UNFINISHED, Now, Order};
 use super::{Error, rows, transaction};
 
@@ -19,7 +21,7 @@ impl Submission {
         let order = body.is_object().then(|| Order::deserialize(body).ok());
         Self {
             // `Value` prints with sorted keys and no spaces: the canonical body.
-            hash: rules::sha256_hex(body.to_string().as_bytes()),
+            hash: sha256_hex(body.to_string().as_bytes()),
             order: order.flatten(),
         }
     }
@@ -28,7 +30,6 @@ impl Submission {
 /// The accepted answer, as `order_keys` keeps it.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Admitted {
-    pub ok: bool,
     pub id: String,
     pub merged: bool,
     pub replaced: Vec<String>,
@@ -90,7 +91,6 @@ pub fn admit(conn: &mut Connection, key: &str, body: Submission) -> Result<Admit
             }
         }
         let answer = Admitted {
-            ok: true,
             id,
             merged,
             replaced,
