@@ -33,7 +33,7 @@ fn bool_answer(args: &Args, place: usize, name: &str, f: impl Fn(&Patterns, &str
     }
 }
 
-pub fn call(name: &str, args: &Args) -> Answer {
+pub(crate) fn call(name: &str, args: &Args) -> Answer {
     let Ok(p) = patterns() else {
         return Answer::NotAsked("patterns failed to load".to_owned());
     };

@@ -212,7 +212,7 @@ pub enum Event {
         answered: bool,
     },
     LaunchUnconfirmed {
-        #[allow(dead_code)] // named by the plan; nothing is written for it
+        #[allow(dead_code, reason = "named by the plan; nothing is written for it")]
         attempt: i64,
     },
     ApprovalDeadline {},
@@ -242,10 +242,15 @@ impl Event {
         let args = match args {
             Value::Null => Value::Object(Map::new()),
             Value::Object(_) => args,
-            _ => return Err(refused()),
+            Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+                return Err(refused());
+            }
         };
         let tagged = [("event".into(), name.into()), ("args".into(), args)];
-        serde_json::from_value(Value::Object(tagged.into_iter().collect())).map_err(|_| refused())
+        serde_json::from_value(Value::Object(tagged.into_iter().collect())).map_err(|error| {
+            tracing::debug!("event {name} does not read: {error}");
+            refused()
+        })
     }
 
     /// What a recovery event reports, with the outcome it puts on the attempt (4.3).
@@ -258,7 +263,26 @@ impl Event {
             Self::ExitFatal(r) => (Outcome::Fatal, r),
             Self::AttemptLost(r) | Self::StopConfirmed(r) => (Outcome::Lost, r),
             Self::EffectUnknown(r) => (Outcome::Unknown, r),
-            _ => return None,
+            Self::Enqueue { .. }
+            | Self::Merge { .. }
+            | Self::Replace { .. }
+            | Self::UserRetry { .. }
+            | Self::Cancel { .. }
+            | Self::Approve { .. }
+            | Self::Decline { .. }
+            | Self::ResolveApplied { .. }
+            | Self::ResolveNotApplied { .. }
+            | Self::ResolveDismiss { .. }
+            | Self::Told { .. }
+            | Self::Start { .. }
+            | Self::RetryDue { .. }
+            | Self::LaunchOk { .. }
+            | Self::LaunchUnconfirmed { .. }
+            | Self::ApprovalDeadline { .. }
+            | Self::AgeDeadline { .. }
+            | Self::UncertainDeadline { .. }
+            | Self::StopOverdue { .. }
+            | Self::StopSent { .. } => return None,
         })
     }
 }

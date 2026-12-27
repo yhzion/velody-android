@@ -34,7 +34,7 @@ static MODEL_IO: Semaphore = Semaphore::const_new(32);
 static REX_START: Semaphore = Semaphore::const_new(32);
 static DNS: Semaphore = Semaphore::const_new(32);
 
-pub struct Config {
+pub(crate) struct Config {
     pub rex: PathBuf,
     pub music: PathBuf,
     pub models: PathBuf,
@@ -47,8 +47,8 @@ pub struct Config {
 
 impl Config {
     /// Read startup settings once, as today's module does at import. Read the model file separately on each request.
-    pub fn from_env() -> Self {
-        let setting = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.to_owned());
+    pub(crate) fn from_env() -> Self {
+        let setting = |name: &str, default: &str| crate::sys::env_var(name).unwrap_or_else(|_| default.to_owned());
         let home = std::env::home_dir().unwrap_or_default();
         let tts = setting("VELODY_TTS_URL", "http://127.0.0.1:18765").trim_end_matches('/').to_owned();
         Config {
@@ -65,7 +65,7 @@ impl Config {
 }
 
 /// Keep today's field order and JSON text. `None` is today's exception: close this line and keep serving.
-pub async fn body(config: &Config) -> Option<String> {
+pub(crate) async fn body(config: &Config) -> Option<String> {
     let rex = rex(&config.rex).await;
     let llm = probe(&config.llm).await;
     let models = config.models.clone();
@@ -84,16 +84,15 @@ async fn rex(path: &Path) -> bool {
     let path = path.to_owned();
     timeout(REX_LIMIT, async {
         let mut child = blocking(&REX_START, move || {
-            Command::new(path)
-                .args(["ls", "--json"])
+            let mut call = Command::new(path);
+            call.args(["ls", "--json"])
                 .env("NO_COLOR", "1")
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .process_group(0)
-                .kill_on_drop(true)
-                .spawn()
-                .map(Rex)
+                .kill_on_drop(true);
+            crate::sys::tokio_spawn(&mut call).map(Rex)
         })?
         .await
         .map_err(io::Error::other)??;
@@ -108,9 +107,9 @@ async fn rex(path: &Path) -> bool {
 struct Rex(Child);
 impl Drop for Rex {
     fn drop(&mut self) {
-        if let Some(pid) = self.0.id() {
-            killpg(Pid::from_raw(pid as i32), Signal::SIGKILL).ok();
-        }
+        if let Some(pid) = self.0.id()
+            && let Err(_error) = killpg(Pid::from_raw(i32::try_from(pid).unwrap_or(i32::MAX)), Signal::SIGKILL)
+        {}
         // Tokio's Child kills on drop and reaps; the two pipes belonged only to the timed future.
     }
 }
@@ -122,18 +121,26 @@ async fn drain(pipe: Option<impl AsyncRead + Unpin>) -> io::Result<u64> {
 
 /// A final 2xx within 2 s is success; errors and timeouts are false.
 async fn probe(address: &str) -> bool {
-    timeout(PROBE_LIMIT, fetch(address)).await.ok().flatten().is_some_and(|answer| answer.status().is_success())
+    timeout(PROBE_LIMIT, fetch(address))
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|answer| answer.response.as_ref().is_some_and(|response| response.status().is_success()))
 }
 
 /// The voice service answers JSON whose `ok` is true; anything else is false, and anything but a JSON object raises today, so the line closes.
 async fn voice(address: &str) -> Option<bool> {
-    let Some(answer) = timeout(PROBE_LIMIT, fetch(address)).await.ok().flatten() else {
+    let Some(mut answer) = timeout(PROBE_LIMIT, fetch(address)).await.ok().flatten() else {
         return Some(false);
     };
-    if !answer.status().is_success() {
+    if !answer.response.as_ref().is_some_and(|response| response.status().is_success()) {
         return Some(false);
     }
-    let text = timeout(PROBE_LIMIT, answer.into_body().collect()).await.ok().and_then(Result::ok);
+    let Some(response) = answer.response.take() else {
+        return Some(false);
+    };
+    let body = response.into_body();
+    let text = timeout(PROBE_LIMIT, body.collect()).await.ok().and_then(Result::ok);
     match text.map(|collected| serde_json::from_slice::<Value>(&collected.to_bytes())) {
         Some(Ok(Value::Object(fields))) => Some(truthy(fields.get("ok"))),
         Some(Ok(_)) => None,
@@ -141,13 +148,24 @@ async fn voice(address: &str) -> Option<bool> {
     }
 }
 
+struct Fetched {
+    response: Option<Response<Incoming>>,
+    task: tokio::task::JoinHandle<Result<(), hyper::Error>>,
+}
+
+impl Drop for Fetched {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 /// Follow up to ten redirects on a GET. `None` means there was no usable answer.
-async fn fetch(address: &str) -> Option<Response<Incoming>> {
+async fn fetch(address: &str) -> Option<Fetched> {
     let mut url = address.parse::<Uri>().ok()?;
     for _ in 0..=10 {
         let stream = connect(url.host()?, url.port_u16().unwrap_or(80)).await?;
         let (mut ask, line) = http1::Builder::new().handshake(TokioIo::new(stream)).await.ok()?;
-        tokio::spawn(line);
+        let task = crate::sys::task(line);
         let request = Request::builder()
             .uri(url.path_and_query().map_or("/", |target| target.as_str()))
             .header(HOST, url.authority()?.as_str())
@@ -162,7 +180,9 @@ async fn fetch(address: &str) -> Option<Response<Incoming>> {
             .and_then(|place| joined(&url, place));
         match moved {
             Some(next) => url = next,
-            None => return Some(answer),
+            None => {
+                return Some(Fetched { response: Some(answer), task });
+            }
         }
     }
     None

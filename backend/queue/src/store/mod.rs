@@ -66,12 +66,18 @@ impl From<rusqlite::Error> for Error {
             Fault::Busy => Error::Busy,
             Fault::DiskFull => Error::DiskFull,
             Fault::Corrupt => Error::Corrupt(e.to_string()),
-            Fault::Other => match e {
-                Sql::FromSqlConversionFailure(..)
-                | Sql::InvalidColumnType(..)
-                | Sql::IntegralValueOutOfRange(..) => Error::Corrupt(e.to_string()),
-                _ => Error::Sqlite(e),
-            },
+            Fault::Other => {
+                if matches!(
+                    e,
+                    Sql::FromSqlConversionFailure(..)
+                        | Sql::InvalidColumnType(..)
+                        | Sql::IntegralValueOutOfRange(..)
+                ) {
+                    Error::Corrupt(e.to_string())
+                } else {
+                    Error::Sqlite(e)
+                }
+            }
         }
     }
 }
@@ -137,9 +143,10 @@ pub fn apply(
         }
         let before = rows::facts(tx, job)?;
         let mut after = before.clone();
-        let episode = match &event {
-            Event::Told { episode, .. } => episode.as_ref().map(|e| (e.id.clone(), e.order_no)),
-            _ => None,
+        let episode = if let Event::Told { episode, .. } = &event {
+            episode.as_ref().map(|e| (e.id.clone(), e.order_no))
+        } else {
+            None
         };
         let now = Now::take();
         let reply = rules::decide(&mut after, &mut others, event, now).map_err(Error::Refused)?;

@@ -1,3 +1,15 @@
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::integer_division,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    reason = "translates JSON test cases into pure reckoning calls; no service state, IO or waits"
+)]
 mod args;
 mod figures;
 mod phrases;

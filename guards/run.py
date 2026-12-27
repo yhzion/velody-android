@@ -83,7 +83,11 @@ def threads() -> tuple[int, str]:
     return _run([sys.executable, "guards/threads.py"])
 
 
-CHECKS = {f.__name__: f for f in (rules, ruff, types, scripts, ledger, release, services, threads)}
+def rust() -> tuple[int, str]:
+    return _run([sys.executable, "guards/rust.py"])
+
+
+CHECKS = {f.__name__: f for f in (rules, ruff, types, scripts, ledger, release, services, threads, rust)}
 
 
 def timed(name: str) -> tuple[str, float, int, str]:

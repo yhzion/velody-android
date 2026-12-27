@@ -3,9 +3,9 @@ use serde_json::{Map, Value, json};
 
 /// Why a call cannot be asked through the door: an argument no typed
 /// Rust caller could pass.
-pub struct NotAsked(pub String);
+pub(crate) struct NotAsked(pub String);
 
-pub enum Answer {
+pub(crate) enum Answer {
     Got(Value),
     /// What came back, and the arguments that a caller sees changed afterwards: by their place, an object
     /// with all its fields (`{"0": {...}}` is the object a method was called on).
@@ -21,7 +21,7 @@ pub enum Answer {
 }
 
 impl Answer {
-    pub fn into_json(self) -> Value {
+    pub(crate) fn into_json(self) -> Value {
         match self {
             Answer::Got(value) => json!({"got": value}),
             Answer::After(value, after) => json!({"got": value, "after": after}),
@@ -35,20 +35,20 @@ impl Answer {
 
 /// The `args` and `kwargs` of one case line, with the defaults of the
 /// Python signature applied by the caller through `arg`.
-pub struct Args {
+pub(crate) struct Args {
     pub positional: Vec<Value>,
     pub named: Map<String, Value>,
 }
 
 impl Args {
-    pub fn from_line(line: &Value) -> Args {
+    pub(crate) fn from_line(line: &Value) -> Args {
         let args = line.get("args").and_then(Value::as_array).into_iter().flatten().map(plain).collect();
         let named = line.get("kwargs").and_then(Value::as_object).into_iter().flatten().map(|(k, v)| (k.clone(), plain(v))).collect();
         Args { positional: args, named }
     }
 
     /// The arguments as they stand in the line, for a part that tells an `$int` from a `$float`.
-    pub fn tagged(line: &Value) -> Args {
+    pub(crate) fn tagged(line: &Value) -> Args {
         let args = line.get("args").and_then(Value::as_array).cloned().unwrap_or_default();
         let named = line.get("kwargs").and_then(Value::as_object).cloned().unwrap_or_default();
         Args { positional: args, named }
@@ -56,7 +56,7 @@ impl Args {
 
     /// The argument as the Rust type it has; `default` when the case omits it.
     #[allow(dead_code, reason = "the first part with objects of its own takes this away")]
-    pub fn read<T: DeserializeOwned>(&self, place: usize, name: &str, default: Option<T>) -> Result<T, NotAsked> {
+    pub(crate) fn read<T: DeserializeOwned>(&self, place: usize, name: &str, default: Option<T>) -> Result<T, NotAsked> {
         match self.arg(place, name, None) {
             Some(value) => serde_json::from_value(value.clone()).map_err(|wrong| NotAsked(format!("{name}: {wrong}"))),
             None => default.ok_or_else(|| NotAsked(format!("missing argument {name}"))),
@@ -65,7 +65,7 @@ impl Args {
 
     /// The argument by its place or its name; `default` when the case
     /// omits it. `None` when the case passes nothing at all.
-    pub fn arg<'a>(&'a self, place: usize, name: &str, default: Option<&'a Value>) -> Option<&'a Value> {
+    pub(crate) fn arg<'a>(&'a self, place: usize, name: &str, default: Option<&'a Value>) -> Option<&'a Value> {
         if let Some(value) = self.named.get(name) {
             return Some(value);
         }
@@ -75,14 +75,14 @@ impl Args {
         default
     }
 
-    pub fn text(&self, place: usize, name: &str) -> Result<String, NotAsked> {
+    pub(crate) fn text(&self, place: usize, name: &str) -> Result<String, NotAsked> {
         let value = self.arg(place, name, None).ok_or_else(|| NotAsked(format!("missing argument {name}")))?;
         match value {
             Value::String(text) => Ok(text.clone()),
             other => Err(NotAsked(format!("{name} is not a string: {other}"))),
         }
     }
-    pub fn integer(&self, place: usize, name: &str, default: Option<i64>) -> Result<i64, NotAsked> {
+    pub(crate) fn integer(&self, place: usize, name: &str, default: Option<i64>) -> Result<i64, NotAsked> {
         if self.named.contains_key(name) || place < self.positional.len() {
             let Some(value) = self.arg(place, name, None) else {
                 return Err(NotAsked(format!("missing argument {name}")));
@@ -98,19 +98,19 @@ impl Args {
         default.ok_or_else(|| NotAsked(format!("missing argument {name}")))
     }
 
-    pub fn number(&self, place: usize, name: &str) -> Result<f64, NotAsked> {
+    pub(crate) fn number(&self, place: usize, name: &str) -> Result<f64, NotAsked> {
         let value = self.arg(place, name, None).ok_or_else(|| NotAsked(format!("missing argument {name}")))?;
         match value {
             Value::Number(number) => number.as_f64().ok_or_else(|| NotAsked(format!("{name} is not a number: {value}"))),
             Value::Object(map) if map.len() == 1 => match map.get("$float") {
-                Some(Value::String(text)) => text.parse::<f64>().map_err(|_| NotAsked(format!("{name} is not a number: {value}"))),
+                Some(Value::String(text)) => text.parse::<f64>().map_err(|_error| NotAsked(format!("{name} is not a number: {value}"))),
                 _ => Err(NotAsked(format!("{name} is not a number: {value}"))),
             },
             other => Err(NotAsked(format!("{name} is not a number: {other}"))),
         }
     }
 
-    pub fn flag(&self, place: usize, name: &str, default: bool) -> Result<bool, NotAsked> {
+    pub(crate) fn flag(&self, place: usize, name: &str, default: bool) -> Result<bool, NotAsked> {
         let fallback = Value::Bool(default);
         let Some(value) = self.arg(place, name, Some(&fallback)) else {
             return Err(NotAsked(format!("missing argument {name}")));
@@ -121,7 +121,7 @@ impl Args {
         }
     }
 
-    pub fn texts(&self, place: usize, name: &str) -> Result<Vec<String>, NotAsked> {
+    pub(crate) fn texts(&self, place: usize, name: &str) -> Result<Vec<String>, NotAsked> {
         let value = self.arg(place, name, None).ok_or_else(|| NotAsked(format!("missing argument {name}")))?;
         match value {
             Value::Array(items) => items

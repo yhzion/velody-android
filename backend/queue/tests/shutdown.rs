@@ -69,7 +69,7 @@ async fn start_serve(
         runner,
     };
     let notify = Arc::clone(&shutdown);
-    let handle = tokio::spawn(async move {
+    let handle = velody_queue::sys::task(async move {
         let _dir = dir;
         let _storage = storage;
         serve(listener, state, notify, pre_auth_wait, drain_bound).await;
@@ -94,11 +94,7 @@ async fn request_running_at_shutdown_gets_stopping_answer() {
     let (mut client, port, handle, stopping, shutdown) =
         start_serve(Duration::from_secs(5), Duration::from_secs(10)).await;
     let body = b"z".repeat(100);
-    let t = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("time")
-        .as_secs()
-        .to_string();
+    let t = velody_queue::sys::now_secs().to_string();
     let nonce = "abcdef0123456789abcdef0123456789";
     let key = derive_key(TOKEN);
     let sig = hex_encode(&compute_signature(

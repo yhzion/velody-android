@@ -1,0 +1,60 @@
+# Forbidden calls and test allowances for every Rust workspace of Velody.
+# One text; guards/rust.py refuses a workspace whose clippy.toml differs.
+# Every reason names the failure that taught it and the one function to use instead.
+
+# Tests may panic with a message on a broken fixture; production code may not.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-print-in-tests = true
+allow-dbg-in-tests = true
+
+disallowed-methods = [
+  # Q4#1/#2: a child that was dropped or not waited for left a unit or rex behind and
+  # nobody heard it fail; one guarded wrapper starts it, holds it and waits.
+  { path = "std::process::Command::spawn", reason = "Q4: a started child must be held and waited for; use sys::spawn", replacement = "sys::spawn" },
+  { path = "std::process::Command::output", reason = "Q2: an unbounded wait for a child held the request; use sys::output", replacement = "sys::output" },
+  { path = "std::process::Command::status", reason = "Q2: an unbounded wait for a child held the request; use sys::status", replacement = "sys::status" },
+  { path = "tokio::process::Command::spawn", reason = "Q4: a started child must be held and waited for; use sys::tokio_spawn", replacement = "sys::tokio_spawn" },
+  { path = "tokio::process::Command::output", reason = "Q5: an unbounded wait for systemctl held shutdown; use sys::tokio_output", replacement = "sys::tokio_output" },
+  { path = "tokio::process::Command::status", reason = "Q2: an unbounded wait for systemd-run held the pass; use sys::tokio_status", replacement = "sys::tokio_status" },
+  # Q10: the upkeep thread died of a panic and nobody heard; every thread is held and its
+  # death logged, and every task is held or awaited.
+  { path = "std::thread::spawn", reason = "Q10: a detached thread that died was unheard; use sys::thread", replacement = "sys::thread" },
+  { path = "std::thread::Builder::spawn", reason = "Q10: a detached named thread that died was unheard; use sys::thread_named", replacement = "sys::thread_named" },
+  { path = "tokio::spawn", reason = "Q2/Q5: a task that nobody holds vanishes while it runs; use sys::task", replacement = "sys::task" },
+  { path = "tokio::task::spawn_blocking", reason = "Q2/Q5: a blocking task dropped without awaiting dies unheard; use sys::blocking", replacement = "sys::blocking" },
+  # Q2#1: an unbounded queue grew with every event that waited; bound it.
+  { path = "std::sync::mpsc::channel", reason = "Q2: std mpsc::channel is unbounded; use std::sync::mpsc::sync_channel", replacement = "std::sync::mpsc::sync_channel" },
+  { path = "tokio::sync::mpsc::unbounded_channel", reason = "Q2: an unbounded queue pinned memory without end; use tokio::sync::mpsc::channel", replacement = "tokio::sync::mpsc::channel" },
+  # Q2#4/#5, Q10: a write or rename that has to survive goes through one function with fsync.
+  { path = "std::fs::write", reason = "Q2#4/Q10: a write without fsync vanished on power loss; use sys::write_file", replacement = "sys::write_file" },
+  { path = "std::fs::rename", reason = "Q2#4/Q10: a rename without an fsync of the folder was lost; use sys::rename_file", replacement = "sys::rename_file" },
+  # Q2#21/Q2#14: the settable wall clock outside the program clock, and lenient env reads.
+  { path = "std::time::SystemTime::now", reason = "Q2#21: a deadline read the settable wall clock; use sys::now_secs only for signed time", replacement = "sys::now_secs" },
+  { path = "std::env::var", reason = "Q2#14: env::var collapsed NotUnicode into a default; use sys::env_var", replacement = "sys::env_var" },
+  # Q2/Q3/Q4: every SQLite open goes through the one function that records flags and path.
+  { path = "rusqlite::Connection::open", reason = "Q2#4: an unguarded open skipped the header and flags checks; use db::connect", replacement = "db::connect" },
+  { path = "rusqlite::Connection::open_with_flags", reason = "Q2#4: an unguarded open skipped the header and flags checks; use db::connect", replacement = "db::connect" },
+  { path = "rusqlite::Connection::open_in_memory", reason = "Q2#4: tests and tools open through one function; use db::connect", replacement = "db::connect" },
+  { path = "rusqlite::Connection::open_in_memory_with_flags", reason = "Q2#4: tests and tools open through one function; use db::connect", replacement = "db::connect" },
+  # Q2/Q5: sleeping on a runtime or scheduler thread holds up everything behind it.
+  { path = "std::thread::sleep", reason = "Q5: a blocking sleep on a worker held up the service; use sys::sleep (or tokio::time::sleep)", replacement = "sys::sleep" },
+  # Q2#2: process::exit skips cleanup and its code is easy to get wrong; one sys::exit does it.
+  { path = "std::process::exit", reason = "Q2#2: process::exit skips cleanup and returns an easy-to-miss code; use sys::exit", replacement = "sys::exit" },
+]
+
+disallowed-types = [
+  # Q2#1/Q2#19: an unbounded channel's Sender is the shape of a queue without a bound.
+  { path = "std::sync::mpsc::Sender", reason = "Q2: an unbounded std channel has no bound; use std::sync::mpsc::SyncSender", replacement = "std::sync::mpsc::SyncSender" },
+  { path = "tokio::sync::mpsc::UnboundedSender", reason = "Q2: an unbounded tokio channel has no bound; use tokio::sync::mpsc::Sender", replacement = "tokio::sync::mpsc::Sender" },
+  { path = "tokio::sync::mpsc::UnboundedReceiver", reason = "Q2: an unbounded tokio channel has no bound; use tokio::sync::mpsc::Receiver", replacement = "tokio::sync::mpsc::Receiver" },
+]
+
+disallowed-macros = [
+  # Q2#19: eprintln! panicked on EPIPE or a full disk and killed the service (exit 101).
+  { path = "std::eprintln", reason = "Q2#19: a failed stderr write panicked and killed the service; use sys::report", replacement = "sys::report" },
+  # stdout is the protocol of a tool, not a log; write it through one checked function.
+  { path = "std::println", reason = "Q5: println! panicked on a closed stdout and mixed logs into protocol output; use sys::stdout_line", replacement = "sys::stdout_line" },
+]

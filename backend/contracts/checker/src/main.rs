@@ -103,21 +103,23 @@ fn first_reason(mut errors: Vec<jsonschema::ValidationError>) -> String {
         };
         (prio(a), a.instance_path().to_string(), a.to_string()).cmp(&(prio(b), b.instance_path().to_string(), b.to_string()))
     });
-    let e = &errors[0];
-    match e.kind() {
-        ValidationErrorKind::Required { property } => format!("{}/{}", e.instance_path(), esc(property.as_str().unwrap_or(""))),
-        ValidationErrorKind::AdditionalProperties { unexpected } | ValidationErrorKind::UnevaluatedProperties { unexpected } => {
-            let mut names: Vec<&str> = unexpected.iter().map(|x| x.as_str()).collect();
-            names.sort();
-            format!("{}/{}", e.instance_path(), esc(names.first().copied().unwrap_or("")))
-        }
-        _ => {
-            let p = e.instance_path().to_string();
-            if p.is_empty() {
-                "/type".into()
-            } else {
-                p
-            }
+    let Some(e) = errors.first() else {
+        return "several shapes accept it".into();
+    };
+    if let ValidationErrorKind::Required { property } = e.kind() {
+        format!("{}/{}", e.instance_path(), esc(property.as_str().unwrap_or("")))
+    } else if let ValidationErrorKind::AdditionalProperties { unexpected } | ValidationErrorKind::UnevaluatedProperties { unexpected } =
+        e.kind()
+    {
+        let mut names: Vec<&str> = unexpected.iter().map(|x| x.as_str()).collect();
+        names.sort();
+        format!("{}/{}", e.instance_path(), esc(names.first().copied().unwrap_or("")))
+    } else {
+        let p = e.instance_path().to_string();
+        if p.is_empty() {
+            "/type".into()
+        } else {
+            p
         }
     }
 }
@@ -166,19 +168,19 @@ fn diff(a: &Value, b: &Value, path: &str, out: &mut Vec<String>) {
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => {
             for k in x.keys().chain(y.keys()).collect::<BTreeSet<_>>() {
-                if !x.contains_key(k) || !y.contains_key(k) {
-                    out.push(format!("{path}/{}", esc(k)));
+                if let (Some(vx), Some(vy)) = (x.get(k), y.get(k)) {
+                    diff(vx, vy, &format!("{path}/{}", esc(k)), out);
                 } else {
-                    diff(&x[k], &y[k], &format!("{path}/{}", esc(k)), out);
+                    out.push(format!("{path}/{}", esc(k)));
                 }
             }
         }
         (Value::Array(x), Value::Array(y)) => {
             for i in 0..x.len().max(y.len()) {
-                if i >= x.len() || i >= y.len() {
-                    out.push(format!("{path}/{i}"));
+                if let (Some(vx), Some(vy)) = (x.get(i), y.get(i)) {
+                    diff(vx, vy, &format!("{path}/{i}"), out);
                 } else {
-                    diff(&x[i], &y[i], &format!("{path}/{i}"), out);
+                    out.push(format!("{path}/{i}"));
                 }
             }
         }
@@ -195,7 +197,7 @@ fn classify(fname: &str) -> Option<(&'static str, &str, &'static str)> {
     for (sep, kind) in [("-invalid-", "invalid"), ("-valid-", "valid")] {
         if let Some(i) = stem.find(sep) {
             let (name, rest) = stem.split_at(i);
-            return if !name.is_empty() && !rest[sep.len()..].is_empty() { Some((kind, name, fmt)) } else { None };
+            return if !name.is_empty() && rest.strip_prefix(sep).is_some_and(|r| !r.is_empty()) { Some((kind, name, fmt)) } else { None };
         }
     }
     match stem.strip_suffix("-valid") {
@@ -215,12 +217,16 @@ fn frame_size(binary: Option<&Value>) -> Option<u64> {
     }
     let bits: u64 = digits.parse().ok()?;
     let channels = binary?.as_object()?.get("channels")?.as_u64()?;
-    (bits > 0 && bits.is_multiple_of(8)).then_some(bits / 8).and_then(|b| b.checked_mul(channels)).filter(|size| *size > 0)
+    if bits == 0 || !bits.is_multiple_of(8) {
+        return None;
+    }
+    bits.checked_div(8)?.checked_mul(channels).filter(|size| *size > 0)
 }
 /// A frame of a whole number of samples is ok, a partial one in a -invalid slot is refused, anything else fails.
 fn frame_row(path: String, data: &[u8], size: u64, kind: &str) -> Row {
     let why = || format!("frame of {} bytes, {size} bytes per sample", data.len());
-    match ((data.len() as u64).is_multiple_of(size), kind == "valid") {
+    let length = u64::try_from(data.len()).unwrap_or(u64::MAX);
+    match (length.is_multiple_of(size), kind == "valid") {
         (true, true) => ("ok", path, vec![]),
         (false, false) => ("refused", path, vec![why()]),
         _ => ("FAIL", path, vec![why()]),
@@ -259,7 +265,7 @@ fn check_examples(rows: &mut Vec<Row>, erel: &str, exdir: &Path, schema: &Value,
         .collect();
     for (i, f) in files.iter().enumerate() {
         let path = format!("{erel}/{}", f.name);
-        let Some((kind, name, fmt)) = named[i] else {
+        let Some(Some((kind, name, fmt))) = named.get(i).copied() else {
             let why = if f.name.is_ascii() { "unknown example name" } else { "file name is not ASCII" };
             rows.push(("FAIL", path, vec![why.into()]));
             continue;
@@ -272,10 +278,14 @@ fn check_examples(rows: &mut Vec<Row>, erel: &str, exdir: &Path, schema: &Value,
             }
             continue;
         }
-        let v = match &reads[i] {
-            Ok(v) => v,
-            Err(why) => {
+        let v = match reads.get(i) {
+            Some(Ok(v)) => v,
+            Some(Err(why)) => {
                 rows.push(("FAIL", path, vec![why.clone()]));
+                continue;
+            }
+            None => {
+                rows.push(("FAIL", path, vec!["missing example read".into()]));
                 continue;
             }
         };
@@ -330,7 +340,8 @@ fn edit_row(erel: &str, path: String, name: &str, v: &Value, validator: &Validat
         return ("FAIL", path, vec![format!("no valid example for {name}")]);
     };
     if n == 1 {
-        ("refused", path, vec![format!("one edit from {vp}: {}", paths[0])])
+        let first = paths.first().map(String::as_str).unwrap_or("");
+        ("refused", path, vec![format!("one edit from {vp}: {first}")])
     } else {
         ("FAIL", path, vec![format!("{n} edits from {vp}: {}", paths.join(", "))])
     }
@@ -381,20 +392,37 @@ fn run(args: &[String]) -> Vec<Row> {
         Some(other) => vec![("FAIL", "checker".into(), vec![format!("unknown mode {other}")])],
     }
 }
+fn emit(out: &mut impl std::io::Write, text: &str) -> std::io::Result<()> {
+    writeln!(out, "{text}")
+}
+
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut rows = run(&args);
     rows.sort_by(|a, b| (&a.1, a.0).cmp(&(&b.1, b.0)));
+    let mut out = std::io::stdout().lock();
+    let mut failed_write = false;
     for (status, path, reasons) in &rows {
-        println!("{status} {path}");
+        if emit(&mut out, &format!("{status} {path}")).is_err() {
+            failed_write = true;
+            break;
+        }
         for r in reasons {
-            println!("  {r}");
+            if emit(&mut out, &format!("  {r}")).is_err() {
+                failed_write = true;
+                break;
+            }
         }
     }
     let count = |status: &str| rows.iter().filter(|r| r.0 == status).count();
-    println!("{} ok, {} refused, {} failed", count("ok"), count("refused"), count("FAIL"));
-    if count("FAIL") > 0 {
-        std::process::ExitCode::from(1)
+    if !failed_write {
+        let summary = format!("{} ok, {} refused, {} failed", count("ok"), count("refused"), count("FAIL"));
+        if emit(&mut out, &summary).is_err() {
+            failed_write = true;
+        }
+    }
+    if failed_write || count("FAIL") > 0 {
+        std::process::ExitCode::from(if failed_write { 2 } else { 1 })
     } else {
         std::process::ExitCode::SUCCESS
     }

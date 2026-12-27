@@ -1,7 +1,20 @@
 //! Shapes, points as complex numbers, stateless geometry, and the `Value`
 //! type the language works with.
 
-#![allow(clippy::arithmetic_side_effects, clippy::collapsible_if, clippy::indexing_slicing, clippy::should_implement_trait)]
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::integer_division,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::collapsible_if,
+    clippy::should_implement_trait,
+    reason = "pure reckoning over figure coordinates and canvas indices; bounds come from the parsed figure and the byte-for-byte parity tests"
+)]
 
 use super::fmt;
 use std::cell::RefCell;
@@ -477,7 +490,7 @@ pub fn py_int(x: &Value) -> R<i128> {
 
 /// Python `float(x)` for the shapes `do_cell` can meet.
 pub fn py_float_of_str(s: &str) -> R<f64> {
-    s.parse::<f64>().map_err(|_| other("ValueError"))
+    s.parse::<f64>().map_err(|_error| other("ValueError"))
 }
 
 /// `math.isclose` with the language tolerances, on numbers.

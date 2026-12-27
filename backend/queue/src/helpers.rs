@@ -35,8 +35,9 @@ pub fn make_dir(path: &Path) -> io::Result<()> {
 /// Opens the file at `path` itself for reading. A link is an error. `None`: what is there
 /// is no regular file, and it is not opened (a FIFO would hold the reader).
 pub(crate) fn open_record(path: &Path) -> io::Result<Option<File>> {
-    let kind = fs::symlink_metadata(path)?.file_type();
-    if !kind.is_file() && !kind.is_symlink() {
+    let meta = fs::symlink_metadata(path)?;
+    let kind = meta.file_type();
+    if !meta.is_file() && !kind.is_symlink() {
         return Ok(None);
     }
     let mut options = OpenOptions::new();
@@ -97,7 +98,7 @@ fn say(message: &[u8]) {
     if let Ok(socket) = UnixDatagram::unbound()
         && socket.set_nonblocking(true).is_ok()
     {
-        let _ = socket.send_to(message, PathBuf::from(runtime).join(SOCKET));
+        drop(socket.send_to(message, PathBuf::from(runtime).join(SOCKET)));
     }
 }
 
@@ -118,16 +119,17 @@ fn exit_record(folder: &Path, invocation: &str) -> io::Result<()> {
     };
     let mut held = Vec::new();
     // One byte more than ours tells a longer claim from it.
-    claim
-        .take(invocation.len() as u64 + 1)
-        .read_to_end(&mut held)?;
+    let bound = u64::try_from(invocation.len())
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    claim.take(bound).read_to_end(&mut held)?;
     if held != invocation.as_bytes() {
         return Ok(());
     }
     if fs::symlink_metadata(folder.join("exit.json")).is_ok_and(|md| md.is_file()) {
         return Ok(());
     }
-    let field = |name: &str| serde_json::to_string(&env::var(name).ok());
+    let field = |name: &str| serde_json::to_string(&crate::sys::env_var(name).ok());
     // Spelled as Python's `json.dumps` spells it: one text for a record, whoever writes it.
     let record = format!(
         r#"{{"result": {}, "code": {}, "status": {}}}"#,
@@ -149,12 +151,14 @@ pub fn run(mode: &str, folder: &Path) -> i32 {
     let faults = match TestConfig::from_env() {
         Ok(config) => config.unwrap_or_default().helper_faults,
         Err(e) => {
-            eprintln!("{e}");
+            crate::sys::report(format_args!("{e}"));
             return e.exit_code();
         }
     };
-    let Ok(invocation) = env::var("INVOCATION_ID") else {
-        eprintln!("no INVOCATION_ID: a helper runs inside a unit");
+    let Ok(invocation) = crate::sys::env_var("INVOCATION_ID") else {
+        crate::sys::report(format_args!(
+            "no INVOCATION_ID: a helper runs inside a unit"
+        ));
         return 1;
     };
     let full = || Err(io::Error::from_raw_os_error(ENOSPC));
@@ -167,7 +171,7 @@ pub fn run(mode: &str, folder: &Path) -> i32 {
         if let Some(delay) = faults.exit_record_delay
             && let Ok(delay) = std::time::Duration::try_from_secs_f64(delay)
         {
-            std::thread::sleep(delay);
+            crate::sys::sleep(delay);
         }
         match faults.exit_record.as_deref() {
             Some("enospc") => full(),
@@ -181,7 +185,7 @@ pub fn run(mode: &str, folder: &Path) -> i32 {
             if e.raw_os_error() == Some(ENOSPC) {
                 say(b"disk_full");
             }
-            eprintln!("{mode}: {e}");
+            crate::sys::report(format_args!("{mode}: {e}"));
             1
         }
     }
@@ -218,7 +222,7 @@ mod tests {
         let path = folder.to_path_buf();
         let another = test_folder("unwind");
         assert_ne!(path, another.as_ref());
-        fs::write(folder.join("record"), "made up").unwrap();
+        crate::sys::write_file(folder.join("record"), "made up").unwrap();
         fs::set_permissions(&folder, Permissions::from_mode(0o500)).unwrap();
         let failed = std::panic::catch_unwind(move || {
             let _folder = folder;
@@ -271,7 +275,7 @@ mod tests {
         );
         exit_record(&folder, "inv-a").unwrap();
         assert!(read(&folder, "exit.json").starts_with(r#"{"result": "#));
-        fs::write(folder.join("exit.json"), "first").unwrap();
+        crate::sys::write_file(folder.join("exit.json"), "first").unwrap();
         exit_record(&folder, "inv-a").unwrap();
         assert_eq!(read(&folder, "exit.json"), "first");
     }
@@ -283,7 +287,7 @@ mod tests {
         fs::create_dir(&claim_path).unwrap();
         assert!(exit_record(&folder, "inv-a").is_err(), "no regular file");
         fs::remove_dir(&claim_path).unwrap();
-        fs::write(folder.join("held"), "inv-a").unwrap();
+        crate::sys::write_file(folder.join("held"), "inv-a").unwrap();
         symlink(folder.join("held"), &claim_path).unwrap();
         assert!(exit_record(&folder, "inv-a").is_err(), "a link");
         fs::remove_file(&claim_path).unwrap();

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{OptionalExtension, TransactionBehavior};
 use tracing::{error, warn};
 
 use crate::backup;
@@ -63,11 +63,13 @@ fn is_terminal(state: &str) -> bool {
 pub(crate) fn upkeep(run: Arc<Runner>) {
     let times = run.settings.times.clone();
     let mut next_backup = Instant::now();
-    let mut next_sweep = Instant::now() + times.sweep_every;
+    let mut next_sweep = Instant::now()
+        .checked_add(times.sweep_every)
+        .unwrap_or_else(Instant::now);
     let mut checkpoint_due = false;
     while !run.stopping() {
         if paused(&run) {
-            std::thread::sleep(Duration::from_millis(200));
+            crate::sys::sleep(Duration::from_millis(200));
             continue;
         }
         let now = Instant::now();
@@ -80,7 +82,9 @@ pub(crate) fn upkeep(run: Arc<Runner>) {
             {
                 error!("the daily backup failed, the next check tries again: {e}");
             }
-            next_backup = Instant::now() + times.backup_check;
+            next_backup = Instant::now()
+                .checked_add(times.backup_check)
+                .unwrap_or_else(Instant::now);
         }
         if now >= next_sweep {
             sweep(&run);
@@ -98,14 +102,16 @@ pub(crate) fn upkeep(run: Arc<Runner>) {
                     ),
                 }
             }
-            next_sweep = Instant::now() + times.sweep_every;
+            next_sweep = Instant::now()
+                .checked_add(times.sweep_every)
+                .unwrap_or_else(Instant::now);
         }
         let wake = next_backup.min(next_sweep);
         let wait = wake
             .saturating_duration_since(Instant::now())
             .min(Duration::from_millis(200));
         if !wait.is_zero() {
-            std::thread::sleep(wait);
+            crate::sys::sleep(wait);
         }
     }
 }
@@ -199,9 +205,9 @@ fn prune_batches(run: &Runner) -> (bool, usize) {
                     })
                     .optional()?;
                 let prior = match prior {
-                    Some(text) => text
-                        .parse::<i64>()
-                        .map_err(|_| Error::Corrupt("meta.gap_seq is no number".into()))?,
+                    Some(text) => text.parse::<i64>().map_err(|error| {
+                        Error::Corrupt(format!("meta.gap_seq is no number: {error}"))
+                    })?,
                     None => 0,
                 };
                 if top > prior {
@@ -218,11 +224,15 @@ fn prune_batches(run: &Runner) -> (bool, usize) {
         match answer {
             Ok(true) => {
                 deleted = true;
-                batches += 1;
-                if batches.is_multiple_of(10) && !run.stopping() && !run.degraded() {
-                    let _ = passive_checkpoint(run);
+                batches = batches.saturating_add(1);
+                if batches.is_multiple_of(10)
+                    && !run.stopping()
+                    && !run.degraded()
+                    && let Err(error) = passive_checkpoint(run)
+                {
+                    warn!("the passive checkpoint failed: {error}");
                 }
-                std::thread::sleep(Duration::from_millis(1));
+                crate::sys::sleep(Duration::from_millis(1));
             }
             Ok(false) => break,
             Err(Error::Refused("stopping") | Error::Degraded(_)) => break,
@@ -247,13 +257,14 @@ fn prune(run: &Runner) -> bool {
 /// writer lock and never waiting.
 fn passive_checkpoint(run: &Runner) -> Result<bool, String> {
     let db_path = run.db_path();
-    if !fs::symlink_metadata(db_path).is_ok_and(|m| m.file_type().is_file()) {
+    if !fs::symlink_metadata(db_path).is_ok_and(|m| m.is_file()) {
         return Err("database path is not a regular file".into());
     }
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let conn = crate::db::connect_default(db_path).map_err(|e| e.to_string())?;
     conn.busy_timeout(Duration::ZERO)
         .map_err(|e| e.to_string())?;
-    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .map_err(|e| e.to_string())?;
     conn.execute_batch("PRAGMA secure_delete = ON;")
         .map_err(|e| e.to_string())?;
     let (busy, _, _): (i64, i64, i64) = conn
@@ -273,13 +284,14 @@ fn checkpoint(run: &Runner) -> Result<bool, String> {
         return Err("the database is stopping or degraded".into());
     }
     let db_path = run.db_path();
-    if !fs::symlink_metadata(db_path).is_ok_and(|m| m.file_type().is_file()) {
+    if !fs::symlink_metadata(db_path).is_ok_and(|m| m.is_file()) {
         return Err("database path is not a regular file".into());
     }
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let conn = crate::db::connect_default(db_path).map_err(|e| e.to_string())?;
     conn.busy_timeout(Duration::ZERO)
         .map_err(|e| e.to_string())?;
-    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .map_err(|e| e.to_string())?;
     conn.execute_batch("PRAGMA secure_delete = ON;")
         .map_err(|e| e.to_string())?;
     if run.stopping() || run.degraded() || run.degrades() != degrades {
@@ -580,7 +592,7 @@ mod tests {
         let folder = crate::helpers::test_folder("keep-link");
         let target = folder.join("target");
         fs::create_dir(&target).unwrap();
-        fs::write(target.join("keep"), "made up").unwrap();
+        crate::sys::write_file(target.join("keep"), "made up").unwrap();
         let tree = folder.join("tree");
         fs::create_dir_all(tree.join("inside")).unwrap();
         std::os::unix::fs::symlink(&target, tree.join("link")).unwrap();

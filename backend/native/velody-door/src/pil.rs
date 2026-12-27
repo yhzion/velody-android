@@ -1,5 +1,9 @@
 //! `pil.*` door: JSON cases in, `Picture` work in `velody-pil`, JSON out.
-#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "translates pixel test cases into pure reckoning; no service state, IO or waits"
+)]
 
 use crate::args::{Answer, Args, NotAsked};
 use serde_json::{Value, json};
@@ -61,7 +65,7 @@ fn as_picture(value: &Value) -> Result<Picture, NotAsked> {
     let height = size.get(1).and_then(Value::as_u64).ok_or_else(|| NotAsked("picture height".to_owned()))? as u32;
     let data = value.get("data").and_then(Value::as_str).ok_or_else(|| NotAsked("picture has no data".to_owned()))?;
     let data = b64_decode(data)?;
-    Picture::new(mode, width, height, data).map_err(|_| NotAsked("picture data length".to_owned()))
+    Picture::new(mode, width, height, data).map_err(|_error| NotAsked("picture data length".to_owned()))
 }
 
 fn pic_arg(args: &Args, place: usize) -> Result<Picture, NotAsked> {
@@ -127,7 +131,7 @@ fn got_pic(value: Result<Picture, velody_pil::PilError>) -> Answer {
     }
 }
 
-pub fn call(name: &str, args: &Args) -> Answer {
+pub(crate) fn call(name: &str, args: &Args) -> Answer {
     match name {
         "resize" => {
             let Ok(pic) = pic_arg(args, 0) else { return Answer::NotAsked("resize picture".to_owned()) };

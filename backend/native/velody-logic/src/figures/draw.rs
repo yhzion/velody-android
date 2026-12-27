@@ -1,6 +1,19 @@
 //! On paper: `Paper`, `_plane`, `_boxes`, `_row`, `_bars`, and `draw`.
 
-#![allow(clippy::arithmetic_side_effects, clippy::collapsible_if, clippy::indexing_slicing, clippy::type_complexity)]
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::integer_division,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    clippy::collapsible_if,
+    clippy::type_complexity,
+    reason = "pure reckoning over figure coordinates and canvas indices; bounds come from the parsed figure and the byte-for-byte parity tests"
+)]
 
 use super::figure::Figure;
 use super::fmt;

@@ -46,21 +46,31 @@ fn check_key(headers: &HeaderMap) -> Reply<&str> {
 
 fn day(text: &str) -> bool {
     let b = text.as_bytes();
-    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+    if b.len() != 10 || b.get(4) != Some(&b'-') || b.get(7) != Some(&b'-') {
         return false;
     }
-    let number = |part: &[u8]| {
-        part.iter().try_fold(0u32, |n, c| {
-            c.is_ascii_digit().then(|| n * 10 + u32::from(*c - b'0'))
-        })
+    let number = |part: &[u8]| -> Option<u32> {
+        let mut value = 0u32;
+        for &c in part {
+            if !c.is_ascii_digit() {
+                return None;
+            }
+            value = value
+                .checked_mul(10)?
+                .checked_add(u32::from(c.checked_sub(b'0')?))?;
+        }
+        Some(value)
     };
-    let (Some(year), Some(month), Some(day)) = (number(&b[..4]), number(&b[5..7]), number(&b[8..]))
-    else {
+    let (Some(year), Some(month), Some(day)) = (
+        b.get(..4).and_then(number),
+        b.get(5..7).and_then(number),
+        b.get(8..).and_then(number),
+    ) else {
         return false;
     };
     let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
     let last = match month {
-        2 => 28 + u32::from(leap),
+        2 => 28u32.saturating_add(u32::from(leap)),
         4 | 6 | 9 | 11 => 30,
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         _ => 0,
@@ -83,7 +93,7 @@ fn bad_field(value: &Value) -> &'static str {
             return name;
         }
     }
-    if !value["gpu"].is_i64() {
+    if !map.get("gpu").is_some_and(Value::is_i64) {
         return "gpu";
     }
     if map
@@ -92,7 +102,10 @@ fn bad_field(value: &Value) -> &'static str {
     {
         return "replaces";
     }
-    let Some(req) = value["request"].as_object() else {
+    let Some(request) = map.get("request") else {
+        return "request";
+    };
+    let Some(req) = request.as_object() else {
         return "request";
     };
     if req
@@ -101,7 +114,9 @@ fn bad_field(value: &Value) -> &'static str {
     {
         return "request";
     }
-    if !value["request"]["since"].is_string() || !value["request"]["until"].is_string() {
+    if !req.get("since").is_some_and(Value::is_string)
+        || !req.get("until").is_some_and(Value::is_string)
+    {
         return "period";
     }
     for name in ["about", "label"] {
@@ -113,11 +128,13 @@ fn bad_field(value: &Value) -> &'static str {
 }
 
 fn check_order(body: &[u8], value: &Value) -> Reply<()> {
-    if !value.is_object() || !value["request"].is_object() {
+    if !value.is_object() || !value.get("request").is_some_and(Value::is_object) {
         return Err(Failure::invalid(bad_field(value)));
     }
-    let order: Order =
-        serde_json::from_slice(body).map_err(|_| Failure::invalid(bad_field(value)))?;
+    let order: Order = serde_json::from_slice(body).map_err(|error| {
+        tracing::debug!("order does not read: {error}");
+        Failure::invalid(bad_field(value))
+    })?;
     let req = &order.request;
     let invalid = if order.kind != "podcast" {
         "kind"
@@ -145,7 +162,7 @@ fn secret_in(value: &Value) -> bool {
         Value::String(text) => secret(text),
         Value::Array(list) => list.iter().any(secret_in),
         Value::Object(map) => map.iter().any(|(k, v)| secret(k) || secret_in(v)),
-        _ => false,
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
     }
 }
 
@@ -154,7 +171,8 @@ fn secret(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let tail_has = |prefix, n, class: fn(u8) -> bool| {
         text.match_indices(prefix).any(|(i, p): (usize, &str)| {
-            text[i + p.len()..]
+            text.get(i.saturating_add(p.len())..)
+                .unwrap_or("")
                 .bytes()
                 .take_while(|b| class(*b))
                 .take(n)
@@ -165,16 +183,19 @@ fn secret(text: &str) -> bool {
     if tail_has("sk-", 4, |b| {
         b.is_ascii_alphanumeric() || b"_-".contains(&b)
     }) || tail_has("ghp_", 4, |b| b.is_ascii_alphanumeric())
-        || text
-            .match_indices("비밀")
-            .any(|(i, p)| text[i + p.len()..].trim_start().starts_with("번호"))
+        || text.match_indices("비밀").any(|(i, p)| {
+            text.get(i.saturating_add(p.len())..)
+                .unwrap_or("")
+                .trim_start()
+                .starts_with("번호")
+        })
     {
         return true;
     }
     let mut start = true;
     for (i, c) in text.char_indices() {
         if start && word(c) {
-            let (raw, folded) = (&text[i..], &lower[i..]);
+            let (raw, folded) = (text.get(i..).unwrap_or(""), lower.get(i..).unwrap_or(""));
             let has = |s: Option<&str>, n, class: fn(u8) -> bool| {
                 s.is_some_and(|s| s.bytes().take(n).filter(|b| class(*b)).count() == n)
             };
@@ -223,7 +244,10 @@ struct Accepted {
 
 pub(super) fn post(app: &AppState, headers: &HeaderMap, body: &[u8]) -> Reply {
     let value: Value =
-        serde_json::from_slice(if body.is_empty() { b"{}" } else { body }).map_err(|_| BAD_JSON)?;
+        serde_json::from_slice(if body.is_empty() { b"{}" } else { body }).map_err(|error| {
+            tracing::debug!("order body is not JSON: {error}");
+            BAD_JSON
+        })?;
     let key = check_key(headers)?;
     check_order(body, &value)?;
     let submission = Submission::read(&value);

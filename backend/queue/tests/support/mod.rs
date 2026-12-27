@@ -1,5 +1,5 @@
 use std::fs::{self, DirBuilder, Permissions};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::ops::Deref;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -55,7 +55,10 @@ impl Drop for TestDir {
         {
             let path = &self.0;
             if std::thread::panicking() {
-                eprintln!("remove test directory {path:?}: {e}");
+                drop(writeln!(
+                    std::io::stderr(),
+                    "remove test directory {path:?}: {e}"
+                ));
             } else {
                 panic!("remove test directory {path:?}: {e}");
             }

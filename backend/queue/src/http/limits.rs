@@ -21,14 +21,15 @@ const BODY_TIMEOUT: Failure = Failure::new(408, "body_timeout", "request body to
 
 pub(crate) fn headers(parts: &Parts, target: &str) -> Reply<()> {
     // The parsed request line, fields and final CRLF, with canonical whitespace.
-    let bytes = parts.method.as_str().len()
-        + target.len()
-        + "  HTTP/1.1\r\n\r\n".len()
-        + parts
-            .headers
-            .iter()
-            .map(|(name, value)| name.as_str().len() + value.len() + 4)
-            .sum::<usize>();
+    let mut bytes = parts.method.as_str().len();
+    bytes = bytes.saturating_add(target.len());
+    bytes = bytes.saturating_add("  HTTP/1.1\r\n\r\n".len());
+    for (name, value) in &parts.headers {
+        bytes = bytes
+            .saturating_add(name.as_str().len())
+            .saturating_add(value.len())
+            .saturating_add(4);
+    }
     if bytes > MAX_HEADER_BYTES {
         return Err(HEAD_LARGE);
     }
@@ -36,18 +37,25 @@ pub(crate) fn headers(parts: &Parts, target: &str) -> Reply<()> {
 }
 
 pub(crate) async fn body(mut body: Body, first_deadline: Option<Instant>) -> Reply<Bytes> {
-    if body.size_hint().lower() > MAX_BODY_BYTES as u64 {
+    if body.size_hint().lower() > u64::try_from(MAX_BODY_BYTES).unwrap_or(u64::MAX) {
         return Err(BODY_LARGE);
     }
-    let until = first_deadline.unwrap_or_else(|| Instant::now() + BODY_WAIT);
+    let until = first_deadline.unwrap_or_else(|| {
+        Instant::now()
+            .checked_add(BODY_WAIT)
+            .unwrap_or_else(Instant::now)
+    });
     tokio::time::timeout_at(until, async move {
         let mut out = Vec::new();
         while let Some(frame) =
             std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)).await
         {
-            let frame = frame.map_err(|_| BAD_REQUEST)?;
+            let frame = frame.map_err(|error| {
+                tracing::debug!("body framing: {error}");
+                BAD_REQUEST
+            })?;
             if let Ok(data) = frame.into_data() {
-                if data.len() > MAX_BODY_BYTES - out.len() {
+                if data.len() > MAX_BODY_BYTES.saturating_sub(out.len()) {
                     return Err(BODY_LARGE);
                 }
                 out.extend_from_slice(&data);

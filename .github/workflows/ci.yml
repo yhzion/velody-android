@@ -100,7 +100,7 @@ jobs:
           set -euo pipefail
           cd backend/contracts/checker
           cargo fmt --check
-          cargo clippy --locked -- -D warnings
+          cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
           rm -rf target
           cargo run --locked --quiet -- examples > /tmp/examples-rust.txt
@@ -120,9 +120,20 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           start=$(date +%s)
           cargo fmt --check
-          cargo clippy --locked -- -D warnings
+          cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
           echo "Queue service took $(($(date +%s) - start))s"
+
+      - name: Song screen core, the Rust module
+        shell: bash
+        working-directory: backend/stage/core
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
 
   # Every past failure is put back and has to be stopped again: only where the guards themselves have changed, and on request.
   prove:

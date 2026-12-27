@@ -268,7 +268,7 @@ fn horizontal_pass(src: &Picture, out_w: usize, out_h: usize, offset: usize, coe
             start = end;
         }
         for h in hs {
-            h.join().map_err(|_| PilError::BadSize)??;
+            h.join().map_err(|_error| PilError::BadSize)??;
         }
         Ok::<(), PilError>(())
     })?;
@@ -299,7 +299,7 @@ fn vertical_pass(src: &Picture, out_w: usize, out_h: usize, coeffs: &Coeffs) -> 
             start = end;
         }
         for h in hs {
-            h.join().map_err(|_| PilError::BadSize)??;
+            h.join().map_err(|_error| PilError::BadSize)??;
         }
         Ok::<(), PilError>(())
     })?;

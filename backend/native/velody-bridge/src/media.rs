@@ -21,7 +21,7 @@ const CHUNK: usize = 64 * 1024;
 static MEDIA_IO: Semaphore = Semaphore::const_new(256);
 
 /// `/media/<id>[.<ext>]`: 404 if the id finds no file; if a file then fails to open, close the line as today's exception does.
-pub async fn send(rest: &str, range: Option<&[u8]>, music: &Path) -> Result<Response<Answer>, io::Error> {
+pub(crate) async fn send(rest: &str, range: Option<&[u8]>, music: &Path) -> Result<Response<Answer>, io::Error> {
     let Some(id) = id(rest) else { return missing() };
     let prefix = format!("{id}.");
     let music = music.to_owned();
@@ -37,7 +37,7 @@ pub async fn send(rest: &str, range: Option<&[u8]>, music: &Path) -> Result<Resp
             }
         }
         other => {
-            send_head.send(other.map(|_| None)).ok();
+            drop(send_head.send(other.map(|_| None)));
         }
     })?;
     let Some((kind, length, size, start, end)) = head.await.map_err(io::Error::other)?? else { return missing() };
@@ -114,7 +114,8 @@ fn span(size: u64, value: &str) -> (u64, i128) {
 
 /// Send `start` through `end` inclusive, or nothing when the end is before the start. The wire length is never negative.
 fn length(start: u64, end: i128) -> u64 {
-    end.saturating_sub(start as i128).saturating_add(1).max(0) as u64
+    let count = end.saturating_sub(start as i128).saturating_add(1).max(0);
+    u64::try_from(count).unwrap_or(0)
 }
 
 fn digits(text: &str) -> (&str, &str) {
@@ -151,7 +152,7 @@ fn stream(mut file: Take<File>, send: mpsc::Sender<Chunk>) {
             Ok(0) => break,
             Ok(n) => n,
             Err(error) => {
-                send.blocking_send(Err(error)).ok();
+                drop(send.blocking_send(Err(error)));
                 break;
             }
         };

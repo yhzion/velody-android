@@ -3,6 +3,83 @@ name = "checker"
 version = "0.1.0"
 edition = "2021"
 
+[lints]
+workspace = true
+
 [dependencies]
 jsonschema = { version = "=0.67.0", default-features = false }
 serde_json = "1"
+
+[workspace]
+
+[workspace.lints.rust]
+# Q2#2: write_boot_id ignored conn.execute's Result and answered 200 ok on a full disk.
+unused_must_use = "deny"
+# Q4: a helper that only one module used stayed public and drifted; keep the surface exact.
+unreachable_pub = "deny"
+# Q4#3: symlink and C paths were written by hand; unsafe is allowed only at a C/WASM FFI
+# boundary, with a reason and a SAFETY comment (velody-pil, stage/core).
+unsafe_code = "deny"
+# Q10: a lock guard or other Drop value bound to `_` is dropped at once, not held to the end
+# of the block; name it so its lifetime is visible.
+let_underscore_drop = "deny"
+
+[workspace.lints.clippy]
+# Q2#22: .expect() on a free backup name panicked with exit 101; a Result is handed on.
+unwrap_used = "deny"
+expect_used = "deny"
+# Q4/Q5: a panic in a request, a scheduler pass or a helper ends the thread or the service.
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+# Q10: &body[..15] panicked on a UTF-8 file name and killed upkeep for ever.
+indexing_slicing = "deny"
+string_slice = "deny"
+# Q3#32: i64::MAX overflow panicked; arithmetic is checked or bounded.
+arithmetic_side_effects = "deny"
+# Q2: a division by zero or by a variable that can be zero panics; divide with checked_*.
+integer_division = "deny"
+# Q4/Q5: a Mutex guard held across .await pins the writer while a request waits.
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+# Q2#3: a must_use value dropped with `let _ =` hides a failed write or a future.
+let_underscore_must_use = "deny"
+let_underscore_future = "deny"
+# Q2#3/Q3: a Result converted with .ok() and dropped swallowed the error.
+unused_result_ok = "deny"
+# Q4: map_err(|_| ...) threw away the cause that the log needed.
+map_err_ignore = "deny"
+# Q3#24: a new state fell into `_ =>` and was silently treated as the old one.
+wildcard_enum_match_arm = "deny"
+match_wildcard_for_single_variants = "deny"
+# Q3#32: `as` cast a signed/oversized JSON number into i64/usize and panicked or wrapped.
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+# Every lifted lint says why: #[allow(..., reason = "...")].
+allow_attributes_without_reason = "deny"
+# FFI unsafe blocks are documented and hold one operation at a time.
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+# Q5: a loop with no exit kept a worker or a reader alive for ever.
+infinite_loop = "deny"
+# Q2#2: process::exit skips the cleanup and returns the wrong code; one sys::exit does it.
+exit = "deny"
+# Q10: FileType::is_file on symlink_metadata followed a link's target; ask the path.
+filetype_is_file = "deny"
+# Q2: a lock or permit held through unrelated work starved the other request.
+significant_drop_tightening = "deny"
+# Q2/Q5: a large future on the stack overflows a tokio worker; keep awaits small.
+large_futures = "deny"
+# stdout is the protocol (checker, store-drive) or nobody's; logs go through tracing.
+print_stdout = "deny"
+# Q4: mem::forget leaked a lock or a guard; drop it instead.
+mem_forget = "deny"
+# The forbidden calls of guards/rust-clippy.toml are enforced as errors too.
+disallowed_methods = "deny"
+disallowed_types = "deny"
+disallowed_macros = "deny"
+# A File::create without truncate opens an old file at its old length; say truncate.
+suspicious_open_options = "deny"

@@ -450,7 +450,7 @@ pub fn ratio(a: &str, b: &str) -> f64 {
             b2j.remove(c);
         }
     }
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "the sequence matcher takes its two slices and their bounds")]
     fn longest(
         a: &[char],
         b: &[char],
@@ -502,7 +502,7 @@ pub fn ratio(a: &str, b: &str) -> f64 {
         }
         (best_i, best_j, best_size)
     }
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "the sequence matcher takes its two slices and their bounds")]
     fn collect(
         a: &[char],
         b: &[char],

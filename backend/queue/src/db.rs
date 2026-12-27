@@ -10,6 +10,25 @@ use crate::store;
 use crate::{degraded, helpers::ENOSPC};
 
 pub const SCHEMA_VERSION: i64 = 2;
+
+/// The one place a SQLite connection is opened with explicit flags (Q2#4: an unguarded
+/// open skipped the header and flag checks).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one SQLite connection open; every caller uses db::connect"
+)]
+pub fn connect(path: impl AsRef<Path>, flags: OpenFlags) -> rusqlite::Result<Connection> {
+    Connection::open_with_flags(path, flags)
+}
+
+/// The one place a plain SQLite connection is opened (read-write, create, URI).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one plain SQLite connection open; every caller uses db::connect_default"
+)]
+pub fn connect_default(path: impl AsRef<Path>) -> rusqlite::Result<Connection> {
+    Connection::open(path)
+}
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 pub(crate) const O_NOFOLLOW: i32 = 0o400_000;
 pub(crate) const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
@@ -55,7 +74,14 @@ impl DbError {
         match self {
             Self::FutureSchema(..) => 3,
             Self::Locked => 5,
-            _ => 2,
+            Self::Corrupt(_)
+            | Self::Sqlite(_)
+            | Self::Io(..)
+            | Self::Symlink(_)
+            | Self::Marker(_)
+            | Self::NoBackupName(_)
+            | Self::CopyRefused(_)
+            | Self::Store(_) => 2,
         }
     }
 }
@@ -178,7 +204,14 @@ fn degrade(db_path: &Path, err: DbError) -> Result<Database, DbError> {
             Fault::Busy | Fault::Other => return Err(err),
         },
         DbError::Io(_, err) if err.raw_os_error() == Some(ENOSPC) => DegradedReason::DiskFull,
-        _ => return Err(err),
+        DbError::Io(..)
+        | DbError::FutureSchema(..)
+        | DbError::Locked
+        | DbError::Symlink(_)
+        | DbError::Marker(_)
+        | DbError::NoBackupName(_)
+        | DbError::CopyRefused(_)
+        | DbError::Store(_) => return Err(err),
     };
     Ok(Database::Degraded {
         reason,
@@ -248,7 +281,7 @@ fn open_inner(db_path: &Path, backups_dir: &Path, create: bool) -> Result<Connec
         // The file is made here, empty and 0600: SQLite never makes it with another mode.
         drop(open_private(db_path, true)?);
     }
-    let mut conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let mut conn = crate::db::connect(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.execute_batch("PRAGMA secure_delete = ON;")?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
@@ -319,7 +352,7 @@ pub(crate) fn take_lock(data_dir: &Path) -> Result<File, DbError> {
 /// A read-write connection with the pragmas of design 10. The busy timeout is set first,
 /// so a short lock held by another program is waited for.
 pub fn open(path: &Path) -> Result<Connection, DbError> {
-    let conn = Connection::open(path)?;
+    let conn = crate::db::connect_default(path)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
     apply_pragmas(&conn)?;
     Ok(conn)
@@ -420,7 +453,9 @@ impl Database {
         let Database::Ready(conn) = self else {
             return false;
         };
-        let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
+        if let Err(error) = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true) {
+            tracing::warn!("the database could not be told to close without checkpoint: {error}");
+        }
         *self = Database::Degraded {
             reason,
             cause: cause.to_owned(),

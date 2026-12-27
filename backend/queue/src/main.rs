@@ -31,13 +31,15 @@ fn advice(code: i32) -> &'static str {
 /// One log line: what failed, where, what the system said, what to do; then the end.
 fn fail(code: i32, what: impl std::fmt::Display, err: impl std::fmt::Display) -> ! {
     tracing::error!("{what}: {err}; {}", advice(code));
-    std::process::exit(code)
+    velody_queue::sys::exit(code)
 }
 
 fn init_logging() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"))
-        .add_directive("hyper=off".parse().expect("fixed log directive"));
+    let mut filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    if let Ok(directive) = "hyper=off".parse() {
+        filter = filter.add_directive(directive);
+    }
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
@@ -46,19 +48,21 @@ fn init_logging() {
 }
 
 /// Signals are the first act: the first `SIGTERM` or `SIGINT` sets `stopping` and wakes the
-/// accept loop; later ones change nothing.
-fn install_signals(stopping: Arc<AtomicBool>, shutdown: Arc<Notify>) -> Result<(), std::io::Error> {
+/// accept loop; later ones change nothing. The task is held and ended with the service.
+fn install_signals(
+    stopping: Arc<AtomicBool>,
+    shutdown: Arc<Notify>,
+) -> Result<tokio::task::JoinHandle<()>, std::io::Error> {
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    tokio::spawn(async move {
+    Ok(velody_queue::sys::task(async move {
         tokio::select! {
             _ = terminate.recv() => {}
             _ = interrupt.recv() => {}
         }
         stopping.store(true, Ordering::SeqCst);
         shutdown.notify_one();
-    });
-    Ok(())
+    }))
 }
 
 /// `velody-queue claim|exit-record <folder>` is a helper of a unit (4.2): no runtime, no
@@ -69,25 +73,29 @@ fn main() {
         match mode.to_str() {
             Some(mode @ ("claim" | "exit-record")) => {
                 let Some(folder) = args.next() else {
-                    eprintln!("usage: velody-queue {mode} <attempt folder>");
-                    std::process::exit(2);
+                    velody_queue::sys::report(format_args!(
+                        "usage: velody-queue {mode} <attempt folder>"
+                    ));
+                    velody_queue::sys::exit(2);
                 };
-                std::process::exit(helpers::run(mode, folder.as_ref()));
+                velody_queue::sys::exit(helpers::run(mode, folder.as_ref()));
             }
             Some("restore") => {
                 let arg = args.next();
                 if args.next().is_some() {
-                    eprintln!("usage: velody-queue restore backups/<file>.db");
-                    std::process::exit(2);
+                    velody_queue::sys::report(format_args!(
+                        "usage: velody-queue restore backups/<file>.db"
+                    ));
+                    velody_queue::sys::exit(2);
                 }
-                std::process::exit(restore::run(arg.as_deref()));
+                velody_queue::sys::exit(restore::run(arg.as_deref()));
             }
             _ => {}
         }
     }
     let runtime = tokio::runtime::Runtime::new().unwrap_or_else(|err| {
-        eprintln!("runtime cannot start: {err}");
-        std::process::exit(2);
+        velody_queue::sys::report(format_args!("runtime cannot start: {err}"));
+        velody_queue::sys::exit(2);
     });
     let storage = runtime.block_on(service());
     // Drop outstanding launch and systemctl futures, but never wait for their units.
@@ -99,9 +107,10 @@ async fn service() -> db::Storage {
     init_logging();
     let stopping = Arc::new(AtomicBool::new(false));
     let shutdown = Arc::new(Notify::new());
-    if let Err(err) = install_signals(Arc::clone(&stopping), Arc::clone(&shutdown)) {
-        fail(2, "signals cannot be watched", err);
-    }
+    let signals = match install_signals(Arc::clone(&stopping), Arc::clone(&shutdown)) {
+        Ok(handle) => handle,
+        Err(err) => fail(2, "signals cannot be watched", err),
+    };
     let config =
         Config::load().unwrap_or_else(|err| fail(err.exit_code(), "configuration rejected", err));
     let settings = Settings::load(&config.data_dir)
@@ -138,6 +147,8 @@ async fn service() -> db::Storage {
     };
     tracing::info!("serving 127.0.0.1:{} from {dir}", config.port);
     serve(listener, state, shutdown, PRE_AUTH_WAIT, DRAIN_BOUND).await;
+    signals.abort();
+    drop(signals.await);
     // 9.6: an open transaction ends first, and none begins after it.
     runner.close();
     storage

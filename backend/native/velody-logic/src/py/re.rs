@@ -284,7 +284,7 @@ struct Frame {
 }
 
 struct Parser<'a> {
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "parser field kept for diagnostics and future pattern kinds")]
     pattern: &'a str,
     cs: Vec<char>,
     pos: usize,
@@ -506,7 +506,7 @@ impl<'a> Parser<'a> {
             j += 1;
         }
         if self.cs.get(j) == Some(&'}') && !lo.is_empty() {
-            let v: usize = lo.parse().map_err(|_| ReError::new(self.pos, "repeat too large"))?;
+            let v: usize = lo.parse().map_err(|_error| ReError::new(self.pos, "repeat too large"))?;
             self.pos = j + 1;
             return Ok(Some((v, Some(v))));
         }
@@ -518,8 +518,8 @@ impl<'a> Parser<'a> {
                 j += 1;
             }
             if self.cs.get(j) == Some(&'}') {
-                let mn: usize = if lo.is_empty() { 0 } else { lo.parse().map_err(|_| ReError::new(self.pos, "repeat too large"))? };
-                let mx = if hi.is_empty() { None } else { Some(hi.parse().map_err(|_| ReError::new(self.pos, "repeat too large"))?) };
+                let mn: usize = if lo.is_empty() { 0 } else { lo.parse().map_err(|_error| ReError::new(self.pos, "repeat too large"))? };
+                let mx = if hi.is_empty() { None } else { Some(hi.parse().map_err(|_error| ReError::new(self.pos, "repeat too large"))?) };
                 self.pos = j + 1;
                 return Ok(Some((mn, mx)));
             }

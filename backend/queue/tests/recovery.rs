@@ -74,8 +74,11 @@ fn recovery_reopens_only_a_nonempty_database() {
                 stopping,
                 back,
             )
+            .unwrap()
         });
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let deadline = std::time::Instant::now()
+            .checked_add(Duration::from_secs(2))
+            .unwrap();
         let corrupt = loop {
             match &*db.lock().unwrap() {
                 Database::Ready(_) => break false,
@@ -83,13 +86,13 @@ fn recovery_reopens_only_a_nonempty_database() {
                     reason: DegradedReason::DatabaseCorrupt,
                     ..
                 } => break true,
-                _ => {}
+                Database::Degraded { .. } => {}
             }
             assert!(
                 std::time::Instant::now() < deadline,
                 "recovery did not examine the database"
             );
-            std::thread::sleep(Duration::from_millis(10));
+            velody_queue::sys::sleep(Duration::from_millis(10));
         };
         assert_eq!(corrupt, state.is_some(), "{tag}");
         if let Some(empty) = state {

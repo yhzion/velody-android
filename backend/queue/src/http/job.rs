@@ -78,7 +78,10 @@ fn read_text(path: &Path) -> Reply<Option<String>> {
     match fs::symlink_metadata(path) {
         Ok(md) if !record(&md) => return Ok(None),
         Err(e) if absent(&e) => return Ok(None),
-        Err(_) => return Err(INTERNAL),
+        Err(error) => {
+            tracing::debug!("job read: {error}");
+            return Err(INTERNAL);
+        }
         _ => {}
     }
     let file = match OpenOptions::new()
@@ -87,15 +90,24 @@ fn read_text(path: &Path) -> Reply<Option<String>> {
         .open(path)
     {
         Err(e) if absent(&e) => return Ok(None),
-        file => file.map_err(|_| INTERNAL)?,
+        file => file.map_err(|error| {
+            tracing::debug!("job read: {error}");
+            INTERNAL
+        })?,
     };
-    if !record(&file.metadata().map_err(|_| INTERNAL)?) {
+    if !record(&file.metadata().map_err(|error| {
+        tracing::debug!("job metadata: {error}");
+        INTERNAL
+    })?) {
         return Ok(None);
     }
     let mut bytes = Vec::new();
     file.take(MAX_RECORD + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| INTERNAL)?;
+        .map_err(|error| {
+            tracing::debug!("job result read: {error}");
+            INTERNAL
+        })?;
     if bytes.len() as u64 > MAX_RECORD {
         return Ok(None);
     }
@@ -324,7 +336,7 @@ pub(super) fn post(app: &AppState, id: &str, action: Action, body: &[u8]) -> Rep
                 already: a.already,
             },
         ),
-        _ => json(
+        Action::Cancel | Action::Approve(_) | Action::Decline(_) | Action::Resolve => json(
             200,
             Changed {
                 id,

@@ -16,6 +16,7 @@ mod settle;
 mod stop;
 pub mod store;
 mod strays;
+pub mod sys;
 
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]

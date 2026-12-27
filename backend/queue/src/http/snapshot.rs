@@ -23,8 +23,12 @@ pub(super) fn get(app: &AppState, query: Option<&str>) -> Reply {
         .split('&')
         .map(|term| term.split_once('='));
     let pairs = pairs.collect::<Option<Vec<_>>>().ok_or_else(invalid)?;
-    let query = Query::deserialize(MapDeserializer::<_, Error>::new(pairs.into_iter()))
-        .map_err(|_| invalid())?;
+    let query = Query::deserialize(MapDeserializer::<_, Error>::new(pairs.into_iter())).map_err(
+        |error| {
+            tracing::debug!("snapshot query: {error}");
+            invalid()
+        },
+    )?;
     let order_no = decimal(&query.order_no).ok_or_else(invalid)?;
     let after = decimal(&query.after).ok_or_else(invalid)?;
     let episode = (!query.episode.is_empty()).then_some(query.episode.as_str());

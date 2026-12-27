@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
@@ -12,8 +11,16 @@ pub const NONCE_CAPACITY: usize = 4096;
 
 type HmacSha256 = Hmac<Sha256>;
 
+#[expect(
+    clippy::expect_used,
+    reason = "Hmac<Sha256>::new_from_slice accepts every key length; its error is unreachable"
+)]
+fn hmac(key: &[u8]) -> HmacSha256 {
+    HmacSha256::new_from_slice(key).expect("hmac accepts any key length")
+}
+
 pub fn derive_key(token: &[u8]) -> [u8; 32] {
-    let mut mac = HmacSha256::new_from_slice(token).expect("hmac accepts any key length");
+    let mut mac = hmac(token);
     mac.update(b"velody-queue-key-v1");
     let mut key = [0u8; 32];
     key.copy_from_slice(&mac.finalize().into_bytes());
@@ -21,7 +28,7 @@ pub fn derive_key(token: &[u8]) -> [u8; 32] {
 }
 
 pub fn hex_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
     for byte in bytes {
         out.push_str(&format!("{byte:02x}"));
     }
@@ -34,9 +41,9 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 
 fn hex_digit(byte: u8) -> Option<u8> {
     match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
+        b'0'..=b'9' => byte.checked_sub(b'0'),
+        b'a'..=b'f' => byte.checked_sub(b'a')?.checked_add(10),
+        b'A'..=b'F' => byte.checked_sub(b'A')?.checked_add(10),
         _ => None,
     }
 }
@@ -66,7 +73,7 @@ pub fn signed_text(method: &str, target: &str, time: &str, nonce: &str, body: &[
 }
 
 pub fn compute_signature(key: &[u8; 32], text: &str) -> [u8; 32] {
-    let mut mac = HmacSha256::new_from_slice(key).expect("hmac accepts any key length");
+    let mut mac = hmac(key);
     mac.update(text.as_bytes());
     let mut sig = [0u8; 32];
     sig.copy_from_slice(&mac.finalize().into_bytes());
@@ -81,10 +88,7 @@ pub fn proof_hex(key: &[u8; 32], nonce: &str) -> String {
 }
 
 pub fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    crate::sys::now_secs()
 }
 
 /// Bounded nonce cache. When it holds `capacity` unexpired nonces a new one is
@@ -107,8 +111,9 @@ impl NonceCache {
     pub fn admit(&mut self, nonce: [u8; 16], valid_until: i64, now: i64) -> bool {
         // A nonce valid beyond `now + 2 * WINDOW_SECS` came from a clock that has gone
         // back; dropping it is safe: its request is outside the window, refused anyway.
-        self.entries
-            .retain(|_, until| *until >= now && *until <= now.saturating_add(2 * WINDOW_SECS));
+        self.entries.retain(|_, until| {
+            *until >= now && *until <= now.saturating_add(WINDOW_SECS.saturating_mul(2))
+        });
         if self.entries.contains_key(&nonce) || self.entries.len() >= self.capacity {
             return false;
         }
@@ -166,7 +171,7 @@ pub(crate) fn authenticate(
         nonce_bytes,
         signature,
     } = credentials;
-    let mut mac = HmacSha256::new_from_slice(key).expect("hmac accepts any key length");
+    let mut mac = hmac(key);
     mac.update(signed_text(method, target, time, nonce, body).as_bytes());
     if mac.verify_slice(&signature).is_err() {
         return None;
@@ -174,10 +179,11 @@ pub(crate) fn authenticate(
     let mut cache = nonces.lock().ok()?;
     let now = now_secs();
     if now.abs_diff(time_secs) > WINDOW_SECS as u64
-        || !cache.admit(nonce_bytes, time_secs + WINDOW_SECS, now)
+        || !cache.admit(nonce_bytes, time_secs.saturating_add(WINDOW_SECS), now)
     {
         return None;
     }
+    drop(cache);
     Some(nonce.to_owned())
 }
 

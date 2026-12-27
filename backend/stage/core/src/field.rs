@@ -10,19 +10,24 @@ const S: usize = N * N;
 const BAND: f64 = 0.2; // em; beyond it a point is only "far"
 
 struct Work {
-    left: f64, top: f64, scale: f64, // from thousandths of an em to points
-    px: f64, // em between two points
-    reach: f64, // points in BAND
-    near: [f32; S], // square of the distance to the nearest edge of this piece
+    left: f64,
+    top: f64,
+    scale: f64,      // from thousandths of an em to points
+    px: f64,         // em between two points
+    reach: f64,      // points in BAND
+    near: [f32; S],  // square of the distance to the nearest edge of this piece
     winds: [i32; S], // which way round the edges go, for every point to the right of them
     parts: [[f32; S]; 3],
     layer: [[u16; 4]; S],
 }
 
 struct Only(UnsafeCell<Work>);
-// A page or a worker has one thread for its instance.
+// SAFETY: a page or a worker has one thread for its instance; no exported call runs beside another.
 unsafe impl Sync for Only {}
-static WORK: Only = Only(UnsafeCell::new(unsafe { core::mem::zeroed() }));
+static WORK: Only = Only(UnsafeCell::new(
+    // SAFETY: Work is plain data and all zeroes is its empty state; each call fills what it reads first.
+    unsafe { core::mem::zeroed() },
+));
 
 fn work() -> &'static mut Work {
     // SAFETY: the exported functions are called one after another from one thread and none calls another.
@@ -31,7 +36,7 @@ fn work() -> &'static mut Work {
 
 /// A new letter around (cx, cy), with half size `half`, in thousandths of an em.
 #[unsafe(no_mangle)]
-pub extern "C" fn letter(cx: f64, cy: f64, half: f64) {
+pub(crate) extern "C" fn letter(cx: f64, cy: f64, half: f64) {
     let w = work();
     (w.left, w.top, w.scale) = (cx - half, cy - half, N as f64 / (2. * half));
     w.px = 2. * half / N as f64 / 1000.;
@@ -50,7 +55,7 @@ fn span(a: f64, b: f64) -> core::ops::Range<usize> {
 
 /// One edge of the piece, from a to b.
 #[unsafe(no_mangle)]
-pub extern "C" fn edge(ax: f64, ay: f64, bx: f64, by: f64) {
+pub(crate) extern "C" fn edge(ax: f64, ay: f64, bx: f64, by: f64) {
     let w = work();
     let [ax, bx] = [ax, bx].map(|v| (v - w.left) * w.scale - 0.5);
     let [ay, by] = [ay, by].map(|v| (v - w.top) * w.scale - 0.5);
@@ -62,7 +67,9 @@ pub extern "C" fn edge(ax: f64, ay: f64, bx: f64, by: f64) {
     for y in span(ay.min(by) - w.reach, ay.max(by) + w.reach) {
         let down = y as f64 - ay;
         let (ty, down) = ((down * uy) as f32, down as f32);
-        let Some(row) = w.near.get_mut(y * N + across.start..y * N + across.end) else { continue };
+        let Some(row) = w.near.get_mut(y * N + across.start..y * N + across.end) else {
+            continue;
+        };
         for (k, near) in row.iter_mut().enumerate() {
             let x = from + k as i32 as f32;
             let t = x * ux + ty;
@@ -86,10 +93,15 @@ pub extern "C" fn edge(ax: f64, ay: f64, bx: f64, by: f64) {
 
 /// The edges since the last piece were a whole one, of this part of the letter.
 #[unsafe(no_mangle)]
-pub extern "C" fn piece(part: usize) {
+pub(crate) extern "C" fn piece(part: usize) {
     let w = work();
     let (px, far) = (w.px as f32, (w.reach * w.reach) as f32);
-    for ((near, winds), out) in w.near.chunks_exact_mut(N).zip(w.winds.chunks_exact_mut(N)).zip(w.parts[part].chunks_exact_mut(N)) {
+    for ((near, winds), out) in w
+        .near
+        .chunks_exact_mut(N)
+        .zip(w.winds.chunks_exact_mut(N))
+        .zip(w.parts[part].chunks_exact_mut(N))
+    {
         let mut wind = 0;
         for v in winds.iter_mut() {
             wind += *v;
@@ -109,13 +121,17 @@ pub extern "C" fn piece(part: usize) {
 fn half(v: f32) -> u16 {
     let bits = v.to_bits();
     let size = (bits & 0x7fff_ffff) >> 13;
-    let size = if size < 113 << 10 { 0 } else { size - (112 << 10) };
+    let size = if size < 113 << 10 {
+        0
+    } else {
+        size - (112 << 10)
+    };
     ((bits >> 16 & 0x8000) | size) as u16
 }
 
 /// The layer of the letter: red, green and blue are its parts, alpha the whole.
 #[unsafe(no_mangle)]
-pub extern "C" fn layer() -> *const [u16; 4] {
+pub(crate) extern "C" fn layer() -> *const [u16; 4] {
     let w = work();
     let [r, g, b] = &w.parts;
     for (out, ((&r, &g), &b)) in w.layer.iter_mut().zip(r.iter().zip(g).zip(b)) {
