@@ -36,6 +36,7 @@ import calendars
 import company_read as cr
 import mails
 import means
+import remote_phone
 from agent_reach import HOME, UNSEEN_RE, Refused, in_home, line, told
 
 FOLDERS = {"Documents": "문서", "Downloads": "다운로드", "Desktop": "바탕화면", "Pictures": "사진", "Music": "음악", "Videos": "동영상"}
@@ -482,6 +483,18 @@ def freeze_choose(given: dict, box: dict, folder: Path) -> dict:
     return {"question": _clean(given.get("question"), "물음", 200), "options": options}
 
 
+def freeze_phone_use(given: dict, box: dict, folder: Path) -> dict:
+    """Asked by the broker, not by the job, once for a job and a phone: whether it may look at it and touch it."""
+    serial = remote_phone.named(given.get("device"))
+    return {"device": serial, "name": remote_phone.connected().get(serial, "")}
+
+
+def freeze_phone_step(given: dict, box: dict, folder: Path) -> dict:
+    """Asked by the broker, not by the job: a step on a phone that is put to him by itself. What it touches is read from the phone."""
+    serial, one = remote_phone.named(given.get("device")), remote_phone.step(given.get("step") or {})
+    return {"device": serial, "name": remote_phone.connected().get(serial, ""), "step": one, "touches": remote_phone.judge(serial, one)}
+
+
 KINDS = {name.removeprefix("freeze_"): make for name, make in list(globals().items()) if name.startswith("freeze_")}
 
 
@@ -659,6 +672,12 @@ def _asks(act: dict) -> tuple[str, str, str] | None:
         if "about" not in act:  # frozen by a job that began before it was explained
             asks += " 무엇을 하는 작업인지 설명이 없으니, 모르시면 누르지 마세요."
         return asks, "실행하기", asks
+    if kind == "phone_use":
+        name = f"'{act['name'] or act['device']}' 폰"
+        return (f"{name}({act['device']})을 원격으로 조작해 확인해도 될까요? 이 일에서는 지금 한 번만 물어요. 화면의 글과 사진은 언어 모델 회사로 보내져요. 보내기, 전화, 삭제, 결제처럼 되돌리기 어려운 것은 그때 다시 물을게요.",
+                "허락", f"{name}을 원격으로 조작해도 될까요?")
+    if kind == "phone_step":
+        return _phone_step(act)
     if kind == "mac_place":
         return f"맥의 {act['to']}에 파일을 놓을까요?{_files(act['files'])}", "맥에 놓기", "맥에 파일을 놓을까요?"
     if kind == "tab_new":
@@ -667,6 +686,21 @@ def _asks(act: dict) -> tuple[str, str, str] | None:
     if kind == "tab_say":
         return f"{tab}에 이렇게 전할까요?\n{act['body']}", "전하기", f"'{act['tab']['tab']}' 탭에 전할까요? 전할 말은 화면에 있어요."
     return f"{tab}을 닫을까요? 거기서 돌던 일도 끝나요.", "탭 닫기", f"'{act['tab']['tab']}' 탭을 닫을까요?"
+
+
+def _phone_step(act: dict) -> tuple[str, str, str]:
+    name, one, touches = f"'{act['name'] or act['device']}' 폰", act["step"], act["touches"]
+    if one["do"] == "text":
+        asks, label = "비밀번호 칸일 수 있는 곳에 글을 넣을까요?", "넣기"
+    elif one["do"] == "scroll":
+        asks, label = "전화 화면을 쓸어 넘길까요? 전화를 받거나 끊게 될 수 있어요.", "넘기기"
+    elif touches["label"]:
+        asks, label = f"'{touches['label']}'을(를) 누를까요?", "누르기"
+    else:
+        asks, label = f"이름이 적혀 있지 않은 곳(가로 {one['x']}, 세로 {one['y']})을 누를까요? 무슨 일이 일어날지 화면의 글만으로는 알 수 없어요.", "누르기"
+    rows = [f"{name}에서 {asks}", f"앱: {touches['app']}" if touches["app"] else "", f"입력해 둔 글: {' / '.join(touches['typed'])}" if touches["typed"] else "",
+            f"화면에 적힌 것: {' · '.join(touches['shows'])}" if touches["shows"] else ""]
+    return "\n".join(filter(None, rows)), label, f"{name}에서 {asks} 내용은 화면에 있어요."
 
 
 # ---------------------------------------------------------------- doing it
@@ -861,6 +895,21 @@ def do_mac_place(act: dict, folder: Path, before: Path) -> str:
 
 def do_web(act: dict, folder: Path, before: Path) -> str:
     return "찾아봐도 된다"
+
+
+def do_phone_use(act: dict, folder: Path, before: Path) -> str:
+    return "조작해도 된다"
+
+
+def do_phone_step(act: dict, folder: Path, before: Path) -> str:
+    remote_phone.reach(act["device"])
+    if remote_phone.judge(act["device"], act["step"]) != act["touches"]:
+        raise Changed("그사이 폰의 화면이 바뀌었다. 화면을 다시 본다")
+    try:
+        remote_phone.perform(act["device"], act["step"])
+    except agent_reach.Refused:
+        raise Unsure("폰에 보냈는데 답이 없다. 됐는지 화면을 보고 확인한다") from None
+    return "폰에서 했다"
 
 
 def do_tab_say(act: dict, folder: Path, before: Path) -> str:
