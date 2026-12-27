@@ -2568,6 +2568,306 @@
       },
       "additionalProperties": false
     },
+    "navigation": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "navigation"
+        },
+        "route": {
+          "type": "object",
+          "required": [
+            "line",
+            "to",
+            "walk",
+            "length",
+            "seconds",
+            "steps"
+          ],
+          "properties": {
+            "line": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "to": {
+              "type": "object",
+              "required": [
+                "name",
+                "lat",
+                "lon"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "lat": {
+                  "type": "number"
+                },
+                "lon": {
+                  "type": "number"
+                }
+              },
+              "additionalProperties": false
+            },
+            "walk": {
+              "type": "boolean"
+            },
+            "length": {
+              "type": "integer"
+            },
+            "seconds": {
+              "type": "integer"
+            },
+            "steps": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "at",
+                  "icon",
+                  "label",
+                  "road",
+                  "point"
+                ],
+                "properties": {
+                  "at": {
+                    "type": "integer"
+                  },
+                  "icon": {
+                    "type": "string",
+                    "enum": [
+                      "straight",
+                      "right",
+                      "left",
+                      "slight-right",
+                      "slight-left",
+                      "sharp-right",
+                      "sharp-left",
+                      "uturn",
+                      "roundabout",
+                      "merge",
+                      "arrive"
+                    ]
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "road": {
+                    "type": "string"
+                  },
+                  "point": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 2,
+                    "maxItems": 2
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false,
+          "description": "Absent unless the way is new, drawn again, or told a page that comes back."
+        },
+        "at": {
+          "type": "object",
+          "required": [
+            "lat",
+            "lon",
+            "heading",
+            "speed",
+            "along",
+            "left_m",
+            "left_s",
+            "step",
+            "to_step"
+          ],
+          "properties": {
+            "lat": {
+              "type": "number"
+            },
+            "lon": {
+              "type": "number"
+            },
+            "heading": {
+              "type": "number"
+            },
+            "speed": {
+              "type": "number"
+            },
+            "along": {
+              "type": "integer"
+            },
+            "left_m": {
+              "type": "integer"
+            },
+            "left_s": {
+              "type": "integer"
+            },
+            "step": {
+              "type": "integer"
+            },
+            "to_step": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Absent before the first fix."
+        },
+        "scene": {
+          "type": "object",
+          "properties": {
+            "objects": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "kind",
+                  "x",
+                  "z"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "integer"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "bicycle",
+                      "bus",
+                      "car",
+                      "dog",
+                      "motorcycle",
+                      "person",
+                      "stop_sign",
+                      "traffic_light",
+                      "truck"
+                    ]
+                  },
+                  "x": {
+                    "type": "number"
+                  },
+                  "z": {
+                    "type": "number"
+                  },
+                  "light": {
+                    "type": "string",
+                    "enum": [
+                      "green",
+                      "red",
+                      "yellow"
+                    ],
+                    "description": "Absent when it is no traffic light or its lamp cannot be told; all lamps are drawn then."
+                  },
+                  "rider": {
+                    "type": "boolean",
+                    "const": true,
+                    "description": "Absent when nobody rides it; the cycle is drawn alone."
+                  },
+                  "facing": {
+                    "type": "integer",
+                    "const": 180,
+                    "description": "Absent when it is not coming toward him; it is drawn facing his way."
+                  }
+                },
+                "additionalProperties": false
+              },
+              "description": "Absent when the eyes are away; the page shows the map alone."
+            },
+            "lanes": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                }
+              },
+              "description": "Absent when the eyes are away."
+            },
+            "thumb": {
+              "type": "string",
+              "description": "Absent when the service sends none; the page hides the camera's corner."
+            },
+            "away": {
+              "type": "boolean",
+              "const": true,
+              "description": "Absent when a picture was read; true: the page goes back to the map."
+            }
+          },
+          "additionalProperties": false,
+          "description": "Absent unless the camera has been read."
+        },
+        "arrived": {
+          "type": "object",
+          "required": [
+            "name"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Absent until he is there."
+        },
+        "off": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent unless the way is taken down."
+        }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "type",
+            "route"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "at"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "scene"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "arrived"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "off"
+          ]
+        }
+      ]
+    },
     "onair": {
       "type": "object",
       "properties": {
@@ -4573,6 +4873,9 @@
     },
     {
       "$ref": "#/$defs/moment"
+    },
+    {
+      "$ref": "#/$defs/navigation"
     },
     {
       "$ref": "#/$defs/onair"

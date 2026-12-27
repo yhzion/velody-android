@@ -507,6 +507,219 @@
       },
       "additionalProperties": false
     },
+    "navigation": {
+      "type": "object",
+      "required": [
+        "type",
+        "device"
+      ],
+      "properties": {
+        "type": {
+          "const": "navigation"
+        },
+        "device": {
+          "type": "string"
+        },
+        "route": {
+          "type": "object",
+          "required": [
+            "line",
+            "to",
+            "walk",
+            "length",
+            "seconds",
+            "steps"
+          ],
+          "properties": {
+            "line": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "to": {
+              "type": "object",
+              "required": [
+                "name",
+                "lat",
+                "lon"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "lat": {
+                  "type": "number"
+                },
+                "lon": {
+                  "type": "number"
+                }
+              },
+              "additionalProperties": false
+            },
+            "walk": {
+              "type": "boolean"
+            },
+            "length": {
+              "type": "integer"
+            },
+            "seconds": {
+              "type": "integer"
+            },
+            "steps": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "at",
+                  "icon",
+                  "label",
+                  "road",
+                  "point"
+                ],
+                "properties": {
+                  "at": {
+                    "type": "integer"
+                  },
+                  "icon": {
+                    "type": "string",
+                    "enum": [
+                      "straight",
+                      "right",
+                      "left",
+                      "slight-right",
+                      "slight-left",
+                      "sharp-right",
+                      "sharp-left",
+                      "uturn",
+                      "roundabout",
+                      "merge",
+                      "arrive"
+                    ]
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "road": {
+                    "type": "string"
+                  },
+                  "point": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 2,
+                    "maxItems": 2
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false,
+          "description": "Absent unless the way is new or drawn again."
+        },
+        "at": {
+          "type": "object",
+          "required": [
+            "lat",
+            "lon",
+            "heading",
+            "speed",
+            "along",
+            "left_m",
+            "left_s",
+            "step",
+            "to_step"
+          ],
+          "properties": {
+            "lat": {
+              "type": "number"
+            },
+            "lon": {
+              "type": "number"
+            },
+            "heading": {
+              "type": "number"
+            },
+            "speed": {
+              "type": "number"
+            },
+            "along": {
+              "type": "integer"
+            },
+            "left_m": {
+              "type": "integer"
+            },
+            "left_s": {
+              "type": "integer"
+            },
+            "step": {
+              "type": "integer"
+            },
+            "to_step": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Absent unless the phone has moved."
+        },
+        "arrived": {
+          "type": "object",
+          "required": [
+            "name"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Absent until he is there."
+        },
+        "off": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent unless the way is taken down."
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "type",
+            "device",
+            "route"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "device",
+            "at"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "device",
+            "arrived"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "device",
+            "off"
+          ]
+        }
+      ]
+    },
     "outside": {
       "type": "object",
       "required": [
@@ -1806,6 +2019,9 @@
     },
     {
       "$ref": "#/$defs/lyrics"
+    },
+    {
+      "$ref": "#/$defs/navigation"
     },
     {
       "$ref": "#/$defs/outside"

@@ -142,7 +142,7 @@ class FakeSession:
     async def send_json(self, payload):
         self.sent.append(json.loads(payload))
 
-    async def report(self, text, again=False):
+    async def report(self, text, again=False, passing=False):
         self.reports.append(text)
         said = handover.Said(text)
         self.transcript.append(("assistant", said))
@@ -187,6 +187,9 @@ class FakeStage:
 
     def outside(self, device, location):
         self.sent.append(("outside", device, location))
+
+    def navigation(self, device, message):
+        self.sent.append(("navigation", device, message))
 
     def show(self, device, ask, **what):
         self.sent.append(("show", device, ask, what))

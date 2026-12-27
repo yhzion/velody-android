@@ -97,6 +97,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.yhzion.velody.eyes.RoadEyes
 import io.github.yhzion.velody.ui.orb.Orb
 import io.github.yhzion.velody.voice.Connection
 import io.github.yhzion.velody.voice.Mode
@@ -158,9 +159,10 @@ fun VelodyRoot(
         context.openInBrowser(page)
     }
 
+    val navigating by controller.part { it.navigating }
     val view = LocalView.current
-    DisposableEffect(settings.keepScreenOn) {
-        view.keepScreenOn = settings.keepScreenOn
+    DisposableEffect(settings.keepScreenOn, navigating) {
+        view.keepScreenOn = settings.keepScreenOn || navigating // on a way the map is looked at, not touched
         onDispose { view.keepScreenOn = false }
     }
 
@@ -185,7 +187,7 @@ fun VelodyRoot(
     }
     val standby = rememberStandby(
         enabled = stage.ready && stage.idle && !stage.browsing && !showPermissionIntro && !showSettings && !withMusic &&
-            question == null && online && !needsPermission && update == null && !busy && !unheard,
+            question == null && online && !needsPermission && update == null && !busy && !unheard && !navigating,
     )
     LaunchedEffect(stage.page, stage.ready, standby.hidden) { stage.dimControls(standby.hidden) }
 
@@ -197,6 +199,7 @@ fun VelodyRoot(
         // While the microphone is muted, all of this is one button to talk, the mute button too: a short tap on it still
         // unmutes. What lies above keeps its touches.
         val held = if (muted && !stage.browsing && !showPermissionIntro && !showSettings) Modifier.holdToTalk(controller) else Modifier
+        if (navigating && address != null && !showPermissionIntro) RoadEyes(address.eyes)
         val player = withMusic && stage.ready
         Box(Modifier.fillMaxSize().then(held)) {
             if (address != null) StageView(controller, address, stage, Modifier.fillMaxSize())

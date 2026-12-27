@@ -180,6 +180,12 @@ class StageLink:
         """He is done with the cards that lie there, or with the one that is named."""
         self._send({"type": "card_away", "device": device, "id": id})
 
+    def navigation(self, device: str, message: dict) -> None:
+        """The way he is on (``navigation.py``): its route, where he is on it, its arrival or end. Nothing of it waits for a stage that
+        is away: the whole way is told again when the stage is back."""
+        if self.connected:
+            self._send({"type": "navigation", "device": device, **message})
+
     def clear(self, device: str, anew: bool = False, song: bool = False) -> None:
         """Nothing is left on the screen. ``anew``: he has asked for it, and what he has wished for the looks of songs is taken back with it. ``song``: one goes on, and its stage, too."""
         self._send({"type": "clear", "device": device, "anew": anew, "song": song})

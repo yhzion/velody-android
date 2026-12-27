@@ -153,6 +153,15 @@
         "wake": {
           "type": "boolean",
           "const": false
+        },
+        "navigation": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent from apps before 1.2.42; the gateway then shows the route without following."
+        },
+        "navigating": {
+          "type": "boolean",
+          "description": "Absent from apps before 1.2.42; true: the app still follows a way, and is told to stop when the gateway knows none."
         }
       },
       "additionalProperties": false
@@ -179,6 +188,19 @@
           "type": "boolean",
           "const": true,
           "description": "Absent in this shape: a location fix is available."
+        },
+        "speed": {
+          "type": "number",
+          "description": "Absent when the fix has no speed, and from apps before 1.2.42; m/s."
+        },
+        "heading": {
+          "type": "number",
+          "description": "Absent when the fix has no bearing; degrees from north."
+        },
+        "car": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent when the phone is connected to no car."
         }
       },
       "additionalProperties": false,
@@ -229,6 +251,18 @@
           },
           "lon": {
             "type": "number"
+          },
+          "speed": {
+            "type": "number",
+            "description": "Absent when the fix has no speed, and from apps before 1.2.42; m/s."
+          },
+          "heading": {
+            "type": "number",
+            "description": "Absent when the fix has no bearing; degrees from north."
+          },
+          "car": {
+            "type": "boolean",
+            "description": "Absent when the phone is connected to no car."
           }
         },
         "additionalProperties": false
@@ -284,6 +318,23 @@
             "shuffle",
             "stop"
           ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "navigation": {
+      "type": "object",
+      "required": [
+        "type",
+        "on"
+      ],
+      "properties": {
+        "type": {
+          "const": "navigation"
+        },
+        "on": {
+          "type": "boolean",
+          "const": false
         }
       },
       "additionalProperties": false
@@ -526,6 +577,9 @@
     },
     {
       "$ref": "#/$defs/music"
+    },
+    {
+      "$ref": "#/$defs/navigation"
     },
     {
       "$ref": "#/$defs/ping"

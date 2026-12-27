@@ -60,15 +60,13 @@ class VelodyService : Service() {
         }
         val listening = intent?.getBooleanExtra(EXTRA_LISTENING, true) ?: true
         val songOn = intent?.getBooleanExtra(EXTRA_SONG, false) ?: false
-        try {
-            startForeground(
-                NOTIF_ID,
-                buildNotification(listening),
-                (if (listening) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
-                    (if (songOn) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0),
-            )
-        } catch (e: Exception) {
-            Log.w(TAG, "startForeground failed", e)
+        val navigating = intent?.getBooleanExtra(EXTRA_WAY, false) ?: false
+        val notification = buildNotification(listening, navigating)
+        val types = (if (listening) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
+            (if (songOn || navigating) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0) or
+            (if (navigating) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
+        // Android lets no microphone be opened from the background. On a way the rest goes on without it: she still says the turns.
+        if (!show(notification, types) && !(navigating && listening && show(notification, types and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE.inv()))) {
             releaseWakeLock()
             stopSelf()
             return START_NOT_STICKY
@@ -80,6 +78,14 @@ class VelodyService : Service() {
         }
         acquireWakeLock()
         return START_STICKY
+    }
+
+    private fun show(notification: Notification, types: Int): Boolean = try {
+        startForeground(NOTIF_ID, notification, types)
+        true
+    } catch (e: Exception) {
+        Log.w(TAG, "startForeground failed", e)
+        false
     }
 
     override fun onDestroy() {
@@ -119,7 +125,7 @@ class VelodyService : Service() {
     }
 
     /** [listening]: a conversation is open; his microphone may be muted while she answers. */
-    private fun buildNotification(listening: Boolean): Notification {
+    private fun buildNotification(listening: Boolean, navigating: Boolean): Notification {
         val openIntent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val openPending = PendingIntent.getActivity(
             this,
@@ -141,8 +147,8 @@ class VelodyService : Service() {
         ).build()
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_velody_notify)
-            .setContentTitle(if (listening) "벨로디와 대화 중이에요" else "벨로디가 노래를 들려주고 있어요")
-            .setContentText(if (listening) "앱에서 마이크를 켜거나 음소거할 수 있어요" else "앱 화면을 누르고 있으면 말할 수 있어요")
+            .setContentTitle(if (navigating) "벨로디가 길을 안내하고 있어요" else if (listening) "벨로디와 대화 중이에요" else "벨로디가 노래를 들려주고 있어요")
+            .setContentText(if (navigating) "앱을 열면 지도가 보여요" else if (listening) "앱에서 마이크를 켜거나 음소거할 수 있어요" else "앱 화면을 누르고 있으면 말할 수 있어요")
             .setContentIntent(openPending)
             .setOngoing(true)
             .addAction(stopAction)
@@ -153,11 +159,11 @@ class VelodyService : Service() {
         private val gate = ServiceGate()
 
         /** Again with another purpose, it changes to that one. */
-        fun start(context: Context, listening: Boolean, songOn: Boolean) {
+        fun start(context: Context, listening: Boolean, songOn: Boolean, navigating: Boolean) {
             gate.open()
             context.startForegroundService(
                 Intent(context, VelodyService::class.java).setAction(ACTION_START)
-                    .putExtra(EXTRA_LISTENING, listening).putExtra(EXTRA_SONG, songOn),
+                    .putExtra(EXTRA_LISTENING, listening).putExtra(EXTRA_SONG, songOn).putExtra(EXTRA_WAY, navigating),
             )
         }
 
@@ -168,6 +174,7 @@ class VelodyService : Service() {
         private const val ACTION_START = "io.github.yhzion.velody.START"
         private const val EXTRA_LISTENING = "listening"
         private const val EXTRA_SONG = "song"
+        private const val EXTRA_WAY = "way"
         private const val ACTION_STOP = "io.github.yhzion.velody.STOP"
         private const val TAG = "VelodyService"
         private const val CHANNEL_ID = "velody_listening"
