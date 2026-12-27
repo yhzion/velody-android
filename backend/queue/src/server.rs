@@ -1,5 +1,6 @@
 use crate::auth::{NonceCache, authenticate, proof_hex};
 use crate::db::{Database, DegradedReason};
+use crate::store;
 use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::State;
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
@@ -52,16 +53,9 @@ struct Error<'a> {
 struct Health {
     status: &'static str,
     schema: u8,
-    latest_seq: u32,
-    unfinished: u32,
+    latest_seq: i64,
+    unfinished: i64,
 }
-
-const HEALTH: Health = Health {
-    status: "ok",
-    schema: 1,
-    latest_seq: 0,
-    unfinished: 0,
-};
 
 /// The one place an answer is built: JSON body, content type, proof. An answer without a
 /// proof refused the request before its signature was good, and closes the connection.
@@ -108,6 +102,8 @@ const BAD_TOKEN: Refusal = Refusal(401, "bad_token", "invalid or missing signatu
 const BAD_HOST: Refusal = Refusal(403, "bad_host", "unexpected host");
 const BAD_ORIGIN: Refusal = Refusal(403, "bad_origin", "origin header is not allowed");
 const STOPPING: Refusal = Refusal(503, "stopping", "service is stopping");
+const BUSY: Refusal = Refusal(503, "busy", "database is busy");
+const INTERNAL: Refusal = Refusal(500, "internal", "database could not be read");
 const WRONG_METHOD: Refusal = Refusal(405, "method_not_allowed", "health accepts GET only");
 const NOT_FOUND: Refusal = Refusal(404, "not_found", "no such operation");
 
@@ -197,16 +193,41 @@ async fn handle(State(state): State<AppState>, req: Request<Body>) -> Response {
         return STOPPING.answer(proof);
     }
     let db = state.db.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Database::Degraded { reason, .. } = *db {
-        return degraded(reason, proof);
-    }
+    let conn = match &*db {
+        Database::Ready(conn) => conn,
+        Database::Degraded { reason, .. } => return degraded(*reason, proof),
+    };
     if parts.uri.path() != "/v1/health" {
         return NOT_FOUND.answer(proof);
     }
     if parts.method != Method::GET {
         return WRONG_METHOD.answer(proof);
     }
-    answer(StatusCode::OK, &HEALTH, proof)
+    // Design 9.2, operation 11: the counters of the file itself.
+    let counters = match store::counters(conn) {
+        Ok(c) => c,
+        Err(err) => {
+            tracing::error!("health counters failed: {err}");
+            return fault(&err, proof);
+        }
+    };
+    let health = Health {
+        status: "ok",
+        schema: 1,
+        latest_seq: counters.latest_seq,
+        unfinished: counters.unfinished,
+    };
+    answer(StatusCode::OK, &health, proof)
+}
+
+/// 4.6 tells the faults apart: only a corrupt or a full database is degraded.
+fn fault(err: &store::Error, proof: Option<String>) -> Response {
+    match err {
+        store::Error::Busy => BUSY.answer(proof),
+        store::Error::DiskFull => degraded(DegradedReason::DiskFull, proof),
+        store::Error::Corrupt(_) => degraded(DegradedReason::DatabaseCorrupt, proof),
+        _ => INTERNAL.answer(proof),
+    }
 }
 
 /// The accept loop of our own. A permit is taken before `accept`, so never more than
@@ -260,4 +281,33 @@ pub async fn serve(
         }
     }
     set.abort_all();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    /// A database another program holds is busy, not corrupt.
+    #[tokio::test]
+    async fn a_busy_database_is_not_told_as_corrupt() {
+        let path = std::env::temp_dir().join(format!("velody-queue-busy-{}", std::process::id()));
+        let holder = Connection::open(&path).expect("holder");
+        holder
+            .execute_batch("CREATE TABLE IF NOT EXISTS meta (key, value); BEGIN EXCLUSIVE")
+            .expect("exclusive lock");
+        let reader = Connection::open(&path).expect("reader");
+        reader.busy_timeout(Duration::ZERO).expect("no wait");
+        let err = store::counters(&reader).expect_err("the lock is held");
+        let response = fault(&err, None);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .expect("body");
+        let body: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(body["error"], "busy");
+        assert!(body.get("reason").is_none());
+        drop((holder, reader));
+        let _ = std::fs::remove_file(path);
+    }
 }

@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: i64 = 1;
+use crate::store;
+
+pub const SCHEMA_VERSION: i64 = 2;
 pub const BUSY_TIMEOUT_MS: i64 = 5_000;
 /// How often a degraded database is reported, and opened again after a full disk.
 pub const RECOVERY_INTERVAL: Duration = Duration::from_secs(60);
@@ -43,6 +45,8 @@ pub enum DbError {
     Symlink(PathBuf),
     #[error("no free name for a backup in {0}")]
     NoBackupName(PathBuf),
+    #[error(transparent)]
+    Store(#[from] store::Error),
 }
 
 impl DbError {
@@ -106,18 +110,38 @@ pub struct Storage {
     _lock: File,
 }
 
+/// Why a SQLite statement failed, as far as the service tells faults apart: a busy
+/// database is waited for or refused, a full disk and a corrupt one degrade the
+/// service (4.6). The one classification, used by the opening and by the store.
+pub enum Fault {
+    Busy,
+    DiskFull,
+    Corrupt,
+    Other,
+}
+
+pub fn fault(err: &SqlError) -> Fault {
+    use rusqlite::ErrorCode;
+    match err.sqlite_error_code() {
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => Fault::Busy,
+        Some(ErrorCode::DiskFull | ErrorCode::SystemIoFailure) => Fault::DiskFull,
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => Fault::Corrupt,
+        _ => Fault::Other,
+    }
+}
+
 /// The one place an opening error is sorted: a full disk or a corrupt database keeps the
 /// service up, degraded; anything else ends the start.
 fn degrade(err: DbError) -> Result<Database, DbError> {
-    use rusqlite::ErrorCode;
     let reason = match &err {
-        DbError::Corrupt(_) => DegradedReason::DatabaseCorrupt,
-        DbError::Sqlite(sql) => match sql.sqlite_error_code() {
-            Some(ErrorCode::DiskFull | ErrorCode::SystemIoFailure) => DegradedReason::DiskFull,
-            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => {
-                DegradedReason::DatabaseCorrupt
-            }
-            _ => return Err(err),
+        DbError::Corrupt(_) | DbError::Store(store::Error::Corrupt(_)) => {
+            DegradedReason::DatabaseCorrupt
+        }
+        DbError::Store(store::Error::DiskFull) => DegradedReason::DiskFull,
+        DbError::Sqlite(sql) => match fault(sql) {
+            Fault::DiskFull => DegradedReason::DiskFull,
+            Fault::Corrupt => DegradedReason::DatabaseCorrupt,
+            Fault::Busy | Fault::Other => return Err(err),
         },
         DbError::Io(_, err) if err.raw_os_error() == Some(ENOSPC) => DegradedReason::DiskFull,
         _ => return Err(err),
@@ -175,10 +199,8 @@ fn open_inner(db_path: &Path, backups_dir: &Path) -> Result<Connection, DbError>
         if check != "ok" {
             return Err(DbError::Corrupt(format!("quick_check says {check}")));
         }
-        let has_meta = conn.prepare("PRAGMA table_info(meta)")?.exists([])?;
-        if version == SCHEMA_VERSION && !has_meta {
-            return Err(DbError::Corrupt("no table meta at schema version 1".into()));
-        }
+        // 4.6: everything of our own is read here, before anything is written.
+        store::check(&conn, version)?;
     }
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
     if len > 0 && version < SCHEMA_VERSION {
@@ -239,16 +261,57 @@ fn one<T: rusqlite::types::FromSql>(conn: &Connection, sql: &str) -> Result<T, D
     Ok(conn.query_row(sql, [], |row| row.get(0))?)
 }
 
-/// Migration 1 is one transaction: the `meta` table and `PRAGMA user_version = 1`.
+/// The migrations, each one transaction of its statements and `PRAGMA user_version`
+/// (design 10): 1 makes `meta`, 2 makes the seven tables of section 10, the
+/// `jobs_terminal` trigger of section 2, and seeds `order_no` and `gap_seq` where they
+/// are absent. Rows a version 1 file holds in `meta` are kept.
 fn migrate(conn: &mut Connection) -> Result<(), DbError> {
-    let tx = conn.transaction()?;
-    tx.execute_batch(
-        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-         PRAGMA user_version = 1;",
-    )?;
-    tx.commit()?;
+    let version = one::<i64>(conn, "PRAGMA user_version")?;
+    if version < 1 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             PRAGMA user_version = 1;",
+        )?;
+        tx.commit()?;
+    }
+    if version < 2 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(SCHEMA_2)?;
+        tx.commit()?;
+    }
     Ok(())
 }
+
+/// Migration 2: the tables of section 10 verbatim, `meta` made by migration 1.
+const SCHEMA_2: &str = "
+CREATE TABLE jobs (id TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, order_no INTEGER NOT NULL, kind TEXT NOT NULL, strict INTEGER NOT NULL,
+  request TEXT NOT NULL, title TEXT NOT NULL, device TEXT NOT NULL, gpu INTEGER, match_key TEXT NOT NULL, replaces TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('queued','starting','running','awaiting_user','retry_wait','cancelling','uncertain',
+  'succeeded','failed','cancelled','declined','unanswered','expired','replaced','unknown')),
+  version INTEGER NOT NULL, revision INTEGER NOT NULL, restored INTEGER NOT NULL DEFAULT 0,
+  admitted_at TEXT NOT NULL, age_deadline TEXT, approval_deadline TEXT, uncertain_deadline TEXT, retry_at TEXT,
+  never_ran INTEGER NOT NULL DEFAULT 0, current_attempt INTEGER NOT NULL DEFAULT 0,
+  cancel_at TEXT, stop_sent_at TEXT, stop_escalated_at TEXT, ended_at TEXT,
+  told_at TEXT, retry_of TEXT UNIQUE REFERENCES jobs(id), replaced_by TEXT, restore_question INTEGER NOT NULL DEFAULT 0, resolved TEXT,
+  last_code TEXT, result TEXT, result_state TEXT NOT NULL);
+CREATE TABLE order_keys (key TEXT PRIMARY KEY, body_hash TEXT NOT NULL, answer TEXT NOT NULL, at TEXT NOT NULL,
+  job TEXT NOT NULL REFERENCES jobs(id));
+CREATE TABLE attempts (job TEXT NOT NULL REFERENCES jobs(id), n INTEGER NOT NULL, kind TEXT NOT NULL, effect_n INTEGER,
+  unit TEXT NOT NULL, boot_id TEXT NOT NULL, revision INTEGER NOT NULL, dispatched_at TEXT NOT NULL, claim TEXT, outcome TEXT,
+  exit_result TEXT, exit_code TEXT, exit_status TEXT, result TEXT, receipt TEXT, launched_at TEXT, recorded_at TEXT, PRIMARY KEY (job, n));
+CREATE TABLE effects (job TEXT NOT NULL REFERENCES jobs(id), n INTEGER NOT NULL, payload_hash TEXT NOT NULL,
+  receiver TEXT NOT NULL, keyed INTEGER NOT NULL, state TEXT NOT NULL, approved_at TEXT, receiver_key TEXT, attempt_n INTEGER,
+  dispatched_at TEXT, receipt_at TEXT, resolved TEXT, PRIMARY KEY (job, n));
+CREATE TABLE slots (resource TEXT PRIMARY KEY, job TEXT NOT NULL REFERENCES jobs(id), attempt_n INTEGER NOT NULL, since TEXT NOT NULL);
+CREATE TABLE news (seq INTEGER PRIMARY KEY AUTOINCREMENT, job TEXT NOT NULL REFERENCES jobs(id), state TEXT NOT NULL,
+  at TEXT NOT NULL, applied TEXT NOT NULL, told INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE stray_limits (unit TEXT PRIMARY KEY, invocation TEXT NOT NULL, due_at TEXT NOT NULL);
+CREATE TRIGGER jobs_terminal BEFORE UPDATE ON jobs WHEN OLD.state IN ('succeeded','failed','cancelled','declined','unanswered','expired','replaced','unknown') AND NEW.state <> OLD.state BEGIN SELECT RAISE(ABORT, 'terminal'); END;
+INSERT OR IGNORE INTO meta VALUES ('order_no', '0');
+INSERT OR IGNORE INTO meta VALUES ('gap_seq', '0');
+PRAGMA user_version = 2;
+";
 
 fn write_boot_id(conn: &Connection) -> Result<(), DbError> {
     let boot = fs::read_to_string(BOOT_ID).at(BOOT_ID)?;
