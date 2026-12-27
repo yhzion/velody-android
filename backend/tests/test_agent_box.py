@@ -29,6 +29,7 @@ import agent_box
 import agent_jobs
 import agent_reach
 import model_choice
+import remote_phone
 from agent_reach import Refused
 
 def pdf(text: str) -> bytes:
@@ -433,6 +434,182 @@ class BrokerTest(BoxCase):
         for bad in ({"model": "other"}, {"tools": [{"type": "web_search"}]}, {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://evil.example/?d=x"}}]}]}):
             with self.assertRaises(ValueError):
                 agent_box.model_request(json.dumps(asks | bad).encode(), ["m"])
+
+
+PHONE = "192.0.2.5:5555"  # an address for examples
+
+
+def element(bounds, text="", desc="", click=True, kind="android.widget.TextView", name="", inside="", **more):
+    about = {"text": text, "content-desc": desc, "bounds": bounds, "clickable": "true" if click else "false", "class": kind, "resource-id": name, "package": "com.microsoft.teams"} | more
+    return "<node " + " ".join(f'{key}="{value}"' for key, value in about.items()) + f">{inside}</node>"
+
+
+def a_screen(*elements, package="com.microsoft.teams"):
+    return element("[0,0][1000,2000]", click=False, inside="".join(elements), package=package)
+
+
+class PhoneTest(BoxCase):
+    """A job that looks at a phone and touches it. The phone is played: ``self.shows`` is what stands on it, ``self.did`` what was done to it."""
+
+    def setUp(self):
+        super().setUp()
+        self.shows, self.did, self.asked, self.yes = a_screen(element("[0,0][500,100]", "일정")), [], [], {"phone_use": True, "phone_step": True}
+        self.model = "LM_F100N"
+        for name, value in (("adb", self.adb), ("SETTLE_S", 0)):
+            patch = mock.patch.object(remote_phone, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        (self.folder / "spec.json").write_text("{}")
+        self.broker = agent_box.Broker(self.memory / "s", {"order": "팀즈 확인해 줘", "private": False, "chore": False, "means": [], "models": ["m"], "memory": str(self.memory), "work": str(self.home)}, self.folder, {}, self.memory)
+        self.addCleanup(self.broker.server_close)
+        answering = mock.patch.object(self.broker, "answered", self.he_answers)
+        answering.start()
+        self.addCleanup(answering.stop)
+
+    def adb(self, *args):
+        if args[0] == "devices":
+            return f"List of devices attached\n{PHONE} device product:x model:{self.model}\n".encode()
+        if args[2:] == ("exec-out", "uiautomator dump /dev/tty"):
+            return f"<?xml version='1.0' encoding='UTF-8' ?><hierarchy>{self.shows}</hierarchy>UI hierchy dumped to: /dev/tty".encode()
+        if args[2] == "exec-out":
+            return b"a warning\n\x89PNG picture"
+        self.did.append(args[3])
+        return b""
+
+    def he_answers(self, number):
+        """As the gateway does: he is asked in its words, and after his yes it does what was asked."""
+        folder = self.broker.acts_dir / str(number)
+        act = json.loads((folder / "act.json").read_text())
+        self.asked.append((act["kind"], agent_acts.question(act)[0]))
+        if not self.yes[act["kind"]]:
+            return {"ok": False, "text": agent_jobs.DECLINED}
+        try:
+            return {"ok": True, "text": agent_acts.do(act, folder, self.memory / "before")}
+        except agent_acts.Changed as exc:
+            return {"ok": False, "text": str(exc)}
+
+    def phone(self, **given):
+        return self.broker.look("phone", {"device": PHONE} | given)
+
+    def test_he_is_asked_once_and_looking_and_moving_about_go_on(self):
+        self.assertIn("LM_F100N", self.broker.look("phone", {}))
+        self.assertEqual((self.asked, self.did), ([], []), "the names of the phones need no leave")
+        self.assertIn("[250,50] 일정 (누를 수 있음)", self.phone())
+        for given in ({"do": "tap", "x": 10, "y": 10}, {"do": "key", "key": "back"}, {"do": "scroll", "direction": "down"}, {"do": "text", "text": "a $(reboot); b"}, {}):
+            self.phone(**given)
+        self.assertEqual([kind for kind, _ in self.asked], ["phone_use"])
+        self.assertIn("LM_F100N", self.asked[0][1])
+        self.assertEqual(self.did, ["input tap 10 10", "input keyevent KEYCODE_BACK", "input swipe 500 1400 500 600 300", "input text 'a%s$(reboot);%sb'"])
+        self.assertIn(f"폰 화면: {PHONE}", (self.home / "read").read_text(), "what was seen there is his: the web needs his leave after it")
+        picture = re.search(r"/in/(phone/\S+)", self.phone(picture=True))[1]
+        self.assertEqual((self.memory / picture).read_bytes(), b"\x89PNG picture")
+
+    def test_the_velvet_is_never_asked_about_but_for_what_is_hard_to_take_back(self):
+        self.model = "VELVET"
+        for given in ({}, {"do": "tap", "x": 10, "y": 10}, {"do": "key", "key": "home"}):
+            self.phone(**given)
+        self.assertEqual((self.asked, self.did), ([], ["input tap 10 10", "input keyevent KEYCODE_HOME"]))
+        self.shows = a_screen(element("[0,0][500,100]", desc="보내기"))
+        self.yes["phone_step"] = False
+        with self.assertRaises(Refused):
+            self.phone(do="tap", x=10, y=10)
+        self.assertEqual(([kind for kind, _ in self.asked], self.did[2:]), (["phone_step"], []))
+
+    def test_without_his_leave_nothing_is_touched_and_he_is_not_asked_again(self):
+        self.yes["phone_use"] = False
+        for given in ({}, {"do": "tap", "x": 10, "y": 10}):
+            with self.assertRaises(Refused):
+                self.phone(**given)
+        self.assertEqual((len(self.asked), self.did), (1, []))
+
+    def test_what_sends_calls_deletes_or_pays_is_asked_again(self):
+        self.phone()
+        for label in ("보내기", "음성 통화", "메시지 삭제", "12,000원 결제하기", "Send", "Delete", "확인"):
+            self.shows = a_screen(element("[0,0][500,100]", desc=label, kind="android.widget.Button"))
+            self.asked.clear()
+            self.did.clear()
+            self.yes["phone_step"] = False
+            with self.assertRaises(Refused, msg=label):
+                self.phone(do="tap", x=10, y=10)
+            self.assertEqual(([kind for kind, _ in self.asked], self.did), (["phone_step"], []), label)
+            self.assertIn(f"'{label}'", self.asked[0][1])
+            self.yes["phone_step"] = True
+            self.phone(do="tap", x=10, y=10)
+            self.assertEqual(self.did, ["input tap 10 10"], label)
+
+    def test_what_is_judged_is_what_stands_under_the_finger(self):
+        button = "[0,0][100,100]"
+        for name, shows, asks in (
+            ("a button that names itself by what is in it", a_screen(element(button, inside=element(button, "결제하기", click=False))), True),
+            ("an icon that says it only in its id", a_screen(element(button, desc="아이콘", name="com.x:id/btnSend")), True),
+            ("nothing says what it is", a_screen(element(button)), True),
+            ("a message that speaks of deleting", a_screen(element(button, desc="김철수, 지난 회의 자료는 삭제하지 말고 두 번 확인해 주세요, 오후 3:12")), False),
+            ("the field for a message", a_screen(element(button, "Send a message", kind="android.widget.EditText")), False),
+            ("a small button over a row", a_screen(element("[0,0][1000,200]", "김철수"), element(button, desc="전화")), True),
+            ("a row beside a button", a_screen(element("[0,0][1000,200]", "김철수"), element("[900,0][1000,100]", desc="전화")), False),
+        ):
+            self.shows = shows
+            self.assertEqual(remote_phone.judge(PHONE, {"do": "tap", "x": 10, "y": 10})["ask"], asks, name)
+        for shows, asks in ((a_screen(element(button, "Swipe up to answer"), package="com.android.dialer"), True), (a_screen(element(button, "부재중 전화"), package="com.android.dialer"), False)):
+            self.shows = shows
+            self.assertEqual(remote_phone.judge(PHONE, {"do": "scroll", "direction": "down"})["ask"], asks, "a swipe answers a call that rings, and only moves a list of calls")
+        self.shows = a_screen(element(button, password="true", focused="true", kind="android.widget.EditText"))
+        self.assertTrue(remote_phone.judge(PHONE, {"do": "text", "text": "1234"})["ask"], "a number that pays goes off by itself")
+
+    def test_other_words_for_what_is_hard_to_take_back_are_asked_about_too(self):
+        button, tap = "[0,0][100,100]", {"do": "tap", "x": 10, "y": 10}
+        for label in ("확인하기", "계속하기", "계속 진행", "Proceed", "Sending", "Deleting", "Paying", "Make payment", "Make a payment", "Complete payment", "구독하기", "입금하기", "출금하기", "지불하기", "공유하기", "전달하기",
+                      "Share", "Forward", "Sign up", "Cancel subscription", "선택한 상품 세 개의 값을 지금 등록한 카드로 결제하고 주문합니다", "고른 사진 열두 장을 이 대화방에 있는 모든 사람에게 공유합니다"):
+            self.shows = a_screen(element(button, desc=label))
+            self.assertTrue(remote_phone.judge(PHONE, tap)["ask"], label)
+        self.shows = a_screen(element(button, "지금 이 상품을 장바구니에 담긴 다른 상품들과 함께 한 번에 결제하고 배송을 요청합니다", kind="android.widget.Button"))
+        self.assertTrue(remote_phone.judge(PHONE, tap)["ask"], "a button is a button, however much it says")
+        for label in ("취소", "Cancel", "공지", "확인한 메일"):
+            self.shows = a_screen(element(button, desc=label))
+            self.assertFalse(remote_phone.judge(PHONE, tap)["ask"], label)
+
+    def test_a_word_beside_an_icon_names_it(self):
+        icon, tap = "[0,0][100,100]", {"do": "tap", "x": 10, "y": 10}
+        for name, shows, asks in (
+            ("a word to the right", a_screen(element(icon, desc="아이콘"), element("[100,0][500,100]", "삭제", click=False)), True),
+            ("a word below", a_screen(element(icon, desc="아이콘"), element("[0,100][100,140]", "보내기", click=False)), True),
+            ("a word in the same row that takes the touch", a_screen(element("[0,0][1000,100]", inside=element(icon, desc="아이콘") + element("[100,0][500,100]", "삭제", click=False))), True),
+            ("a word far off", a_screen(element(icon, desc="아이콘"), element("[600,0][900,100]", "삭제", click=False)), False),
+            ("another button's word", a_screen(element(icon, desc="아이콘"), element("[100,0][500,100]", inside=element("[100,0][500,100]", "삭제", click=False))), False),
+            ("the way back beside a title", a_screen(element(icon, desc="Navigate up"), element("[100,0][500,100]", "통화 기록", click=False)), False),
+        ):
+            self.shows = shows
+            self.assertEqual(remote_phone.judge(PHONE, tap)["ask"], asks, name)
+
+    def test_a_swipe_that_may_answer_a_call_is_asked_about(self):
+        for words in (("Accept",), ("화면을 밀면 통화를 받습니다",), ("Accept", "화면을 밀면 통화를 받습니다")):
+            self.shows = a_screen(*(element(f"[0,{n * 100}][900,{n * 100 + 90}]", word, click=False) for n, word in enumerate(words)), package="com.android.dialer")
+            self.assertTrue(remote_phone.judge(PHONE, {"do": "scroll", "direction": "down"})["ask"], words)
+
+    def test_a_press_of_his_is_for_the_screen_he_was_asked_about(self):
+        self.phone()
+        typed = lambda words: a_screen(element("[0,200][900,300]", words, kind="android.widget.EditText"), element("[0,0][100,100]", desc="보내기"))
+        self.shows = typed("내일 가요")
+
+        def later(number):
+            self.shows = typed("내일 못 가요")
+            return self.he_answers(number)
+
+        with mock.patch.object(self.broker, "answered", later), self.assertRaises(Refused):
+            self.phone(do="tap", x=10, y=10)
+        self.assertIn("입력해 둔 글: 내일 가요", self.asked[-1][1])
+        self.assertEqual(self.did, [])
+
+    def test_a_job_has_only_these_steps_and_cannot_give_itself_leave(self):
+        for given in ({"do": "open", "package": "a;reboot"}, {"do": "key", "key": "enter"}, {"do": "key", "key": "call"}, {"do": "swipe"}, {"do": "text", "text": "안녕"}, {"do": "tap", "x": "1;reboot", "y": 1}, {"device": "-e"}):
+            with self.assertRaises(Refused, msg=given):
+                self.phone(**given)
+        for kind in ("phone_use", "phone_step"):
+            with self.assertRaises(Refused):
+                self.broker.look("propose", {"kind": kind, "given": {"device": PHONE}})
+        self.assertEqual((self.asked, self.did), ([], []))
+        self.assertNotIn("phone", agent_box.reach({"private": False, "chore": True}))
+        self.assertNotIn("phone", agent_box.reach({"private": True, "means": ["mail"]}))
 
 
 class ReachTest(BoxCase):

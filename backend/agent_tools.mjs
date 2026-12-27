@@ -37,6 +37,11 @@ export default function tools(pi) {
   add("mail_read", "Read one mail thread by the id that mail_search gave, exactly as it stands there.", { id: s("the id") }, true);
   add("calendar_events", "List the boss's calendar entries. When he has two accounts, the answer says which one each part comes from.", { from: s("a date (2026-12-24), today, tomorrow, a weekday or RFC3339"), to: s("the end, in the same form"), query: o("words to look for") }, true);
 
+  add("phone", "See and use an Android phone of the boss over adb. Without device it lists the phones that are connected. The first use of a phone in a job asks him once with a button (not for the Velvet, which he has let every job use); after that only a step that is hard to take back (send, call, delete, pay) or whose target has no name asks him again, and this waits for him. Every step answers with the screen afterwards, in words with the point of each thing.",
+    { device: o("name from the list, or ip:port of wireless debugging"), do: z.enum(["look", "apps", "open", "tap", "scroll", "key", "text"]).optional().describe("default look; apps lists the installed apps"), package: o("for open, such as com.microsoft.teams"),
+      x: n("for tap"), y: n("for tap"), direction: z.enum(["up", "down"]).optional().describe("for scroll; down shows what is further down"), key: z.enum(["back", "home", "recents", "wake"]).optional(), text: o("for text: English letters and signs only, into the field that has the cursor"),
+      picture: yes("also a picture of the screen, laid into /in/phone; read it to see what has no words") }, true);
+
   // What changes something outside goes to the gateway as a proposal. It is frozen when it is made, and the gateway itself words the question.
   // A job that reads his mail or calendar may only propose what is about those (agent_acts.PRIVATE_ACTS): the broker refuses the rest.
   const PRIVATE = REACH.has("mail_search") || REACH.has("calendar_events"), ABOUT = new Set(["cal_add", "cal_change", "cal_delete", "mail", "mail_move", "choose"]);
