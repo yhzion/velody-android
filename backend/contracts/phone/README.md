@@ -5,7 +5,7 @@ One WebSocket per phone, opened by the phone to the gateway at
 a `type` field; binary messages are PCM16 little-endian mono audio at 24 kHz
 in both directions. The gateway sends `welcome` then `mode` on open
 (`backend/voice_gateway.py:2178` (`run`)); the phone answers with `hello`
-(`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:35` (`hello`)).
+(`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:38` (`hello`)).
 `ping` is answered by `pong` with the same `t` (`backend/voice_gateway.py:2138` (`on_control`)).
 The token is the `token` query parameter, compared with `secrets.compare_digest`
 against `~/.config/velody/gateway.token` (`backend/voice_gateway.py:2215` (`process_request`)).
@@ -23,7 +23,7 @@ token, answers 401 (`backend/voice_gateway.py:2223` (`process_request`)).
 Non-JSON text, or JSON that is not an object, is dropped silently
 (`backend/voice_gateway.py:2194` (`run`)). An unknown `type` is dropped: the
 phone returns `null` from `decodeServerEvent`
-(`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:120` (`decodeServerEvent`)),
+(`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:123` (`decodeServerEvent`)),
 and the gateway has no branch for it in `on_control`
 (`backend/voice_gateway.py:2101` (`on_control`)). An odd-byte binary frame
 ends the session from the phone side: `pcm16_to_f32` raises on the trailing
@@ -35,7 +35,7 @@ One message may be at most 4 MiB (`backend/voice_gateway.py:2263` (`serve`)).
 | Message | Direction | Sent by | Read by |
 |---|---|---|---|
 | `app_update` | gateway-to-phone | `backend/actions.py` (`update`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
-| `assistant_text` | gateway-to-phone | `backend/speech.py` (`_begin`), `backend/speech.py` (`_tell`), `backend/voice_gateway.py` (`_speak_locked`), `backend/voice_gateway.py` (`open_haru`), `backend/voice_gateway.py` (`play_haru`) | nobody in this tree |
+| `assistant_text` | gateway-to-phone | `backend/speech.py` (`_begin`), `backend/speech.py` (`_tell`), `backend/voice_gateway.py` (`_speak_locked`), `backend/voice_gateway.py` (`open_haru`), `backend/voice_gateway.py` (`play_haru`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
 | `connectors` | gateway-to-phone | `backend/actions.py` (`answer_connectors`), `backend/actions.py` (`switch`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
 | `error` | gateway-to-phone | `backend/voice_gateway.py` (`open_haru`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
 | `mode` | gateway-to-phone | `backend/voice_gateway.py` (`goes_silent`), `backend/voice_gateway.py` (`mute`), `backend/voice_gateway.py` (`report`), `backend/voice_gateway.py` (`run`), `backend/voice_gateway.py` (`set_mode`), `backend/voice_gateway.py` (`unheard`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
@@ -69,24 +69,20 @@ One message may be at most 4 MiB (`backend/voice_gateway.py:2263` (`serve`)).
 | `video` | phone-to-gateway | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`video`) | `backend/voice_gateway.py` (`on_control`), `backend/voice_gateway.py` (`video_reported`) |
 ## Differences between the two ends
 Stated, not repaired: the schemas and the code stay as they are.
-- `assistant_text`, `assistant_text.delta`: sent in pieces of spoken text
-  (`backend/speech.py:656` (`_begin`)); the phone has no branch for it in
-  `decodeServerEvent`, so nobody reads it
-  (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:120` (`decodeServerEvent`)).
-- `hello.app_version`: sent in `hello` (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:35` (`hello`));
+- `hello.app_version`: sent in `hello` (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:38` (`hello`));
   the gateway `hello` branch reads `device`, `wake`, `aecho`, `location` and
   `mode`, never `app_version` (`backend/voice_gateway.py:2101` (`on_control`)).
-- `hello.location.accuracy`: sent with the fix (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:44` (`hello`));
+- `hello.location.accuracy`: sent with the fix (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:47` (`hello`));
   the gateway keeps the whole `location` object but never reads `accuracy`
   from it (`backend/voice_gateway.py:2106` (`on_control`)).
 - `set_mode.mic_noise`: read and used to set the ear's noise floor when present
   (`backend/voice_gateway.py:2117` (`on_control`)); the phone's `setMode` never
-  puts it in (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:59` (`setMode`)).
+  puts it in (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:62` (`setMode`)).
 - `user_text.final`: always sent as `true` (`backend/voice_gateway.py:1937` (`show_said`));
-  the phone reads only `text` and `seq` (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:136` (`decodeServerEvent`)).
+  the phone reads only `text` and `seq` (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:141` (`decodeServerEvent`)).
 - `sign_in.id`: sent with the sign-in page (`backend/connectors.py:93` (`answer`));
   the phone reads only `url`, and only when it starts with `https://`
-  (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:178` (`decodeServerEvent`)).
+  (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:183` (`decodeServerEvent`)).
 - `music.track.lyrics`, `music.track.lyrics[]`, `music.track.lyrics[].t_ms`,
   `music.track.lyrics[].text`, `music.track.lyrics_check`,
   `music.track.lyrics_check.agreement`, `music.track.lyrics_check.by`,
@@ -97,7 +93,7 @@ Stated, not repaired: the schemas and the code stay as they are.
   `music.track.video.title`: sent with the playing track
   (`backend/actions.py:2932` (`start`)); `parseTrack` reads only `id`,
   `duration_ms`, `url`, `title`, `artist`, `playlist` and `radio`
-  (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:187` (`parseTrack`)).
+  (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:192` (`parseTrack`)).
 - `music.tracks[].lyrics`, `music.tracks[].lyrics[]`,
   `music.tracks[].lyrics[].t_ms`, `music.tracks[].lyrics[].text`,
   `music.tracks[].lyrics_check`, `music.tracks[].lyrics_check.agreement`,
@@ -109,7 +105,7 @@ Stated, not repaired: the schemas and the code stay as they are.
   `music.tracks[].video.title`: sent with each queued track
   (`backend/actions.py:2932` (`start`)); each entry is parsed with the same
   `parseTrack`, so the same fields go unread
-  (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:187` (`parseTrack`)).
+  (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:192` (`parseTrack`)).
 ## Where the prose of `protocol.py` says otherwise
 The prose names the same message types in both directions, but not the same
 about these:
@@ -138,7 +134,7 @@ about these:
   `data.get("t")`, `null` when the `ping` had no `t`
   (`backend/voice_gateway.py:2138` (`on_control`)).
 - `hello.wake`: prose `bool` (`backend/protocol.py:13` (`module`)); phone
-  always sends `false` (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:44` (`hello`)).
+  always sends `false` (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:47` (`hello`)).
 ## Fields that come and go, and shapes in twos
 `location` is a fix with `lat`, `lon` and `accuracy`, or `{off: true}`
 (`backend/voice_gateway.py:2133` (`on_control`)); `question` is `text` and
@@ -153,10 +149,11 @@ them (`backend/microsoft.py:235` (`finish`)). `state` values: `idle`,
 The conversations in `play/` hold a server to these.
 
 - The gateway takes the messages of one line in the order they come: a `pong` says that what was sent before has been taken (`backend/voice_gateway.py:2182-2196` (`run`)).
-- `set_mode` is answered by `mode` with the mode and the `reason` asked, also when the line is in that mode already (`backend/voice_gateway.py:663` (`set_mode`)): the app counts its own reasons off and takes the mode only when none is left open (`app/src/main/java/io/github/yhzion/velody/voice/InteractionMachine.kt:102-105` (`onEvent`)). A change of state is told by `state` (`backend/voice_gateway.py:628` (`set_state`)), before or after that `mode`; a state may be told again, for the app only copies it (`app/src/main/java/io/github/yhzion/velody/voice/Contract.kt:169` (`after`)). The `mode` on open is `idle`, and its `reason` is none that a phone sends.
+- `set_mode` is answered by `mode` with the mode and the `reason` asked, also when the line is in that mode already (`backend/voice_gateway.py:663` (`set_mode`)): the app counts its own reasons off and takes the mode only when none is left open (`app/src/main/java/io/github/yhzion/velody/voice/InteractionMachine.kt:102-105` (`onEvent`)). A change of state is told by `state` (`backend/voice_gateway.py:628` (`set_state`)), before or after that `mode`; a state may be told again, for the app copies it, and a state other than `speaking` also marks a pause in her written words, which twice is the same as once (`app/src/main/java/io/github/yhzion/velody/voice/Contract.kt:185` (`after`)). The `mode` on open is `idle`, and its `reason` is none that a phone sends.
+- `assistant_text` comes in the order she speaks; the app joins the pieces to one answer and shows it while her voice is not heard (`app/src/main/java/io/github/yhzion/velody/voice/VoiceController.kt:520`). A piece after a new `user_text`, or after a pause of 1.2 s, begins a new answer.
 - Three cases are answered with another mode than the one asked. While she is not silent, a `reason` `mute` mutes an open conversation and is answered `tap` with the reason `mute` (`backend/voice_gateway.py:634-635`, `backend/voice_gateway.py:670-676` (`mute`)). While she is silent, a `tap` becomes `continuous`, `orb_hold` excepted (`backend/voice_gateway.py:636-637`), and a `mute` is `idle` (`backend/voice_gateway.py:638-639`).
 - A `hello` whose `mode` is `tap` or `continuous` takes the line into that mode, and that is told by `mode` when it differs from the present one: a phone that lost its line goes on where it was (`backend/voice_gateway.py:2111-2113` (`on_control`)).
-- A `hello` carries a `location` with `lat`, `lon` and `accuracy` when the phone has its location on (`app/src/main/java/io/github/yhzion/velody/voice/VoiceController.kt:449`), and is taken with it as without (`backend/voice_gateway.py:2105-2106` (`on_control`)). Its `device` is any text: the maker and model of the phone, with capitals and spaces (`app/src/main/java/io/github/yhzion/velody/voice/VoiceController.kt:640`).
+- A `hello` carries a `location` with `lat`, `lon` and `accuracy` when the phone has its location on (`app/src/main/java/io/github/yhzion/velody/voice/VoiceController.kt:482`), and is taken with it as without (`backend/voice_gateway.py:2105-2106` (`on_control`)). Its `device` is any text: the maker and model of the phone, with capitals and spaces (`app/src/main/java/io/github/yhzion/velody/voice/VoiceController.kt:678`).
 - A `set_mode` with a `mode` the gateway does not know changes nothing and ends nothing (`backend/voice_gateway.py:2114-2116` (`on_control`)).
 - A `set_model` that is refused is answered by `models` with `error` saying why (`backend/actions.py:3691` (`answer_models`)). `error` of a `models` asked for alone is not fixed.
 - A phone may open a new line while the gateway still holds the old one, as it does when the old one is not known to be dead. The new one is served (`backend/voice_gateway.py:2253` (`handler`)), and the newest line of a device is the phone (`backend/actions.py:521-522` (`phone_arrived`)), also after the old line has closed: a closed line takes only itself away (`backend/voice_gateway.py:2258-2260` (`handler`)).

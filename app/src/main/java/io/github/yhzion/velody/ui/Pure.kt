@@ -44,6 +44,35 @@ fun questionPlace(width: Dp, height: Dp, cardWidth: Dp, cardHeight: Dp, lift: Dp
     }
 }
 
+/**
+ * Where her written words go, in dp. Alone, where the question card would be. With a waiting question they step aside:
+ * above Velody on a tall screen, to the left on a wide one. Over a song they are small and keep off the player's deck at
+ * the top left, its transport and its stop button; [small] is how tall they may be there. Lines longer than on a phone
+ * are hard to read, so on a wide card they are not.
+ */
+fun wordsPlace(width: Dp, height: Dp, cardWidth: Dp, cardHeight: Dp, asked: Boolean, player: Boolean, small: Dp = 112.dp): CardPlace {
+    val asQuestion = questionPlace(width, height, minOf(cardWidth, 560.dp), cardHeight)
+    val alone = asQuestion.copy(maxWidth = minOf(asQuestion.maxWidth, 560.dp))
+    if (!asked && !player) return alone
+    val w = minOf(cardWidth, alone.maxWidth)
+    val top = if (player && (asked || !alone.side)) 168.dp else 84.dp
+    val bottom = when {
+        alone.side -> height - if (player) 100.dp else 8.dp
+        asked -> height * 0.46f - minOf(width, height) * 0.13f * 1.15f - 8.dp // above her touch area
+        else -> height - 176.dp // above the transport
+    }
+    val room = maxOf(bottom - top, 0.dp)
+    // Never more than 112 dp there, whatever [small] asks.
+    val maxHeight = if (player) minOf(room, small, 112.dp) else room
+    val x = when {
+        !alone.side -> (width - w) / 2f
+        asked -> 12.dp
+        else -> width - w - 12.dp
+    }
+    val y = if (!alone.side && !asked) maxOf(bottom - minOf(cardHeight, maxHeight), 0.dp) else top
+    return CardPlace(x, y, alone.maxWidth, maxHeight, alone.side)
+}
+
 // ---- HUD ----
 
 /**

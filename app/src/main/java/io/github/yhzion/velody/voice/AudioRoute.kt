@@ -60,6 +60,26 @@ private val LOUDSPEAKER_CLASSES = setOf(
     BluetoothClass.Device.AUDIO_VIDEO_HIFI_AUDIO,
 )
 
+/** Bluetooth outputs that sit on the ears, if their class says so where one is needed. */
+private fun SoundDevice.isOnEars(): Boolean = when (type) {
+    AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> bluetoothClass in ON_HEAD_CLASSES
+    // LE Audio has a type of its own, and a device of it may state no class. A stated car, loudspeaker or TV is none.
+    AudioDeviceInfo.TYPE_BLE_HEADSET ->
+        bluetoothClass == null || bluetoothClass == BluetoothClass.Device.Major.UNCATEGORIZED || bluetoothClass in ON_HEAD_CLASSES
+    AudioDeviceInfo.TYPE_HEARING_AID -> true
+    else -> false
+}
+
+/**
+ * Whether she is heard now. [elsewhere]: a computer takes all sound of the phone. [output]: the Bluetooth device the
+ * phone plays her on, null when that is none, is not known, or may not be asked (without the Bluetooth permission).
+ */
+internal fun sheIsHeard(mode: VoiceMode, elsewhere: Boolean, output: SoundDevice?): Boolean = when (mode) {
+    VoiceMode.ALWAYS -> true
+    VoiceMode.HEADSET -> !elsewhere && output?.isOnEars() == true
+    VoiceMode.MUTED -> false
+}
+
 /** Bluetooth outputs that music plays on. */
 internal val BLUETOOTH_MUSIC_TYPES = setOf(
     AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
@@ -74,6 +94,7 @@ private val HEADSET_TYPES = listOf(
     AudioDeviceInfo.TYPE_WIRED_HEADSET,
     AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
     AudioDeviceInfo.TYPE_USB_HEADSET,
+    AudioDeviceInfo.TYPE_HEARING_AID,
 )
 
 /**
@@ -120,6 +141,7 @@ internal fun deviceName(type: Int): String = when (type) {
     AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "bt_a2dp"
     AudioDeviceInfo.TYPE_BLE_HEADSET -> "ble_headset"
     AudioDeviceInfo.TYPE_BLE_SPEAKER -> "ble_speaker"
+    AudioDeviceInfo.TYPE_HEARING_AID -> "hearing_aid"
     AudioDeviceInfo.TYPE_WIRED_HEADSET -> "wired_headset"
     AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "wired_headphones"
     AudioDeviceInfo.TYPE_USB_HEADSET -> "usb_headset"
