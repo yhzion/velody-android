@@ -16,7 +16,7 @@ use crate::db::O_NOFOLLOW;
 pub const SOCKET: &str = "disk-full.sock";
 /// The unit's environment names that folder by this.
 pub const RUNTIME_VAR: &str = "VELODY_QUEUE_RUNTIME_DIR";
-const ENOSPC: i32 = 28;
+pub(crate) const ENOSPC: i32 = 28;
 
 pub fn sync_dir(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
@@ -280,6 +280,17 @@ mod tests {
         symlink(folder.join("nowhere"), folder.join("exit.json")).unwrap();
         assert!(exit_record(&folder, "inv-a").is_err(), "the name is taken");
         assert!(!folder.join("nowhere").exists());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_link_or_a_folder_sync_that_fails_is_told() {
+        let folder = test_folder("fails");
+        let candidate = folder.join("cand");
+        write_new(&candidate, b"made up").unwrap();
+        let linked = link_new(&candidate, &folder, "gone/claim");
+        assert!(linked.is_err(), "that is not a name that is taken");
+        assert!(sync_dir(&folder.join("gone")).is_err());
         fs::remove_dir_all(&folder).unwrap();
     }
 

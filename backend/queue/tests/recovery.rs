@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use velody_queue::db::{Database, DegradedReason, open_database, watch_degraded};
+use velody_queue::db::{Database, DegradedReason, open_database};
+use velody_queue::degraded;
 
 static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -78,11 +79,13 @@ fn disk_full_recovers_when_space_returns_with_short_interval() {
         reason: DegradedReason::DiskFull,
         cause: "made up for the test".into(),
     }));
-    watch_degraded(
+    degraded::watch(
         Arc::clone(&database),
         db_path.clone(),
         dir.join("backups"),
+        dir.join("runtime"),
         Duration::from_millis(50),
+        || {},
     );
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     loop {

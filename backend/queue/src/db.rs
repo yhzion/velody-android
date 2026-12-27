@@ -3,16 +3,12 @@ use rusqlite::{Connection, Error as SqlError, OpenFlags};
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 use thiserror::Error;
 
 use crate::store;
 
 pub const SCHEMA_VERSION: i64 = 2;
 pub const BUSY_TIMEOUT_MS: i64 = 5_000;
-/// How often a degraded database is reported, and opened again after a full disk.
-pub const RECOVERY_INTERVAL: Duration = Duration::from_secs(60);
 pub(crate) const O_NOFOLLOW: i32 = 0o400_000;
 const ENOSPC: i32 = 28;
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
@@ -84,7 +80,7 @@ impl DegradedReason {
         }
     }
 
-    fn advice(self) -> &'static str {
+    pub(crate) fn advice(self) -> &'static str {
         match self {
             Self::DiskFull => "free space on the filesystem; the service tries again by itself",
             Self::DatabaseCorrupt => {
@@ -376,46 +372,20 @@ fn backup_before_migration(conn: &Connection, backups_dir: &Path) -> Result<(), 
     copied
 }
 
-/// While the database is degraded, say why every `interval`. After a full disk the whole
-/// opening runs again each time, and a good connection makes it `Ready`; a corrupt
-/// database is left alone.
-pub fn watch_degraded(
-    database: Arc<Mutex<Database>>,
-    db_path: PathBuf,
-    backups_dir: PathBuf,
-    interval: Duration,
-) {
-    std::thread::spawn(move || {
-        let lock = || database.lock().unwrap_or_else(PoisonError::into_inner);
-        let path = db_path.display();
-        loop {
-            let (reason, cause) = match &*lock() {
-                Database::Ready(_) => return,
-                Database::Degraded { reason, cause } => (*reason, cause.clone()),
-            };
-            tracing::error!(
-                "database {path} is degraded ({}): {cause}; {}; next report in {interval:?}",
-                reason.as_str(),
-                reason.advice()
-            );
-            if reason == DegradedReason::DiskFull {
-                match open_database(&db_path, &backups_dir) {
-                    Ok(found) => {
-                        let recovered = matches!(found, Database::Ready(_));
-                        *lock() = found;
-                        if recovered {
-                            tracing::info!("database {path} is open again; serving");
-                            return;
-                        }
-                    }
-                    Err(err) => tracing::error!(
-                        "opening {path} failed: {err}; degraded, next try in {interval:?}"
-                    ),
-                }
-            }
-            std::thread::sleep(interval);
-        }
-    });
+impl Database {
+    /// 4.6: a ready database is given up; true when it was. The connection is closed
+    /// without a checkpoint, so giving up writes nothing.
+    pub(crate) fn degrade(&mut self, reason: DegradedReason, cause: &str) -> bool {
+        let Database::Ready(conn) = self else {
+            return false;
+        };
+        let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
+        *self = Database::Degraded {
+            reason,
+            cause: cause.to_owned(),
+        };
+        true
+    }
 }
 
 /// One of `paths` being a symbolic link ends the start, naming it.

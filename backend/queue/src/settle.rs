@@ -14,27 +14,31 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tracing::warn;
 
-use crate::helpers;
+use crate::db::DegradedReason;
 use crate::launch::{self, REVOKED, Step, attempt_folder};
 use crate::sched::Runner;
 use crate::stop;
 use crate::store::reads::{self, Unsettled};
 use crate::store::table::{Exit, JsonText, Proposed, Receipt, ReceiptState, Report, Source};
 use crate::store::{Error, Event, State};
+use crate::{degraded, helpers};
 
 const CGROUPS: &str = "/sys/fs/cgroup";
 /// No record of ours comes near this; a longer one says nothing.
 const MAX_RECORD: u64 = 1 << 20;
 
-/// What systemd says of a unit that answered.
+/// What systemd says of a unit that answered; a loaded one with the invocation it runs.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Unit {
     Absent,
     /// `inactive` or `failed`; its processes are still to be looked for.
     Down {
         cgroup: String,
+        invocation: String,
     },
-    Up,
+    Up {
+        invocation: String,
+    },
 }
 
 /// The blocks of `systemctl show` for the units asked, each with its attempt folder. A unit
@@ -58,8 +62,11 @@ fn read_shown(text: &str, ours: &[(&str, PathBuf)]) -> HashMap<String, Unit> {
             }
             (_, "inactive" | "failed") => Unit::Down {
                 cgroup: line("ControlGroup")?.to_owned(),
+                invocation: line("InvocationID")?.to_owned(),
             },
-            _ => Unit::Up,
+            _ => Unit::Up {
+                invocation: line("InvocationID")?.to_owned(),
+            },
         };
         Some((name.to_owned(), unit))
     };
@@ -67,8 +74,8 @@ fn read_shown(text: &str, ours: &[(&str, PathBuf)]) -> HashMap<String, Unit> {
 }
 
 /// One question for all the units named; no answer leaves all of them out.
-async fn show(ours: &[(&str, PathBuf)]) -> HashMap<String, Unit> {
-    let properties = "Id,LoadState,ActiveState,ControlGroup,WorkingDirectory";
+pub(crate) async fn show(ours: &[(&str, PathBuf)]) -> HashMap<String, Unit> {
+    let properties = "Id,LoadState,ActiveState,ControlGroup,WorkingDirectory,InvocationID";
     let mut args = vec!["show", "-p", properties];
     args.extend(ours.iter().map(|(unit, _)| *unit));
     let answer = stop::systemctl(&args).await;
@@ -115,8 +122,8 @@ pub(crate) fn stopped(
     match shown {
         _ if earlier_boot => true,
         Some(Unit::Absent) => true,
-        Some(Unit::Down { cgroup }) => occupied(cgroup) == Some(false),
-        Some(Unit::Up) | None => false,
+        Some(Unit::Down { cgroup, .. }) => occupied(cgroup) == Some(false),
+        Some(Unit::Up { .. }) | None => false,
     }
 }
 
@@ -446,6 +453,20 @@ async fn commit(run: &Arc<Runner>, item: &Unsettled, revoked: bool) {
         Ok(Err(e)) => return warn!("{} a{}: a record cannot be read: {e}", item.job, item.n),
         Err(e) => return warn!("{} a{}: reading failed: {e}", item.job, item.n),
     };
+    // 4.2: before an attempt that ran is settled without its record, both filesystems are
+    // probed: a full one may be why it is missing.
+    if !revoked && records.exit.is_none() {
+        let (home, runtime) = (run.settings.home.clone(), run.settings.runtime.clone());
+        let probe = move || degraded::probe_both(&home, &runtime);
+        match tokio::task::spawn_blocking(probe).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                let cause = format!("disk_full: a write does not take: {e}");
+                return run.degrade(DegradedReason::DiskFull, &cause);
+            }
+            Err(e) => return warn!("{} a{}: the probe failed: {e}", item.job, item.n),
+        }
+    }
     let case = Case {
         n: item.n,
         cancelling: item.state == State::Cancelling,
@@ -489,12 +510,16 @@ pub(crate) async fn settle(run: &Arc<Runner>, items: &[Unsettled]) -> HashMap<St
         })
         .collect();
     let home = run.settings.home.clone();
+    let fenced = Arc::clone(run);
     let closing = tokio::task::spawn_blocking(move || {
         found
             .into_iter()
             .map(|(job, n, held, ran, open, flight)| {
                 close(&home, &job, n, held, ran, open, flight)
-                    .inspect_err(|e| warn!("{job} a{n}: claim or fence: {e}"))
+                    .inspect_err(|e| {
+                        degraded::on_write_error(&fenced, e);
+                        warn!("{job} a{n}: claim or fence: {e}");
+                    })
                     .unwrap_or_default()
             })
             .collect::<Vec<_>>()
@@ -509,8 +534,7 @@ pub(crate) async fn settle(run: &Arc<Runner>, items: &[Unsettled]) -> HashMap<St
     let asked: Vec<(&str, PathBuf)> = items
         .iter()
         .zip(&closed)
-        .filter(|(i, closed)| closed.is_some() || i.state == State::Cancelling)
-        .filter(|(i, _)| i.boot_id == run.boot_id)
+        .filter(|(i, closed)| to_ask(i, closed.is_some(), &run.boot_id))
         .map(|(i, _)| {
             let folder = attempt_folder(&run.settings.home, &i.job, i.n);
             (i.unit.as_str(), folder)
@@ -543,6 +567,12 @@ pub(crate) async fn settle(run: &Arc<Runner>, items: &[Unsettled]) -> HashMap<St
         }
     }
     shown
+}
+
+/// The units systemd is asked about: closed numbers, and every cancelled one, which may
+/// need its stop before it is closed; only of this boot.
+fn to_ask(item: &Unsettled, closed: bool, boot_id: &str) -> bool {
+    (closed || item.state == State::Cancelling) && item.boot_id == boot_id
 }
 
 /// The `a<n>` folders of the strict jobs on tmpfs.
@@ -638,22 +668,224 @@ mod tests {
     fn stopped_takes_an_answer_and_an_empty_cgroup() {
         let down = Unit::Down {
             cgroup: "/u".into(),
+            invocation: "i".into(),
+        };
+        let up = Unit::Up {
+            invocation: "i".into(),
         };
         assert!(stopped(Some(&Unit::Absent), false, |_| None));
         assert!(stopped(Some(&down), false, |_| Some(false)));
         assert!(!stopped(Some(&down), false, |_| Some(true)));
         assert!(!stopped(Some(&down), false, |_| None));
-        assert!(!stopped(Some(&Unit::Up), false, |_| Some(false)));
+        assert!(!stopped(Some(&up), false, |_| Some(false)));
         assert!(!stopped(None, false, |_| Some(false)));
         assert!(stopped(None, true, |_| None));
         let ours = [("a", PathBuf::from("/a")), ("b", PathBuf::from("/b"))];
         let shown = read_shown(
-            "Id=a.service\nLoadState=loaded\nActiveState=deactivating\nWorkingDirectory=/a\n\n\
-             Id=b.service\n",
+            "Id=a.service\nLoadState=loaded\nActiveState=deactivating\nWorkingDirectory=/a\n\
+             InvocationID=i\n\nId=b.service\n",
             &ours,
         );
-        assert_eq!(shown.get("a"), Some(&Unit::Up));
+        assert_eq!(shown.get("a"), Some(&up));
         assert_eq!(shown.get("b"), None);
+    }
+
+    #[test]
+    fn a_unit_that_is_not_there_or_is_down_is_told_apart() {
+        let ours = [("a", PathBuf::from("/a")), ("b", PathBuf::from("/b"))];
+        let shown = read_shown(
+            "Id=a.service\nLoadState=not-found\nActiveState=inactive\n\n\
+             Id=b.service\nLoadState=loaded\nActiveState=failed\nWorkingDirectory=/b\n\
+             ControlGroup=/made-up\nInvocationID=i\n",
+            &ours,
+        );
+        assert_eq!(shown.get("a"), Some(&Unit::Absent));
+        let down = Unit::Down {
+            cgroup: "/made-up".into(),
+            invocation: "i".into(),
+        };
+        assert_eq!(shown.get("b"), Some(&down));
+        assert_eq!(cgroup_occupied(""), Some(false));
+        assert_eq!(cgroup_occupied("/vqt-made-up-cgroup"), Some(false));
+    }
+
+    #[test]
+    fn a_cgroup_that_cannot_be_read_is_not_empty() {
+        use std::os::unix::fs::PermissionsExt;
+        let top = helpers::test_folder("cg-unread");
+        let procs = top.join("cgroup.procs");
+        fs::create_dir(&procs).unwrap();
+        assert!(occupied(&top).is_err(), "its own list");
+        fs::remove_dir(&procs).unwrap();
+        fs::write(&procs, "").unwrap();
+        let mode = |mode| fs::set_permissions(&top, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o100);
+        let below = occupied(&top);
+        mode(0o700);
+        assert!(below.is_err(), "what is below it");
+        fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn a_fence_stands_over_a_claim_and_one_that_cannot_be_linked_is_told() {
+        let home = helpers::test_folder("fence");
+        let folder = attempt_folder(&home, "q", 1);
+        fence(&home, "q", 1).unwrap();
+        assert_eq!(claim_of(&folder).unwrap().as_deref(), Some(REVOKED));
+        fence(&home, "q", 1).unwrap();
+        launch::make_folders(&home, "q", 2).unwrap();
+        let run = attempt_folder(&home, "q", 2);
+        fs::write(run.join("claim"), "inv-made-up").unwrap();
+        fence(&home, "q", 2).unwrap();
+        assert_eq!(claim_of(&run).unwrap().as_deref(), Some("inv-made-up"));
+        // A folder cannot be hard-linked.
+        launch::make_folders(&home, "r", 1).unwrap();
+        let revoked = home.join("work").join("r").join(REVOKED);
+        fs::remove_file(&revoked).unwrap();
+        fs::create_dir(&revoked).unwrap();
+        assert!(fence(&home, "r", 1).is_err());
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_record_of_the_greatest_size_is_read_and_a_longer_one_says_nothing() {
+        let folder = helpers::test_folder("size");
+        let read = |length: u64| {
+            fs::write(folder.join("r"), vec![b'x'; length as usize]).unwrap();
+            record(&folder, "r").unwrap().map(|r| r.len() as u64)
+        };
+        assert_eq!(read(MAX_RECORD), Some(MAX_RECORD));
+        assert_eq!(read(MAX_RECORD + 1), Some(0));
+        assert_eq!(read(MAX_RECORD + 2), Some(0));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_signal_is_named_as_systemd_names_it_or_the_record_is_none() {
+        let code = |status| {
+            let record = ran(exit("signal", "killed", status));
+            told(classify(WORK, false, record)).1.unwrap()
+        };
+        assert_eq!(code("USR1"), "killed_USR1");
+        assert_eq!(code("RTMIN+3"), "killed_RTMIN+3");
+        for other in ["", "made up", "kill"] {
+            assert_eq!(code(other), "lost", "{other:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_receivers_applied_and_a_not_applied_decide_and_only_a_keyed_one_is_resent() {
+        let effect = |keyed, cancelling| Case {
+            effect: Some((1, keyed)),
+            cancelling,
+            ..WORK
+        };
+        let name = |case, records| told(classify(case, false, records)).0;
+        let local = Records {
+            receipt: Some(Receipt {
+                n: 1,
+                state: ReceiptState::Applied,
+                source: Source::Local,
+            }),
+            ..ran(exit("exit-code", "exited", "75"))
+        };
+        assert_eq!(name(effect(true, false), local), "exit_retryable");
+        let nothing = Records::default;
+        assert_eq!(name(effect(false, false), nothing()), "effect_unknown");
+        assert_eq!(name(effect(true, true), nothing()), "effect_unknown");
+    }
+
+    #[test]
+    fn a_cancelled_number_is_asked_about_while_it_is_open() {
+        let item = |state| Unsettled {
+            job: "q".into(),
+            n: 1,
+            state,
+            strict: false,
+            unit: "vqt-q-a1".into(),
+            boot_id: "boot".into(),
+            claim: None,
+            launched_at: None,
+            effect_n: None,
+            keyed: None,
+            cancel_at: None,
+            stop_sent_at: None,
+            stop_escalated_at: None,
+        };
+        assert!(to_ask(&item(State::Cancelling), false, "boot"));
+        assert!(!to_ask(&item(State::Running), false, "boot"));
+        assert!(to_ask(&item(State::Running), true, "boot"));
+        assert!(!to_ask(&item(State::Cancelling), true, "another"));
+    }
+
+    fn job_of(run: &Runner, job: &str) -> Value {
+        run.with(|conn| crate::store::get(conn, job)).unwrap()["job"].clone()
+    }
+
+    /// A started job of `run` with its attempt folder.
+    fn started(run: &Runner, key: &str, gpu: i64) -> (Unsettled, PathBuf) {
+        let job = crate::sched::test_job(run, key, gpu);
+        let resource = format!("gpu{gpu}");
+        run.raise(&job, Event::Start { resource }).unwrap();
+        let items = run.with(|conn| reads::unsettled(conn)).unwrap();
+        let item = items.into_iter().find(|i| i.job == job).unwrap();
+        let (_, folder) = launch::make_folders(&run.settings.home, &job, item.n).unwrap();
+        (item, folder)
+    }
+
+    #[tokio::test]
+    async fn a_refused_proposal_keeps_what_the_attempt_left_and_wakes_once() {
+        let (run, home) = crate::sched::test_runner("commit");
+        let (item, folder) = started(&run, "a", 0);
+        let ok = r#"{"result":"success","code":"exited","status":"0"}"#;
+        fs::write(folder.join("exit.json"), ok).unwrap();
+        fs::write(folder.join("result.json"), r#"{"made":"up"}"#).unwrap();
+        // The numbers of a proposal begin at 1.
+        let hash = "0".repeat(64);
+        let proposal = format!(r#"{{"effects":[{{"n":2,"payload_hash":"{hash}","keyed":true}}]}}"#);
+        fs::write(folder.join("proposal.json"), proposal).unwrap();
+        assert!(!run.take_wake().await);
+        commit(&run, &item, false).await;
+        let job = job_of(&run, &item.job);
+        assert_eq!(job["state"], "failed");
+        assert_eq!(job["last_code"], "bad_proposal");
+        assert_eq!(job["attempts"][0]["exit_result"], "success");
+        assert_eq!(job["attempts"][0]["result"]["made"], "up");
+        assert!(run.take_wake().await, "the slot is free");
+        commit(&run, &item, false).await;
+        assert!(!run.take_wake().await, "nothing changed");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_missing_record_settles_nothing_on_a_filesystem_that_takes_no_write() {
+        let (run, home) = crate::sched::test_runner("noroom");
+        let (item, _) = started(&run, "a", 0);
+        fs::write(&run.settings.runtime, "no folder").unwrap();
+        commit(&run, &item, false).await;
+        assert!(run.degraded(), "nothing was settled");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_tmp_folder_of_a_settled_attempt_goes_and_an_open_one_stays() {
+        let (run, home) = crate::sched::test_runner("sweep");
+        let (open, _) = started(&run, "a", 0);
+        let (settled, _) = started(&run, "b", 1);
+        run.raise(&settled.job, Event::Cancel {}).unwrap();
+        let report = Report {
+            attempt: settled.n,
+            ..Report::default()
+        };
+        run.raise(&settled.job, Event::StopConfirmed(report))
+            .unwrap();
+        let tmp = |item: &Unsettled| run.settings.runtime.join(&item.job).join("a1");
+        for item in [&open, &settled] {
+            fs::create_dir_all(tmp(item).join("tmp")).unwrap();
+        }
+        sweep_tmp(&run).await;
+        assert!(tmp(&open).exists() && !tmp(&settled).exists());
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -873,11 +1105,15 @@ mod tests {
         ];
         let shown = read_shown(
             "Id=a.service\nLoadState=loaded\nActiveState=active\nWorkingDirectory=/elsewhere\n\n\
-             Id=b.service\nLoadState=loaded\nActiveState=active\nWorkingDirectory=/q//work/j/a2\n",
+             Id=b.service\nLoadState=loaded\nActiveState=active\nWorkingDirectory=/q//work/j/a2\n\
+             InvocationID=i\n",
             &ours,
         );
         assert_eq!(shown.get("a"), Some(&Unit::Absent));
-        assert_eq!(shown.get("b"), Some(&Unit::Up));
+        let up = Unit::Up {
+            invocation: "i".into(),
+        };
+        assert_eq!(shown.get("b"), Some(&up));
     }
 
     #[test]

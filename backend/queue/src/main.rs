@@ -7,7 +7,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Notify;
 use velody_queue::auth::{NONCE_CAPACITY, NonceCache, derive_key};
 use velody_queue::config::{Config, Settings};
-use velody_queue::db::{self, RECOVERY_INTERVAL};
+use velody_queue::db;
 use velody_queue::helpers;
 use velody_queue::sched::{self, Runner};
 use velody_queue::server::{AppState, DRAIN_BOUND, HEADER_TIMEOUT, serve};
@@ -99,17 +99,16 @@ async fn service() {
             )
         }),
     ));
-    db::watch_degraded(
-        Arc::clone(&database),
-        storage.db_path.clone(),
-        storage.backups_dir.clone(),
-        RECOVERY_INTERVAL,
-    );
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port))
         .await
         .unwrap_or_else(|err| fail(4, format!("bind 127.0.0.1:{} failed", config.port), err));
-    let runner = Runner::new(settings, Arc::clone(&database), Arc::clone(&stopping))
-        .unwrap_or_else(|err| fail(2, "the boot id cannot be read", err));
+    let runner = Runner::new(
+        settings,
+        &storage,
+        Arc::clone(&database),
+        Arc::clone(&stopping),
+    )
+    .unwrap_or_else(|err| fail(2, "the boot id cannot be read", err));
     tokio::spawn(sched::run(runner));
     let state = AppState {
         key: derive_key(&config.token),

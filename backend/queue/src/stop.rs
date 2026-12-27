@@ -57,9 +57,11 @@ pub(crate) async fn carry_out(
     let now = Now::take().0;
     let overdue = Now(now.saturating_sub(run.settings.times.stop_escalate)).text();
     for item in items.iter().filter(|i| i.state == State::Cancelling) {
-        // No answer and `not-found` are nothing to send to; a unit that appears later is.
-        let unit = shown.get(&item.unit);
-        if matches!(unit, None | Some(Unit::Absent)) || unit_stopped(unit, false) {
+        // 4.6: a degraded service stops nothing.
+        if run.degraded() {
+            return;
+        }
+        if !stoppable(shown.get(&item.unit)) {
             continue;
         }
         // Accepted means queued: a plain `stop` would return only when the unit has
@@ -79,6 +81,12 @@ pub(crate) async fn carry_out(
             systemctl(&["kill", "-s", "KILL", "--kill-who=all", &item.unit]).await;
         }
     }
+}
+
+/// Whether there is something to send to: not on silence, not to a unit that is absent or
+/// stopped. One that appears later is.
+fn stoppable(shown: Option<&Unit>) -> bool {
+    !matches!(shown, None | Some(Unit::Absent)) && !unit_stopped(shown, false)
 }
 
 #[cfg(test)]
@@ -120,5 +128,19 @@ mod tests {
         // A stop accepted after a kill starts the period again.
         let accepted_late = cancelling(Some("2026-01-01T00:00:50Z"), Some(early));
         assert!(!kill_due(&accepted_late, false, later));
+    }
+
+    #[test]
+    fn nothing_is_sent_on_silence_or_to_a_unit_that_is_not_there() {
+        assert!(!stoppable(None));
+        assert!(!stoppable(Some(&Unit::Absent)));
+        let invocation = String::new();
+        assert!(stoppable(Some(&Unit::Up { invocation })));
+    }
+
+    /// An exit status of `systemctl` that is not 0 is no answer. The verb is none it knows.
+    #[tokio::test]
+    async fn a_call_that_failed_is_no_answer() {
+        assert_eq!(systemctl(&["vqt-no-such-verb"]).await, None);
     }
 }

@@ -153,6 +153,10 @@ pub struct Times {
     pub stop_escalate: u64,
     pub runtime_max: u64,
     pub timeout_stop: u64,
+    /// How often the units are listed for strays besides before a start (4.4).
+    pub stray_every: Duration,
+    /// How long a degraded service waits before it tries to write again (4.6).
+    pub disk_recheck: Duration,
 }
 
 /// What makes a helper of a unit fail on purpose (tests only).
@@ -161,6 +165,7 @@ pub struct HelperFaults {
     pub claim: Option<String>,
     pub exit_record: Option<String>,
     pub exit_record_delay: Option<f64>,
+    pub prepare: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -170,6 +175,8 @@ struct TestTimes {
     stop_escalate: Option<f64>,
     runtime_max: Option<u64>,
     timeout_stop: Option<u64>,
+    stray_every: Option<f64>,
+    disk_recheck: Option<f64>,
 }
 
 /// The file `VELODY_QUEUE_TEST_CONFIG` names.
@@ -223,6 +230,8 @@ pub struct Settings {
     /// `velody-queue` beside the running program: the helpers of every unit (9.1).
     pub helper: PathBuf,
     pub times: Times,
+    /// The preparation of an attempt meets a full disk (tests only, 4.6).
+    pub prepare_full: bool,
     pub test_config: Option<PathBuf>,
 }
 
@@ -298,6 +307,7 @@ impl Settings {
             runtime,
             xdg_runtime,
             prefix,
+            prepare_full: test.helper_faults.prepare.as_deref() == Some("enospc"),
             worker_dir,
             python: test.python.unwrap_or_else(|| "python3".into()),
             memory_max: test.memory_max.unwrap_or_else(|| "12G".into()),
@@ -309,6 +319,8 @@ impl Settings {
                 stop_escalate: times.stop_escalate.map_or(30, |secs| secs.ceil() as u64),
                 runtime_max: times.runtime_max.unwrap_or(1_800),
                 timeout_stop: times.timeout_stop.unwrap_or(10),
+                stray_every: seconds(times.stray_every, 300),
+                disk_recheck: seconds(times.disk_recheck, 60),
             },
             test_config,
         })
@@ -365,6 +377,24 @@ mod tests {
         assert!(runtime_folder(&long(107), false, &live).is_ok());
         let refused = runtime_folder(&long(108), false, &live);
         assert!(matches!(refused, Err(ConfigError::SocketTooLong(_))));
+    }
+
+    #[test]
+    fn a_path_a_unit_would_change_is_refused() {
+        assert!(unit_safe(Path::new("/var/lib/velody-queue_1.2")).is_ok());
+        assert!(unit_safe(Path::new("relative/path")).is_err());
+        for changed in [" ", "\t", "\"", "'", "\\", "%", "$", ";"] {
+            let path = format!("/srv/a{changed}b");
+            assert!(unit_safe(Path::new(&path)).is_err(), "{changed:?}");
+        }
+    }
+
+    #[test]
+    fn a_default_path_lies_under_the_home_of_the_user() {
+        // Read, never set: the tests share the environment.
+        let home = PathBuf::from(env::var_os("HOME").expect("a test run has a HOME"));
+        let path = path_from_env("VELODY_QUEUE_A_VARIABLE_NOBODY_SETS", |h| h.join("x"));
+        assert_eq!(path.unwrap(), home.join("x"));
     }
 
     #[test]
