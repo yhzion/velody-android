@@ -13,6 +13,7 @@ from unittest import mock
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(BACKEND), str(BACKEND / "stage"), str(BACKEND.parent / "tools/dance")]
 
+import test_stage_sandbox  # noqa: E402, F401 (first: the stage gets an empty home and not the live one)
 import catalog  # noqa: E402
 import learn  # noqa: E402
 
