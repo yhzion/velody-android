@@ -159,9 +159,10 @@ class LooksTest(WishCase):
     def test_a_wish_for_the_looks_reaches_whoever_describes_the_space(self) -> None:
         async def story(session, page):
             await self.begin(session)
+            await until(self.described)
             self.assertNotIn("파란 바다", self.described()[-1])
             performance.wish(session, {"text": "배경은 파란 바다로"})
-            await settle()
+            await until(lambda: "파란 바다" in self.described()[-1])
             self.assertIn("배경은 파란 바다로", self.described()[-1])
         self.play(story)
 
