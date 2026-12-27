@@ -1,6 +1,6 @@
 {
   "include": ["backend", "tools", "deploy", "guards"],
-  "exclude": ["backend/tests", "**/node_modules", "app", "build"],
+  "exclude": ["backend/tests", "backend/queue/tests", "**/node_modules", "app", "build"],
   "extraPaths": ["backend", "backend/stage"],
   "pythonVersion": "3.14",
   "typeCheckingMode": "basic",

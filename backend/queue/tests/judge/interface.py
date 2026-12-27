@@ -1,0 +1,2517 @@
+#!/usr/bin/env python3
+"""Black-box judge of the queue's HTTP interface.
+
+    QUEUE_BIN=<velody-queue> STORE_DRIVE=<store-drive> python3 interface.py [row name ...]
+
+Each row starts the built service on a free loopback port, speaks signed HTTP to it, and checks the file by a
+second connection. States only a run can reach are built by store-drive before the service starts.
+Each row uses a fresh folder, token and HOME; `systemctl` and `systemd-run` are refused and noted.
+"""
+
+import atexit
+import concurrent.futures
+import gzip
+import hashlib
+import hmac
+import importlib.util
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+from pathlib import Path
+from urllib.parse import urlsplit, parse_qs
+
+HERE = Path(__file__).resolve().parent
+CONTRACTS = HERE.parents[2] / "contracts"
+MATRIX = json.load(open(HERE / "store_matrix.json"))
+ACTIVE = tuple(MATRIX["states"]["active"])
+TERMINAL = tuple(MATRIX["states"]["terminal"])
+SERVICE = shlex.split(os.environ["QUEUE_BIN"]) if os.environ.get("QUEUE_BIN") else []
+DRIVE = shlex.split(os.environ["STORE_DRIVE"]) if os.environ.get("STORE_DRIVE") else []
+ROW_LIMIT = 150  # seconds a row may take; beyond that it is a failure of the row
+_ROOM = tempfile.mkdtemp(prefix="interface-run-")  # every folder of this run; gone when it ends
+atexit.register(shutil.rmtree, _ROOM, ignore_errors=True)
+_DIRS = threading.local()  # dirs a row made, so run_row can end and remove only its own
+PILL = {"queued": "wait", "retry_wait": "wait", "starting": "run", "running": "run", "cancelling": "run", "awaiting_user": "ask", "uncertain": "ask"}
+ID = re.compile(r"^q-[0-9a-f]{32}$")
+HASH = hashlib.sha256(b'{"made": "up"}\n').hexdigest()
+PAYLOAD2 = b'{"second": "made up"}\n'
+HASH2 = hashlib.sha256(PAYLOAD2).hexdigest()
+RESULT = {"id": "velody-pod-" + "0" * 32, "title": "Made up", "artist": "made up", "duration_ms": 12345, "topics": ["made up"]}
+INSPECT = {
+    "id",
+    "seq",
+    "order_no",
+    "kind",
+    "state",
+    "title",
+    "device",
+    "strict",
+    "revision",
+    "gpu",
+    "request",
+    "attempts",
+    "effects",
+    "resolve_effect",
+    "result",
+    "result_text",
+    "result_state",
+    "last_code",
+    "never_ran",
+    "admitted_at",
+    "ended_at",
+    "told_at",
+    "retry_of",
+    "replaced_by",
+}
+SUMMARY = {"id", "seq", "order_no", "kind", "state", "title", "device", "strict", "s"}
+ROWS = {}
+COUNT = threading.local()
+PORTS, PORT_LOCK = set(), threading.Lock()  # do not reuse a reserved port in a concurrent row
+LIVE_PORTS = {8100, 8101, 8103, 8120, 8121, 8122, 8130, 8131, 8189}
+
+
+class Fail(Exception):
+    pass
+
+
+def ok(cond, msg):
+    COUNT.n = getattr(COUNT, "n", 0) + 1
+    if not cond:
+        raise Fail(msg)
+
+
+def free_port():
+    while True:
+        with PORT_LOCK, socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+            if port not in LIVE_PORTS and port not in PORTS:
+                PORTS.add(port)
+                return port
+
+
+def carries_room(pid, under=None):
+    """A process of this run: its working folder or an argument is under `under` (default the run's folder).
+
+    Never a name: other workers run the same programs."""
+    under = under or _ROOM
+    try:
+        cmd = open(f"/proc/{pid}/cmdline", "rb").read()
+        cwd = os.readlink(f"/proc/{pid}/cwd")
+    except OSError:
+        return False
+    ub = under.encode()
+    return any(a.startswith(ub) for a in cmd.split(b"\0")) or cwd == under or cwd.startswith(under + "/")
+
+
+def sweep(under=None):
+    """Kills every process of the run under `under`; returns what it found."""
+    found = []
+    for pid in os.listdir("/proc"):
+        if pid.isdigit() and int(pid) != os.getpid() and carries_room(pid, under):
+            try:
+                os.kill(int(pid), signal.SIGKILL)
+                found.append(pid)
+            except OSError:
+                pass
+    return found
+
+
+def wrappers(bin, logpath):
+    """PATH of the service: `systemctl` and `systemd-run` refuse (exit 1) and note every call."""
+    for name in ("systemctl", "systemd-run"):
+        p = os.path.join(bin, name)
+        with open(p, "w") as f:
+            f.write(f'#!/bin/sh\necho "{name} $*" >> {logpath}\necho "{name} is refused in this judge: no job is started here" >&2\nexit 1\n')
+        os.chmod(p, 0o755)
+
+
+class Reader:
+    """A second connection reading the file beside the service (WAL lets it)."""
+
+    def __init__(self, home):
+        self.con = sqlite3.connect(f"file:{os.path.join(home, 'queue.db')}?mode=ro", uri=True, timeout=10, isolation_level=None, check_same_thread=False)
+        self.con.row_factory = sqlite3.Row
+
+    def rows(self, sql, args=()):
+        return [dict(r) for r in self.con.execute(sql, args).fetchall()]
+
+    def one(self, sql, args=()):
+        r = self.con.execute(sql, args).fetchone()
+        return dict(r) if r else None
+
+    def value(self, sql, args=()):
+        r = self.con.execute(sql, args).fetchone()
+        return r[0] if r else None
+
+    def job(self, jid):
+        return self.one("SELECT * FROM jobs WHERE id=?", (jid,))
+
+    def meta(self, key):
+        return self.value("SELECT value FROM meta WHERE key=?", (key,))
+
+    def whole(self):
+        """Everything the file holds, table by table; two reads equal when nothing was written."""
+        out = {"user_version": self.value("PRAGMA user_version")}
+        for t in ("meta", "jobs", "order_keys", "attempts", "effects", "slots", "news", "stray_limits", "sqlite_sequence"):
+            out[t] = self.rows(f"SELECT * FROM {t} ORDER BY 1, 2")
+        return json.dumps(out, sort_keys=True, default=str)
+
+    def close(self):
+        self.con.close()
+
+
+class Bench:
+    def __init__(self, row):
+        self.row = row
+        self.dir = os.path.join(_ROOM, row)
+        if not hasattr(_DIRS, "dirs"):
+            _DIRS.dirs = []
+        _DIRS.dirs.append(self.dir)
+        self.home, self.hm, self.xdg, self.bin = (os.path.join(self.dir, n) for n in ("queue", "home", "run", "bin"))
+        for p in (self.home, self.hm, self.xdg, self.bin, os.path.join(self.hm, ".config", "velody")):
+            os.makedirs(p, mode=0o700, exist_ok=True)
+        self.token = ("made-up-" + secrets.token_hex(16)).encode()
+        self.tokf = os.path.join(self.hm, ".config", "velody", "gateway.token")
+        with open(self.tokf, "wb") as f:
+            f.write(self.token)
+        self.prefix = "vqt-" + secrets.token_hex(4)  # short: the runtime path must stay under 108 bytes
+        self.port = free_port()
+        self.runtime = os.path.join(self.xdg, "velody-queue-test-" + self.prefix)
+        self.priv = "zk" + secrets.token_hex(5)  # the private marker of this row
+        self.sdlog = os.path.join(self.dir, "systemd.log")
+        wrappers(self.bin, self.sdlog)
+
+    def env(self):
+        return {
+            "VELODY_QUEUE_HOME": self.home,
+            "VELODY_QUEUE_PORT": str(self.port),
+            "VELODY_GATEWAY_TOKEN_FILE": self.tokf,
+            "VELODY_QUEUE_UNIT_PREFIX": self.prefix,
+            "HOME": self.hm,
+            "XDG_RUNTIME_DIR": self.xdg,
+            "PATH": self.bin + ":/usr/bin:/bin",
+        }
+
+    def log(self):
+        try:
+            return open(os.path.join(self.dir, "service.log"), errors="replace").read()
+        except OSError:
+            return ""
+
+    def systemd_calls(self):
+        try:
+            return [l for l in open(self.sdlog, errors="replace").read().splitlines() if l.strip()]
+        except OSError:
+            return []
+
+
+class Client:
+    """The judge's own signed HTTP/1.1 client; answers end at their framing, not necessarily at EOF."""
+
+    def __init__(self, port, token):
+        self.port, self.token = port, token
+        self.key = hmac.new(token.strip(), b"velody-queue-key-v1", hashlib.sha256).digest()
+
+    def sign(self, method, target, body, t, nonce):
+        text = "\n".join(["velody-queue-request-v1", method, target, t, nonce, hashlib.sha256(body).hexdigest()])
+        return hmac.new(self.key, text.encode(), hashlib.sha256).hexdigest()
+
+    def proof(self, nonce):
+        return hmac.new(self.key, ("velody-queue-answer-v1\n" + nonce).encode(), hashlib.sha256).hexdigest()
+
+    def head(self, method, target, body, nonce=None, t=None, sign=True, host=None, extra=None, cl=None, omit=(), chunked=False, case=None, close=True):
+        nonce = nonce or secrets.token_hex(16)
+        send_time = sign or t is not None
+        t = t if t is not None else str(int(time.time()))
+        names = (lambda k: k.upper()) if case == "upper" else (lambda k: "-".join(p.capitalize() for p in k.split("-"))) if case == "title" else (lambda k: k)
+        lines = [f"{method} {target} HTTP/1.1"]
+        if "host" not in omit:
+            lines.append(f"Host: {host or f'127.0.0.1:{self.port}'}")
+        if send_time and "time" not in omit:
+            lines.append(f"X-Velody-Time: {t}")
+        if "nonce" not in omit:
+            lines.append(f"X-Velody-Nonce: {nonce}")
+        if "auth" not in omit:
+            sig = self.sign(method, target, body, t, nonce) if sign else "0" * 64
+            lines.append(f"Authorization: Velody-Queue {sig}")
+        if chunked:
+            lines.append("Transfer-Encoding: chunked")
+        else:
+            lines.append(f"Content-Length: {len(body) if cl is None else cl}")
+        lines.append("Connection: " + ("close" if close else "keep-alive"))
+        for k, v in (extra or {}).items():
+            lines.append(f"{k}: {v}")
+        return ("\r\n".join((lambda name, rest: name + ": " + rest)(names(l.split(": ", 1)[0]), l.split(": ", 1)[1]) if ": " in l else l for l in lines) + "\r\n\r\n").encode(), nonce
+
+    def raw(self, method, target, body=b"", timeout=10, cut=False, head_only=False, rewrite=None, **kw):
+        """The answer as (status, headers{lower: [values]}, body, nonce, head bytes); status None: no answer."""
+        if cut:
+            kw["cl"] = kw.get("cl", len(body)) + 3  # the frame promises three bytes more than come
+        chunked = kw.pop("chunked", False)
+        kw.setdefault("close", True)
+        head, nonce = self.head(method, target, body, chunked=chunked, **kw)
+        if rewrite:
+            head, body = rewrite(head, body)
+        try:
+            with socket.create_connection(("127.0.0.1", self.port), timeout=timeout) as s:
+                try:
+                    if chunked:
+                        s.sendall(head)
+                        for i in range(0, len(body), 7000):
+                            piece = body[i : i + 7000]
+                            s.sendall(f"{len(piece):x}\r\n".encode() + piece + b"\r\n")
+                        s.sendall(b"0\r\n\r\n")
+                    else:
+                        s.sendall(head + body)
+                    if cut:
+                        s.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass  # an early limit refusal may already be on the wire
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    part = s.recv(65536)
+                    if not part:
+                        return None, {}, b"", nonce, data
+                    data += part
+                raw, _, rest = data.partition(b"\r\n\r\n")
+                status, headers = response_head(raw)
+                if head_only:
+                    return status, headers, rest, nonce, raw
+                if "chunked" in headers.get("transfer-encoding", [""])[0].lower():
+                    dec, out = Chunked(s, rest), bytearray()
+                    end = time.monotonic() + timeout
+                    while (piece := dec.more(max(0, end - time.monotonic()))) is not None:
+                        if not piece:
+                            raise TimeoutError("incomplete chunked answer")
+                        out.extend(piece)
+                    body_out = bytes(out)
+                elif "content-length" in headers:
+                    want = int(headers["content-length"][0])
+                    out = bytearray(rest[:want])
+                    while len(out) < want:
+                        part = s.recv(min(65536, want - len(out)))
+                        if not part:
+                            raise ValueError("short answer body")
+                        out.extend(part)
+                    body_out = bytes(out)
+                else:
+                    out = bytearray(rest)
+                    while part := s.recv(65536):
+                        out.extend(part)
+                    body_out = bytes(out)
+                return status, headers, body_out[: 2**22], nonce, raw
+        except OSError, ValueError, IndexError:
+            return None, {}, b"", nonce, b""
+
+    def call(self, method, target, body=b"", **kw):
+        """A signed call answered with JSON: (status, object, proof_ok)."""
+        status, headers, data, nonce, _ = self.raw(method, target, body if isinstance(body, bytes) else json.dumps(body).encode(), **kw)
+        if status is None:
+            return None, None, None
+        try:
+            obj = json.loads(data) if data else None
+        except ValueError:
+            obj = {"_raw": data[:200].decode("latin1")}
+        proofs = headers.get("x-velody-proof", [])
+        self.last_type = headers.get("content-type", [""])[0].split(";")[0].strip().lower() or None
+        self.last_headers = headers
+        return status, obj, (len(proofs) == 1 and hmac.compare_digest(proofs[0], self.proof(nonce)))
+
+
+def response_head(raw):
+    lines = raw.split(b"\r\n")
+    status = int(lines[0].split()[1])
+    headers = {}
+    for line in lines[1:]:
+        k, _, v = line.partition(b":")
+        headers.setdefault(k.decode("latin1").strip().lower(), []).append(v.decode("latin1").strip())
+    return status, headers
+
+
+class Chunked:
+    def __init__(self, sock, buf=b""):
+        self.sock, self.buf, self.size = sock, buf, None
+
+    def more(self, timeout):
+        """The next decoded piece of the body; b'' when the time passed; None at its end or a broken frame."""
+        end = time.monotonic() + timeout
+        while True:
+            if self.size is None:
+                if b"\r\n" not in self.buf:
+                    pass
+                else:
+                    line, _, self.buf = self.buf.partition(b"\r\n")
+                    try:
+                        self.size = int(line.split(b";")[0], 16)
+                    except ValueError:
+                        return None
+                    if self.size == 0:
+                        return None
+            if self.size is not None and len(self.buf) >= self.size + 2:
+                if self.buf[self.size : self.size + 2] != b"\r\n":
+                    return None
+                piece, self.buf, self.size = self.buf[: self.size], self.buf[self.size + 2 :], None
+                return piece
+            left = end - time.monotonic()
+            if left <= 0:
+                return b""
+            self.sock.settimeout(left)
+            try:
+                c = self.sock.recv(65536)
+            except socket.timeout, TimeoutError:
+                return b""
+            except OSError:
+                return None
+            if not c:
+                return None
+            self.buf += c
+
+
+class Raw:
+    def __init__(self, sock, buf=b""):
+        self.sock, self.buf = sock, buf
+
+    def more(self, timeout):
+        if self.buf:
+            out, self.buf = self.buf, b""
+            return out
+        self.sock.settimeout(max(0.01, timeout))
+        try:
+            c = self.sock.recv(65536)
+        except socket.timeout, TimeoutError:
+            return b""
+        except OSError:
+            return None
+        return c if c else None
+
+
+class Stream:
+    """A news stream: frames, beats, bye, end of line. Line ends may be LF, CRLF or CR."""
+
+    def __init__(self, client, after, target=None, rcvbuf=None):
+        self.client, self.items, self.buf, self.dec = client, [], b"", None
+        target = target or f"/v1/news?after={after}"
+        head, self.nonce = client.head("GET", target, b"")
+        self.status, self.headers, self.error, self.body = None, {}, None, b""
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if rcvbuf is not None:
+                self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+            self.sock.settimeout(10)
+            self.sock.connect(("127.0.0.1", client.port))
+            self.sock.sendall(head)
+            data = b""
+            while b"\r\n\r\n" not in data:
+                c = self.sock.recv(65536)
+                if not c:
+                    raise ValueError("stream ended before its headers")
+                data += c
+            raw, _, rest = data.partition(b"\r\n\r\n")
+            self.status, self.headers = response_head(raw)
+            if self.status != 200:
+                self.dec = Chunked(self.sock, rest) if "chunked" in self.headers.get("transfer-encoding", [""])[0].lower() else Raw(self.sock, rest)
+                pieces = bytearray()
+                want = int(self.headers["content-length"][0]) if "content-length" in self.headers else None
+                end = time.monotonic() + 5
+                while (want is None or len(pieces) < want) and time.monotonic() < end:
+                    piece = self.dec.more(end - time.monotonic())
+                    if piece is None or piece == b"":
+                        break
+                    pieces.extend(piece)
+                self.body = bytes(pieces if want is None else pieces[:want])
+                self.sock.close()
+                return
+            self.dec = Chunked(self.sock, rest) if "chunked" in self.headers.get("transfer-encoding", [""])[0].lower() else Raw(self.sock, rest)
+        except OSError, ValueError:
+            self.error = "no stream headers"
+            self.sock.close()
+
+    def proof_ok(self):
+        p = self.headers.get("x-velody-proof", [])
+        return len(p) == 1 and hmac.compare_digest(p[0], self.client.proof(self.nonce))
+
+    def event_stream(self):
+        return self.headers.get("content-type", [""])[0].split(";")[0].strip().lower() == "text/event-stream"
+
+    def next(self, timeout=5.0):
+        """('data', obj) | ('beat', None) | ('bye', None) | ('eof', None) | ('timeout', None) | ('bad', bytes)."""
+        end = time.monotonic() + timeout
+        while True:
+            hold = self.buf.endswith(b"\r")  # a CR may be half of a CRLF: it waits for what comes next
+            norm = (self.buf[:-1] if hold else self.buf).replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+            if b"\n\n" in norm:
+                block, rest = norm.split(b"\n\n", 1)
+                self.buf = rest + (b"\r" if hold else b"")
+                for line in block.split(b"\n"):
+                    if line.startswith(b"data:"):
+                        try:
+                            return "data", json.loads(line[5:].strip())
+                        except ValueError:
+                            return "bad", line[:100]
+                    if line.startswith(b":"):
+                        return ("bye" if b"bye" in line else "beat"), None
+                continue
+            left = end - time.monotonic()
+            if left <= 0:
+                return "timeout", None
+            if self.dec is None:
+                return "eof", None
+            piece = self.dec.more(left)
+            if piece is None:
+                return "eof", None
+            if piece:
+                self.buf += piece
+
+    def frames(self, n=None, timeout=5.0):
+        out, end = [], time.monotonic() + timeout
+        while (n is None and out == []) or (n is not None and len(out) < n):
+            kind, item = self.next(max(0.01, end - time.monotonic()))
+            if kind == "data":
+                out.append(item)
+            elif kind in ("eof", "bad", "timeout"):
+                break
+        return out
+
+    def drain(self, until, timeout=5.0):
+        """Every frame until `until(frame)` is true or the time is over."""
+        out, end = [], time.monotonic() + timeout
+        while time.monotonic() < end:
+            kind, item = self.next(max(0.01, end - time.monotonic()))
+            if kind == "data":
+                out.append(item)
+                if until(item):
+                    break
+            elif kind in ("eof", "bad", "timeout"):
+                break
+        return out
+
+    def cut(self):
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+class Service:
+    """The service under judgement: started, waited for, killed by its number."""
+
+    def __init__(self, b):
+        self.b = b
+        self.log = open(os.path.join(b.dir, "service.log"), "ab")
+        self.proc = subprocess.Popen(SERVICE, stdout=self.log, stderr=subprocess.STDOUT, env=b.env(), cwd=b.dir, start_new_session=True)
+        self.client = Client(b.port, b.token)
+        end = time.monotonic() + 10
+        while True:
+            if self.proc.poll() is not None:
+                raise Fail(f"the service ended at start with code {self.proc.returncode}; log: {b.log()[-400:]}")
+            status, _, _ = self.client.call("GET", "/v1/health", timeout=2)
+            # An auth refusal cannot come from this fixture's ready service. Recheck its process
+            # rather than letting another listener's refusal count as startup.
+            if status is not None and status != 401 and self.proc.poll() is None:
+                break
+            if time.monotonic() > end:
+                raise Fail(f"no answer to health within 10 s; log: {b.log()[-400:]}")
+            time.sleep(0.05)
+
+    def alive(self):
+        return self.proc.poll() is None
+
+    def kill(self):
+        if self.alive():
+            os.kill(self.proc.pid, signal.SIGKILL)
+        self.proc.wait()
+        self.log.flush()
+
+    def sigterm(self, bound=10):
+        self.proc.send_signal(signal.SIGTERM)
+        t0 = time.monotonic()
+        try:
+            rc = self.proc.wait(timeout=bound + 5)
+        except subprocess.TimeoutExpired:
+            self.kill()
+            rc = None
+        return rc, time.monotonic() - t0
+
+    def close(self):
+        if self.alive():
+            self.kill()
+        self.log.close()
+
+
+class Door:
+    """The storage's door on the home while the service is down (store-drive protocol)."""
+
+    def __init__(self, b):
+        self.b = b
+        self.log = open(os.path.join(b.dir, "door.log"), "ab")
+        self.proc = subprocess.Popen(DRIVE + [b.home], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, bufsize=1, env={"HOME": b.hm, "PATH": "/usr/bin:/bin"}, cwd=b.dir)
+        self.opened = self.next(30)
+        ok(isinstance(self.opened, dict) and self.opened.get("opened") == "ready", f"the door did not open: {self.opened}")
+
+    def next(self, timeout):
+        line = self.proc.stdout.readline()
+        return json.loads(line) if line.strip() else None
+
+    def cmd(self, **obj):
+        self.proc.stdin.write(json.dumps(obj) + "\n")
+        self.proc.stdin.flush()
+        return self.next(30)
+
+    def close(self):
+        try:
+            self.proc.stdin.close()
+            self.proc.wait(timeout=10)
+        except Exception:
+            self.proc.kill()
+        self.log.close()
+
+
+def order(tag, match=None, title="Garden podcast", kind="podcast", about="gardening", **more):
+    o = {
+        "kind": kind,
+        "request": {"since": "2026-12-21", "until": "2026-12-27", "about": about, "label": "this week"},
+        "title": title,
+        "device": "demo-phone",
+        "gpu": 0,
+        "match_key": match or f"m-{tag}",
+        "replaces": [],
+    }
+    o.update(more)
+    return o
+
+
+KEYS = [0]
+
+
+def admit(d, tag, **more):
+    KEYS[0] += 1
+    a = d.cmd(cmd="admit", key=f"k-{tag}-{KEYS[0]}", order=order(tag, **more))
+    ok(a.get("ok"), f"door admit {tag} refused: {a}")
+    return a["id"]
+
+
+def apply(d, jid, event, args=None):
+    j = d.cmd(cmd="get", id=jid)["job"]
+    a = d.cmd(cmd="apply", id=jid, v=j["version"], event=event, args=args or {})
+    ok(a.get("ok"), f"door {event} on {jid} refused: {a}")
+    return a
+
+
+def build(d, state, tag, result=None, **more):
+    """A job in a state only a run can reach, through the storage's events, on a GPU that is free."""
+    if state == "queued":
+        return admit(d, tag, **more)
+    taken = [r["resource"] for r in d.cmd(cmd="startup")["slots"]]
+    on = 1 if "gpu0" in taken and "gpu1" not in taken else 0
+    if state in ("awaiting", "payload_lost", "uncertain", "two", "declined", "unanswered", "unknown"):
+        jid = admit(d, tag, kind="file_task", title="File task", gpu=on)
+        apply(d, jid, "start", {"resource": f"gpu{on}"})
+        rows = [{"n": 1, "payload_hash": HASH, "receiver": "file_task", "keyed": True}]
+        if state == "two":
+            rows.append({"n": 2, "payload_hash": HASH2, "receiver": "file_task", "keyed": True})
+        apply(d, jid, "exit_proposal", {"attempt": 1, "effects": rows})
+        if state in ("uncertain", "unknown"):
+            apply(d, jid, "approve", {"effect": 1, "payload_hash": HASH, "payload": True})
+            apply(d, jid, "start", {"resource": "cpu1"})
+            apply(d, jid, "effect_unknown", {"attempt": 2, "effect": 1})
+        if state == "unknown":
+            apply(d, jid, "resolve_dismiss", {"effect": 1})
+        if state == "declined":
+            apply(d, jid, "decline", {"effect": 1})
+        if state == "unanswered":
+            apply(d, jid, "approval_deadline", {})
+        return jid
+    jid = admit(d, tag, gpu=on, **more)
+    if state == "running":
+        apply(d, jid, "start", {"resource": f"gpu{on}"})
+        apply(d, jid, "launch_ok", {"attempt": 1})
+        return jid
+    if state == "cancelling":
+        apply(d, jid, "start", {"resource": f"gpu{on}"})
+        apply(d, jid, "launch_ok", {"attempt": 1})
+        apply(d, jid, "cancel", {})
+        return jid
+    if state == "cancelled":
+        apply(d, jid, "cancel", {})
+        return jid
+    if state == "succeeded":
+        apply(d, jid, "start", {"resource": f"gpu{on}"})
+        apply(d, jid, "exit_ok", {"attempt": 1, "result": result or RESULT})
+        return jid
+    if state == "failed":
+        apply(d, jid, "start", {"resource": f"gpu{on}"})
+        apply(d, jid, "exit_fatal", {"attempt": 1, "exit": {"result": "exit-code", "code": "exited", "status": "7"}})
+        return jid
+    if state == "expired":
+        apply(d, jid, "age_deadline", {})
+        return jid
+    if state == "told":
+        jid = build(d, "succeeded", tag)
+        apply(d, jid, "told", {"state": "succeeded"})
+        return jid
+    raise Fail(f"unknown state {state}")
+
+
+def write_payload(b, jid, n=1, data=b'{"made": "up"}\n'):
+    path = os.path.join(b.runtime, jid, "payload", f"effect-{n}.json")
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+    os.chmod(path, 0o600)
+    return path
+
+
+def write_result(b, jid, text):
+    """The strict result of a successful attempt: result.txt on tmpfs (8.1)."""
+    path = os.path.join(b.runtime, jid, "result", "result.txt")
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(text.encode())
+    os.chmod(path, 0o600)
+    return path
+
+
+def snapshot(b, client, order_no=0, after=0, episode=None):
+    q = f"/v1/jobs?order_no={order_no}&after={after}" + (f"&episode={episode}" if episode is not None else "")
+    return client.call("GET", q)
+
+
+def admitted(client, tag, body=None, key=None, **more):
+    call_kw = {k: more.pop(k) for k in ("cut", "cl", "t", "chunked", "case") if k in more}
+    body = body if body is not None else json.dumps(order(tag, **more)).encode()
+    key = key or f"k-{tag}"
+    return client.call("POST", "/v1/jobs", body, extra={"Idempotency-Key": key}, **call_kw)
+
+
+def file_news(r, jid):
+    return [row["state"] for row in r.rows("SELECT state FROM news WHERE job=? ORDER BY seq", (jid,))]
+
+
+def no_change(r, before, where):
+    after = r.whole()
+    ok(after == before, f"{where}: the file changed; before {before[:300]} after {after[:300]}")
+
+
+def begins(field, message):
+    """The message of a 422 begins with the field (9.2)."""
+    return isinstance(message, str) and re.match(r"\s*" + re.escape(field) + r"(?![A-Za-z0-9_])", message) is not None
+
+
+def json_type(c, where):
+    ok(c.last_type == "application/json", f"{where}: Content-Type is {c.last_type!r}, not application/json")
+
+
+def wait_file(r, sql, args=(), limit=5.0):
+    """As long as it matters: True when the file shows `sql` within `limit` seconds."""
+    end = time.monotonic() + limit
+    while True:
+        if r.value(sql, args):
+            return True
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.02)
+
+
+def row(name):
+    def keep(fn):
+        ROWS[name] = fn
+        return fn
+
+    return keep
+
+
+def no_systemd(b):
+    calls = b.systemd_calls()
+    ok(not calls, f"the service called systemd: {calls[:3]} (no job is ever started by these tests)")
+
+
+# ---- the rows ----
+
+
+@row("one signed admission end to end")
+def one_signed_admission_end_to_end():
+    """One signed admission end to end: the answer, the proof, the file by a second connection, a replacement."""
+    b = Bench("one-admission")
+    s = Service(b)
+    r = Reader(b.home)
+    c = s.client
+    st, h, proof = c.call("GET", "/v1/health")
+    ok(st == 200 and proof, f"health: {st} proof {proof}")
+    json_type(c, "health")
+    ok(set(h) == {"status", "schema", "latest_seq", "unfinished"} and h["status"] == "ok" and h["schema"] == 1 and h["latest_seq"] == 0 and h["unfinished"] == 0, f"health body {h}")
+    st, snap, proof = snapshot(b, c)
+    ok(st == 200 and proof and set(snap) == {"latest_seq", "jobs"}, f"snapshot {st} {snap}")
+    title = b.priv[:8]
+    st, old, proof = admitted(c, "old", about="an older week")
+    ok(st == 201 and proof, f"admission of the job to be replaced: {st} {old}")
+    # header names in another case, the body in chunks: as a gateway may send it
+    st, ans, proof = admitted(c, "a", title=title, about=b.priv, replaces=["m-old"], case="upper", chunked=True)
+    ok(st == 201 and proof, f"admission: {st} proof {proof} {ans}")
+    json_type(c, "admission")
+    ok(set(ans) == {"id", "merged", "replaced"} and ID.fullmatch(ans["id"]) and ans["merged"] is False and ans["replaced"] == [old["id"]], f"admission body {ans}")
+    jid = ans["id"]
+    j, o = r.job(jid), r.job(old["id"])
+    ok(o["state"] == "replaced" and o["replaced_by"] == jid and o["told_at"], f"the replaced job in the file: {dict(o) if o else None}")
+    ok(j and j["state"] == "queued" and j["order_no"] == 3 and j["seq"] == 2 and j["revision"] == 1 and j["strict"] == 0 and j["result_state"] == "ordinary", f"job row {j}")
+    ok(j["title"] == title and json.loads(j["request"])["about"] == b.priv and j["age_deadline"], f"stored order {j}")
+    keys = r.rows("SELECT * FROM order_keys WHERE key='k-a'")
+    ok(len(keys) == 1 and json.loads(keys[0]["answer"])["id"] == jid, f"order_keys {keys}")
+    news = r.rows("SELECT seq, job, state, told FROM news ORDER BY seq")
+    ok(
+        [(n["seq"], n["state"], n["told"]) for n in news] == [(2, "queued", 0), (3, "queued", 0), (4, "replaced", 1)]
+        and news[0]["job"] == old["id"]
+        and news[1]["job"] == jid
+        and news[2]["job"] == old["id"],
+        f"news {news} (the first snapshot raises latest_seq to 1, so the first row is 2)",
+    )
+    st, h, _ = c.call("GET", "/v1/health")
+    ok(h["latest_seq"] == 4 and h["unfinished"] == 1, f"health after {h}")
+    st, job, proof = c.call("GET", f"/v1/jobs/{jid}")
+    ok(st == 200 and proof and set(job) == INSPECT, f"inspect keys {set(job) ^ INSPECT}")
+    ok(
+        job["state"] == "queued"
+        and job["attempts"] == []
+        and job["effects"] == []
+        and job["result"] is None
+        and job["result_text"] is None
+        and job["resolve_effect"] is None
+        and job["retry_of"] is None
+        and job["replaced_by"] is None
+        and job["told_at"] is None
+        and job["ended_at"] is None
+        and job["never_ran"] == 0
+        and job["gpu"] == 0
+        and job["strict"] is False
+        and all(type(job[k]) is int for k in ("seq", "order_no", "revision", "gpu")),
+        f"inspect {job}",
+    )
+    ok(job["request"] == order("a", title=title, about=b.priv)["request"], f"inspect request {job['request']}")
+    st, _, proof = c.call("GET", "/v1/jobs/q-" + "0" * 32)
+    ok(st == 404 and proof, f"unknown job: {st}")
+    no_systemd(b)
+    return "one job, one key, its news rows, a replaced job; every answer with its proof"
+
+
+@row("the same job handed in twice gives one job")
+def the_same_job_handed_in_twice_gives_one_job():
+    """Handing in the same job twice with one key gives one job: in turn, at once, after a lost answer, after kill -9."""
+    b = Bench("same-job-twice")
+    s = Service(b)
+    r = Reader(b.home)
+    c = s.client
+    snapshot(b, c)
+    body = json.dumps(order("a")).encode()
+    st, first, _ = admitted(c, "a", body)
+    ok(st == 201 and first["merged"] is False, f"first {st} {first}")
+    before = r.whole()
+    st, again, _ = admitted(c, "a", body)
+    ok(st == 200 and again["id"] == first["id"], f"repeat {st} {again}")
+    reordered = json.dumps(order("a"), sort_keys=True, indent=2).encode()
+    st, again2, _ = admitted(c, "a", reordered)
+    ok(st == 200 and again2["id"] == first["id"], f"repeat with other whitespace {st} {again2}")
+    no_change(r, before, "after two repeats")
+    st, conflict, _ = admitted(c, "a", json.dumps(order("a", about="other")).encode())
+    ok(st == 409 and conflict["error"] == "idempotency_conflict", f"other body under the key {st} {conflict}")
+    no_change(r, before, "after the conflict")
+    # keys that differ in case only are two keys
+    st, up, _ = admitted(c, "case", key="K-Case", title="Upper")
+    st2, low, _ = admitted(c, "case2", key="k-case", title="Lower")
+    ok(st == 201 and st2 == 201 and up["id"] != low["id"], f"a key is not folded to another case: {st} {up} {st2} {low}")
+    # two at once with one key
+    results = []
+
+    def racer():
+        results.append(admitted(c, "b", json.dumps(order("b")).encode()))
+
+    threads = [threading.Thread(target=racer) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    ids = {x[1]["id"] for x in results if x[1]}
+    ok(len(ids) == 1 and sorted(x[0] for x in results) == [200, 201], f"two at once: {results}")
+    ok(r.value("SELECT count(*) FROM jobs WHERE match_key='m-b'") == 1, "two jobs for one key at once")
+    # eight at once with eight keys: every one is taken or refused as full, never 500
+    results = []
+
+    def racer8(k):
+        results.append(admitted(c, f"r{k}"))
+
+    threads = [threading.Thread(target=racer8, args=(k,)) for k in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    ok(all(x[0] in (200, 201, 429) for x in results), f"eight admissions at once: {[x[0] for x in results]} (never 500)")
+    ok(r.value("SELECT count(*) FROM jobs WHERE match_key LIKE 'm-r%'") == sum(1 for x in results if x[0] == 201), "one job for each taken order")
+    # the answer thrown away: the server may finish the request or drop it with the line; the repeat finds one job
+    key = "k-lost"
+    head, _ = c.head("POST", "/v1/jobs", json.dumps(order("lost")).encode(), extra={"Idempotency-Key": key})
+    sock = socket.create_connection(("127.0.0.1", b.port), timeout=5)
+    sock.sendall(head + json.dumps(order("lost")).encode())
+    sock.close()
+    finished = wait_file(r, "SELECT 1 FROM jobs WHERE match_key='m-lost'", limit=5.0)
+    st, lost, _ = admitted(c, "lost", key=key)
+    ok(st in (200, 201) and r.value("SELECT count(*) FROM jobs WHERE match_key='m-lost'") == 1, f"after a lost answer (the server {'finished' if finished else 'dropped'} the request): {st} {lost}")
+    st, again, _ = admitted(c, "lost", key=key)
+    ok(st == 200 and again["id"] == lost["id"], f"the third send is a repeat: {st} {again}")
+    s.close()
+    r.close()
+    # kill -9 between the commit and the answer, ten times: the answer is never read, and the service is killed
+    # as soon as the file shows the commit
+    b = Bench("same-job-kills")
+    r = None
+    for i in range(10):
+        s = Service(b)
+        if r is None:
+            r = Reader(b.home)
+        snapshot(b, s.client, after=0)
+        tag = f"k{i}"
+        body = json.dumps(order(tag)).encode()
+        head, _ = s.client.head("POST", "/v1/jobs", body, extra={"Idempotency-Key": f"k-{tag}"})
+        with socket.create_connection(("127.0.0.1", b.port), timeout=5) as unread:
+            unread.sendall(head + body)
+            shown, end = False, time.monotonic() + 5
+            while not shown and time.monotonic() < end:
+                shown = bool(r.value("SELECT 1 FROM jobs WHERE match_key=?", (f"m-{tag}",)))
+                time.sleep(0.001)
+            s.kill()
+        ok(shown, f"round {i}: no commit within 5 s of the request")
+        s = Service(b)
+        snapshot(b, s.client, after=0)
+        before = r.whole()
+        st, again, _ = admitted(s.client, tag)
+        ok(
+            st == 200 and r.value("SELECT count(*) FROM jobs WHERE match_key=?", (f"m-{tag}",)) == 1,
+            f"round {i}: the repeat after kill -9 answered {st} {again}; the file has {r.value('SELECT count(*) FROM jobs WHERE match_key=?', (f'm-{tag}',))} jobs",
+        )
+        no_change(r, before, f"round {i}: the repeat after kill -9")
+        st, third, _ = admitted(s.client, tag)
+        ok(third["id"] == again["id"], "the third send names the same job")
+        s.close()
+    r.close()
+    return "10 kills between commit and answer, one job each; a lost answer; two and eight at once"
+
+
+@row("wrong input is refused and changes nothing")
+def wrong_input_is_refused_and_changes_nothing():
+    """Wrong input is refused with a reason and changes nothing: every 422 of 9.2 with the field first, 429 queue_full."""
+    b = Bench("wrong-input")
+    d = Door(b)
+    full = [admit(d, f"f{i}") for i in range(31)]
+    d.close()
+    s = Service(b)
+    r = Reader(b.home)
+    c = s.client
+    snapshot(b, c)
+    before = r.whole()
+    p = b.priv
+    cases = [  # (what the order holds besides the marker, the fields the message may begin with, the status)
+        ({"kind": "podcats", "title": p}, ("kind",), 422),
+        ({"kind": "play", "title": p}, ("kind",), 422),
+        ({"gpu": 1, "title": p}, ("gpu",), 422),
+        ({"gpu": None, "title": p}, ("gpu",), 422),
+        ({"gpu": 0.0, "title": p}, ("gpu",), 422),
+        ({"gpu": "0", "title": p}, ("gpu",), 422),
+        ({"request": {"since": "2026-12-28", "until": "2026-12-27", "about": p}}, ("period",), 422),
+        ({"request": {"since": "2026-13-01", "until": "2026-12-27", "about": p}}, ("period",), 422),
+        ({"request": {"since": p, "until": "2026-12-27", "about": p}}, ("period",), 422),
+        ({"request": {"since": "2026-12-27", "until": "2026-12-27", "about": p, "found": p}}, ("found", "request"), 422),
+        ({"request": []}, ("request",), 422),
+        ({"about": p * 8, "title": p}, ("about_long",), 422),
+        ({"title": p + "t" * 13}, ("title_long",), 422),
+        ({"about": "my " + p + " sk-abcdefgh1234"}, ("secret",), 422),
+        ({"about": "api_key=" + p}, ("secret",), 422),
+        ({"match_key": ""}, ("match_key",), 422),
+        ({"match_key": 5}, ("match_key",), 422),
+        ({"replaces": "x"}, ("replaces",), 422),
+        ({"replaces": [5]}, ("replaces",), 422),
+        ({"found": 3, "title": p}, ("found",), 422),
+        ({"title": 5}, ("title",), 422),
+        ({"device": 5}, ("device",), 422),
+        ({"request": {"since": "2026-12-21", "until": "2026-12-27", "about": 5}}, ("about",), 422),
+    ]
+    for changes, fields, status in cases:
+        kw = {"about": changes.get("about", "gardening"), "title": changes.get("title", "Garden podcast")}
+        o = order("t", **kw)
+        o.update({k: v for k, v in changes.items() if k not in ("about", "title")})
+        st, ans, proof = admitted(c, "t", json.dumps(o).encode())
+        ok(
+            st == status and proof and isinstance(ans, dict) and ans.get("error") == "invalid" and any(begins(f, ans.get("message")) for f in fields),
+            f"{', '.join(sorted(changes))}: expected {status} invalid with the field first, got {st} {ans}",
+        )
+        ok(isinstance(ans, dict) and p not in json.dumps(ans), f"{sorted(changes)}: the refusal quotes the order: {ans}")
+        json_type(c, "a refusal")
+        no_change(r, before, f"after {sorted(changes)}")
+    for body in (b"[]", b'"podcast"', b"{}", b'{"kind":"podcast","request":{},"match_key":"m"}', json.dumps(order("t", found=1)).encode()):
+        st, ans, _ = admitted(c, "t", body)
+        ok(st == 422 and ans.get("error") == "invalid" and any(begins(f, ans.get("message")) for f in ("kind", "request", "body", "found", "gpu")), f"body {body}: {st} {ans}")
+        no_change(r, before, f"after body {body}")
+    for key, headers in (
+        (None, {}),
+        ("", {"Idempotency-Key": ""}),
+        ("a" * 129, {"Idempotency-Key": "a" * 129}),
+        ("a/b", {"Idempotency-Key": "a/b"}),
+        ("a b", {"Idempotency-Key": "a b"}),
+        ("a" * 300, {"Idempotency-Key": "a" * 300}),
+    ):
+        st, ans, _ = c.call("POST", "/v1/jobs", json.dumps(order("t")).encode(), extra=headers)
+        ok(st == 422 and ans.get("error") == "invalid" and begins("key", ans.get("message")), f"key {key!r}: {st} {ans}")
+        no_change(r, before, f"after key {key!r}")
+    st, ans, proof = admitted(c, "last-slot")
+    ok(st == 201 and proof, f"the 32nd unfinished job: {st} {ans}")
+    before = r.whole()
+    st, ans, _ = admitted(c, "t")
+    ok(st == 429 and ans.get("error") == "queue_full", f"queue_full: {st} {ans}")
+    json_type(c, "queue_full")
+    no_change(r, before, "after queue_full")
+    st, ans, _ = admitted(c, "new", match="m-f3")
+    ok(st == 200 and ans["merged"] is True and ans["id"] == full[3], f"a merge on a full queue {st} {ans}")
+    ok(r.job(full[3])["revision"] == 2 and file_news(r, full[3]) == ["queued", "queued"], "the merge wrote revision and news")
+    no_systemd(b)
+    return f"{len(cases) + 5 + 6} refusals, each with code, the field first and an unchanged file"
+
+
+@row("every limit at its last allowed value")
+def every_limit_at_its_last_allowed_value():
+    """Every limit at its last allowed value and one beyond; chunked and gzip bodies."""
+    b = Bench("limits")
+    s = Service(b)
+    r = Reader(b.home)
+    c = s.client
+    snapshot(b, c)
+    base = json.dumps(order("a")).encode()
+    body = base + b" " * (16384 - len(base))
+    for chunked in (False, True):
+        st, ans, proof = admitted(c, f"body-edge-{chunked}", body, chunked=chunked)
+        expected = 200 if chunked else 201  # same order, new key: merge rather than idempotency repeat
+        ok(st == expected and proof, f"a body of exactly 16384 bytes (chunked={chunked}): {st} {ans}")
+    before = r.whole()
+    for chunked in (False, True):
+        st, ans, _ = admitted(c, "b", body + b" ", chunked=chunked)
+        ok(st == 413 and ans.get("error") == "body_too_large", f"a body of 16385 bytes (chunked={chunked}): {st} {ans}")
+    no_change(r, before, "after body_too_large")
+    st, ans, _ = admitted(c, "b", base[: len(base) // 2])
+    ok(st == 400 and ans.get("error") == "bad_json", f"a body cut in the middle: {st} {ans}")
+    # a gzip body: taken as JSON or refused, never a wrong signature; one that expands beyond 16 KiB changes nothing
+    small = gzip.compress(json.dumps(order("g")).encode())
+    st, ans, _ = c.call("POST", "/v1/jobs", small, extra={"Idempotency-Key": "k-g", "Content-Encoding": "gzip"})
+    ok(st in (201, 400, 413, 422), f"a gzip body of a valid order: {st} {ans}")
+    before = r.whole()
+    big = gzip.compress(base + b" " * 20000)
+    st, ans, _ = c.call("POST", "/v1/jobs", big, extra={"Idempotency-Key": "k-h", "Content-Encoding": "gzip"})
+    ok(st in (400, 413, 422), f"a gzip body that expands beyond 16 KiB: {st} {ans}")
+    no_change(r, before, "after the large gzip body")
+    # the whole head counts: the request line, the fields as `name: value` and the empty line
+    probe = c.head("POST", "/v1/jobs", base, extra={"Idempotency-Key": "k-c"})
+    first, *lines = probe[0].split(b"\r\n\r\n")[0].split(b"\r\n")
+    total = len(first) + 4 + sum(len(l.split(b":", 1)[0]) + len(l.split(b":", 1)[1].strip()) + 4 for l in lines)
+    hbody = json.dumps(order("h2")).encode()
+    st, ans, _ = c.call("POST", "/v1/jobs", hbody, extra={"Idempotency-Key": "k-c", "X-Pad": "p" * (8192 - total - 9)})
+    ok(st == 201, f"a head of exactly 8192 bytes: {st} {ans}")
+    before = r.whole()
+    st, ans, _ = c.call("POST", "/v1/jobs", hbody, extra={"Idempotency-Key": "k-d", "X-Pad": "p" * (8193 - total - 9)})
+    ok(st == 413 and ans.get("error") == "headers_too_large", f"a head of 8193 bytes: {st} {ans}")
+    no_change(r, before, "after headers_too_large")
+    # characters, not bytes: 16 Korean characters are a title, 17 are not
+    st, ans, _ = admitted(c, "e", title="가" * 16)
+    ok(st == 201, f"16 Korean characters as title: {st} {ans}")
+    st, ans, _ = admitted(c, "f", title="가" * 17)
+    ok(st == 422 and ans.get("error") == "invalid" and begins("title_long", ans.get("message")), f"17 Korean characters as title: {st} {ans}")
+    st, ans, _ = admitted(c, "g2", about="z" * 80)
+    ok(st == 201, f"about of 80 characters: {st} {ans}")
+    st, ans, _ = admitted(c, "h3", about="z" * 81)
+    ok(st == 422 and begins("about_long", ans.get("message")), f"about of 81 characters: {st} {ans}")
+    st, ans, _ = admitted(c, "i", key="k" * 128)
+    ok(st == 201, f"key of 128 characters: {st} {ans}")
+    st, ans, _ = admitted(c, "j", key="k" * 129)
+    ok(st == 422 and begins("key", ans.get("message")), f"key of 129 characters: {st} {ans}")
+    # the time window: 30 s old is taken when sent early in a second, so the second does not turn under way
+    while time.time() % 1 > 0.2:
+        time.sleep(0.01)
+    st, ans, _ = c.call("POST", "/v1/jobs", json.dumps(order("t30")).encode(), extra={"Idempotency-Key": "k-k"}, t=str(int(time.time()) - 30))
+    ok(st == 201, f"time 30 s old: {st} {ans}")
+    st, ans, _ = c.call("POST", "/v1/jobs", json.dumps(order("t31")).encode(), extra={"Idempotency-Key": "k-l"}, t=str(int(time.time()) - 31))
+    ok(st == 401 and ans.get("error") == "bad_token", f"time 31 s old: {st} {ans}")
+    st, ans, _ = c.call("POST", "/v1/jobs", json.dumps(order("t32")).encode(), extra={"Idempotency-Key": "k-m"}, t=str(int(time.time()) + 31))
+    ok(st == 401, f"time 31 s ahead: {st} {ans}")
+    no_systemd(b)
+    return "body, headers, title, about, key and time at the edge; chunked and gzip bodies"
+
+
+@row("the signature comes before anything else")
+def the_signature_comes_before_anything_else():
+    """The signature before anything else; each refusal without proof; a nonce once, as received."""
+    b = Bench("signature-first")
+    d = Door(b)
+    job = admit(d, "a")
+    d.close()
+    s = Service(b)
+    r = Reader(b.home)
+    c = s.client
+    snapshot(b, c)
+    body = json.dumps(order("a")).encode()
+    before = r.whole()
+    for kw in ({"omit": ("time",)}, {"nonce": "0" * 31}, {"nonce": "zz" * 16}, {"sign": False}, {"omit": ("auth",)}):
+        st, ans, proof = c.call("POST", "/v1/jobs", body, extra={"Idempotency-Key": "k-a"}, **kw)
+        ok(st == 401 and not proof and ans.get("error") == "bad_token", f"{kw}: {st} {ans} proof {proof}")
+    # without a valid signature the answer is 401 whatever the path, method, body or state: nothing is parsed or routed first
+    for method, path, bod in (
+        ("POST", "/v1/jobs", b"{not json"),
+        ("POST", "/v1/jobs", json.dumps(order("x", kind="nope")).encode()),
+        ("POST", f"/v1/jobs/{job}/told", b'{"state":5}'),
+        ("POST", f"/v1/jobs/{job}/told", b"{"),
+        ("POST", f"/v1/jobs/{job}/resolve", b'["x"]'),
+        ("POST", f"/v1/jobs/{job}/effects/1/approve", b'{"payload_hash":"zz"}'),
+        ("POST", f"/v1/jobs/{job}/cancel", b"{}"),
+        ("POST", f"/v1/jobs/{job}/retry", b"{"),
+        ("GET", f"/v1/jobs/{job}", b'{"a":1}'),
+        ("GET", "/v1/nothing", b""),
+        ("GET", "/v1/nothing", b"\xff\xfe{"),
+        ("DELETE", "/v1/jobs", b"{"),
+        ("POST", "/v1/health", b"{"),
+    ):
+        st, headers, data, _, _ = c.raw(method, path, bod, sign=False, extra={"Idempotency-Key": "k-x"})
+        ans = try_json(data)
+        ok(st == 401 and "x-velody-proof" not in headers and isinstance(ans, dict) and ans.get("error") == "bad_token", f"without a signature {method} {path}: {st} {ans}")
+        text = data.decode("latin1")
+        ok("expected" not in text and "parse" not in text and (len(bod) < 4 or bod.decode("latin1") not in text), f"the 401 tells what was sent: {text[-160:]!r}")
+    st, ans, proof = c.call("POST", f"/v1/jobs/{job}/cancel", sign=False)
+    ok(st == 401 and not proof, f"cancel without a signature: {st}")
+    no_change(r, before, "after the calls without a signature")
+    # a nonce once, as received: again, in another case, or burnt by a refused signature
+    nonce = "ab" + secrets.token_hex(15)
+    st, ans, proof = c.call("GET", "/v1/health", nonce=nonce)
+    ok(st == 200 and proof, f"first use of a nonce: {st} {proof}")
+    st, ans, proof = c.call("GET", "/v1/health", nonce=nonce)
+    ok(st == 401 and not proof, f"nonce used again: {st} {proof}")
+    st, ans, proof = c.call("GET", "/v1/health", nonce=nonce.upper())
+    ok(st == 401 and not proof, f"nonce used again in another case: {st} {proof}")
+    fresh, t = secrets.token_hex(16), str(int(time.time()))
+    st, ans, proof = c.call("GET", "/v1/health", nonce=fresh, t=t, sign=False)
+    ok(st == 401 and not proof and ans.get("error") == "bad_token", f"a wrong signature: {st} {ans}")
+    st, ans, proof = c.call("GET", "/v1/health", nonce=fresh, t=t)
+    ok(st == 200 and proof, f"a refused signature used up the nonce: {st} {proof}")
+    st, ans, proof = c.call("GET", "/v1/health", host=f"127.0.0.1:{b.port + 1}")
+    ok(st == 403 and proof and ans.get("error") == "bad_host", f"other Host: {st} {ans}")
+    st, ans, proof = c.call("GET", "/v1/health", host="127.0.0.1")
+    ok(st == 403 and proof and ans.get("error") == "bad_host", f"Host without port: {st} {ans}")
+    st, ans, proof = c.call("GET", "/v1/health", extra={"Origin": "https://example.invalid"})
+    ok(st == 403 and proof and ans.get("error") == "bad_origin", f"Origin: {st} {ans}")
+    st, ans, proof = c.call("GET", "/v1/nothing")
+    ok(st == 404 and proof and ans.get("error") == "not_found", f"unknown path: {st} {ans}")
+    st, ans, proof = c.call("DELETE", "/v1/jobs")
+    ok(st in (404, 405) and proof, f"DELETE /v1/jobs: {st} {ans}")
+    st, ans, proof = c.call("PUT", f"/v1/jobs/{job}/cancel", b"{}")
+    ok(st in (404, 405) and proof, f"PUT /cancel: {st} {ans}")
+    no_change(r, before, "after the refusals")
+    # the signature covers method, path and body
+    for field, method, target, body, old, new in (
+        ("method", "GET", "/v1/health", b"", b"GET /v1/health", b"POST /v1/health"),
+        ("path", "GET", "/v1/health", b"", b"/v1/health", b"/v1/jobs"),
+        ("body", "POST", "/v1/jobs", json.dumps(order("signed")).encode(), b"gardening", b"gardeninx"),
+    ):
+
+        def rewrite(head, body):
+            return (head, body.replace(old, new, 1)) if field == "body" else (head.replace(old, new, 1), body)
+
+        st, headers, data, _, _ = c.raw(method, target, body, rewrite=rewrite, extra={"Idempotency-Key": "k-signed"})
+        ok(st == 401 and "x-velody-proof" not in headers, f"another {field} with a good signature: {st} {data[:120]!r}")
+    no_change(r, before, "after the rewritten requests")
+    no_systemd(b)
+    return "401 before anything else, no nonce twice, bad_host, bad_origin, not_found, 405; proof on every accepted call"
+
+
+@row("broken frames and big numbers are refused")
+def broken_frames_and_big_numbers_are_refused():
+    """Bytes that are no UTF-8, a body cut off, a Content-Length that lies, a header twice, numbers beyond the range, ids of another shape."""
+    b = Bench("broken-frames")
+    d = Door(b)
+    queued = [admit(d, f"q{i}") for i in range(3)]
+    d.close()
+    s = Service(b)
+    r = Reader(b.home)
+    c = s.client
+    snapshot(b, c)
+    before = r.whole()
+    p = b.priv.encode()
+    st, ans, _ = admitted(c, "a", b'{"kind":"podcast","request":{"about":"\xff\xfe' + p + b'"}}')
+    ok(st == 400 and ans.get("error") == "bad_json" and b.priv not in json.dumps(ans), f"no UTF-8: {st} {ans}")
+    st, ans, _ = admitted(c, "b", b'{"kind":"podcast",')
+    ok(st == 400 and ans.get("error") == "bad_json", f"cut JSON: {st} {ans}")
+    st, ans, _ = admitted(c, "c", json.dumps(order("c")).encode(), cut=True)
+    ok(st in (None, 400, 401, 408, 413, 422), f"a body cut off: {st} {ans}")
+    st, ans, _ = admitted(c, "d", json.dumps(order("d")).encode(), cl=10)
+    ok(st in (None, 400, 401, 413, 422), f"Content-Length below the body: {st} {ans}")
+    st, ans, _ = admitted(c, "e", json.dumps(order("e")).encode(), cl=len(json.dumps(order("e"))) + 5, cut=True)
+    ok(st in (None, 400, 401, 408, 413, 422), f"Content-Length above the body: {st} {ans}")
+    st, headers, data, _, _ = c.raw(
+        "POST",
+        "/v1/jobs",
+        json.dumps(order("f")).encode(),
+        extra={"Idempotency-Key": "k-f1"},
+        rewrite=lambda head, body: (head.replace(b"Idempotency-Key: k-f1", b"Idempotency-Key: k-f1\r\nIdempotency-Key: k-f2"), body),
+    )
+    ok(st is not None and 400 <= st < 500, f"Idempotency-Key twice: {st} {data[:80]!r}")
+    st, ans, proof = c.call("GET", "/v1/health", extra={"X-Velody-Time": str(int(time.time()))})
+    ok(st == 401 and not proof, f"X-Velody-Time twice: {st}")
+    no_change(r, before, "after the broken frames")
+    big = 2**63
+    o = order("g")
+    o["gpu"] = big
+    st, ans, _ = admitted(c, "g", json.dumps(o).encode())
+    ok(st == 422 and ans.get("error") == "invalid" and begins("gpu", ans.get("message")), f"gpu beyond 2^63: {st} {ans}")
+    top = 2**53 - 1
+    latest0 = r.value("SELECT seq FROM sqlite_sequence WHERE name='news'")
+    st, snap, proof = c.call("GET", f"/v1/jobs?order_no={top}&after=0&episode=")
+    ok(st == 200 and proof and snap["latest_seq"] == latest0 and r.meta("order_no") == str(top + 1), f"the last order_no taken (2^53 - 1): {st} {snap}")
+    st, snap, proof = c.call("GET", f"/v1/jobs?order_no=0&after={top}&episode=")
+    ok(
+        st == 200 and proof and snap["latest_seq"] == top + 1 and r.value("SELECT seq FROM sqlite_sequence WHERE name='news'") == top + 1,
+        f"the last after taken (2^53 - 1), which raises latest_seq to 2^53: {st} {snap}",
+    )
+    before2 = r.whole()
+    for q in (
+        f"order_no={top + 1}&after=0&episode=",
+        "order_no=-1&after=0&episode=",
+        "order_no=1.5&after=0&episode=",
+        f"after={top + 1}&order_no=0&episode=",
+        "after=0&episode=",
+        "order_no=0&after=0&episode=xyz",
+        "order_no=0&after=0&after=1&episode=",
+        "order_no=+1&after=0&episode=",
+        "order_no=0&after=0&episode=&foo=1",
+        "order_no=0&after=0&episode=velody-pod-" + "0" * 32 + "&episode=x",
+    ):
+        st, ans, proof = c.call("GET", f"/v1/jobs?{q}")
+        ok(st == 422 and proof and ans.get("error") == "invalid" and begins("snapshot", ans.get("message")), f"snapshot ?{q}: {st} {ans}")
+    no_change(r, before2, "after the big numbers")
+    mixed = "q-" + queued[0][2:].upper()
+    ok(mixed != queued[0], "fixture id has hex letters whose case can change")
+    for path in (
+        f"/v1/jobs/{mixed}/cancel",
+        "/v1/jobs/abc/cancel",
+        "/v1/jobs/q-" + "0" * 31 + "/cancel",
+        f"/v1/jobs/{queued[0]}/effects/x/approve",
+        f"/v1/jobs/{queued[0]}/effects/1/approve/extra",
+        f"/v1/jobs/{queued[0]}/nope",
+        f"/v1/jobs/{queued[0]}/effects/1/approve",
+    ):
+        st, ans, proof = c.call("POST", path)
+        ok(st in (404, 409, 422) and proof and "error" in ans, f"{path}: {st} {ans}")
+    no_change(r, before2, "after cancel with an id in another case or an invalid route")
+    st, ans, proof = c.call("POST", f"/v1/jobs/{queued[0]}/resolve", {"effect": 1, "answer": "yes"})
+    ok(st == 422 and begins("resolve", ans.get("message")), f"resolve with another word: {st} {ans}")
+    st, ans, _ = c.call("POST", f"/v1/jobs/{queued[0]}/told", {"state": 5})
+    ok(st == 422 and begins("told", ans.get("message")), f"told with a number: {st} {ans}")
+    st, ans, _ = c.call("POST", f"/v1/jobs/{queued[0]}/effects/1/approve", {"payload_hash": "zz"})
+    ok(st == 422 and begins("payload_hash", ans.get("message")), f"approve without a hash: {st} {ans}")
+    st, ans, _ = c.call("POST", f"/v1/jobs/{queued[0]}/effects/1/approve", {"payload_hash": HASH.upper()})
+    ok(st == 422, f"approve with a hash in another case: {st} {ans}")
+    # calls that have no body, sent with no body
+    st, ans, _ = c.call("POST", f"/v1/jobs/{queued[0]}/cancel")
+    ok(st == 200 and ans == {"id": queued[0], "state": "cancelled"}, f"cancel with no body: {st} {ans}")
+    st, ans, _ = c.call("POST", f"/v1/jobs/{queued[1]}/cancel", b"{}")
+    ok(st in (200, 400, 422), f"a body on a call that has none is taken or refused, not a fault: {st} {ans}")
+    no_systemd(b)
+    return "broken frames, big numbers and odd ids refused; one honest cancel with no body"
+
+
+@row("no mutating call before the first snapshot")
+def no_mutating_call_before_the_first_snapshot():
+    """The gate: no mutating call and no admission before this start's first committed snapshot; the handshake raises the counters."""
+    b = Bench("snapshot-gate")
+    d = Door(b)
+    ids = {k: build(d, k, k) for k in ("queued", "awaiting", "failed", "succeeded", "uncertain")}
+    d.close()
+    write_payload(b, ids["awaiting"])
+    s = Service(b)
+    r = Reader(b.home)
+    c = s.client
+    st, h, proof = c.call("GET", "/v1/health")
+    ok(st == 200 and proof, f"health before the snapshot: {st}")
+    st, job_view, proof = c.call("GET", f"/v1/jobs/{ids['queued']}")
+    ok(st == 200 and job_view["state"] == "queued", f"inspect before the snapshot: {st}")
+    before = r.whole()
+    calls = [
+        ("admission", lambda: admitted(c, "a")),
+        ("cancel", lambda: c.call("POST", f"/v1/jobs/{ids['queued']}/cancel")),
+        ("retry", lambda: c.call("POST", f"/v1/jobs/{ids['failed']}/retry")),
+        ("approve", lambda: c.call("POST", f"/v1/jobs/{ids['awaiting']}/effects/1/approve", {"payload_hash": HASH})),
+        ("decline", lambda: c.call("POST", f"/v1/jobs/{ids['awaiting']}/effects/1/decline")),
+        ("resolve", lambda: c.call("POST", f"/v1/jobs/{ids['uncertain']}/resolve", {"effect": 1, "answer": "dismiss"})),
+        ("told", lambda: c.call("POST", f"/v1/jobs/{ids['succeeded']}/told", {"state": "succeeded"})),
+    ]
+    for name, call in calls:
+        st, ans, proof = call()
+        ok(st == 503 and proof and ans.get("error") == "snapshot_required", f"{name} before the snapshot: {st} {ans}")
+    no_change(r, before, "before the snapshot")
+    st, snap, proof = snapshot(b, c, order_no=5, after=3)
+    latest0 = r.value("SELECT max(seq) FROM news WHERE job IN (?,?,?,?,?)", tuple(ids.values()))
+    ok(st == 200 and proof and snap["latest_seq"] == max(latest0, 4) and set(j["id"] for j in snap["jobs"]) == set(ids.values()), f"the snapshot {st} {snap}")
+    ok(
+        r.meta("order_no") == "6" and r.value("SELECT seq FROM sqlite_sequence WHERE name='news'") == max(latest0, 4),
+        f"the counters were not raised: order_no {r.meta('order_no')} latest {r.value('SELECT seq FROM sqlite_sequence WHERE name=?', ('news',))}",
+    )
+    st, ans, _ = admitted(c, "a")
+    ok(st == 201 and r.job(ans["id"])["order_no"] == 7 and r.rows("SELECT seq FROM news WHERE job=?", (ans["id"],))[0]["seq"] == max(latest0, 4) + 1, f"after the snapshot: {st} {ans}")
+    e1 = "velody-pod-" + "1" * 32
+    st, snap, _ = snapshot(b, c, order_no=10**6, after=0, episode=e1)
+    ok(r.meta("order_no") == str(10**6 + 1) and r.meta("episode_id") == e1 and r.meta("episode_since"), "order_no raised, episode adopted")
+    st, ans, _ = admitted(c, "b")
+    ok(st == 201 and r.job(ans["id"])["order_no"] == 10**6 + 2, "the next order number is above the gateway's")
+    s.kill()
+    s = Service(b)
+    before = r.whole()
+    for name, call in calls:
+        st, ans, _ = call()
+        ok(st == 503 and ans.get("error") == "snapshot_required", f"{name} after kill -9 before the snapshot: {st} {ans}")
+    no_change(r, before, "after the restart before the snapshot")
+    st, snap, _ = snapshot(b, c, after=r.value("SELECT seq FROM sqlite_sequence WHERE name='news'"))
+    ok(st == 200, f"the snapshot of the new start: {st}")
+    st, ans, _ = admitted(c, "c")
+    ok(st == 201, f"after the snapshot of the new start: {st} {ans}")
+    no_systemd(b)
+    return "every mutating call gated per start; counters raised; the episode adopted"
+
+
+@row("the snapshot lists every unfinished and untold job")
+def the_snapshot_lists_every_unfinished_and_untold_job():
+    """The snapshot lists every unfinished job and every untold terminal job with its pill, under one watermark read in the transaction."""
+    b = Bench("snapshot-list")
+    d = Door(b)
+    names = ("queued", "running", "awaiting", "succeeded", "failed", "cancelled", "expired", "declined", "unanswered", "unknown", "told")
+    ids = {k: build(d, k, k) for k in names}
+    d.close()
+    s = Service(b)
+    r = Reader(b.home)
+    c = s.client
+    st, snap, _ = snapshot(b, c, after=0)
+    got = {j["id"]: j for j in snap["jobs"]}
+    want = {ids[k] for k in names if k != "told"}
+    ok(set(got) == want, f"listed {sorted(set(got) ^ want)} wrongly (the ids of the file: {sorted(ids.values())})")
+    for jid, j in got.items():
+        ok(
+            set(j) == SUMMARY
+            and j["s"] == PILL.get(j["state"])
+            and type(j["seq"]) is int
+            and type(j["order_no"]) is int
+            and isinstance(j["strict"], bool)
+            and j["strict"] == bool(r.job(j["id"])["strict"]),
+            f"summary {j}",
+        )
+    latest = r.value("SELECT seq FROM sqlite_sequence WHERE name='news'")
+    ok(snap["latest_seq"] == latest and type(snap["latest_seq"]) is int, f"watermark {snap['latest_seq']} file {latest}")
+    # many snapshots beside many admissions: every listed job is covered by the watermark; no call answers 500
+    stops, bad = [False], []
+
+    def snapper():
+        rr = Reader(b.home)  # a connection of its own: one connection, one thread
+        while not stops[0]:
+            st, snap, _ = snapshot(b, c, order_no=0, after=0)
+            if st != 200:
+                bad.append(f"snapshot {st}")
+                continue
+            for j in snap["jobs"]:
+                row = rr.one("SELECT state FROM news WHERE job=? AND seq<=? ORDER BY seq DESC LIMIT 1", (j["id"], snap["latest_seq"]))
+                if row is None:
+                    bad.append(f"{j['id']} listed at {j['state']} beyond the watermark {snap['latest_seq']}")
+                elif row["state"] != j["state"]:
+                    bad.append(f"{j['id']} listed as {j['state']} but the file at the watermark says {row['state']}")
+        rr.close()
+
+    def admitter(k):
+        for i in range(12):
+            st, ans, _ = admitted(c, f"c{k}-{i}")
+            if st not in (200, 201, 429):
+                bad.append(f"admission answered {st}")
+
+    workers = [threading.Thread(target=snapper) for _ in range(3)] + [threading.Thread(target=admitter, args=(k,)) for k in range(4)]
+    for w in workers:
+        w.start()
+    for w in workers[3:]:
+        w.join()
+    stops[0] = True
+    for w in workers[:3]:
+        w.join()
+    ok(not bad, f"{len(bad)} calls out of step: {bad[:4]}")
+    st, snap, _ = snapshot(b, c, after=0)
+    listed = r.value(f"SELECT count(*) FROM jobs WHERE state IN ({','.join('?' * 7)}) OR (told_at IS NULL AND ended_at IS NOT NULL)", ACTIVE)
+    ok(snap["latest_seq"] == r.value("SELECT seq FROM sqlite_sequence WHERE name='news'") and len(snap["jobs"]) == listed, f"final snapshot {snap['latest_seq']} {len(snap['jobs'])} listed {listed}")
+    no_systemd(b)
+    return "eleven states listed rightly; watermark and list agree beside 48 admissions"
+
+
+@row("told only once, of its own state")
+def told_only_once_of_its_own_state():
+    """Told: only of a terminal job, only of its state, once; the news flagged; an episode adopted once, never by an older job."""
+    b = Bench("told-once")
+    d = Door(b)
+    ids = {k: build(d, k, k) for k in ("queued", "failed", "cancelled", "uncertain")}
+    ea, eb, ec = ("velody-pod-" + c * 32 for c in "abc")
+    ids["A"], ids["B"], ids["C"] = (build(d, "succeeded", k, result=dict(RESULT, id=e)) for k, e in zip("ABC", (ea, eb, ec)))
+    # This episode was already adopted before the first acknowledgement of A.
+    saved_since = "2026-01-01T00:00:00Z"
+    with sqlite3.connect(os.path.join(b.home, "queue.db")) as db:
+        oa = db.execute("SELECT order_no FROM jobs WHERE id=?", (ids["A"],)).fetchone()[0]
+        db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [("episode_id", ea), ("episode_order_no", str(oa)), ("episode_since", saved_since)])
+    d.close()
+    s = Service(b)
+    r = Reader(b.home)
+    c = s.client
+    snapshot(b, c, after=0)
+    told = lambda jid, body: c.call("POST", f"/v1/jobs/{jid}/told", body)
+    st, ans, _ = told(ids["queued"], {"state": "queued"})
+    ok(st == 409 and ans["error"] == "not_terminal" and ans.get("state") == "queued", f"told of a queued job: {st} {ans}")
+    st, ans, _ = told(ids["uncertain"], {"state": "uncertain"})
+    ok(st == 409 and ans["error"] == "not_terminal", f"told of an uncertain job: {st} {ans}")
+    st, ans, _ = told(ids["A"], {"state": "failed"})
+    ok(st == 409 and ans["error"] == "contradiction" and ans.get("state") == "succeeded", f"another state: {st} {ans}")
+    st, ans, _ = told(ids["A"], {"state": "queued"})
+    ok(st == 409 and ans["error"] == "contradiction", f"an earlier state of its history: {st} {ans}")
+    st, ans, _ = told("q-" + "0" * 32, {"state": "succeeded"})
+    ok(st == 404, f"no such job: {st}")
+    before = r.whole()
+    for body in (
+        {"state": 5},
+        {"state": "succeeded", "episode": ea},
+        {"state": "succeeded", "order_no": r.job(ids["A"])["order_no"]},
+        {"state": "succeeded", "episode": "xyz", "order_no": 1},
+        {"state": "succeeded", "episode": ea, "order_no": -1},
+        {"state": "succeeded", "episode": ea, "order_no": 2.0},
+        {"state": "succeeded", "episode": ea, "order_no": str(r.job(ids["A"])["order_no"])},
+        {"state": "succeeded", "episode": ea, "order_no": 2**53},
+        {},
+    ):
+        st, ans, proof = told(ids["A"], body)
+        ok(st == 422 and proof and ans.get("error") == "invalid" and begins("told", ans.get("message")), f"told {body}: {st} {ans}")
+    no_change(r, before, "after the refused told")
+    oa = r.job(ids["A"])["order_no"]
+    st, ans, _ = told(ids["A"], {"state": "succeeded", "episode": eb, "order_no": oa})
+    ok(st == 409 and ans["error"] == "contradiction", f"another episode: {st} {ans}")
+    st, ans, _ = told(ids["A"], {"state": "succeeded", "episode": ea, "order_no": oa + 1})
+    ok(st == 409 and ans["error"] == "contradiction", f"another order number: {st} {ans}")
+    no_change(r, before, "after the contradictions")
+    v = r.job(ids["A"])["version"]
+    st, ans, _ = told(ids["A"], {"state": "succeeded", "episode": ea, "order_no": oa})
+    ok(st == 200 and ans == {"id": ids["A"], "told": True, "already": False}, f"told: {st} {ans}")
+    j = r.job(ids["A"])
+    ok(j["told_at"] and j["version"] == v + 1 and all(n["told"] == 1 for n in r.rows("SELECT told FROM news WHERE job=?", (j["id"],))) and r.meta("episode_id") == ea, f"after told {dict(j)}")
+    since = r.meta("episode_since")
+    ok(since == saved_since and r.meta("episode_order_no") == str(oa), f"told of the already adopted episode does not reset episode_since: {since}")
+    before = r.whole()
+    st, ans, _ = told(ids["A"], {"state": "succeeded"})
+    ok(st == 200 and ans["already"] is True, f"told again: {st} {ans}")
+    st, ans, _ = told(ids["A"], {"state": "succeeded", "episode": ea, "order_no": oa})
+    ok(st == 200 and ans["already"] is True, f"told again with an episode only now: {st} {ans}")
+    no_change(r, before, "after the repeated told")
+    oc = r.job(ids["C"])["order_no"]
+    st, ans, _ = told(ids["C"], {"state": "succeeded", "episode": ec, "order_no": oc})
+    ok(
+        st == 200 and ans["already"] is False and r.meta("episode_id") == ec and r.meta("episode_since") and r.meta("episode_since") != since,
+        f"a newer job's episode is adopted and the name's since moves: {r.meta('episode_id')} {r.meta('episode_since')}",
+    )
+    since_c = r.meta("episode_since")
+    st, ans, _ = told(ids["C"], {"state": "succeeded", "episode": ec, "order_no": oc})
+    ok(st == 200 and ans["already"] is True and r.meta("episode_since") == since_c, "a repeat does not reset the name's since")
+    ob = r.job(ids["B"])["order_no"]
+    st, ans, _ = told(ids["B"], {"state": "succeeded", "episode": eb, "order_no": ob})
+    ok(st == 200 and ans["already"] is False and r.meta("episode_id") == ec and r.meta("episode_since") == since_c, f"an older job's told never replaces the newer episode: {r.meta('episode_id')}")
+    st, ans, _ = told(ids["failed"], {"state": "failed"})
+    ok(st == 200 and ans["already"] is False, f"told of failed: {st} {ans}")
+    st, snap, _ = snapshot(b, c, after=0)
+    ok(set(j["id"] for j in snap["jobs"]) == {ids["queued"], ids["cancelled"], ids["uncertain"]}, f"told jobs are not listed: {[j['id'] for j in snap['jobs']]}")
+    no_systemd(b)
+    return "told once, flagged, adopted by the newest job only, kept"
+
+
+@row("cancel and retry answers and refusals")
+def cancel_and_retry_answers_and_refusals():
+    """Cancel and retry: each answer, each refusal with state and last_code, no write on a repeat; a retry of a retry."""
+    b = Bench("cancel-retry")
+    d = Door(b)
+    ids = {k: build(d, k, k) for k in ("queued", "running", "failed", "succeeded", "uncertain")}
+    x = build(d, "failed", "x")
+    y = admit(d, "x2", match="m-x")
+    unfinished = d.cmd(cmd="counters")["unfinished"]
+    for i in range(32 - unfinished):
+        admit(d, f"full{i}")
+    d.close()
+    s = Service(b)
+    r = Reader(b.home)
+    c = s.client
+    snapshot(b, c, after=0)
+    call = lambda jid, verb, body=b"": c.call("POST", f"/v1/jobs/{jid}/{verb}", body)
+    st, ans, _ = call(ids["failed"], "retry")
+    ok(st == 429 and ans["error"] == "queue_full", f"retry on a full queue: {st} {ans}")
+    st, ans, _ = call(ids["queued"], "cancel")
+    ok(st == 200 and ans == {"id": ids["queued"], "state": "cancelled"} and file_news(r, ids["queued"])[-1] == "cancelled", f"cancel queued: {st} {ans}")
+    before = r.whole()
+    st, ans, _ = call(ids["queued"], "cancel")
+    ok(st == 409 and ans["error"] == "terminal" and ans.get("state") == "cancelled" and "last_code" in ans, f"cancel again: {st} {ans}")
+    no_change(r, before, "after the repeated cancel")
+    st, ans, _ = call(ids["running"], "cancel")
+    ok(st == 200 and ans == {"id": ids["running"], "state": "cancelling"}, f"cancel running: {st} {ans}")
+    before = r.whole()
+    st, ans, _ = call(ids["running"], "cancel")
+    ok(st == 200 and ans["state"] == "cancelling", f"cancel in cancelling: {st} {ans}")
+    no_change(r, before, "after cancel in cancelling")
+    st, ans, _ = call(ids["succeeded"], "cancel")
+    ok(st == 409 and ans["error"] == "terminal" and ans.get("state") == "succeeded", f"cancel succeeded: {st} {ans}")
+    st, ans, _ = call(ids["uncertain"], "cancel")
+    ok(st == 409 and ans["error"] == "uncertain" and ans.get("state") == "uncertain", f"cancel uncertain: {st} {ans}")
+    st, ans, _ = call("q-" + "1" * 32, "cancel")
+    ok(st == 404 and ans["error"] == "not_found", f"cancel unknown: {st} {ans}")
+    for k in ("queued", "succeeded", "running"):
+        st, ans, _ = call(ids[k], "retry")
+        ok(st == 409 and ans["error"] == "not_retryable" and ans.get("state") == r.job(ids[k])["state"] and ans.get("last_code") == r.job(ids[k])["last_code"], f"retry {k}: {st} {ans}")
+    st, ans, _ = call(x, "retry")
+    ok(st == 409 and ans["error"] == "retry_conflict" and ans.get("state") == "failed" and ans.get("last_code") == r.job(x)["last_code"], f"retry beside a waiting match: {st} {ans}")
+    st, ans, _ = call(y, "cancel")
+    ok(st == 200, f"the waiting match is cancelled: {st} {ans}")
+    st, ans, _ = call(x, "retry")
+    ok(st == 201 and ans["retry_of"] == x and r.value("SELECT count(*) FROM jobs WHERE retry_of=?", (x,)) == 1, f"retry once a place is free: {st} {ans}")
+    retry_id = ans["id"]
+    before = r.whole()
+    st, ans, _ = call(x, "retry")
+    ok(st == 200 and ans["id"] == retry_id and ans["retry_of"] == x, f"retry again: {st} {ans}")
+    no_change(r, before, "after the repeated retry")
+    s.close()
+    # a retry that failed is retried in its turn
+    d = Door(b)
+    apply(d, retry_id, "start", {"resource": next(x for x in ("gpu0", "gpu1", "cpu1", "cpu2") if x not in {s["resource"] for s in d.cmd(cmd="startup")["slots"]})})
+    apply(d, retry_id, "exit_fatal", {"attempt": 1, "exit": {"result": "exit-code", "code": "exited", "status": "9"}})
+    d.close()
+    s = Service(b)
+    snapshot(b, c, after=0)
+    st, ans, _ = call(retry_id, "retry")
+    ok(st == 201 and ans["retry_of"] == retry_id, f"the retry of a retry: {st} {ans}")
+    no_systemd(b)
+    return "cancel, retry: answers and refusals that say how it ended"
+
+
+@row("approval covers the payload file bytes")
+def approval_covers_the_payload_file_bytes():
+    """Approval covers the bytes of the payload file; decline, resolve and their repeats; the strict result text."""
+    b = Bench("approval-bytes")
+    d = Door(b)
+    names = ("awaiting", "awaiting", "awaiting", "awaiting", "two", "uncertain", "queued", "uncertain")
+    ids = [build(d, n, f"j{i}") for i, n in enumerate(names)]
+    strict = build(d, "succeeded", "s", kind="file_task", title="File task", result={"location": "tmpfs"})
+    d.close()
+    a, a_tamper, a_none, a_decl, two, unc, q, unc2 = ids
+    write_payload(b, a)
+    write_payload(b, a_tamper, data=b'{"made": "up", "by": "somebody else"}\n')
+    write_payload(b, a_decl)
+    write_payload(b, two)
+    write_payload(b, two, n=2, data=PAYLOAD2)
+    write_result(b, strict, "made up result text\n")
+    s = Service(b)
+    r = Reader(b.home)
+    c = s.client
+    snapshot(b, c, after=0)
+    st, job, _ = c.call("GET", f"/v1/jobs/{a}")
+    ok(st == 200 and job["state"] == "awaiting_user" and job["effects"][0]["payload_text"] == '{"made": "up"}\n' and job["resolve_effect"] is None, f"inspect awaiting: {job['effects']}")
+    st, job, _ = c.call("GET", f"/v1/jobs/{unc}")
+    ok(job["effects"][0]["payload_text"] is None and job["resolve_effect"] == 1, f"inspect uncertain shows no payload and names the question: {job['effects']} {job['resolve_effect']}")
+    st, job, _ = c.call("GET", f"/v1/jobs/{strict}")
+    ok(
+        job["strict"] is True and job["result_text"] == "made up result text\n" and job["result_state"] == "strict" and job["result"] is None,
+        f"inspect a strict success before told: {job['result']} {job['result_text']} {job['result_state']}",
+    )
+    post = lambda jid, rest, body=b"": c.call("POST", f"/v1/jobs/{jid}/{rest}", body)
+    st, ans, _ = post(a, "effects/1/approve", {"payload_hash": "ab" * 31 + "cd"})
+    ok(st == 409 and ans["error"] == "hash_mismatch" and ans.get("state") == "awaiting_user", f"another hash: {st} {ans}")
+    st, ans, _ = post(a, "effects/2/approve", {"payload_hash": HASH})
+    ok(st == 409 and ans["error"] == "not_awaiting", f"no such effect: {st} {ans}")
+    st, ans, _ = post(q, "effects/1/approve", {"payload_hash": HASH})
+    ok(st == 409 and ans["error"] == "not_awaiting", f"approve while queued: {st} {ans}")
+    before = r.whole()
+    st, ans, _ = post(two, "effects/2/approve", {"payload_hash": HASH2})
+    ok(st == 409 and ans["error"] == "not_awaiting", f"the second effect while the first is open: {st} {ans}")
+    no_change(r, before, "after approve of the second effect")
+    st, ans, _ = post(a, "effects/1/approve", {"payload_hash": HASH})
+    ok(st == 200 and ans == {"id": a, "state": "queued", "effect": 1, "already": False} and r.rows("SELECT state FROM effects WHERE job=?", (a,))[0]["state"] == "approved", f"approve: {st} {ans}")
+    before = r.whole()
+    st, ans, _ = post(a, "effects/1/approve", {"payload_hash": HASH})
+    ok(st == 200 and ans["already"] is True, f"approve again: {st} {ans}")
+    st, ans, _ = post(a, "effects/1/decline")
+    ok(st == 409 and ans["error"] == "contradiction", f"decline of an approved effect: {st} {ans}")
+    no_change(r, before, "after the repeat and the contradiction")
+    st, job, _ = c.call("GET", f"/v1/jobs/{a}")
+    ok(job["effects"][0]["payload_text"] is None, "no payload text outside awaiting_user")
+    for jid, why in ((a_tamper, "other bytes"), (a_none, "no file")):
+        st, ans, _ = post(jid, "effects/1/approve", {"payload_hash": HASH})
+        ok(
+            st == 200
+            and ans["state"] == "failed"
+            and r.job(jid)["last_code"] == "payload_lost"
+            and r.rows("SELECT state, approved_at FROM effects WHERE job=?", (jid,))[0]["state"] == "proposed"
+            and r.rows("SELECT state, approved_at FROM effects WHERE job=?", (jid,))[0]["approved_at"] is None
+            and file_news(r, jid)[-1] == "failed"
+            and "queued" not in file_news(r, jid)[1:],
+            f"approve with {why} in the payload file: {st} {ans} {r.job(jid)['last_code']}",
+        )
+    st, job, _ = c.call("GET", f"/v1/jobs/{a_tamper}")
+    ok(job["effects"][0]["payload_text"] is None, "no payload text after the job left awaiting_user")
+    st, ans, _ = post(two, "effects/2/decline")
+    ok(st == 409 and ans["error"] == "not_awaiting", f"decline of the second effect: {st} {ans}")
+    st, ans, _ = post(a_decl, "effects/1/decline")
+    ok(st == 200 and ans == {"id": a_decl, "state": "declined", "already": False}, f"decline: {st} {ans}")
+    before = r.whole()
+    st, ans, _ = post(a_decl, "effects/1/decline")
+    ok(st == 200 and ans["already"] is True, f"decline again: {st} {ans}")
+    st, ans, _ = post(a_decl, "effects/1/approve", {"payload_hash": HASH})
+    ok(st == 409 and ans["error"] == "contradiction", f"approve after decline: {st} {ans}")
+    no_change(r, before, "after the repeated decline")
+    st, ans, _ = post(q, "resolve", {"effect": 0, "answer": "dismiss"})
+    ok(st == 409 and ans["error"] == "not_uncertain", f"resolve while queued: {st} {ans}")
+    st, ans, _ = post(unc, "resolve", {"effect": 2, "answer": "dismiss"})
+    ok(st == 409 and ans["error"] == "not_uncertain", f"resolve of no effect: {st} {ans}")
+    st, ans, _ = post(unc, "resolve", {"effect": 0, "answer": "dismiss"})
+    ok(st == 409 and ans["error"] == "not_uncertain", f"resolve of the whole-job question where none is open: {st} {ans}")
+    st, ans, _ = post(unc, "resolve", {"effect": 1, "answer": "dismiss"})
+    ok(st == 200 and ans == {"id": unc, "state": "unknown", "already": False}, f"resolve dismiss: {st} {ans}")
+    before = r.whole()
+    st, ans, _ = post(unc, "resolve", {"effect": 1, "answer": "dismiss"})
+    ok(st == 200 and ans["already"] is True, f"resolve again: {st} {ans}")
+    st, ans, _ = post(unc, "resolve", {"effect": 1, "answer": "applied"})
+    ok(st == 409 and ans["error"] == "contradiction", f"another answer: {st} {ans}")
+    no_change(r, before, "after the repeated resolve")
+    st, ans, _ = post(unc2, "resolve", {"effect": 1, "answer": "not_applied"})
+    ok(st == 200 and ans["state"] == "failed" and r.job(unc2)["last_code"] == "not_applied", f"resolve not_applied: {st} {ans}")
+    st, ans, _ = post(strict, "told", {"state": "succeeded"})
+    ok(st == 200 and ans["already"] is False, f"told of the strict job: {st} {ans}")
+    st, job, _ = c.call("GET", f"/v1/jobs/{strict}")
+    ok(job["result_text"] is None, f"no result text after told: {job['result_text']}")
+    no_systemd(b)
+    return "approve over the file's bytes, decline, resolve; repeats write nothing"
+
+
+@row("sigterm exits zero and a corrupt file degrades")
+def sigterm_exits_zero_and_a_corrupt_file_degrades():
+    """SIGTERM: 503 stopping, exit 0 within 10 s. A corrupt file: up, degraded, nothing taken."""
+    b = Bench("sigterm-degraded")
+    d = Door(b)
+    admit(d, "a")
+    d.close()
+    s = Service(b)
+    snapshot(b, s.client, after=0)
+    rc, secs = s.sigterm()
+    ok(rc == 0 and secs <= 10, f"exit {rc} after {secs:.1f} s")
+    st = s.client.call("GET", "/v1/health", timeout=2)[0]
+    ok(st in (None, 503), f"after SIGTERM a call gets {st}")
+    # a corrupt database: up, degraded, nothing taken
+    for suffix in ("", "-wal", "-shm"):
+        p = os.path.join(b.home, "queue.db" + suffix)
+        if os.path.exists(p):
+            os.unlink(p)
+    with open(os.path.join(b.home, "queue.db"), "wb") as f:
+        f.write(b"not a database at all" * 100)
+    s = Service(b)
+    st, h, proof = s.client.call("GET", "/v1/health")
+    ok(st == 503 and h.get("error") == "degraded" and h.get("reason") == "database_corrupt" and s.alive(), f"degraded health: {st} {h}")
+    for name, call in (
+        ("admission", lambda: admitted(s.client, "z")),
+        ("snapshot", lambda: snapshot(b, s.client)),
+        ("inspect", lambda: s.client.call("GET", "/v1/jobs/q-" + "0" * 32)),
+        ("cancel", lambda: s.client.call("POST", "/v1/jobs/q-" + "0" * 32 + "/cancel")),
+    ):
+        st, ans, proof = call()
+        ok(st == 503 and ans.get("error") == "degraded" and proof, f"{name} while degraded: {st} {ans}")
+    no_systemd(b)
+    return "exit 0 on SIGTERM in time; degraded takes nothing"
+
+
+@row("mutating calls killed between commit and answer")
+def mutating_calls_killed_between_commit_and_answer():
+    """All seven calls that change something, killed between the commit and the answer, then sent again: the second answer tells how it ended."""
+    b = Bench("mutating-kills")
+    d = Door(b)
+    queued = [build(d, "queued", f"q{i}") for i in range(2)]
+    failed = [build(d, "failed", f"f{i}") for i in range(2)]
+    awaiting = [build(d, "awaiting", f"a{i}") for i in range(3)]
+    succeeded = [build(d, "succeeded", f"s{i}") for i in range(2)]
+    uncertain = [build(d, "uncertain", f"u{i}") for i in range(2)]
+    d.close()
+    for j in awaiting:
+        write_payload(b, j)
+    r = Reader(b.home)
+
+    def call(name, i):
+        if name == "admission":
+            return admitted(s.client, f"k{i}")
+        if name == "retry":
+            return s.client.call("POST", f"/v1/jobs/{failed[i]}/retry")
+        if name == "approve":
+            return s.client.call("POST", f"/v1/jobs/{awaiting[i]}/effects/1/approve", {"payload_hash": HASH})
+        if name == "decline":
+            return s.client.call("POST", f"/v1/jobs/{awaiting[i]}/effects/1/decline")
+        if name == "resolve":
+            return s.client.call("POST", f"/v1/jobs/{uncertain[i]}/resolve", {"effect": 1, "answer": "dismiss"})
+        if name == "told":
+            return s.client.call("POST", f"/v1/jobs/{succeeded[i]}/told", {"state": "succeeded"})
+        return s.client.call("POST", f"/v1/jobs/{queued[i]}/cancel")
+
+    target = {"cancel": lambda i: queued[i], "approve": lambda i: awaiting[i], "decline": lambda i: awaiting[i], "told": lambda i: succeeded[i], "resolve": lambda i: uncertain[i]}
+    committed = {"admission": ("SELECT 1 FROM jobs WHERE match_key=?", lambda i: (f"m-k{i}",)), "retry": ("SELECT 1 FROM jobs WHERE retry_of=?", lambda i: (failed[i],))}
+
+    def once(name, i, v0):
+        if name == "admission":
+            return r.value("SELECT count(*) FROM jobs WHERE match_key=?", (f"m-k{i}",)) == 1
+        if name == "retry":
+            return r.value("SELECT count(*) FROM jobs WHERE retry_of=?", (failed[i],)) == 1
+        j = r.job(target[name](i))
+        want = {"cancel": "cancelled", "approve": "queued", "decline": "declined", "resolve": "unknown", "told": "succeeded"}[name]
+        return j["version"] == v0 + 1 and j["state"] == want and file_news(r, j["id"]).count(want) == (1 if name != "approve" else 2)
+
+    total, killed_first = 0, 0
+    for name in ("admission", "cancel", "retry", "approve", "decline", "resolve", "told"):
+        s = Service(b)
+        snapshot(b, s.client, after=0)
+        i = {"decline": 1}.get(name, 0)
+        v0 = r.job(target[name](i))["version"] if name in target else None
+        box = []
+        t = threading.Thread(target=lambda: box.append(call(name, i)))
+        t.start()
+        sql, args = committed.get(name, ("SELECT version FROM jobs WHERE id=?", lambda i: (target[name](i),)))
+        shown, end = False, time.monotonic() + 5
+        while time.monotonic() < end:
+            val = r.value(sql, args(i))
+            if val and (name in committed or val == v0 + 1):
+                shown = True
+                break
+            time.sleep(0.001)
+        if s.alive():
+            os.kill(s.proc.pid, signal.SIGKILL)
+        t.join(10)
+        ok(shown or (box and box[0][0] is not None), f"{name}: neither the commit nor an answer was seen")
+        killed_first += 1 if shown and not box else 0
+        s.kill()
+        s = Service(b)
+        snapshot(b, s.client, after=0)
+        st, again, proof = call(name, i)
+        if name == "admission":
+            good = st == 200 and again["merged"] is False
+        elif name == "cancel":
+            good = st == 409 and again["error"] == "terminal" and again.get("state") == "cancelled" and "last_code" in again
+        elif name == "retry":
+            good = st == 200 and again["retry_of"] == failed[i]
+        else:
+            state = {"approve": "queued", "decline": "declined", "resolve": "unknown", "told": None}[name]
+            good = st == 200 and again["already"] is True and again["id"] == target[name](i) and (state is None or again["state"] == state)
+        ok(good and proof, f"{name}: the repeat after kill -9 between commit and answer said {st} {again}; it does not tell how it ended")
+        ok(
+            once(name, i, v0),
+            f"{name}: the file shows more than once: {r.job(target[name](i))['version'] if name in target else 'jobs ' + str(r.value('SELECT count(*) FROM jobs WHERE match_key LIKE ?', ('m-k%',)))}",
+        )
+        st, third, _ = call(name, i)
+        ok(st in (200, 409), f"{name}: the third send {st} {third}")
+        s.close()
+        total += 1
+    no_systemd(b)
+    return f"{total} calls killed between commit and answer, each repeat tells how it ended"
+
+
+@row("nothing private stands in the log or an unsigned answer")
+def nothing_private_stands_in_the_log_or_an_unsigned_answer():
+    """Nothing private and no token stands in the log, in an error answer to a caller without a valid signature, or in an argument."""
+    b = Bench("no-private")
+    d = Door(b)
+    p = b.priv
+    j = admit(d, "a", title=p[:8], about=p + " in the garden")
+    awaiting = build(d, "awaiting", "w", title=p[:8])
+    d.close()
+    write_payload(b, awaiting, data=("payload " + p).encode())
+    s = Service(b)
+    c = s.client
+    snapshot(b, c, after=0, episode=RESULT["id"])
+    admitted(c, "z", title=p[:8], about="about " + p)
+    c.call("GET", f"/v1/jobs/{j}")
+    c.call("POST", f"/v1/jobs/{awaiting}/effects/1/approve", {"payload_hash": hashlib.sha256(("payload " + p).encode()).hexdigest()})
+    c.call("POST", f"/v1/jobs/{j}/cancel")
+    c.call("POST", f"/v1/jobs/{j}/told", {"state": "cancelled"})
+    for bad in ({"about": p + " api_key=x"}, {"title": "t" * 17, "about": p}, {"kind": p, "about": p}, {"gpu": 1, "about": p}, {"request": {"since": p, "until": "2026-12-27", "about": p}}):
+        c.call("POST", "/v1/jobs", json.dumps(order("bad", **bad)).encode(), extra={"Idempotency-Key": "k"})
+    c.call("POST", "/v1/jobs", json.dumps(order("bad", about=p)).encode(), extra={"Idempotency-Key": "k"}, sign=False)
+    c.call("POST", "/v1/jobs", b"\xff" + p.encode(), extra={"Idempotency-Key": "k"})
+    c.call("POST", "/v1/jobs", b"\xff" + p.encode(), extra={"Idempotency-Key": "k"}, sign=False)
+    c.call("GET", "/v1/jobs", host=p)
+    c.call("GET", f"/v1/jobs/{j}/told", p.encode(), sign=False)
+    s.log.flush()
+    text = b.log()
+    cmdline = open(f"/proc/{s.proc.pid}/cmdline", "rb").read().decode("latin1", "replace")
+    markers = [b.token.decode(), p, "payload " + p, "about " + p, RESULT["id"]]
+    for m in markers:
+        ok(m not in text, f"{m[:12]}… stands in the log: {text[-300:]!r}" if m in text else "")
+        ok(m not in cmdline, f"{m[:12]}… stands in the arguments of the service")
+    for bod in (json.dumps(order("bad", about=p, title=p[:8])).encode(), b"\xff" + p.encode(), p.encode()):
+        st, ans, proof = c.call("POST", "/v1/jobs", bod, extra={"Idempotency-Key": "k"}, sign=False)
+        ok(st == 401 and not proof and p not in json.dumps(ans) and p not in b.log(), f"a caller without a signature learns nothing: {st} {ans}")
+    no_systemd(b)
+    return "title, request, payload, token: nowhere but the file"
+
+
+@row("the stream shows every row in order")
+def the_stream_shows_every_row_in_order():
+    """The stream starts at `after`, shows every row in order (both of one commit), learns of news at once, beats; cursors and 410."""
+    b = Bench("stream-order")
+    d = Door(b)
+    [admit(d, f"a{i}") for i in range(3)]
+    old = admit(d, "old")
+    d.close()
+    s = Service(b)
+    r = Reader(b.home)
+    c = s.client
+    st, stream = None, Stream(c, 0)
+    ok(stream.status == 503 and json.loads(stream.body).get("error") == "snapshot_required" and stream.proof_ok(), f"the stream before the snapshot: {stream.status} {stream.body[:80]}")
+    snapshot(b, c, after=0)
+    stream = Stream(c, 0)
+    ok(stream.status == 200 and stream.proof_ok() and stream.event_stream(), f"stream {stream.status} {stream.headers}")
+    frames = stream.frames(4)
+    ok([f["seq"] for f in frames] == [1, 2, 3, 4], f"frames {[f.get('seq') for f in frames]}")
+    for f in frames:
+        row = r.one("SELECT * FROM news WHERE seq=?", (f["seq"],))
+        ok(
+            set(f) == {"seq", "id", "state", "at", "applied"} and f["id"] == row["job"] and f["state"] == row["state"] and f["at"] == row["at"] and f["applied"] == json.loads(row["applied"]),
+            f"frame {f} against {dict(row)}",
+        )
+    for i in range(5):
+        admitted(c, f"n{i}")
+    frames = stream.frames(5, timeout=4.0)
+    ok([f["seq"] for f in frames] == [5, 6, 7, 8, 9], f"news without asking, within 4 s: {[f.get('seq') for f in frames]}")
+    kind, _ = stream.next(5.0)
+    ok(kind == "beat", f"a beat within 5 s when nothing changes: {kind}")
+    late = Stream(c, 2)
+    ok(late.status == 200 and [f["seq"] for f in late.frames(1)] == [3], "a stream from after=2 starts at row 3")
+    late.cut()
+    slow = Stream(c, 0)
+    for i in range(40):
+        admitted(c, f"m{i}", match="m-a0")
+    frames = slow.frames(49, timeout=6.0)
+    ok([f["seq"] for f in frames] == list(range(1, 50)), f"a reader that waited: {[f.get('seq') for f in frames]}")
+    slow.cut()
+    # Replay a committed backlog below the per-reader limit, independent of socket speed.
+    replay = Stream(c, 5)
+    ok(replay.status == 200 and replay.proof_ok(), f"replay headers: {replay.status}")
+    frames = replay.frames(44, timeout=6.0)
+    replay.cut()
+    ok([f["seq"] for f in frames] == list(range(6, 50)), f"replay after a lag lost events: {[f.get('seq') for f in frames]}")
+    # two rows of one commit: a replacement ends one job and admits another
+    stream.drain(lambda f: f["seq"] >= r.value("SELECT seq FROM sqlite_sequence WHERE name='news'"), timeout=8.0)  # what came before is read first
+    st, both, _ = admitted(c, "new", replaces=["m-old"])
+    frames = stream.frames(2, timeout=4.0)
+    ok(
+        st == 201 and [(f["state"], f["id"]) for f in frames] == [("queued", both["id"]), ("replaced", old)],
+        f"both rows of one commit, in order (the new job's row, then the replaced job's): {frames}",
+    )
+    # a reader that joins learns of a commit made right then, not at the next beat
+    latest = r.value("SELECT seq FROM sqlite_sequence WHERE name='news'")
+    joiner = Stream(c, latest)
+    ok(joiner.status == 200 and joiner.event_stream() and joiner.proof_ok(), f"a stream at the newest row: {joiner.status}")
+    admitted(c, "right-now")
+    shown = time.monotonic()
+    ok(wait_file(r, "SELECT 1 FROM news WHERE job=(SELECT id FROM jobs WHERE match_key='m-right-now')", limit=5.0), "the commit was not seen in the file")
+    frames = joiner.frames(1, timeout=4.0)
+    took = time.monotonic() - shown
+    ok(len(frames) == 1 and took <= 1.0, f"news after the commit within 1 s: got {len(frames)} frame(s) after {took:.2f} s")
+    joiner.cut()
+    stream.cut()
+    # cursors: equal to the newest is valid, above it is gone, and a 410 carries the snapshot from one read
+    latest = r.value("SELECT seq FROM sqlite_sequence WHERE name='news'")
+    same = Stream(c, latest)
+    ok(same.status == 200 and same.proof_ok(), f"a cursor equal to the newest: {same.status}")
+    same.cut()
+    st, snap, _ = snapshot(b, c, after=0)
+    gone = Stream(c, latest + 1)
+    body = json.loads(gone.body)
+    ok(
+        gone.status == 410 and gone.proof_ok() and body.get("error") == "gone" and body.get("latest_seq") == snap["latest_seq"] and body.get("jobs") == snap["jobs"],
+        f"a cursor above the newest: {gone.status} {str(body)[:200]}",
+    )
+    for target, status in (
+        ("/v1/news", 410),
+        ("/v1/news?after=abc", 422),
+        ("/v1/news?after=1.5", 422),
+        ("/v1/news?after=-1", 422),
+        ("/v1/news?after=1&foo=2", 422),
+        ("/v1/news?after=1&after=2", 410),
+        (f"/v1/news?after={2**53}", 422),
+    ):  # a cursor twice: gone or invalid, both honest
+        x = Stream(c, 0, target=target)
+        ans = json.loads(x.body) if x.body else {}
+        ok(x.status == status and x.proof_ok() and ans.get("error") == ("gone" if status == 410 else "invalid"), f"{target}: {x.status} {x.body[:100]}")
+    s.kill()
+    # gap_seq: below it is gone, equal to it is valid
+    con = sqlite3.connect(os.path.join(b.home, "queue.db"), isolation_level=None)
+    con.execute("INSERT OR REPLACE INTO meta VALUES ('gap_seq', '5')")
+    con.close()
+    s = Service(b)
+    snapshot(b, c, after=0)  # the gate of the new start
+    below = Stream(c, 4)
+    ok(below.status == 410 and below.proof_ok() and json.loads(below.body).get("error") == "gone" and "jobs" in json.loads(below.body), f"a cursor below gap_seq: {below.status} {below.body[:80]}")
+    edge = Stream(c, 5)
+    ok(edge.status == 200 and edge.event_stream(), f"a cursor equal to gap_seq: {edge.status}")
+    edge.cut()
+    s.close()
+    return "rows from after in order, both of one commit, news at once, a beat; cursors at every edge"
+
+
+@row("the line cut seventy times misses nothing")
+def the_line_cut_seventy_times_misses_nothing():
+    """The line cut 70 times at random moments while jobs change: the reader comes back by the handshake and misses nothing."""
+    b = Bench("line-cut")
+    d = Door(b)
+    for i in range(3):
+        admit(d, f"a{i}")
+    build(d, "failed", "f")
+    d.close()
+    s = Service(b)
+    r = Reader(b.home)
+    c = s.client
+    cursor, knowledge, collected, covered, stop = 0, {}, set(), set(), [False]
+
+    def handshake():
+        nonlocal cursor
+        st, snap, proof = snapshot(b, c, order_no=0, after=cursor)
+        ok(st == 200 and proof, f"handshake {st} {snap}")
+        covered.update(range(cursor + 1, snap["latest_seq"] + 1))
+        cursor = max(cursor, snap["latest_seq"])
+        for j in snap["jobs"]:
+            knowledge[j["id"]] = j["state"]
+
+    handshake()
+
+    def writer():
+        i, live = 0, []
+        while not stop[0]:
+            i += 1
+            st, ans, _ = admitted(c, f"w{i}")
+            if st == 201:
+                live.append(ans["id"])
+                st2, c2, _ = c.call("POST", f"/v1/jobs/{ans['id']}/cancel")
+                if st2 == 200:
+                    c.call("POST", f"/v1/jobs/{ans['id']}/told", {"state": c2["state"]})
+            time.sleep(0.01)
+
+    w = threading.Thread(target=writer)
+    w.start()
+    cuts, frames = 0, 0
+    while cuts < 70:
+        stream = Stream(c, cursor)
+        ok(stream.status == 200 and stream.proof_ok(), f"stream after a cut: {stream.status}")
+        for f in stream.drain(lambda f: False, timeout=(cuts * 37 % 130 + 20) / 1000.0):
+            collected.add(f["seq"])
+            knowledge[f["id"]] = f["state"]
+            cursor = max(cursor, f["seq"])
+            frames += 1
+        stream.cut()
+        cuts += 1
+        handshake()
+    stop[0] = True
+    w.join()
+    handshake()
+    stream = Stream(c, cursor)
+    for f in stream.drain(lambda f: False, timeout=1.0):
+        collected.add(f["seq"])
+        knowledge[f["id"]] = f["state"]
+    stream.cut()
+    for seq in r.rows("SELECT seq FROM news"):
+        ok(seq["seq"] in collected or seq["seq"] in covered, f"news {seq['seq']} neither collected nor covered by a snapshot")
+    for j in r.rows("SELECT id, state FROM jobs WHERE told_at IS NULL"):
+        ok(knowledge.get(j["id"]) == j["state"], f"job {j['id']} is {j['state']} in the file, the reader believes {knowledge.get(j['id'])}")
+    told_job = next(j["id"] for j in r.rows("SELECT id FROM jobs WHERE state='cancelled' AND told_at IS NOT NULL"))
+    s.kill()
+    s = Service(b)
+    st, snap, _ = snapshot(b, c, after=0)
+    ok(told_job not in [j["id"] for j in snap["jobs"]] and r.job(told_job)["told_at"], "told is kept across kill -9")
+    s.close()
+    return f"{cuts} cuts, {frames} frames collected; every news collected or covered; every state known"
+
+
+def tcp_info(service, stream):
+    """Send-Q and inode of the owned server endpoint, not the client's buffered EOF."""
+    pid = service.proc.pid
+    client = f"0100007F:{stream.sock.getsockname()[1]:04X}"
+    server = f"0100007F:{service.b.port:04X}"
+    with open(f"/proc/{pid}/net/tcp") as table:
+        for row in table:
+            cols = row.split()
+            if cols[1:3] == [server, client]:
+                inode = f"socket:[{cols[9]}]"
+                for fd in os.listdir(f"/proc/{pid}/fd"):
+                    try:
+                        if os.readlink(f"/proc/{pid}/fd/{fd}") == inode:
+                            return int(cols[4].split(":")[0], 16), cols[3]
+                    except FileNotFoundError:
+                        pass
+                break
+    return None
+
+
+def laggard_closed(s, slow):
+    """Do not drain while waiting: it would reopen the TCP receive window and remove backpressure."""
+    end = time.monotonic() + 8
+    info = None
+    while time.monotonic() < end:
+        info = tcp_info(s, slow)
+        if info is None or info[1] not in ("01", "08"):
+            return True, info
+        time.sleep(0.05)
+    # A protocol-level bye/end can release the stream while retaining the TCP socket.
+    end = time.monotonic() + 3
+    while time.monotonic() < end:
+        kind, _ = slow.next(max(0.01, end - time.monotonic()))
+        if kind in ("bye", "eof"):
+            return True, info
+        if kind in ("timeout", "bad"):
+            break
+    return False, info
+
+
+@row("four streams, a laggard closed, bye on sigterm")
+def four_streams_a_laggard_closed_bye_on_sigterm():
+    """Four streams, a fifth refused; a laggard closed; a reader that never came back is forgotten; `: bye` on SIGTERM."""
+    b = Bench("four-streams")
+    d = Door(b)
+    admit(d, "base")
+    d.close()
+    # More bytes than the host's default/autotuned send buffer, plus plenty of events beyond it.
+    # Use actual event rows (rather than sequence gaps), sized for this host, and never pace a writer.
+    with open("/proc/sys/net/ipv4/tcp_wmem") as limits:
+        auto_max = int(limits.read().split()[-1])
+    with open("/proc/sys/net/core/wmem_max") as limits:
+        explicit_max = int(limits.read()) * 2  # Linux doubles the explicit SO_SNDBUF value
+    backlog = max(60_000, max(auto_max, explicit_max) // 90 + 10_000)
+    with sqlite3.connect(os.path.join(b.home, "queue.db")) as con:
+        base = con.execute("SELECT id FROM jobs LIMIT 1").fetchone()[0]
+        con.executemany("INSERT INTO news (job, state, at, applied) VALUES (?, 'queued', '2026-12-27T09:00:00Z', '[]')", ((base,) for _ in range(backlog)))
+    s = Service(b)
+    r = Reader(b.home)
+    c = s.client
+    snapshot(b, c, after=0)
+    latest = r.value("SELECT seq FROM sqlite_sequence WHERE name='news'")
+    streams = [Stream(c, latest)]
+    ok(streams[0].status == 200 and streams[0].proof_ok(), f"first idle stream: {streams[0].status}")
+    kind, _ = streams[0].next(5)
+    ok(kind == "beat", f"the idle stream reaches its first beat: {kind}")
+    # Force a write transaction, not a health read (which may bypass the writer lock).
+    st, snap, proof = c.call("GET", f"/v1/jobs?order_no=0&after={latest}", timeout=3)
+    ok(st == 200 and proof and snap.get("latest_seq") == latest + 1, f"snapshot write while an idle stream is open: {st} {snap}")
+    latest = snap["latest_seq"]  # the handshake advances the watermark without adding an event
+    streams.extend(Stream(c, latest, rcvbuf=buf) for buf in (2048, None))
+    ok(all(x.status == 200 and x.proof_ok() for x in streams), f"three idle streams: {[x.status for x in streams]}")
+    slow = Stream(c, 0, rcvbuf=2048)  # reads only through the HTTP headers
+    ok(slow.status == 200 and slow.proof_ok(), f"laggard stream headers: {slow.status}")
+    closed, info = laggard_closed(s, slow)
+    ok(closed, f"a reader that never reads was not closed ({backlog} ready events; server Send-Q/state: {info})")
+    fourth = Stream(c, latest)
+    ok(fourth.status == 200 and fourth.proof_ok(), f"the place of the laggard is free: {fourth.status}")
+    slow.cut()
+    streams.append(fourth)
+    fifth = Stream(c, latest)
+    ok(fifth.status == 503 and json.loads(fifth.body).get("error") == "too_many_streams" and fifth.proof_ok(), f"the fifth: {fifth.status} {fifth.body[:80]}")
+    streams[0].cut()
+    fifth = None
+    end = time.monotonic() + 5
+    while time.monotonic() < end:
+        fifth = Stream(c, latest)
+        if fifth.status == 200:
+            break
+        fifth.sock.close()
+        time.sleep(0.3)
+    ok(fifth.status == 200, f"a place is free again within 5 s: {fifth.status}")
+    # Beside a reader that never reads, the other reader drains concurrently with the writer.
+    never, reader = streams[1:3]
+    fourth.cut()
+    fifth.cut()
+    start = latest
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        reading = pool.submit(reader.frames, 300, 25)
+        try:
+            for i in range(300):
+                st, ans, _ = admitted(c, "flood", match="m-base", key=f"k-{i}")
+                ok(st == 200, f"merge {i}: {st} {ans}")
+                if i % 100 == 50:
+                    st, _, proof = c.call("GET", "/v1/health")
+                    ok(st == 200 and proof, f"health during the flood: {st}")
+            frames = reading.result()
+        finally:
+            reader.cut()
+            never.cut()
+    wanted = [n["seq"] for n in r.rows("SELECT seq FROM news WHERE seq>? ORDER BY seq", (start,))]
+    ok(len(wanted) == 300 and [f["seq"] for f in frames] == wanted, f"the reading stream got {len(frames)} of 300 ordered frames")
+    latest = wanted[-1]
+    for _ in range(100):
+        end = time.monotonic() + 5
+        while True:
+            x = Stream(c, latest)
+            if x.status != 503 or time.monotonic() >= end:
+                break
+            time.sleep(0.05)
+        ok(x.status == 200 and x.proof_ok(), f"reader did not get a place before cutting: {x.status}")
+        x.cut()
+    four, end = [], time.monotonic() + 10
+    while time.monotonic() < end and len(four) < 4:
+        x = Stream(c, latest)
+        if x.status == 200:
+            four.append(x)
+        else:
+            x.sock.close()
+            time.sleep(0.2)
+    ok(len(four) == 4, f"after 100 readers that never came back: {len(four)} of 4 places in 10 s")
+    last = Stream(c, latest)
+    ok(last.status == 503 and json.loads(last.body).get("error") == "too_many_streams", f"a fifth after that: {last.status}")
+    # SIGTERM: every stream gets `: bye`, then the end of the line, and the exit is in time
+    sent = time.monotonic()
+    s.proc.send_signal(signal.SIGTERM)
+
+    def ending(x):
+        kinds, end = [], sent + 3.5
+        while time.monotonic() < end:
+            kind, _ = x.next(end - time.monotonic())
+            kinds.append(kind)
+            if kind in ("eof", "timeout"):
+                break
+        return kinds
+
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        byes = list(pool.map(ending, four))
+    ok(all(k[-2:] == ["bye", "eof"] for k in byes), f"every stream gets `: bye` then the end of the line within 3.5 s: {byes}")
+    try:
+        rc = s.proc.wait(timeout=max(0, sent + 10 - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        rc = None
+    secs = time.monotonic() - sent
+    ok(rc == 0 and secs <= 10, f"exit {rc} after {secs:.1f} s")
+    st = c.call("GET", "/v1/health", timeout=2)[0]
+    ok(st in (None, 503), f"after SIGTERM a call gets {st}")
+    no_systemd(b)
+    return "cap 4, laggard closed, nobody held up, bye on SIGTERM"
+
+
+@row("two gateways see each other")
+def two_gateways_see_each_other():
+    """Two gateways at once: each with its own stream; what one does the other sees."""
+    b = Bench("two-gateways")
+    d = Door(b)
+    done = build(d, "succeeded", "done")
+    d.close()
+    s = Service(b)
+    ga, gb = s.client, Client(b.port, b.token)
+    snapshot(b, ga, after=0)
+    made = [admitted(gb, f"b{i}")[1]["id"] for i in range(5)]
+    ok(all(ID.fullmatch(j) for j in made), "gateway B mutates without a snapshot of its own")
+    snapshot(b, gb, after=0)
+    sa, sb = Stream(ga, 0), Stream(gb, 0)
+    ok(sa.status == 200 and sb.status == 200 and sa.proof_ok() and sb.proof_ok(), "two streams")
+    fa, fb = sa.frames(8), sb.frames(8)
+    ok([f["seq"] for f in fa] == [f["seq"] for f in fb] == list(range(1, 9)), f"both streams show the same rows {[f['seq'] for f in fa]} {[f['seq'] for f in fb]}")
+    st, cl, _ = gb.call("POST", f"/v1/jobs/{made[0]}/cancel")
+    ok(st == 200 and cl["state"] == "cancelled", f"B cancels: {st} {cl}")
+    fa, fb = sa.frames(1, 4.0), sb.frames(1, 4.0)
+    ok(fa and fb and fa[0]["state"] == "cancelled" and fb[0]["state"] == "cancelled", f"both hear of the cancel: {fa} {fb}")
+    st, t, _ = ga.call("POST", f"/v1/jobs/{done}/told", {"state": "succeeded"})
+    ok(st == 200 and t["already"] is False, f"A tells: {st} {t}")
+    st, snap, _ = snapshot(b, gb, after=0)
+    ok(done not in [j["id"] for j in snap["jobs"]], "B's snapshot no longer lists the told job")
+    sa.cut()
+    sb.cut()
+    no_systemd(b)
+    return "two gateways, one file, no stream favoured"
+
+
+# ---- contracts and conversations ----
+
+
+def runner():
+    """The runner of play/, loaded from the repository's contracts."""
+    spec = importlib.util.spec_from_file_location("play", CONTRACTS / "play" / "__main__.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def headers_of(h):
+    return {"-".join(p.capitalize() for p in k.split("-")): v[0] for k, v in h.items()}
+
+
+def try_json(data):
+    try:
+        return json.loads(data) if data else None
+    except ValueError:
+        return data[:200].decode("latin1")
+
+
+def play_queue(doc, service, token, restart, known):
+    """What the plan adds to play/ for a signed line: about 35 lines. Each `send` is signed with time and a
+    fresh nonce; each `expect` holds the answer to its proof; `stream: true` keeps the answer open and
+    `frames` asks for `data:` frames in order; `drop` cuts it; `restart` kills -9 and starts again."""
+    client = Client(service.b.port, token)
+    stream, got = None, None
+    for n, step in enumerate(doc["steps"], 1):
+        known["at"] = f"step {n}"
+        if "restart" in step:
+            restart()
+            continue
+        if "drop" in step:
+            stream.cut()
+            stream = None
+            continue
+        if "return" in step:
+            continue
+        if "send" in step:
+            req = RUNNER.fill(step["send"], known)
+            body = fill_body(req.get("body"))
+            extra = {k: v for k, v in req.get("headers", {}).items()}
+            if req.get("stream"):
+                stream = Stream(client, 0, target=req["path"])
+                got = {"status": stream.status, "headers": headers_of(stream.headers), "body": try_json(getattr(stream, "body", b""))}
+                if stream.status == 200 and not stream.proof_ok():
+                    raise Fail(f"step {n}: the stream's headers carry no proof")
+            else:
+                st, body, proof = client.call(req["method"], req["path"], body, extra=extra, sign=req.get("signed", True))
+                if st is not None and not proof and req.get("signed") is not False:
+                    raise Fail(f"step {n}: no proof on {st} to {req['method']} {req['path']}")
+                got = {"status": st, "headers": headers_of(client.last_headers), "body": body}
+            continue
+        want = RUNNER.fill(step["expect"], known)
+        if "frames" in want:
+            end, left = time.monotonic() + step.get("within", 3000) / 1000, list(want["frames"])
+            while left and time.monotonic() < end:
+                kind, item = stream.next(max(0.01, end - time.monotonic()))
+                if kind == "data" and RUNNER.matches(RUNNER.fill(left[0], known), item):
+                    left.pop(0)
+                elif kind in ("eof", "bad", "timeout"):
+                    break
+            if left:
+                raise Fail(f"step {n}: expected frames {RUNNER.said(left)}; got {kind}")
+            continue
+        for name, field in step.get("save", {}).items():
+            if field.startswith("body.") and field[5:] not in (got["body"] or {}):
+                raise Fail(f"step {n}: save {field}; got {got}")
+            known[name] = got["body"][field[5:]] if field.startswith("body.") else got[field]
+        want = {k: v for k, v in want.items() if k not in ("save", "frames", "within", "may")}
+        if not RUNNER.matches(want, got):
+            raise Fail(f"step {n}: expected {RUNNER.said(want)}; got {RUNNER.said(got)}")
+    if stream:
+        stream.cut()
+
+
+def fill_body(body):
+    if body is None:
+        return b""
+    return body.encode() if isinstance(body, str) else json.dumps(body).encode()
+
+
+def conversations():
+    return sorted(p.name for p in (CONTRACTS / "play" / "conversations" / "queue").iterdir() if p.suffix == ".json")
+
+
+@row("the queue conversations pass against the service")
+def the_queue_conversations_pass_against_the_service():
+    """The conversations of the line `queue` pass against the service, in the form of play/."""
+    global RUNNER
+    RUNNER = RUNNER or runner()
+    names = conversations()
+    ok(len(names) >= 8, f"{len(names)} conversations")
+    for name in names:
+        path = CONTRACTS / "play" / "conversations" / "queue" / name
+        doc, links = RUNNER.load(Path(path))
+        ok(doc["line"] == "queue" and set(doc) <= RUNNER.TOP, f"{name}: form")
+        b = Bench("conversation-" + name[:-5])
+        d = Door(b)
+        ask = None
+        if name == "approve.json":
+            ask = build(d, "awaiting", "ask")
+            write_payload(b, ask)
+        d.close()
+        s = Service(b)
+
+        def restart():
+            nonlocal s
+            s.kill()
+            s = Service(b)
+
+        known = {"run": secrets.token_hex(5), "address": f"127.0.0.1:{b.port}", "hash": HASH}
+        known["ask"] = ask or "q-" + "0" * 32
+        try:
+            play_queue(doc, s, b.token, restart, known)
+        except Fail:
+            raise
+        except Exception as e:
+            raise Fail(f"conversation {name}: {type(e).__name__}: {e} at {known.get('at')}") from e
+        ok(True, "")
+        s.close()
+        shutil.rmtree(b.dir, ignore_errors=True)
+    return f"{len(names)} conversations PASS"
+
+
+NORM = [(re.compile(r"q-[0-9a-f]{32}"), "q-X"), (re.compile(r"velody-pod-[0-9a-f]{32}"), "pod-X"), (re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"), "T"), (re.compile(r"[0-9a-f]{64}"), "H")]
+
+
+def norm(x):
+    """Ids, times and hashes as placeholders, and no message text: what an example and a live answer must agree on."""
+    if isinstance(x, dict):
+        return {k: norm(v) for k, v in x.items() if k != "message"}
+    if isinstance(x, list):
+        return "<list>"  # counts differ: the live answer has as many as the file holds
+    if isinstance(x, bool):
+        return x
+    if isinstance(x, int):
+        return 0  # every number of the live answer is a number
+    if isinstance(x, str):
+        for pat, to in NORM:
+            x = pat.sub(to, x)
+    return x
+
+
+@row("the contract fits the live answers")
+def the_contract_fits_the_live_answers():
+    """The contract: queue/exchange and the worker's files pass the repo's check.py (lint, examples) on a copy;
+    a kind that cannot come to be is refused; every `$def` has its examples; the service's live answers fit
+    their `$def` and what the examples show."""
+    global RUNNER
+    RUNNER = RUNNER or runner()
+    import jsonschema
+
+    copy = tempfile.mkdtemp(prefix="interface-contracts-")
+    try:
+        shutil.rmtree(copy)
+        shutil.copytree(CONTRACTS, copy, ignore=shutil.ignore_patterns("__pycache__", "target"))
+        lines = json.load(open(Path(copy) / "lines.json"))
+        ok(
+            lines["queue"]["directions"]["exchange"]["kind"] == "exchange"
+            and lines["queue-worker"]["directions"]["order"]["kind"] == "files"
+            and lines["queue-worker"]["directions"]["records"]["kind"] == "files",
+            f"lines.json: {lines.get('queue')} {lines.get('queue-worker')}",
+        )
+        for mode in ("lint", "examples"):
+            p = subprocess.run([sys.executable, str(Path(copy) / "check.py"), mode], capture_output=True, text=True, timeout=240, cwd=copy)
+            bad = [l for l in p.stdout.splitlines() if l.startswith("FAIL")]
+            ok(p.returncode == 0 and not bad, f"check.py {mode}: {bad[:3]} {p.stderr[-300:]}")
+            good = [l for l in p.stdout.splitlines() if l.startswith("ok ")]
+            refused = [l for l in p.stdout.splitlines() if l.startswith("refused ")]
+            COUNT.n = getattr(COUNT, "n", 0) + len(good) + len(refused)
+            print(f"check.py {mode}: {len(good)} ok, {len(refused)} refused, {len(bad)} FAIL", flush=True)
+        lines["impossible-line"] = {"older": "gateway", "directions": {"never": {"kind": "cannot-come-to-be", "from": "gateway", "to": "queue"}}}
+        json.dump(lines, open(Path(copy) / "lines.json", "w"), indent=1)
+        p = subprocess.run([sys.executable, str(Path(copy) / "check.py"), "lint"], capture_output=True, text=True, timeout=240, cwd=copy)
+        ok(p.returncode != 0 and "kind must be" in p.stdout, f"check.py lint accepted a kind that cannot come to be: {p.stdout[:300]} {p.stderr[-300:]}")
+    finally:
+        shutil.rmtree(copy, ignore_errors=True)
+    schema = json.load(open(CONTRACTS / "queue" / "exchange.schema.json"))
+    validator = jsonschema.Draft202012Validator(schema)
+
+    def paths(a, b, at=""):
+        if isinstance(a, dict) and isinstance(b, dict):
+            return sum((paths(a[k], b[k], at + "/" + k) for k in a if k in b), []) + [at + "/" + k for k in set(a) ^ set(b)]
+        return [] if a == b else [at]
+
+    exdir = CONTRACTS / "queue" / "examples" / "exchange"
+    examples = {}
+    for name in schema["$defs"]:
+        one = jsonschema.Draft202012Validator({**schema, "$ref": f"#/$defs/{name}"})
+        valids = sorted(f for f in os.listdir(exdir) if f.startswith(name + "-valid") and f.endswith(".json") and "-invalid-" not in f)
+        invalids = sorted(f for f in os.listdir(exdir) if f.startswith(name + "-invalid-"))
+        ok(valids and invalids, f"{name}: examples")
+        plain = name + "-valid.json"
+        v = json.load(open(exdir / (plain if plain in valids else valids[0])))
+        examples[name] = v
+        ok(not list(one.iter_errors(v)) and not list(validator.iter_errors(v)), f"{name}-valid does not fit its $def alone: {next(iter(validator.iter_errors(v)), None)}")
+        all_valids = [json.load(open(exdir / fn)) for fn in valids]
+        for fn in invalids:
+            i = json.load(open(exdir / fn))
+            ok(list(validator.iter_errors(i)) and any(len(paths(vv, i)) == 1 for vv in all_valids), f"{fn}: refused and one JSON path from a valid example")
+    b = Bench("contract")
+    d = Door(b)
+    jid = admit(d, "a")
+    awaiting = [build(d, "awaiting", f"w{i}") for i in range(2)]
+    failed = build(d, "failed", "f")
+    uncertain = build(d, "uncertain", "u")
+    d.close()
+    for j in awaiting:
+        write_payload(b, j)
+    s = Service(b)
+    c = s.client
+    live = 0
+
+    def fits(name, method, target, body=b"", **kw):
+        nonlocal live
+        parts = urlsplit(target)
+        query = {k: v[0] for k, v in parse_qs(parts.query, keep_blank_values=True).items()}
+        status, headers, data, nonce, _ = c.raw(method, target, body, **kw)
+        obj = try_json(data)
+        got = {
+            "request": {"method": method, "path": parts.path, "query": query, "headers": kw.get("extra", {}), "body": try_json(body) or {}},
+            "response": {"status": status, "headers": headers_of(headers), "body": obj},
+        }
+        defs = [n for n in schema["$defs"] if not list(jsonschema.Draft202012Validator({**schema, "$ref": f"#/$defs/{n}"}).iter_errors(got))]
+        ok(name in defs, f"the answer to {method} {target} ({status}) fits {defs}, not {name}: {obj}")
+        ex = examples[name]
+        exb, ob = norm(ex["response"]["body"]), norm(obj)
+        if (
+            isinstance(exb.get("error"), str)
+            and exb["error"] != ob.get("error")
+            and isinstance(schema["$defs"][name]["properties"]["response"]["properties"]["body"]["properties"].get("error"), dict)
+            and "enum" in schema["$defs"][name]["properties"]["response"]["properties"]["body"]["properties"]["error"]
+        ):
+            exb.pop("error")  # the $def names several codes: which one the live call gives is the call's
+            ob.pop("error", None)
+        ok(RUNNER.matches(exb, ob), f"the example of {name} shows what the service never answers: {RUNNER.said(ex['response']['body'])} against {RUNNER.said(obj)}")
+        if name == "post-jobs-201" and not ex["request"]["body"]["replaces"]:
+            ok(ex["response"]["body"]["replaced"] == obj["replaced"] == [], f"the example of {name} shows replacements the service never answers without a target")
+        ok(
+            RUNNER.matches(norm(ex["response"]["headers"]), norm(got["response"]["headers"])),
+            f"the example of {name} names headers the service never sends: {ex['response']['headers']} against {got['response']['headers']}",
+        )
+        live += 1
+
+    fits("get-health-200", "GET", "/v1/health")
+    fits("error-503", "POST", "/v1/jobs", json.dumps(order("x")).encode(), extra={"Idempotency-Key": "k-x"})
+    fits("get-jobs-200", "GET", "/v1/jobs?order_no=0&after=0&episode=")
+    body = json.dumps(order("x")).encode()
+    fits("post-jobs-201", "POST", "/v1/jobs", body, extra={"Idempotency-Key": "k-x"})
+    fits("post-jobs-200", "POST", "/v1/jobs", body, extra={"Idempotency-Key": "k-x"})
+    fits("error-409", "POST", "/v1/jobs", json.dumps(order("x", about="z")).encode(), extra={"Idempotency-Key": "k-x"})
+    fits("error-422", "POST", "/v1/jobs", json.dumps(order("y", kind="nope")).encode(), extra={"Idempotency-Key": "k-y"})
+    fits("error-413", "POST", "/v1/jobs", b" " * 16385, extra={"Idempotency-Key": "k-y"})
+    fits("error-400", "POST", "/v1/jobs", b"{nope", extra={"Idempotency-Key": "k-y"})
+    fits("get-job-200", "GET", f"/v1/jobs/{jid}")
+    fits("error-404", "GET", "/v1/jobs/q-" + "0" * 32)
+    fits("error-405", "GET", f"/v1/jobs/{jid}/cancel")
+    fits("post-cancel-200", "POST", f"/v1/jobs/{jid}/cancel")
+    fits("post-told-200", "POST", f"/v1/jobs/{jid}/told", b'{"state":"cancelled"}')
+    fits("error-409", "POST", f"/v1/jobs/{jid}/retry")
+    fits("post-approve-200", "POST", f"/v1/jobs/{awaiting[0]}/effects/1/approve", json.dumps({"payload_hash": HASH}).encode())
+    fits("post-decline-200", "POST", f"/v1/jobs/{awaiting[1]}/effects/1/decline")
+    fits("post-resolve-200", "POST", f"/v1/jobs/{uncertain}/resolve", b'{"effect":1,"answer":"dismiss"}')
+    fits("post-retry-201", "POST", f"/v1/jobs/{failed}/retry")
+    fits("post-retry-200", "POST", f"/v1/jobs/{failed}/retry")
+    stream = Stream(c, 0)
+    ok(stream.status == 200 and stream.proof_ok() and stream.event_stream(), f"a stream for the contract: {stream.status} {stream.headers}")
+    kind, item = stream.next(5.0)
+    got = {
+        "request": {"method": "GET", "path": "/v1/news", "query": {"after": "0"}, "headers": {}, "body": {}},
+        "response": {"status": 200, "headers": headers_of(stream.headers), "body": "data: " + json.dumps(item, separators=(",", ":"))},
+    }
+    ok(
+        kind == "data" and not list(jsonschema.Draft202012Validator({**schema, "$ref": "#/$defs/get-news-200"}).iter_errors(got)),
+        f"the stream's answer does not fit get-news-200: {kind} {got['response']['headers']}",
+    )
+    stream.cut()
+    latest = r_latest(b)
+    gone = Stream(c, latest + 1)
+    ok(
+        gone.status == 410
+        and not list(
+            jsonschema.Draft202012Validator({**schema, "$ref": "#/$defs/get-news-410"}).iter_errors(
+                {
+                    "request": {"method": "GET", "path": "/v1/news", "query": {"after": str(latest + 1)}, "headers": {}, "body": {}},
+                    "response": {"status": 410, "headers": headers_of(gone.headers), "body": try_json(gone.body)},
+                }
+            )
+        ),
+        f"a 410 does not fit get-news-410: {gone.body[:100]}",
+    )
+    fits("error-401", "GET", "/v1/health", sign=False)
+    fits("error-403", "GET", "/v1/health", extra={"Origin": "https://example.invalid"})
+    s.close()
+    return f"{len(schema['$defs'])} $defs with examples, check.py lint and examples ok, {live + 2} live answers fit their $def"
+
+
+def r_latest(b):
+    r = Reader(b.home)
+    v = r.value("SELECT seq FROM sqlite_sequence WHERE name='news'")
+    r.close()
+    return v
+
+
+RUNNER = None
+
+
+# ---- running ----
+
+
+def run_row(name):
+    t0 = time.monotonic()
+    box = {}
+
+    def go():
+        COUNT.n = 0
+        _DIRS.dirs = []
+        try:
+            box["note"] = ROWS[name]()
+        except Fail as e:
+            box["fail"] = str(e)
+        except Exception as e:  # a crash of a row is a failure of the row, never of the run
+            box["error"] = f"{type(e).__name__}: {e} @ {traceback.format_exc().splitlines()[-3][:160]}"
+        box["n"] = COUNT.n
+        box["dirs"] = list(_DIRS.dirs)
+
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    t.join(ROW_LIMIT)
+    if t.is_alive():
+        status, note = "FAIL", f"the row did not end within {ROW_LIMIT} s"
+        box["dirs"] = []
+    elif "fail" in box:
+        status, note = "FAIL", box["fail"]
+    elif "error" in box:
+        status, note = "FAIL", box["error"]
+    else:
+        status, note = "PASS", box["note"]
+    n = box.get("n", 0)
+    if n == 0 and status == "PASS":
+        status, note = "FAIL", "nothing was checked"
+    for d in box.get("dirs", []):  # what a FAIL left running is ended here
+        sweep(d)
+    time.sleep(0.05)
+    left = [pid for d in box.get("dirs", []) for pid in sweep(d)]
+    if left:
+        status, note = "FAIL", f"left behind: process {', '.join(left)}; {note}"
+    for d in box.get("dirs", []):
+        shutil.rmtree(d, ignore_errors=True)
+    return status, f"{note} ({n} checks, {time.monotonic() - t0:.1f} s)"
+
+
+def main(argv):
+    if not os.environ.get("QUEUE_BIN") or not os.environ.get("STORE_DRIVE"):
+        print("QUEUE_BIN and STORE_DRIVE are required", file=sys.stderr)
+        return 2
+    wanted = argv or sorted(ROWS)
+    unknown = [w for w in wanted if w not in ROWS]
+    if unknown:
+        print(f"unknown rows: {unknown}; rows: {sorted(ROWS)}")
+        return 2
+    lines = {}
+    with concurrent.futures.ThreadPoolExecutor(min(8, len(wanted))) as pool:
+        for name, result in zip(wanted, pool.map(run_row, wanted)):
+            lines[name] = result
+    for name in wanted:
+        print(f"{lines[name][0]} {name}: {lines[name][1]}")
+    problems = sweep()
+    failed = sum(1 for s, _ in lines.values() if s != "PASS")
+    print(f"{failed} failed, {sum(1 for s, _ in lines.values() if s == 'PASS')} passed" + ("; LEFT BEHIND: " + ", ".join(problems) if problems else "; nothing left behind"))
+    return 1 if failed or problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

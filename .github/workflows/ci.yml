@@ -122,6 +122,8 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
+          cargo build --release --locked --bins
+          python3 tests/judge/run.py
           echo "Queue service took $(($(date +%s) - start))s"
 
       - name: Song screen core, the Rust module
