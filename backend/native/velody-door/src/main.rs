@@ -4,10 +4,15 @@ mod figures;
 mod phrases;
 mod pil;
 mod py;
+mod roles;
 
-use args::{Answer, Args};
+use args::{Answer, Args, Asked};
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
+
+fn asked(answer: Asked) -> Answer {
+    answer.unwrap_or_else(|no| Answer::NotAsked(no.0))
+}
 
 fn main() -> ExitCode {
     let stdin = std::io::stdin();
@@ -22,11 +27,12 @@ fn main() -> ExitCode {
             Ok(case) => {
                 let call = case.get("call").and_then(serde_json::Value::as_str).unwrap_or("");
                 match call.split_once('.') {
-                    Some(("cues", name)) => cues::call(name, &Args::from_line(&case)).unwrap_or_else(|no| Answer::NotAsked(no.0)),
+                    Some(("cues", name)) => asked(cues::call(name, &Args::from_line(&case))),
                     Some(("figures", name)) => figures::call(name, &Args::tagged(&case)),
                     Some(("phrases", name)) => phrases::call(name, &Args::from_line(&case)),
                     Some(("pil", name)) => pil::call(name, &Args::from_line(&case)),
                     Some(("py", name)) => py::call(name, &Args::from_line(&case)),
+                    Some(("roles", name)) => asked(roles::call(name, &Args::from_line(&case))),
                     Some((part, _)) => Answer::NotAsked(format!("unknown part: {part}")),
                     None => Answer::NotAsked("no part in call".to_owned()),
                 }

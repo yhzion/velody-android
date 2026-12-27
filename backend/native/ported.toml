@@ -11,3 +11,7 @@ functions = ["alike", "_placed", "_direction", "_dot", "_cross", "_area", "_ears
 from = "b37d3f1"
 file = "backend/stage/cues.py"
 functions = ["CueParser.__init__", "CueParser.feed", "attr", "with_attr", "words", "lines", "outline", "box", "spot", "into", "within", "touch", "yield_room", "free_room", "share"]
+
+[roles]
+from = "b37d3f1"
+functions = ["extract_json_object", "_effort", "_skips_thought", "RoleError.__init__"]

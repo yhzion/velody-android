@@ -4,3 +4,4 @@ pub mod figures;
 pub mod memory;
 pub mod phrases;
 pub mod py;
+pub mod roles;
