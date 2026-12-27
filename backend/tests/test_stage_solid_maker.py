@@ -298,6 +298,12 @@ class AskedTest(StageTest):
         with mock.patch.object(lookup, "web", web):
             self.assertEqual(self.look("이거 3D로 보여줘", {"materials": [self.PHOTO]})["not_found"], ["출시 가격"])
 
+    def test_a_plan_that_forgets_what_is_to_be_seen_does_not_forget_the_3d(self) -> None:
+        self.plan = {"follows": True, "wiki": {"ko": "에어 조던 1", "en": "Air Jordan 1"}}
+        self.assertIn("3d-made.glb", self.keys(self.look("에어 조던 1을 3D로 보여줘")))
+        self.plan = {"follows": True, "web": ["에어 조던 1 가격"]}
+        self.assertIn("3D 모델", self.look("에어 조던 1을 3D로 보여줘")["not_found"], "nobody has named the thing, and he hears so")
+
     def test_nothing_is_made_unless_3d_is_asked_for_and_a_refusal_is_said(self) -> None:
         self.plan = self.see
         self.look("이거 얼마야?", {"materials": [self.PHOTO], "on_screen": [self.PHOTO["key"]]})

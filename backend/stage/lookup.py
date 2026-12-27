@@ -1521,6 +1521,8 @@ def _jobs(plan: dict, here: str, ask: str, model: str, location: dict | None, ha
             add("", "materials", solid, *names)
     elif in_3d and (POINTS.search(ask) or not plan["web"] and not plan["wiki"]):  # "이거 3D로": it is what is on the screen, and nobody has to name it
         jobs.append(("3D 모델", partial(three, ask, ("", ""), have, shown, None)))
+    elif in_3d:
+        jobs.append(("3D 모델", lambda: {"materials": []}))  # nobody has said of what: he hears that there is none
     return jobs
 
 
@@ -1562,6 +1564,8 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
     planned = time.monotonic() - t0
     if plan.get("song"):
         return {"song": plan["song"]}
+    if IN_3D.search(ask) and not facts_only and not plan["see"] and not POINTS.search(ask):  # the plan forgets it now and then
+        plan["see"] = {k: v for k, v in plan["wiki"].items() if k in ("ko", "en")}
     jobs = _jobs(plan, here, ask, model, location, have, said, lambda part: merge(part, ""), lambda kind, found: report(kind, found),
                  None if facts_only else shown)
     queries = plan["web"]

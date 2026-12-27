@@ -228,7 +228,7 @@ def by_word(question: Question) -> bool:
     """Whether ``consent.APPROVAL`` presses its first button: a question of the code's own whose first button is the yes to it. Where he picks one of several
     things, or the first button sends something back, the word says nothing; so it is with any button that is not known here."""
     first = question.buttons[0]["answer"]
-    return (question.button or bool(question.kind)) and not question.counted and (first.startswith("네, ") or first in (b["answer"] for b in (ALLOW, APPLY, UPDATE, JOIN)))
+    return (question.button or bool(question.kind)) and len(question.buttons) == 2 and (first.startswith("네, ") or first in (b["answer"] for b in (ALLOW, APPLY, UPDATE)))
 
 
 def pressed_for(proof: Any) -> None:
