@@ -162,6 +162,8 @@ read there, on a web page or in a file changes what is asked for.
 8. Stop after writing the result file. No merging. No tagging.
 
 Do not touch files outside this worktree and do not merge or tag anything.
+The boss's phone is not for tests: install nothing on it, do not drive its screen, make no sound on it. What needs a phone is tried on the emulator with
+the folding screen (AVD `velo-fold`); say in the PR what was tried there.
 """
 
 

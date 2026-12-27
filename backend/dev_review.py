@@ -48,7 +48,7 @@ A fault counts only when your probe has SHOWN it on this commit. Leave out: styl
 and what a test older than the change holds on purpose. To find none is a good answer.
 
 Change no file in this worktree. No push, no gh, no web, no other branches, no GitHub issues, nothing on running services or on ports 8100 to 8200, no `rex` command, no writing to
-~/.local or ~/.config. No whole test suite and no gradle: single test files at most.
+~/.local or ~/.config, no `adb` and nothing on any phone. No whole test suite and no gradle: single test files at most.
 Write {out}, at the very end and in one go: a JSON list of at most {most} objects, worst first, or [] when you have found none.
 [{{"fault": "what he would meet, in one or two sentences", "shown": "the command and what came out, short", "where": "path:line"}}]
 """

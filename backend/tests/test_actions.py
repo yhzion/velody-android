@@ -582,7 +582,10 @@ class ActionsCase(unittest.TestCase):
         return session
 
     async def press(self, session, answer, settle=0.05):
-        """He touches a button of the question that waits."""
+        """He touches a button of the question that waits, once it is there: on a busy computer it takes longer than ``say`` settles."""
+        until = time.monotonic() + 2
+        while session.question is None and time.monotonic() < until:
+            await asyncio.sleep(0.01)
         self.assertIn(answer, [b["answer"] for b in session.question.buttons])
         session.transcript.append(("user", answer))
         session.finish(protocol.Pressed(answer, session.question.id))
