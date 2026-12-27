@@ -62,7 +62,7 @@ pub(super) fn sha256_hex(text: &[u8]) -> String {
 }
 
 /// A column of 0 or 1.
-fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+pub(super) fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     i64::deserialize(d).map(|v| v != 0)
 }
 
@@ -208,6 +208,8 @@ pub struct Others {
     pub unfinished: i64,
     pub retry: Option<Earlier>,
     pub boot_id: String,
+    /// The beginning of the unit's name, of the settings (9.1).
+    pub prefix: String,
     pub next: Ids,
 }
 
@@ -690,7 +692,7 @@ fn start(f: &mut Facts, others: &Others, resource: String, now: Now) -> Result<i
     f.attempts.push(Attempt {
         n,
         effect_n,
-        unit: format!("velody-q-{}-a{n}", f.job.id),
+        unit: format!("{}-{}-a{n}", others.prefix, f.job.id),
         boot_id: others.boot_id.clone(),
         revision: f.job.revision,
         dispatched_at: now.text(),

@@ -103,6 +103,16 @@ pub enum Database {
     },
 }
 
+impl Database {
+    /// The connection, unless the database is degraded.
+    pub fn ready(&mut self) -> Option<&mut Connection> {
+        match self {
+            Database::Ready(conn) => Some(conn),
+            Database::Degraded { .. } => None,
+        }
+    }
+}
+
 pub struct Storage {
     pub db_path: PathBuf,
     pub backups_dir: PathBuf,

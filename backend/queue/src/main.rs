@@ -1,13 +1,15 @@
 #![forbid(unsafe_code)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Notify;
 use velody_queue::auth::{NONCE_CAPACITY, NonceCache, derive_key};
-use velody_queue::config::Config;
+use velody_queue::config::{Config, Settings};
 use velody_queue::db::{self, RECOVERY_INTERVAL};
+use velody_queue::helpers;
+use velody_queue::sched::{self, Runner};
 use velody_queue::server::{AppState, DRAIN_BOUND, HEADER_TIMEOUT, serve};
 
 /// What the operator can do about an exit code of the start.
@@ -56,8 +58,24 @@ fn install_signals(stopping: Arc<AtomicBool>, shutdown: Arc<Notify>) -> Result<(
     Ok(())
 }
 
+/// `velody-queue claim|exit-record <folder>` is a helper of a unit (4.2): no runtime, no
+/// configuration of the service, no database.
+fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if let Some(mode) = args.next()
+        && let Some(mode @ ("claim" | "exit-record")) = mode.to_str()
+    {
+        let Some(folder) = args.next() else {
+            eprintln!("usage: velody-queue {mode} <attempt folder>");
+            std::process::exit(2);
+        };
+        std::process::exit(helpers::run(mode, folder.as_ref()));
+    }
+    service();
+}
+
 #[tokio::main]
-async fn main() {
+async fn service() {
     init_logging();
     let stopping = Arc::new(AtomicBool::new(false));
     let shutdown = Arc::new(Notify::new());
@@ -66,6 +84,8 @@ async fn main() {
     }
     let config =
         Config::load().unwrap_or_else(|err| fail(err.exit_code(), "configuration rejected", err));
+    let settings = Settings::load(&config.data_dir)
+        .unwrap_or_else(|err| fail(err.exit_code(), "configuration rejected", err));
     let dir = config.data_dir.display();
     let storage = db::prepare_storage(&config.data_dir)
         .unwrap_or_else(|err| fail(err.exit_code(), format!("storage in {dir}"), err));
@@ -88,14 +108,19 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port))
         .await
         .unwrap_or_else(|err| fail(4, format!("bind 127.0.0.1:{} failed", config.port), err));
+    let runner = Runner::new(settings, Arc::clone(&database), Arc::clone(&stopping))
+        .unwrap_or_else(|err| fail(2, "the boot id cannot be read", err));
+    tokio::spawn(sched::run(runner));
     let state = AppState {
         key: derive_key(&config.token),
         port: config.port,
         nonces: Arc::new(Mutex::new(NonceCache::new(NONCE_CAPACITY))),
         stopping,
-        db: database,
+        db: Arc::clone(&database),
     };
     tracing::info!("serving 127.0.0.1:{} from {dir}", config.port);
     serve(listener, state, shutdown, HEADER_TIMEOUT, DRAIN_BOUND).await;
+    // 9.6: an open transaction ends first, and none begins after it.
+    let _held = database.lock().unwrap_or_else(PoisonError::into_inner);
     std::process::exit(0);
 }

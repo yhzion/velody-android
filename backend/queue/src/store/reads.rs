@@ -2,12 +2,12 @@
 //! start finds. Each reads through the types of `apply` first, so nothing that does not
 //! read is handed on. No transaction of their own.
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::admission::Admitted;
-use super::rules::{Attempt, Effect, Job, Slot};
+use super::rules::{Attempt, Effect, Job, Slot, flag};
 use super::{Error, State, rows};
 
 /// Columns no rule reads back, read to see that they read.
@@ -117,4 +117,116 @@ pub fn startup(conn: &Connection) -> Result<Value, Error> {
     let slots = rows::all::<Value>(conn, sql, [])?;
     let unfinished = rows::unfinished(conn)?;
     Ok(json!({"unfinished": unfinished, "to_settle": to_settle, "slots": slots}))
+}
+
+// What the scheduler reads (4.5, 6.2). Nothing here writes.
+
+/// An attempt without an outcome of a `starting`, `running` or `cancelling` job, with what
+/// settling and stopping read of the two.
+#[derive(Debug, Deserialize)]
+pub struct Unsettled {
+    pub job: String,
+    pub n: i64,
+    pub state: State,
+    #[serde(deserialize_with = "flag")]
+    pub strict: bool,
+    pub unit: String,
+    pub boot_id: String,
+    pub claim: Option<String>,
+    pub effect_n: Option<i64>,
+    pub keyed: Option<i64>,
+    pub cancel_at: Option<String>,
+    pub stop_sent_at: Option<String>,
+    pub stop_escalated_at: Option<String>,
+}
+
+pub fn unsettled(conn: &Connection) -> Result<Vec<Unsettled>, Error> {
+    let sql = "SELECT j.id AS job, a.n, j.state, j.strict, a.unit, a.boot_id, a.claim,
+        a.effect_n, e.keyed, j.cancel_at, j.stop_sent_at, j.stop_escalated_at FROM jobs j
+        JOIN attempts a ON a.job = j.id AND a.n = j.current_attempt
+        LEFT JOIN effects e ON e.job = a.job AND e.n = a.effect_n
+        WHERE j.state IN ('starting', 'running', 'cancelling') AND a.outcome IS NULL
+        ORDER BY j.seq";
+    rows::all(conn, sql, [])
+}
+
+/// What `order.json` and the unit of one attempt are made of (4.1 step 2).
+#[derive(Debug, Deserialize)]
+pub struct Dispatch {
+    pub kind: String,
+    #[serde(deserialize_with = "flag")]
+    pub strict: bool,
+    pub request: Value,
+    pub title: String,
+    pub revision: i64,
+    pub gpu: Option<i64>,
+    pub unit: String,
+    pub effect_n: Option<i64>,
+    pub receiver_key: Option<String>,
+    pub payload_hash: Option<String>,
+}
+
+pub fn dispatch(conn: &Connection, job: &str, n: i64) -> Result<Dispatch, Error> {
+    let sql = "SELECT j.kind, j.strict, j.request, j.title, j.revision, j.gpu, a.unit,
+        a.effect_n, e.receiver_key, e.payload_hash FROM attempts a
+        JOIN jobs j ON j.id = a.job
+        LEFT JOIN effects e ON e.job = a.job AND e.n = a.effect_n
+        WHERE a.job = ?1 AND a.n = ?2";
+    rows::one(conn, sql, params![job, n])?.ok_or(Error::NotFound)
+}
+
+/// The job still waits for the launch of this number: no cancellation was committed (4.1).
+pub fn starting(conn: &Connection, job: &str, n: i64) -> Result<bool, Error> {
+    let sql = "SELECT 1 FROM jobs WHERE id = ?1 AND state = 'starting' AND current_attempt = ?2";
+    Ok(conn.prepare(sql)?.exists(params![job, n])?)
+}
+
+pub fn version(conn: &Connection, job: &str) -> Result<i64, Error> {
+    let sql = "SELECT version FROM jobs WHERE id = ?1";
+    let version = conn.query_row(sql, [job], |r| r.get(0)).optional()?;
+    version.ok_or(Error::NotFound)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Queued {
+    pub id: String,
+    pub gpu: Option<i64>,
+    /// An approved or dispatched effect waits: the attempt is that effect's, on a CPU slot.
+    #[serde(deserialize_with = "flag")]
+    pub effect: bool,
+}
+
+/// The `queued` jobs in `seq` order.
+pub fn queued(conn: &Connection) -> Result<Vec<Queued>, Error> {
+    let sql = "SELECT id, gpu, EXISTS (SELECT 1 FROM effects e WHERE e.job = jobs.id
+        AND e.state IN ('approved', 'dispatched')) AS effect
+        FROM jobs WHERE state = 'queued' ORDER BY seq";
+    rows::all(conn, sql, [])
+}
+
+/// The resources a slot holds.
+pub fn taken(conn: &Connection) -> Result<Vec<String>, Error> {
+    let mut statement = conn.prepare("SELECT resource FROM slots")?;
+    let taken = statement.query_map([], |r| r.get(0))?;
+    Ok(taken.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The `retry_wait` jobs whose stored time has come.
+pub fn retries_due(conn: &Connection, now: &str) -> Result<Vec<String>, Error> {
+    let sql = "SELECT id FROM jobs WHERE state = 'retry_wait' AND retry_at <= ?1 ORDER BY seq";
+    let mut statement = conn.prepare(sql)?;
+    let due = statement.query_map([now], |r| r.get(0))?;
+    Ok(due.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Some stored time is pending: a retry or an escalation.
+pub fn timed(conn: &Connection) -> Result<bool, Error> {
+    let sql = "SELECT 1 FROM jobs WHERE state IN ('retry_wait', 'cancelling')";
+    Ok(conn.prepare(sql)?.exists([])?)
+}
+
+/// The attempt may still be running: its strict `tmp/` stays (8.1).
+pub fn open(conn: &Connection, job: &str, n: i64) -> Result<bool, Error> {
+    let sql = "SELECT 1 FROM attempts WHERE job = ?1 AND n = ?2 AND outcome IS NULL";
+    Ok(conn.prepare(sql)?.exists(params![job, n])?)
 }

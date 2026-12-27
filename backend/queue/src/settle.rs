@@ -1,0 +1,722 @@
+//! Settling (design 4.5 step 4, 4.3, 4.4, 7): the fence, then the question to systemd, the
+//! proof that the unit is stopped, the records, one commit. The rules that decide are pure:
+//! [`stopped`], [`meaning`] and [`classify`].
+
+use std::collections::HashMap;
+use std::fmt;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tracing::warn;
+
+use crate::helpers;
+use crate::launch::{self, Step, attempt_folder};
+use crate::sched::Runner;
+use crate::stop;
+use crate::store::reads::{self, Unsettled};
+use crate::store::table::{Exit, JsonText, Proposed, Receipt, ReceiptState, Report, Source};
+use crate::store::{Error, Event, State};
+
+const CGROUPS: &str = "/sys/fs/cgroup";
+/// The fence's content: no invocation id reads so.
+const REVOKED: &str = "revoked";
+/// No record of ours comes near this; a longer one says nothing.
+const MAX_RECORD: u64 = 1 << 20;
+const O_NONBLOCK: i32 = 0o4000;
+
+/// What systemd says of a unit that answered.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Unit {
+    Absent,
+    /// `inactive` or `failed`; its processes are still to be looked for.
+    Down {
+        cgroup: String,
+    },
+    Up,
+}
+
+/// The blocks of `systemctl show`. A unit without a whole block has not answered.
+fn read_shown(text: &str) -> HashMap<String, Unit> {
+    let block = |block: &str| {
+        let line = |name: &str| {
+            block
+                .lines()
+                .find_map(|l| l.strip_prefix(name)?.strip_prefix('='))
+        };
+        let id = line("Id")?;
+        let unit = match (line("LoadState")?, line("ActiveState")?) {
+            ("not-found", _) => Unit::Absent,
+            (_, "inactive" | "failed") => Unit::Down {
+                cgroup: line("ControlGroup")?.to_owned(),
+            },
+            _ => Unit::Up,
+        };
+        Some((id.strip_suffix(".service").unwrap_or(id).to_owned(), unit))
+    };
+    text.split("\n\n").filter_map(block).collect()
+}
+
+/// One question for all the units named; no answer leaves all of them out.
+async fn show(units: &[&str]) -> HashMap<String, Unit> {
+    let mut args = vec!["show", "-p", "Id,LoadState,ActiveState,ControlGroup"];
+    args.extend(units);
+    let answer = stop::systemctl(&args).await;
+    answer.map_or_else(HashMap::new, |text| {
+        read_shown(&String::from_utf8_lossy(&text))
+    })
+}
+
+/// Whether the cgroup or one below it holds a process; one that is gone holds none.
+fn occupied(folder: &Path) -> io::Result<bool> {
+    let gone = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+    match fs::read(folder.join("cgroup.procs")) {
+        Ok(procs) if !procs.is_empty() => return Ok(true),
+        Err(e) if !gone(&e) => return Err(e),
+        _ => {}
+    }
+    let below = match fs::read_dir(folder) {
+        Err(e) if gone(&e) => return Ok(false),
+        below => below?,
+    };
+    for entry in below {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() && occupied(&entry.path())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn cgroup_occupied(cgroup: &str) -> Option<bool> {
+    if cgroup.is_empty() {
+        return Some(false);
+    }
+    occupied(&PathBuf::from(format!("{CGROUPS}{cgroup}"))).ok()
+}
+
+/// 4.4: `not-found`, or `inactive`/`failed` with an empty cgroup. An earlier boot needs no
+/// answer; otherwise no answer is neither stopped nor absent.
+pub(crate) fn stopped(
+    shown: Option<&Unit>,
+    earlier_boot: bool,
+    occupied: impl FnOnce(&str) -> Option<bool>,
+) -> bool {
+    match shown {
+        _ if earlier_boot => true,
+        Some(Unit::Absent) => true,
+        Some(Unit::Down { cgroup }) => occupied(cgroup) == Some(false),
+        Some(Unit::Up) | None => false,
+    }
+}
+
+pub(crate) fn unit_stopped(shown: Option<&Unit>, earlier_boot: bool) -> bool {
+    stopped(shown, earlier_boot, cgroup_occupied)
+}
+
+/// The content of `claim`: `None` when there is none.
+fn claim_of(folder: &Path) -> io::Result<Option<String>> {
+    Ok(record(folder, "claim")?.map(|held| String::from_utf8_lossy(&held).trim().to_owned()))
+}
+
+/// 4.2: the job folder's `revoked`, linked to `claim` without replacement. It only keeps a
+/// number from running; a run that was first keeps its claim.
+fn fence(home: &Path, job: &str, n: i64) -> io::Result<()> {
+    let work = home.join("work");
+    let job_folder = work.join(job);
+    let folder = job_folder.join(format!("a{n}"));
+    helpers::make_dir(&job_folder)?;
+    helpers::make_dir(&folder)?;
+    let marker = job_folder.join(REVOKED);
+    if !marker.try_exists()? {
+        helpers::publish(&job_folder, REVOKED, b"revoked\n")?;
+    }
+    match fs::hard_link(&marker, folder.join("claim")) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    helpers::sync_dir(&folder)?;
+    helpers::sync_dir(&job_folder)?;
+    helpers::sync_dir(&work)
+}
+
+/// The claim that closes the number, fencing it first when no call for it is to come.
+/// `None`: open or not to be read, and nothing is asked of systemd yet.
+fn closed_claim(
+    home: &Path,
+    job: &str,
+    n: i64,
+    open: bool,
+    flight: Option<bool>,
+) -> io::Result<Option<String>> {
+    let folder = home.join("work").join(job).join(format!("a{n}"));
+    match launch::found(&folder, open, flight) {
+        Step::Launch | Step::Leave => return Ok(None),
+        Step::Fence => fence(home, job, n)?,
+        Step::Settle => {}
+    }
+    claim_of(&folder)
+}
+
+/// A record of the folder. `None` when there is none; what is no file of a sane size reads
+/// as empty, which no record is. Any other failure is an error: unreadable is not missing.
+fn record(folder: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
+    let mut options = OpenOptions::new();
+    let file = match options
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(folder.join(name))
+    {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    let mut content = Vec::new();
+    if file.metadata()?.is_file() {
+        file.take(MAX_RECORD + 1).read_to_end(&mut content)?;
+    }
+    if content.len() as u64 > MAX_RECORD {
+        content.clear();
+    }
+    Ok(Some(content))
+}
+
+/// The codes of `failure.json` (8.2); another word is no code.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WorkerCode {
+    NoLines,
+    WriterFailed,
+    VoicesFailed,
+    FfmpegFailed,
+    NothingToTell,
+    PayloadChanged,
+    PayloadLost,
+    DiskFull,
+}
+
+/// Why an attempt did not succeed (6.4).
+#[derive(Debug, Clone, Copy)]
+enum Code<'a> {
+    Worker(WorkerCode),
+    OomKill,
+    Timeout,
+    Stopped,
+    Killed(&'a str),
+    Coredump,
+    Exit(u8),
+    RetryLater,
+    NoResult,
+    BadProposal,
+    Lost,
+    NotApplied,
+}
+
+impl fmt::Display for Code<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use WorkerCode as W;
+        f.write_str(match self {
+            Code::Worker(W::NoLines) => "no_lines",
+            Code::Worker(W::WriterFailed) => "writer_failed",
+            Code::Worker(W::VoicesFailed) => "voices_failed",
+            Code::Worker(W::FfmpegFailed) => "ffmpeg_failed",
+            Code::Worker(W::NothingToTell) => "nothing_to_tell",
+            Code::Worker(W::PayloadChanged) => "payload_changed",
+            Code::Worker(W::PayloadLost) => "payload_lost",
+            Code::Worker(W::DiskFull) => "disk_full",
+            Code::OomKill => "oom_kill",
+            Code::Timeout => "timeout",
+            Code::Stopped => "stopped",
+            Code::Killed(signal) => return write!(f, "killed_{signal}"),
+            Code::Coredump => "coredump",
+            Code::Exit(status) => return write!(f, "exit_{status}"),
+            Code::RetryLater => "retry_later",
+            Code::NoResult => "no_result",
+            Code::BadProposal => "bad_proposal",
+            Code::Lost => "lost",
+            Code::NotApplied => "not_applied",
+        })
+    }
+}
+
+/// The table of 4.3.
+#[derive(Debug)]
+enum Meaning<'a> {
+    Done,
+    Retry(Code<'a>),
+    Fatal(Code<'a>),
+    /// Not a record the table knows: as good as none.
+    Unusable,
+}
+
+fn meaning(exit: &Exit) -> Meaning<'_> {
+    use Meaning::{Done, Fatal, Retry, Unusable};
+    let result = exit.result.as_deref().unwrap_or_default();
+    let code = exit.code.as_deref().unwrap_or_default();
+    let status = exit.status.as_deref().unwrap_or_default();
+    let name = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'+';
+    match (result, code, status) {
+        ("oom-kill", ..) => Retry(Code::OomKill),
+        (_, "exited", "75") => Retry(Code::RetryLater),
+        ("success", "exited", "0") => Done,
+        ("signal", "killed", s) if !s.is_empty() && s.bytes().all(name) => Retry(Code::Killed(s)),
+        ("core-dump", "dumped", _) => Retry(Code::Coredump),
+        ("timeout", ..) => Retry(Code::Timeout),
+        ("success", "killed", "TERM" | "HUP" | "INT" | "PIPE" | "KILL") => Retry(Code::Stopped),
+        ("exit-code", "exited", s) => s.parse().map_or(Unusable, |s| Fatal(Code::Exit(s))),
+        _ => Unusable,
+    }
+}
+
+/// What the attempt left. `proposal` is `Some(None)` for a file that is no proposal.
+#[derive(Debug, Default)]
+struct Records {
+    exit: Option<Exit>,
+    result: Option<Value>,
+    proposal: Option<Option<Vec<Proposed>>>,
+    receipt: Option<Receipt>,
+    code: Option<WorkerCode>,
+}
+
+fn read_records(folder: &Path) -> io::Result<Records> {
+    fn parsed<T: DeserializeOwned>(content: &Option<Vec<u8>>) -> Option<T> {
+        serde_json::from_slice(content.as_deref()?).ok()
+    }
+    #[derive(Deserialize)]
+    struct Proposal {
+        effects: Vec<Proposed>,
+    }
+    #[derive(Deserialize)]
+    struct Failure {
+        code: WorkerCode,
+    }
+    let proposal = record(folder, "proposal.json")?;
+    Ok(Records {
+        exit: parsed::<Exit>(&record(folder, "exit.json")?).filter(|e| e.result.is_some()),
+        result: parsed(&record(folder, "result.json")?),
+        proposal: proposal
+            .is_some()
+            .then(|| parsed::<Proposal>(&proposal).map(|p| p.effects)),
+        receipt: parsed(&record(folder, "receipt.json")?),
+        code: parsed::<Failure>(&record(folder, "failure.json")?).map(|f| f.code),
+    })
+}
+
+/// What of the job decides beside the records.
+#[derive(Debug, Clone, Copy)]
+struct Case {
+    n: i64,
+    cancelling: bool,
+    strict: bool,
+    /// Of an effect attempt: the effect's number and whether its receiver is keyed.
+    effect: Option<(i64, bool)>,
+}
+
+/// The recovery event of a stopped attempt (4.3, 7). `revoked`: the fence holds the claim.
+fn classify(case: Case, revoked: bool, records: Records) -> Event {
+    let mut report = Report {
+        attempt: case.n,
+        ..Report::default()
+    };
+    if revoked {
+        return Event::NeverRan(report);
+    }
+    let meaning = records.exit.as_ref().map_or(Meaning::Unusable, meaning);
+    let own = records.code.map(Code::Worker);
+    let code = |named: Code| Some(own.unwrap_or(named).to_string());
+    if !matches!(meaning, Meaning::Unusable) {
+        report.exit = records.exit.clone();
+    }
+    if let Some((number, keyed)) = case.effect {
+        // A decisive receipt comes before the exit record.
+        match records.receipt.filter(|r| r.n == number) {
+            Some(r) if r.state == ReceiptState::Applied && r.source == Source::Receiver => {
+                report.receipt = Some(r);
+                return Event::ExitOk(report);
+            }
+            Some(r) if r.state == ReceiptState::NotApplied => {
+                report.code = match r.source {
+                    Source::Receiver => Some(Code::NotApplied.to_string()),
+                    Source::Local => code(Code::Worker(WorkerCode::PayloadLost)),
+                };
+                report.receipt = Some(r);
+                return Event::ExitFatal(report);
+            }
+            _ => {}
+        }
+        // 7: sent again only on a retryable end of a keyed receiver.
+        let safe = keyed && !case.cancelling;
+        return match meaning {
+            Meaning::Retry(named) if safe => {
+                report.code = code(named);
+                Event::ExitRetryable(report)
+            }
+            Meaning::Unusable if safe => {
+                report.code = code(Code::Lost);
+                Event::AttemptLost(report)
+            }
+            _ => {
+                report.effect = Some(number);
+                Event::EffectUnknown(report)
+            }
+        };
+    }
+    match meaning {
+        Meaning::Unusable if case.cancelling => Event::StopConfirmed(report),
+        Meaning::Unusable => {
+            report.code = code(Code::Lost);
+            Event::AttemptLost(report)
+        }
+        Meaning::Retry(named) => {
+            report.code = code(named);
+            Event::ExitRetryable(report)
+        }
+        Meaning::Fatal(named) => {
+            report.code = code(named);
+            Event::ExitFatal(report)
+        }
+        // Exit 0 alone is never success: there is a proposal, or a result that is valid.
+        Meaning::Done => match records.proposal {
+            Some(Some(effects)) => {
+                report.effects = Some(effects);
+                Event::ExitProposal(report)
+            }
+            Some(None) => {
+                report.code = code(Code::BadProposal);
+                Event::ExitFatal(report)
+            }
+            None => match records.result {
+                // 8.1: a strict result is the marker; its text stays on tmpfs.
+                Some(result)
+                    if result.is_object()
+                        && (!case.strict || result == json!({"location": "tmpfs"})) =>
+                {
+                    report.result = Some(JsonText(result.to_string()));
+                    Event::ExitOk(report)
+                }
+                _ => {
+                    report.code = code(Code::NoResult);
+                    Event::ExitFatal(report)
+                }
+            },
+        },
+    }
+}
+
+/// Reads the records and commits what they say; a record that cannot be read commits nothing.
+async fn commit(run: &Arc<Runner>, item: &Unsettled, revoked: bool) {
+    let folder = attempt_folder(&run.settings, &item.job, item.n);
+    let records = match tokio::task::spawn_blocking(move || read_records(&folder)).await {
+        Ok(Ok(records)) => records,
+        Ok(Err(e)) => return warn!("{} a{}: a record cannot be read: {e}", item.job, item.n),
+        Err(e) => return warn!("{} a{}: reading failed: {e}", item.job, item.n),
+    };
+    let case = Case {
+        n: item.n,
+        cancelling: item.state == State::Cancelling,
+        strict: item.strict,
+        effect: item.effect_n.map(|n| (n, item.keyed == Some(1))),
+    };
+    let exit = records.exit.clone();
+    let mut answer = run.raise(&item.job, classify(case, revoked, records));
+    // The store checks a proposal's numbers, hashes and receivers.
+    if let Err(Error::Refused("bad_proposal")) = answer {
+        answer = run.raise(
+            &item.job,
+            Event::ExitFatal(Report {
+                attempt: item.n,
+                exit,
+                code: Some(Code::BadProposal.to_string()),
+                ..Report::default()
+            }),
+        );
+    }
+    match answer {
+        // The slot is free and the job may be queued again: the next pass looks.
+        Ok(answer) if answer.changed => run.wake(),
+        Ok(_) => {}
+        Err(e) => warn!("{} a{} is not settled: {e}", item.job, item.n),
+    }
+}
+
+/// 4.5 step 4 for every attempt without an outcome. Returns what systemd said, for the stops.
+pub(crate) async fn settle(run: &Arc<Runner>, items: &[Unsettled]) -> HashMap<String, Unit> {
+    // (a) The fence, before systemd is asked: a unit found absent may still begin.
+    let found: Vec<_> = items
+        .iter()
+        .map(|i| {
+            let open = launch::open(run, i);
+            (i.job.clone(), i.n, open, run.flight(&i.job, i.n))
+        })
+        .collect();
+    let home = run.settings.home.clone();
+    let closing = tokio::task::spawn_blocking(move || {
+        let claim = |(job, n, open, flight): &(String, i64, bool, Option<bool>)| {
+            closed_claim(&home, job, *n, *open, *flight)
+                .inspect_err(|e| warn!("{job} a{n}: claim or fence: {e}"))
+                .unwrap_or_default()
+        };
+        found.iter().map(claim).collect::<Vec<_>>()
+    });
+    let claims = match closing.await {
+        Ok(claims) => claims,
+        Err(e) => {
+            warn!("fencing failed: {e}");
+            return HashMap::new();
+        }
+    };
+    let asked: Vec<&str> = items
+        .iter()
+        .zip(&claims)
+        .filter(|(i, claim)| claim.is_some() || i.state == State::Cancelling)
+        .filter(|(i, _)| i.boot_id == run.boot_id)
+        .map(|(i, _)| i.unit.as_str())
+        .collect();
+    let shown = if asked.is_empty() {
+        HashMap::new()
+    } else {
+        show(&asked).await
+    };
+    for (item, claim) in items.iter().zip(claims) {
+        let Some(claim) = claim else {
+            continue;
+        };
+        let revoked = claim == REVOKED;
+        // (b) A run holds the number: it is `running` if still `starting`; never a stop.
+        if !revoked && item.claim.as_ref() != Some(&claim) {
+            let observed = Event::LaunchOk {
+                attempt: item.n,
+                claim: Some(claim),
+            };
+            run.report(&item.job, observed);
+        }
+        // (c) Without the proof of the stop the slot stays.
+        if unit_stopped(shown.get(&item.unit), item.boot_id != run.boot_id) {
+            commit(run, item, revoked).await;
+        }
+    }
+    shown
+}
+
+/// The `a<n>` folders of the strict jobs on tmpfs.
+fn tmp_folders(runtime: &Path) -> Vec<(String, i64, PathBuf)> {
+    let entries = |folder: &Path| fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut found = Vec::new();
+    for job in entries(runtime) {
+        let Ok(name) = job.file_name().into_string() else {
+            continue;
+        };
+        for attempt in entries(&job.path()) {
+            let number = attempt.file_name().into_string().ok();
+            if let Some(n) = number.and_then(|a| a.strip_prefix('a')?.parse().ok()) {
+                found.push((name.clone(), n, attempt.path()));
+            }
+        }
+    }
+    found
+}
+
+/// Crash entry 71: the strict `tmp/` of a settled attempt goes, whoever committed it, at
+/// the pass that sees it. An attempt that may still run keeps its own.
+pub(crate) async fn sweep_tmp(run: &Arc<Runner>) {
+    let runtime = run.settings.runtime.clone();
+    let Ok(mut found) = tokio::task::spawn_blocking(move || tmp_folders(&runtime)).await else {
+        return;
+    };
+    found.retain(|(job, n, _)| run.read(|conn| reads::open(conn, job, *n)) == Some(false));
+    if found.is_empty() {
+        return;
+    }
+    let removal = tokio::task::spawn_blocking(move || {
+        for (job, n, folder) in found {
+            if let Err(e) = fs::remove_dir_all(folder) {
+                warn!("{job} a{n}: its tmp folder stays: {e}");
+            }
+        }
+    });
+    if let Err(e) = removal.await {
+        warn!("removing tmp folders failed: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exit(result: &str, code: &str, status: &str) -> Exit {
+        Exit {
+            result: Some(result.into()),
+            code: Some(code.into()),
+            status: Some(status.into()),
+        }
+    }
+
+    /// The event's name and code.
+    fn told(event: Event) -> (&'static str, Option<String>) {
+        match event {
+            Event::NeverRan(r) => ("never_ran", r.code),
+            Event::ExitOk(r) => ("exit_ok", r.code),
+            Event::ExitProposal(r) => ("exit_proposal", r.code),
+            Event::ExitRetryable(r) => ("exit_retryable", r.code),
+            Event::ExitFatal(r) => ("exit_fatal", r.code),
+            Event::AttemptLost(r) => ("attempt_lost", r.code),
+            Event::EffectUnknown(r) => ("effect_unknown", r.code),
+            Event::StopConfirmed(r) => ("stop_confirmed", r.code),
+            _ => ("other", None),
+        }
+    }
+
+    const WORK: Case = Case {
+        n: 1,
+        cancelling: false,
+        strict: false,
+        effect: None,
+    };
+
+    fn ran(exit: Exit) -> Records {
+        Records {
+            exit: Some(exit),
+            ..Records::default()
+        }
+    }
+
+    #[test]
+    fn stopped_takes_an_answer_and_an_empty_cgroup() {
+        let down = Unit::Down {
+            cgroup: "/u".into(),
+        };
+        assert!(stopped(Some(&Unit::Absent), false, |_| None));
+        assert!(stopped(Some(&down), false, |_| Some(false)));
+        assert!(!stopped(Some(&down), false, |_| Some(true)));
+        assert!(!stopped(Some(&down), false, |_| None));
+        assert!(!stopped(Some(&Unit::Up), false, |_| Some(false)));
+        assert!(!stopped(None, false, |_| Some(false)));
+        assert!(stopped(None, true, |_| None));
+        let shown = read_shown(
+            "Id=a.service\nLoadState=loaded\nActiveState=deactivating\n\nId=b.service\n",
+        );
+        assert_eq!(shown.get("a"), Some(&Unit::Up));
+        assert_eq!(shown.get("b"), None);
+    }
+
+    #[test]
+    fn a_cgroup_is_empty_only_with_everything_below_it() {
+        let top = std::env::temp_dir().join(format!("velody-queue-cg-{}", std::process::id()));
+        let below = top.join("a").join("b");
+        fs::create_dir_all(&below).unwrap();
+        for folder in [&top, &top.join("a"), &below] {
+            fs::write(folder.join("cgroup.procs"), "").unwrap();
+        }
+        assert!(!occupied(&top).unwrap());
+        fs::write(below.join("cgroup.procs"), "4711\n").unwrap();
+        assert!(occupied(&top).unwrap());
+        fs::remove_dir_all(&top).unwrap();
+        assert!(!occupied(&top).unwrap());
+        // This test's own cgroup holds at least this process.
+        let own = fs::read_to_string("/proc/self/cgroup").unwrap();
+        let own = own.trim().strip_prefix("0::").unwrap();
+        assert_eq!(cgroup_occupied(own), Some(true));
+    }
+
+    #[test]
+    fn exit_records_mean_what_the_table_says() {
+        let oom_under_a_parent_that_exits_0 = exit("oom-kill", "exited", "0");
+        for (record, event, code) in [
+            (
+                oom_under_a_parent_that_exits_0,
+                "exit_retryable",
+                "oom_kill",
+            ),
+            (exit("success", "exited", "0"), "exit_fatal", "no_result"),
+            (exit("exit-code", "exited", "7"), "exit_fatal", "exit_7"),
+            (
+                exit("exit-code", "exited", "75"),
+                "exit_retryable",
+                "retry_later",
+            ),
+            (
+                exit("signal", "killed", "KILL"),
+                "exit_retryable",
+                "killed_KILL",
+            ),
+            (
+                exit("core-dump", "dumped", "ABRT"),
+                "exit_retryable",
+                "coredump",
+            ),
+            (
+                exit("timeout", "killed", "TERM"),
+                "exit_retryable",
+                "timeout",
+            ),
+            (
+                exit("success", "killed", "TERM"),
+                "exit_retryable",
+                "stopped",
+            ),
+            (exit("resources", "", ""), "attempt_lost", "lost"),
+        ] {
+            let found = told(classify(WORK, false, ran(record.clone())));
+            assert_eq!(found, (event, Some(code.into())), "{record:?}");
+        }
+    }
+
+    #[test]
+    fn records_beside_the_fence_say_nothing() {
+        let records = ran(exit("success", "exited", "0"));
+        assert_eq!(told(classify(WORK, true, records)).0, "never_ran");
+    }
+
+    #[test]
+    fn a_strict_result_is_the_marker_alone() {
+        let strict = Case {
+            strict: true,
+            ..WORK
+        };
+        let done = |result| Records {
+            result: Some(result),
+            ..ran(exit("success", "exited", "0"))
+        };
+        let marker = done(json!({"location": "tmpfs"}));
+        assert_eq!(told(classify(strict, false, marker)).0, "exit_ok");
+        let text = done(json!({"text": "made up"}));
+        assert_eq!(told(classify(strict, false, text)).0, "exit_fatal");
+    }
+
+    #[test]
+    fn an_effect_is_sent_again_only_when_that_is_safe() {
+        let effect = |keyed, cancelling| Case {
+            effect: Some((1, keyed)),
+            cancelling,
+            ..WORK
+        };
+        let later = || ran(exit("exit-code", "exited", "75"));
+        let name = |case, records| told(classify(case, false, records)).0;
+        assert_eq!(name(effect(true, false), later()), "exit_retryable");
+        assert_eq!(name(effect(false, false), later()), "effect_unknown");
+        assert_eq!(name(effect(true, true), later()), "effect_unknown");
+        assert_eq!(
+            name(effect(true, false), Records::default()),
+            "attempt_lost"
+        );
+        let done = ran(exit("success", "exited", "0"));
+        assert_eq!(name(effect(true, false), done), "effect_unknown");
+        let receipt = |n, state| Records {
+            receipt: Some(Receipt {
+                n,
+                state,
+                source: Source::Receiver,
+            }),
+            ..later()
+        };
+        let applied = receipt(1, ReceiptState::Applied);
+        assert_eq!(name(effect(false, true), applied), "exit_ok");
+        // A receipt of another effect answers nothing.
+        let other = receipt(2, ReceiptState::Applied);
+        assert_eq!(name(effect(false, false), other), "effect_unknown");
+    }
+}

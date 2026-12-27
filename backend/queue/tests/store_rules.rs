@@ -3,6 +3,7 @@
 //! a column that does not read back.
 
 use serde_json::{Value, json};
+use velody_queue::config::UnitPrefix;
 use velody_queue::db::{self, Database};
 use velody_queue::store::rules::{Facts, Ids, Job, Now, Order, Others, Reply, Rival, decide};
 use velody_queue::store::table::{EffectState, JsonText};
@@ -239,6 +240,10 @@ fn order(match_key: &str) -> Submission {
     }))
 }
 
+fn prefix() -> UnitPrefix {
+    UnitPrefix::parse("vqt-test").unwrap()
+}
+
 fn apply(
     conn: &mut rusqlite::Connection,
     id: &str,
@@ -247,7 +252,7 @@ fn apply(
     args: Value,
 ) -> store::Answer {
     let event = Event::read(name, args).unwrap();
-    store::apply(conn, id, v, event).unwrap_or_else(|e| panic!("{name}: {e}"))
+    store::apply(conn, &prefix(), id, v, event).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
 #[test]
@@ -260,7 +265,7 @@ fn the_slot_stays_until_the_settle_commit_and_late_evidence_is_written_once() {
     let start = Event::Start {
         resource: "gpu0".into(),
     };
-    let taken = store::apply(&mut conn, &b, 1, start).unwrap_err();
+    let taken = store::apply(&mut conn, &prefix(), &b, 1, start).unwrap_err();
     assert_eq!(taken.code(), "busy_resource");
     apply(&mut conn, &a, 3, "stop_confirmed", json!({"attempt": 1}));
     apply(&mut conn, &b, 1, "start", json!({"resource": "gpu0"}));
@@ -305,7 +310,7 @@ fn a_column_we_wrote_that_does_not_read_back_is_a_corrupt_database() {
     conn.execute_batch("UPDATE jobs SET request = 'not json'")
         .unwrap();
     assert_eq!(store::get(&conn, &id).unwrap_err().code(), "degraded");
-    let cancel = store::apply(&mut conn, &id, 1, Event::Cancel {}).unwrap_err();
+    let cancel = store::apply(&mut conn, &prefix(), &id, 1, Event::Cancel {}).unwrap_err();
     assert_eq!(cancel.code(), "degraded");
     conn.execute_batch("DELETE FROM meta WHERE key = 'gap_seq'")
         .unwrap();

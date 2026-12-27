@@ -19,6 +19,7 @@ pub use table::{Event, State};
 use rusqlite::{Connection, TransactionBehavior};
 use serde::Serialize;
 
+use crate::config::UnitPrefix;
 use crate::db::{self, Fault};
 use rules::{Job, Now, Retried};
 
@@ -121,8 +122,10 @@ pub fn refuse_args(conn: &mut Connection, id: &str, version: i64) -> Error {
 }
 
 /// The one door of section 2: begin, read, check the version, decide, write, commit.
+/// `prefix` names the unit of a `start`.
 pub fn apply(
     conn: &mut Connection,
+    prefix: &UnitPrefix,
     id: &str,
     expect_version: i64,
     event: Event,
@@ -131,6 +134,9 @@ pub fn apply(
         let job = fenced(tx, id, expect_version)?;
         let now = Now::take();
         let mut others = rows::others(tx, &job, &event)?;
+        if matches!(event, Event::Start { .. }) {
+            others.prefix = prefix.as_str().to_owned();
+        }
         let before = rows::facts(tx, job)?;
         let mut after = before.clone();
         let reply = rules::decide(&mut after, &mut others, event, now).map_err(Error::Refused)?;

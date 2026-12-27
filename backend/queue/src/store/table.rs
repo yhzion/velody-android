@@ -138,7 +138,7 @@ impl Serialize for JsonText {
 }
 
 /// What recovery read of an attempt (section 2, 4.5 step 4).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
     pub attempt: i64,

@@ -1,9 +1,16 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
 use thiserror::Error;
 
 pub const DEFAULT_PORT: u16 = 8123;
+/// The beginning of the unit names of the live queue (9.1).
+pub const DEFAULT_UNIT_PREFIX: &str = "velody-q";
+/// The longest prefix; with job id and number a unit name stays below systemd's 255.
+const MAX_PREFIX: usize = 100;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -19,6 +26,16 @@ pub enum ConfigError {
     },
     #[error("token file {path} is empty")]
     EmptyToken { path: PathBuf },
+    #[error("bad unit prefix {0:?}")]
+    BadPrefix(String),
+    #[error("XDG_RUNTIME_DIR is not set: there is no runtime folder")]
+    NoRuntime,
+    #[error("test configuration {0} cannot be read")]
+    TestConfig(String),
+    #[error("a test configuration needs VELODY_QUEUE_HOME and a unit prefix of its own")]
+    TestGuard,
+    #[error("path {0:?} cannot stand in a unit property")]
+    BadPath(PathBuf),
 }
 
 impl ConfigError {
@@ -68,7 +85,6 @@ impl Config {
             Err(env::VarError::NotPresent) => DEFAULT_PORT,
             Err(env::VarError::NotUnicode(_)) => Err(ConfigError::BadPort("not UTF-8".into()))?,
         };
-        let _ = env::var_os("VELODY_QUEUE_UNIT_PREFIX");
         let token = fs::read(&token_file)
             .map_err(|source| ConfigError::TokenUnavailable {
                 path: token_file.clone(),
@@ -87,6 +103,185 @@ impl Config {
     }
 }
 
+fn set_var(name: &str) -> Option<std::ffi::OsString> {
+    env::var_os(name).filter(|value| !value.is_empty())
+}
+
+/// The beginning of every unit name of this queue: `a-z`, `0-9` and `-`, never the agent's
+/// `velody-job` (9.1). A leading `-` would read as an option of `systemctl`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitPrefix(String);
+
+impl UnitPrefix {
+    pub fn parse(text: &str) -> Result<Self, ConfigError> {
+        let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+        let fits = (1..=MAX_PREFIX).contains(&text.len()) && text.bytes().all(plain);
+        if !fits || text.starts_with('-') || text.starts_with("velody-job") {
+            return Err(ConfigError::BadPrefix(text.to_owned()));
+        }
+        Ok(Self(text.to_owned()))
+    }
+
+    pub fn from_env() -> Result<Self, ConfigError> {
+        match set_var("VELODY_QUEUE_UNIT_PREFIX") {
+            None => Self::parse(DEFAULT_UNIT_PREFIX),
+            Some(value) => Self::parse(&value.to_string_lossy()),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The times of 6.1 the runner keeps; a test configuration shortens them.
+#[derive(Debug, Clone)]
+pub struct Times {
+    pub settle_every: Duration,
+    pub launch_limit: Duration,
+    /// Seconds, as the stored times are.
+    pub stop_escalate: u64,
+    pub runtime_max: u64,
+    pub timeout_stop: u64,
+}
+
+/// What makes a helper of a unit fail on purpose (tests only).
+#[derive(Debug, Default, Deserialize)]
+pub struct HelperFaults {
+    pub claim: Option<String>,
+    pub exit_record: Option<String>,
+    pub exit_record_delay: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct TestTimes {
+    settle_every: Option<f64>,
+    launch_limit: Option<f64>,
+    stop_escalate: Option<f64>,
+    runtime_max: Option<u64>,
+    timeout_stop: Option<u64>,
+}
+
+/// The file `VELODY_QUEUE_TEST_CONFIG` names.
+#[derive(Debug, Default, Deserialize)]
+pub struct TestConfig {
+    #[serde(skip)]
+    path: PathBuf,
+    worker_dir: Option<PathBuf>,
+    python: Option<PathBuf>,
+    memory_max: Option<String>,
+    #[serde(default)]
+    times: TestTimes,
+    #[serde(default)]
+    pub helper_faults: HelperFaults,
+}
+
+impl TestConfig {
+    /// The test configuration, if one is named; refused without a home and a unit prefix of
+    /// the test's own, so that no test setting ever reaches the live queue.
+    pub fn from_env() -> Result<Option<Self>, ConfigError> {
+        let Some(path) = set_var("VELODY_QUEUE_TEST_CONFIG").map(PathBuf::from) else {
+            return Ok(None);
+        };
+        let own = set_var("VELODY_QUEUE_UNIT_PREFIX").is_some()
+            && UnitPrefix::from_env()?.as_str() != DEFAULT_UNIT_PREFIX;
+        if !own || set_var("VELODY_QUEUE_HOME").is_none() {
+            return Err(ConfigError::TestGuard);
+        }
+        let unread = || ConfigError::TestConfig(path.display().to_string());
+        let text = fs::read(&path).map_err(|_| unread())?;
+        let mut config: Self = serde_json::from_slice(&text).map_err(|_| unread())?;
+        config.path = path;
+        Ok(Some(config))
+    }
+}
+
+/// What the scheduler runs units with.
+#[derive(Debug)]
+pub struct Settings {
+    /// The data folder, with `work/` in it.
+    pub home: PathBuf,
+    /// The queue's folder on tmpfs (8.1).
+    pub runtime: PathBuf,
+    pub xdg_runtime: PathBuf,
+    pub prefix: UnitPrefix,
+    /// The worker of kind K is `<worker_dir>/K.py`.
+    pub worker_dir: Option<PathBuf>,
+    pub python: PathBuf,
+    pub memory_max: String,
+    pub episodes: PathBuf,
+    /// `velody-queue` beside the running program: the helpers of every unit (9.1).
+    pub helper: PathBuf,
+    pub times: Times,
+    pub test_config: Option<PathBuf>,
+}
+
+/// systemd splits and expands the command lines of a unit; a path that it would change is
+/// refused instead of quoted.
+fn unit_safe(path: &Path) -> Result<(), ConfigError> {
+    let changed = |c: char| c.is_whitespace() || "\"'\\%$;".contains(c);
+    match path.to_str() {
+        Some(text) if path.is_absolute() && !text.contains(changed) => Ok(()),
+        _ => Err(ConfigError::BadPath(path.to_owned())),
+    }
+}
+
+fn seconds(value: Option<f64>, default: u64) -> Duration {
+    value
+        .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
+        .unwrap_or(Duration::from_secs(default))
+}
+
+impl Settings {
+    /// `home` is the data folder the binary opened.
+    pub fn load(home: &Path) -> Result<Self, ConfigError> {
+        let test = TestConfig::from_env()?.unwrap_or_default();
+        let test_config = Some(test.path).filter(|path| !path.as_os_str().is_empty());
+        let prefix = UnitPrefix::from_env()?;
+        let xdg_runtime = set_var("XDG_RUNTIME_DIR").map(PathBuf::from);
+        let xdg_runtime = xdg_runtime.ok_or(ConfigError::NoRuntime)?;
+        let own_home = set_var("VELODY_QUEUE_HOME").is_some();
+        let (runtime, episodes) = if own_home {
+            let name = format!("velody-queue-test-{}", prefix.as_str());
+            (xdg_runtime.join(name), home.join("podcasts"))
+        } else {
+            let episodes = home_dir()?.join(".local/share/velody/podcasts");
+            (xdg_runtime.join("velody-queue"), episodes)
+        };
+        let beside = env::current_exe().map_err(|_| ConfigError::BadPath("velody-queue".into()))?;
+        let helper = beside.with_file_name("velody-queue");
+        let worker_dir = test
+            .worker_dir
+            .or_else(|| set_var("VELODY_QUEUE_WORKER_DIR").map(PathBuf::from));
+        unit_safe(home)?;
+        unit_safe(&helper)?;
+        if let Some(dir) = &worker_dir {
+            unit_safe(dir)?;
+        }
+        let times = test.times;
+        let stop_escalate = seconds(times.stop_escalate, 30);
+        Ok(Self {
+            home: home.to_owned(),
+            runtime,
+            xdg_runtime,
+            prefix,
+            worker_dir,
+            python: test.python.unwrap_or_else(|| "python3".into()),
+            memory_max: test.memory_max.unwrap_or_else(|| "12G".into()),
+            episodes,
+            helper,
+            times: Times {
+                settle_every: seconds(times.settle_every, 5),
+                launch_limit: seconds(times.launch_limit, 20),
+                stop_escalate: stop_escalate.as_secs_f64().ceil() as u64,
+                runtime_max: times.runtime_max.unwrap_or(1_800),
+                timeout_stop: times.timeout_stop.unwrap_or(10),
+            },
+            test_config,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +293,23 @@ mod tests {
         assert!(parse_port("65536").is_err());
         assert!(parse_port("abc").is_err());
         assert!(matches!(parse_port("8123"), Ok(8123)));
+    }
+
+    #[test]
+    fn a_prefix_never_reaches_the_agents_units_or_a_pattern() {
+        for bad in [
+            "",
+            "velody-job",
+            "velody-job-1",
+            "a*",
+            "a/b",
+            "A",
+            "-q",
+            "a b",
+        ] {
+            assert!(UnitPrefix::parse(bad).is_err(), "{bad}");
+        }
+        assert!(UnitPrefix::parse("vqt-r01-0a1b2c").is_ok());
     }
 
     #[test]
