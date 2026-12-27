@@ -9,6 +9,7 @@ description = "What the Python backend works out, apart from Python. No Python h
 line = ["dep:hyper", "dep:hyper-util", "dep:libc", "dep:tokio"]
 
 [dependencies]
+jiff = "=0.2.46"
 regex = "=1.13.2"
 fancy-regex = "=0.21.0"
 unicode-normalization = "=0.1.25"

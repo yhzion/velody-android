@@ -1,4 +1,12 @@
 //! What the Python backend works out, apart from Python. No Python here, so the queue service uses it too.
+#![allow(
+    clippy::map_err_ignore,
+    clippy::match_wildcard_for_single_variants,
+    clippy::wildcard_enum_match_arm,
+    reason = "pure reckoning over JSON, judged by its kept cases: what is no text or no number is one case, and an error has one kind for its caller"
+)]
+pub mod booked;
+pub mod charts;
 pub mod consent;
 pub mod cues;
 pub mod figures;
@@ -10,3 +18,4 @@ pub mod py;
 pub mod roles;
 #[cfg(feature = "line")]
 pub mod sys;
+pub mod type_direction;

@@ -14,7 +14,9 @@
 
 #[rustfmt::skip]
 mod chars;
+pub mod date;
 pub mod diff;
 pub mod num;
 pub mod re;
 pub mod text;
+pub mod value;

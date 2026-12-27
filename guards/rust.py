@@ -24,6 +24,7 @@ WORKSPACES = [
 ]
 # Files that may lift number/place or value-dispatch lints because they only reckon.
 JUSTIFIED = {
+    "backend/native/velody-logic/src/lib.rs",
     "backend/native/velody-logic/src/py/",
     "backend/native/velody-logic/src/figures/",
     "backend/native/velody-pil/src/",

@@ -11,6 +11,8 @@
     reason = "translates JSON test cases into pure reckoning calls; no service state, IO or waits"
 )]
 mod args;
+mod booked;
+mod charts;
 mod consent;
 mod cues;
 mod figures;
@@ -19,6 +21,7 @@ mod phrases;
 mod pil;
 mod py;
 mod roles;
+mod type_direction;
 
 use args::{Answer, Args, Asked};
 use serde_json::Value;
@@ -33,6 +36,8 @@ fn asked(answer: Asked) -> Answer {
 fn answer(case: &Value) -> Answer {
     let call = case.get("call").and_then(Value::as_str).unwrap_or("");
     match call.split_once('.') {
+        Some(("booked", name)) => asked(booked::call(name, &Args::from_line(case))),
+        Some(("charts", name)) => asked(charts::call_line(name, case)),
         Some(("consent", name)) => consent::call(name, &Args::from_line(case)),
         Some(("cues", name)) => asked(cues::call(name, &Args::from_line(case))),
         Some(("figures", name)) => figures::call(name, &Args::tagged(case)),
@@ -40,6 +45,7 @@ fn answer(case: &Value) -> Answer {
         Some(("pil", name)) => pil::call(name, &Args::from_line(case)),
         Some(("py", name)) => py::call(name, &Args::from_line(case)),
         Some(("roles", name)) => asked(roles::call(name, &Args::from_line(case))),
+        Some(("type_direction", name)) => asked(type_direction::call(name, &Args::from_line(case))),
         Some((part, _)) => Answer::NotAsked(format!("unknown part: {part}")),
         None => Answer::NotAsked("no part in call".to_owned()),
     }

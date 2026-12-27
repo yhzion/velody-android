@@ -20,3 +20,18 @@ functions = ["extract_json_object", "_effort", "_skips_thought", "RoleError.__in
 [consent]
 from = "b37d3f1"
 functions = ["_syllable", "infinitive", "_finished", "named", "_acts", "_glued", "known", "known_chart", "searched", "looks_up", "only_a_thing", "harmless", "button_only", "asks", "wonders", "held_back", "several", "_all_of_it", "agrees", "refuses", "approves_aloud", "quotes_approval", "forbids", "_telling", "points", "names_something", "names_object", "names_all", "says_all", "strange", "_sounds_like", "parts", "requests_in", "_leaves_clear", "about_tabs", "_pieces", "handed_on", "_names", "names_tab", "same_words", "closes", "own_search", "same_search", "own_words", "_mended", "clause_of", "weigh", "_same", "_remembered"]
+
+[booked]
+from = "b37d3f1"
+file = "backend/booked.py"
+functions = ["_minutes", "_clock", "_date", "_days", "read", "moved", "alike", "next_after", "_day", "_hour", "_span", "moment", "said"]
+
+[type_direction]
+from = "b37d3f1"
+file = "backend/stage/type_direction.py"
+functions = ["letters_line", "faces", "is_typed", "typed", "_attributes", "as_text", "key_word", "phrases", "verse", "title", "below", "_latin"]
+
+[charts]
+from = "b37d3f1"
+file = "backend/stage/charts.py"
+functions = ["said", "of", "_skies", "_row", "_day", "_moment", "_hours", "_weather", "_week", "_won", "_called", "_money", "_sources", "_compared", "_bars", "ticks", "at_foot", "_wide", "cue", "_text", "_rule", "_panel", "_line", "_columns", "_bar_rows", "words", "_open_end", "_is", "_degrees", "_clock", "_sky_words", "_price_words", "asks_for_one", "_attrs", "_nodes", "fake", "_unfilled", "typeset", "_bold"]

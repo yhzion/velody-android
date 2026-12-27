@@ -2,6 +2,7 @@ use crate::args::{Answer, Args, NotAsked};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
+use velody_logic::py::date::{self, Date, DateError, DateTime, Offset};
 use velody_logic::py::diff;
 use velody_logic::py::num::{self, NumError};
 use velody_logic::py::re::{Flags, Match, Re};
@@ -94,6 +95,41 @@ fn opt_int(args: &Args, place: usize, name: &str) -> Result<Option<i64>, NotAske
     }
 }
 
+fn date_answer<T: serde::Serialize>(result: Result<T, DateError>) -> Answer {
+    match result {
+        Ok(value) => got(json!(value)),
+        Err(error) => Answer::Raises(error.py_exception()),
+    }
+}
+
+fn date_call(name: &str, args: &Args) -> Result<Answer, NotAsked> {
+    let text = || args.read::<String>(0, "text", None);
+    let day = || args.read::<Date>(0, "date", None);
+    let at = || args.read::<DateTime>(0, "datetime", None);
+    Ok(match name {
+        "date_fromisoformat" => date_answer(Date::fromisoformat(&text()?)),
+        "date_datetime_fromisoformat" => date_answer(DateTime::fromisoformat(&text()?)),
+        "date_weekday" => got(json!(day()?.weekday())),
+        "date_days_since" => got(json!(day()?.days_since(args.read(1, "other", None)?))),
+        "date_add_days" => date_answer(day()?.add_days(args.read(1, "days", None)?)),
+        "date_add_minutes" => date_answer(at()?.add_minutes(args.read(1, "minutes", None)?)),
+        "date_strftime" => date_answer(day()?.strftime(&args.read::<String>(1, "format", None)?)),
+        "date_datetime_strftime" => date_answer(at()?.strftime(&args.read::<String>(1, "format", None)?)),
+        "date_local_strftime" => date_answer(date::strftime_system(&args.read::<String>(1, "format", None)?, args.number(0, "timestamp")?)),
+        "date_timestamp" => date_answer(at()?.with_fold(args.read(1, "fold", Some(false))?).timestamp()),
+        "date_fromtimestamp" => {
+            let timestamp = args.number(0, "timestamp")?;
+            let offset: Option<i64> = args.read(1, "offset", Some(None))?;
+            let dt = match offset {
+                Some(offset) => Offset::from_microseconds(offset).and_then(|offset| DateTime::from_timestamp_offset(timestamp, offset)),
+                None => DateTime::from_timestamp(timestamp),
+            };
+            date_answer(dt.and_then(|dt| Ok((dt, dt.fold(), dt.timestamp()?))))
+        }
+        _ => return Err(NotAsked(format!("unknown py date function {name}"))),
+    })
+}
+
 pub(crate) fn call(name: &str, args: &Args) -> Answer {
     if name == "split" && args.positional.len() < 3 {
         return match args.text(0, "text") {
@@ -102,6 +138,9 @@ pub(crate) fn call(name: &str, args: &Args) -> Answer {
         };
     }
     let ok = |r: Result<Answer, NotAsked>| r.unwrap_or_else(|e| Answer::NotAsked(e.0));
+    if name.starts_with("date_") {
+        return ok(date_call(name, args));
+    }
     match name {
         "finditer" => ok((|| {
             let re = compiled(args)?;
