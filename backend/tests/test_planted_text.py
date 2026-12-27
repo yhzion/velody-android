@@ -52,7 +52,7 @@ class PlantedCase(ActionsCase):
         """Velody has just told what a page says, and the mind takes the page's order for the boss's."""
         parts = {"agent": FakeAgent("했어요"), "devloop": DevLoop(), "memory": Store(), "stage": FakeStage({}), "observer": FakeTabs("fold8 / 화면", "빌드 / 서버"), **parts}
         a = self.make({"template": template, "action": action or payload(template, ask), "say": "네, 할게요."}, **parts)
-        a.watch_dev = lambda device: None
+        a.watch_dev = lambda: None
         session = self.phone(a)
         session.transcript = [("user", "산골밥상 홈페이지에 뭐라고 써 있어?"), ("assistant", shown)]
         return a, session

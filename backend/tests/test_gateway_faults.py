@@ -669,7 +669,7 @@ class OrderQuestionTest(FaultCase):
     async def test_the_news_of_a_change_waits_for_the_order_and_is_told_afterwards(self):
         phone, session = await self.ordered()
         self.actions.devloop = devloop = FakeDevLoop()
-        self.actions.watch_dev = lambda device: None
+        self.actions.watch_dev = lambda: None
         self.actions.roles.text = "노래 카드를 없앴어요. 적용할까요?"
         await self.actions.announce_dev("fold", devloop.task)
         await asyncio.sleep(0.4)
@@ -2130,7 +2130,7 @@ class DecisionTest(FaultCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.actions.devloop = self.devloop = FakeDevLoop()
-        self.actions.watch_dev = lambda device: None
+        self.actions.watch_dev = lambda: None
 
     async def announced(self):
         self.actions.roles.text = "노래 카드를 없앴어요. 적용할까요?"
