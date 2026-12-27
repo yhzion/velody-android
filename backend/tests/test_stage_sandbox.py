@@ -16,6 +16,8 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
+import apart  # noqa: F401 (whoever has bound the stage to the live data already gets no further)
+
 STAGE = Path(__file__).resolve().parents[1] / "stage"
 HOME = Path(tempfile.mkdtemp(prefix="velody-stage-"))
 atexit.register(shutil.rmtree, HOME, ignore_errors=True)
@@ -31,9 +33,14 @@ with mock.patch.dict(os.environ, ALONE):
     import cues  # noqa: F401 (imported here so that it binds to the empty home)
     import director  # noqa: F401 (imported here so that it binds to the empty home)
     import lookup  # noqa: F401 (imported here so that it binds to the empty home)
-    import model_choice  # noqa: F401 (imported here so that it binds to the empty home)
+    import model_choice
+    import models
     import painter  # noqa: F401 (imported here so that it binds to the empty home)
     import song_concept
+
+
+NOBODY = "http://127.0.0.1:9/v1"  # no model answers: until 2026-12-27 whatever was not stood in for asked the real ones, at his expense
+model_choice.BASE_URL, model_choice.CHAT_URL, models.CHAT_URL = NOBODY, f"{NOBODY}/chat/completions", f"{NOBODY}/chat/completions"
 
 
 class StageTest(unittest.TestCase):
