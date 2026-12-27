@@ -6,14 +6,12 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::{Body, Bytes, Incoming};
 use hyper::header::{CONTENT_TYPE, RANGE};
 use hyper::http::{Method, Request, Response, StatusCode};
-use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::{TokioIo, TokioTimer};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::time::{Instant, sleep};
+use velody_logic::line as transport;
 
 use crate::{Log, health, log_line, media};
 
@@ -22,48 +20,24 @@ const NOT_IMPLEMENTED: &[u8] = b"not implemented\n";
 const JSON: &str = "application/json; charset=utf-8";
 const IDLE: Duration = Duration::from_secs(10);
 const BODY_MAX: u64 = 1024 * 1024;
-const ACCEPT_RETRY: Duration = Duration::from_millis(100);
-const ACCEPT_LOG_EVERY: Duration = Duration::from_secs(1);
 
 pub type Answer = BoxBody<Bytes, io::Error>;
 
 pub async fn serve(listener: TcpListener, config: Arc<health::Config>, log: Log) {
-    let mut logged: Option<Instant> = None;
-    loop {
-        match listener.accept().await {
-            Ok((stream, _)) => {
-                tokio::spawn(line(stream, Arc::clone(&config)));
-            }
-            Err(error) => {
-                // A dead listener cannot recover; transient errors (including EMFILE) retry.
-                use nix::libc::{EBADF, EINVAL, ENOTSOCK};
-                if matches!(error.raw_os_error(), Some(EBADF | EINVAL | ENOTSOCK)) {
-                    return;
-                }
-                if logged.is_none_or(|at| at.elapsed() >= ACCEPT_LOG_EVERY) {
-                    log_line(&log, true, format!("velody-bridge: accept failed: {error}; going on"));
-                    logged = Some(Instant::now());
-                }
-                sleep(ACCEPT_RETRY).await;
-            }
-        }
-    }
+    transport::accept(
+        listener,
+        |stream, _| line(stream, Arc::clone(&config)),
+        |error| {
+            log_line(&log, true, format!("velody-bridge: accept failed: {error}; going on"));
+        },
+    )
+    .await;
 }
 
 /// One caller, one request head of at most 64 KiB. A caller who half-closes can still read its answer.
 async fn line(stream: TcpStream, config: Arc<health::Config>) {
     let service = service_fn(move |request| answer(request, Arc::clone(&config)));
-    http1::Builder::new()
-        .timer(TokioTimer::new())
-        .header_read_timeout(IDLE)
-        .max_buf_size(64 * 1024)
-        .max_header_size(64 * 1024)
-        .keep_alive(false)
-        .half_close(true)
-        .auto_date_header(false)
-        .serve_connection(TokioIo::new(stream), service)
-        .await
-        .ok();
+    let _ = transport::builder(IDLE, 64 * 1024).serve_connection(transport::io(stream), service).await;
 }
 
 /// Keep today's GET and POST routes and 501 for other methods. A target with its own scheme gets the 404 on GET.

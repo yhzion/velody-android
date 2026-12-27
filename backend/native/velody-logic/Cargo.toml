@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "What the Python backend works out, apart from Python. No Python here, so the queue service uses it too."
 
+[features]
+line = ["dep:hyper", "dep:hyper-util", "dep:libc", "dep:tokio"]
+
 [dependencies]
 regex = "=1.13.2"
 fancy-regex = "=0.21.0"
@@ -12,6 +15,10 @@ unicode-normalization = "=0.1.25"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 html-escape = "=0.2.15"
+hyper = { version = "=1.13.1", optional = true, default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "=0.1.22", optional = true, default-features = false, features = ["tokio"] }
+libc = { version = "0.2", optional = true }
+tokio = { version = "=1.55.0", optional = true, default-features = false, features = ["rt", "net", "time"] }
 
 [lints]
 workspace = true
