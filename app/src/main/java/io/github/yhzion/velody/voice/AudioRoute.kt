@@ -42,6 +42,12 @@ private val HEADSET_CLASSES = setOf(
     BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO,
 )
 
+/** What a car says it is; many only say that they are hands-free. */
+private val CAR_CLASSES = setOf(BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO, BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE)
+
+/** Whether one of the [devices] that are connected is a car. */
+internal fun connectedToCar(devices: List<SoundDevice>): Boolean = devices.any { it.bluetoothClass in CAR_CLASSES }
+
 /** What nobody but the boss hears. */
 private val ON_HEAD_CLASSES = setOf(
     BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET,

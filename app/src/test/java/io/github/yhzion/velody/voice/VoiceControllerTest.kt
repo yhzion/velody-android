@@ -4,6 +4,9 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.location.Location
+import android.location.LocationManager
+import android.os.SystemClock
 import io.github.yhzion.velody.VelodyService
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -368,6 +371,69 @@ class VoiceControllerTest {
         val channel = context.getSystemService(NotificationManager::class.java).notificationChannels.single { it.id == "velody_listening" }
         assertEquals("벨로디와 대화하거나 노래를 듣는 동안 표시됩니다.", channel.description)
         service.destroy()
+    }
+
+    /** A fix of the satellites, moving east. */
+    private fun fix(latitude: Double) = Location(LocationManager.GPS_PROVIDER).also {
+        it.latitude = latitude
+        it.longitude = 127.0
+        it.accuracy = 5f
+        it.speed = 10f
+        it.bearing = 90f
+        it.time = System.currentTimeMillis()
+        it.elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+    }
+
+    @Test
+    fun onTheWayEveryMoveIsReportedAndTheServiceKeepsTheLocation() {
+        app.grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        val locations = shadowOf(context.getSystemService(LocationManager::class.java))
+        locations.setLocationEnabled(true)
+        locations.setProviderEnabled(LocationManager.GPS_PROVIDER, true)
+        goOnline()
+        drainStarted()
+        hooks.onEvent(ServerEvent.Navigation(true))
+        passOnMain(10)
+        assertTrue(controller.ui.value.navigating)
+        val service = Robolectric.buildService(VelodyService::class.java, app.nextStartedService).create().startCommand(0, 1)
+        val shown = shadowOf(service.get()).lastForegroundNotification.extras
+        assertEquals("벨로디가 길을 안내하고 있어요", shown.getCharSequence(Notification.EXTRA_TITLE).toString())
+
+        locations.simulateLocation(fix(37.5))
+        passOnMain(10)
+        val moved = link.sent("location").last()
+        assertEquals(37.5, moved.getDouble("lat"), 1e-9)
+        assertEquals(90.0, moved.getDouble("heading"), 1e-9)
+        assertEquals(10.0, moved.getDouble("speed"), 1e-9)
+
+        hooks.onEvent(ServerEvent.Navigation(false))
+        val told = link.sent("location").size
+        locations.simulateLocation(fix(37.6))
+        passOnMain(10)
+        assertFalse(controller.ui.value.navigating)
+        assertEquals(told, link.sent("location").size)
+        service.destroy()
+    }
+
+    @Test
+    fun theStopOfTheNotificationEndsTheWayForTheGatewayToo() {
+        app.grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        val locations = shadowOf(context.getSystemService(LocationManager::class.java))
+        locations.setLocationEnabled(true)
+        locations.setProviderEnabled(LocationManager.GPS_PROVIDER, true)
+        goOnline()
+        hooks.onEvent(ServerEvent.Navigation(true))
+        controller.stopFromService()
+        assertFalse(link.sent("navigation").single().getBoolean("on"))
+        assertFalse(controller.ui.value.navigating)
+    }
+
+    @Test
+    fun withoutThePermissionToKnowWhereHeIsNoWayIsFollowed() {
+        goOnline()
+        hooks.onEvent(ServerEvent.Navigation(true))
+        assertFalse(controller.ui.value.navigating)
+        assertTrue(link.sent("location").last().getBoolean("off"))
     }
 
     @Test

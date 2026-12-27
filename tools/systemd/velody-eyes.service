@@ -1,0 +1,26 @@
+[Unit]
+Description=Velody eyes: what stands on the road before the phone's camera, on a way (127.0.0.1:8132, GPU 1)
+After=network.target
+# Without it the map alone is shown: a server that keeps failing is given up after a while.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+# About 1.5 GB of GPU 1, which had 14 GB free on 2026-12-27; when it is full it goes on in the processor, a picture a second.
+[Service]
+Type=simple
+Environment=VELODY_EYES_DEVICE=cuda:1,cpu
+Environment=PYTHONUNBUFFERED=1
+Environment=HF_HUB_OFFLINE=1
+Environment=OMP_NUM_THREADS=4
+WorkingDirectory=%h/yhzion/velody-android/tools/eyes
+ExecStart=%h/.local/share/velody/eyes/venv/bin/python %h/yhzion/velody-android/tools/eyes/server.py
+Restart=on-failure
+RestartSec=5
+RestartSteps=4
+RestartMaxDelaySec=60
+CPUWeight=50
+MemoryHigh=8G
+MemoryMax=12G
+
+[Install]
+WantedBy=default.target

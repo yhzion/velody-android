@@ -6,6 +6,10 @@ This project includes or depends on the following third-party software:
 - OkHttp 4.12.0 — Apache License 2.0.
 - Kotlin Standard Library and kotlinx.coroutines — Apache License 2.0.
 
+Bundled with the stage page (not in the APK):
+
+- MapLibre GL JS 6.23.1 (`backend/stage/web/vendor/maplibre/`) — BSD-3-Clause License (`LICENSE.txt` beside it).
+
 Server-side dependencies (not bundled in the APK):
 
 - faster-whisper — MIT License.
@@ -36,8 +40,13 @@ Motion data (in `backend/stage/web/dance/recorded.json`, converted by `tools/dan
 All other moves of the dances (`backend/stage/web/dance/dances.json`) are not recordings: they were written for this project in counts,
 from general knowledge of these dances.
 
+The camera on the way (`tools/eyes`, run as a service of its own; no model is part of this repository): D-FINE medium obj2coco and Depth Anything
+V2 Metric Outdoor Small — Apache License 2.0; YOLOP — MIT License; ONNX Runtime — MIT License. Measured on KITTI frames (CC BY-NC-SA 3.0), none
+of which is part of this repository.
+
 Online services queried at runtime: Open-Meteo (weather), OpenStreetMap Nominatim
-(place names), OpenStreetMap tiles (maps, © OpenStreetMap contributors, ODbL), LRCLIB (synced lyrics), YouTube (music search and audio).
+(place names and destinations), OpenStreetMap tiles (maps, © OpenStreetMap contributors, ODbL), OpenFreeMap vector tiles
+(the navigation map), FOSSGIS OSRM routing, Photon and Overpass (navigation destinations), LRCLIB (synced lyrics), YouTube (music search and audio).
 
 These packages and services remain under their respective licenses and terms. No
 endorsement by the copyright holders is implied.

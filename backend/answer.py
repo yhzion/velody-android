@@ -37,7 +37,7 @@ log = logging.getLogger("velody.answer")
 TEMPLATES = {
     "chat": False, "recall": False, "weather": False, "schedule": False, "time": False, "rex_status": False, "screen": False, "unable": False, "none": False,
     "research": True, "explain": True, "speech": True, "agent": True, "job": True, "allow": True, "music": True, "song": True, "clear": True, "dev": True, "memory": True,
-    "archive": True, "approve": True, "reject": True, "later": True,
+    "archive": True, "approve": True, "reject": True, "navigate": True, "later": True,
 }
 FACTS_AT_ONCE = 4
 SAY_CHARS = 320  # a longer answer is on the screen, not in his ears
@@ -99,6 +99,7 @@ template:
   again is only for that very song: another one ("다른 노래 다시"), one he names or one from earlier in the talk is a search for songs, "계속" is resume. When no song stands under "Music", "다시 틀어 줘" is a search for the song of the talk.
 - song: composing a new song, only when he asks for one to be made ("노래 하나 지어 줘"); otherwise 노래 means music. action {"about":"what the song is about"}. Takes minutes.
 - screen: draw, decorate, maps, 3D, change the mood of the screen. facts look_up. What is found is on the screen already; what not_found names is not.
+- navigate: guide him on the way, turn by turn, on a live map that follows him ("부산역까지 안내해 줘", "내비 켜 줘 집으로", "가까운 주유소로 길 안내해"). action {"to":"a place name or address","walk":true only if he says on foot,"drive":true only if he says by car (else leave both out: it is told by the car and by how fast he goes),"nearest":true only when he wants the closest one of a kind (to is then the kind, "주유소")}. A place he calls by what it is to him (집, 회사) is written as its address or name from what you know about him, else ask him for it. To end it ("안내 그만", "내비 꺼 줘") action {"do":"stop"}. Say only that you start. Only asking how far or how long it is, with no wish to go, is research; "얼마나 남았어" on the way is chat, from "On the way" below.
 - clear: clear the screen, also while a song plays ("화면 초기화해 줘", "화면 다 치워"). action {"do":"clear"}.
 - memory: only when he asks you to remember something: action {"remember":"what to remember"}. He corrects a word you misheard ("서울이 아니라 수원이야"): if it stands in what he has just asked for, that request again with the right word, by its own template; else action {"correct":true}.
 - archive: the archive (보관함) of what you two have said and of the work he handed over. All of it is kept there by itself, so keeping needs nothing. To see what is in it ("보관함 보여 줘", "지난주에 맡긴 일 정리해 줘") facts archive, then say how many there are and the one or two that matter; it is on the screen, write no screen. To make a podcast of it ("어제 얘기 팟캐스트로 만들어 줘", "이번 주에 한 일 방송처럼 들려 줘") no facts: action {"do":"podcast","when":"어제","about":"..."}, when and about only if he named them (about is a subject such as 제주 여행, never "대화" or "맡긴 일"); it takes a minute or two and then plays by itself, so say that you are making it. To hear that podcast once more: action {"do":"again"}. One thing he wants to be reminded of ("그때 뭐라고 했지?") is facts memory, not this.
@@ -275,6 +276,7 @@ class Turn:
     booked: list = field(default_factory=list)  # the ids of what is booked for later, as the mind numbers it
     reply_to: str = ""  # the question of Velody's that this answers
     later: str = ""  # what is true of what was carried out, though the mind could not know it when it wrote its say: he hears it now
+    quiet: bool = False  # nothing is to be said of it: a later request has taken its place while it was carried out
     follows: Any = None  # the request he goes on with, when she had begun to answer it (``handover.Handed``)
     others: list = field(default_factory=list)  # those requests, as the mind was shown them
     corrected: bool = False  # he said it again, better, or left; an order in it still counts
@@ -1093,7 +1095,9 @@ class Answer:
             step.told = ready.told
             said = first_sentence(step.say)
             step.done = ready.done
-            if misstates(step, said) or ready.settled and said.endswith("?") or step.later:
+            if step.quiet:
+                pass
+            elif misstates(step, said) or ready.settled and said.endswith("?") or step.later:
                 self.reworded.append((step, step.later or ready.done or f"{CARRIED.get(step.template, '했다')}: {ready.told or step.ask}"))
             else:
                 step.voice.add(first_sentence(step.say))

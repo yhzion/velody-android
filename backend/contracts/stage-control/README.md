@@ -41,6 +41,7 @@ announces the questions that may follow.
 | `dance` | gateway-to-stage | `backend/stage_link.py` (`dance`) | `backend/stage/director.py` (`control_link`) |
 | `facts` | gateway-to-stage | `backend/stage_link.py` (`facts`) | `backend/stage/director.py` (`control_link`) |
 | `lyrics` | gateway-to-stage | `backend/stage_link.py` (`lyrics`) | `backend/stage/director.py` (`control_link`) |
+| `navigation` | gateway-to-stage | `backend/stage_link.py` (`navigation`) | `backend/stage/director.py` (`control_link`) |
 | `outside` | gateway-to-stage | `backend/stage_link.py` (`outside`) | `backend/stage/director.py` (`control_link`) |
 | `perform` | gateway-to-stage | `backend/stage_link.py` (`perform`) | `backend/stage/director.py` (`control_link`) |
 | `prepare` | gateway-to-stage | `backend/stage_link.py` (`prepare`) | `backend/stage/director.py` (`control_link`) |

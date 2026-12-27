@@ -36,6 +36,12 @@ data class StageAddress(private val base: HttpUrl, private val device: String, p
         .build()
 
     val url: String = page.toString()
+    /** Where the camera's pictures of the road go while he is on a way (#349). */
+    val eyes: String = base.newBuilder().encodedPath("/eyes")
+        .addQueryParameter("device", device)
+        .addQueryParameter("token", token)
+        .build().toString()
+
     val cast: String = base.newBuilder().port(io.github.yhzion.velody.BuildConfig.CAST_PORT).encodedPath("/cast")
         .addQueryParameter("device", device)
         .addQueryParameter("token", token)
