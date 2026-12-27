@@ -27,6 +27,7 @@ OVERPASS = "https://overpass-api.de/api/interpreter"
 KINDS = {"주유소": "amenity=fuel", "충전소": "amenity=charging_station", "편의점": "shop=convenience", "카페": "amenity=cafe", "약국": "amenity=pharmacy",
          "화장실": "amenity=toilets", "주차장": "amenity=parking", "병원": "amenity~'hospital|clinic'", "식당": "amenity=restaurant", "은행": "amenity=bank",
          "마트": "shop=supermarket", "지하철역": "station=subway"}
+NOMINATIM_TAGS = {"amenity~'hospital|clinic'": "amenity=hospital", "station=subway": "railway=station"}  # where Nominatim knows a kind by another tag
 METRES = 111_195.0  # to a degree of latitude
 ROUGH_M = 100.0  # a fix less exact than this moves the dot and nothing else
 STRAYS = 3  # fixes in a row beside the way, before it is found anew
@@ -130,26 +131,62 @@ def fetch(start: tuple[float, float], end: tuple[float, float], walk: bool) -> R
     return parse_route(_get(f"{ROUTERS[walk]}{start[1]},{start[0]};{end[1]},{end[0]}?overview=full&geometries=geojson&steps=true"))
 
 
+def _around(tag: str, here: tuple[float, float]) -> list[tuple]:
+    """(lat, lon, name) of what carries ``tag`` around him, by Overpass, which knows all of it."""
+    for radius in (2000, 15000):
+        answer = _get(OVERPASS, {"data": f"[out:json][timeout:6];nwr[{tag}](around:{radius},{here[0]},{here[1]});out center;"})
+        if found := answer["elements"]:
+            return [(float(spot["lat"]), float(spot["lon"]), spot["tags"].get("name")) for one in found if (spot := {**one, **one.get("center", {})})]
+        if "runtime error" in answer.get("remark", ""):  # it gave up, and says so beside an empty list
+            raise OSError(answer["remark"])
+    return []
+
+
+def _nominatim(here: tuple[float, float], half: float, **asked) -> list[dict]:
+    """Nominatim's answer, with what lies ``half`` degrees around him first."""
+    box = f"{here[1] - half},{here[0] + half},{here[1] + half},{here[0] - half}"
+    return _get(NOMINATIM + urlencode({**asked, "format": "jsonv2", "accept-language": "ko", "viewbox": box}))
+
+
+def _tagged(tag: str, here: tuple[float, float]) -> list[tuple]:
+    """As ``_around``, by Nominatim: it names no more than some dozens, so it is asked close by first."""
+    for half in (0.02, 0.15):
+        if found := _nominatim(here, half, q=f"[{NOMINATIM_TAGS.get(tag, tag)}]", bounded=1, limit=40):
+            return [(float(spot["lat"]), float(spot["lon"]), spot.get("name")) for spot in found]
+    return []
+
+
 def destination(to: str, nearest: bool, location: dict) -> dict:
     """The named place, or the closest one of a kind ("주유소"), as OpenStreetMap knows them: Nominatim ranks by renown, so that "해운대" is
     the beach and not a restaurant of that name next door; Photon finds what is written another way; Overpass what is closest of a kind.
-    LookupError when there is none."""
+    When one of them is away the next is asked. LookupError when there is no such place."""
     here = (location["lat"], location["lon"])
     if nearest and (tag := next((tag for kind, tag in KINDS.items() if kind in to), None)):
-        for radius in (2000, 15000):
-            query = f"[out:json][timeout:6];nwr[{tag}](around:{radius},{here[0]},{here[1]});out center;"
-            if found := _get(OVERPASS, {"data": query})["elements"]:
-                places = [(float(spot["lat"]), float(spot["lon"]), spot["tags"].get("name")) for one in found if (spot := {**one, **one.get("center", {})})]
-                lat, lon, name = min(places, key=lambda p: between(here, p[:2]))
-                return {"name": name or to, "lat": lat, "lon": lon}
-        raise LookupError(f"no {to} near here")
+        try:
+            places = _around(tag, here)
+        except Exception as exc:  # noqa: BLE001 - Nominatim knows the tags, too
+            log.warning("Overpass is away: %r", exc)
+            places = _tagged(tag, here)
+            if not places:
+                raise exc
+        if not places:
+            raise LookupError(f"no {to} near here")
+        lat, lon, name = min(places, key=lambda p: between(here, p[:2]))
+        return {"name": name or to, "lat": lat, "lon": lon}
+    away = None
     if not nearest:
-        box = f"{here[1] - 0.3},{here[0] + 0.3},{here[1] + 0.3},{here[0] - 0.3}"  # what is in it goes first; what is not is found all the same
-        if found := _get(NOMINATIM + urlencode({"q": to, "format": "jsonv2", "limit": 1, "accept-language": "ko", "viewbox": box})):
+        try:
+            found = _nominatim(here, 0.3, q=to, limit=1)  # what is around him goes first; what is not is found all the same
+        except Exception as exc:  # noqa: BLE001 - Photon may know it
+            log.warning("Nominatim is away: %r", exc)
+            away, found = exc, []
+        if found:
             return {"name": to, "lat": float(found[0]["lat"]), "lon": float(found[0]["lon"])}
     features = _get(PHOTON + urlencode({"q": to, "lat": here[0], "lon": here[1], "limit": 10}))["features"]
     spots = [(*reversed(f["geometry"]["coordinates"]), f["properties"].get("name")) for f in features]
     if not spots:
+        if away:  # it was not looked for everywhere: that is no word about the place
+            raise away
         raise LookupError(f"no place called {to}")
     lat, lon, name = min(spots, key=lambda p: between(here, p[:2])) if nearest else spots[0]
     return {"name": name or to if nearest else to, "lat": lat, "lon": lon}
@@ -403,14 +440,15 @@ class Navigator:
 
     def position(self, session, data: dict) -> None:
         """Where the phone is now, on a way or not: how fast, and whether in a car, is remembered for the next way."""
+        if self.actions.phones.get(session.device, session) is not session:  # a line the phone has left says nothing of it any more
+            return
         speed, car = data.get("speed"), data.get("car") is True
         speed = float(speed) if isinstance(speed, (int, float)) else None
         if speed is not None:
             self._speeds[session.device] = (time.monotonic(), speed)
         if "lat" in data:  # a phone says with every fix whether it is in a car
             (self._cars.add if car else self._cars.discard)(session.device)
-        trip = self.trips.get(session.device)
-        if trip is None or self.actions.phones.get(session.device, session) is not session:
+        if (trip := self.trips.get(session.device)) is None:
             return
         if data.get("off"):
             self.stop(trip.device)

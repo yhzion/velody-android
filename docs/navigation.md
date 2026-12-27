@@ -64,7 +64,7 @@
 |---|---|---|
 | 지도 | MapLibre GL JS 6 + OpenFreeMap | 무료이고 키가 없으며, 벡터 타일에 건물 높이가 있어 3D가 됩니다. 기존 `maps.py`의 래스터 타일은 기울이면 흐리고 글자가 돌아갑니다 |
 | 경로 | FOSSGIS의 OSRM(`routing.openstreetmap.de`) | 자동차와 도보를 모두 지원하고 회전 단계를 줍니다 |
-| 목적지 | Nominatim, Photon, Overpass | 2026-12-27에 기존 `lookup.find_place`가 쓰는 카카오 검색 주소가 404를 돌려줬습니다 |
+| 목적지 | Nominatim, Photon, Overpass. 한 곳이 답하지 않으면 다른 곳에 묻습니다 | 2026-12-27에 기존 `lookup.find_place`가 쓰는 카카오 검색 주소가 404를 돌려줬습니다 |
 
 ## 카메라 모델 (2026-12-27)
 

@@ -3,6 +3,8 @@ import asyncio
 import math
 import unittest
 from unittest import mock
+from urllib.error import URLError
+from urllib.parse import parse_qs, urlsplit
 
 from test_actions import ActionsCase, FakeStage
 from test_gateway_faults import FaultCase
@@ -117,6 +119,28 @@ class DestinationTest(unittest.TestCase):
         elements = [{"lat": 37.52, "lon": 127.0, "tags": {"name": "먼 주유소"}}, {"center": {"lat": 37.501, "lon": 127.0}, "tags": {"name": "가까운 주유소"}}]
         found, asked = self.find("주유소", True, {"elements": []}, {"elements": elements})
         self.assertEqual((found, asked), ({"name": "가까운 주유소", "lat": 37.501, "lon": 127.0}, [navigation.OVERPASS] * 2))
+
+    PHOTON_ONE = {"features": [{"geometry": {"coordinates": [126.97, 37.57]}, "properties": {"name": "해운대"}}]}
+
+    def test_a_named_place_is_found_all_the_same_when_the_first_service_is_away(self):
+        for away in (URLError("503"), TimeoutError()):
+            with self.subTest(away=away):
+                found, asked = self.find("해운대", False, away, self.PHOTON_ONE)
+                self.assertEqual((found, asked[-1]), ({"name": "해운대", "lat": 37.57, "lon": 126.97}, "https://photon.komoot.io/api/"))
+
+    def test_a_service_that_is_away_is_not_told_as_a_place_that_does_not_exist(self):
+        with self.assertRaises(URLError):
+            self.find("해운대", False, URLError("503"), {"features": []})
+        with self.assertRaises(URLError):
+            self.find("주유소", True, TimeoutError(), URLError("503"))
+
+    def test_the_closest_of_a_kind_is_found_all_the_same_when_the_first_service_is_away(self):
+        tagged = [{"lat": "37.52", "lon": "127.0", "name": "먼 주유소"}, {"lat": "37.501", "lon": "127.0", "name": ""}]
+        for away in (URLError("down"), {"elements": [], "remark": "runtime error: Query timed out"}):
+            with self.subTest(away=away), mock.patch.object(navigation, "_get", side_effect=(away, [], tagged)) as asked:
+                self.assertEqual(navigation.destination("가까운 주유소", True, HERE), {"name": "가까운 주유소", "lat": 37.501, "lon": 127.0})
+                query = parse_qs(urlsplit(asked.call_args.args[0]).query)
+                self.assertEqual((query["q"], query["bounded"]), (["[amenity=fuel]"], ["1"]))
 
     def test_no_such_place_is_an_error(self):
         with self.assertRaises(LookupError):
@@ -276,6 +300,16 @@ class ModeTest(Navigating):
             await a.on_control(session, {"type": "location", **HERE, "car": True})
             await self.say(a, session, "편의점까지 안내해 줘")
             self.assertEqual(self.walked(), [False])
+        asyncio.run(day())
+
+    def test_what_a_left_behind_line_of_the_phone_says_does_not_count(self):
+        async def day():
+            self.destination.return_value = {"name": "편의점", "lat": at(300)[0], "lon": at(300)[1]}
+            a = self.make(PLAN, stage=Stage())
+            left, session = self.phone(a, location=HERE), self.phone(a, location=HERE)
+            await a.on_control(left, {"type": "location", **HERE, "speed": 15.0, "car": True})
+            await self.say(a, session, "편의점까지 안내해 줘")
+            self.assertEqual(self.walked(), [True])
         asyncio.run(day())
 
     def test_what_he_says_counts_and_is_not_changed_by_how_he_moves(self):
