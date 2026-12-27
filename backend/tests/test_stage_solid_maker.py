@@ -4,6 +4,7 @@ import io
 import json
 import shutil
 import threading
+import time
 import unittest
 import urllib.error
 from unittest import mock
@@ -233,6 +234,39 @@ class AskedTest(StageTest):
             data = self.look("에어 조던 1을 3D로 보여줘")
         self.assertIn("3d-made.glb", self.keys(data))
 
+    def test_a_photo_that_is_found_late_is_still_made_and_not_told_as_missing(self) -> None:
+        """2026-12-27: finding, cutting out and looking for people took 9.5 s and the look-up closed after 9.2. The screen said that there
+        was no 3D model, while the thing was made and thrown away."""
+        self.plan = self.see
+
+        def late(ko: str, en: str) -> list[dict]:
+            time.sleep(0.6)
+            return self.found
+        with mock.patch.multiple(lookup, DEADLINE=0.1, LEAST=0.1, PHOTO_PATIENCE=0.2, photos=late):
+            data = self.look("에어 조던 1을 3D로 보여줘")
+        self.assertIn("3d-made.glb", self.keys(data))
+        self.assertNotIn("not_found", data)
+
+    def test_what_he_points_at_is_waited_for_as_long(self) -> None:
+        self.plan = {"follows": True, "nothing": True}
+
+        def order(source: str) -> str:
+            time.sleep(0.5)
+            return "3d-made.glb"
+        with mock.patch.multiple(lookup, DEADLINE=0.1, LEAST=0.1), mock.patch.object(solids, "order", order):
+            data = self.look("이거 3D로 보여줘", {"materials": [self.PHOTO], "on_screen": [self.PHOTO["key"]]})
+        self.assertIn("3d-made.glb", self.keys(data))
+
+    def test_only_the_thing_is_waited_for_and_no_slow_page(self) -> None:
+        self.plan, late = {**self.see, "web": ["에어 조던 1 출시 가격"]}, threading.Event()
+        self.addCleanup(late.set)
+        began = time.monotonic()
+        with mock.patch.multiple(lookup, DEADLINE=0.3, LEAST=0.1, PHOTO_PATIENCE=0.3, web=lambda *a: late.wait(30)):
+            data = self.look("에어 조던 1을 3D로 보여줘")
+        self.assertLess(time.monotonic() - began, 3)
+        self.assertIn("3d-made.glb", self.keys(data))
+        self.assertEqual(data["not_found"], ["에어 조던 1 출시 가격"])
+
     def test_a_product_is_made_from_the_true_photo_without_its_background(self) -> None:
         cut = {"key": "cut-real-0123456789ab.webp", "kind": "photo", "of": "에어 조던 1", "source": "nike.com"}
         self.plan = {**self.see, "goods": True}
@@ -263,6 +297,12 @@ class AskedTest(StageTest):
             report("not_found", "출시 가격")
         with mock.patch.object(lookup, "web", web):
             self.assertEqual(self.look("이거 3D로 보여줘", {"materials": [self.PHOTO]})["not_found"], ["출시 가격"])
+
+    def test_a_plan_that_forgets_what_is_to_be_seen_does_not_forget_the_3d(self) -> None:
+        self.plan = {"follows": True, "wiki": {"ko": "에어 조던 1", "en": "Air Jordan 1"}}
+        self.assertIn("3d-made.glb", self.keys(self.look("에어 조던 1을 3D로 보여줘")))
+        self.plan = {"follows": True, "web": ["에어 조던 1 가격"]}
+        self.assertIn("3D 모델", self.look("에어 조던 1을 3D로 보여줘")["not_found"], "nobody has named the thing, and he hears so")
 
     def test_nothing_is_made_unless_3d_is_asked_for_and_a_refusal_is_said(self) -> None:
         self.plan = self.see
