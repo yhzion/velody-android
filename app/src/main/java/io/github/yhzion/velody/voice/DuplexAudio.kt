@@ -1051,6 +1051,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
             track.addOnRoutingChangedListener(routing, thread.handler)
             track.addOnRoutingChangedListener(moved, ears)
             track.play()
+            // The loop goes on only while it is the session's own thread: it is named before it starts.
             Thread({ audioThread("velody-playback") { playbackLoop() } }, "velody-playback").also { playbackThread = it }.start()
         } catch (e: Exception) {
             Log.e(TAG, "audio session start failed", e)
