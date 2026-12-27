@@ -29,6 +29,7 @@ A step is one of these, with `on` to name the link:
 
 Values: `${run}` (new each run), `${address}`, `${name}` of a saved value, `${name.max}` of a saved list, and what the caller hands the runner as `--known NAME=VALUE`; `{"$gt": n}`, `{"$ne": v}`, `{"$has": text}`. A written object is matched in part: what it does not name may be there. Numbers are compared by value. Of a bridge answer the header names are compared as written `Like-This`, whatever case the server sends; their values as sent. Every message that comes is held to its schema and must be taken by a step or by `may`, else the run fails, also at a `drop` and 400 ms after the last step. A bridge conversation has `send` (`method`, `path`, `headers`) and after each its `expect` (`status`, `headers`, `body`).
 
+A conversation of `queue` (docs/job-queue.md 9.1) is one signed exchange per step pair: its `send` (`method`, `path` with query, `headers`, `body`, `signed` false to send none, `stream` true for `GET /v1/news`) is signed by the runner with the time, a fresh nonce and `Authorization: Velody-Queue <hex>` under the token, and its answer must carry the `X-Velody-Proof` of that nonce and fit `queue/exchange.schema.json` (of an open stream: every line of it). A `stream` send keeps its answer open; an `expect` with `frames` (a list, in order) takes that stream's `data:` frames and ignores `: beat`s; `drop` cuts the stream. `save` names a field of the answer (`body.id`) or of the answer as a whole (`status`).
 
 ## Two lines, one order
 
