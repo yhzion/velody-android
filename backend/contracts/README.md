@@ -9,7 +9,7 @@ The schemas in this directory decide what each side may send. When prose differs
 | phone | 8121, `/v1/voice` | `phone/gateway-to-phone.schema.json`, `phone/phone-to-gateway.schema.json` | App: `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt`; gateway: `backend/voice_gateway.py` | phone |
 | stage-control | 8122, `/control` | `stage-control/gateway-to-stage.schema.json`, `stage-control/stage-to-gateway.schema.json` | Gateway: `backend/stage_link.py`; stage: `backend/stage/director.py` | gateway |
 | stage-page | 8122, `/ws` | `stage-page/page-to-stage.schema.json`, `stage-page/stage-to-page.schema.json` | Page: `backend/stage/web/stage.js`; stage: `backend/stage/director.py` | page |
-| bridge | 8120, HTTP | `bridge/exchange.schema.json` | Bridge: `backend/server.py`; caller: the client | client |
+| bridge | 8120, HTTP | `bridge/exchange.schema.json` | Bridge: `backend/native/velody-bridge/src/http.rs`; caller: the client | client |
 | page-app | inside the app, `window.velody` and `velodyNative` | `page-app/page-to-app.schema.json`, `page-app/app-to-page.schema.json` | Page: `backend/stage/web/stage.js`; app: `app/src/main/java/io/github/yhzion/velody/ui/StageLink.kt` | app |
 
 The README of each line says who may open it, in what order messages come, who sends and reads each one, what happens when it breaks, and where the two ends differ today. The cast (`backend/stage/cast.py`) relays the phone's screen and sound to the stage app on its own line; it has no contract yet (#359). The camera on a way (`backend/stage/eyes.py`, `/eyes`) is a line of binary frames from the app to the stage, with no contract either: each is 4 bytes big-endian length, a JSON head `{"focal","turn"}` and a JPEG.

@@ -115,30 +115,6 @@ def see(name):
     return f'see backend/contracts/{name}.schema.json and "How to change" in backend/contracts/README.md'
 
 
-def _judge_exchange(self, code, obj):
-    """Handler._send: judge the JSON exchange against its $def by method, path, status; the server goes on whatever the watch does."""
-    name = None
-    try:
-        method, path = self.command, self.path
-        if method == "GET" and path == "/health" and code == 200:
-            name = "get-health-200"
-        elif method == "GET" and code == 404:
-            name = "get-404"
-        elif method == "POST" and code == 404:
-            name = "post-404"
-        else:
-            return  # media exchanges go out through media_route, not _send
-        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        inst = {"request": {"headers": dict(self.headers), "method": method, "path": path},
-                "response": {"body": obj, "status": code,
-                             "headers": {"Content-Type": "application/json; charset=utf-8",
-                                         "Content-Length": str(len(body)), "Connection": "close"}}}
-        for p in _paths(_validator("bridge", "exchange", name).iter_errors(inst)):
-            _record("bridge", "exchange", "Handler._send", inst, p, name)
-    except Exception as error:
-        _record("watch", "error", f"Handler._send ({check.one_line(error)})", None, "/watch", "contract_watch")
-
-
 def install():
     global INSTALLED
     if INSTALLED:
@@ -147,7 +123,6 @@ def install():
     import stage_link
     import voice_gateway
     import director
-    import server
 
     orig_msg = protocol.msg
 
@@ -213,14 +188,6 @@ def install():
         return orig_watchers(self, *msgs)
 
     director.Session._tell_watchers = tell_watchers
-
-    orig_handler_send = server.Handler._send
-
-    def handler_send(self, code, obj):
-        _judge_exchange(self, code, obj)
-        return orig_handler_send(self, code, obj)
-
-    server.Handler._send = handler_send
     INSTALLED = True
 
 

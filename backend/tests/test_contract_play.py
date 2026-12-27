@@ -20,7 +20,8 @@ from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[1]
 PLAY = BACKEND / "contracts" / "play"
-SCRIPTS = {"gateway": "voice_gateway.py", "stage": "stage/director.py", "bridge": "server.py"}
+SCRIPTS = {"gateway": "voice_gateway.py", "stage": "stage/director.py"}  # the bridge is the Rust program, started as its unit starts it
+BRIDGE = ["/bin/bash", str(BACKEND.parent / "tools" / "native" / "run.sh"), "velody-bridge"]
 # what each says in its log once it listens: a port that answers may be another process's
 LISTENS = {"gateway": "velody gateway on ", "stage": "stage on :", "bridge": "velody bridge listening on "}
 THIS_MACHINE = (None, "", "0.0.0.0", "::", "127.0.0.1", "::1", "localhost")
@@ -89,9 +90,20 @@ class Server:
             env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONUSERBASE": site.getuserbase(), "PYTHONDONTWRITEBYTECODE": "1",
                    "CUE_DATA": str(self.home / "stage"), "CUE_PORT": str(self.port), "VELODY_GATEWAY_PORT": str(self.port),
                    "VELODY_STAGE_WS": "ws://127.0.0.1:9/control", "VELODY_HOST": "127.0.0.1", "VELODY_PORT": str(self.port), ENDS_WITH_STDIN: "1"}
+            command = BRIDGE if self.kind == "bridge" else [sys.executable, __file__, "--serve", str(Path.home()), SCRIPTS[self.kind]]
+            if self.kind == "bridge":
+                # No audit hook watches a program: its rex is a stand-in before any other on the PATH, and its dependencies are a port nobody has.
+                (self.home / "bin").mkdir(exist_ok=True)
+                rex = self.home / "bin" / "rex"
+                rex.write_text("#!/bin/sh\necho '{\"sessions\": []}'\n")
+                rex.chmod(0o755)
+                with socket.socket() as s:
+                    s.bind(("127.0.0.1", 0))
+                    away = f"http://127.0.0.1:{s.getsockname()[1]}"
+                env.update(PATH=f"{self.home}/bin:/usr/bin:/bin", VELODY_LLM_HEALTH=f"{away}/healthz", VELODY_VOICE_HEALTH=f"{away}/health", VELODY_TTS_URL=away,
+                           VELODY_HARU_HEALTH=f"{away}/health", VELODY_GATEWAY_HEALTH=f"{away}/health")
             with open(self.home / "server.log", "wb") as log:
-                self.process = subprocess.Popen([sys.executable, __file__, "--serve", str(Path.home()), SCRIPTS[self.kind]],
-                                                cwd=BACKEND, env=env, stdin=subprocess.PIPE, stdout=log, stderr=log)
+                self.process = subprocess.Popen(command, cwd=BACKEND, env=env, stdin=subprocess.PIPE, stdout=log, stderr=log)
             deadline = time.monotonic() + 60
             while True:
                 ended = self.process.poll() is not None

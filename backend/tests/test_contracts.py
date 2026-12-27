@@ -94,27 +94,29 @@ def _found(direction):
                 out.update(m.group(grp) for m in re.finditer(rx, text))
     return out
 
+BRIDGE = tuple(f"backend/native/velody-bridge/src/{name}.rs" for name in ("http", "media", "health"))  # the bridge is the Rust program
+
+# How the bridge spells what it answers with: hyper's names for the methods and the statuses, its paths without the leading slash.
+BRIDGE_ANSWERS = {"Method::GET": "GET", "Method::POST": "POST", '"health"': "/health", '"media/"': "/media/",
+                  "StatusCode::OK": "200", "StatusCode::PARTIAL_CONTENT": "206", "StatusCode::NOT_FOUND": "404",
+                  "StatusCode::NOT_IMPLEMENTED": "501"}
+
 def _exchange_found():
-    text = "\n".join((ROOT / p).read_text(errors="replace") for p in ("backend/server.py", "backend/media_route.py"))
-    methods = {"GET" if "def do_GET" in text else "", "POST" if "def do_POST" in text else ""}
-    paths = {"/health" if 'self.path == "/health"' in text else "", "/media/" if '"/media/"' in text else ""}
-    codes = set(re.findall(r"_send\(\s*(\d{3})", text))
-    for args in re.findall(r"send_response\(([^)]*)\)", text):
-        codes.update(re.findall(r"\d{3}", args))
-    return methods, paths, codes
+    text = "\n".join((ROOT / p).read_text(errors="replace") for p in BRIDGE)
+    return {want for spelled, want in BRIDGE_ANSWERS.items() if spelled in text}  # what the sources really answer with
 
 def _exchange_check(schema):
-    methods, paths, codes = _exchange_found()
+    found = _exchange_found()
     bad = []
     for name in check.defs_of(schema):
         m, rest = name.split("-", 1)
         code = rest.rsplit("-", 1)[-1]
-        if m.upper() not in methods or code not in codes:
-            bad.append(f"bridge/exchange {name}: no {m.upper()} site answering {code} in server.py or media_route.py")
-        if rest.startswith("health") and "/health" not in paths:
-            bad.append(f"bridge/exchange {name}: no /health site in server.py or media_route.py")
-        if rest.startswith("media") and "/media/" not in paths:
-            bad.append(f"bridge/exchange {name}: no /media/ site in server.py or media_route.py")
+        if m.upper() not in found or code not in found:
+            bad.append(f"bridge/exchange {name}: no {m.upper()} site answering {code} in the bridge's Rust sources")
+        if rest.startswith("health") and "/health" not in found:
+            bad.append(f"bridge/exchange {name}: no /health site in the bridge's Rust sources")
+        if rest.startswith("media") and "/media/" not in found:
+            bad.append(f"bridge/exchange {name}: no /media/ site in the bridge's Rust sources")
     return bad
 
 class StaticTest(unittest.TestCase):
