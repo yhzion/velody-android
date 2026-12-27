@@ -20,7 +20,7 @@ import agent_jobs
 import answer
 import means
 import memory
-from test_actions import ActionsCase, FakeAgent, FakeMemory, run
+from test_actions import ActionsCase, FakeAgent, FakeMemory, run, until
 
 PRIVATE = "하나은행에서 카드 대금 안내가 왔어요."
 
@@ -1014,7 +1014,7 @@ class EntrustedTest(ActionsCase):
             a, session, agent = self.entrusted("새 메일 알려 줘", PRIVATE, memory_=store)
             async def flow():
                 await self.say(a, session, "새 메일 알려 줘")
-                await asyncio.sleep(0.1)
+                await until(lambda: PRIVATE in str(a.roles.minds))
 
             run(flow())
             self.assertTrue(agent.jobs[0].private)
