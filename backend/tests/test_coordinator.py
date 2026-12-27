@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import actions
 import coordinator
-from test_actions import ActionsCase, FakeAgent, FakeDevLoop, run
+from test_actions import ActionsCase, FakeAgent, FakeDevLoop, run, settled
 
 
 def task(id, request="보관함 만들어 줘", stage="implementing", number=1):
@@ -133,9 +133,9 @@ class PlaceTest(ActionsCase):
 
         async def flow():
             await a._start_dev(session, "아이콘도 옮겨 줘")
-            await asyncio.sleep(0.05)
+            await settled(0.05)
             await a.decline(session)
-            await asyncio.sleep(0.05)
+            await settled(0.05)
 
         run(flow())
         self.assertEqual((loop.added, loop.started, loop.asked.request), ([], [], "아이콘도 옮겨 줘"))
@@ -270,7 +270,7 @@ class PlaceTest(ActionsCase):
 
         async def flow():
             watch = asyncio.ensure_future(a._dev_loop())
-            await asyncio.sleep(0.1)
+            await settled(0.1)
             watch.cancel()
 
         run(flow())
@@ -283,7 +283,7 @@ class PlaceTest(ActionsCase):
         async def flow():
             await a.refresh_changes()
             await a.announce_dev(session.device, loop.task)
-            await asyncio.sleep(0.02)
+            await settled(0.02)
 
         run(flow())
         self.assertEqual(([pill["t"] for pill in a.change_pills()], a.decisions(), session.question), (["앱 작업 1건"], [], None))
@@ -346,7 +346,7 @@ class PlaceTest(ActionsCase):
         async def flow():
             await a.refresh_changes()
             await a.decide_waiting(session, "dev_ask", "t1")
-            await asyncio.sleep(0.05)
+            await settled(0.05)
 
         run(flow())
         self.assertEqual(loop.added, [("t1", "main과 충돌해요")])
@@ -374,7 +374,7 @@ class PlaceTest(ActionsCase):
                     a.deliver = deliver
                     self.assertEqual(told, [], "nor is it offered beside that question")
                     await self.press(session, button["answer"])
-                    await asyncio.sleep(0.05)
+                    await settled(0.05)
 
                 with self.subTest(stage, button=button["label"]):
                     run(flow())

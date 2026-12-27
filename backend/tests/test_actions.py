@@ -608,7 +608,7 @@ class ActionsCase(unittest.TestCase):
         self.assertIn(answer, [b["answer"] for b in session.question.buttons])
         session.transcript.append(("user", answer))
         session.finish(protocol.Pressed(answer, session.question.id))
-        await asyncio.sleep(settle)
+        await settled(settle)
 
     async def say(self, a, session, text, touched=False, settle=0.05):
         """The gateway hands his own words to a question that waits; what a page wrote or a song may have sung goes on as words."""
@@ -618,11 +618,25 @@ class ActionsCase(unittest.TestCase):
             session.words_at = session.utterance_began + actions.RECOGNISED_S
             session.stop_clip()  # a sound cuts her
             session.finish(text)
-            return await asyncio.sleep(settle)
+            return await settled(settle)
         if touched:
             session.context.setdefault("touched", []).append(text)
         await a.on_user_text(session, text)
-        await asyncio.sleep(settle)
+        await settled(settle)
+
+
+async def settled(seconds):
+    """Time enough for what has been set going. On a busy computer its threads and tasks come later, and so does this end."""
+    for _ in range(10):
+        await asyncio.sleep(seconds / 10)
+        await asyncio.to_thread(int)
+
+
+async def until(there, limit=10.0):
+    """Waits for what a busy computer may bring late; the assertion that follows says what is missing."""
+    end = time.monotonic() + limit
+    while not there() and time.monotonic() < end:
+        await asyncio.sleep(0.01)
 
 
 HOME = {"lat": 37.6, "lon": 127.0}
@@ -4115,6 +4129,7 @@ class DecisionTest(ActionsCase):
                         self.assertEqual((devloop.decisions, session.of("app_update")), ([], []))
                         self.assertEqual((session.reports.count(actions.PRESS), session.reports[-1]), (1, actions.PRESS))
                         await self.press(session, actions.APPLY["answer"])
+                        await until(lambda: devloop.decisions)
 
                     run(flow())
                     self.assertEqual(devloop.decisions, [("approve", "t1")])
@@ -4388,6 +4403,7 @@ class DecisionTest(ActionsCase):
                         code = actions.APPLY if target == "dev" else actions.UPDATE
                         self.assertIn(code, session.question.buttons)
                         await self.press(session, code["answer"])
+                        await until(decided)
 
                     run(flow())
                     self.assertEqual(decided(), ["approve" if target == "dev" else "app_update"])
