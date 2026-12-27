@@ -93,7 +93,7 @@ class PlaceTest(ActionsCase):
     def placed(self, answer, loop):
         a = self.make(devloop=loop)
         session = self.phone(a, held=False)
-        a.watch_dev = lambda device: None
+        a.watch_dev = lambda: None
 
         async def think(prompt, most=300):
             return "title"
@@ -236,7 +236,7 @@ class PlaceTest(ActionsCase):
         a, session = self.placed({}, loop)
 
         async def flow():
-            watch = asyncio.ensure_future(a._dev_loop(session.device))
+            watch = asyncio.ensure_future(a._dev_loop())
             await asyncio.sleep(0.1)
             watch.cancel()
 
