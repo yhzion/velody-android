@@ -1,4 +1,5 @@
-use serde_json::{Map, Value};
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
 
 /// Why a call cannot be asked through the door: an argument no typed
 /// Rust caller could pass.
@@ -6,6 +7,10 @@ pub struct NotAsked(pub String);
 
 pub enum Answer {
     Got(Value),
+    /// What came back, and the arguments that a caller sees changed afterwards: by their place, an object
+    /// with all its fields (`{"0": {...}}` is the object a method was called on).
+    #[allow(dead_code, reason = "the first part with objects of its own takes this away")]
+    After(Value, Map<String, Value>),
     Raises(&'static str),
     NotAsked(String),
 }
@@ -13,9 +18,10 @@ pub enum Answer {
 impl Answer {
     pub fn into_json(self) -> Value {
         match self {
-            Answer::Got(value) => serde_json::json!({"got": value}),
-            Answer::Raises(name) => serde_json::json!({"raises": name}),
-            Answer::NotAsked(why) => serde_json::json!({"not_asked": why}),
+            Answer::Got(value) => json!({"got": value}),
+            Answer::After(value, after) => json!({"got": value, "after": after}),
+            Answer::Raises(name) => json!({"raises": name}),
+            Answer::NotAsked(why) => json!({"not_asked": why}),
         }
     }
 }
@@ -29,9 +35,18 @@ pub struct Args {
 
 impl Args {
     pub fn from_line(line: &Value) -> Args {
-        let args = line.get("args").and_then(Value::as_array).cloned().unwrap_or_default();
-        let named = line.get("kwargs").and_then(Value::as_object).cloned().unwrap_or_default();
+        let args = line.get("args").and_then(Value::as_array).into_iter().flatten().map(plain).collect();
+        let named = line.get("kwargs").and_then(Value::as_object).into_iter().flatten().map(|(k, v)| (k.clone(), plain(v))).collect();
         Args { positional: args, named }
+    }
+
+    /// The argument as the Rust type it has; `default` when the case omits it.
+    #[allow(dead_code, reason = "the first part with objects of its own takes this away")]
+    pub fn read<T: DeserializeOwned>(&self, place: usize, name: &str, default: Option<T>) -> Result<T, NotAsked> {
+        match self.arg(place, name, None) {
+            Some(value) => serde_json::from_value(value.clone()).map_err(|wrong| NotAsked(format!("{name}: {wrong}"))),
+            None => default.ok_or_else(|| NotAsked(format!("missing argument {name}"))),
+        }
     }
 
     /// The argument by its place or its name; `default` when the case
@@ -46,25 +61,9 @@ impl Args {
         default
     }
 
-    /// Unwrap the tagged case format (`{"$float": "0.5"}`, `{"$tuple": [...]}`)
-    /// into the plain value it stands for.
-    pub fn plain(value: &Value) -> &Value {
-        if let Value::Object(map) = value
-            && map.len() == 1
-        {
-            if let Some(inner) = map.get("$list").or_else(|| map.get("$tuple")).or_else(|| map.get("$set")) {
-                return inner;
-            }
-            if let Some(inner) = map.get("$str").or_else(|| map.get("$int")).or_else(|| map.get("$bool")) {
-                return inner;
-            }
-        }
-        value
-    }
-
     pub fn text(&self, place: usize, name: &str) -> Result<String, NotAsked> {
         let value = self.arg(place, name, None).ok_or_else(|| NotAsked(format!("missing argument {name}")))?;
-        match Args::plain(value) {
+        match value {
             Value::String(text) => Ok(text.clone()),
             other => Err(NotAsked(format!("{name} is not a string: {other}"))),
         }
@@ -74,7 +73,7 @@ impl Args {
             let Some(value) = self.arg(place, name, None) else {
                 return Err(NotAsked(format!("missing argument {name}")));
             };
-            return match Args::plain(value) {
+            return match value {
                 Value::Number(number) => number
                     .as_i64()
                     .or_else(|| number.as_u64().and_then(|v| i64::try_from(v).ok()))
@@ -87,7 +86,7 @@ impl Args {
 
     pub fn number(&self, place: usize, name: &str) -> Result<f64, NotAsked> {
         let value = self.arg(place, name, None).ok_or_else(|| NotAsked(format!("missing argument {name}")))?;
-        match Args::plain(value) {
+        match value {
             Value::Number(number) => number.as_f64().ok_or_else(|| NotAsked(format!("{name} is not a number: {value}"))),
             Value::Object(map) if map.len() == 1 => match map.get("$float") {
                 Some(Value::String(text)) => text.parse::<f64>().map_err(|_| NotAsked(format!("{name} is not a number: {value}"))),
@@ -102,7 +101,7 @@ impl Args {
         let Some(value) = self.arg(place, name, Some(&fallback)) else {
             return Err(NotAsked(format!("missing argument {name}")));
         };
-        match Args::plain(value) {
+        match value {
             Value::Bool(flag) => Ok(*flag),
             other => Err(NotAsked(format!("{name} is not a boolean: {other}"))),
         }
@@ -110,15 +109,52 @@ impl Args {
 
     pub fn texts(&self, place: usize, name: &str) -> Result<Vec<String>, NotAsked> {
         let value = self.arg(place, name, None).ok_or_else(|| NotAsked(format!("missing argument {name}")))?;
-        match Args::plain(value) {
+        match value {
             Value::Array(items) => items
                 .iter()
-                .map(|item| match Args::plain(item) {
+                .map(|item| match item {
                     Value::String(text) => Ok(text.clone()),
                     other => Err(NotAsked(format!("{name} holds a non-string: {other}"))),
                 })
                 .collect(),
             other => Err(NotAsked(format!("{name} is not a sequence of strings: {other}"))),
         }
+    }
+}
+
+/// A value of a case file as plain JSON: a tuple, a list or a set is an array, an object of a class the object
+/// of its fields, a dict an object (an array of pairs if a key is no text), a date its ISO text, a member of
+/// an enum its name. Only a number that JSON cannot hold stays tagged: `{"$float": "nan"}`.
+fn plain(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => items.iter().map(plain).collect(),
+        Value::Object(map) => match (map.get("fields"), map.iter().next()) {
+            (Some(Value::Object(fields)), _) if map.contains_key("$object") || map.contains_key("$shape") => {
+                fields.iter().map(|(k, v)| (k.clone(), plain(v))).collect()
+            }
+            (None, Some((tag, inner))) if map.len() == 1 => tagged(tag, inner).unwrap_or_else(|| value.clone()),
+            _ => map.iter().map(|(k, v)| (k.clone(), plain(v))).collect(),
+        },
+        other => other.clone(),
+    }
+}
+
+fn tagged(tag: &str, inner: &Value) -> Option<Value> {
+    match tag {
+        "$none" => Some(Value::Null),
+        "$bool" | "$int" | "$str" | "$date" | "$datetime" | "$path" | "$bytes" | "$decimal" => Some(inner.clone()),
+        "$list" | "$tuple" | "$set" | "$frozenset" => Some(plain(inner)),
+        "$float" | "$timedelta" => inner.as_str()?.parse().ok().and_then(serde_json::Number::from_f64).map(Value::Number),
+        "$enum" => inner.get(1).cloned(),
+        "$dict" => {
+            let pairs: Vec<(Value, Value)> = inner.as_array()?.iter().filter_map(|p| Some((plain(p.get(0)?), plain(p.get(1)?)))).collect();
+            if pairs.iter().all(|(k, _)| k.is_string()) {
+                Some(pairs.into_iter().filter_map(|(k, v)| Some((k.as_str()?.to_owned(), v))).collect())
+            } else {
+                Some(pairs.into_iter().map(|(k, v)| json!([k, v])).collect())
+            }
+        }
+        _ if tag.starts_with('$') => None,
+        _ => Some(json!({ tag: plain(inner) })),
     }
 }
