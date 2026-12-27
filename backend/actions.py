@@ -3530,8 +3530,11 @@ class Actions:
     async def _tell_owed(self) -> None:
         """A phone is there: he hears now what came while there was none, or was lost with its line or with this gateway."""
         tasks = {task.id: task for task in await asyncio.to_thread(self.devloop.all) if task.stage != "closed"}
-        self.state["dev_owed"] = [id for id in self.state.get("dev_owed", []) if id in tasks]
-        for id in self.state["dev_owed"]:
+        owed = [id for id in self.state.get("dev_owed", []) if id in tasks]
+        if owed != self.state.get("dev_owed"):
+            self.state["dev_owed"] = owed
+            save_state(self.state)
+        for id in owed:
             if self._untold(tasks[id]):
                 self._dev_announced.discard((id, tasks[id].stage))
                 await self.announce_dev(self._his_phone(), tasks[id])
@@ -3540,7 +3543,9 @@ class Actions:
         """He has been told of this stage, aloud or by night with a card. ``card``: one that no pill stands for, kept until he has put it away, as the
         stage forgets its cards when it is started anew. Newer news of a change takes the place of the older."""
         if task.stage != "implementing":  # that is no end: it is news again when it is done
-            self.state["dev_told"] = dict([*self.state.get("dev_told", {}).items(), (task.id, task.stage)][-20:])
+            told = {**self.state.get("dev_told", {}), task.id: task.stage}
+            last, owed = list(told)[-20:], self.state.get("dev_owed", [])
+            self.state["dev_told"] = {id: stage for id, stage in told.items() if id in last or id in owed}  # a decision may wait for longer than twenty others
         kept = self.state.get("dev_kept", {})
         if kept.pop(task.id, None) and not card:
             self.stage.card_away(device, f"dev-{task.id}")

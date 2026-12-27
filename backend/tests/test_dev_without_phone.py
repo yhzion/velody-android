@@ -249,6 +249,24 @@ class WithoutPhoneTest(ActionsCase):
         self.life(work, self.comes(back))
         self.assertEqual((back.reports, back.questions), ([], []))
 
+    def test_a_decision_that_waits_long_is_not_put_to_him_again_because_others_came_after_it(self):
+        work, session, back = Work(t0=["awaiting_approval"]), FakeSession(), FakeSession()
+
+        def others(a):
+            for n in range(1, 25):
+                a._record_told("fold", SimpleNamespace(id=f"t{n}", stage="released"))
+
+        self.life(work, self.comes(session), others)
+        self.life(work, self.comes(back))
+        self.assertEqual((len(session.questions), back.reports, back.questions), (1, [], []))
+        self.assertLess(len(json.loads(actions.STATE_FILE.read_text())["dev_told"]), 25)
+
+    def test_nothing_is_owed_for_a_change_that_is_closed(self):
+        work = Work(t1=["implementing", "closed"], t2=["implementing"])
+        self.life(work)
+        self.life(work, self.comes(FakeSession()))
+        self.assertEqual(json.loads(actions.STATE_FILE.read_text())["dev_owed"], ["t2"])
+
     def test_by_night_it_is_laid_down_without_a_sound(self):
         self.at(1)
         work, session = Work(t1=["implementing", "failed"], t2=["implementing", "awaiting_approval"]), FakeSession()

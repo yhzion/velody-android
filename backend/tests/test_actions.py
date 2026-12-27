@@ -3615,6 +3615,7 @@ class ButtonOnlyTest(ActionsCase):
         agent = FakeAgent(heard=carried)
         devloop = FakeDevLoop(stage="released" if n == 1 else "awaiting_approval")
         a = self.make(devloop=devloop, agent=agent, memory=FakeMemory())
+        a.state = {}  # hundreds of these share one file
         a.watch_dev = lambda: None
         a._start_dev = lambda phone, order: asyncio.sleep(0)
         session = self.phone(a)
@@ -4026,6 +4027,7 @@ class DecisionTest(ActionsCase):
         self.assertEqual((devloop.decisions, session.reports[-1]), ([], a.roles.refusal))
 
     def announced(self, devloop):
+        actions.STATE_FILE.unlink(missing_ok=True)  # he has been told of nothing yet
         a = self.make({"template": "chat"}, devloop=devloop)
         a.roles.text = "화면 아래 노래 카드를 없앴어요. 적용할까요?"
         a.watch_dev = lambda: None
@@ -4450,6 +4452,7 @@ class QuietNightTest(ActionsCase):
         self.clock = datetime(2026, 12, 27, hour, minute, second)
 
     def world(self, *about, **more):
+        actions.STATE_FILE.unlink(missing_ok=True)  # he has been told of nothing yet
         a = self.make({"template": "chat"}, devloop=NightLoop(*about, **more))
         a.watch_dev = lambda: None
         return a, self.phone(a)
@@ -4623,7 +4626,7 @@ class QuietNightTest(ActionsCase):
         async def repaired(a, session):
             a.devloop.broken = lambda pr: "main과 충돌해요"
             a.devloop.refresh = lambda task: ("unfit", "")
-            a.devloop.repair = lambda task, why: SimpleNamespace(**{**vars(task), "stage": "failed", "error": "막혔다"})
+            a.devloop.repair = lambda task, why: vars(task).update(stage="failed", error="막혔다") or task
             await a.decide_waiting(session, "dev_ask", "t1")
 
         for words, reports in ((asks, 1), (queued, 1), (begun, 1), (joined, 1), (repaired, 1)):
@@ -4804,6 +4807,7 @@ class QuietNightTest(ActionsCase):
 
     def test_a_card_is_on_record_before_it_goes_out(self):
         a, session = self.world("released", decides=False)
+        a._owe("t1")
         found = []
         a.stage.card = lambda device, card: found.append((self.saved("dev_told"), self.saved("dev_kept")))
         with mock.patch.object(actions, "save_state", wraps=actions.save_state) as save:
