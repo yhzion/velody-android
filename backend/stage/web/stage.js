@@ -3114,7 +3114,7 @@ function takeIn(msg) {
   else if (msg.type === 'queue') subTasks.take(msg.jobs);
   else if (msg.type === 'navigation') way.take(msg);
   else if (msg.type === 'card') cards.take(msg);
-  else if (msg.type === 'records') records.take(msg);
+  else if (msg.type === 'records' || msg.type === 'day') records.take(msg);
   else if (msg.type === 'archive') archive.take(msg);
   else if (msg.type === 'clear') {
     screenId = msg.id ?? screenId;

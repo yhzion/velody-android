@@ -29,6 +29,7 @@ import growth
 import phrases
 import scripture
 from haru_realtime import FRAME_SECONDS, SAMPLE_RATE
+from support_store import DAY_S, WORTH_CHARS
 
 log = logging.getLogger("velody.support")
 
@@ -111,6 +112,11 @@ NOTES = """You write the minutes of what was said around a Korean man, from the 
 Use only what the lines say. Nothing is added, guessed or judged; names that are unclear are left out. If something was left open, say that it is open. Speakers are not known: never claim who said what unless the lines name him.
 Answer with JSON only: {"title": at most 24 characters, "overview": 1 to 3 sentences, "points": [the conclusions and most important statements, at most 7], "details": [{"topic": ..., "text": ...}, at most 8], "next": [what somebody is to do, with who and when if it was said, else []]}"""
 
+DAY = """You write the account of one day of a Korean man, 보스, from what was said around him while conversation support was on, so that he can see later what happened that day.
+You get the occasions of the day in their order, each headed by its time: some as their minutes, others as the lines of a speech recogniser, which mishears words. Write in Korean, in short complete sentences (합니다체).
+Use only what you get. Nothing is added, guessed or judged; names that are unclear are left out. Speakers are not known: never claim who said what unless the lines name him.
+Answer with JSON only: {"title": at most 24 characters, "overview": 2 to 4 sentences that tell how the day went, "points": [what happened and what was talked about that matters, in the order of the day, at most 12, each one short sentence that begins with its time of day, such as "오전 9시"], "next": [what was still to be done when the day was over, such as a promise, an appointment or a task with a date, with who and when if it was said, else []]}"""
+
 
 def wish(text: str) -> bool | None:
     """Whether ``text`` asks for the mode (True), wants to be rid of it (False), or says nothing about it (None)."""
@@ -190,6 +196,7 @@ class Support:
         self._habits: dict[str, str] = {}
         self._named: deque[str] = deque(maxlen=12)  # what the cards of this occasion were about
         self._put: set[str] = set()  # situations he was asked about in this record
+        self._days: set[float] = set()  # days whose account is being written
         self._tasks: set[asyncio.Task] = set()
         self._workers: list[asyncio.Task] = []
         self._tally: Counter[str] = Counter()  # how much of each thing has happened since the mode was on, for the log
@@ -270,6 +277,8 @@ class Support:
             await self.place(value)
         elif do == "summary":
             await self.sum_up()
+        elif do == "day":
+            await self.sum_day(float(value))
         elif do == "ask" and value.strip() and self.on:
             await self.heard(value.strip(), self.now(), held=True)
 
@@ -640,13 +649,13 @@ class Support:
 
     async def _sum(self, record: str) -> dict | None:
         lines = [line for line in await asyncio.to_thread(self.store.lines, record) if line["kind"] != "song"]
-        if sum(len(line["text"]) for line in lines) < 60:
+        if sum(len(line["text"]) for line in lines) < WORTH_CHARS:
             log.info("session %s support: no summary of record %s: too little was said", self.session.id, record)
             return None
         head = await asyncio.to_thread(self.store.record, record)
         about = f"Occasion: {SITUATIONS.get(head['situation'], 'unknown')}. {head['hint']}\n\n"
         try:
-            notes = await self._minutes(about, [f"[{time.strftime('%H:%M', time.localtime(line['at']))}] {line['text']}" for line in lines])
+            notes = await self._minutes(about, [f"[{clock(line['at'])}] {line['text']}" for line in lines])
         except Exception as exc:  # noqa: BLE001 - the words are there all the same, and he may ask again
             log.warning("session %s support: no summary of %s: %s", self.session.id, record, exc)
             return None
@@ -655,7 +664,7 @@ class Support:
         self.tell_stage()
         return notes
 
-    async def _minutes(self, about: str, lines: list[str], room: int = 40000) -> dict:
+    async def _minutes(self, about: str, lines: list[str], room: int = 40000, system: str = NOTES, points: int = 7) -> dict:
         parts, size = [[]], 0
         for line in lines:
             if size + len(line) > room:
@@ -663,11 +672,49 @@ class Support:
                 size = 0
             parts[-1].append(line)
             size += len(line) + 1
-        said = [notes_of(parsed(await self.ask("notes", NOTES, about + "\n".join(part), 2400, 90.0))) for part in parts]
+        said = [notes_of(parsed(await self.ask("notes", system, about + "\n".join(part), 2400, 90.0)), points) for part in parts]
         if len(said) == 1:
             return said[0]
         whole = "\n\n".join(f"Part {n}:\n{json.dumps(part, ensure_ascii=False)}" for n, part in enumerate(said, 1))
-        return notes_of(parsed(await self.ask("notes", NOTES + "\nWhat you get now are the minutes of the parts of one occasion. Make one out of them.", about + whole, 2400, 90.0)))
+        return notes_of(parsed(await self.ask("notes", system + "\nWhat you get now are the minutes of the parts, in their order. Make one out of them.", about + whole, 2400, 90.0)), points)
+
+    # ---------------------------------------------------------------- the day
+
+    async def sum_day(self, since: float) -> None:
+        """He wants to know what happened on the day that begins at ``since``: written from the minutes of its records, and from the words of those that have none that
+        holds all of them. It is kept, and written again only when more has been said."""
+        if since in self._days:
+            return  # it is being written
+        self._days.add(since)
+        try:
+            day = await asyncio.to_thread(self.store.day, self.session.device, since)
+            if not day["stale"]:
+                return
+            said, records, upto = [], [], 0
+            for head in day["records"]:
+                lines = [line for line in await asyncio.to_thread(self.store.lines, head["id"]) if line["kind"] != "song"]
+                if not lines:
+                    continue
+                records.append(head["id"])
+                upto = max(upto, lines[-1]["id"])
+                said.append(f"[{clock(head['began'])}~{clock(head['last'])}] {SITUATIONS.get(head['situation'], '')}".rstrip())
+                if (notes := head["summary"]) and head["summed"] == lines[-1]["id"]:
+                    said += [notes["overview"], *(f"- {point}" for point in notes["points"]), *(f"- 할 일: {next_}" for next_ in notes["next"])]
+                else:
+                    said += [f"[{clock(line['at'])}] {line['text']}" for line in lines]
+            try:
+                notes = await self._minutes(f"The day: {time.strftime('%Y-%m-%d', time.localtime(since + DAY_S / 2))}\n\n", said, system=DAY, points=12)
+            except Exception as exc:  # noqa: BLE001 - the words are there all the same, and he may ask again
+                log.warning("session %s support: no account of a day: %s", self.session.id, exc)
+                return
+            if await asyncio.to_thread(self.store.keep_day, self.session.device, since, upto, notes, records):
+                log.info("session %s support: account of a day written (%d records, %d points)", self.session.id, len(records), len(notes["points"]))
+        finally:
+            self._days.discard(since)
+
+
+def clock(at: float) -> str:
+    return time.strftime("%H:%M", time.localtime(at))
 
 
 def kind_named(card: dict) -> str:
@@ -676,7 +723,7 @@ def kind_named(card: dict) -> str:
     return kind if kind in MODEL_KINDS else "unknown"
 
 
-def notes_of(raw: dict) -> dict:
+def notes_of(raw: dict, points: int = 7) -> dict:
     """The minutes in their one shape; without an overview they are none."""
     def words(value: Any) -> str:
         return " ".join(str(value or "").split())
@@ -687,4 +734,4 @@ def notes_of(raw: dict) -> dict:
     if not (overview := words(raw.get("overview"))):
         raise ValueError("no minutes in the answer")
     details = [{"topic": words(item.get("topic")), "text": words(item.get("text"))} for item in raw.get("details") or [] if isinstance(item, dict) and words(item.get("text"))][:8]
-    return {"title": words(raw.get("title"))[:40] or overview[:24], "overview": overview, "points": several(raw.get("points"), 7), "details": details, "next": several(raw.get("next"), 10)}
+    return {"title": words(raw.get("title"))[:40] or overview[:24], "overview": overview, "points": several(raw.get("points"), points), "details": details, "next": several(raw.get("next"), 10)}
