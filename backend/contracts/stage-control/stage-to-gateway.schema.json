@@ -706,6 +706,8 @@
           "type": "string",
           "enum": [
             "ask",
+            "card_away",
+            "card_read",
             "dev_apart",
             "dev_ask",
             "dev_drop",

@@ -9,15 +9,15 @@ by the line coming back (see Breakage).
 
 The gateway opens it. `StageLink` connects to `VELODY_STAGE_WS`, by default
 `ws://127.0.0.1:8122/control` `backend/stage_link.py:23` (`STAGE_URL`). The
-stage serves `0.0.0.0:8122` `backend/stage/director.py:1240` (`main`) and
-routes `/control` straight to `control_link` `backend/stage/director.py:1038`
+stage serves `0.0.0.0:8122` `backend/stage/director.py:1254` (`main`) and
+routes `/control` straight to `control_link` `backend/stage/director.py:1052`
 (`ws_handler`). `/control` is for this machine alone: the peer must be on
 loopback and the request must name the stage by a loopback or `localhost`
 host, and a page in a browser is refused even then — an `Origin` header
-answers 403 (`backend/stage/director.py:1112` (`welcome`),
-`backend/stage/director.py:1180` (`process_request`)). No token is read on
-this path (`backend/stage/director.py:1113` (`welcome`)). Frames are capped
-at 4 MiB on the stage `backend/stage/director.py:1240`
+answers 403 (`backend/stage/director.py:1126` (`welcome`),
+`backend/stage/director.py:1194` (`process_request`)). No token is read on
+this path (`backend/stage/director.py:1127` (`welcome`)). Frames are capped
+at 4 MiB on the stage `backend/stage/director.py:1254`
 (`main`) and 16 MiB on the gateway `backend/stage_link.py:226` (`_run`).
 
 ## Message order
@@ -69,15 +69,15 @@ each end does with the rest.
 
 - `show.key`, `show.model`: no sender sends them; `ask` reads
   `req.get("key")` and `req.get("model")` when they are there, falling back
-  to the screen model `backend/stage/director.py:478` (`ask`),
-  `backend/stage/director.py:499` (`ask`).
+  to the screen model `backend/stage/director.py:488` (`ask`),
+  `backend/stage/director.py:510` (`ask`).
 - `perform.track.thumbnail`, `perform.track.playlist`, `perform.track.ts`,
   `perform.track.edition`, `prepare.track.thumbnail`,
   `prepare.track.playlist`, `prepare.track.ts`, `prepare.track.edition`: sent
   by `backend/stage_link.py:130` (`perform`) and
   `backend/stage_link.py:133` (`prepare`), and `control_link` hands the whole
-  `track` to the performance `backend/stage/director.py:998` (`control_link`),
-  `backend/stage/director.py:1000` (`control_link`). Only `edition` is ever
+  `track` to the performance `backend/stage/director.py:1012` (`control_link`),
+  `backend/stage/director.py:1014` (`control_link`). Only `edition` is ever
   looked at, by `playable` when it picks an approved edition
   `backend/stage/editions.py:704` (`playable`); the other three are not read.
 - `lyrics.track.title`, `lyrics.track.artist`, `lyrics.track.duration_ms`,
@@ -86,7 +86,7 @@ each end does with the rest.
   `lyrics.track.thumbnail`, `lyrics.track.radio`, `lyrics.track.playlist`,
   `lyrics.track.ts`: sent by `backend/stage_link.py:153` (`lyrics`); the
   receiver passes the whole `track` to `late_lyrics`
-  `backend/stage/director.py:1014` (`control_link`), which hands it to
+  `backend/stage/director.py:1028` (`control_link`), which hands it to
   `Performance.take` `backend/stage/performance.py:513` (`late_lyrics`);
   `take` reads `lyrics` and `lyrics_check` and their `confirmed`
   `backend/stage/performance.py:177-183` (`take`), and the rest of the track
@@ -99,25 +99,25 @@ each end does with the rest.
   `support.state.situations.talk`: built from live state by
   `backend/support.py:286` (`tell_stage`); the receiver stores the whole
   `state` and forwards it to the page without reading a field
-  `backend/stage/director.py:975` (`control_link`),
+  `backend/stage/director.py:989` (`control_link`),
   `backend/stage/cards.py:265` (`support`).
 - `queue.jobs[]`, `queue.jobs[].id`, `queue.jobs[].t`, `queue.jobs[].s`,
   `queue.jobs[].p`, `queue.jobs[].do`: sent by `backend/stage_link.py:173`
   (`queue`); the receiver stores the whole `jobs` list and forwards it
-  without reading a field `backend/stage/director.py:977` (`control_link`),
+  without reading a field `backend/stage/director.py:991` (`control_link`),
   `backend/stage/cards.py:269` (`queue`).
 - `question.buttons[]`, `question.buttons[].label`,
-  `question.buttons[].answer`: sent by `backend/voice_gateway.py:922` (`ask`);
+  `question.buttons[].answer`: sent by `backend/voice_gateway.py:929` (`ask`);
   the receiver takes `id`, `text`, and `buttons` whole and puts them on the
-  page, reading no button field `backend/stage/director.py:290` (`question`).
-  The closing shape comes from `backend/voice_gateway.py:954`
+  page, reading no button field `backend/stage/director.py:300` (`question`).
+  The closing shape comes from `backend/voice_gateway.py:961`
   (`end_question`).
 - `card.card.at`, `card.card.buttons[]`, `card.card.buttons[].label`,
   `card.card.buttons[].do`, `card.card.buttons[].value`, `card.card.term`,
   `card.card.record`, `card.card.location.accuracy`: sent by
   `backend/stage_link.py:177` (`card`); `put` lays the card through `plain`,
   which reads `kind`, `title`, `text`, `buttons`, and `rows` and forwards
-  `buttons` whole `backend/stage/director.py:978` (`control_link`),
+  `buttons` whole `backend/stage/director.py:992` (`control_link`),
   `backend/stage/cards.py:307` (`put`), `backend/stage/cards.py:167`
   (`plain`).
 - `lesson.news`: sent by `backend/stage/lesson.py:527` (`_stage`); the
@@ -126,7 +126,7 @@ each end does with the rest.
 - `song.track.lyrics`, `song.track.lyrics[]`, `song.track.lyrics[].t_ms`,
   `song.track.lyrics[].text`: sent with the finished song; the receiver
   handles `url`, `path`, `title`, and `id` and never reads `lyrics`
-  `backend/stage_link.py:282` (`_read`), `backend/actions.py:3142`
+  `backend/stage_link.py:282` (`_read`), `backend/actions.py:3173`
   (`on_song`).
 
 ## Breakage
@@ -147,7 +147,7 @@ is sent when the line is back, whatever its type — a `show` queued while the
 line was down arrives too. When the line comes back, `stage_is_back` says
 again `outside`, the support state, and the queue, and forgets
 `now_playing` so the phone's next report stages the song again
-`backend/actions.py:3034` (`stage_is_back`).
+`backend/actions.py:3059` (`stage_is_back`).
 
 ## Shapes worth naming
 
@@ -164,8 +164,9 @@ is a closed set.
 
 The conversations in `play/` hold a server to these.
 
-- The stage takes the messages of the line in the order they come, so a `wish` is answered after an earlier `clear` has been done (`backend/stage/director.py:963` (`control_link`), `backend/stage/director.py:1027` (`control_link`)).
-- `card_away` with an empty `id` takes every card off: the gateway sends it so when conversation support has nothing more to show (`backend/stage/director.py:981-983` (`control_link`), `backend/stage/cards.py:303` (`away`), `backend/support.py:412` (`_told_to`)).
-- When the last control line is gone the stage empties the `queue` of every page (`backend/stage/director.py:1030-1032` (`control_link`)): nobody is left to tell of the sub-tasks. A line that goes while another is open empties nothing. The gateway says the queue again when it is back (`backend/actions.py:3043` (`stage_is_back`)).
-- A `support` from a page goes to every control line that is open (`backend/stage/director.py:310` (`tell`)).
-- No page of a browser gets the control line, under no spelling of its path: `/%63ontrol` opens no line for it either. The stage compares the path as it stands, without decoding it (`backend/stage/director.py:1038` (`ws_handler`), `backend/stage/director.py:1113` (`welcome`)); today it answers that spelling 404.
+- The stage takes the messages of the line in the order they come, so a `wish` is answered after an earlier `clear` has been done (`backend/stage/director.py:977` (`control_link`), `backend/stage/director.py:1041` (`control_link`)).
+- `card_away` with an empty `id` takes every card off: the gateway sends it so when conversation support has nothing more to show (`backend/stage/director.py:995-997` (`control_link`), `backend/stage/cards.py:303` (`away`), `backend/support.py:412` (`_told_to`)).
+- When the last control line is gone the stage empties the `queue` of every page (`backend/stage/director.py:1044-1046` (`control_link`)): nobody is left to tell of the sub-tasks. A line that goes while another is open empties nothing. The gateway says the queue again when it is back (`backend/actions.py:3070` (`stage_is_back`)).
+- A card the page puts away or has read is told to the gateway as `support` with `do` `card_away` or `card_read` and the card's id as `value`: the gateway lays some cards again after a restart, and none he is done with (`backend/stage/cards.py:383` (`touched`), `backend/actions.py:3091-3094` (`on_support`)).
+- A `support` from a page goes to every control line that is open (`backend/stage/director.py:320` (`tell`)).
+- No page of a browser gets the control line, under no spelling of its path: `/%63ontrol` opens no line for it either. The stage compares the path as it stands, without decoding it (`backend/stage/director.py:1052` (`ws_handler`), `backend/stage/director.py:1127` (`welcome`)); today it answers that spelling 404.
