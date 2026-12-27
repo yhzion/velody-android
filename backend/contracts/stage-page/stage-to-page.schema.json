@@ -2812,8 +2812,8 @@
             "properties": {
               "do": {
                 "type": "string",
-                "const": "dev_list",
-                "description": "Absent on the pills of his sub-tasks; only the pill for what waits for his decision has it, and its value names what the button does."
+                "enum": ["dev_list", "dev_work"],
+                "description": "Absent on ordinary jobs. App changes open decisions or a read-only work list."
               },
               "id": {
                 "type": "string"

@@ -1015,8 +1015,8 @@
             "properties": {
               "do": {
                 "type": "string",
-                "const": "dev_list",
-                "description": "Absent when the pill comes from a working job rather than from the list of decisions to be made; the stage keeps the whole list as sent."
+                "enum": ["dev_list", "dev_work"],
+                "description": "Absent on ordinary jobs. App changes open decisions or a read-only work list."
               },
               "id": {
                 "type": "string"
