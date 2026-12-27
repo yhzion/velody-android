@@ -303,7 +303,7 @@ thing is; the receiver puts the thing there.
 | Photo | `<hash>.jpg` and others | Keeps its proportions; can be masked, clipped and moved |
 | Painted picture | `pic-<hash>.webp` | Covers its place |
 | Video | `yt-<id>` | One plays, with its own controls, in a 16:9 box. Others are stills that start when touched |
-| 3D thing, a "solid" | `3d-<hash>.glb` | Its poster `3d-<hash>.png` stands there first; then it takes shape and turns under the finger |
+| 3D thing, a "solid" | `3d-<hash>.glb` | Its poster `3d-<hash>.png` stands there first; then it takes shape and turns under the finger. It comes from a public library or is made from one picture of the thing; then `asset.extras.pose` of the file says from where that was taken |
 
 Videos and solids are **lasting objects**. A cue only says where they are. When cues change around it, a video keeps playing and a solid
 keeps its pose while it travels to the new place.

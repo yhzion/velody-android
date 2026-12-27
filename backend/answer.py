@@ -219,6 +219,8 @@ class Question:
     button: bool = False  # only its button does it (``Actions.by_button``); then ``does`` is None: no words lead there
     counted: bool = False  # ... but for these the number or the words of a button said aloud press it, too: that changes nothing by itself
     shown_as: str | None = None  # the id under which it is on the screen
+    quiet: Callable[[], bool] | None = None  # whether it may not be put or read any more (``Actions._ask``)
+    hushed: bool = False  # ... and that is why it was not
     kind: str = ""  # what is at stake (``consent.button_only``), when the code itself asks; "" for the mind's own questions
     hint: str = ""  # spoken in place of ``text``: how to decide it
     repeated: bool = False  # it has been said a second time
@@ -501,11 +503,12 @@ class Voice:
     """Speaks one answer while it is being written. What is ready goes out together, the next words are synthesized
     meanwhile, and nobody else's answer comes in between (``floor``)."""
 
-    def __init__(self, actions, session, passing: bool, keep: bool = True, waits: bool = False):
+    def __init__(self, actions, session, passing: bool, keep: bool = True, waits: bool = False, quiet: Callable[[], bool] | None = None):
         self.actions = actions
         self.session = session
         self.passing = passing  # no news to a boss who comes back later
         self.keep = keep  # tell the rest when a lost phone is back
+        self.quiet = quiet  # looked at when a sound would begin, as she may have waited long for that: True, and it does not
         self.said = 0  # characters taken on
         self.last = ""  # the last sentence taken on
         self._ready: list[str] = []
@@ -601,6 +604,9 @@ class Voice:
                     await self._get_ready(words)
                     self.at_hand.set()
                     await self.go.wait()
+                if self.quiet is not None and self.quiet():
+                    self.drop()
+                    return False
                 phone = self.actions.phone(self.session)
                 line = ("assistant", phrases.spoken(words))
                 self._line = phone, line, phone.transcript.count(line)
@@ -1339,15 +1345,17 @@ async def said_by(roles, messages: list[dict], thinks: bool = False) -> str:
     return words
 
 
-async def tell_about(actions, session, about: str, facts: Any, note: str = "", plain: str = "", keep: bool = True, asks: bool = True) -> bool:
-    return (await told_about(actions, session, about, facts, note, plain, keep, asks))[0]
+async def tell_about(actions, session, about: str, facts: Any, note: str = "", plain: str = "", keep: bool = True, asks: bool = True,
+                     quiet: Callable[[], bool] | None = None) -> bool:
+    return (await told_about(actions, session, about, facts, note, plain, keep, asks, quiet))[0]
 
 
-async def told_about(actions, session, about: str, facts: Any, note: str = "", plain: str = "", keep: bool = True, asks: bool = True) -> tuple[bool, str]:
+async def told_about(actions, session, about: str, facts: Any, note: str = "", plain: str = "", keep: bool = True, asks: bool = True,
+                     quiet: Callable[[], bool] | None = None) -> tuple[bool, str]:
     """News about something the boss asked for earlier, worded by the model. ``plain`` is said when no model answers.
     ``asks``: it may end in a question. Returns False when the phone went away before all of it was said (with ``keep`` the rest is told when it
-    is back), and the last sentence."""
-    voice = Voice(actions, session, passing=False, keep=keep)
+    is back) or ``quiet`` has stopped it, and the last sentence."""
+    voice = Voice(actions, session, passing=False, keep=keep, quiet=quiet)
     turn = Turn(turns=merged(session.transcript), heard="")
     text = situation(turn, {}).rsplit("\n", 1)[0] + "\n\n" + EVENT.format(ask=about, facts=as_facts(facts), note=note)
     said = await said_by(actions.roles, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}])

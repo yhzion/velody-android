@@ -25,7 +25,6 @@ class ServerBridgeTest(unittest.TestCase):
         self.old_run_rex = server.run_rex
         self.old_http_ok = server.http_ok
         self.old_voice_ok = server.voice_ok
-        self.old_snapshot = server.get_sessions_snapshot
         self.rex_calls: list[list[str]] = []
         self.http_urls: list[str] = []
 
@@ -40,7 +39,6 @@ class ServerBridgeTest(unittest.TestCase):
         server.run_rex = fake_run_rex
         server.http_ok = fake_http_ok
         server.voice_ok = lambda: True
-        server.get_sessions_snapshot = lambda: []
 
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
@@ -52,7 +50,6 @@ class ServerBridgeTest(unittest.TestCase):
         server.run_rex = self.old_run_rex
         server.http_ok = self.old_http_ok
         server.voice_ok = self.old_voice_ok
-        server.get_sessions_snapshot = self.old_snapshot
         media_route.MUSIC_DIR = self.old_music_dir
         self.tmp.cleanup()
 
@@ -91,53 +88,14 @@ class ServerBridgeTest(unittest.TestCase):
         self.assertIn(["ls", "--json"], self.rex_calls)
         self.assertIn("http://127.0.0.1:8121/health", self.http_urls)
 
-    def test_sessions_returns_compact_snapshot(self) -> None:
-        block = {
-            "block_id": "b1",
-            "label": "shell",
-            "window_id": "w1",
-            "window": "main",
-            "title": "build",
-            "state": "working",
-            "owner_pid": 123,
-            "last_user": "u" * 400,
-            "last_assistant": "a" * 900,
-            "last_assistant_is_question": True,
-            "pending_question": "q" * 600,
-            "tool": "bash",
-            "tool_intent": "run tests",
-            "last_activity": "x" * 600,
-            "sheet_source": "briefing",
-            "session_file": "/tmp/s.jsonl",
-            "waiting_user": False,
-            "flow_title": "Build",
-            "flow_goal": "green",
-            "flow_status": "working",
-            "flow_now": {"doing": "testing"},
-            "flow_open": [],
-        }
-        server.get_sessions_snapshot = lambda: [{"session_id": "s1", "label": "proj", "blocks": [block]}]
-
-        status, body = self.get_json("/sessions")
-        self.assertEqual(status, 200)
-        self.assertTrue(body["ok"])
-        sessions = body["snapshot"]["sessions"]
-        self.assertEqual(len(sessions), 1)
-        self.assertEqual(sessions[0]["session_id"], "s1")
-        self.assertEqual(sessions[0]["label"], "proj")
-        out = sessions[0]["blocks"][0]
-        self.assertEqual(out["block_id"], "b1")
-        self.assertEqual(out["block_label"], "shell")
-        self.assertEqual(out["window"], "main")
-        self.assertEqual(out["title"], "build")
-        self.assertEqual(out["state"], "working")
-        self.assertEqual(out["owner_pid"], 123)
-        self.assertEqual(len(out["last_user"]), 300)
-        self.assertEqual(len(out["last_assistant"]), 800)
-        self.assertEqual(len(out["pending_question"]), 500)
-        self.assertEqual(len(out["last_activity"]), 500)
-        self.assertEqual(out["flow_now"], {"doing": "testing"})
-        self.assertNotIn("flow_id", out)
+    def test_sessions_returns_404(self) -> None:
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self.get("/sessions")
+        self.assertEqual(ctx.exception.code, 404)
+        self.assertEqual(
+            json.loads(ctx.exception.read().decode("utf-8")),
+            {"ok": False, "error": "not found"},
+        )
 
     def test_media_full_range_and_missing(self) -> None:
         r = self.get("/media/AbCdEfGh1234.m4a")
