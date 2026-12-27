@@ -59,11 +59,10 @@ JS_CALL = re.compile(r"\b(send|tell|JSON\.stringify)\(\{\s*type:\s*'([A-Za-z_]+)
 JS_ENTRY = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)", re.DOTALL)
 JS_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
+# What any file of backend/ itself may call; a new file is read without being named here.
+ANYWHERE = {"msg": PHONE, "_to_stage": TO_STAGE}
+# Files with places of their own. A new file of backend/stage/ that speaks to a page or to the gateway is added here.
 PLACES = {
-    "voice_gateway.py": {"msg": PHONE, "_to_stage": TO_STAGE},
-    "actions.py": {"msg": PHONE},
-    "speech.py": {"msg": PHONE},
-    "connectors.py": {"msg": PHONE},
     "stage_link.py": {"_send": TO_STAGE},
     "stage/director.py": {"send": TO_PAGE, "tell": TO_GATEWAY, "_tell_watchers": TO_PAGE, "show_watchers": TO_PAGE,
                           "_pass_on": BY_FIRST_ARG, "ws.send": TO_GATEWAY},
@@ -158,7 +157,7 @@ def _schemas(root):
     defs, schemas = {}, {}
     dirs, rows = check.directions(str(Path(root) / "backend" / "contracts"))
     assert not rows, rows
-    wanted = {d for table in PLACES.values() for d in table.values() if d != BY_FIRST_ARG} \
+    wanted = {d for table in (ANYWHERE, *PLACES.values()) for d in table.values() if d != BY_FIRST_ARG} \
         | {TO_PAGE, TO_GATEWAY, PAGE_TO_STAGE, PAGE_TO_APP}
     for line, direction, _spec in dirs:
         name = f"{line}/{direction}"
@@ -319,8 +318,9 @@ class _Reader:
         self.root, self.defs, self.schemas, self.out = Path(root), defs, schemas, Read()
 
     def read(self):
-        for rel in PLACES:
-            tree = ast.parse((self.root / "backend" / rel).read_text(encoding="utf-8"))
+        backend = self.root / "backend"
+        for rel in sorted({path.name for path in backend.glob("*.py")} | PLACES.keys()):
+            tree = ast.parse((backend / rel).read_text(encoding="utf-8"))
             self._functions(tree, rel)
         self._web()
         return self.out
@@ -382,7 +382,7 @@ class _Reader:
                     self._call(call, held, rel)
 
     def _call(self, call, held, rel):
-        table = PLACES[rel]
+        table = PLACES.get(rel, ANYWHERE)
         func = call.func
         if isinstance(func, ast.Attribute) and func.attr == "send" and "ws.send" in table \
                 and ast.unparse(func.value) == "ws":
