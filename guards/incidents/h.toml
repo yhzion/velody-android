@@ -202,7 +202,7 @@ old = """ or "velody-stage" in told["services"] and casting()"""
 new = """"""
 
 [[incident]]
-fixed = "Unreleased"
+fixed = "1.2.52"
 says = "그 변경이 나왔다는 말씀을 드리지"
 cause = "a merged change was held for released only when the Release run of its own tag had succeeded: when that failed and a later version was built, it waited for ever and he was never told"
 kind = "stuck"
@@ -211,3 +211,14 @@ guards = ["test:test_dev_loop.HappyPathTest.test_a_change_whose_own_build_failed
 file = "backend/dev_loop.py"
 old = """if own and version >= own]"""
 new = """if own and version == own]"""
+
+[[incident]]
+fixed = "1.2.52"
+says = "그 노래가 화면을 쓰느라 치우지 않았는데도"
+cause = "the clearing was left out for a song asked in the same breath, and the words the mind had written for it were still spoken"
+kind = "silent"
+guards = ["test:test_actions.SongTest.test_clearing_the_screen_in_the_same_breath_does_not_lose_the_song"]
+[incident.replant]
+file = "backend/actions.py"
+old = "turn.quiet = True  # nothing is cleared, so nothing says it was"
+new = "pass"

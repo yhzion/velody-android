@@ -230,6 +230,7 @@ def first_asks(say: str) -> bool:
 PRESS = "화면의 버튼을 누르거나, 제 이름을 부르고 승인이라고 해 주세요."
 TOUCH_ONLY = "화면의 버튼을 눌러 주세요."  # where the word does not count: over a song, or when the first button is no yes
 PICK = "번호로 말씀하시거나 화면의 버튼을 눌러 주세요."
+CLEARED = "처음 화면으로 들어갈게요."
 
 
 def by_word(question: Question) -> bool:
@@ -1720,8 +1721,13 @@ class Actions:
     async def check_clear(self, session, turn: Turn, raw: dict) -> Ready:
         async def clear(phone) -> None:
             self.navigator.stop(phone.device)
-            if not turn.sings:  # the song he asked for in the same breath has the screen already, and would be lost with it
-                self.clear_stage(phone, anew=True, song=phone.music_playing)
+            if turn.sings:  # the song he asked for in the same breath has the screen already, and would be lost with it
+                turn.quiet = True  # nothing is cleared, so nothing says it was
+            else:
+                song = phone.music_playing and not turn.stops
+                self.clear_stage(phone, anew=True, song=song)
+                # In set words, whatever the mind wrote. Over a song its screen stays, so it is not the first one she goes to.
+                turn.say = _CARRIED_OUT["usual"][True] if song else CLEARED
 
         return Ready(clear)
 
@@ -1764,7 +1770,11 @@ class Actions:
     async def check_music(self, session, turn: Turn, raw: dict) -> Ready:
         do = raw.get("do")
         if do == "stop":
-            return Ready(self.stop_music)
+            async def stop(phone) -> None:
+                await self.stop_music(phone)
+                turn.stops.append(True)
+
+            return Ready(stop)
         if do in ("pause", "resume", "next"):
             generation = self._generation.get(session.device, 0)
             async def control(phone) -> None:
