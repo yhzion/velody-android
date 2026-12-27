@@ -33,6 +33,8 @@ JUSTIFIED = {
 # The only crate-wide unsafe lift: the WASM C ABI and the page-shared static buffer.
 JUSTIFIED_UNSAFE = {"backend/stage/core/src/lib.rs", "backend/native/velody-pil/src/lib.rs"}
 ALLOW = re.compile(r"#!?\[\s*allow\s*\((.*?)\)\s*\]", re.DOTALL)
+# What is read out of a Python file breaks on the day that file goes.
+PYTHON = re.compile(r'include_(?:str|bytes)!\s*\(\s*"[^"]*\.py"')
 LINT = re.compile(r"(?:[a-z_]+::)+([a-z_]+)")
 
 
@@ -80,6 +82,8 @@ def main() -> int:
                 continue
             text = path.read_text()
             relpath = str(path.relative_to(ROOT))
+            if PYTHON.search(text):
+                bad.append(f"{relpath}: reads a Python file into the program; write what it needs in Rust")
             for match in ALLOW.finditer(text):
                 body = match.group(1)
                 lints = set(LINT.findall(body))
