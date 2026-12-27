@@ -49,6 +49,7 @@ class WhomItConcernsTest(unittest.TestCase):
         for file, services in (
             ("backend/native/velody-bridge/src/main.rs", ["velody-bridge"]), ("tools/native/run.sh", ["velody-bridge"]),
             ("deploy/systemd/velody-bridge.service", ["velody-bridge"]), ("backend/native/velody-logic/src/lib.rs", both),
+            ("backend/native/velody-bridge-extra/src/lib.rs", both),
             ("backend/native/velody-native/Cargo.toml", both), ("backend/velody_native.py", both),
             *((f"backend/native/{file}", ["velody-bridge", *both]) for file in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml")),
         ):
@@ -86,7 +87,7 @@ class RollTest(unittest.TestCase):
             if service == falls:
                 raise RuntimeError(f"{service} does not come back")
 
-        with mock.patch.multiple(roll, run=run, restart=restart, switched_on=active, look_at=lambda target, dry: None, wait_for_quiet=lambda hours, busy, then=lambda: True: not busy() and then(), busy=lambda: False, in_the_way=lambda new: ([], []), units=lambda root: UNITS, put_units=lambda *a: None,
+        with mock.patch.multiple(roll, run=run, restart=restart, switched_on=active, look_at=lambda target, dry, **_: None, wait_for_quiet=lambda hours, busy, then=lambda: True: not busy() and then(), busy=lambda: False, in_the_way=lambda new: ([], []), units=lambda root: UNITS, put_units=lambda *a: None,
                                  casting=lambda: False, TICK_S=0, started=lambda service: 100, moves=lambda: [(50, "old")]):
             return roll.roll("origin/main", 1, False), done
 
@@ -142,7 +143,7 @@ class SomebodyWorksThereTest(unittest.TestCase):
             meanwhile(self.clock.t)
 
         wait = roll.wait_for_quiet
-        with mock.patch.multiple(roll, LIVE=self.live, look_at=lambda target, dry: None, put_units=lambda *a: None, switched_on=lambda service: False,
+        with mock.patch.multiple(roll, LIVE=self.live, look_at=lambda target, dry, **_: None, put_units=lambda *a: None, switched_on=lambda service: False,
                                  wait_for_quiet=lambda hours, busy, then: wait(hours, busy, self.clock, sleep, then)):
             return roll.roll("origin/main", 0.1, False)
 
@@ -356,6 +357,7 @@ class WhatReallyRunsTest(unittest.TestCase):
                                 "tools/systemd/velody-stage.service": unit.format("backend/stage/director.py")})
         self.git(0, "clone", "-q", str(self.origin), str(self.live), at=folder.name)
         self.since = dict.fromkeys(self.BOTH, self.T0 + 100)
+        self.activating = set()
         self.done, self.busy, self.cast, self.heads = [], [], [], []  # heads: where the folder was while the screen was on the slides
         self.meanwhile = lambda service: None  # what happens while it is restarted
 
@@ -378,9 +380,13 @@ class WhatReallyRunsTest(unittest.TestCase):
         clock, wait, real = Clock(), roll.wait_for_quiet, roll.run
 
         def run(*argv, **more):
-            if argv[0] == "systemctl":
+            if argv[:3] == ("systemctl", "--user", "is-active"):
+                service = argv[-1]
+                return "activating" if service in self.activating else "active" if service in self.since else "inactive"
+            if argv[:3] == ("systemctl", "--user", "restart"):
                 self.done.append(argv[-1])
                 return ""
+            self.assertNotEqual(argv[0], "systemctl")
             return real(*argv, **more)
 
         def restart(service):
@@ -392,7 +398,7 @@ class WhatReallyRunsTest(unittest.TestCase):
         def asked(answers):
             return bool(answers) and answers.pop(0)
 
-        with mock.patch.multiple(roll, LIVE=self.live, run=run, restart=restart, switched_on=lambda s: s in self.since, started=lambda s: self.since[s], look_at=roll.look_at if look else lambda target, dry: None, TICK_S=0,
+        with mock.patch.multiple(roll, LIVE=self.live, run=run, restart=restart, started=lambda s: self.since[s], look_at=roll.look_at if look else lambda target, dry, **_: None, TICK_S=0,
                                  put_units=lambda *a: None, busy=lambda: asked(self.busy), casting=lambda: asked(self.cast) and not self.heads.append(self.head()),
                                  wait_for_quiet=lambda hours, busy, then=lambda: True: wait(hours, busy, clock, clock.sleep, then)):
             told = roll.roll(to, 0.1, dry)
@@ -545,8 +551,8 @@ class WhatReallyRunsTest(unittest.TestCase):
             with self.subTest(answer), mock.patch.object(roll, "fetch", side_effect=[answer]):
                 self.assertEqual(roll.casting(), there)
 
-    def native(self, digit="a", build=None):
-        self.id = digit * 64
+    def native(self, digit="a", build=None, source_id=None, before=""):
+        self.id = digit * 64 if source_id is None else source_id
         self.installed = self.live / roll.NATIVE / self.id[:16]
         loader = f'''import os, sys
 from pathlib import Path
@@ -570,8 +576,12 @@ chmod +x "$at/velody-bridge"
         script.parent.mkdir(parents=True, exist_ok=True)
         script.touch()
         script.chmod(0o755)
-        return self.commit({"tools/native/build.sh": "#!/bin/sh\nset -eu\n" + build, roll.LOADER: loader,
-                            "backend/native/Cargo.toml": digit, ".gitignore": "/backend/.native/\n"})
+        return self.commit({"tools/native/build.sh": "#!/bin/sh\nset -eu\n" + before + build, roll.LOADER: loader,
+                            "backend/native/Cargo.toml": '[workspace]\nmembers = ["velody-bridge"]\n',
+                            "backend/native/velody-bridge/src/main.rs": digit,
+                            "backend/native/velody-bridge/README.md": "some words\n",
+                            "deploy/systemd/velody-bridge.service": "[Service]\nExecStart=%h/yhzion/velody-android/tools/native/run.sh velody-bridge\n",
+                            ".gitignore": "/backend/.native/\n*.scratch.rs\n"})
 
     def native_go(self, **asked):
         with mock.patch.dict(os.environ, HOME=str(self.live.parent), PATH=os.defpath), \
@@ -598,6 +608,7 @@ chmod +x "$at/velody-bridge"
             self.assertEqual(self.head(), self.one)
             self.assertEqual((self.installed / roll.MODULE).read_text(), self.id)
             self.assertEqual(self.git(0, "status", "--porcelain"), "")
+            self.assertFalse((self.live / ".git/info/exclude").read_bytes().endswith(b"\n\n/backend/.native/\n"))
             self.assertEqual(roll.what_holds(new), "")
             self.assertEqual(roll.in_the_way(new), ([], []))
             return wait(*args)
@@ -626,6 +637,19 @@ chmod +x "$at/velody-bridge"
             self.native_go()
         self.assertEqual((self.head(), self.done, self.git(0, "status", "--porcelain")), (self.one, [], ""))
         self.assertFalse(self.installed.parent.exists())
+
+    def test_the_build_runs_at_lower_priority(self):
+        priority = min(os.getpriority(os.PRIO_PROCESS, 0) + 10, 19)
+        self.native(before=f"python3 -c 'import os; assert os.getpriority(os.PRIO_PROCESS, 0) == {priority}'\n")
+        self.assertTrue(self.native_go()["ok"])
+
+    def test_the_source_id_is_64_lowercase_hex_digits(self):
+        for source_id in ("a" * 63, "a" * 65, "A" * 64, "g" * 64):
+            with self.subTest(source_id):
+                self.native(source_id=source_id)
+                with self.assertRaisesRegex(RuntimeError, "the Rust loader did not give a source ID"):
+                    self.native_go()
+                self.assertEqual((self.head(), self.done, self.installed.parent.exists()), (self.one, [], False))
 
     def test_a_timed_out_build_ends_its_children(self):
         child = self.live.parent / "child"
@@ -660,16 +684,41 @@ chmod +x "$at/velody-bridge"
     def test_a_bad_copy_is_not_published(self):
         self.native()
         copy = shutil.copy2
+        exclude = self.live / ".git/info/exclude"
+        before = exclude.read_bytes()
 
-        def copied(src, at):
-            there = Path(copy(src, at))
-            if src.name == roll.MODULE:
-                there.write_text("a different source ID")
-            return there
+        for fault, name, damage in (
+            ("missing", roll.MODULE, lambda at, src: at.unlink()),
+            ("empty", roll.MODULE, lambda at, src: at.write_bytes(b"")),
+            ("linked", roll.MODULE, lambda at, src: (at.unlink(), at.symlink_to(src))),
+            ("not executable", "velody-bridge", lambda at, src: at.chmod(0o644)),
+            ("different ID", roll.MODULE, lambda at, src: at.write_text("a different source ID")),
+        ):
+            def copied(src, at):
+                there = Path(copy(src, at))
+                if src.name == name:
+                    damage(there, src)
+                return there
 
-        with mock.patch.object(roll.shutil, "copy2", copied), self.assertRaisesRegex(RuntimeError, "is broken: the module has a different source ID"):
+            why = "the module has a different source ID" if fault == "different ID" else "a build file is missing, empty, linked or not executable"
+            with self.subTest(fault=fault), mock.patch.object(roll.shutil, "copy2", copied), self.assertRaisesRegex(RuntimeError, f"is broken: {why}$"):
+                self.native_go()
+            self.assertEqual((self.head(), self.done, list(self.installed.parent.iterdir()), exclude.read_bytes()), (self.one, [], [], before))
+
+    def test_a_build_published_by_somebody_else_is_not_replaced(self):
+        self.native()
+        real = roll.run
+        won = []
+
+        def run(*argv, **more):
+            if argv[0] == "mv":
+                self.installed.mkdir()
+                won.append(self.installed.stat().st_ino)
+            return real(*argv, **more)
+
+        with mock.patch.object(roll, "run", run), self.assertRaisesRegex(RuntimeError, "is broken: a build file is missing"):
             self.native_go()
-        self.assertEqual((self.head(), self.done, list(self.installed.parent.iterdir())), (self.one, [], []))
+        self.assertEqual((self.head(), self.done, list(self.installed.iterdir()), [self.installed.stat().st_ino]), (self.one, [], [], won))
 
     def test_the_way_back_and_the_next_try_keep_both_builds(self):
         old = self.native()
@@ -684,6 +733,98 @@ chmod +x "$at/velody-bridge"
         inode = module.stat().st_ino
         self.assertTrue(self.native_go()["ok"])
         self.assertEqual((self.head(), module.stat().st_ino, self.git(0, "status", "--porcelain")), (new, inode, ""))
+
+    def test_only_work_in_the_loaders_rust_inputs_holds_up_a_roll(self):
+        old = self.native()
+        self.git(200, "pull", "-q")
+        new = self.commit({"README.md": "some words"})
+        self.since = dict.fromkeys(self.BOTH, self.T0 + 300)
+        member = "backend/native/velody-bridge"
+        files = {f"{member}/README.md": "mine", f"{member}/src/target/scratch.rs": "mine", "backend/native/other/src/scratch.rs": "mine"}
+        for file, text in files.items():
+            at = self.live / file
+            at.parent.mkdir(parents=True, exist_ok=True)
+            at.write_text(text)
+
+        for file, kind in ((f"{member}/src/main.rs", "changed"), (roll.LOADER, "staged"), (f"{member}/src/extra.scratch.rs", "untracked and ignored")):
+            with self.subTest(file=file, kind=kind):
+                at = self.live / file
+                at.write_text("unfinished work")
+                if kind == "staged":
+                    self.git(0, "add", file)
+                    self.git(0, "restore", "--worktree", "--source=HEAD", file)
+                with self.assertRaisesRegex(RuntimeError, f"in the way: {file}$"):
+                    self.native_go()
+                self.assertEqual((self.head(), self.done), (old, []))
+                if kind == "untracked and ignored":
+                    at.unlink()
+                else:
+                    self.git(0, "restore", "--staged", "--worktree", file)
+        self.assertEqual((self.native_go()["ok"], self.head(), self.done), (True, new, []))
+
+    def test_the_way_back_has_its_own_build_before_waiting_even_when_guessed(self):
+        old = self.native()
+        was = self.installed
+        self.git(200, "pull", "-q")
+        self.native("b")
+        wait = roll.wait_for_quiet
+
+        def before_wait(*args):
+            self.assertEqual((self.head(), (was / roll.MODULE).read_text()), (old, "a" * 64))
+            return wait(*args)
+
+        for start in (self.T0 + 300, 0):
+            with self.subTest(start), mock.patch.object(roll, "wait_for_quiet", before_wait):
+                self.since = dict.fromkeys(self.BOTH, start)
+                self.assertFalse(self.native_go(falls="velody-gateway")["ok"])
+                self.assertEqual(self.head(), old)
+                shutil.rmtree(was)
+
+    def test_a_broken_build_for_the_way_back_stops_the_roll(self):
+        old = self.native()
+        self.git(200, "pull", "-q")
+        self.since = dict.fromkeys(self.BOTH, self.T0 + 300)
+        was = self.installed
+        was.mkdir(parents=True)
+        self.native("b")
+        with self.assertRaisesRegex(RuntimeError, f"{was} is broken:"):
+            self.native_go()
+        self.assertEqual((self.head(), self.done, self.installed.exists(), list(was.iterdir())), (old, [], False, []))
+
+    def test_both_builds_must_still_be_whole_after_waiting(self):
+        for source in ("old", "new"):
+            with self.subTest(source):
+                self.setUp()
+                old = self.native()
+                self.git(200, "pull", "-q")
+                self.since = dict.fromkeys(self.BOTH, self.T0 + 300)
+                was = self.installed
+                self.native("b")
+                wait = roll.wait_for_quiet
+
+                def while_waiting(*args):
+                    if source == "old":
+                        (was / roll.MODULE).write_text("b" * 64)
+                    else:
+                        shutil.rmtree(self.installed)
+                    return wait(*args)
+
+                with mock.patch.object(roll, "wait_for_quiet", while_waiting), self.assertRaisesRegex(RuntimeError, "is broken: the module has a different source ID|is missing; the checkout was not moved"):
+                    self.native_go()
+                self.assertEqual((self.head(), self.done), (old, []))
+
+    def test_a_pull_by_hand_gets_its_missing_build_without_restarting_anybody(self):
+        new = self.native()
+        self.git(200, "pull", "-q")
+        self.since = {"velody-stage": self.T0 + 300}
+        self.activating = {"velody-stage"}
+        self.assertEqual((self.native_go()["services"], self.head(), self.done), ([], new, []))
+        self.assertEqual((self.installed / roll.MODULE).read_text(), self.id)
+        with mock.patch.object(roll, "build_native", side_effect=AssertionError("the working build should be reused")):
+            self.assertEqual((self.native_go()["ok"], self.done), (True, []))
+            (self.installed / roll.MODULE).unlink()
+            with self.assertRaisesRegex(RuntimeError, "is broken: a build file is missing"):
+                self.native_go()
 
 
 if __name__ == "__main__":
