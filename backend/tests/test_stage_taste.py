@@ -1,17 +1,14 @@
 """What kind of music a song is: the shared keys, the record, and how it reaches the track, the page and the disk."""
 import asyncio
 import importlib.util
-import json
 import threading
 import unittest
-from pathlib import Path
 from unittest import mock
 
 from test_stage_late_lyrics import LENGTH, LateCase, settle, until
 from test_stage_sandbox import STAGE, StageTest
 
 import performance
-import songs
 import taste
 
 STEPS = {"dance": [0.1, 0.1, 0.9, 0.9], "female": [0.9, 0.9, 0.1, 0.1], "voice": [0.9, 0.9, 0.9, 0.9], "acoustic": [0.2] * 4, "electronic": [0.7] * 4,

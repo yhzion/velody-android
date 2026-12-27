@@ -50,8 +50,10 @@ import side_talk
 import access
 from protocol import CONNECTING, FEATURES, GATEWAY_PORT, SERVER_VERSION, TAP_IDLE_SECONDS, Pressed, msg
 from side_talk import WAIT_FRAMES, SideTalk
+from spared import spared
 
 log = logging.getLogger("velody.gateway")
+_learning: set[asyncio.Task] = set()  # a task nobody holds may vanish while it runs
 
 HOME = Path.home()
 STATE_DIR = HOME / ".local/share/velody"
@@ -523,7 +525,7 @@ class PhoneSession:
         self._haru_played_at = -math.inf  # when the last of it went to the phone, which is later for a withheld answer
         self._withheld: list[Any] = []  # Haru's voice until it is known whether the boss said anything
         self._withheld_since = 0.0  # when the first of it came
-        self._waiting: deque[Any] = deque()  # Haru's voice that he may hear, on its way to the phone
+        self._waiting: deque[Any] = deque()  # guard: no-bound: one answer of Haru's that he may hear, on its way to the phone; the next begins with none
         self._hushed = False  # Haru is saying something nobody asked for
         self._quiet_frames = 0
         self._ahead = 0.0  # frames of Haru's voice the phone has been sent and has not played yet
@@ -537,7 +539,7 @@ class PhoneSession:
         self._sound_frames = 0  # frames of his segment heard while music or a video played
         self._voiced_frames = 0  # his voiced frames since the utterance began
         self._remute_task: asyncio.Task | None = None  # the one watcher that mutes again after Haru's own report
-        self._voice_marks: deque[float] = deque()  # when Velody's voice was last heard, frame by frame, for as long as an utterance can be
+        self._voice_marks: deque[float] = deque(maxlen=1024)  # two minutes of frames: when Velody's voice was last heard, frame by frame, for as long as an utterance can be
         self._voiced_since = 0.0
         self._voiced_at = 0.0  # the last frame that carried his voice
         self.aecho = False  # the phone cancels Velody's own voice with its playback reference
@@ -688,7 +690,7 @@ class PhoneSession:
 
     def transcript_text(self, max_chars: int = 1200) -> str:
         if self.deps.memory is not None:
-            with contextlib.suppress(Exception):
+            with spared("her memory of the talk"):
                 return self.deps.memory.recent_transcript(max_chars)
         lines = [f"{'보스' if role == 'user' else '벨로디'}: {text}" for role, text in self.transcript[-12:]]
         return "\n".join(lines)[-max_chars:]
@@ -696,7 +698,7 @@ class PhoneSession:
     def boss_context(self) -> str:
         if self.deps.memory is None:
             return ""
-        with contextlib.suppress(Exception):
+        with spared("her memory of him"):
             return self.deps.memory.card_context(900, topics=False)
         return ""
 
@@ -939,7 +941,7 @@ class PhoneSession:
 
     def _to_stage(self, message: dict) -> None:
         if self.deps.to_stage is not None:
-            with contextlib.suppress(Exception):
+            with spared("a word to the stage"):
                 self.deps.to_stage(message)
 
     async def _question_expires(self, question_id: str, ttl_s: float) -> None:
@@ -1257,7 +1259,7 @@ class PhoneSession:
             said.give()
         await self.rest()
         if self.deps.memory is not None:
-            with contextlib.suppress(Exception):
+            with spared("keeping what she said"):
                 self.deps.memory.record("assistant", text, self.id)
         if then_idle and not cut:
             await asyncio.sleep(2 * FRAME_SECONDS)  # what was sent ahead is still being played
@@ -1624,13 +1626,14 @@ class PhoneSession:
         self.transcript.append(("assistant", text))
         self.assistant_recent = (self.assistant_recent + " " + text)[-400:]
         if self.deps.memory is not None:
-            with contextlib.suppress(Exception):
+            with spared("keeping what she said"):
                 self.deps.memory.record("assistant", text, self.id)
 
     def end_late_answer(self) -> None:
         """He has spoken into an answer of Haru's that is late already: the rest of it is stale."""
         if self._paused_at:
             self._paused_at = 0.0
+            # guard: no-bound: less than was there
             self._waiting = deque(self.next_answer(list(self._waiting)[self._paused_with:]))
 
     async def ticker(self) -> None:
@@ -1990,7 +1993,7 @@ class PhoneSession:
         video played on the phone while it was heard, so the microphone may carry that and not him. ``typed``: it did
         not come through the microphone."""
         if self.deps.memory is not None:
-            with contextlib.suppress(Exception):
+            with spared("the corrections he has taught her"):
                 text = self.deps.memory.apply_corrections(text)
         if self.deps.match_wake(text) or phrases.called(text):
             self.called_at = self.deps.clock()
@@ -2069,12 +2072,14 @@ class PhoneSession:
     def keep_said(self, text: str, touched: bool) -> None:
         if self.deps.memory is None:
             return
-        with contextlib.suppress(Exception):
+        with spared("keeping what he said"):
             # What is written on a button is not the boss's own way to put it: nothing is learned about him from it.
             self.deps.memory.record("system" if touched or self.has_guests() else "user", text, self.id)  # nor from what a guest says
         self.user_turns += 1
         if self.user_turns % DISTILL_EVERY == 0:
-            asyncio.create_task(self.distill())
+            task = asyncio.create_task(self.distill())  # not one of the session: it goes on when the phone hangs up
+            _learning.add(task)
+            task.add_done_callback(_learning.discard)
 
     async def act(self, text: str) -> None:
         try:
@@ -2326,7 +2331,7 @@ async def tts_synthesize(text: str, base: str = "http://127.0.0.1:18765") -> np.
 
 def make_deps() -> Deps:
     memory = None
-    with contextlib.suppress(Exception):
+    with spared("her whole memory"):
         import memory as memory_mod
         import roles
 

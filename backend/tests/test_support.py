@@ -9,16 +9,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
 
 import growth
-import phrases
 import scripture
 import support
-from haru_realtime import SAMPLE_RATE
 from support import Support
 from support_store import Store
 from test_voice_gateway import FakeHaru, GatewayCase, tone
@@ -333,7 +330,7 @@ class CardsTest(Room):
             if before:
                 before(session.support)
             for text in said:
-                asked, was = len(self.model.asked), len(self.screen.cards)
+                asked = len(self.model.asked)
                 await session.support.heard(text, time.time(), sounds=sounds)
                 await asyncio.sleep(0.35)
                 self.looks.append(len(self.model.asked) - asked)
@@ -703,6 +700,12 @@ class GrowthTest(unittest.TestCase):
 
     def test_a_mistake_is_named_by_its_place_and_never_by_words_that_may_be_his(self):
         self.assertEqual(growth.errors("velody-gateway", self.LOG * 3), Counter({"velody-gateway: JSONDecodeError in backend/actions.py, find": 3}))
+
+    def test_an_error_counts_whatever_it_is_called(self):
+        place = ["Traceback (most recent call last):", '  File "/home/x/yhzion/velody-android/backend/music.py", line 12, in ask', "    work()"]
+        for said in ("music.SignInRequired: 김 대리의 노래", "websockets.exceptions.InvalidUpgrade: 김 대리", "KeyboardInterrupt", "app.Gone"):
+            name = said.partition(":")[0].rpartition(".")[2]
+            self.assertEqual(growth.errors("s", [*place, said]), Counter({f"s: {name} in backend/music.py, ask": 1}))
 
     def test_what_happens_in_code_of_others_is_not_hers_to_repair(self):
         self.assertEqual(growth.errors("s", ["Traceback (most recent call last):", '  File "/usr/lib/python3.14/x.py", line 3, in y', "EOFError: z"]), Counter())

@@ -35,7 +35,7 @@ LOOK = "import sys; sys.path[:0] = ['backend/stage', 'backend']; import voice_ga
 
 
 def run(*argv: str, cwd: Path | None = None, timeout: float = 120, check: bool = True) -> str:
-    done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    done = subprocess.run(argv, stdin=subprocess.DEVNULL, cwd=cwd, capture_output=True, text=True, timeout=timeout)
     if check and done.returncode:
         raise RuntimeError(f"{' '.join(argv[:4])}: {(done.stderr or done.stdout).strip()[-400:]}")
     return done.stdout.strip()

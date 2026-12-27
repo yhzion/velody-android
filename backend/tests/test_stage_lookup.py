@@ -613,7 +613,7 @@ class CalculateTest(unittest.TestCase):
         for expr in ("__import__('os').system('id')", "open('/etc/passwd')", "().__class__", "9 ** 9 ** 9", "[1] * 9", "date.today()", "lambda: 1",
                      "'a' * 10 ** 9", "'%0999999d' % 1", "clock('../../etc/passwd')", "(-8) ** 0.5", "1e999", "1 < 2", "lunar(13, 1)", "lunar(0, 1)",
                      "sum(range(10 ** 12))", "sum(range(10 ** 900))", "range(5)", "sum(5)", "sum([1, 2])"):
-            with self.subTest(expr), self.assertRaises(Exception):
+            with self.subTest(expr), self.assertRaises(Exception):  # noqa: B017  in what way it refuses is all the same
                 lookup.calculate(expr, {})
 
 

@@ -1,0 +1,47 @@
+# What the guards themselves came upon while they were written. Nobody had noticed before.
+
+[[incident]]
+fixed = "1.2.44"
+says = "앱 수정을 제안할 때 세지 않던 오류"
+cause = "growth.py knew an error by the word Error in its name; eleven SignInRequired in a week were not counted, so she never offered to repair them"
+kind = "silent"
+guards = ["test:test_support.GrowthTest.test_an_error_counts_whatever_it_is_called"]
+[incident.replant]
+file = "backend/growth.py"
+old = '''([A-Za-z_]\w*)(?=:|\s*$)")'''
+new = '''(\w*(?:Error|Exception|Timeout|Refused|Unfit)\w*)\b")'''
+
+[[incident]]
+fixed = "1.2.44"
+says = "듣는 일이 도중에 사라질 수"
+cause = "the task that listens to a song was held by nobody: Python may throw such a task away while it runs"
+kind = "silent"
+guards = ["ruff:RUF006"]
+[incident.replant]
+file = "backend/stage/songs.py"
+old = "self.listening = asyncio.create_task("
+new = "asyncio.create_task("
+
+[[incident]]
+fixed = "1.2.44"
+says = "글자가 있던 자리가 하얗게"
+cause = "the canvas of the great letters stayed on the page when its graphics were taken away, while the three others hide: the white sheet of 1.1.1 could come back over an answer"
+kind = "layout"
+guards = ["test:test_guard_page.PageGuardTest.test_a_canvas_that_has_lost_its_graphics_is_not_seen"]
+[incident.replant]
+file = "backend/stage/web/letters.js"
+old = "      canvas.style.visibility = 'hidden'; // what has lost its graphics is painted white, over everything beneath it"
+new = ""
+
+[[incident]]
+fixed = "1.2.44"
+says = "내 차의 보닛을"
+cause = "the camera behind the windscreen sees the bonnet, which was taken for a car three metres ahead and drawn into his own"
+kind = "picture"
+guards = ["test:test_stage_eyes.PlaceTest.test_the_bonnet_of_his_own_car_is_no_car_before_him"]
+[incident.replant]
+file = "backend/stage/eyes.py"
+old = """        if o["kind"] in VEHICLES and _own(o["box"], width, height):
+            continue
+"""
+new = ""

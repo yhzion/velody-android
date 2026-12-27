@@ -53,6 +53,7 @@ class Receiver:
     """A window of its own with a line of its own, so that one that is slow holds back nobody else, and not the phone."""
 
     def __init__(self, ws):
+        # guard: no-bound: put() keeps the newest few texts of a kind, and pictures are dropped once they weigh more than LATE
         self.ws, self.line, self.weight, self.lost = ws, deque(), 0, False  # lost: pictures are dropped until a new beginning
         self.more = asyncio.Event()
         self.bare = False  # it has no whole picture yet: what changed in one is of no use to it
@@ -70,6 +71,7 @@ class Receiver:
         self.more.set()
 
     def drop_pictures(self) -> None:
+        # guard: no-bound: less than was there
         self.line = deque(m for m in self.line if not isinstance(m, bytes))  # what is said stays: it is small, and it is about now
         self.weight, self.lost = 0, True
 

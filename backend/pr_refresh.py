@@ -27,7 +27,7 @@ class Unfit(Exception):
 
 
 def _git(where, *args: str, check: bool = True) -> str:
-    done = subprocess.run(["git", "-C", str(where), *args], capture_output=True, text=True, timeout=300)
+    done = subprocess.run(["git", "-C", str(where), *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
     if check and done.returncode:
         raise Unfit(f"git {args[0]}: {(done.stderr or done.stdout).strip()[-200:]}")
     return done.stdout

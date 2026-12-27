@@ -62,6 +62,13 @@ class VadTest(unittest.TestCase):
         audio = np.concatenate([np.zeros(SAMPLE_RATE, np.float32), tone(0.3), np.zeros(SAMPLE_RATE, np.float32)])
         self.assertEqual([s for f in frames(audio) for s in vad.feed(f)], [])
 
+    def test_a_word_as_short_as_stop_is_an_utterance(self) -> None:
+        """"멈춰" said alone is about 0.65 s of voice. When it took longer than that to begin, he was not heard and the music went on."""
+        vad = VadSegmenter()
+        quiet, voice = np.zeros(8 * FRAME_SAMPLES, np.float32), tone(5 * FRAME_SAMPLES / SAMPLE_RATE)  # whole frames, as the phone sends them
+        out = [s for f in frames(np.concatenate([quiet, voice, quiet])) for s in vad.feed(f)]
+        self.assertEqual(len(out), 1)
+
     def test_click_is_not_an_utterance(self) -> None:
         vad = VadSegmenter()
         audio = np.concatenate([tone(0.3), np.zeros(SAMPLE_RATE, np.float32)])
@@ -204,6 +211,17 @@ class CardTest(unittest.TestCase):
         self.assertEqual(without_velody_words(history),
                          "보스: 작업 현황 보고해 줘\n벨로디: (대답함)\n보스: 날씨 어때?\n벨로디: (대답함)\n보스: 고마워")
 
+
+
+class DepsTest(unittest.TestCase):
+    def deps(self, haru_url: str) -> Deps:
+        import actions
+        with mock.patch.object(voice_gateway, "HARU_URL", haru_url), mock.patch.object(actions, "install"), mock.patch.dict(sys.modules, {"memory": mock.Mock(), "roles": mock.Mock()}):
+            return voice_gateway.make_deps()
+
+    def test_no_server_for_the_voice_conversation_is_no_conversation_to_open(self) -> None:
+        self.assertIsNone(self.deps("").haru_factory, "a conversation that is opened against nothing shows 'the voice engine cannot be reached' every time")
+        self.assertIsNotNone(self.deps("ws://127.0.0.1:1/").haru_factory)
 
 
 class FakeHaru:
@@ -456,20 +474,28 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
         self.assertEqual(seen, [("오늘 날씨 어때?", True, True, True)], "Haru is muted, not closed, before the request is dispatched")
         self.assertEqual(len(FakeHaru.opened), 1, "the early hold keeps the one session")
 
-    def test_an_early_stop_is_released_when_nothing_follows(self):
-        holder = {}
+    def test_an_early_hold_that_no_request_follows_is_let_go_in_a_tap_exchange(self):
+        """A hold taken for words that may need checking is lifted when nothing comes of them: the phone is not left on "thinking".
+        In an open conversation such words are not held at all."""
+        holder, seen = {}, {}
 
         async def script(ws):
-            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
+            await ws.send(json.dumps({"type": "set_mode", "mode": "tap", "reason": "tap"}))
             await asyncio.sleep(0.2)
-            await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 4, np.float32)]))
-            await asyncio.sleep(6.5)
             session = next(iter(holder["gw"].sessions.values()))
-            holder["held"] = (session.held, session.early_held, session.haru is not None)
+            await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 3, np.float32)]))
+            async with asyncio.timeout(5):
+                while not session.early_held:
+                    await asyncio.sleep(0.02)
+                seen["held"] = session.state
+                while session.early_held:
+                    await asyncio.sleep(0.02)
+            await asyncio.sleep(0.2)
+            seen["after"] = (session.held, session.state)
 
-        self.run_gateway_with_holder(script, None, holder, is_check=lambda text: "날씨" in text,
-                                     scripted=["오늘 날씨", ""])
-        self.assertEqual(holder["held"], (False, False, True), "the conversation resumes")
+        with mock.patch.object(voice_gateway, "EARLY_HOLD_S", 0.5):
+            self.run_gateway_with_holder(script, None, holder, is_check=lambda text: "날씨" in text, scripted=["오늘 날씨", ""])
+        self.assertEqual(seen, {"held": "thinking", "after": (False, "listening")}, "she thinks while it is held, and listens again when nothing follows")
 
     def test_request_spoken_with_the_wake_call_is_routed(self):
         heard = []

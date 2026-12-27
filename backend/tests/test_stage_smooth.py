@@ -23,6 +23,17 @@ class SmoothTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
 
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class GapsTest(unittest.TestCase):
+    def test_a_gap_a_little_over_33_ms_is_counted_though_it_rounds_to_33(self) -> None:
+        """What the page reports of a song says how many frames were later than two screens at 60 a second: 33.4 ms is, and it must not be rounded away."""
+        pace = Path(__file__).resolve().parents[1] / "stage/web/pace.js"
+        program = f"import {{ Pace }} from {json.dumps(pace.as_uri())}; const p = new Pace(); p.frame(0); const seen = [];" \
+                  "for (const ts of [33, 66.4, 100.4, 134.4]) { p.frame(ts); seen.push(p.report().over33); } console.log(JSON.stringify(seen));"
+        run = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", program], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        self.assertEqual(json.loads(run.stdout or "null"), [0, 1, 2, 3], run.stderr)
+
+
 class AccountTest(StageTest):
     def test_how_a_song_went_is_one_line_in_the_log(self) -> None:
         async def link():

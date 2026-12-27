@@ -35,10 +35,10 @@ import finder
 import model_choice
 import models
 import music
-import painter
 import song_library
 import song_styles
 from common import DATA
+from spared import spared
 
 log = logging.getLogger("song_concept")
 SOURCES_S = 4.5  # what has not been found by then is not waited for
@@ -244,7 +244,7 @@ def _artist(title: str, artist: str, found: Evidence) -> None:
     for name, query in dict.fromkeys(((latin, f"{latin} {release} concept photo"), (native, f"{native} {release} " + ("アーティスト写真" if _KANA.search(f"{artist}{title}") else "컨셉 포토")))):
         found.tried.append(query)
         chosen = []
-        with contextlib.suppress(Exception):  # nobody could look at them: then other words may bring some that are seen in time
+        with spared("photos of the artist", often=True):  # nobody could look at them: then other words may bring some that are seen in time
             chosen = _looked_at(name, query, title, release)
         if chosen:
             break

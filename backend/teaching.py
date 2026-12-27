@@ -46,7 +46,7 @@ class Teaching:
         self.title = self.key = ""  # when it is ready
         self.words = session.context.get("words", 0)  # how much he had said when he asked for it
         self.watched = True  # the page can be seen
-        self.news: asyncio.Queue[dict] = asyncio.Queue()
+        self.news: asyncio.Queue[dict] = asyncio.Queue()  # guard: no-bound: a few words of the page for each step; it goes with the lesson
         self.steps: list[dict] = []
         self.at = 0  # the step that comes next
         self.steered = False  # he has touched a button while she was speaking
