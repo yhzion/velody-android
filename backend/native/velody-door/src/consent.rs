@@ -30,7 +30,7 @@ fn result<T: serde::Serialize>(answer: consent::Result<T>) -> Answer {
     match answer {
         Ok(value) => got(value),
         Err(error) => Answer::Raises(match error {
-            Wrong::Pattern(_) | Wrong::Source => "RuntimeError",
+            Wrong::Pattern(_) => "RuntimeError",
             Wrong::Place => "IndexError",
             Wrong::Value => "ValueError",
             Wrong::Kind => "KeyError",

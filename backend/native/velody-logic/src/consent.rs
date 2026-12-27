@@ -1,5 +1,7 @@
 //! The patterns of `backend/consent.py`, matched with `crate::py::re`.
 
+mod words;
+
 use crate::py::{diff, re::Flags, re::Re, re::ReError, text};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,8 +13,6 @@ const VOWELS: &str = "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡ�
 #[derive(Clone, Debug)]
 pub enum Wrong {
     Pattern(ReError),
-    /// The source of the patterns does not hold what is read from it.
-    Source,
     /// A place outside the text, or of no letter.
     Place,
     Value,
@@ -210,23 +210,7 @@ pub fn _glued(words: &[String]) -> Vec<String> {
     out
 }
 
-const SOURCE: &str = include_str!("../../../consent.py");
 const PLAIN: &str = r#"0-9A-Za-z가-힣\s.,?!'\"‘’“”()~%:·…+\-"#;
-
-fn vocabulary(name: &str) -> Result<Vec<&'static str>> {
-    let declaration = format!("\n{name} = ");
-    let rest = SOURCE.split_once(&declaration).ok_or(Wrong::Source)?.1;
-    let closing = if rest.starts_with('(') { ')' } else { '}' };
-    let body = rest.split_once(closing).ok_or(Wrong::Source)?.0;
-    Ok(body.split('"').skip(1).step_by(2).collect())
-}
-
-macro_rules! vocab {
-    ($name:literal) => {{
-        static WORDS: LazyLock<Result<Vec<&'static str>>> = LazyLock::new(|| vocabulary($name));
-        WORDS.as_ref().map_err(Wrong::clone)?
-    }};
-}
 
 fn particle(word: &str) -> Result<String> {
     sub(regex!(r"(?:을|를|이|가|은|는|의|에|에서|에는|에도|으로|로|까지|부터|와|과|랑)$"), "", word)
@@ -241,7 +225,7 @@ fn tells_tail(word: &str) -> Result<bool> {
 }
 
 fn run_prefix(word: &str) -> Result<bool> {
-    for stem in vocab!("_RUNS") {
+    for stem in words::RUNS {
         if word.starts_with(stem) || word.starts_with(&infinitive(stem)?) {
             return Ok(true);
         }
@@ -263,7 +247,7 @@ pub fn known(clause: &str, kind: &str, tabs: &[String], anywhere: bool) -> Resul
     let replaced = sub(regex!(r"((?:라고|라구)(?:\s.*)?\s)(전?)하고\s*$"), r"\1\2해", &lowered)?;
     let mut words = _glued(&word_words(&replaced)?);
     words.retain(|word| !["에", "을", "를", "의", "에서"].contains(&word.as_str()));
-    let leads = vocab!("_LEADS");
+    let leads = words::LEADS;
     let skip = words.iter().take_while(|word| leads.contains(&word.as_str())).count();
     words.drain(..skip);
     let mut tab = String::new();
@@ -306,8 +290,8 @@ pub fn known(clause: &str, kind: &str, tabs: &[String], anywhere: bool) -> Resul
         words.pop();
     }
     let (first, second) = match kind {
-        "order" => (vocab!("_LOOKS"), vocab!("_RUNS")),
-        "build" => (vocab!("_BUILDS"), vocab!("_REMOVES")),
+        "order" => (words::LOOKS, words::RUNS),
+        "build" => (words::BUILDS, words::REMOVES),
         _ => return Err(Wrong::Kind),
     };
     let acts = acts(&words, first.iter().chain(second).copied(), tells)?;
@@ -315,8 +299,8 @@ pub fn known(clause: &str, kind: &str, tabs: &[String], anywhere: bool) -> Resul
     if acts.get(&last) != Some(&"last") {
         return Ok(None);
     }
-    let how = vocab!("_HOW");
-    let run_of = vocab!("_RUN_OF");
+    let how = words::HOW;
+    let run_of = words::RUN_OF;
     let mut says = BTreeSet::new();
     let mut build_object = false;
     let mut seen_run_of = false;
@@ -339,7 +323,7 @@ pub fn known(clause: &str, kind: &str, tabs: &[String], anywhere: bool) -> Resul
             let bare = particle(word)?;
             if !(text::isdigit_all(word) || how.contains(&word.as_str()) || full(regex!(r"\d+"), &bare)?) {
                 if kind == "build" {
-                    let app = vocab!("_OF_THE_APP");
+                    let app = words::OF_THE_APP;
                     if !app.contains(&word.as_str()) && !app.contains(&bare.as_str()) {
                         return Ok(None);
                     }
@@ -351,7 +335,7 @@ pub fn known(clause: &str, kind: &str, tabs: &[String], anywhere: bool) -> Resul
                             return Ok(None);
                         }
                     } else {
-                        let about = vocab!("_ABOUT_WORK");
+                        let about = words::ABOUT_WORK;
                         if !(about.contains(&word.as_str())
                             || about.contains(&bare.as_str())
                             || (text::len_chars(word) <= 8
@@ -382,8 +366,8 @@ pub fn known_chart(words: &str) -> Result<bool> {
     if !full(regex!(r"(?:틀어|들려)(?:줘|줘요|주세요)?"), last)? || words.contains('?') {
         return Ok(false);
     }
-    let chart = vocab!("_OF_CHARTS");
-    let how = vocab!("_HOW");
+    let chart = words::OF_CHARTS;
+    let how = words::HOW;
     for word in before {
         if !(text::isdigit_all(word)
             || how.contains(&word.as_str())
@@ -447,7 +431,7 @@ pub fn only_a_thing(order: &str) -> Result<bool> {
         return Ok(false);
     }
     let words = _glued(&word_words(&text::lower(order))?);
-    if !acts(&words, vocab!("_RUNS").iter().chain(vocab!("_BUILDS")).chain(vocab!("_REMOVES")).copied(), false)?.is_empty() {
+    if !acts(&words, words::RUNS.iter().chain(words::BUILDS).chain(words::REMOVES).copied(), false)?.is_empty() {
         return Ok(false);
     }
     for word in words {
@@ -467,7 +451,7 @@ pub fn harmless(kind: &str, order: &str) -> Result<bool> {
     }
     if kind == "build" {
         let words = _glued(&word_words(&text::lower(order))?);
-        let acts = acts(&words, vocab!("_BUILDS").iter().copied(), false)?;
+        let acts = acts(&words, words::BUILDS.iter().copied(), false)?;
         if acts.get(&words.len().saturating_sub(1)) == Some(&"last") {
             let mut independent = false;
             for (n, word) in words.iter().enumerate() {
@@ -536,8 +520,8 @@ impl Patterns {
     }
 
     pub fn _all_of_it(&self, words: &str) -> Result<Vec<String>> {
-        let polite = vocab!("_POLITE");
-        let now = vocab!("_AT_ONCE");
+        let polite = words::POLITE;
+        let now = words::AT_ONCE;
         Ok(_glued(&word_words(&text::lower(&self.phrases.without_call(words)))?)
             .into_iter()
             .filter(|word| !polite.contains(&word.as_str()) && !now.contains(&word.as_str()))
@@ -556,8 +540,8 @@ impl Patterns {
         if rest.is_empty() {
             return Ok(matches!(self.phrases.normalize(words).as_str(), "알겠어" | "알겠습니다"));
         }
-        let yes = vocab!("_YES");
-        let thus = vocab!("_THUS");
+        let yes = words::YES;
+        let thus = words::THUS;
         let remaining: Vec<_> = rest
             .iter()
             .skip_while(|word| yes.contains(&word.as_str()))
@@ -569,7 +553,7 @@ impl Patterns {
 
     pub fn refuses(&self, words: &str) -> Result<bool> {
         let rest = self._all_of_it(words)?;
-        let nos = vocab!("_NOS");
+        let nos = words::NOS;
         Ok(!rest.is_empty() && rest != ["해"] && rest.iter().all(|word| nos.contains(&word.as_str())))
     }
 
@@ -577,7 +561,7 @@ impl Patterns {
         let said = text::normalize("NFC", words).map_err(|_form| Wrong::Value)?;
         Ok(self.phrases.called(&said)
             && !text::rstrip(&said).ends_with('?')
-            && vocab!("_APPROVES").contains(&self.phrases.normalize(&self.phrases.without_call(&said)).as_str()))
+            && words::APPROVES.contains(&self.phrases.normalize(&self.phrases.without_call(&said)).as_str()))
     }
 
     pub fn quotes_approval(&self, text: &str) -> bool {
@@ -602,13 +586,10 @@ pub fn several(words: &str) -> Result<bool> {
 
 fn do_forms() -> Result<&'static BTreeSet<String>> {
     static FORMS: LazyLock<Result<BTreeSet<String>>> = LazyLock::new(|| {
-        let (_, definition) = SOURCE.split_once("\n_DO = ").ok_or(Wrong::Source)?;
-        let (stems, extras) = definition.split_once("} | {").ok_or(Wrong::Source)?;
-        let mut forms = BTreeSet::new();
-        for stem in stems.split('"').skip(1).step_by(2) {
+        let mut forms: BTreeSet<String> = words::DO_TOO.iter().map(|form| (*form).to_owned()).collect();
+        for stem in words::DO {
             forms.extend(_finished(&infinitive(stem)?));
         }
-        forms.extend(extras.split_once('}').ok_or(Wrong::Source)?.0.split('"').skip(1).step_by(2).map(str::to_owned));
         Ok(forms)
     });
     FORMS.as_ref().map_err(Wrong::clone)
@@ -704,7 +685,7 @@ fn verb(word: &str) -> Result<bool> {
 }
 
 pub fn names_object(order: &str) -> Result<bool> {
-    let tables = [vocab!("_SCRAP"), vocab!("_HOW"), vocab!("_YES"), vocab!("_THUS"), vocab!("_POLITE"), vocab!("_NOS")];
+    let tables = [words::SCRAP, words::HOW, words::YES, words::THUS, words::POLITE, words::NOS];
     let forms = do_forms()?;
     for word in _telling(order)? {
         if !tables.iter().any(|table| table.contains(&word.as_str())) && !forms.contains(&word) && !verb(&word)? {
@@ -846,7 +827,7 @@ impl Patterns {
         } else {
             return Ok(Vec::new());
         };
-        let leads = vocab!("_LEADS");
+        let leads = words::LEADS;
         let skip = rest.iter().take_while(|word| leads.contains(&text::strip_of(word, ENDS))).count();
         rest.drain(..skip);
         let mut tail = rest.iter().rev();
