@@ -649,7 +649,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
             await settled(0.05)
             self.assertTrue(session.vad.active)
             report = asyncio.create_task(session.report("다 됐어요."))
-            await settled(0.2)
+            await asyncio.sleep(0.2)
             holder["during"] = session.clip_playing
             await self.listen(ws, 1.0)
             await report
@@ -831,7 +831,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
                     async with websockets.connect(f"ws://127.0.0.1:{port}/v1/operator?token=secret") as op:
                         await op.send(json.dumps({"type": "inject", "text": "오늘 날씨 어때?"}))
                         reply = json.loads(await op.recv())
-                    await settled(0.2)
+                    await asyncio.sleep(0.2)
                     task.cancel()
             finally:
                 server.close()
@@ -1132,7 +1132,7 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
             await ws.send(self.playback(True))
             await settled(0.2)
             speaking = asyncio.create_task(session.report("오늘은 맑고 영하 3도예요."))
-            await settled(0.05)
+            await asyncio.sleep(0.05)
             await ws.send(self.playback(False))
             await asyncio.sleep(voice_gateway.MUSIC_GAP_S + 0.3)
             self.assertTrue(session.clip_playing)
@@ -1273,7 +1273,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             second = asyncio.create_task(self.ask(session, "이번엔 얘기할까요?"))
             await settled(0.2)
             await ws.send(json.dumps({"type": "answer", "id": old_id, "answer": "아니요 하지 마세요"}))
-            await settled(0.3)
+            await asyncio.sleep(0.3)
             self.assertFalse(second.done(), "the answer to the ended question does not answer the new one")
             await ws.send(json.dumps({"type": "answer", "id": session.question.id, "answer": "아니요 하지 마세요"}))
             self.assertEqual(await asyncio.wait_for(second, 1.0), "아니요 하지 마세요")
@@ -1289,10 +1289,10 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             task = asyncio.create_task(self.ask(session))
             await settled(0.2)
             await ws.send(json.dumps({"type": "answer", "id": session.question.id, "answer": "다른 일 해 줘"}))
-            await settled(0.2)
+            await asyncio.sleep(0.2)
             self.assertFalse(task.done(), "a touch only ever presses a button of the question")
             await ws.send(json.dumps({"type": "answer", "id": "not-this-id", "answer": "네 하세요"}))
-            await settled(0.2)
+            await asyncio.sleep(0.2)
             self.assertFalse(task.done())
             await ws.send(json.dumps({"type": "set_mode", "mode": "idle", "reason": "orb_tap"}))
             await asyncio.wait_for(task, 1.0)
@@ -1681,9 +1681,9 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             task = asyncio.create_task(self.ask(session))
             await settled(0.2)
             speaking = asyncio.create_task(self.speak(ws, 1.5, quiet=1.5))  # his answer, a second and a half
-            await settled(0.4)
+            await asyncio.sleep(0.4)
             await ws.send(json.dumps({"type": "video", "playing": True}))  # a fifth of a second of video
-            await settled(0.2)
+            await asyncio.sleep(0.2)
             await ws.send(json.dumps({"type": "video", "playing": False}))
             self.assertEqual(await asyncio.wait_for(task, 3.0), "네, 그렇게 하세요", "a sound that short does not make his words a video's")
             await speaking
@@ -1699,7 +1699,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             task = asyncio.create_task(self.ask(session))
             await settled(0.2)
             speaking = asyncio.create_task(self.speak(ws, 1.5, quiet=1.5))
-            await settled(0.4)
+            await asyncio.sleep(0.4)
             await ws.send(json.dumps({"type": "video", "playing": True}))  # longer than a second over his words
             await asyncio.sleep(1.3)
             await ws.send(json.dumps({"type": "video", "playing": False}))
@@ -1934,7 +1934,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             await ws.send(json.dumps({"type": "video", "playing": True}))
             await settled(0.1)
             task = asyncio.create_task(self.ask(session))
-            await settled(0.2)
+            await asyncio.sleep(0.2)
             speaking = asyncio.create_task(self.speak(ws, 1.4))  # "네 그렇게 하겠습니다", then quiet
             await asyncio.sleep(1.75)  # a moment after his last word, before the segment closes
             await ws.send(json.dumps({"type": "video", "playing": False}))  # the video ends: no gap follows a video
@@ -1959,7 +1959,7 @@ class QuestionTest(GatewayCase, unittest.TestCase):
                 await ws.send(json.dumps({"type": "video", "playing": True}))
                 await settled(0.1)
                 task = asyncio.create_task(self.ask(session))
-                await settled(0.2)
+                await asyncio.sleep(0.2)
                 speaking = asyncio.create_task(self.speak(ws, seconds))
                 await asyncio.sleep(until)  # a moment after his last word, before the segment closes
                 await ws.send(json.dumps({"type": "video", "playing": False}))
@@ -2107,13 +2107,13 @@ class CarTest(GatewayCase, unittest.TestCase):
                 while not session.clip_playing:
                     await settled(0.02)
                 await ws.send(json.dumps({"type": "set_mode", "mode": "tap", "reason": "orb_hold"}))
-                await settled(0.2)
+                await asyncio.sleep(0.2)
                 if not known:
                     self.assertTrue(session.clip_playing)
                     await ws.send(json.dumps({"type": "aecho", "aecho": True, "mic": "bt_sco", "output": "bt_sco", "car": True}))
                     await settled(0.2)
                 with mock.patch.object(session, "send_audio", side_effect=lambda pcm: heard.append(known) or asyncio.sleep(0)):
-                    await settled(0.6)
+                    await asyncio.sleep(0.6)
                     await ws.send(json.dumps({"type": "release"}))
                     await answer
 
@@ -2233,7 +2233,7 @@ class EchoRuleTest(GatewayCase, unittest.TestCase):
             session.assistant_last_voice = -math.inf
             session._voiced_since = session._voiced_at = session.deps.clock()
             session.enqueue_segment(tone(1.0))
-            await settled(0.3)
+            await asyncio.sleep(0.3)
             session.assistant_last_voice = session.deps.clock()
             await asyncio.sleep(2.5)
             self.assertEqual(heard, ["네 좋아요"], "words he finished before she replied are his, however long recognition took")

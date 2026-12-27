@@ -278,7 +278,7 @@ class DroppedPhoneTest(FaultCase):
         phone = await self.phone()
         await phone.send(type="say", text="몇 시야?")
         await self.until(phone.said)
-        await settled(0.2)
+        await asyncio.sleep(0.2)
         await phone.drop()
         await asyncio.sleep(1.5)
         self.assertEqual(Haru.open_now, 0, "a conversation nobody can hear stays open on the speech model for good")
@@ -347,7 +347,7 @@ class DroppedPhoneTest(FaultCase):
             await phone.send(type="say", text="몇 시야?")
             await self.until(phone.said)
             await phone.drop()
-            await settled(0.6)
+            await asyncio.sleep(0.6)
             back = await self.phone()
             await settled(0.4)
         self.assertEqual(back.said(), [])
@@ -373,7 +373,7 @@ class SpeakingTest(FaultCase):
         phone = await self.phone()
         await phone.send(type="say", text="오늘 날씨 어때?")
         await self.until(phone.said)
-        await settled(0.3)
+        await asyncio.sleep(0.3)
         await phone.send(type="say", text="오늘 날씨 어때?")
         await self.until(lambda: len(phone.said()) > 1)
         self.assertEqual(phone.said()[1], phone.said()[0])
@@ -387,7 +387,7 @@ class SpeakingTest(FaultCase):
             self.heard = [heard]
             telling = asyncio.create_task(session.report(text))
             await self.until(lambda: session.clip_playing)
-            await settled(0.45)
+            await asyncio.sleep(0.45)
             await phone.sound(np.concatenate([tone(1.0, 0.3), np.zeros(SAMPLE_RATE, np.float32)]))
             await asyncio.wait_for(telling, 5)
             self.assertEqual(phone.voice_s > 1.7, whole, (heard, phone.voice_s))
@@ -416,7 +416,7 @@ class SpeakingTest(FaultCase):
             await session.hold_haru()
             session.busy_actions += 1
             await session.act("어 그래 그거")
-            await settled(0.05)
+            await asyncio.sleep(0.05)  # guard: fixed-wait: the moment while it still sounds
             self.assertTrue(session.clip_playing)
             self.assertTrue(session.quiet, "two voices at once")
             self.assertIs(session.haru, first, "the conversation is muted while the clip plays, not closed")
@@ -887,7 +887,7 @@ class OneSessionTest(FaultCase):
             self.assertIs(session.haru, first)
             telling = asyncio.create_task(session.report("결과는 세 개예요."))
             await self.until(lambda: session.clip_playing)
-            await settled(0.05)
+            await asyncio.sleep(0.05)
             during = len(phone.loud)
             while session.clip_playing:
                 self.assertEqual(self.haru_heard(phone, during), 0, "Haru is not heard while the clip plays")
@@ -908,7 +908,7 @@ class OneSessionTest(FaultCase):
             talking = session.haru.index
             telling = asyncio.create_task(session.report("결과는 세 개예요."))
             await self.until(lambda: session.clip_playing)
-            await settled(0.1)
+            await asyncio.sleep(0.1)
             during = len(phone.loud)
             while session.clip_playing:
                 self.assertEqual(self.haru_heard(phone, during), 0, "the phone hears the clip alone")
@@ -1305,7 +1305,7 @@ class OneSessionTest(FaultCase):
             self.assertIsNone(session.haru, "the conversation is still opening")
             await session.music_requested()
             await self.until(lambda: session.haru is not None)
-            await settled(0.05)
+            await asyncio.sleep(0.05)  # guard: fixed-wait: the moment while it still sounds
             self.assertTrue(session.music_playing)
             self.assertTrue(session.held, "the song started before the conversation was open: it must not be answered")
             self.assertTrue(session.quiet)
@@ -1594,7 +1594,7 @@ class OneSessionTest(FaultCase):
             telling = asyncio.create_task(session.report(TWO_PIECES))
             clip_packets = lambda: sum(1 for peak in phone.loud if 0 < peak <= self.HARU_PEAK / 2)  # the clip's, not Haru's
             await self.until(lambda: clip_packets() >= 3)  # the first piece, three packets, has been heard
-            await settled(0.5)  # in the gap
+            await asyncio.sleep(0.5)  # in the gap  # guard: fixed-wait: the moment while it still sounds
             self.assertTrue(session.clip_playing, "the report is not over: its second piece is still being made")
             await self.until(lambda: clip_packets() >= 6)  # the second piece has begun
             shown = [event["state"] for event in phone.events if event["type"] == "state"]
@@ -2279,7 +2279,7 @@ class DecisionTest(FaultCase):
         await session.report("첫 번째는 커피, 두 번째는 차예요.")
         self.clip_s = 0.8
         telling = asyncio.create_task(self.actions.announce_dev("fold", self.devloop.task))
-        await settled(0.05)
+        await asyncio.sleep(0.05)
         self.mind(template="approve", action={"target": "dev"}, say="네.")
         await self.says(session, "첫 번째 걸로 해")
         await telling

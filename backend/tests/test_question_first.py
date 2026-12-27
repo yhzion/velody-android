@@ -173,7 +173,7 @@ class QuestionFirstTest(FaultCase):
             await asyncio.sleep(0.8)
             await self.press(phone, actions.YES["answer"])
             await self.until(lambda: put(FINAL) in self.up(phone))
-            await settled(0.2)
+            await asyncio.sleep(0.2)
             await self.press(phone, actions.YES["answer"])
             await asyncio.sleep(0.8)
             self.assertEqual((self.done, session.question.text), ([ORDER], put(FINAL)))
