@@ -309,8 +309,8 @@ class Session:
         self.keep_question()
 
     @staticmethod
-    async def _pass_on(link, msg: dict):
-        """A phone that has gone without a word holds nobody up: its line is cut, and it gets everything when it is back."""
+    async def _pass_on(link, msg: dict) -> bool:
+        """A phone that has gone without a word holds nobody up: its line is cut, and it gets everything when it is back. Returns whether the line has taken it."""
         try:
             async with asyncio.timeout(LINE_S):
                 await link.send(json.dumps(msg, ensure_ascii=False))
@@ -318,6 +318,9 @@ class Session:
             link.transport.abort()
         except ConnectionClosed:
             pass
+        else:
+            return True
+        return False
 
     async def tell(self, msg: dict):
         """To the gateway."""
