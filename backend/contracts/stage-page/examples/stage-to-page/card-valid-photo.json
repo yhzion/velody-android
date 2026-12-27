@@ -1,0 +1,20 @@
+{
+  "type": "card",
+  "age": 1.5,
+  "asked": false,
+  "form": {
+    "form": "photo",
+    "photos": [
+      {
+        "key": "made-up.jpg",
+        "of": "Made up thing"
+      }
+    ],
+    "text": "Made up text.",
+    "title": "Made Up Title"
+  },
+  "id": "s-1",
+  "kind": "thing",
+  "life": 10,
+  "pending": false
+}

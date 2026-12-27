@@ -137,6 +137,7 @@ class Question:
 
 
 QUESTION_TTL_S = 180.0  # a question nobody answers expires quietly
+APPROVES_AFTER_S = 1.0  # sooner after a question than this nobody has seen it: the word was meant for the one before
 BARE_STOPS = ("그만", "그만해", "그만해요", "그만하세요", "그만해줘", "대화종료")  # to a waiting question: no, and stop
 STOPPED = ("네, 하지 않을게요.", "네, 그만둘게요.")  # what he had asked for and has taken back
 STOP_WHAT = "앞에 하신 말씀은 아직 하지 않았어요. 그만둘까요, 그대로 할까요?"
@@ -1974,10 +1975,11 @@ class PhoneSession:
 
     def approved_aloud(self, text: str, began: float | None) -> bool:
         """Whether ``text``, heard after the waiting question was asked and over no other sound, presses its first button:
-        it is ``consent.APPROVAL``, nobody else is there to have said it, and it is not her reading it out."""
+        it is ``consent.APPROVAL``, nobody else is there to have said it, it is not her saying it, and the question has
+        stood there long enough to be the one he means."""
         question = self.question
-        return (question.by_word and began is not None and consent.approves_aloud(text) and not self.has_guests()
-                and not (consent.quotes_approval(question.text) and self.velody_spoke_around(began)))
+        return (question.by_word and began is not None and began - question.posted_at >= APPROVES_AFTER_S and consent.approves_aloud(text) and not self.has_guests()
+                and not (consent.quotes_approval(f"{question.text} {self.assistant_text} {self.said}") and self.velody_spoke_around(began)))
 
     async def on_user_text(self, text: str, touched: bool = False, began: float | None = None,
                            over_sound: bool = False, typed: bool = False) -> None:

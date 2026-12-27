@@ -1,0 +1,284 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "page-app: page-to-app",
+  "$defs": {
+    "answer": {
+      "type": "object",
+      "required": [
+        "type",
+        "answer",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "answer"
+        },
+        "answer": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "broadcast": {
+      "type": "object",
+      "required": [
+        "type",
+        "enabled",
+        "watching"
+      ],
+      "properties": {
+        "type": {
+          "const": "broadcast"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "watching": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "browsing": {
+      "type": "object",
+      "required": [
+        "type",
+        "open"
+      ],
+      "properties": {
+        "type": {
+          "const": "browsing"
+        },
+        "open": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "hold": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "hold"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
+    "ink": {
+      "type": "object",
+      "required": [
+        "type",
+        "color"
+      ],
+      "properties": {
+        "type": {
+          "const": "ink"
+        },
+        "color": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "music": {
+      "type": "object",
+      "required": [
+        "type",
+        "action"
+      ],
+      "properties": {
+        "type": {
+          "const": "music"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "next",
+            "pause",
+            "previous",
+            "repeat_one",
+            "resume",
+            "shuffle",
+            "stop"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "onair": {
+      "type": "object",
+      "required": [
+        "type",
+        "on"
+      ],
+      "properties": {
+        "type": {
+          "const": "onair"
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ready": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "ready"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
+    "say": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "say"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "selectTrack": {
+      "type": "object",
+      "required": [
+        "type",
+        "current",
+        "entry"
+      ],
+      "properties": {
+        "type": {
+          "const": "selectTrack"
+        },
+        "current": {
+          "type": "integer"
+        },
+        "entry": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "sing": {
+      "type": "object",
+      "required": [
+        "type",
+        "on"
+      ],
+      "properties": {
+        "type": {
+          "const": "sing"
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "standby": {
+      "type": "object",
+      "required": [
+        "type",
+        "idle"
+      ],
+      "properties": {
+        "type": {
+          "const": "standby"
+        },
+        "idle": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "tap": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "tap"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
+    "video": {
+      "type": "object",
+      "required": [
+        "type",
+        "playing"
+      ],
+      "properties": {
+        "type": {
+          "const": "video"
+        },
+        "playing": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/answer"
+    },
+    {
+      "$ref": "#/$defs/broadcast"
+    },
+    {
+      "$ref": "#/$defs/browsing"
+    },
+    {
+      "$ref": "#/$defs/hold"
+    },
+    {
+      "$ref": "#/$defs/ink"
+    },
+    {
+      "$ref": "#/$defs/music"
+    },
+    {
+      "$ref": "#/$defs/onair"
+    },
+    {
+      "$ref": "#/$defs/ready"
+    },
+    {
+      "$ref": "#/$defs/say"
+    },
+    {
+      "$ref": "#/$defs/selectTrack"
+    },
+    {
+      "$ref": "#/$defs/sing"
+    },
+    {
+      "$ref": "#/$defs/standby"
+    },
+    {
+      "$ref": "#/$defs/tap"
+    },
+    {
+      "$ref": "#/$defs/video"
+    }
+  ],
+  "unevaluatedProperties": false
+}

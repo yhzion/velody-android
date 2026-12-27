@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 import wave
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -164,7 +165,7 @@ class FaultSetting:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         for module, name, value in ((actions, "STATE_FILE", Path(self.tmp.name) / "state.json"), (actions, "TOUCH_S", 0.0), (answer, "WAIT_S", 5.0),
-                                    (voice_gateway, "MERGE_GAP_S", 0.1)):
+                                    (voice_gateway, "MERGE_GAP_S", 0.1), (actions, "datetime", SimpleNamespace(now=lambda: datetime(2026, 12, 27, 14)))):  # by night news makes no sound
             patch = mock.patch.object(module, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -235,13 +236,13 @@ class DroppedPhoneTest(FaultCase):
         phone = await self.phone()
         session = self.session()
         with mock.patch.object(session, "send_json", mock.AsyncMock(return_value=False)):
-            await self.actions.send(session, protocol.msg("music", action="resume"))
+            await self.actions.send(session, protocol.msg("music", action="resume", track=None, tracks=[]))
         await phone.send(type="set_mode", mode="tap", reason="orb_hold")
         await self.until(lambda: session.mode == "tap")
         self.assertEqual(session.mode, "tap")
         await phone.drop()
         back = await self.phone()
-        await self.actions.send(self.session(), protocol.msg("music", action="pause"))
+        await self.actions.send(self.session(), protocol.msg("music", action="pause", track=None, tracks=[]))
         await self.until(lambda: any(m.get("action") == "pause" for m in back.events))
         self.assertEqual([m["action"] for m in back.events if m["type"] == "music"], ["pause"])
 
@@ -294,7 +295,7 @@ class DroppedPhoneTest(FaultCase):
         self.actions.music = Slow()
         self.mind(template="approve", action={"target": "pending"})
         phone = await self.phone()
-        tracks = [{"id": f"vid{i}", "title": f"곡{i}"} for i in range(3)]
+        tracks = [{"id": f"vid{i}", "title": f"곡{i}", "artist": "가", "duration_ms": 1000, "url": f"http://x/vid{i}.mp3"} for i in range(3)]
         self.actions.offer(self.session(), "action", question="틀까요?", buttons=[], tracks=tracks, again=answer.Question("틀까요?", [], []),
                            run=lambda phone: self.actions.play(phone, tracks, "겨울"))
         await self.session().unheard("응 틀어줘")
@@ -314,7 +315,9 @@ class DroppedPhoneTest(FaultCase):
         session = self.session()
         session.ws = SimpleNamespace(send=mock.AsyncMock(side_effect=ConnectionClosedError(None, None)))
         for name in ("vid1", "vid2"):
-            await self.actions.send(session, protocol.msg("music", action="queue", track={"id": name}, tracks=[{"id": name}]))
+            await self.actions.send(session, protocol.msg("music", action="queue",
+                                                          track={"id": name, "artist": "가", "title": "나", "duration_ms": 1000, "url": "http://x/a.mp3"},
+                                                          tracks=[{"id": name, "artist": "가", "title": "나", "duration_ms": 1000}]))
         self.assertFalse(session.closed)
         await phone.drop()
         back = await self.phone()
@@ -2161,6 +2164,7 @@ class DecisionTest(FaultCase):
         asked = [e["text"] for e in phone.events if e["type"] == "question" and "text" in e][-1]
         self.assertIn("“벨로디, 승인”", asked)
         self.assertIn(actions.APPLY["label"], asked)
+        session.question.posted_at -= 2.0  # it has stood there for a while
         await self.says(session, "벨로디, 승인")
         await self.until(lambda: self.devloop.decisions)
         self.assertEqual(self.devloop.decisions, [("approve", "t1")])
@@ -2191,6 +2195,7 @@ class DecisionTest(FaultCase):
         for may_be in (over_music, typed, begun_before_the_question, among_guests, without_her_name):
             await self.until(lambda: session.question is not None)
             await self.read_out(session)
+            session.question.posted_at -= 2.0  # else it would be too early for any of them
             await may_be()
             await self.until(lambda: session.busy_actions == 0)
             await asyncio.sleep(0.1)
@@ -2200,11 +2205,38 @@ class DecisionTest(FaultCase):
         await self.until(lambda: self.devloop.decisions)
         self.assertEqual(self.devloop.decisions, [("approve", "t1")])
 
+    async def test_the_word_presses_no_question_that_has_only_just_come(self):
+        """What he says then was meant for the one before it."""
+        phone, session = await self.announced()
+        await self.read_out(session)
+        await session.on_user_text("벨로디, 승인", began=session.question.posted_at + 0.4)
+        await self.until(lambda: session.busy_actions == 0)
+        await asyncio.sleep(0.1)
+        self.assertEqual(self.devloop.decisions, [])
+        await self.until(lambda: session.question is not None)
+        await session.on_user_text("벨로디, 승인", began=session.question.posted_at + 1.1)
+        await self.until(lambda: self.devloop.decisions)
+        self.assertEqual(self.devloop.decisions, [("approve", "t1")])
+
+    async def test_her_own_voice_saying_the_words_of_something_else_presses_nothing(self):
+        phone = await self.phone()
+        session = self.session()
+        asking = asyncio.create_task(session.ask("이대로 보낼까요?", [actions.YES, actions.NO], by_word=True))
+        await self.until(lambda: session.question is not None)
+        session.question.posted_at -= 2.0
+        now = session.deps.clock()
+        session.said = "이제 “벨로디, 승인”이라고 말해도 돼요."
+        session._voice_marks.append(now)
+        await session.on_user_text("벨로디, 승인", began=now)
+        self.assertNotIsInstance(await asyncio.wait_for(asking, 2.0), protocol.Pressed)
+        await phone.drop()
+
     async def test_her_own_voice_reading_the_words_presses_nothing(self):
         phone = await self.phone()
         session = self.session()
         asking = asyncio.create_task(session.ask("“벨로디, 승인”이라고 적힌 글을 보낼까요?", [actions.YES, actions.NO], by_word=True))
         await self.until(lambda: session.question is not None)
+        session.question.posted_at -= 2.0
         now = session.deps.clock()
         session._voice_marks.append(now)
         await session.on_user_text("벨로디, 승인", began=now)

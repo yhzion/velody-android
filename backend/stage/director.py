@@ -47,7 +47,7 @@ import song_concept
 from common import DATA, DEFAULT_MODEL, MATERIALS, PORT, RECORDINGS, SONGS, TILES, TOKEN_FILE, WEB
 from cues import FULL, TAG, attr, box, into, outline, share, spot, with_attr
 from streams import AHEAD, Answer, is_look
-from phrases import IN_3D
+from phrases import in_3d
 
 log = logging.getLogger("director")
 TOGETHER_S = 8  # requests this close together are answered side by side
@@ -841,14 +841,14 @@ def present() -> list[Session]:
 
 
 async def produce(ask: str, hello: dict) -> Answer | None:
-    if IN_3D.search(ask):  # making a thing takes a good part of a card: only when he asks for it
+    if in_3d(ask):  # making a thing takes a good part of a card: only when he asks for it
         return None
     from lookup import look_up
     s = next((s for s in present() if s.hello is hello and s.watched()), None)
     if not s:
         return None
-    data = await asyncio.to_thread(look_up, ask, screen_model(), s.data, s.location, s.said)
-    if data.get("song") or prompts.the_map(data):  # where he is, is true only at the moment he asks
+    data = await asyncio.to_thread(look_up, ask, screen_model(), s.data, s.location, s.said, ahead=True)
+    if data.get("song") or "map" in data or prompts.the_map(data):  # where he is, is true only at the moment he asks
         return None
     s.n += 1
     a = Answer(f"p{s.n}", screen_model(), ask, data, hello, past=s.past, rank=AHEAD)

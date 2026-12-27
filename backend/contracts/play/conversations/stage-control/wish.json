@@ -1,0 +1,10 @@
+{"guards": "A wish is answered under its own id, on every line the gateway opens anew.", "line": "stage-control",
+ "messages": {"wish": {"type": "wish", "id": "w1-${run}", "device": "C ${run} 폰", "wish": {"letters": "larger"}}},
+ "steps": [
+  {"send": "wish"},
+  {"expect": {"type": "facts", "id": "w1-${run}"}},
+  {"drop": true},
+  {"return": true},
+  {"send": "wish", "with": {"id": "w2-${run}"}},
+  {"expect": {"type": "facts", "id": "w2-${run}"}}
+ ]}

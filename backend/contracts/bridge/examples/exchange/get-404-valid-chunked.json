@@ -1,0 +1,20 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/nothing",
+    "headers": {
+      "Host": "velody.local:8120"
+    }
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "Content-Type": "application/json",
+      "Transfer-Encoding": "chunked"
+    },
+    "body": {
+      "ok": false,
+      "error": "no such thing"
+    }
+  }
+}

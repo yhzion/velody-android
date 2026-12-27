@@ -149,6 +149,22 @@ class MapScreenTest(SessionCase):
         with mock.patch.dict(director.SESSIONS, {"fold": s}, clear=True), mock.patch.object(lookup, "look_up", return_value=SHOWN):
             self.assertIsNone(asyncio.run(director.produce("내 위치가 어디야?", HELLO)))
 
+    def test_no_map_is_fetched_for_a_question_that_is_only_guessed(self) -> None:
+        """2026-12-27: 24 tiles around the phone were asked of a stranger's server for a guess, and thrown away."""
+        s, painted = self.session(Page()), []
+        s.location = {"lat": 37.5, "lon": 127.0}
+
+        def paint(*where) -> str:
+            painted.append(where)
+            return MAP["key"]
+        with mock.patch.dict(director.SESSIONS, {"fold": s}, clear=True), mock.patch.object(maps, "paint", paint), \
+                mock.patch.object(lookup, "_warm", lambda location: None), mock.patch.object(lookup, "place_name", lambda *where: "서울"), \
+                mock.patch.object(lookup.models, "stream_model", lambda model, system, user, on_text, stop, most: on_text('{"map": ""}')):
+            self.assertIsNone(asyncio.run(director.produce("내 위치가 어디야?", HELLO)))
+            self.assertEqual(painted, [])
+            self.assertTrue(lookup.look_up("내 위치가 어디야?", "some/model", None, s.location)["map"], "asked, it is there")
+            self.assertEqual(len(painted), 1)
+
     def test_it_is_on_the_screen_before_the_first_word(self) -> None:
         async def speak(who):
             if who.id.endswith("-open"):

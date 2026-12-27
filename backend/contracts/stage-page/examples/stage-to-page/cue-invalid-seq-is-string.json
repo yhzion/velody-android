@@ -1,0 +1,6 @@
+{
+  "type": "cue",
+  "seq": "1",
+  "stream": "answer-1",
+  "xml": "<cue id=\"x\">Made up.</cue>"
+}

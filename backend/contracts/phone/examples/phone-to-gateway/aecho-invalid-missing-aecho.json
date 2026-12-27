@@ -1,0 +1,6 @@
+{
+  "type": "aecho",
+  "mic": "builtin_mic",
+  "output": "bt_a2dp",
+  "car": true
+}

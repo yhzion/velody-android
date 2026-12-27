@@ -1,0 +1,757 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "stage-control: stage-to-gateway",
+  "$defs": {
+    "facts": {
+      "type": "object",
+      "required": [
+        "type",
+        "data",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "facts"
+        },
+        "data": {
+          "type": "object"
+        },
+        "empty": {
+          "type": "boolean",
+          "description": "Absent in the dance and wish replies sent directly by control_link (director.py:1011, 1017); StageLink._read then treats empty as falsy and settles with data."
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "lesson": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "lesson"
+        },
+        "began": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent in this shape: a begun lecture is dropped unfinished. Absent in this shape: a kept lecture is not found. Absent in this shape: he has answered a question of the lecture. Absent in this shape: the lecture cannot be prepared. Absent in this shape: the lecture is ready. Absent in this shape: the preparation moves on. Absent in this shape: there is no open page to ask the lecture on."
+        },
+        "cannot": {
+          "type": "string",
+          "description": "Absent in this shape: a begun lecture is dropped unfinished. Absent in this shape: a kept lecture is not found. Absent in this shape: he has answered a question of the lecture. Absent in this shape: the board of the lecture goes up. Absent in this shape: the lecture is ready. Absent in this shape: the preparation moves on. Absent in this shape: there is no open page to ask the lecture on."
+        },
+        "dropped": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent in this shape: a kept lecture is not found. Absent in this shape: he has answered a question of the lecture. Absent in this shape: the board of the lecture goes up. Absent in this shape: the lecture cannot be prepared. Absent in this shape: the lecture is ready. Absent in this shape: the preparation moves on. Absent in this shape: there is no open page to ask the lecture on."
+        },
+        "failed": {
+          "type": "string",
+          "description": "Absent in this shape: a begun lecture is dropped unfinished. Absent in this shape: a kept lecture is not found. Absent in this shape: he has answered a question of the lecture. Absent in this shape: the board of the lecture goes up. Absent in this shape: the lecture cannot be prepared. Absent in this shape: the lecture is ready. Absent in this shape: the preparation moves on."
+        },
+        "gone": {
+          "type": "string",
+          "description": "Absent in this shape: a begun lecture is dropped unfinished. Absent in this shape: he has answered a question of the lecture. Absent in this shape: the board of the lecture goes up. Absent in this shape: the lecture cannot be prepared. Absent in this shape: the lecture is ready. Absent in this shape: the preparation moves on. Absent in this shape: there is no open page to ask the lecture on."
+        },
+        "heard": {
+          "type": "integer",
+          "description": "Absent in this shape: a begun lecture is dropped unfinished. Absent in this shape: a kept lecture is not found. Absent in this shape: the board of the lecture goes up. Absent in this shape: the lecture cannot be prepared. Absent in this shape: the lecture is ready. Absent in this shape: the preparation moves on. Absent in this shape: there is no open page to ask the lecture on."
+        },
+        "id": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string",
+          "description": "Absent in this shape: a begun lecture is dropped unfinished. Absent in this shape: a kept lecture is not found. Absent in this shape: he has answered a question of the lecture. Absent in this shape: the board of the lecture goes up. Absent in this shape: the lecture cannot be prepared. Absent in this shape: the preparation moves on. Absent in this shape: there is no open page to ask the lecture on."
+        },
+        "news": {
+          "type": "string",
+          "enum": [
+            "checking",
+            "mending",
+            "writing"
+          ],
+          "description": "Absent in this shape: a begun lecture is dropped unfinished. Absent in this shape: a kept lecture is not found. Absent in this shape: he has answered a question of the lecture. Absent in this shape: the board of the lecture goes up. Absent in this shape: the lecture cannot be prepared. Absent in this shape: the lecture is ready. Absent in this shape: there is no open page to ask the lecture on."
+        },
+        "say": {
+          "type": "string",
+          "description": "Absent in this shape: a begun lecture is dropped unfinished. Absent in this shape: a kept lecture is not found. Absent in this shape: he has answered a question of the lecture. Absent in this shape: the board of the lecture goes up. Absent in this shape: the lecture cannot be prepared. Absent in this shape: the lecture is ready. Absent in this shape: there is no open page to ask the lecture on."
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "n",
+              "say"
+            ],
+            "properties": {
+              "ask": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Absent in this shape: he has answered a question of the lecture. Absent when the step has no question; Teaching.play then does not ask a question for the step."
+              },
+              "n": {
+                "type": "integer"
+              },
+              "say": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "description": "Absent in this shape: a begun lecture is dropped unfinished. Absent in this shape: a kept lecture is not found. Absent in this shape: the board of the lecture goes up. Absent in this shape: the lecture cannot be prepared. Absent in this shape: the preparation moves on. Absent in this shape: there is no open page to ask the lecture on."
+        },
+        "title": {
+          "type": "string",
+          "description": "Absent in this shape: a begun lecture is dropped unfinished. Absent in this shape: a kept lecture is not found. Absent in this shape: he has answered a question of the lecture. Absent in this shape: the board of the lecture goes up. Absent in this shape: the lecture cannot be prepared. Absent in this shape: the preparation moves on. Absent in this shape: there is no open page to ask the lecture on."
+        },
+        "verdict": {
+          "type": "string",
+          "enum": [
+            "else",
+            "right",
+            "wrong"
+          ],
+          "description": "Absent in this shape: a begun lecture is dropped unfinished. Absent in this shape: a kept lecture is not found. Absent in this shape: the board of the lecture goes up. Absent in this shape: the lecture cannot be prepared. Absent in this shape: the lecture is ready. Absent in this shape: the preparation moves on. Absent in this shape: there is no open page to ask the lecture on."
+        },
+        "watched": {
+          "type": "boolean",
+          "description": "Absent in this shape: a begun lecture is dropped unfinished. Absent in this shape: a kept lecture is not found. Absent in this shape: he has answered a question of the lecture. Absent in this shape: the board of the lecture goes up. Absent in this shape: the lecture cannot be prepared. Absent in this shape: the preparation moves on. Absent in this shape: there is no open page to ask the lecture on."
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "type",
+            "began",
+            "id"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "cannot",
+            "id"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "dropped",
+            "id"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "failed",
+            "id"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "gone",
+            "id"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "heard",
+            "id",
+            "steps",
+            "verdict"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "id",
+            "key",
+            "steps",
+            "title",
+            "watched"
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "id",
+            "news",
+            "say"
+          ]
+        }
+      ],
+      "if": {
+        "required": [
+          "type",
+          "began",
+          "id"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "required": [
+          "type",
+          "began",
+          "id"
+        ],
+        "properties": {
+          "type": {
+            "const": "lesson"
+          },
+          "began": {
+            "type": "boolean",
+            "const": true
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "else": {
+        "if": {
+          "required": [
+            "type",
+            "cannot",
+            "id"
+          ]
+        },
+        "then": {
+          "type": "object",
+          "required": [
+            "type",
+            "cannot",
+            "id"
+          ],
+          "properties": {
+            "type": {
+              "const": "lesson"
+            },
+            "cannot": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "else": {
+          "if": {
+            "required": [
+              "type",
+              "dropped",
+              "id"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "required": [
+              "type",
+              "dropped",
+              "id"
+            ],
+            "properties": {
+              "type": {
+                "const": "lesson"
+              },
+              "dropped": {
+                "type": "boolean",
+                "const": true
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "else": {
+            "if": {
+              "required": [
+                "type",
+                "failed",
+                "id"
+              ]
+            },
+            "then": {
+              "type": "object",
+              "required": [
+                "type",
+                "failed",
+                "id"
+              ],
+              "properties": {
+                "type": {
+                  "const": "lesson"
+                },
+                "failed": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "else": {
+              "if": {
+                "required": [
+                  "type",
+                  "gone",
+                  "id"
+                ]
+              },
+              "then": {
+                "type": "object",
+                "required": [
+                  "type",
+                  "gone",
+                  "id"
+                ],
+                "properties": {
+                  "type": {
+                    "const": "lesson"
+                  },
+                  "gone": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "else": {
+                "if": {
+                  "required": [
+                    "type",
+                    "heard",
+                    "id",
+                    "steps",
+                    "verdict"
+                  ]
+                },
+                "then": {
+                  "type": "object",
+                  "required": [
+                    "type",
+                    "heard",
+                    "id",
+                    "steps",
+                    "verdict"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "lesson"
+                    },
+                    "heard": {
+                      "type": "integer"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "steps": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "n",
+                          "say"
+                        ],
+                        "properties": {
+                          "n": {
+                            "type": "integer"
+                          },
+                          "say": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "verdict": {
+                      "type": "string",
+                      "enum": [
+                        "else",
+                        "right",
+                        "wrong"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "else": {
+                  "if": {
+                    "required": [
+                      "type",
+                      "id",
+                      "key",
+                      "steps",
+                      "title",
+                      "watched"
+                    ]
+                  },
+                  "then": {
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "id",
+                      "key",
+                      "steps",
+                      "title",
+                      "watched"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "lesson"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "key": {
+                        "type": "string"
+                      },
+                      "steps": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "n",
+                            "say"
+                          ],
+                          "properties": {
+                            "ask": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              },
+                              "description": "Absent when the step has no question; Teaching.play then does not ask a question for the step."
+                            },
+                            "n": {
+                              "type": "integer"
+                            },
+                            "say": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "watched": {
+                        "type": "boolean"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "else": {
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "id",
+                      "news",
+                      "say"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "lesson"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "news": {
+                        "type": "string",
+                        "enum": [
+                          "checking",
+                          "mending",
+                          "writing"
+                        ]
+                      },
+                      "say": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "next": {
+      "type": "object",
+      "required": [
+        "type",
+        "asks",
+        "device"
+      ],
+      "properties": {
+        "type": {
+          "const": "next"
+        },
+        "asks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "device": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "sing": {
+      "type": "object",
+      "required": [
+        "type",
+        "device",
+        "track_id"
+      ],
+      "properties": {
+        "type": {
+          "const": "sing"
+        },
+        "calls": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Absent when the sender only invites him to sing without a sing-along moment (performance.py:380); the stored message is ignored because its empty track_id does not match the playing song."
+        },
+        "device": {
+          "type": "string"
+        },
+        "from": {
+          "type": "number",
+          "description": "Absent when the sender only invites him to sing without a sing-along moment (performance.py:380); the stored message is ignored because its empty track_id does not match the playing song."
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Absent when the sender only invites him to sing without a sing-along moment (performance.py:380); the stored message is ignored because its empty track_id does not match the playing song."
+        },
+        "till": {
+          "type": "number",
+          "description": "Absent when the sender only invites him to sing without a sing-along moment (performance.py:380); the stored message is ignored because its empty track_id does not match the playing song."
+        },
+        "track_id": {
+          "type": "string"
+        },
+        "words": {
+          "type": "string",
+          "description": "Absent when the sender only invites him to sing without a sing-along moment (performance.py:380); the stored message is ignored because its empty track_id does not match the playing song."
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "track_id": {
+                "not": {
+                  "enum": [
+                    ""
+                  ]
+                }
+              }
+            },
+            "required": [
+              "track_id"
+            ]
+          },
+          "then": {
+            "required": [
+              "from",
+              "till",
+              "words",
+              "lines",
+              "calls"
+            ]
+          }
+        }
+      ]
+    },
+    "song": {
+      "type": "object",
+      "required": [
+        "type",
+        "device",
+        "track"
+      ],
+      "properties": {
+        "type": {
+          "const": "song"
+        },
+        "device": {
+          "type": "string"
+        },
+        "track": {
+          "type": [
+            "null",
+            "object"
+          ],
+          "required": [
+            "artist",
+            "duration_ms",
+            "id",
+            "lyrics",
+            "path",
+            "title",
+            "url"
+          ],
+          "properties": {
+            "artist": {
+              "type": "string"
+            },
+            "duration_ms": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "string"
+            },
+            "lyrics": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "t_ms",
+                  "text"
+                ],
+                "properties": {
+                  "t_ms": {
+                    "type": "integer"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "path": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "steer": {
+      "type": "object",
+      "required": [
+        "type",
+        "do",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "steer"
+        },
+        "do": {
+          "type": "string",
+          "enum": [
+            "back",
+            "next",
+            "pause"
+          ]
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "support": {
+      "type": "object",
+      "required": [
+        "type",
+        "device",
+        "do",
+        "value"
+      ],
+      "properties": {
+        "type": {
+          "const": "support"
+        },
+        "device": {
+          "type": "string"
+        },
+        "do": {
+          "type": "string",
+          "enum": [
+            "ask",
+            "card_away",
+            "card_read",
+            "dev_apart",
+            "dev_ask",
+            "dev_drop",
+            "dev_join",
+            "dev_list",
+            "dev_next",
+            "hint",
+            "leave",
+            "off",
+            "on",
+            "repair",
+            "situation",
+            "summary"
+          ]
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/facts"
+    },
+    {
+      "$ref": "#/$defs/lesson"
+    },
+    {
+      "$ref": "#/$defs/next"
+    },
+    {
+      "$ref": "#/$defs/sing"
+    },
+    {
+      "$ref": "#/$defs/song"
+    },
+    {
+      "$ref": "#/$defs/steer"
+    },
+    {
+      "$ref": "#/$defs/support"
+    }
+  ],
+  "unevaluatedProperties": false
+}

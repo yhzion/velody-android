@@ -380,6 +380,8 @@ class Table:
                 self.live.pop(str(msg.get("id")), None)
             elif (held := self.live.get(str(msg.get("id")))) is not None:
                 self.live[held[0]["id"]] = ({**held[0], "life": None}, held[1])
+            if do in ("away", "read"):  # the gateway lays some of them again after a restart, but none he is done with
+                await self.session.tell({"type": "support", "device": self.session.device, "do": f"card_{do}", "value": str(msg.get("id"))})
             if do in ("kept", "away", "read"):
                 await asyncio.to_thread(store().outcome, str(msg.get("id")), do)
         elif msg["type"] == "support":

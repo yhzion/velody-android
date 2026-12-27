@@ -1,0 +1,398 @@
+// Check contract examples against their schemas. Mode: examples.
+use jsonschema::{error::ValidationErrorKind, validator_for, Validator};
+use serde_json::{Map, Value};
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+const URI: &str = "https://json-schema.org/draft/2020-12/schema";
+type Row = (&'static str, String, Vec<String>);
+static NO_DEFS: std::sync::LazyLock<Map<String, Value>> = std::sync::LazyLock::new(Map::new);
+
+fn name_of(p: &Path) -> String {
+    p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+/// JSON as UTF-8 text, read as Python reads it too: a float out of range, nesting deeper than 127 and a lone
+/// surrogate are not JSON; `-0` and an integer beyond 64 bits are a float.
+fn read(p: &Path) -> Result<Value, String> {
+    let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", name_of(p)))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", name_of(p)))
+}
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+fn esc(x: &str) -> String {
+    x.replace('~', "~0").replace('/', "~1")
+}
+fn defs_of(v: &Value) -> &Map<String, Value> {
+    v.as_object().and_then(|o| o.get("$defs")).and_then(Value::as_object).unwrap_or(&NO_DEFS)
+}
+fn sorted_keys(m: &Map<String, Value>) -> Vec<&String> {
+    let mut k: Vec<_> = m.keys().collect();
+    k.sort();
+    k
+}
+/// A schema both tools can use: JSON, an object, `$schema` the 2020-12 URI, one the crate compiles; the direction
+/// schemas this tool loads have a non-empty `$defs` of objects. What fails here is one FAIL line and is not guarded again.
+fn load_schema(p: &Path) -> Result<(Value, Validator), String> {
+    let schema = read(p)?;
+    if !schema.is_object() {
+        return Err("not an object".into());
+    }
+    if schema.get("$schema").and_then(Value::as_str) != Some(URI) {
+        return Err(format!("$schema is {:?}", schema.get("$schema")));
+    }
+    let validator = validator_for(&schema).map_err(|e| format!("schema error: {}", one_line(&e.to_string())))?;
+    let defs = defs_of(&schema);
+    if defs.is_empty() || defs.values().any(|d| !d.is_object()) {
+        return Err("$defs must hold at least one $def, each an object".into());
+    }
+    Ok((schema, validator))
+}
+fn load_lines(root: &Path) -> Result<Vec<(String, String)>, Vec<String>> {
+    let v = read(&root.join("lines.json")).map_err(|e| vec![e])?;
+    let Some(lines) = v.as_object().filter(|m| !m.is_empty()) else {
+        return Err(vec!["lines.json must be an object with at least one line".into()]);
+    };
+    let mut reasons = Vec::new();
+    let mut dirs = Vec::new();
+    for line in sorted_keys(lines) {
+        let spec = lines[line].as_object();
+        let ds = spec.and_then(|s| s.get("directions")).and_then(Value::as_object).filter(|m| !m.is_empty());
+        let Some(ds) = ds else {
+            reasons.push(format!("{line} must be an object with at least one direction"));
+            continue;
+        };
+        let mut ends = BTreeSet::new();
+        for d in sorted_keys(ds) {
+            let Some(dspec) = ds[d].as_object() else {
+                reasons.push(format!("{line}/{d} is not an object"));
+                continue;
+            };
+            let (from, to) = (dspec.get("from").and_then(Value::as_str), dspec.get("to").and_then(Value::as_str));
+            if !matches!(dspec.get("kind").and_then(Value::as_str), Some("messages" | "exchange")) || from.is_none() || to.is_none() {
+                reasons.push(format!("{line}/{d} kind must be messages or exchange and from and to must be names"));
+            }
+            if let (Some(from), Some(to)) = (from, to) {
+                ends.extend([from.to_string(), to.to_string()]);
+            }
+            dirs.push((line.clone(), d.clone()));
+        }
+        if !spec.and_then(|s| s.get("older")).and_then(Value::as_str).is_some_and(|o| ends.contains(o)) {
+            reasons.push(format!("{line} older must be from or to of its directions"));
+        }
+    }
+    if reasons.is_empty() {
+        Ok(dirs)
+    } else {
+        Err(reasons)
+    }
+}
+
+// ---- validating: the whole schema decides, a $def only explains
+fn first_reason(mut errors: Vec<jsonschema::ValidationError>) -> String {
+    errors.sort_by(|a, b| {
+        let prio = |e: &jsonschema::ValidationError| match e.kind().keyword() {
+            "required" => 0,
+            "type" | "enum" | "const" => 1,
+            "additionalProperties" | "unevaluatedProperties" => 2,
+            _ => 3,
+        };
+        (prio(a), a.instance_path().to_string(), a.to_string()).cmp(&(prio(b), b.instance_path().to_string(), b.to_string()))
+    });
+    let e = &errors[0];
+    match e.kind() {
+        ValidationErrorKind::Required { property } => format!("{}/{}", e.instance_path(), esc(property.as_str().unwrap_or(""))),
+        ValidationErrorKind::AdditionalProperties { unexpected } | ValidationErrorKind::UnevaluatedProperties { unexpected } => {
+            let mut names: Vec<&str> = unexpected.iter().map(|x| x.as_str()).collect();
+            names.sort();
+            format!("{}/{}", e.instance_path(), esc(names.first().copied().unwrap_or("")))
+        }
+        _ => {
+            let p = e.instance_path().to_string();
+            if p.is_empty() {
+                "/type".into()
+            } else {
+                p
+            }
+        }
+    }
+}
+/// (true, "") when the whole schema accepts; else (false, why): the first refusal of the whole schema, or of the
+/// `$def` `name` read with all `$defs`, or "several shapes accept it" when that `$def` alone accepts.
+fn explained(schema: &Value, validator: &Validator, inst: &Value, name: &str) -> (bool, String) {
+    if validator.validate(inst).is_ok() {
+        return (true, String::new());
+    }
+    let wrapper = serde_json::json!({"$schema": URI, "$defs": defs_of(schema), "$ref": format!("#/$defs/{name}")});
+    let Ok(v) = validator_for(&wrapper) else {
+        return (false, format!("bad $def {name}"));
+    };
+    let errors: Vec<_> = v.iter_errors(inst).collect();
+    (false, if errors.is_empty() { "several shapes accept it".into() } else { first_reason(errors) })
+}
+
+// ---- comparing examples
+fn tag(v: &Value) -> u8 {
+    match v {
+        Value::Bool(_) => 1,
+        Value::Null => 2,
+        Value::String(_) => 3,
+        Value::Number(n) if n.is_i64() || n.is_u64() => 4,
+        Value::Number(_) => 5,
+        Value::Array(_) => 6,
+        Value::Object(_) => 7,
+    }
+}
+/// JSON equality for the count of edits: 1 and 1.0 differ, as do true and 1.
+fn same(a: &Value, b: &Value) -> bool {
+    if tag(a) != tag(b) {
+        return false;
+    }
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w))),
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(u, w)| same(u, w)),
+        _ => a == b,
+    }
+}
+/// The JSON paths where `a` and `b` differ: a key added, removed or changed counts once, whatever stands under it.
+fn diff(a: &Value, b: &Value, path: &str, out: &mut Vec<String>) {
+    if same(a, b) {
+        return;
+    }
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            for k in x.keys().chain(y.keys()).collect::<BTreeSet<_>>() {
+                if !x.contains_key(k) || !y.contains_key(k) {
+                    out.push(format!("{path}/{}", esc(k)));
+                } else {
+                    diff(&x[k], &y[k], &format!("{path}/{}", esc(k)), out);
+                }
+            }
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            for i in 0..x.len().max(y.len()) {
+                if i >= x.len() || i >= y.len() {
+                    out.push(format!("{path}/{i}"));
+                } else {
+                    diff(&x[i], &y[i], &format!("{path}/{i}"), out);
+                }
+            }
+        }
+        _ => out.push(if path.is_empty() { "/".into() } else { path.into() }),
+    }
+}
+/// (kind, NAME, format) of the name of an example file; None for a name of another form.
+fn classify(fname: &str) -> Option<(&'static str, &str, &'static str)> {
+    let (fmt, stem) = match (fname.strip_suffix(".json"), fname.strip_suffix(".pcm")) {
+        (Some(stem), _) => ("json", stem),
+        (_, Some(stem)) => ("pcm", stem),
+        _ => return None,
+    };
+    for (sep, kind) in [("-invalid-", "invalid"), ("-valid-", "valid")] {
+        if let Some(i) = stem.find(sep) {
+            let (name, rest) = stem.split_at(i);
+            return if !name.is_empty() && !rest[sep.len()..].is_empty() { Some((kind, name, fmt)) } else { None };
+        }
+    }
+    match stem.strip_suffix("-valid") {
+        Some(name) if !name.is_empty() => Some(("valid", name, fmt)),
+        _ => None,
+    }
+}
+/// Bytes per sample of a `binary` descriptor: `pcm_s16le` with one channel is 2.
+fn frame_size(binary: Option<&Value>) -> Option<u64> {
+    let enc = binary?.as_object()?.get("encoding")?.as_str()?;
+    let digits = match enc.as_bytes() {
+        [b'p', b'c', b'm', b'_', b's' | b'u' | b'f', rest @ .., b'l' | b'b', b'e'] => std::str::from_utf8(rest).ok()?,
+        _ => return None,
+    };
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let bits: u64 = digits.parse().ok()?;
+    let channels = binary?.as_object()?.get("channels")?.as_u64()?;
+    (bits > 0 && bits.is_multiple_of(8)).then_some(bits / 8).and_then(|b| b.checked_mul(channels)).filter(|size| *size > 0)
+}
+/// A frame of a whole number of samples is ok, a partial one in a -invalid slot is refused, anything else fails.
+fn frame_row(path: String, data: &[u8], size: u64, kind: &str) -> Row {
+    let why = || format!("frame of {} bytes, {size} bytes per sample", data.len());
+    match ((data.len() as u64).is_multiple_of(size), kind == "valid") {
+        (true, true) => ("ok", path, vec![]),
+        (false, false) => ("refused", path, vec![why()]),
+        _ => ("FAIL", path, vec![why()]),
+    }
+}
+
+struct Example {
+    os: OsString,
+    name: String,
+}
+/// The files of a directory by name; the name keeps its bytes for opening and is lossy for printing.
+fn examples_of(dir: &Path) -> Vec<Example> {
+    let mut files: Vec<Example> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.path().is_file())
+                .map(|e| Example { os: e.file_name(), name: e.file_name().to_string_lossy().into_owned() })
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    files
+}
+/// Every file of a direction's examples, then one row when a $def or the binary descriptor lacks an example.
+/// A -invalid JSON example is refused when it differs from a -valid example of its NAME in exactly one JSON path.
+fn check_examples(rows: &mut Vec<Row>, erel: &str, exdir: &Path, schema: &Value, validator: &Validator) {
+    let defs = defs_of(schema);
+    let size = frame_size(schema.get("binary"));
+    let files = examples_of(exdir);
+    let named: Vec<Option<(&'static str, &str, &'static str)>> =
+        files.iter().map(|f| classify(&f.name).filter(|_| f.name.is_ascii())).collect();
+    let reads: Vec<Result<Value, String>> = files
+        .iter()
+        .zip(&named)
+        .map(|(f, c)| if c.is_some_and(|c| c.2 == "json") { read(&exdir.join(&f.os)) } else { Err(String::new()) })
+        .collect();
+    for (i, f) in files.iter().enumerate() {
+        let path = format!("{erel}/{}", f.name);
+        let Some((kind, name, fmt)) = named[i] else {
+            let why = if f.name.is_ascii() { "unknown example name" } else { "file name is not ASCII" };
+            rows.push(("FAIL", path, vec![why.into()]));
+            continue;
+        };
+        if fmt == "pcm" {
+            match (size, std::fs::read(exdir.join(&f.os))) {
+                (None, _) => rows.push(("FAIL", path, vec!["no usable binary descriptor".into()])),
+                (_, Err(e)) => rows.push(("FAIL", path, vec![e.to_string()])),
+                (Some(size), Ok(data)) => rows.push(frame_row(path, &data, size, kind)),
+            }
+            continue;
+        }
+        let v = match &reads[i] {
+            Ok(v) => v,
+            Err(why) => {
+                rows.push(("FAIL", path, vec![why.clone()]));
+                continue;
+            }
+        };
+        if !defs.contains_key(name) {
+            rows.push(("FAIL", path, vec![format!("no $def for {name}")]));
+        } else if kind == "valid" {
+            let (good, why) = explained(schema, validator, v, name);
+            rows.push(if good { ("ok", path, vec![]) } else { ("FAIL", path, vec![why]) });
+        } else {
+            let valids: Vec<(String, &Value)> = files
+                .iter()
+                .zip(&named)
+                .zip(&reads)
+                .filter(|((_, c), _)| c.is_some_and(|c| c.0 == "valid" && c.1 == name))
+                .filter_map(|((f2, _), r)| r.as_ref().ok().map(|v| (f2.name.clone(), v)))
+                .collect();
+            rows.push(edit_row(erel, path, name, v, validator, valids));
+        }
+    }
+    let has = |kind: &str, fmt: &str, name: Option<&str>| {
+        named.iter().any(|c| c.as_ref().is_some_and(|c| c.0 == kind && c.2 == fmt && name.is_none_or(|n| c.1 == n)))
+    };
+    let mut miss: Vec<String> = Vec::new();
+    for name in sorted_keys(defs) {
+        for (kind, what) in [("valid", "valid"), ("invalid", "refused")] {
+            if !has(kind, "json", Some(name)) {
+                miss.push(format!("no {what} example for {name}"));
+            }
+        }
+    }
+    if size.is_some() {
+        for (kind, what) in [("valid", "valid frame"), ("invalid", "refused frame")] {
+            if !has(kind, "pcm", None) {
+                miss.push(format!("no {what}"));
+            }
+        }
+    }
+    if !miss.is_empty() {
+        rows.push(("FAIL", erel.into(), miss));
+    }
+}
+fn edit_row(erel: &str, path: String, name: &str, v: &Value, validator: &Validator, valids: Vec<(String, &Value)>) -> Row {
+    if validator.validate(v).is_ok() {
+        return ("FAIL", path, vec!["passes its schema".into()]);
+    }
+    let edits = valids.iter().map(|(f2, vv)| {
+        let mut paths = Vec::new();
+        diff(vv, v, "", &mut paths);
+        (paths.len(), format!("{erel}/{f2}"), paths)
+    });
+    let Some((n, vp, paths)) = edits.min_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1))) else {
+        return ("FAIL", path, vec![format!("no valid example for {name}")]);
+    };
+    if n == 1 {
+        ("refused", path, vec![format!("one edit from {vp}: {}", paths[0])])
+    } else {
+        ("FAIL", path, vec![format!("{n} edits from {vp}: {}", paths.join(", "))])
+    }
+}
+fn example_mode(root: &Path) -> Vec<Row> {
+    if !root.is_dir() {
+        return vec![("FAIL", root.to_string_lossy().into_owned(), vec!["no such directory".into()])];
+    }
+    let dirs = match load_lines(root) {
+        Ok(dirs) => dirs,
+        Err(reasons) => return vec![("FAIL", "lines.json".into(), reasons)],
+    };
+    let mut rows = Vec::new();
+    for (line, d) in &dirs {
+        let rel = format!("{line}/{d}.schema.json");
+        let (schema, validator) = match load_schema(&root.join(&rel)) {
+            Ok(sv) => sv,
+            Err(why) => {
+                rows.push(("FAIL", rel, vec![why]));
+                continue;
+            }
+        };
+        let erel = format!("{line}/examples/{d}");
+        if !root.join(&erel).is_dir() {
+            rows.push(("FAIL", erel, vec!["missing examples directory".into()]));
+            continue;
+        }
+        check_examples(&mut rows, &erel, &root.join(&erel), &schema, &validator);
+    }
+    rows
+}
+/// The directory of the tool: the nearest ancestor of the executable that holds lines.json.
+fn default_root() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        for anc in exe.ancestors() {
+            if anc.join("lines.json").is_file() {
+                return anc.to_path_buf();
+            }
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+fn run(args: &[String]) -> Vec<Row> {
+    let root = args.get(1).cloned().unwrap_or_else(|| default_root().to_string_lossy().into_owned());
+    match args.first().map(String::as_str) {
+        None => vec![("FAIL", "checker".into(), vec!["usage: checker examples [ROOT]".into()])],
+        Some("examples") => example_mode(Path::new(&root)),
+        Some(other) => vec![("FAIL", "checker".into(), vec![format!("unknown mode {other}")])],
+    }
+}
+fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut rows = run(&args);
+    rows.sort_by(|a, b| (&a.1, a.0).cmp(&(&b.1, b.0)));
+    for (status, path, reasons) in &rows {
+        println!("{status} {path}");
+        for r in reasons {
+            println!("  {r}");
+        }
+    }
+    let count = |status: &str| rows.iter().filter(|r| r.0 == status).count();
+    println!("{} ok, {} refused, {} failed", count("ok"), count("refused"), count("FAIL"));
+    if count("FAIL") > 0 {
+        std::process::ExitCode::from(1)
+    } else {
+        std::process::ExitCode::SUCCESS
+    }
+}

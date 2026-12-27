@@ -1,0 +1,13 @@
+{
+  "type": "hello",
+  "device": "test-phone",
+  "app_version": "1.2.35",
+  "mode": "tap",
+  "wake": false,
+  "location": {
+    "lat": 37.5,
+    "lon": 127.5,
+    "accuracy": 10.0
+  },
+  "aecho": true
+}
