@@ -4,15 +4,15 @@
   "path": "/v1/jobs",
   "query": {},
   "headers": {
-   "Idempotency-Key": "k-made-up"
+   "Idempotency-Key": "k-made-up",
+   "Transfer-Encoding": "chunked"
   },
-  "body": {}
+  "body": "a chunked body that stops before its last chunk"
  },
  "response": {
   "status": 408,
   "headers": {
-   "Content-Type": "application/json",
-   "X-Velody-Proof": "abababababababababababababababababababababababababababababababab"
+   "Content-Type": "application/json"
   },
   "body": {
    "error": "body_timeout",

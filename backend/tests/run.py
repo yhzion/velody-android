@@ -20,7 +20,11 @@ HERE = Path(__file__).resolve().parent
 AT_ONCE = int(os.environ.get("VELODY_TESTS_AT_ONCE", "10"))
 PATIENCE_S = 900.0
 A_PART = 20  # tests of one file that share a process
-MAY_BE_LEFT_OUT = re.compile(r"VELODY_LIVE_HARU|/tmp/haru-user\.wav")  # it needs a model that is not running, and says so
+NOT_BUILT = r"the queue is not built: backend/queue/target/debug/velody-queue \(cargo build --locked --bins in backend/queue\)"
+# A skip tells nothing, but these say why: a test that needs a model that is not running, and the queue's
+# conversations where its two programs are not built. ci.yml builds them first and says CONTRACT_PLAY_NO_SKIP=1:
+# there a skip is a failure, here too.
+MAY_BE_LEFT_OUT = re.compile(r"VELODY_LIVE_HARU|/tmp/haru-user\.wav" + ("" if os.environ.get("CONTRACT_PLAY_NO_SKIP") == "1" else "|" + NOT_BUILT))
 
 
 def of_file(name: str) -> list[list[unittest.TestCase]]:

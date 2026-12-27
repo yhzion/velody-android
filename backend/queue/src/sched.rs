@@ -12,13 +12,13 @@ use std::collections::hash_map::Entry;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::Thread;
 use std::time::Duration;
 
 use rusqlite::Connection;
-use tokio::sync::{Notify, Semaphore, broadcast};
+use tokio::sync::{Notify, Semaphore, watch};
 use tracing::{error, warn};
 
 use crate::config::Settings;
@@ -41,12 +41,17 @@ pub struct Runner {
     /// any number of them are one. Nothing is queued, so nothing overflows.
     wake: Notify,
     /// Says "look" to the readers of news (9.4); the file is the truth, a wake is a hint.
-    pub(crate) news: broadcast::Sender<()>,
+    /// A watch: wakes that come before a reader looks again are one, and none is kept.
+    pub(crate) news: watch::Sender<u64>,
     /// The places of the streams of news (9.4).
     pub(crate) streams: Arc<Semaphore>,
     stopping: Arc<AtomicBool>,
     // Read or changed under the database lock when admitting a write or taking a snapshot.
     pub(crate) snapshot_taken: AtomicBool,
+    /// Raised under the database lock at every degrading (4.6). A stream remembers it when
+    /// it opens and ends with `: bye` when it has changed, also when the database came
+    /// back before the reader looked.
+    pub(crate) degrades: AtomicU64,
     warn_no_workers: LazyLock<()>,
     /// The dispatches this process has taken up; true while the task runs. Such a number is
     /// not fenced, and it is never taken up twice.
@@ -88,11 +93,11 @@ impl Runner {
             db_path: storage.db_path.clone(),
             backups_dir: storage.backups_dir.clone(),
             wake: Notify::new(),
-            // More wakes than this before a reader looks again make it lag, nothing more.
-            news: broadcast::channel(256).0,
+            news: watch::channel(0).0,
             streams: Arc::new(Semaphore::new(crate::http::news::MAX_STREAMS)),
             stopping,
             snapshot_taken: AtomicBool::new(false),
+            degrades: AtomicU64::new(0),
             warn_no_workers: LazyLock::new(|| {
                 warn!("no worker folder configured; queued jobs will not be launched");
             }),
@@ -110,9 +115,9 @@ impl Runner {
     }
 
     /// A change is news (9.4): every reader looks at the file again. The scheduler's own
-    /// events tell the readers alone; the send fails when no reader is open.
+    /// events tell the readers alone.
     fn tell(&self) {
-        let _ = self.news.send(());
+        self.news.send_modify(|count| *count += 1);
     }
 
     pub(crate) fn stopping(&self) -> bool {
@@ -171,6 +176,7 @@ impl Runner {
     fn give_up(&self, db: &mut Database, reason: DegradedReason, cause: &str) {
         if db.degrade(reason, cause) {
             self.snapshot_taken.store(false, Ordering::Relaxed);
+            self.degrades.fetch_add(1, Ordering::Relaxed);
             warn!("degraded ({}): {cause}", reason.as_str());
             // 4.6: every stream ends with `: bye`; the readers look and see why.
             self.tell();
@@ -348,19 +354,19 @@ fn due(job: &Timed, now: &str) -> Option<Event> {
 }
 
 /// Raises every due time, each at the version it was read at: the door writes nothing in
-/// between. A job that moved is news: the readers look.
+/// between. A job that moved is news: the readers look, also when a later commit failed.
 fn raise_due(run: &Runner) {
-    let moved = run.with_logged(|conn| {
-        let mut moved = false;
+    let mut moved = false;
+    let _ = run.with_logged(|conn| {
         for job in reads::timed(conn)? {
             if let Some(event) = due(&job, &Now::take().text()) {
                 moved |=
                     store::apply(conn, &run.settings.prefix, &job.id, job.version, event)?.changed;
             }
         }
-        Ok(moved)
+        Ok(())
     });
-    if moved == Some(true) {
+    if moved {
         run.tell();
     }
 }

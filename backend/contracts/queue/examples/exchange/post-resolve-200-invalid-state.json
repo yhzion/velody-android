@@ -1,0 +1,24 @@
+{
+ "request": {
+  "method": "POST",
+  "path": "/v1/jobs/q-00000000000000000000000000000001/resolve",
+  "query": {},
+  "headers": {},
+  "body": {
+   "effect": 1,
+   "answer": "dismiss"
+  }
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "Content-Type": "application/json",
+   "X-Velody-Proof": "abababababababababababababababababababababababababababababababab"
+  },
+  "body": {
+   "id": "q-00000000000000000000000000000001",
+   "state": "waiting",
+   "already": false
+  }
+ }
+}

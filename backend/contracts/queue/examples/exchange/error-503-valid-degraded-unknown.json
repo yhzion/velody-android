@@ -1,0 +1,21 @@
+{
+ "request": {
+  "method": "GET",
+  "path": "/v1/unknown",
+  "query": {},
+  "headers": {},
+  "body": {}
+ },
+ "response": {
+  "status": 503,
+  "headers": {
+   "Content-Type": "application/json",
+   "X-Velody-Proof": "abababababababababababababababababababababababababababababababab"
+  },
+  "body": {
+   "error": "degraded",
+   "reason": "disk_full",
+   "message": "database is unavailable"
+  }
+ }
+}

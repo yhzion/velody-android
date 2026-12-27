@@ -493,4 +493,148 @@ mod tests {
             assert_eq!(answer["error"], "internal");
         }
     }
+
+    /// A stream opened before a full disk ends with `: bye`, also when the database came
+    /// back before its reader looked (4.6).
+    #[tokio::test]
+    async fn a_stream_open_across_a_full_disk_ends_with_bye_once_the_disk_is_back() {
+        use std::time::Duration;
+        let (app, home) = app("news-degraded");
+        assert_eq!(
+            request(&app, Method::GET, SNAPSHOT, Bytes::new()).await.0,
+            200
+        );
+        // More rows than a reader's queue holds: its task parks on the full queue while the
+        // disk is full and comes back, and never sees the database degraded.
+        let job = crate::sched::test_job(&app.runner, "backlog", 0);
+        let outside = Connection::open(home.join("queue.db")).unwrap();
+        for _ in 0..400 {
+            outside
+                .execute(
+                    "INSERT INTO news (job, state, at, applied)
+                     VALUES (?1, 'queued', '2026-12-27T09:00:00Z', '[]')",
+                    [&job],
+                )
+                .unwrap();
+        }
+        let stream = news::get(&app, Some("after=0")).ok().expect("a stream");
+        assert_eq!(stream.status(), StatusCode::OK);
+        let body = stream.into_body();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        app.runner.degrade(
+            DegradedReason::DiskFull,
+            "a full disk, made up for the test",
+        );
+        let _watch = app.runner.test_recovery();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while app.runner.degraded() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the database came back");
+        let read = axum::body::to_bytes(body, 1 << 20);
+        let bytes = tokio::time::timeout(Duration::from_secs(2), read)
+            .await
+            .expect("the stream went on after the disk came back")
+            .unwrap();
+        let frames = bytes
+            .windows(6)
+            .filter(|w| *w == b"data: ".as_slice())
+            .count();
+        assert!(
+            bytes.ends_with(b": bye\n\n"),
+            "{frames} frames and no `: bye` at the end"
+        );
+        assert!(frames <= 401, "{frames} frames");
+        // The gate stays closed until a snapshot is taken again (9.4).
+        let (status, answer) = request(&app, Method::GET, "/v1/news?after=0", Bytes::new()).await;
+        assert_eq!(
+            (status, answer["error"].as_str()),
+            (503, Some("snapshot_required"))
+        );
+    }
+
+    /// Under a storm of wakes a reader whose line is gone gives its place back at once,
+    /// and one that reads hears its beat every 3 s (9.4, 9.5).
+    #[tokio::test]
+    async fn a_dead_reader_gives_its_place_back_and_a_living_one_still_beats_under_a_storm() {
+        use axum::body::HttpBody;
+        use std::pin::Pin;
+        use std::sync::atomic::AtomicBool;
+        use std::time::{Duration, Instant};
+        struct Stop(Arc<AtomicBool>);
+        impl Drop for Stop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let (app, _home) = app("news-storm");
+        assert_eq!(
+            request(&app, Method::GET, SNAPSHOT, Bytes::new()).await.0,
+            200
+        );
+        let open = || {
+            news::get(&app, Some("after=0"))
+                .ok()
+                .expect("a stream")
+                .into_body()
+        };
+        // Three readers whose line is gone at once, and one that reads: the four places
+        // are taken, a fifth is refused.
+        drop([open(), open(), open()]);
+        let mut living = open();
+        assert_eq!(
+            request(&app, Method::GET, "/v1/news?after=0", Bytes::new())
+                .await
+                .0,
+            503
+        );
+        // The storm: a thread of its own that says "look" without a pause, until stopped.
+        let stop = Arc::new(AtomicBool::new(false));
+        let storm = {
+            let (run, stop) = (Arc::clone(&app.runner), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    run.wake();
+                }
+            })
+        };
+        let _stop = Stop(Arc::clone(&stop));
+        let mut place = false;
+        for _ in 0..200 {
+            if let Ok(fifth) = news::get(&app, Some("after=0")) {
+                place = true;
+                drop(fifth);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            place,
+            "the places of the dead readers did not come back within 2 s"
+        );
+        let mut last: Option<Instant> = None;
+        for _ in 0..2 {
+            let next = std::future::poll_fn(|cx| Pin::new(&mut living).poll_frame(cx));
+            let frame = tokio::time::timeout(Duration::from_secs(5), next)
+                .await
+                .expect("no frame within 5 s under a storm of wakes")
+                .unwrap()
+                .unwrap()
+                .into_data()
+                .unwrap();
+            assert_eq!(frame, ": beat\n\n");
+            if let Some(last) = last {
+                let waited = last.elapsed();
+                assert!(
+                    (Duration::from_millis(2500)..Duration::from_secs(5)).contains(&waited),
+                    "the beat came after {waited:?}"
+                );
+            }
+            last = Some(Instant::now());
+        }
+        stop.store(true, Ordering::SeqCst);
+        storm.join().unwrap();
+    }
 }

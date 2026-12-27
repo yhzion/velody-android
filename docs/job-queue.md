@@ -1058,7 +1058,7 @@ The plan's note on the bundled SQLite, that 3.55.0 has the WAL-reset fix of 3.51
 
 **Toolchain.** `backend/queue/rust-toolchain.toml` pins `1.100.1` (installed here: `rustc 1.100.1 (20ddd0171 2026-11-25)`). Edition 2024, as `backend/stage/core/Cargo.toml:4`. A workspace of its own: `backend/stage/core` is a wasm `cdylib` without dependencies (`backend/stage/core/Cargo.toml:8-9`) and is not joined. `Cargo.lock` is committed and every build runs with `--locked`.
 
-**CI.** `.github/workflows/ci.yml:16-50` has no Rust step today, and the runner is self-hosted (`ci.yml:18`, `[self-hosted, linux, x64, velody]`). `cargo` is not on such a runner's `PATH` by default (here it is `~/.cargo/bin/cargo`), so a new step `Queue service` first runs `echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"`, then `cargo fmt --check`, `cargo clippy --locked -- -D warnings` and `cargo test --locked`, all in `backend/queue`.
+**CI.** `.github/workflows/ci.yml` has its Rust steps after the JDK, and the runner is self-hosted (`[self-hosted, linux, x64, velody]`). `cargo` is not on such a runner's `PATH` by default (here it is `~/.cargo/bin/cargo`), so each step exports it first. `Queue service, the two programs` runs `cargo build --locked --bins` in `backend/queue` before `Backend unit tests`, which plays every conversation of `play/` against these programs with `CONTRACT_PLAY_NO_SKIP=1`; elsewhere a machine without them skips the nine conversations of the queue by name (`backend/tests/run.py`, `MAY_BE_LEFT_OUT`). The step `Queue service` then runs `cargo fmt --check`, `cargo clippy --locked -- -D warnings` and `cargo test --locked`, and plays none again.
 
 ## 12 Left out, and not known
 
