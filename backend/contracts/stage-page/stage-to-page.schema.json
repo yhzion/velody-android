@@ -2509,6 +2509,128 @@
       },
       "additionalProperties": false
     },
+    "day": {
+      "type": "object",
+      "required": [
+        "type",
+        "records",
+        "stale",
+        "summary",
+        "value",
+        "worth"
+      ],
+      "properties": {
+        "type": {
+          "const": "day"
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "began",
+              "first",
+              "id",
+              "last",
+              "said",
+              "situation",
+              "title"
+            ],
+            "properties": {
+              "began": {
+                "type": "number"
+              },
+              "first": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "last": {
+                "type": "number"
+              },
+              "said": {
+                "type": "integer"
+              },
+              "situation": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "stale": {
+          "type": "boolean"
+        },
+        "summary": {
+          "type": [
+            "null",
+            "object"
+          ],
+          "required": [
+            "at",
+            "details",
+            "next",
+            "overview",
+            "points",
+            "title"
+          ],
+          "properties": {
+            "at": {
+              "type": "number"
+            },
+            "details": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "text",
+                  "topic"
+                ],
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  },
+                  "topic": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "next": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "overview": {
+              "type": "string"
+            },
+            "points": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "value": {
+          "type": "string"
+        },
+        "worth": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
     "lesson": {
       "type": "object",
       "required": [
@@ -4564,6 +4686,9 @@
     },
     {
       "$ref": "#/$defs/data"
+    },
+    {
+      "$ref": "#/$defs/day"
     },
     {
       "$ref": "#/$defs/lesson"

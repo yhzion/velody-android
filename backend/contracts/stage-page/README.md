@@ -20,19 +20,20 @@ The stage server (`backend/stage/director.py`) and the page it serves (`backend/
 | `onair` | page-to-stage | `backend/stage/web/stage.js` (`setOnAir`) | `backend/stage/director.py` (`page_link`) |
 | `open` | page-to-stage | `backend/stage/web/stage.js` (`open`) | `backend/stage/director.py` (`page_link`) |
 | `pace` | page-to-stage | `backend/stage/web/stage.js` (`account`) | `backend/stage/director.py` (`page_link`) |
-| `records` | page-to-stage | `backend/stage/web/records.js` (`ask`), `backend/stage/web/records.js` (`follow`), `backend/stage/web/records.js` (`forget`), `backend/stage/web/records.js` (`read`) | `backend/stage/director.py` (`page_link`) |
+| `records` | page-to-stage | `backend/stage/web/records.js` (`ask`), `backend/stage/web/records.js` (`askDay`), `backend/stage/web/records.js` (`follow`), `backend/stage/web/records.js` (`forget`), `backend/stage/web/records.js` (`read`), `backend/stage/web/records.js` (`takeList`) | `backend/stage/director.py` (`page_link`) |
 | `rest` | page-to-stage | nobody in this tree | `backend/stage/director.py` (`page_link`) |
 | `say` | page-to-stage | `backend/stage/web/stage.js` (`follow`) | `backend/stage/director.py` (`watch_link`) |
 | `show` | page-to-stage | `backend/stage/web/stage.js` (`tellAgain`), `backend/stage/web/stage.js` (`tellBigScreen`) | `backend/stage/director.py` (`page_link`) |
 | `signal` | page-to-stage | `backend/stage/web/stage.js` (`connect`), `backend/stage/web/stage.js` (`present`), `backend/stage/web/stage.js` (`receive`) | `backend/stage/director.py` (`page_link`) |
 | `steer` | page-to-stage | `backend/stage/web/stage.js` (`steer`) | `backend/stage/director.py` (`page_link`) |
-| `support` | page-to-stage | `backend/stage/web/cards.js` (`answer`), `backend/stage/web/queue.js` (`pill`), `backend/stage/web/records.js` (`home`), `backend/stage/web/records.js` (`page`), `backend/stage/web/records.js` (`turn`) | `backend/stage/director.py` (`page_link`) |
+| `support` | page-to-stage | `backend/stage/web/cards.js` (`answer`), `backend/stage/web/queue.js` (`pill`), `backend/stage/web/records.js` (`home`), `backend/stage/web/records.js` (`page`), `backend/stage/web/records.js` (`sumDay`), `backend/stage/web/records.js` (`turn`) | `backend/stage/director.py` (`page_link`) |
 | `archive` | stage-to-page | `backend/stage/cards.py` (`touched`), `backend/stage/director.py` (`page_link`) | `backend/stage/web/archive.js` (`take`), `backend/stage/web/stage.js` (`takeIn`) |
 | `card` | stage-to-page | `backend/stage/cards.py` (`arrive`), `backend/stage/cards.py` (`away`), `backend/stage/cards.py` (`lay`) | `backend/stage/web/cards.js` (`take`), `backend/stage/web/stage.js` (`takeIn`) |
 | `clear` | stage-to-page | `backend/stage/director.py` (`_sky`), `backend/stage/director.py` (`arrive`), `backend/stage/director.py` (`clear`), `backend/stage/director.py` (`perform`), `backend/stage/director.py` (`send`), `backend/stage/director.py` (`snapshot`) | `backend/stage/web/stage.js` (`takeIn`) |
 | `cue` | stage-to-page | `backend/stage/director.py` (`_share`), `backend/stage/director.py` (`_show`), `backend/stage/director.py` (`rest`), `backend/stage/director.py` (`speech`), `backend/stage/lesson.py` (`_put`), `backend/stage/performance.py` (`_tell_all`) | `backend/stage/web/stage.js` (`receiveCue`), `backend/stage/web/stage.js` (`takeIn`) |
 | `dance` | stage-to-page | `backend/stage/performance.py` (`_tell_dance`) | `backend/stage/web/stage.js` (`takeIn`) |
 | `data` | stage-to-page | `backend/stage/performance.py` (`_taste`), `backend/stage/performance.py` (`_tell_all`), `backend/stage/performance.py` (`_tell_music`), `backend/stage/performance.py` (`_troupe`), `backend/stage/type_direction.py` (`ready`) | `backend/stage/web/letters.js` (`learn`), `backend/stage/web/stage.js` (`takeIn`) |
+| `day` | stage-to-page | `backend/stage/cards.py` (`touched`) | `backend/stage/web/records.js` (`takeDay`), `backend/stage/web/stage.js` (`takeIn`) |
 | `lesson` | stage-to-page | `backend/stage/lesson.py` (`begin`) | `backend/stage/web/stage.js` (`takeIn`) |
 | `models` | stage-to-page | nobody in this tree | `backend/stage/web/stage.js` (`takeIn`) |
 | `moment` | stage-to-page | `backend/stage/director.py` (`_put_up`), `backend/stage/director.py` (`arrive`), `backend/stage/director.py` (`clear`), `backend/stage/director.py` (`rest`), `backend/stage/director.py` (`snapshot`), `backend/stage/director.py` (`speech`), `backend/stage/lesson.py` (`_takes_screen`), `backend/stage/performance.py` (`go_on_stage`) | `backend/stage/web/stage.js` (`takeIn`) |
@@ -84,7 +85,7 @@ The schema holds the card's form together: a `photo`, `gallery`, or `sheet` card
 ## Fields worth naming
 
 - `common/order.schema.json` contracts a returning page: `hello` first, then numbered `cue`s; its valid examples start with `hello`, and a cue-first sequence is refused.
-- `queue.jobs[].do` is sometimes sent and `queue.jobs[].s` is closed on `ask`, `run`, `wait`; `support.do` (page to stage) is closed on the six `dev_*` values and `on`, `off`, `situation`, `hint`, `ask`, `summary`, `repair`, `leave`, and `support.value` is sometimes sent.
+- `queue.jobs[].do` is sometimes sent and `queue.jobs[].s` is closed on `ask`, `run`, `wait`; `support.do` (page to stage) is closed on the six `dev_*` values and `on`, `off`, `situation`, `hint`, `ask`, `summary`, `day`, `repair`, `leave`, and `support.value` is sometimes sent.
 - `cue.seq` and `moment.id` are always sent, `clear.id` sometimes; `hello` carries `have`, `moment` — the integer of the screen's `moment`, or null on the first greet (`backend/stage/web/stage.js:2897` (`greet`)) — and `seen`; `signal` has two shapes, with `voice` or with `seen`.
 - the `dev-inbox` card at the page: `card.form.rows` and `card.form.buttons` are sometimes sent, and `card.form.buttons[].do` is there.
 
