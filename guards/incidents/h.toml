@@ -145,3 +145,58 @@ new = "    const world = false;"
 file = "backend/stage/web/stage.js"
 old = "    } else if (v === base && cues.size) giveWay();"
 new = "    } else if (v === base && false) giveWay();"
+
+[[incident]]
+fixed = "1.2.48"
+says = "커밋하지 않은 작업이 있으면"
+cause = "a session began to work in the live checkout while deploy/roll.py waited for quiet: the merge was refused at the end, although waiting a little longer was all it took"
+kind = "order"
+guards = ["test:test_roll.SomebodyWorksThereTest.test_it_moves_the_folder_when_the_work_is_gone", "test:test_roll.SomebodyWorksThereTest.test_work_that_stays_is_left_as_it_is_and_named", "test:test_roll.SomebodyWorksThereTest.test_work_that_arrives_just_before_the_move_is_waited_for", "test:test_roll.SomebodyWorksThereTest.test_staged_work_is_not_lost_to_a_folder_that_looks_new"]
+[incident.replant]
+file = "deploy/roll.py"
+old = """    if files := in_the_way(new)[0]:"""
+new = """    if files := []:"""
+
+[[incident]]
+fixed = "1.2.49"
+says = "새 버전 번호를 고장 기록에는"
+cause = "bringing main into a pull request gave its lines of the changelog the next version, and left its entries in guards/incidents under the old one: the ledger found neither"
+kind = "release"
+guards = ["test:test_pr_refresh.RefreshTest.test_what_it_added_to_the_ledger_of_failures_gets_the_new_version_too"]
+[incident.replant]
+file = "backend/pr_refresh.py"
+old = """f'fixed = "{version}"', part"""
+new = """f'fixed = "{was}"', part"""
+
+[[incident]]
+fixed = "1.2.49"
+says = "시험이 벨로디의 그림을 지우거나"
+cause = "test modules that had bound the stage to the real home came before the sandbox in one process, and a test that clears up behind itself emptied the live pictures"
+kind = "outside"
+guards = ["test:test_apart.ApartTest.test_nothing_can_be_changed_in_the_live_data", "test:test_apart.ApartTest.test_no_live_service_is_there_and_one_of_the_tests_own_is"]
+[incident.replant]
+file = "backend/tests/apart.py"
+old = """    raise kind(f"apart.py: a test {what}")"""
+new = """    return None"""
+
+[[incident]]
+fixed = "1.2.50"
+says = "옛 코드와 새 화면이 섞여"
+cause = "deploy/roll.py took the version that lies in the live folder for the one that runs: after a pull by hand both were the same as the target, and no service was restarted"
+kind = "release"
+guards = ["test:test_roll.WhatReallyRunsTest.test_after_a_pull_by_hand_those_are_restarted_whose_files_differ", "test:test_roll.WhatReallyRunsTest.test_the_way_back_leads_to_what_ran_and_not_to_what_was_pulled", "test:test_roll.WhatReallyRunsTest.test_where_nobody_can_tell_it_is_restarted"]
+[incident.replant]
+file = "deploy/roll.py"
+old = """    return next((commit for at, commit in record if at < start), "")"""
+new = """    return record[0][1]"""
+
+[[incident]]
+fixed = "1.2.50"
+says = "송출하는 동안 새 버전이 적용되면"
+cause = "deploy/roll.py asked only the gateway whether anybody was busy, which knows nothing of the phone's screen on the slides: that goes through the stage, which was restarted under it"
+kind = "order"
+guards = ["test:test_roll.WhatReallyRunsTest.test_it_waits_while_the_phones_screen_is_on_the_slides"]
+[incident.replant]
+file = "deploy/roll.py"
+old = """ or "velody-stage" in told["services"] and casting()"""
+new = """"""

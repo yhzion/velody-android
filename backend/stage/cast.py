@@ -275,6 +275,11 @@ def cast(device: str) -> Cast:
     return CASTS[device]
 
 
+def under_way() -> bool:
+    """Whether a phone's screen is on the slides now."""
+    return any(c.receivers and c.active for c in CASTS.values())
+
+
 async def link(ws) -> None:
     """One socket of /cast?device=<name> (the app), /cast?device=<name>&tool=1 (the tool beside it) or /cast?watch=<name> (a receiver)."""
     asked = parse_qs(urlsplit(ws.request.path).query)
