@@ -1,5 +1,6 @@
 mod args;
 mod phrases;
+mod py;
 
 use args::{Answer, Args};
 use std::io::{BufRead, Write};
@@ -19,6 +20,7 @@ fn main() -> ExitCode {
                 let call = case.get("call").and_then(serde_json::Value::as_str).unwrap_or("");
                 match call.split_once('.') {
                     Some(("phrases", name)) => phrases::call(name, &Args::from_line(&case)),
+                    Some(("py", name)) => py::call(name, &Args::from_line(&case)),
                     Some((part, _)) => Answer::NotAsked(format!("unknown part: {part}")),
                     None => Answer::NotAsked("no part in call".to_owned()),
                 }

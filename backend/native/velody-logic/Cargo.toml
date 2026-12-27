@@ -9,6 +9,8 @@ description = "What the Python backend works out, apart from Python. No Python h
 regex = "=1.13.2"
 fancy-regex = "=0.21.0"
 unicode-normalization = "=0.1.25"
+serde_json = "=1.0.157"
+html-escape = "=0.2.15"
 
 [lints]
 workspace = true
