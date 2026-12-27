@@ -105,3 +105,14 @@ guards = ["test:test_dev_without_phone.WithoutPhoneTest.test_a_telling_that_wait
 file = "backend/actions.py"
 old = """                        self.spawn(self.announce_dev(self._his_phone(), task))"""
 new = """                        await self.announce_dev(self._his_phone(), task)"""
+
+[[incident]]
+fixed = "1.2.45"
+says = "커밋하지 않은 작업이 있으면"
+cause = "a session began to work in the live checkout while deploy/roll.py waited for quiet: the merge was refused at the end, although waiting a little longer was all it took"
+kind = "order"
+guards = ["test:test_roll.SomebodyWorksThereTest.test_it_moves_the_folder_when_the_work_is_gone", "test:test_roll.SomebodyWorksThereTest.test_work_that_stays_is_left_as_it_is_and_named"]
+[incident.replant]
+file = "deploy/roll.py"
+old = """        if not held and (files := in_the_way(new, changed)[0]):"""
+new = """        if not held and (files := []):"""

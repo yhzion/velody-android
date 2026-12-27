@@ -6,7 +6,8 @@ It looks at the new code first, in a folder of its own. Then it waits until nobo
 only those whose files have changed, one after another; the phone is back on its line within some seconds and conversation support goes on where it was. When one of them does
 not come back, all of it returns to the version before. The gateway starts this apart from itself (``dev_loop.py``), because it is restarted here, too.
 
-It never merges, tags or releases anything, and it leaves the checkout alone when somebody works in it."""
+It never merges, tags or releases anything, and it leaves the checkout alone when somebody works in it: while the folder is on another branch, or has uncommitted work in a file
+the new version changes, it waits for that, too. Work that is exactly what the new version has holds nothing up."""
 
 from __future__ import annotations
 
@@ -135,22 +136,57 @@ def look_at(target: str) -> None:
             run("git", "worktree", "remove", "--force", str(at), cwd=LIVE, check=False)
 
 
+def paths(*argv: str) -> list[str]:
+    """The file names a ``git ... -z`` command tells."""
+    return [name for name in run(*argv, cwd=LIVE).split("\0") if name]
+
+
+def in_the_way(new: str, changed: list[str]) -> tuple[list[str], list[str]]:
+    """Of the files the move to ``new`` writes, those with uncommitted work: that which differs from ``new``, and that which is in ``new`` already."""
+    work = {*paths("git", "diff", "--name-only", "--no-renames", "-z", "HEAD"), *paths("git", "ls-files", "--others", "--exclude-standard", "-z")}
+    differs, same = [], []
+    for file in sorted(work.intersection(changed)):
+        here = run("git", "hash-object", "--", file, cwd=LIVE) if (LIVE / file).is_file() else ""
+        there = run("git", "rev-parse", "--verify", "-q", f"{new}:{file}", cwd=LIVE, check=False)
+        (same if here == there else differs).append(file)
+    return differs, same
+
+
 def roll(to: str, hours: float, dry: bool) -> dict:
     run("git", "fetch", "origin", "main", "--tags", cwd=LIVE)
     old, new = (run("git", "rev-parse", name, cwd=LIVE) for name in ("HEAD", f"{to}^{{commit}}"))
     told = {"from": old, "to": new, "services": [], "ok": True, "problem": ""}
     if old == new:
         return told
-    if (branch := run("git", "branch", "--show-current", cwd=LIVE)) != "main":
-        raise RuntimeError(f"the live checkout is on {branch or 'no branch'}")
-    changed = run("git", "diff", "--name-only", old, new, cwd=LIVE).splitlines()
+
+    def elsewhere() -> str:
+        branch = run("git", "branch", "--show-current", cwd=LIVE)
+        return "" if branch == "main" else f"the live checkout is on {branch or 'no branch'}"
+
+    if problem := elsewhere():
+        raise RuntimeError(problem)
+    changed = paths("git", "diff", "--name-only", "--no-renames", "-z", old, new)
     look_at(new)
     starts = {name: runs(file.read_text()) for name, file in units(LIVE).items()}
     told["services"] = [service for service in touched(changed, starts) if active(service)]
     if dry:
         return told
-    if told["services"] and not wait_for_quiet(hours):
-        raise RuntimeError("it was never quiet long enough")
+
+    held = ""  # why the folder cannot be moved now
+
+    def hold() -> bool:
+        nonlocal held
+        before, held = held, elsewhere()
+        if not held and (files := in_the_way(new, changed)[0]):
+            held = f"uncommitted work in the live checkout is in the way: {', '.join(files)}"
+        if held and held != before:
+            print(f"waiting: {held}", file=sys.stderr, flush=True)
+        return bool(held)
+
+    if (told["services"] or hold()) and not wait_for_quiet(hours, lambda: hold() or bool(told["services"]) and busy()):
+        raise RuntimeError(held or "it was never quiet long enough")
+    if same := in_the_way(new, changed)[1]:
+        run("git", "update-index", "--add", "--remove", "--", *same, cwd=LIVE)  # noted as what it is to be: the merge then has nothing to write over
     run("git", "merge", "--ff-only", new, cwd=LIVE)
     done = []
     try:
