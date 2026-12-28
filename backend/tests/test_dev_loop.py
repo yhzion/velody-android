@@ -115,7 +115,8 @@ def make_loop(tmp: Path, runner: FakeRunner, rex: FakeRunner, now=lambda: 1000.0
         task = next((task for task in loop.all() if str(task.pr_number) == argv[3] and task.stage == "applying"), None)
         if not task:
             return 0, '{"state": "OPEN", "headRefOid": "seen"}', ""
-        return pr_view(task, "MERGED" if task.merge_requested else "OPEN", task.refreshed_head or "seen")
+        merged = task.merge_requested and not task.merge_error
+        return pr_view(task, "MERGED" if merged else "OPEN", task.refreshed_head or "seen")
 
     def push(argv):
         runner.on([*git, "ls-remote"], remote("v0.2.4"))
@@ -907,6 +908,43 @@ class CoordinatedTaskTest(unittest.TestCase):
 
         self.runner.on(["gh", "pr", "merge"], merge)
         self.assertEqual((self.loop.approve(task).stage, len(self.launches())), ("merged", 1))
+
+    def lost_merge_reply(self):
+        task = self.ready()
+        self.merging()
+
+        def merge(argv):
+            self.assertTrue(self.loop.load(task.id).merge_requested)
+            self.runner.on(["gh", "pr", "view"], (1, "", "offline"))
+            return 1, "", "connection reset"
+
+        self.runner.on(["gh", "pr", "merge"], merge)
+        return self.loop.approve(task)
+
+    def test_lost_merge_reply_waits_for_confirmation_without_merging_twice(self):
+        task = self.lost_merge_reply()
+        self.assertEqual((task.stage, task.merged_sha, task.tag), ("applying", "", ""))
+        self.assertEqual(self.loop.approve(task).stage, "applying")
+        self.runner.on(["gh", "pr", "view"], pr_view(task, "MERGED"))
+        task = self.loop.approve(task)
+        self.assertEqual((task.stage, task.merged_sha, task.tag, len(self.merged())), ("merged", MERGED, "v0.2.4", 1))
+
+    def test_only_a_failed_command_retries_when_the_pr_is_open_again(self):
+        task = self.lost_merge_reply()
+        self.runner.on(["gh", "pr", "view"], pr_view(task))
+        self.merging((0, "", ""))
+        self.assertEqual(self.loop.approve(task).stage, "applying")
+        self.assertEqual(self.loop.approve(task).stage, "applying")  # successful command, stale OPEN
+        self.assertEqual([a[-2:] for a in self.merged()], [["--match-head-commit", "seen"]] * 2)
+        self.assertEqual(sum(a[:3] == ["gh", "pr", "checks"] for a in self.runner.args()), 2)
+
+    def test_repeated_lost_replies_exhaust_the_same_retry_budget(self):
+        task = self.lost_merge_reply()
+        for _ in range(3):
+            self.runner.on(["gh", "pr", "view"], pr_view(task))
+            self.assertEqual(self.loop.approve(task).stage, "applying")
+        self.runner.on(["gh", "pr", "view"], pr_view(task))
+        self.assertEqual((self.loop.approve(task).stage, len(self.merged())), ("failed", 4))
 
     def test_only_the_twins_his_question_named_are_closed(self):
         task, named, found_later = self.ready(), self.ready("같은 일"), self.ready("또 같은 일")

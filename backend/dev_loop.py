@@ -84,6 +84,8 @@ class DevTask:
     refreshed_head: str = ""  # only pr_refresh can advance the approved branch without another decision
     approved_at: float = 0.0
     merge_requested: bool = False
+    merge_attempts: int = 0
+    merge_error: str = ""  # Only a known nonzero exit permits a retry, and only after a matching OPEN.
     merged_sha: str = ""  # PR mergeCommit, not the (possibly newer) tip of main
     tag: str = ""  # verified remote tag; version may later name a different app that includes this change
     tag_pushes: int = 0
@@ -979,6 +981,7 @@ class DevLoop:
                 if not task.pr_number:
                     return self._fail(task, "병합할 PR 번호가 없어요.")
                 task.stage, task.closes, task.approved_at = "applying", list(closes), self.now()
+                task.merge_attempts, task.merge_error = 0, ""
                 self._save(task)
             elif task.stage != "applying":
                 return task
@@ -1024,7 +1027,8 @@ class DevLoop:
     def _merge(self, task: DevTask) -> None:
         """The decision follows only mechanical refreshes. GitHub, not the checkout, identifies the squash."""
         why = ""
-        for attempt in range(4):
+        limit = 4
+        for attempt in range(limit):
             # After a final refresh go straight to the CI wait: GitHub may still show the previous head.
             if attempt == 0 or why:
                 pr = self._view(task)
@@ -1042,7 +1046,13 @@ class DevLoop:
                     self._fail(task, "그사이 PR이 닫혀서 적용하지 않았어요.")
                     return
                 if task.merge_requested:
-                    return  # GitHub accepted it but does not yet report its merge commit
+                    if not task.merge_error:
+                        return  # in flight or accepted; OPEN can lag behind the merge
+                    task.merge_requested = False
+                    if task.merge_attempts >= limit:
+                        self._fail(task, task.merge_error)
+                        return
+                    self._save(task, news=False)  # confirmed open: refresh and check CI again before retrying
                 outcome, said = self.refresh(task)
                 if outcome == "unfit" or why and outcome == "current":
                     self._send_back(task, f"main과 충돌해요: {said}" if outcome == "unfit" else why)
@@ -1069,17 +1079,26 @@ class DevLoop:
                 if status == "done":
                     why = ""
                     continue
+            task.merge_requested, task.merge_error = True, ""
+            task.merge_attempts += 1
+            self._save(task, news=False)
             code, out, err = self.runner(["gh", "pr", "merge", str(task.pr_number), "--squash", "-R", self.repo, "--match-head-commit", head], cwd=str(self.checkout), timeout=180)
-            if code == 0:
-                task.merge_requested = True
+            if code != 0:
+                task.merge_error = f"PR을 병합하지 못했어요: {_detail(code, out, err)}"
                 self._save(task, news=False)
             pr = self._view(task)
             if pr.get("state") == "MERGED":
                 break  # a lost gh reply is not evidence of failure
-            if task.merge_requested:
+            if not pr:
+                return  # leave the intent for the watcher, even on the last attempt
+            if not self._matches(task, pr) or pr.get("state") != "OPEN":
+                self._fail(task, "검사 후 PR이 달라져서 적용하지 않았어요.")
                 return
-            why = f"PR을 병합하지 못했어요: {_detail(code, out, err)}"
+            if code == 0:
+                return
+            why = task.merge_error
         else:
+            task.merge_requested = False
             self._fail(task, why or "검사 중 main이 계속 바뀌어 새 검사가 필요해요.")
             return
         commit = pr.get("mergeCommit")
@@ -1087,7 +1106,7 @@ class DevLoop:
         if not self._matches(task, pr) or not isinstance(sha, str) or not dev_delivery.SHA.fullmatch(sha):
             self._fail(task, "승인한 PR의 병합 커밋을 확인하지 못했어요.")
             return
-        task.merged_sha = sha
+        task.merged_sha, task.merge_error = sha, ""
         self._save(task, news=False)
 
     def release_status(self, task: DevTask, *, check_app: bool = True) -> DevTask:

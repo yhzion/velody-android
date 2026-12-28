@@ -552,11 +552,11 @@ def roll(to: str, hours: float, dry: bool) -> dict:
         if differs:
             return False
         # Compare with HEAD, not the release. Only local edits outside the matching files survive the move.
-        if unchanged and (local := worktree_changes("HEAD")):
+        if has and (local := worktree_changes("HEAD")):
             if same:
                 local = sorted(set(local).difference(same))
             for service in touched(local, starts):
-                if service in unchanged:
+                if service in has:
                     raise RuntimeError(f"uncommitted work for {service} is in the way: {', '.join(local)}")
         try:
             if same:

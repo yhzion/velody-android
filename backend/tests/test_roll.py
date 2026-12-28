@@ -670,11 +670,21 @@ class WhatReallyRunsTest(unittest.TestCase):
         page = "backend/stage/web/stage.js"
         self.commit({page: "2"})
         (self.live / page).write_text("2")
-        (self.live / "backend/actions.py").write_text("mine")
-        with self.assertRaisesRegex(RuntimeError, "velody-gateway.*backend/actions.py"):
+        unit = self.live / "tools/systemd/velody-gateway.service"
+        mine = unit.read_text() + "# mine\n"
+        unit.write_text(mine)
+        with self.assertRaisesRegex(RuntimeError, "velody-gateway.*tools/systemd/velody-gateway.service"):
             self.go()
         self.assertEqual((self.head(), self.done, self.git(0, "diff", "--cached", "--name-only")), (self.one, [], ""))
-        self.assertEqual((self.live / "backend/actions.py").read_text(), "mine")
+        self.assertEqual(unit.read_text(), mine)
+
+    def test_dirty_stage_inputs_stop_a_roll_that_would_restart_both_services(self):
+        self.commit({"backend/actions.py": "2"})
+        page = self.live / "backend/stage/web/stage.js"
+        page.write_text("mine")
+        with self.assertRaisesRegex(RuntimeError, "velody-stage.*backend/stage/web/stage.js"):
+            self.go()
+        self.assertEqual((self.head(), self.done, page.read_text()), (self.one, [], "mine"))
 
     def test_an_unhealthy_gateway_at_the_end_of_the_wait_stops_a_stage_roll(self):
         self.commit({"backend/stage/web/stage.js": "2"})
