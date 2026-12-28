@@ -115,12 +115,11 @@ fn take(stage: &Rc<RefCell<Stage>>, message: ToLoop) {
         }
         ToLoop::Painting { file, answer } => drop(answer.send(making(stage, &file))),
         ToLoop::Sleeve { title, artist, answer } => {
-            let had = stage.borrow().sleeves.get(&(title.clone(), artist.clone())).cloned();
             // The judge's build asks no cover service: what it did not put there, nobody has.
             #[cfg(feature = "test-hooks")]
-            let sleeve = had;
+            let sleeve = stage.borrow().sleeves.get(&(title, artist)).cloned();
             #[cfg(not(feature = "test-hooks"))]
-            let sleeve = Some(had.unwrap_or_else(|| crate::concept::coming_sleeve(stage, &title, &artist)));
+            let sleeve = Some(crate::concept::coming_sleeve(stage, &title, &artist));
             drop(answer.send(sleeve));
         }
         ToLoop::NotMade { name, job } => {

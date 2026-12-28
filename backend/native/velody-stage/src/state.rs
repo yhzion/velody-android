@@ -16,21 +16,18 @@ use crate::{
 use serde_json::{Map, Value};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::watch;
 use velody_logic::{director, sys};
 use velody_serve::socket::{Sender, Utf8Bytes};
 use velody_serve::{Cancel, Clock, Queue, Task, TaskSet};
 
+pub(crate) use crate::concept::Sleeve;
+pub(crate) use crate::painter::{Jobs, Painting};
+
 /// A socket that takes nothing for so long belongs to nobody any more.
 pub(crate) const LINE_S: f64 = 3.0;
-
-pub(crate) use crate::painter::{Jobs, Painting};
-/// The cover of a song that waits in the playlist: its file, or none when no catalogue has it.
-pub(crate) type Sleeve = watch::Receiver<Option<Result<Option<PathBuf>, Arc<str>>>>;
 
 /// The gateway's line, as `CONTROLS` holds it.
 pub(crate) type Control = Sender;
@@ -152,7 +149,8 @@ pub(crate) struct Stage {
     pub casts: HashMap<Rc<str>, Rc<RefCell<cast::Cast>>>,
     /// `painter.painting`, by file name.
     pub painting: Jobs,
-    /// `song_concept._sleeves`, by title and artist as `/cover` asks for them.
+    /// The covers the judge's build has (`VELODY_TEST_COVER`); a normal build asks `concept::coming_sleeve`.
+    #[cfg(feature = "test-hooks")]
     pub sleeves: HashMap<(String, String), Sleeve>,
     pub models: models::Process,
     pub streams: streams::Process,
@@ -181,6 +179,7 @@ impl Stage {
             controls: Vec::new(),
             casts: HashMap::new(),
             painting: Jobs::default(),
+            #[cfg(feature = "test-hooks")]
             sleeves: HashMap::new(),
             models: models::Process::default(),
             streams: streams::Process::default(),

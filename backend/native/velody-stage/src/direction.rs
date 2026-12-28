@@ -134,7 +134,7 @@ pub(crate) fn taste_of(
 }
 
 /// The style of a play (`song_styles.choose`).
-pub(crate) fn choose_style(stage: &Rc<RefCell<Stage>>, genre: &str, song: &str, looks: &[String]) -> String {
+pub(crate) fn choose_style(stage: &Rc<RefCell<Stage>>, genre: &str, song: &str, looks: &[String]) -> Result<String, Stop> {
     not_yet("S10", "choose_style")
 }
 

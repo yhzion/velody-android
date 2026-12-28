@@ -21,8 +21,8 @@ use velody_logic::py::{num, value};
 use velody_logic::song_library::{
     self as rules, About, Dance, DanceRow, Offer, Points, Recording, RecordingRow, Said, SpanRow, Spanned, Track, Unspanned, WholeLine,
 };
-use velody_pil::PilError;
 use velody_pil::open::{self, Source};
+use velody_pil::{Picture, PilError};
 
 /// The source of words that somebody has handed in; of what nobody has heard yet they are tried first.
 const SUPPLIED: &str = "supplied";
@@ -203,9 +203,13 @@ fn milliseconds(seconds: f64) -> Result<i64> {
 
 /// A small copy of a cover, to be shown.
 pub fn webp(picture: Source) -> std::result::Result<Vec<u8>, PilError> {
-    let small = picture.into_rgb()?;
+    webp_of(&picture.into_rgb()?)
+}
+
+/// `webp` of a picture that is unpacked, `RGB`.
+pub fn webp_of(picture: &Picture) -> std::result::Result<Vec<u8>, PilError> {
     let side = f64::from(rules::COVER);
-    let small = velody_pil::thumbnail(&small, (side, side), "LANCZOS", Some(2.0))?;
+    let small = velody_pil::thumbnail(picture, (side, side), "LANCZOS", Some(2.0))?;
     velody_pil::encode::encode_webp(&small, 86.0)
 }
 

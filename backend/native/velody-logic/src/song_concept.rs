@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize, Serializer};
 use sha1::{Digest, Sha1};
 use std::sync::LazyLock;
 
+pub mod course;
+pub mod sheet;
+pub mod sources;
+
 type Result<T, E = ReError> = std::result::Result<T, E>;
 
 macro_rules! pattern {
@@ -22,10 +26,15 @@ macro_rules! pattern {
 
 // ---------------------------------------------------------------- where a song has pictures
 
+/// Somebody else's version, by its name or its singer's.
+pub fn covered(name: &str, by: &str) -> Result<bool> {
+    let covered = pattern!(r"\bcover|tribute|karaoke|커버|노래방|\bmr\b", Flags::IGNORECASE);
+    Ok(covered.search(&format!("{name} {by}"))?.is_some())
+}
+
 /// 2: this song by this artist; 1: by one whose name is written in another script; 0: another song, or somebody else's version.
 pub fn sure(name: &str, by: &str, title: &str, artist: &str) -> Result<u8> {
-    let covered = pattern!(r"\bcover|tribute|karaoke|커버|노래방|\bmr\b", Flags::IGNORECASE);
-    if covered.search(&format!("{name} {by}"))?.is_some() {
+    if covered(name, by)? {
         return Ok(0);
     }
     Ok(music::fits(name, by, title, artist)?.unwrap_or(0))
@@ -53,24 +62,24 @@ pub fn published(video: &Video, artist: &str) -> Result<bool> {
     Ok(pattern!(r"official|^\[(?:MV|M/V)\]", Flags::IGNORECASE).search(&video.title)?.is_some())
 }
 
-/// Where the video the song was made for stands among search results; else the one of the song that most people have seen.
-pub fn official(videos: &[Video], title: &str, artist: &str) -> Result<Option<usize>> {
+/// Words that make a video something else than the one made for the song: lyrics, a stage, somebody's version.
+pub fn other_video(title: &str) -> Result<bool> {
     let other = pattern!(
         r"가사|lyric|\blive\b|방송|performance|reaction|리액션|teaser|티저|behind|practice|\bai\b|remix|\bver\b|version|버전|orchestra|sped up|slowed|直拍|직캠",
         Flags::IGNORECASE
     );
+    Ok(other.search(title)?.is_some())
+}
+
+/// Where the video the song was made for stands among search results; else the one of the song that most people have seen.
+pub fn official(videos: &[Video], title: &str, artist: &str) -> Result<Option<usize>> {
     let its_own = pattern!(r"\bm/?v\b|music video|official video|뮤직비디오|ミュージックビデオ", Flags::IGNORECASE);
     let mut best = None;
     for (at, v) in videos.iter().enumerate() {
         if v.duration.unwrap_or_default() >= 900.0 || sure(&v.title, v.channel.as_deref().unwrap_or_default(), title, artist)? == 0 {
             continue;
         }
-        let worth = (
-            other.search(&v.title)?.is_none(),
-            published(v, artist)?,
-            its_own.search(&v.title)?.is_some(),
-            v.view_count.unwrap_or_default(),
-        );
+        let worth = (!other_video(&v.title)?, published(v, artist)?, its_own.search(&v.title)?.is_some(), v.view_count.unwrap_or_default());
         if best.is_none_or(|(most, _)| worth > most) {
             best = Some((worth, at));
         }
@@ -124,28 +133,33 @@ pub struct Evidence {
 impl Evidence {
     /// For song, album and artist: where a picture was found, or that there is none.
     pub fn report(&self) -> String {
-        let of = |kind| {
-            let mut places: Vec<&str> = Vec::new();
-            for p in self.pictures.iter().filter(|p| p.kind == kind) {
-                if !places.contains(&p.source.as_str()) {
-                    places.push(&p.source);
-                }
-            }
-            places.join(", ")
-        };
-        let nowhere = "not found in Apple's shops and Genius";
-        let has = |kind| self.pictures.iter().any(|p| p.kind == kind);
-        let or = |place: String, nothing: &str| if place.is_empty() { nothing.to_owned() } else { place };
-        let song = if !has(Kind::Song) && has(Kind::Album) {
-            "no cover of its own, that of the album stands for it".to_owned()
-        } else {
-            or(of(Kind::Song), nowhere)
-        };
-        let album = or(of(Kind::Album), if self.single { "on no album" } else { nowhere });
-        let tried = format!("not found, tried {}", self.tried.join(" / "));
-        let artist = or(of(Kind::Artist), if self.tried.is_empty() { nowhere } else { &tried });
-        format!("song: {song}; album: {album}; artist: {artist}")
+        report(self.pictures.iter().map(|p| (p.kind, p.source.as_str())), self.single, &self.tried)
     }
+}
+
+/// `Evidence.report` of pictures, each with its kind and where it was found.
+pub fn report<'a>(pictures: impl Iterator<Item = (Kind, &'a str)> + Clone, single: bool, tried: &[String]) -> String {
+    let of = |kind| {
+        let mut places: Vec<&str> = Vec::new();
+        for (_, source) in pictures.clone().filter(|p| p.0 == kind) {
+            if !places.contains(&source) {
+                places.push(source);
+            }
+        }
+        places.join(", ")
+    };
+    let nowhere = "not found in Apple's shops and Genius";
+    let has = |kind| pictures.clone().any(|p| p.0 == kind);
+    let or = |place: String, nothing: &str| if place.is_empty() { nothing.to_owned() } else { place };
+    let song = if !has(Kind::Song) && has(Kind::Album) {
+        "no cover of its own, that of the album stands for it".to_owned()
+    } else {
+        or(of(Kind::Song), nowhere)
+    };
+    let album = or(of(Kind::Album), if single { "on no album" } else { nowhere });
+    let words = format!("not found, tried {}", tried.join(" / "));
+    let artist = or(of(Kind::Artist), if tried.is_empty() { nowhere } else { &words });
+    format!("song: {song}; album: {album}; artist: {artist}")
 }
 
 // ---------------------------------------------------------------- the sheet
@@ -166,8 +180,7 @@ impl Sheet {
     }
     /// Whether a painter can begin with it.
     pub fn usable(&self) -> bool {
-        text::split(self.get("PALETTE").unwrap_or_default()).len() == 5
-            && ["INK", "PAINT", "COLOURS", "STUFF", "TYPE"].iter().all(|key| self.get(key).is_some())
+        sheet::usable(|key| self.get(key))
     }
 }
 impl FromIterator<(String, String)> for Sheet {

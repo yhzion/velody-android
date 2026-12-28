@@ -6,6 +6,8 @@ use std::sync::LazyLock;
 
 /// The look of the release itself; it belongs to every genre.
 pub const ARTWORK: &str = "album artwork";
+/// The genre of a song of which nothing is known.
+pub const OTHER: &str = "other";
 /// Said within the names of others, so looked for after them.
 const WIDE: [&str; 6] = ["oil painting", "film photograph", "watercolour", "black-and-white film photograph", "cartoon", "cel animation"];
 

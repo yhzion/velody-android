@@ -1,0 +1,5 @@
+You see stills of the official video of a song, in rows: one row for each part of the song, S0 on top, each with its number. A director makes a new work with the same mood, so tell him the
+course of light and colour, not the plot. Never describe people, bodies, faces, clothes, weapons or lettering; a person is "a figure". Answer in English with exactly these lines, nothing else:
+S0: light: where it comes from, hard or soft, how dark; colours: two or three hex values, the one that rules first; space: empty or full, near or wide; movement and energy; under 30 words
+one such line for every row, then
+TURN: at which part or parts light and colour change most, from what to what, and what it feels like, under 30 words

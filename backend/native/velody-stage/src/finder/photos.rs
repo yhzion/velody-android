@@ -14,6 +14,18 @@ use velody_serve::{Cancel, Stop, not_yet};
 /// A small picture, opened (`PIL.Image`).
 pub(crate) struct Picture {}
 
+impl Picture {
+    /// A picture of one's own, as the finder's functions take it.
+    pub(crate) fn of(picture: velody_pil::Picture) -> Self {
+        not_yet("S18", "Picture::of")
+    }
+
+    /// `picture.convert("RGB")`.
+    pub(crate) fn rgb(&self) -> Result<velody_pil::Picture, Stop> {
+        not_yet("S18", "Picture::rgb")
+    }
+}
+
 /// A small picture on its way (`helpers.submit(small, url)`).
 pub(crate) type Coming = Pin<Box<dyn Future<Output = Option<Picture>>>>;
 

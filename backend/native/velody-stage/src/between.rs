@@ -84,14 +84,5 @@ pub(crate) struct LookUp {
     pub ahead: bool,
 }
 
-/// What `song_concept.course` is asked.
-pub(crate) struct Course {
-    pub track: Object,
-    pub scenes: Vec<Value>,
-    pub palette: Vec<String>,
-    pub model: String,
-    pub found: Option<Rc<crate::concept::Evidence>>,
-}
-
 /// What `song_space.described` is asked, and what it gives.
 pub(crate) use crate::direction::space::{Described, Scenes};
