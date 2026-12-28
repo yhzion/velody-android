@@ -14,6 +14,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::db::DegradedReason;
+use crate::sched::Unwell;
 use crate::server::AppState;
 use crate::store::{self, reads};
 
@@ -169,6 +170,25 @@ struct Health {
     unfinished: i64,
 }
 
+/// 9.2 operation 11: the counters as of the last committed change, answered also while a
+/// write holds the database; stopping, degraded and a failed read are said at once.
+fn health(app: &AppState) -> Reply {
+    match app.runner.health() {
+        Ok(well) => Ok(json(
+            200,
+            Health {
+                status: "ok",
+                schema: 1,
+                latest_seq: well.latest_seq,
+                unfinished: well.unfinished,
+            },
+        )),
+        Err(Unwell::Stopping) => Err(STOPPING),
+        Err(Unwell::Degraded(reason)) => Err(Failure::degraded(reason)),
+        Err(Unwell::Unreadable) => Err(INTERNAL),
+    }
+}
+
 fn hex(text: &str, size: usize) -> bool {
     text.len() == size && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -204,23 +224,16 @@ pub(crate) fn dispatch(app: &AppState, parts: Parts, body: Bytes) -> Response {
 }
 
 fn route(app: &AppState, parts: Parts, body: Bytes) -> Reply {
-    storage(app, None, |_| Ok(()))?;
     let method = &parts.method;
     let path = parts.uri.path();
     let wrong_method = || Failure::new(405, "method_not_allowed", "method not allowed here");
+    // Health never waits for the writer (9.2 operation 11); any other call is refused at
+    // once while the service stops or the database is degraded.
+    if path != "/v1/health" || *method != Method::GET {
+        storage(app, None, |_| Ok(()))?;
+    }
     match path {
-        "/v1/health" if method == Method::GET => {
-            let c = storage(app, None, |conn| reads::counters(conn))?;
-            Ok(json(
-                200,
-                Health {
-                    status: "ok",
-                    schema: 1,
-                    latest_seq: c.latest_seq,
-                    unfinished: c.unfinished,
-                },
-            ))
-        }
+        "/v1/health" if method == Method::GET => health(app),
         "/v1/health" => Err(wrong_method()),
         "/v1/jobs" if method == Method::GET => snapshot::get(app, parts.uri.query()),
         "/v1/jobs" if method == Method::POST => {

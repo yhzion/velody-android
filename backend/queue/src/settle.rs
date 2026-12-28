@@ -21,7 +21,7 @@ use crate::stop;
 use crate::store::reads::{self, Unsettled};
 use crate::store::rules::valid_proposal;
 use crate::store::table::{Exit, JsonText, Proposed, Receipt, ReceiptState, Report, Source};
-use crate::store::{Event, State};
+use crate::store::{self, Event, State};
 use crate::{degraded, helpers};
 
 const CGROUPS: &str = "/sys/fs/cgroup";
@@ -510,13 +510,19 @@ async fn commit(run: &Arc<Runner>, item: &Unsettled, revoked: bool) {
             Err(e) => return warn!("{} a{}: the probe failed: {e}", item.job, item.n),
         }
     }
-    let case = Case {
-        n: item.n,
-        cancelling: item.state == State::Cancelling,
-        strict: item.strict,
-        effect: item.effect_n.map(|n| (n, item.keyed == Some(1))),
-    };
-    match run.raise(&item.job, classify(case, revoked, records)) {
+    // Cancellation may have committed while the pass was reading the unit or records.
+    let settled = run.with(|conn| {
+        store::apply_recovery(conn, &run.settings.prefix, &item.job, |state| {
+            let case = Case {
+                n: item.n,
+                cancelling: state == State::Cancelling,
+                strict: item.strict,
+                effect: item.effect_n.map(|n| (n, item.keyed == Some(1))),
+            };
+            classify(case, revoked, records)
+        })
+    });
+    match settled {
         // The slot is free and the job may be queued again: the next pass looks.
         Ok(answer) if answer.changed => run.wake(),
         Ok(_) => {}
@@ -1312,5 +1318,426 @@ mod tests {
         fs::create_dir(runtime.join("own").join("a3")).unwrap();
         assert_eq!(tmp_folders(&runtime).len(), 1);
         assert!(tmp_folders(&top.join("runtime-link")).is_empty());
+    }
+
+    /// 42 and 48: a record is read as it is up to 1 MiB; a longer one is logged and says
+    /// nothing; a claim is a holder, an absence or an error, never empty.
+    mod guard_records {
+        use super::*;
+
+        #[test]
+        fn every_record_size_is_read_or_logged_and_never_absent() {
+            const LIMIT: usize = 1 << 20;
+            let home = helpers::test_folder("guard-size");
+            let folder = home.join("q-made-up/a3");
+            fs::create_dir_all(&folder).unwrap();
+            let log = home.join("warnings");
+            let subscriber = tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_writer(std::sync::Mutex::new(
+                    helpers::create_private(&log).unwrap(),
+                ))
+                .finish();
+            let mut wrong = Vec::new();
+            tracing::subscriber::with_default(subscriber, || {
+                // The record's length, what is read of it, the warnings so far.
+                for (size, kept, warnings) in [
+                    (0, 0, 0),
+                    (1, 1, 0),
+                    (LIMIT - 1, LIMIT - 1, 0),
+                    (LIMIT, LIMIT, 0),
+                    (LIMIT + 1, 0, 1),
+                    (LIMIT + 2, 0, 2),
+                    (2 * LIMIT, 0, 3),
+                ] {
+                    let mut data = b"private-marker".to_vec();
+                    data.resize(size, b'x');
+                    crate::sys::write_file(folder.join("result.json"), data).unwrap();
+                    let found = record(&folder, "result.json")
+                        .unwrap()
+                        .map(|content| content.len());
+                    let lines = fs::read_to_string(&log).unwrap().lines().count();
+                    if found != Some(kept) || lines != warnings {
+                        wrong.push(format!("{size} bytes: read {found:?}, {lines} warnings"));
+                    }
+                }
+                for line in fs::read_to_string(&log).unwrap().lines() {
+                    let fields = ["q-made-up", "a3", "result.json", "1 MiB"];
+                    if !fields.into_iter().all(|field| line.contains(field))
+                        || line.contains("private-marker")
+                        || line.contains("xxxxxxxx")
+                        || line.contains(&*home.to_string_lossy())
+                    {
+                        wrong.push(format!("a warning without what 8.2 names: {line:?}"));
+                    }
+                }
+            });
+            assert_eq!(
+                wrong,
+                Vec::<String>::new(),
+                "a record over 1 MiB is logged and reads as empty, never as absent"
+            );
+        }
+
+        #[test]
+        fn every_claim_is_a_holder_an_absence_or_an_error_never_empty() {
+            use std::os::unix::fs::symlink;
+            let top = helpers::test_folder("guard-claim");
+            let folder = top.join("a1");
+            helpers::make_dir(&folder).unwrap();
+            let claim = folder.join("claim");
+            // What `claim_of` says of the claim file: an error, an absence, or the holder.
+            let mut wrong = Vec::new();
+            let mut look = |shape: &str, expected: &str| {
+                let found = match claim_of(&folder) {
+                    Err(_) => "error".to_owned(),
+                    Ok(None) => "absent".to_owned(),
+                    Ok(Some(held)) => format!("holder: {held}"),
+                };
+                if found != expected {
+                    wrong.push(format!("a claim that is {shape}: {found}"));
+                }
+            };
+            look("missing", "absent");
+            fs::create_dir(&claim).unwrap();
+            look("a folder", "error");
+            fs::remove_dir(&claim).unwrap();
+            assert!(
+                crate::sys::status(std::process::Command::new("mkfifo").arg(&claim))
+                    .unwrap()
+                    .success()
+            );
+            look("a FIFO", "error");
+            fs::remove_file(&claim).unwrap();
+            for (shape, bytes) in [
+                ("empty", b"".as_slice()),
+                ("blank", b" \n\t".as_slice()),
+                ("not UTF-8", b"\xff".as_slice()),
+            ] {
+                crate::sys::write_file(&claim, bytes).unwrap();
+                look(shape, "error");
+            }
+            fs::remove_file(&claim).unwrap();
+            crate::sys::write_file(top.join("elsewhere"), "held\n").unwrap();
+            symlink(top.join("elsewhere"), &claim).unwrap();
+            look("a link to a claim", "error");
+            fs::remove_file(&claim).unwrap();
+            symlink(top.join("nowhere"), &claim).unwrap();
+            look("a dangling link", "error");
+            fs::remove_file(&claim).unwrap();
+            crate::sys::write_file(&claim, "held\n").unwrap();
+            look("a claim", "holder: held");
+            crate::sys::write_file(&claim, " held \n").unwrap();
+            look("a claim between blanks", "holder: held");
+            fs::remove_file(&claim).unwrap();
+            look("gone again", "absent");
+            assert_eq!(
+                wrong,
+                Vec::<String>::new(),
+                "a claim that cannot be read is an error, never a claim of nobody's"
+            );
+        }
+    }
+
+    /// 43 and 53: a unit is ours by its name and its folder, and only a whole answer of
+    /// it says anything.
+    mod guard_shown {
+        use super::*;
+
+        fn block(
+            id: &str,
+            load: &str,
+            active: &str,
+            folder: &str,
+            cgroup: &str,
+            invocation: &str,
+        ) -> String {
+            format!(
+                "Id={id}.service\nLoadState={load}\nActiveState={active}\nControlGroup={cgroup}\n\
+                 InvocationID={invocation}\nWorkingDirectory={folder}\n"
+            )
+        }
+
+        /// What `read_shown` takes from `text`, each unit with its answer, in order.
+        fn taken(text: &str, ours: &[(&str, PathBuf)]) -> Vec<String> {
+            let mut found: Vec<String> = read_shown(text, ours)
+                .iter()
+                .map(|(unit, shown)| match shown {
+                    Unit::Absent => format!("{unit}: absent"),
+                    Unit::Up { invocation } => format!("{unit}: up {invocation}"),
+                    Unit::Down { cgroup, invocation } => {
+                        format!("{unit}: down {cgroup} {invocation}")
+                    }
+                })
+                .collect();
+            found.sort();
+            found
+        }
+
+        #[test]
+        fn a_unit_is_ours_by_folder_and_an_answer_counts_only_whole() {
+            let ours = [
+                ("a", PathBuf::from("/q/work/j/a1")),
+                ("b", PathBuf::from("/q/work/j/a2")),
+            ];
+            let running = block("a", "loaded", "active", "/q/work/j/a1", "", "i1");
+            let second = block("b", "loaded", "active", "/q/work/j/a2", "", "j1");
+            let mut wrong = Vec::new();
+            let mut look = |name: String, text: &str, expected: &[&str]| {
+                let found = taken(text, &ours);
+                if found != expected {
+                    wrong.push(format!("{name}: {found:?}"));
+                }
+            };
+            // Whole answers of our units and of units that are not ours.
+            look("ours, active".into(), &running, &["a: up i1"]);
+            look(
+                "ours, deactivating, no cgroup".into(),
+                &block("a", "loaded", "deactivating", "/q//work/j/a1", "", "i2"),
+                &["a: up i2"],
+            );
+            look(
+                "ours, failed".into(),
+                &block("a", "loaded", "failed", "/q/work/j/a1", "/cg", "i3"),
+                &["a: down /cg i3"],
+            );
+            look(
+                "ours, inactive".into(),
+                &block("a", "loaded", "inactive", "/q/work/j/a1", "/made-up", "i4"),
+                &["a: down /made-up i4"],
+            );
+            look(
+                "not found".into(),
+                &block("a", "not-found", "inactive", "", "", ""),
+                &["a: absent"],
+            );
+            look(
+                "foreign, active".into(),
+                &block("a", "loaded", "active", "/elsewhere/a1", "", "i1"),
+                &["a: absent"],
+            );
+            look(
+                "foreign, failed".into(),
+                &block("a", "loaded", "failed", "/elsewhere/a1", "/cg", "i4"),
+                &["a: absent"],
+            );
+            look(
+                "foreign, not found".into(),
+                &block("a", "not-found", "inactive", "/elsewhere/a1", "", ""),
+                &["a: absent"],
+            );
+            look(
+                "two units".into(),
+                &format!("{running}\n{second}"),
+                &["a: up i1", "b: up j1"],
+            );
+            look(
+                "a unit that is not ours".into(),
+                &block("c", "loaded", "active", "/q/work/j/a1", "", "i1"),
+                &[],
+            );
+            // Answers that are cut: nothing is taken from them.
+            look("no trailing newline".into(), running.trim_end(), &[]);
+            look(
+                "cut inside a line".into(),
+                "Id=a.service\nLoadState=loaded\nActiveState=act",
+                &[],
+            );
+            look(
+                "cut after an empty cgroup".into(),
+                "Id=a.service\nLoadState=loaded\nActiveState=active\nControlGroup=\n",
+                &[],
+            );
+            look("nothing".into(), "", &[]);
+            look("a blank line".into(), "\n", &[]);
+            look(
+                "two units, the second cut".into(),
+                &format!("{running}\nId=b.service\nLoadState=loaded\n"),
+                &["a: up i1"],
+            );
+            look(
+                "two units, the first cut".into(),
+                &format!("Id=a.service\nLoadState=loaded\n\n{second}"),
+                &["b: up j1"],
+            );
+            for line in running.lines() {
+                look(
+                    format!("without {line}"),
+                    &running.replace(&format!("{line}\n"), ""),
+                    &[],
+                );
+            }
+            assert_eq!(
+                wrong,
+                Vec::<String>::new(),
+                "a unit is known by its folder, and a cut answer is no answer"
+            );
+        }
+    }
+
+    /// 44: a claim in the database says the attempt has run, whatever became of its
+    /// folder; the fence and a second run are for the others.
+    mod guard_closed {
+        use super::*;
+
+        /// What `close` says of number 1 of a job without folders, and whether it made
+        /// any.
+        fn closed(held: Option<&str>, ran: bool, open: bool, flight: Option<bool>) -> String {
+            let home = helpers::test_folder("guard-close");
+            let found = match close(&home, "q", 1, held.map(str::to_owned), ran, open, flight) {
+                Err(_) => "error".to_owned(),
+                Ok(None) => "open".to_owned(),
+                Ok(Some(Closed::Fenced)) => "fenced".to_owned(),
+                Ok(Some(Closed::Ran(None))) => "ran, claim unknown".to_owned(),
+                Ok(Some(Closed::Ran(Some(claim)))) => format!("ran, claim {claim}"),
+            };
+            let made = home.join("work/q/revoked").exists();
+            format!("{found}; work made: {made}")
+        }
+
+        #[tokio::test]
+        async fn an_attempt_with_a_claim_has_run_whatever_became_of_its_folder() {
+            let mut wrong = Vec::new();
+            // The claim in the database, whoever owns the number and whether it is open.
+            for (held, ran, open, flight, expected) in [
+                (
+                    Some("inv-1"),
+                    false,
+                    false,
+                    None,
+                    "ran, claim inv-1; work made: false",
+                ),
+                (
+                    Some("inv-1"),
+                    true,
+                    false,
+                    None,
+                    "ran, claim inv-1; work made: false",
+                ),
+                (
+                    Some("inv-1"),
+                    false,
+                    true,
+                    None,
+                    "ran, claim inv-1; work made: false",
+                ),
+                (
+                    None,
+                    true,
+                    false,
+                    None,
+                    "ran, claim unknown; work made: false",
+                ),
+                (None, false, true, None, "open; work made: false"),
+                (None, false, true, Some(true), "open; work made: false"),
+                (None, false, false, Some(true), "open; work made: false"),
+                (None, false, true, Some(false), "fenced; work made: true"),
+                (None, false, false, None, "fenced; work made: true"),
+            ] {
+                let found = closed(held, ran, open, flight);
+                if found != expected {
+                    wrong.push(format!(
+                        "{held:?} ran {ran} open {open} flight {flight:?}: {found}"
+                    ));
+                }
+            }
+            // The same through the store: a claimed attempt is never `never_ran`.
+            let (run, _home) = crate::sched::test_runner("guard-claim");
+            let (item, _folder) = started(&run, "a", 0);
+            let launched = Event::LaunchOk {
+                attempt: item.n,
+                claim: Some("inv-made-up".to_owned()),
+                answered: true,
+            };
+            run.raise(&item.job, launched).unwrap();
+            let report = Report {
+                attempt: item.n,
+                ..Report::default()
+            };
+            let found = run
+                .raise(&item.job, Event::NeverRan(report))
+                .map(|_| "accepted".to_owned())
+                .unwrap_or_else(|e| e.code().to_owned());
+            if found != "not_applicable" {
+                wrong.push(format!("never_ran on a claimed attempt: {found}"));
+            }
+            let job = job_of(&run, &item.job);
+            if job["state"] != "running" || !job["attempts"][0]["outcome"].is_null() {
+                wrong.push(format!("after never_ran: {job}"));
+            }
+            assert_eq!(
+                wrong,
+                Vec::<String>::new(),
+                "a claim in the database says the attempt has run"
+            );
+        }
+    }
+
+    /// 49: the outcome is classed from the job as it stands when its attempt is settled,
+    /// not from the state the pass read before.
+    mod guard_commit {
+        use super::*;
+
+        /// What `commit` left: the attempt's outcome, the job's state and its code.
+        type Settled = (Option<String>, String, Option<String>);
+
+        fn left(run: &Runner, job: &str) -> Settled {
+            let job = job_of(run, job);
+            (
+                job["attempts"][0]["outcome"].as_str().map(str::to_owned),
+                job["state"].as_str().unwrap_or_default().to_owned(),
+                job["last_code"].as_str().map(str::to_owned),
+            )
+        }
+
+        #[tokio::test]
+        async fn a_cancelling_attempt_without_a_record_is_settled() {
+            let mut wrong = Vec::new();
+            let cancelled: Settled = (Some("lost".into()), "cancelled".into(), None);
+            // The pass read the attempt after the cancellation, and before it.
+            for (tag, read_first) in [("guard-commit", false), ("guard-commit-late", true)] {
+                let (run, _home) = crate::sched::test_runner(tag);
+                let (item, _folder) = started(&run, "a", 0);
+                run.raise(&item.job, Event::Cancel {}).unwrap();
+                let item = if read_first {
+                    item
+                } else {
+                    run.with(|conn| reads::unsettled(conn)).unwrap().remove(0)
+                };
+                commit(&run, &item, false).await;
+                let found = left(&run, &item.job);
+                if found != cancelled {
+                    wrong.push(format!(
+                        "read before the cancellation {read_first}: {found:?}"
+                    ));
+                }
+            }
+            // Read starting, launched before the write: lost, and to be queued again.
+            let (run, _home) = crate::sched::test_runner("guard-commit-launched");
+            let (item, _folder) = started(&run, "a", 0);
+            let launched = Event::LaunchOk {
+                attempt: item.n,
+                claim: Some("inv-made-up".to_owned()),
+                answered: true,
+            };
+            run.raise(&item.job, launched).unwrap();
+            commit(&run, &item, false).await;
+            let found = left(&run, &item.job);
+            if found
+                != (
+                    Some("lost".into()),
+                    "retry_wait".into(),
+                    Some("lost".into()),
+                )
+            {
+                wrong.push(format!("launched after the pass read: {found:?}"));
+            }
+            assert_eq!(
+                wrong,
+                Vec::<String>::new(),
+                "a cancelling attempt without a record settles as cancelled"
+            );
+        }
     }
 }

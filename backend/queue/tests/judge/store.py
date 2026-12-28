@@ -13,6 +13,7 @@ import json
 import os
 import random
 import re
+import runpy
 import shlex
 import shutil
 import sqlite3
@@ -22,9 +23,12 @@ import tempfile
 import threading
 import time
 import traceback
+from contextlib import closing
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+DOC = HERE.parents[3] / "docs" / "job-queue.md"
+check_matrix = runpy.run_path(str(HERE / "helpers" / "matrix.py"))["check_matrix"]  # The judge runs under python -I.
 MATRIX = json.load(open(HERE / "store_matrix.json"))
 CELLS = {(c["state"], c["event"]): c for c in MATRIX["cells"]}
 BRANCHES = json.load(open(HERE / "store_branches.json"))
@@ -991,14 +995,25 @@ def walk_cells(drive, reader, events):
 
 def walk_branches(drive, reader, events):
     done = 0
+    restored = set()
     for e in BRANCHES["entries"]:
         state, event = e["cell"].split(" × ")
         if event not in events or e.get("default"):
             continue
         ids, label = job_ids(reader), f"{state} x {event} [{e['name']}]"
         ctx = run_branch(drive, reader, e, label)
+        if (state, event) == ("failed", "user_retry"):
+            source = reader.snap(ctx["id"])
+            if source["job"]["restored"]:
+                kind = source["job"]["kind"]
+                want = {"new_job": True} if kind == "podcast" else {"code": "retry_conflict"}
+                ok(e["out"] == want, f"{label}: restored {kind} should give {want}, got {e['out']}")
+                restored.add((kind, bool(source["effects"])))
         done += 1
         remove_jobs(reader, job_ids(reader) - ids - ({ctx["retry"]} if ctx["retry"] else set()))
+    if "user_retry" in events:
+        missing = {(kind, effects) for kind in ("podcast", "later") for effects in (False, True)} - restored
+        ok(not missing, f"missing restored retry probes (kind, has effects): {sorted(missing)}")
     return done
 
 
@@ -1024,6 +1039,48 @@ def row(name):
         return fn
 
     return keep
+
+
+def design_section(number):
+    match = re.search(rf"^## {number} [^\n]*\n(.*?)(?=^## |\Z)", DOC.read_text(encoding="utf-8"), re.M | re.S)
+    ok(match, f"missing section {number} of {DOC}")
+    return match[1]
+
+
+def table_columns(con):
+    tables = con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'")
+    return {name: {col for (col,) in con.execute("SELECT name FROM pragma_table_xinfo(?)", (name,))} for (name,) in tables}
+
+
+def check_schema(reader):
+    # Section 10 labels its complete schema '1'. The file format reached it at
+    # version 2: migration 1 created meta alone. Use the document for the DDL only.
+    block = re.search(r"^```sql\n(.*?)\n```", design_section(10), re.M | re.S)
+    ok(block, "missing section 10 schema")
+    with closing(sqlite3.connect(":memory:")) as design:
+        for statement in block[1].split(";"):
+            if statement.strip():
+                ok(re.fullmatch(r"CREATE TABLE \w+\s*\(.*\)", statement.strip(), re.S), f"expected CREATE TABLE in section 10, got {statement!r}")
+                design.execute(statement)
+        want = table_columns(design)
+    got = table_columns(reader.con)
+    ok(len(want) == 8 and want.keys() == got.keys(), f"expected the eight section 10 tables {sorted(want)}, got {sorted(got)}")
+    for table, columns in want.items():
+        ok(columns == got[table], f"{table}: expected section 10 columns {sorted(columns)}, got {sorted(got[table])}")
+    version = reader.value("PRAGMA user_version")
+    mode = reader.value("PRAGMA journal_mode")
+    ok(version == 2, f"expected user_version 2, got {version}")
+    ok(mode == "wal", f"expected WAL, got {mode}")
+    ok(reader.value("SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name='jobs_terminal' AND tbl_name='jobs'") == 1, "missing jobs_terminal trigger on jobs")
+
+
+@row("T01")
+def fresh_file_schema():
+    folder = os.path.join(scratch("fresh-schema"), "data")
+    ok(Drive(folder).close() == 0, "store-drive did not close cleanly after creating the file")
+    with closing(Reader(folder)) as reader:
+        check_schema(reader)
+    return "fresh file has exactly the eight section 10 tables and columns, user_version 2, WAL and jobs_terminal"
 
 
 @row("the file refuses a change of a terminal job and unknown states")
@@ -1055,6 +1112,14 @@ def terminal_and_unknown_states_are_refused():
     ok(apply_cmd(drive, r, ids[2], "cancel").get("state") == "cancelled", "the service should still work after the raw probes")
     drive.close()
     return "the file refuses a change of a terminal job's state and a state it does not know; other raw changes pass"
+
+
+@row("T03")
+def matrix_and_branch_coverage():
+    try:
+        return check_matrix(design_section(3), MATRIX, BRANCHES, OUT_KINDS)
+    except ValueError as error:
+        raise Fail(str(error)) from error
 
 
 @row("gateway cells")
@@ -1098,6 +1163,29 @@ def path(drive, reader, state, way=None, **more):
     ctx = run_steps(drive, reader, fresh_job(drive, reader, **more), BYPATH[way or state], f"way to {state}")
     ok(reader.snap(ctx["id"])["job"]["state"] == state, f"the way to {state} ended in {reader.snap(ctx['id'])['job']['state']}")
     return ctx["id"], ctx["tag"]
+
+
+@row("T10")
+def driver_follows_the_live_store():
+    """Change the file behind the open driver. Identical command histories must now give different answers."""
+    folder = os.path.join(scratch("driver"), "data")
+    with closing(Drive(folder)) as drive, closing(Reader(folder)) as reader:
+        waiting, ended = (fresh_job(drive, reader) for _ in range(2))
+        # Neither change passed through the driver. Fence both at the same new
+        # version so that the current cancel is decided by state, not by version.
+        reader.con.execute("UPDATE jobs SET version=version+1, title='Changed in the file' WHERE id=?", (waiting["id"],))
+        reader.con.execute("UPDATE jobs SET version=version+1, state='expired', ended_at=? WHERE id=?", (stamp(), ended["id"]))
+        for ctx, state, want in ((ended, "expired", {"code": "terminal"}), (waiting, "queued", {"state": "cancelled"})):
+            jid = ctx["id"]
+            before = reader.snap(jid)
+            shown = drive.cmd(cmd="get", id=jid)
+            job = shown.get("job") or {}
+            ok(shown.get("ok") and job.get("state") == state and job.get("title") == before["job"]["title"], f"get ignored the live {state} job: {shown}")
+            stale = drive.cmd(cmd="apply", id=jid, v=before["job"]["version"] - 1, event="cancel", args={})
+            check_outcome(stale, before, reader.snap(jid), "cancel", {}, {"code": "stale"}, {}, f"stale cancel of {state}", reader, ctx, ())
+            answer, before, after, nows = raise_event(drive, reader, jid, "cancel", {})
+            check_outcome(answer, before, after, "cancel", {}, want, {}, f"current cancel of {state}", reader, ctx, nows)
+    return "get and apply follow independently changed rows: both stale versions refused, only the waiting job cancelled"
 
 
 @row("stale versions and unknown arguments are refused")
@@ -1595,6 +1683,62 @@ def second_start_finds_same():
     ok(st2.get("to_settle") == st["to_settle"] and st2.get("slots") == st["slots"] and st2.get("unfinished") == 6, f"a second start should find the same: {st2}")
     again.close()
     return "the start finds the jobs to settle, the slots and the unfinished count from the database alone"
+
+
+def version_one_file(tag):
+    folder = os.path.join(scratch(tag), "data")
+    meta = {"boot_id": BOOT, "example": os.urandom(16).hex()}
+    with closing(sqlite3.connect(os.path.join(folder, "queue.db"))) as con:
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        con.executemany("INSERT INTO meta VALUES (?, ?)", meta.items())
+        con.execute("PRAGMA user_version=1")
+        con.commit()
+    return folder, meta
+
+
+@row("T21")
+def migrate_version_one():
+    folder, original = version_one_file("migration")
+    with closing(Drive(folder)) as drive:
+        counters = drive.cmd(cmd="counters")
+    with closing(Reader(folder)) as reader:
+        check_schema(reader)
+        meta = dict(reader.con.execute("SELECT key, value FROM meta"))
+        expected = dict(original, order_no="0", gap_seq="0")
+        ok(expected.items() <= meta.items(), f"expected metadata {expected} after migration, got {meta}")
+        zero = {"latest_seq": 0, "order_no": 0, "gap_seq": 0, "unfinished": 0}
+        ok(counters.get("ok") is True and zero.items() <= counters.items() and reader.counters() == zero, f"expected zero counters after migration, got {counters} and {reader.counters()}")
+        with closing(Drive(folder)) as again:
+            ctx = fresh_job(again, reader)
+            answer, before, after, nows = raise_event(again, reader, ctx["id"], "cancel", {})
+            check_outcome(answer, before, after, "cancel", {}, {"state": "cancelled"}, {}, "post-migration cancel", reader, ctx, nows)
+    return "v1 meta preserved in v2, counters seeded to zero, admission and cancellation committed after reopening"
+
+
+@row("T22")
+def one_pre_migration_backup():
+    folder, original = version_one_file("migration-backup")
+    first = None
+    for start in (1, 2):
+        ok(Drive(folder).close() == 0, f"start {start}: store-drive did not close cleanly")
+        with closing(Reader(folder)) as reader:
+            ok(reader.value("PRAGMA user_version") == 2, f"start {start}: live database is not v2")
+        files = list((Path(folder) / "backups").iterdir())
+        ok(len(files) == 1 and re.fullmatch(r"pre-migration-\d{8}-\d{6}(-\d+)?\.db", files[0].name), f"start {start}: expected one pre-migration backup, got {files}")
+        backup = files[0]
+        stat = backup.stat()
+        identity = (backup.name, stat.st_ino, stat.st_mtime_ns)
+        if start == 1:
+            first = identity
+        else:
+            ok(identity == first, f"second start replaced or rewrote the backup: {first} -> {identity}")
+        # Read the published file alone, without recovering a WAL or creating sidecars.
+        with closing(sqlite3.connect(backup.as_uri() + "?mode=ro&immutable=1", uri=True)) as con:
+            ok(con.execute("PRAGMA quick_check").fetchone()[0] == "ok", f"start {start}: damaged backup")
+            ok(con.execute("PRAGMA user_version").fetchone()[0] == 1 and table_columns(con) == {"meta": {"key", "value"}}, f"start {start}: backup is not the v1 meta-only database")
+            ok(dict(con.execute("SELECT key, value FROM meta")) == original, f"start {start}: backup lost or changed the original metadata")
+    return "one intact pre-migration v1 backup and a v2 live file; a second start neither added nor rewrote a backup"
 
 
 def main(argv):

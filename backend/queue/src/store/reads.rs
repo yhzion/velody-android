@@ -24,22 +24,24 @@ struct Unread {
 
 /// Section 4.6: the tables of section 10 and every value of our own, before any write.
 pub fn check(conn: &Connection, version: i64) -> Result<(), Error> {
+    match version {
+        0 => {
+            if conn.prepare("SELECT 1 FROM sqlite_schema")?.exists([])? {
+                return Err(Error::Corrupt("schema 0 is not empty".into()));
+            }
+            return Ok(());
+        }
+        1 => return check_schema_one(conn),
+        2 => {}
+        _ => return Err(Error::Corrupt(format!("unsupported schema {version}"))),
+    }
     let tables = "meta jobs order_keys attempts effects slots news stray_limits";
-    // A version 1 file has `meta` alone; before it there is nothing of ours.
-    let known = match version.clamp(0, 2) {
-        0 => 0,
-        1 => 1,
-        _ => 8,
-    };
     let sql = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1";
     let mut found = conn.prepare(sql)?;
-    for table in tables.split(' ').take(known) {
+    for table in tables.split(' ') {
         if !found.exists([table])? {
             return Err(Error::Corrupt(format!("no table {table}")));
         }
-    }
-    if version < 2 {
-        return Ok(());
     }
     counters(conn)?;
     restore_pending(conn)?;
@@ -49,6 +51,40 @@ pub fn check(conn: &Connection, version: i64) -> Result<(), Error> {
     rows::all::<Slot>(conn, "SELECT * FROM slots", [])?;
     rows::all::<Unread>(conn, "SELECT state, applied FROM news", [])?;
     rows::all::<Unread>(conn, "SELECT answer FROM order_keys", [])?;
+    Ok(())
+}
+
+/// Only `meta` and its implicit primary-key index belong to schema 1. Check the
+/// old declaration, not just table_info: an extra CHECK can silently suppress
+/// the INSERT OR IGNORE seeds, and a trigger could change the migrated data.
+fn check_schema_one(conn: &Connection) -> Result<(), Error> {
+    let sql = "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'meta'
+        AND (SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL) = 1";
+    let ddl: Option<String> = conn.query_row(sql, [], |row| row.get(0)).optional()?;
+    // The two releases spell whitespace around punctuation differently.
+    fn words(ddl: &str) -> impl Iterator<Item = &str> {
+        ddl.split(|ch: char| ch.is_ascii_whitespace() || matches!(ch, '(' | ')' | ','))
+            .filter(|word| !word.is_empty())
+    }
+    let columns = ddl.is_some_and(|sql| {
+        let mut expected = words(crate::db::SCHEMA_1);
+        words(&sql).all(|word| {
+            expected
+                .next()
+                .is_some_and(|w| w.eq_ignore_ascii_case(word))
+        }) && expected.next().is_none()
+    });
+    let invalid = "SELECT 1 FROM meta WHERE typeof(key) <> 'text' OR typeof(value) <> 'text'";
+    if !columns || conn.prepare(invalid)?.exists([])? {
+        return Err(Error::Corrupt("invalid schema 1 meta".into()));
+    }
+    let mut present = conn.prepare("SELECT 1 FROM meta WHERE key = ?1")?;
+    for key in ["order_no", "gap_seq", "episode_order_no"] {
+        if present.exists([key])? {
+            rows::meta_int(conn, key)?;
+        }
+    }
+    restore_pending(conn)?;
     Ok(())
 }
 
@@ -632,5 +668,130 @@ mod tests {
             "cancelled before the mark"
         );
         assert!(awaits_time(&conn).unwrap(), "an escalation is pending");
+    }
+}
+
+#[cfg(test)]
+mod guard_recovery {
+    use super::*;
+
+    #[test]
+    fn reopened_timed_jobs_keep_their_fences_and_deadlines() {
+        let home = crate::helpers::test_folder("timed-recovery");
+        let storage = crate::db::prepare_storage(&home).unwrap();
+        let mut db = crate::db::open_database(&storage.db_path, &storage.backups_dir).unwrap();
+        let conn = db.ready().unwrap();
+        let cases = [
+            ("queued", 7, Some("2030-01-01T00:00:00Z"), None, None, None),
+            (
+                "retry_wait",
+                8,
+                Some("2030-01-02T00:00:00Z"),
+                None,
+                None,
+                Some("2030-01-01T00:00:30Z"),
+            ),
+            (
+                "awaiting_user",
+                9,
+                None,
+                Some("2030-01-03T00:00:00Z"),
+                None,
+                None,
+            ),
+            (
+                "uncertain",
+                10,
+                None,
+                None,
+                Some("2030-01-04T00:00:00Z"),
+                None,
+            ),
+        ];
+        let mut expected = Vec::new();
+        for (state, version, age, approval, uncertain, retry) in cases {
+            let job = admit_job(conn, state);
+            conn.execute(
+                "UPDATE jobs SET state=?2, version=?3, age_deadline=?4, approval_deadline=?5,
+                 uncertain_deadline=?6, retry_at=?7 WHERE id=?1",
+                params![job, state, version, age, approval, uncertain, retry],
+            )
+            .unwrap();
+            expected.push(json!([
+                job, version, state, age, approval, uncertain, retry
+            ]));
+        }
+        drop(db);
+        let mut db = crate::db::open_database(&storage.db_path, &storage.backups_dir).unwrap();
+        let actual = timed(db.ready().unwrap()).map(|rows| {
+            rows.into_iter()
+                .map(|r| {
+                    json!([
+                        r.id,
+                        r.version,
+                        r.state,
+                        r.age_deadline,
+                        r.approval_deadline,
+                        r.uncertain_deadline,
+                        r.retry_at
+                    ])
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            actual.map_err(|err| err.to_string()),
+            Ok(expected),
+            "recovered timers carry their versions and deadlines"
+        );
+    }
+
+    fn admit_job(conn: &mut Connection, key: &str) -> String {
+        let order = json!({"kind": "podcast", "match_key": key, "gpu": 1});
+        super::super::admit(conn, key, super::super::Submission::read(&order))
+            .unwrap()
+            .id
+    }
+
+    #[test]
+    fn job_detail_keeps_job_and_attempt_codes_after_reopen() {
+        let home = crate::helpers::test_folder("code-recovery");
+        let storage = crate::db::prepare_storage(&home).unwrap();
+        let mut db = crate::db::open_database(&storage.db_path, &storage.backups_dir).unwrap();
+        let conn = db.ready().unwrap();
+        let job = admit_job(conn, "diagnostics");
+        conn.execute(
+            "UPDATE jobs SET state='failed', last_code='voices_failed', current_attempt=2
+             WHERE id=?1",
+            [&job],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO attempts (job,n,kind,unit,boot_id,revision,dispatched_at,outcome,exit_code)
+             VALUES (?1,1,'work','u1','b',1,'2020-01-01T00:00:00Z','retryable','exited'),
+                    (?1,2,'work','u2','b',1,'2020-01-01T00:00:00Z','fatal','killed')",
+            [&job],
+        )
+        .unwrap();
+        drop(db);
+        let mut db = crate::db::open_database(&storage.db_path, &storage.backups_dir).unwrap();
+        let actual = get(db.ready().unwrap(), &job).map(|detail| {
+            let row = &detail["job"];
+            if let Some(attempts) = row["attempts"].as_array()
+                && let [first, second] = attempts.as_slice()
+            {
+                Some(json!([
+                    row["last_code"],
+                    first["exit_code"],
+                    second["exit_code"]
+                ]))
+            } else {
+                None
+            }
+        });
+        assert_eq!(
+            actual.map_err(|err| err.to_string()),
+            Ok(Some(json!(["voices_failed", "exited", "killed"]))),
+            "recovered job detail carries job and attempt codes"
+        );
     }
 }

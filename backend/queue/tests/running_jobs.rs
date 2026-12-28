@@ -532,7 +532,17 @@ fn runtime_socket_full_at_start_and_unlinked_during_degrade_is_rebound() {
         .env("FULL_TARGET", "socket");
     let mut svc = Driver::start(cmd);
     svc.read();
-    assert_eq!(svc.counters()["code"], "degraded");
+    // The startup reply can arrive before the scheduler thread tries to bind.
+    let end = Instant::now() + Duration::from_secs(2);
+    let mut counters = svc.counters();
+    while counters["code"] != "degraded" && Instant::now() < end {
+        velody_queue::sys::sleep(Duration::from_millis(15));
+        counters = svc.counters();
+    }
+    assert_eq!(
+        counters["code"], "degraded",
+        "runtime socket bind ENOSPC must degrade the queue"
+    );
     fs::remove_file(room.path("full")).unwrap();
     until(|| svc.counters()["ok"] == true);
     let sender = std::os::unix::net::UnixDatagram::unbound().unwrap();

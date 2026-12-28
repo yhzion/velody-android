@@ -13,47 +13,28 @@ import argparse
 import ast
 import os
 import re
-import selectors
 import shlex
-import signal
 import subprocess
 import sys
-import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
+from judge_scope import isolated
+
 HERE = Path(__file__).resolve().parent
 BUILT = Path(os.environ.get("CARGO_TARGET_DIR") or HERE.parents[1] / "target").absolute() / "release"
-LIMIT_S = 600  # none needs more than two minutes by itself; a build beside it makes that longer
-MEMORY = "8G"
-OUTPUT_LIMIT = 256 * 1024  # bytes per judge, including stderr; never grade a truncated transcript
 
 # Floors catch a lost judge or a shortened inventory. New rows and new judges are discovered from source.
 REQUIRED = {
     "interface": (20, "; nothing left behind"),
-    "store": (17, ", 0 skipped"),
+    "store": (22, ", 0 skipped"),
     "running": (24, "; nothing left behind: no unit, no process, no folder"),
+    "startup": (28, ""),
+    "restore": (17, ", 0 skipped"),
 }
 CONTRACT_ROW = "the contract fits the live answers"
-
-# Use the system interpreter (including its jsonschema), never the invoking user's
-# interpreter or packages. Manager commands are deliberately absent from PATH.
-PYTHON = "/usr/bin/python3"
-IP = "/usr/sbin/ip"
-TOOLS = (
-    PYTHON,
-    "/usr/bin/env",
-    "/usr/bin/sh",
-    "/usr/bin/bash",
-    "/usr/bin/ss",
-    IP,
-    "/usr/bin/true",
-    "/usr/bin/unshare",
-    "/usr/bin/mount",
-    "/usr/bin/umount",
-    "/usr/bin/strace",
-)
 
 
 def _brief(text: str) -> str:
@@ -84,6 +65,12 @@ def _expected_rows(path: Path) -> set[str]:
     minimum = REQUIRED.get(path.stem, (1, ""))[0]
     if len(names) < minimum:
         raise ValueError(f"{path.name}: found {len(names)} @row declarations, expected at least {minimum}")
+    if path.stem == "store" and (missing := {"T01", "T03", "T10", "T21", "T22"} - names):
+        raise ValueError(f"{path.name}: missing {', '.join(sorted(missing))}")
+    if prefix := {"startup": "S", "restore": "K"}.get(path.stem):
+        missing = {f"{prefix}{i:02d}" for i in range(1, minimum + 1)} - names
+        if missing:
+            raise ValueError(f"{path.name}: missing {', '.join(sorted(missing))}")
     if path.stem == "interface" and CONTRACT_ROW not in names:
         raise ValueError(f"{path.name}: missing @row {CONTRACT_ROW!r}")
     return names
@@ -141,113 +128,10 @@ def _check_output(name: str, expected: set[str], said: str) -> tuple[int, list[s
     return passed, problems
 
 
-def _capture(call: list[str], env: dict[str, str], home: str) -> tuple[int, str]:
-    # Bound the launcher and inherited pipes too, not just the program inside timeout(1).
-    limit = LIMIT_S + 30
-    deadline = time.monotonic() + limit
-    out, err = bytearray(), bytearray()
-    with selectors.DefaultSelector() as pipes:
-        child = subprocess.Popen(call, cwd=home, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-        try:
-            pipes.register(child.stdout, selectors.EVENT_READ, out)
-            pipes.register(child.stderr, selectors.EVENT_READ, err)
-            while pipes.get_map():
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(call, limit)
-                for key, _ in pipes.select(remaining):
-                    data = os.read(key.fd, 65536)
-                    if not data:
-                        pipes.unregister(key.fd)
-                    elif len(out) + len(err) + len(data) > OUTPUT_LIMIT:
-                        raise ChildProcessError(f"judge output exceeded {OUTPUT_LIMIT} bytes")
-                    else:
-                        key.data.extend(data)
-            code = child.wait(timeout=max(0, deadline - time.monotonic()))
-        finally:
-            child.stdout.close()
-            child.stderr.close()
-            if child.returncode is None:
-                # Only our own new session's group, while its leader is still unreaped. Never look up PIDs by name.
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                child.wait(timeout=5)
-    if code == 124:
-        raise subprocess.TimeoutExpired(call, LIMIT_S)
-    if err:
-        raise ChildProcessError(f"exit {code}, unexpected stderr: {err[-400:].decode('utf-8', 'replace')}")
-    return code, out.decode("utf-8")
-
-
-# Check the namespace before touching lo. Use netlink, not the host's view in /sys.
-# Exec the actual judge so signals and exit status don't go through another supervisor.
-_NETWORK = """\
-import json, os, subprocess, sys
-
-if os.readlink('/proc/self/ns/net') == sys.argv[1]:
-    sys.exit('judge did not enter a private network namespace')
-ip = sys.argv[2]
-subprocess.run([ip, 'link', 'set', 'lo', 'up'], check=True)
-links = json.loads(subprocess.check_output([ip, '-j', 'link', 'show']))
-if len(links) != 1 or links[0]['ifname'] != 'lo' or 'UP' not in links[0]['flags']:
-    sys.exit('judge needs exactly one interface: lo, up')
-os.execv(sys.argv[3], sys.argv[3:])
-"""
-
-
 def judge(name: str, *rows: str) -> tuple[str, int, float, str]:
     start = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="judge-", dir="/tmp") as root:
-        home = os.path.join(root, "home")
-        os.mkdir(home, 0o700)
-        tools = Path(root) / "bin"
-        tools.mkdir(mode=0o700)
-        for tool in TOOLS:
-            (tools / os.path.basename(tool)).symlink_to(tool)
-
-        # The outer scope needs the user bus. Rebuild the environment after it, even if
-        # the launcher adds variables. No credentials, Python overrides or watcher controls.
-        runtime = f"/run/user/{os.getuid()}"
-        launcher = {"PATH": str(tools), "LC_ALL": "C.UTF-8", "HOME": home, "XDG_RUNTIME_DIR": runtime}
-        env = {
-            **launcher,
-            "XDG_RUNTIME_DIR": runtime if name == "running" else home,
-            # Both binary settings are read with shlex.split by the judges.
-            "QUEUE_BIN": shlex.quote(str(BUILT / "velody-queue")),
-            "STORE_DRIVE": shlex.quote(str(BUILT / "store-drive")),
-        }
-        call = [
-            "/usr/bin/systemd-run",
-            "--user",
-            "--scope",
-            "--quiet",
-            "--collect",
-            "-p",
-            f"MemoryMax={MEMORY}",
-            "-p",
-            "MemorySwapMax=0",
-            "-p",
-            f"RuntimeMaxSec={LIMIT_S + 30}",
-            "/usr/bin/timeout",
-            "--kill-after=20",
-            str(LIMIT_S),
-            "/usr/bin/env",
-            "-i",
-            *(f"{key}={value}" for key, value in env.items()),
-            "/usr/bin/unshare",
-        ]
-        # Only running must see its owned workers' host PIDs and talk to the user manager.
-        call += ["--user", "--map-current-user", "--net", "--keep-caps"]
-        if name != "running":
-            call += ["--pid", "--fork", "--mount-proc", "--kill-child"]
-        call += ["--", PYTHON, "-I", "-B", "-S", "-c", _NETWORK, os.readlink("/proc/self/ns/net"), IP]
-        # Capabilities are for bringing up lo only. Keeping DAC_OVERRIDE makes a
-        # read-only runtime directory writable and invalidates disk recovery tests.
-        call += ["/usr/bin/setpriv", "--bounding-set=-all", "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs", "--"]
-        call += [PYTHON, "-I", "-B", str(HERE / f"{name}.py"), *rows]
-        code, said = _capture(call, launcher, home)
+    env = {"QUEUE_BIN": shlex.quote(str(BUILT / "velody-queue")), "STORE_DRIVE": shlex.quote(str(BUILT / "store-drive"))}
+    code, said = isolated(HERE / f"{name}.py", rows, env, manager=name in ("running", "restore"), build=HERE.parents[1] if name == "startup" else None)
     return name, code, time.monotonic() - start, said
 
 

@@ -1,7 +1,6 @@
 //! The storage of the queue: jobs, their states and their history (docs/job-queue.md
-//! 1, 2, 3, 4.5, 6.1, 6.2, 6.4, 7, 9.2, 10). One writer: `admit` (section 1) and `apply`
-//! (section 2) each run in one `BEGIN IMMEDIATE` transaction, and the answer leaves only
-//! after the commit returned; any error rolls back first.
+//! 1, 2, 3, 4.5, 6.1, 6.2, 6.4, 7, 9.2, 10). Changes run in `BEGIN IMMEDIATE`
+//! transactions. A stale event can keep attempt evidence in a separate transaction.
 //!
 //! Read, decide, write: [`rows`] reads the facts of a job, [`rules`] changes them in
 //! memory, [`rows`] writes what differs. The table of section 3 is [`table::cell`].
@@ -126,7 +125,8 @@ pub fn refuse_args(conn: &mut Connection, id: &str, version: i64) -> Error {
     }
 }
 
-/// The one door of section 2: begin, read, check the version, decide, write, commit.
+/// The one door of section 2: begin, read, check the version, decide, write, commit. An
+/// event at another version may keep evidence for its attempt, but still answers `stale`.
 /// `prefix` names the unit of a `start`.
 pub fn apply(
     conn: &mut Connection,
@@ -135,49 +135,124 @@ pub fn apply(
     expect_version: i64,
     event: Event,
 ) -> Result<Answer, Error> {
-    transaction(conn, |tx| {
-        let job = fenced(tx, id, expect_version)?;
-        let mut others = rows::others(tx, &job, &event)?;
-        if matches!(event, Event::Start { .. }) {
-            others.prefix = prefix.as_str().to_owned();
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let job = fenced(&tx, id, expect_version);
+    match job {
+        Ok(job) => finish(tx, prefix, job, event),
+        Err(Error::Refused("stale")) => {
+            tx.rollback()?;
+            late(conn, id, event)?;
+            Err(Error::Refused("stale"))
         }
-        let before = rows::facts(tx, job)?;
-        let mut after = before.clone();
-        let episode = if let Event::Told { episode, .. } = &event {
-            episode.as_ref().map(|e| (e.id.clone(), e.order_no))
-        } else {
-            None
+        Err(error) => Err(error),
+    }
+}
+
+/// Classify a recovery event from the job state inside the write transaction.
+pub(crate) fn apply_recovery(
+    conn: &mut Connection,
+    prefix: &UnitPrefix,
+    id: &str,
+    classify: impl FnOnce(State) -> Event,
+) -> Result<Answer, Error> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let job = rows::job(&tx, id)?.ok_or(Error::NotFound)?;
+    let event = classify(job.state);
+    finish(tx, prefix, job, event)
+}
+
+fn finish(
+    tx: rusqlite::Transaction<'_>,
+    prefix: &UnitPrefix,
+    job: Job,
+    event: Event,
+) -> Result<Answer, Error> {
+    let answer = decided(&tx, prefix, job, event)?;
+    if answer.changed {
+        tx.commit()?;
+    } else {
+        tx.rollback()?;
+    }
+    Ok(answer)
+}
+
+/// The pass of section 2 on the job at the caller's version: read, decide, write.
+fn decided(tx: &Connection, prefix: &UnitPrefix, job: Job, event: Event) -> Result<Answer, Error> {
+    let mut others = rows::others(tx, &job, &event)?;
+    if matches!(event, Event::Start { .. }) {
+        others.prefix = prefix.as_str().to_owned();
+    }
+    let before = rows::facts(tx, job)?;
+    let mut after = before.clone();
+    let episode = if let Event::Told { episode, .. } = &event {
+        episode.as_ref().map(|e| (e.id.clone(), e.order_no))
+    } else {
+        None
+    };
+    let now = Now::take();
+    let reply = rules::decide(&mut after, &mut others, event, now).map_err(Error::Refused)?;
+    let mut answer = Answer {
+        state: after.job.state,
+        version: 0,
+        changed: rows::write(tx, now, &before, &mut after, reply.touched)?,
+        already: reply.already,
+        attempt: reply.attempt,
+        id: None,
+        retry_of: None,
+    };
+    if let Some((episode, order_no)) = episode.filter(|_| !answer.already) {
+        reads::adopt_episode(tx, &episode, order_no, now, false)?;
+    }
+    answer.version = after.job.version;
+    match reply.retry {
+        None => {}
+        Some(Retried::Earlier(earlier)) => {
+            (answer.state, answer.version) = (earlier.state, earlier.version);
+            answer.already = true;
+            (answer.id, answer.retry_of) = (Some(earlier.id), Some(before.job.id));
+        }
+        Some(Retried::New(mut retry)) => {
+            answer.changed = rows::write_job(tx, now, None, &mut retry, &[], false)?;
+            (answer.state, answer.version) = (retry.state, retry.version);
+            (answer.id, answer.retry_of) = (Some(retry.id), Some(before.job.id));
+        }
+    }
+    Ok(answer)
+}
+
+/// Section 2: reuse the evidence-only dispatch for recovery reports and launch replies.
+/// On the in-memory copy, `Queued` routes reports to `Evidence` and makes `LaunchOk`
+/// non-moving. Only the attempt changes are eligible to be written.
+fn late(conn: &mut Connection, id: &str, event: Event) -> Result<(), Error> {
+    let evidence = if matches!(event, Event::LaunchOk { .. }) {
+        event
+    } else {
+        let Some((_, report)) = event.report() else {
+            return Ok(());
         };
-        let now = Now::take();
-        let reply = rules::decide(&mut after, &mut others, event, now).map_err(Error::Refused)?;
-        let mut answer = Answer {
-            state: after.job.state,
-            version: 0,
-            changed: rows::write(tx, now, &before, &mut after, reply.touched)?,
-            already: reply.already,
-            attempt: reply.attempt,
-            id: None,
-            retry_of: None,
-        };
-        if let Some((episode, order_no)) = episode.filter(|_| !answer.already) {
-            reads::adopt_episode(tx, &episode, order_no, now, false)?;
+        if report.exit.is_none() && report.result.is_none() && report.receipt.is_none() {
+            return Ok(());
         }
-        answer.version = after.job.version;
-        match reply.retry {
-            None => {}
-            Some(Retried::Earlier(earlier)) => {
-                (answer.state, answer.version) = (earlier.state, earlier.version);
-                answer.already = true;
-                (answer.id, answer.retry_of) = (Some(earlier.id), Some(before.job.id));
-            }
-            Some(Retried::New(mut retry)) => {
-                answer.changed = rows::write_job(tx, now, None, &mut retry, &[], false)?;
-                (answer.state, answer.version) = (retry.state, retry.version);
-                (answer.id, answer.retry_of) = (Some(retry.id), Some(before.job.id));
-            }
-        }
-        Ok(answer)
-    })
+        Event::ExitOk(report)
+    };
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let job = rows::job(&tx, id)?.ok_or(Error::NotFound)?;
+    let before = rows::facts(&tx, job)?;
+    let mut after = before.clone();
+    after.job.state = State::Queued;
+    rules::decide(
+        &mut after,
+        &mut rules::Others::default(),
+        evidence,
+        Now::take(),
+    )
+    .map_err(Error::Refused)?;
+    if rows::write_evidence(&tx, &before, &after)? {
+        tx.commit()?;
+    } else {
+        tx.rollback()?;
+    }
+    Ok(())
 }
 
 // The two writes that are the scheduler's own and no event of a job (4.4).

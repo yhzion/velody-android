@@ -1,8 +1,8 @@
-use crate::auth::{NonceCache, authenticate, credentials, proof_hex};
+use crate::auth::{NonceCache, VerifiedNonce, authenticate, credentials, proof_hex};
 use crate::http::{self, Failure, limits};
 use crate::sched::Runner;
-use axum::body::Body;
-use axum::http::{HeaderValue, Request, header};
+use axum::body::{Body, Bytes, to_bytes};
+use axum::http::{HeaderValue, Request, StatusCode, header, request::Parts};
 use axum::response::{IntoResponse, Response};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -47,6 +47,50 @@ fn unsigned(error: Failure) -> Response {
     response
 }
 
+/// The signature is checked before this. A nonce is spent only by a request that is
+/// handled: one refused because the service stops leaves it for the retry.
+fn admit(app: &AppState, nonce: &VerifiedNonce) -> Result<(), AdmissionRefusal> {
+    let mut cache = app
+        .nonces
+        .lock()
+        .map_err(|_poisoned| AdmissionRefusal::BadToken)?;
+    if nonce.spent(&mut cache) {
+        return Err(AdmissionRefusal::BadToken);
+    }
+    if app.runner.stopping() {
+        return Err(AdmissionRefusal::Stopping);
+    }
+    if !nonce.admit(&mut cache) {
+        return Err(AdmissionRefusal::BadToken);
+    }
+    Ok(())
+}
+
+enum AdmissionRefusal {
+    BadToken,
+    Stopping,
+}
+
+// The service can stop between admission and the database gate of dispatch; a request
+// refused there was not handled either.
+async fn release_if_stopping(app: &AppState, nonce: &VerifiedNonce, reply: Response) -> Response {
+    if reply.status() != StatusCode::SERVICE_UNAVAILABLE {
+        return reply;
+    }
+    let (parts, body) = reply.into_parts();
+    // A 503 is a short JSON error, never a stream.
+    let Ok(bytes) = to_bytes(body, usize::MAX).await else {
+        return http::INTERNAL.into_response();
+    };
+    let stopping = serde_json::from_slice::<serde_json::Value>(&bytes).is_ok_and(|body| {
+        body.get("error").and_then(serde_json::Value::as_str) == Some("stopping")
+    });
+    if stopping && let Ok(mut cache) = app.nonces.lock() {
+        nonce.release(&mut cache);
+    }
+    Response::from_parts(parts, Body::from(bytes))
+}
+
 /// Outside the router: only transport limits and the signature see the raw request.
 async fn handle(
     app: AppState,
@@ -69,9 +113,8 @@ async fn handle(
     if parts.uri.scheme().is_some() || parts.uri.authority().is_some() {
         return unsigned(limits::BAD_TOKEN);
     }
-    let Some(nonce) = authenticate(
+    let Some((nonce_text, nonce)) = authenticate(
         &app.key,
-        &app.nonces,
         parts.method.as_str(),
         &target,
         credentials,
@@ -79,8 +122,27 @@ async fn handle(
     ) else {
         return unsigned(limits::BAD_TOKEN);
     };
-    let proof = proof_hex(&app.key, &nonce);
-    let runner = Arc::clone(&app.runner);
+    match admit(&app, &nonce) {
+        Ok(()) => {
+            let proof = proof_hex(&app.key, nonce_text);
+            let response = dispatch(&app, permit, parts, bytes).await;
+            with_proof(release_if_stopping(&app, &nonce, response).await, &proof)
+        }
+        Err(AdmissionRefusal::BadToken) => unsigned(limits::BAD_TOKEN),
+        Err(AdmissionRefusal::Stopping) => {
+            let proof = proof_hex(&app.key, nonce_text);
+            let error = http::storage_error(crate::store::Error::Refused("stopping"));
+            with_proof(unsigned(error), &proof)
+        }
+    }
+}
+
+async fn dispatch(
+    app: &AppState,
+    permit: Arc<OwnedSemaphorePermit>,
+    parts: Parts,
+    bytes: Bytes,
+) -> Response {
     let mut hosts = parts.headers.get_all(header::HOST).iter();
     let host = hosts.next().and_then(|v| v.to_str().ok());
     let mut response = if hosts.next().is_some()
@@ -94,6 +156,7 @@ async fn handle(
     } else {
         // Once started, SQLite work and its post-commit wake run together even if the
         // caller has hung up. A busy database does not park an async executor thread.
+        let app = app.clone();
         crate::sys::blocking(move || {
             let _permit = permit;
             http::dispatch(&app, parts, bytes)
@@ -101,12 +164,16 @@ async fn handle(
         .await
         .unwrap_or_else(|_| http::INTERNAL.into_response())
     };
-    if runner.stopping() {
+    if app.runner.stopping() {
         response
             .headers_mut()
             .insert(header::CONNECTION, HeaderValue::from_static("close"));
     }
-    if let Ok(value) = HeaderValue::from_str(&proof) {
+    response
+}
+
+fn with_proof(mut response: Response, proof: &str) -> Response {
+    if let Ok(value) = HeaderValue::from_str(proof) {
         response.headers_mut().insert("x-velody-proof", value);
     }
     response
@@ -169,6 +236,8 @@ pub async fn serve(
                             .header_read_timeout(HEADER_TIMEOUT)
                             // Let the application return its size error for a parsed 8 KiB head.
                             .max_buf_size(32 * 1024)
+                            // Every header is at least 4 bytes: only the size of the head decides, not hyper's 100 headers.
+                            .max_headers(2048)
                             .serve_connection(TokioIo::new(limits::wire::Wire::new(stream)), service);
                         tokio::pin!(conn);
                         tokio::select! {

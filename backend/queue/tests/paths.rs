@@ -133,7 +133,7 @@ fn a_swapped_backup_folder_never_receives_a_copy_or_cleanup() {
     let outside = TestDir::new("outside-backups");
     let marker = outside.join("queue-20000101-000000.db.part");
     sys::write_file(&marker, "unrelated").unwrap();
-    let check = || backup::check(&store.db_path, &store.backups_dir, || true);
+    let check = || backup::check(&store.db_path, &store.backups_dir, || true, |_| {});
     fs::remove_dir(&store.backups_dir).unwrap();
     symlink(&outside, &store.backups_dir).unwrap();
     assert!(check().is_err());

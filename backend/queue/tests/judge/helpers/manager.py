@@ -5,7 +5,6 @@ A prefix scopes reads, never authority to stop a unit.
 """
 
 import fcntl
-import fnmatch
 import json
 import os
 import re
@@ -37,6 +36,7 @@ class Manager:
         self.config = join(directory, "test.json")
         self.faults = join(directory, "faults.json")
         self.sdlog = join(directory, "sd.log")
+        self.sdresults = join(directory, "sd.results")
         self.registry = join(directory, "units")
         self.gate = join(directory, "manager.lock")
         self.closing = join(directory, "closing")
@@ -205,6 +205,15 @@ class Manager:
             unit = self._unit(name)
             self._registration(unit)
             return verb, options, [unit]
+        if args[:2] == ["--quiet", "is-active"]:
+            verb, tail = "is-active", ["--quiet", *args[2:]]
+        if verb == "is-active":
+            # A single exact attempt. Answer from the already permitted show,
+            # never forward an additional verb or accept a manager-wide query.
+            names = [a for a in tail if a != "--quiet"]
+            if len(names) != 1 or len(tail) > 2:
+                raise ValueError("expected one exact is-active target")
+            return verb, ["--quiet"] if "--quiet" in tail else [], [self._unit(names[0])]
         if verb not in ("show", "list-units"):
             raise ValueError("unapproved manager verb")
         options, targets = [], []
@@ -347,29 +356,49 @@ class Manager:
                 raise ValueError("unexpected stray fixture")
             return self._launch(fd, unit, folder, self._base("200M", 120, 1), dict(XDG_RUNTIME_DIR=self.xdg), ["/usr/bin/sleep", "120"])
 
-    def _rule(self, name, args):
-        def has(item):
-            return any(
-                item in x or (item == "show" and x == "is-active") or ("*" in x and fnmatch.fnmatch(item, x)) or (item == "list-units" and "show" in args and "*" in x and not x.startswith("-"))
-                for x in args
-            )
+    def _active(self, options, target, fd):
+        shown = self._ctl("show", "-p", "LoadState,ActiveState", target, fd=fd)
+        fields = dict(line.split("=", 1) for line in shown.stdout.splitlines() if "=" in line)
+        state = fields.get("ActiveState")
+        if not state or (shown.returncode and fields.get("LoadState") != "not-found"):
+            return subprocess.CompletedProcess(shown.args, shown.returncode or 1, "", shown.stderr)
+        rc = 4 if fields.get("LoadState") == "not-found" else 0 if state in ("active", "reloading", "refreshing") else 3
+        return subprocess.CompletedProcess(shown.args, rc, "" if options else state + "\n", shown.stderr)
 
+    @staticmethod
+    def fence_id(folder):
+        """Observe the link itself, not the older mtime of the revoked marker."""
+        if realpath(folder) != folder:
+            return None
         try:
-            with open(self.faults) as f:
-                rules = json.load(f).get("rules", [])
-        except (FileNotFoundError, ValueError) as _:
-            return {}
-        if not rules:
-            return {}
+            claim = os.lstat(join(folder, "claim"))
+            revoked = os.lstat(join(dirname(folder), "revoked"))
+        except FileNotFoundError:
+            return None
+        if claim.st_nlink >= 2 and os.path.samestat(claim, revoked):
+            return [claim.st_dev, claim.st_ino]
+        return None
+
+    def _rule(self, name, args):
+        # Only tokens derived from the validated operation, never substrings
+        # of properties, environment, script paths or manager patterns.
         with open(self.faults + ".lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                with open(self.faults) as f:
+                    config = json.load(f)
+            except FileNotFoundError:
+                return {}
+            rules = config.get("rules", [])
+            if not rules:
+                return {}
             try:
                 with open(self.faults + ".used") as f:
                     used = json.load(f)
             except (FileNotFoundError, ValueError) as _:
                 used = {}
             for i, rule in enumerate(rules):
-                if rule.get("prog", name) != name or not all(has(a) for a in rule.get("has", [])):
+                if rule.get("prog", name) != name or not all(a in args for a in rule.get("has", [])):
                     continue
                 count = used.get(str(i), 0)
                 if rule.get("count", "all") != "all" and count >= int(rule["count"]):
@@ -377,12 +406,11 @@ class Manager:
                 used[str(i)] = count + 1
                 with open(self.faults + ".used", "w") as f:
                     json.dump(used, f)
-                return dict(rule, _i=i)
+                return dict(rule, _i=i, _batch=config.get("batch"))
         return {}
 
     def forward(self, name, args, fd):
-        rule = self._rule(name, args)
-        event = dict(t=time.time(), pid=os.getpid(), prog=name, args=args, rule=rule.get("_i", -1))
+        event = dict(t=time.time(), pid=os.getpid(), prog=name, args=args, rule=-1, call=os.urandom(12).hex())
 
         def log(why=""):
             with open(self.sdlog, "a") as stream:
@@ -390,19 +418,38 @@ class Manager:
             if why:
                 sys.stderr.write("refused by the judge's wrapper: " + why + "\n")
 
+        def complete(rc, reply, **details):
+            # Separate stream: rates, counts and restore's readers still see
+            # one sd.log entry per request. Only the forwarding child writes
+            # a result, and only AFTER the real client returned (or nocall).
+            if name == "systemd-run" or event["rule"] >= 0:
+                record = dict(call=event["call"], op=op, targets=targets, rc=rc, reply=reply, done=time.time(), **details)
+                with open(self.sdresults, "a") as stream:
+                    stream.write(json.dumps(record) + "\n")
+            return reply
+
         try:
             if args[:1] != ["--user"]:
                 raise ValueError("missing --user")
             if name == "systemd-run":
                 launch = self._run_args(args[1:])
-                event["mark"] = os.path.exists(join(launch[1], "launching"))
+                op, targets = "launch", [launch[0]]
+                tokens = {op, os.path.basename(launch[-1][-2])}
+                event["mark"] = os.path.isfile(join(launch[1], "launching"))
             elif name == "systemctl":
                 verb, options, targets = self._ctl_args(args[1:])
+                # Bulk show enumerates the prefix; it cannot also consume a
+                # fault for a particular attempt's stop confirmation.
+                op = "list-units" if any("*" in u for u in targets) else "show" if verb == "is-active" else verb
+                tokens = {op}
             else:
                 raise ValueError("unknown manager program")
-            log()
-            if rule.get("nocall"):
-                return int(rule.get("exit", 1))
+            tokens.update(targets)
+            tokens.update(u.removesuffix(".service") for u in targets)
+            rule = self._rule(name, tokens)
+            event.update(op=op, targets=targets, rule=rule.get("_i", -1), batch=rule.get("_batch"))
+            if rule.get("hang"):
+                log()
             if rule.get("hang") or (rule.get("detach") and os.fork() > 0):
                 # Never answer the service. An orphan after a crash of the
                 # service must still exit at teardown, without a PID lookup.
@@ -413,28 +460,44 @@ class Manager:
                 with open(os.devnull, "wb") as sink:
                     os.dup2(sink.fileno(), 1)
                     os.dup2(sink.fileno(), 2)
+                event.update(pid=os.getpid(), detached=True)
+            if op == "show" and rule:
+                event["fences"] = {u: self.fence_id(self._folder(u)) for u in targets}
+            event["t"] = time.time()
+            log()
+            if rule.get("nocall"):
+                return complete(None, int(rule.get("exit", 1)), nocall=True)
             if rule.get("before"):
                 time.sleep(float(rule["before"]))
+            details = dict(sent=time.time())
             if name == "systemd-run":
+                details["fence"] = self.fence_id(launch[1])
                 result = self._launch(fd, *launch)
             elif verb in ("stop", "kill"):
                 result = self._mutate(verb, options, targets[0], fd=fd)
+            elif verb == "is-active":
+                result = self._active(options, targets[0], fd)
             else:
                 result = self._ctl(verb, *options, *targets, fd=fd)
         except (ValueError, FileExistsError) as exc:
             log(str(exc))
             return 1
+        details["returned"] = time.time()
+        rc = None if result is None else result.returncode
         if rule.get("exit") is not None:
-            return int(rule["exit"])
+            return complete(rc, int(rule["exit"]), **details)
         if rule.get("silent"):
-            return 0
+            return complete(rc, 0, silent=True, **details)
         if rule.get("after"):
             time.sleep(float(rule["after"]))
         if result is None:
-            return 1
+            return complete(None, 1, **details)
         sys.stdout.write(result.stdout)
         sys.stderr.write(result.stderr)
-        return result.returncode
+        if rule:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        return complete(rc, rc, **details)
 
 
 if __name__ == "__main__":

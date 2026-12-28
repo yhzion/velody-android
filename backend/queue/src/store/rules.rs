@@ -1043,3 +1043,53 @@ fn evidence(f: &mut Facts, report: &Report) {
         .receipt
         .or(report.receipt.filter(|r| a.effect_n == Some(r.n)));
 }
+
+#[cfg(test)]
+mod guard_proposals {
+    use super::{Proposed, valid_proposal};
+
+    #[test]
+    fn a_proposal_has_numbered_effects_with_a_receiver_and_payload_hash() {
+        let hash = "ab".repeat(32);
+        let malformed = "z".repeat(64);
+        let short = "ab".repeat(31);
+        let row = |n, receiver: &str, payload_hash: &str| Proposed {
+            n,
+            receiver: receiver.into(),
+            payload_hash: payload_hash.into(),
+            keyed: true,
+        };
+        let mut wrong = Vec::new();
+        for (case, rows, expected) in [
+            ("empty", vec![], false),
+            (
+                "valid",
+                vec![row(1, "file_task", &hash), row(2, "other", &hash)],
+                true,
+            ),
+            (
+                "gap",
+                vec![row(1, "file_task", &hash), row(3, "other", &hash)],
+                false,
+            ),
+            (
+                "duplicate",
+                vec![row(1, "file_task", &hash), row(1, "other", &hash)],
+                false,
+            ),
+            ("no receiver", vec![row(1, "", &hash)], false),
+            ("blank receiver", vec![row(1, " \t", &hash)], false),
+            ("short hash", vec![row(1, "file_task", &short)], false),
+            ("non-hex hash", vec![row(1, "file_task", &malformed)], false),
+        ] {
+            if valid_proposal(&rows) != expected {
+                wrong.push(case);
+            }
+        }
+        assert_eq!(
+            wrong,
+            Vec::<&str>::new(),
+            "each proposed effect needs its number, a receiver name and a hex payload hash"
+        );
+    }
+}

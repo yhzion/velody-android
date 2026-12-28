@@ -30,7 +30,9 @@ import tempfile
 import threading
 import time
 import traceback
+from contextlib import ExitStack, closing, nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit, parse_qs
 
 HERE = Path(__file__).resolve().parent
@@ -134,6 +136,8 @@ class _RowRun:
                 problems.append(f"{self.name}: row thread still running")
         if not problems:
             for b in self.benches:
+                if isinstance(b, Bench) and hasattr(b, "sdlog") and b.systemd_calls():
+                    problems.append(f"{b.row}: attempted to call the real manager (refused)")
                 for proc in b.children:
                     for pipe in (proc.stdin, proc.stdout):
                         if pipe is not None and not pipe.closed:
@@ -169,6 +173,8 @@ class Reader:
     def __init__(self, home):
         self.con = sqlite3.connect(f"file:{os.path.join(home, 'queue.db')}?mode=ro", uri=True, timeout=10, isolation_level=None, check_same_thread=False)
         self.con.row_factory = sqlite3.Row
+        if hasattr(CURRENT, "resources"):
+            CURRENT.resources.callback(self.close)
 
     def rows(self, sql, args=()):
         return [dict(r) for r in self.con.execute(sql, args).fetchall()]
@@ -284,6 +290,8 @@ class Client:
     def __init__(self, port, token):
         self.port, self.token = port, token
         self.key = hmac.new(token.strip(), b"velody-queue-key-v1", hashlib.sha256).digest()
+        self.home = None
+        self.markers = {token.decode()}
 
     def sign(self, method, target, body, t, nonce):
         text = "\n".join(["velody-queue-request-v1", method, target, t, nonce, hashlib.sha256(body).hexdigest()])
@@ -316,7 +324,7 @@ class Client:
             lines.append(f"{k}: {v}")
         return ("\r\n".join((lambda name, rest: name + ": " + rest)(names(l.split(": ", 1)[0]), l.split(": ", 1)[1]) if ": " in l else l for l in lines) + "\r\n\r\n").encode(), nonce
 
-    def raw(self, method, target, body=b"", timeout=10, cut=False, head_only=False, rewrite=None, **kw):
+    def raw(self, method, target, body=b"", timeout=10, cut=False, head_only=False, rewrite=None, sock=None, **kw):
         """The answer as (status, headers{lower: [values]}, body, nonce, head bytes); status None: no answer."""
         if cut:
             kw["cl"] = kw.get("cl", len(body)) + 3  # the frame promises three bytes more than come
@@ -326,7 +334,8 @@ class Client:
         if rewrite:
             head, body = rewrite(head, body)
         try:
-            with socket.create_connection(("127.0.0.1", self.port), timeout=timeout) as s:
+            with nullcontext(sock) if sock is not None else socket.create_connection(("127.0.0.1", self.port), timeout=timeout) as s:
+                s.settimeout(timeout)
                 try:
                     if chunked:
                         s.sendall(head)
@@ -340,64 +349,181 @@ class Client:
                         s.shutdown(socket.SHUT_WR)
                 except OSError:
                     pass  # an early limit refusal may already be on the wire
-                data = b""
-                while b"\r\n\r\n" not in data:
-                    part = s.recv(65536)
-                    if not part:
-                        return None, {}, b"", nonce, data
-                    data += part
-                raw, _, rest = data.partition(b"\r\n\r\n")
-                status, headers = response_head(raw)
+                reply = receive_head(s, timeout)
+                if reply is None:
+                    return None, {}, b"", nonce, b""
+                status, headers, rest, raw = reply
                 if head_only:
+                    self.check_proof(status, headers, nonce, status not in (401, 408, 413))
                     return status, headers, rest, nonce, raw
-                if "chunked" in headers.get("transfer-encoding", [""])[0].lower():
-                    dec, out = Chunked(s, rest), bytearray()
-                    end = time.monotonic() + timeout
-                    while (piece := dec.more(max(0, end - time.monotonic()))) is not None:
-                        if not piece:
-                            raise TimeoutError("incomplete chunked answer")
-                        out.extend(piece)
-                    body_out = bytes(out)
-                elif "content-length" in headers:
-                    want = int(headers["content-length"][0])
-                    out = bytearray(rest[:want])
-                    while len(out) < want:
-                        part = s.recv(min(65536, want - len(out)))
-                        if not part:
-                            raise ValueError("short answer body")
-                        out.extend(part)
-                    body_out = bytes(out)
-                else:
-                    out = bytearray(rest)
-                    while part := s.recv(65536):
-                        out.extend(part)
-                    body_out = bytes(out)
-                return status, headers, body_out[: 2**22], nonce, raw
-        except OSError, ValueError, IndexError:
+                data = receive_body(s, headers, rest, timeout)
+                self.check_answer(status, headers, data, nonce, target, kw.get("sign", True), raw, body, kw.get("extra"))
+                return status, headers, data, nonce, raw
+        except ConnectionRefusedError, ConnectionResetError, BrokenPipeError:
             return None, {}, b"", nonce, b""
+
+    def check_proof(self, status, headers, nonce, accepted):
+        proofs = headers.get("x-velody-proof", [])
+        if accepted:
+            ok(len(proofs) == 1 and proofs[0].isascii() and hmac.compare_digest(proofs[0], self.proof(nonce)), f"{status}: missing, duplicate or wrong proof")
+        else:
+            ok(not proofs, f"{status}: proof on a request refused before authentication")
+
+    def check_answer(self, status, headers, data, nonce, target, signed=True, raw=b"", request=b"", extra=None):
+        media_type(headers, "application/json")
+        obj = json_object(data)
+        code = obj.get("error")
+        # An unreadable frame, timeout or size limit precedes authentication. A
+        # well-framed bad JSON document, bad Host, Origin and degraded do not.
+        accepted = signed and status not in (401, 408, 413) and not (status == 400 and code == "bad_request")
+        self.check_proof(status, headers, nonce, accepted)
+        if not signed:
+            ok(status in (401, 403, 413), f"unsigned request reached the operation: {status}")
+        if status < 400:
+            ok(status in (200, 201) and "error" not in obj, f"unexpected success status or body: {status}")
+            return
+        ok(code in ERRORS.get(status, ()), f"{status}: wrong error code {code!r}")
+        message = obj.get("message")
+        ok(isinstance(message, str) and message.strip() and message.splitlines() == [message], f"{status}: expected a nonempty one-line message")
+        fields = {"error", "message"}
+        if status == 409 and target.startswith("/v1/jobs/"):
+            fields.update(("state", "last_code"))
+            if self.home:
+                with closing(Reader(self.home)) as r:
+                    job = r.job(target.split("/")[3])
+                ok(job and all(k in obj and obj[k] == job[k] for k in ("state", "last_code")), f"{code}: state/last_code disagree with the job")
+        if status == 410:
+            fields.update(("latest_seq", "jobs"))
+            check_summaries(obj)
+        if code == "degraded" and (target == "/v1/health" or "reason" in obj):
+            fields.add("reason")
+            ok(obj.get("reason") in ("database_corrupt", "disk_full"), "degraded: invalid reason")
+        ok(set(obj) == fields, f"{status} {code}: missing or extra error fields {set(obj) ^ fields}")
+        # A 410 legitimately carries job titles in its snapshot, never in its message.
+        echoed = message if status == 410 else json.dumps(obj, ensure_ascii=False)
+        markers = self.markers | {"Garden podcast", "gardening", "demo-phone", "sk-abcdefgh1234", nonce}
+        if target.startswith("/v1/jobs/") and ID.fullmatch(target.split("/")[3]):
+            markers.add(target.split("/")[3])
+        for episode in parse_qs(urlsplit(target).query).get("episode", []):
+            if len(episode) >= 6:
+                markers.add(episode)
+        if request:
+            sent = try_json(request)
+            if isinstance(sent, dict):
+                for source in (sent, sent.get("request")):
+                    if isinstance(source, dict):
+                        for key in ("title", "about", "device", "match_key", "payload_hash", "episode", "since", "until"):
+                            value = source.get(key)
+                            if isinstance(value, str) and len(value) >= 6:
+                                markers.add(value)
+            elif len(request.strip()) >= 6:
+                markers.add(request.strip().decode("utf-8", "replace"))
+        for key, value in (extra or {}).items():
+            if key.lower() in ("idempotency-key", "origin") and len(value) >= 6:
+                markers.add(value)
+        for marker in markers:
+            ok(marker not in echoed and marker.encode() not in raw and (status == 410 or marker.encode() not in data), f"{status}: private or submitted text in an error")
 
     def call(self, method, target, body=b"", **kw):
         """A signed call answered with JSON: (status, object, proof_ok)."""
         status, headers, data, nonce, _ = self.raw(method, target, body if isinstance(body, bytes) else json.dumps(body).encode(), **kw)
         if status is None:
             return None, None, None
-        try:
-            obj = json.loads(data) if data else None
-        except ValueError:
-            obj = {"_raw": data[:200].decode("latin1")}
+        obj = json.loads(data)
         proofs = headers.get("x-velody-proof", [])
         self.last_type = headers.get("content-type", [""])[0].split(";")[0].strip().lower() or None
         self.last_headers = headers
         return status, obj, (len(proofs) == 1 and hmac.compare_digest(proofs[0], self.proof(nonce)))
 
 
+ERRORS = {
+    400: ("bad_json", "bad_request"),
+    401: ("bad_token",),
+    403: ("bad_host", "bad_origin"),
+    404: ("not_found",),
+    405: ("method_not_allowed",),
+    408: ("body_timeout",),
+    409: ("idempotency_conflict", "terminal", "uncertain", "not_retryable", "retry_conflict", "not_awaiting", "hash_mismatch", "contradiction", "not_uncertain", "not_terminal", "stale"),
+    410: ("gone",),
+    413: ("headers_too_large", "body_too_large"),
+    422: ("invalid",),
+    429: ("queue_full",),
+    503: ("snapshot_required", "too_many_streams", "degraded", "stopping", "busy"),
+}
+
+
+def json_object(data):
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise Fail("duplicate JSON field")
+        return obj
+
+    def invalid(_):
+        raise Fail("non-finite JSON number")
+
+    try:
+        obj = json.loads(data.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid)
+    except ValueError as e:
+        raise Fail("invalid UTF-8 JSON answer") from e
+    ok(isinstance(obj, dict), "answer is not a JSON object")
+    return obj
+
+
+def media_type(headers, want):
+    values = headers.get("content-type", [])
+    ok(len(values) == 1 and values[0].split(";")[0].strip().lower() == want, f"expected one Content-Type {want}, got {values}")
+
+
+def receive_head(sock, timeout, *, exact=False):
+    data, end = bytearray(), time.monotonic() + timeout
+    while b"\r\n\r\n" not in data:
+        left = end - time.monotonic()
+        ok(left > 0 and len(data) <= 65536, "late or unbounded response headers")
+        sock.settimeout(left)
+        try:
+            part = sock.recv(1 if exact else 65536)
+        except ConnectionResetError:
+            part = b""
+        if not part:
+            ok(not data, "incomplete response headers")
+            return None
+        data.extend(part)
+    raw, _, rest = bytes(data).partition(b"\r\n\r\n")
+    status, headers = response_head(raw)
+    return status, headers, rest, raw
+
+
+def receive_body(sock, headers, rest, timeout):
+    end = time.monotonic() + timeout
+    dec = Chunked(sock, rest) if "transfer-encoding" in headers else Raw(sock, rest)
+    want = int(headers["content-length"][0]) if "content-length" in headers else None
+    out = bytearray()
+    try:
+        while want is None or len(out) < want:
+            piece = dec.more(end - time.monotonic())
+            if piece is None:
+                break
+            ok(piece and len(out) + len(piece) <= 2**22, "incomplete or oversized response")
+            out.extend(piece)
+    except OSError as e:
+        raise Fail("connection broke during the response") from e
+    ok((want is None or len(out) == want) and not dec.buf, "response length or trailing data")
+    return bytes(out)
+
+
 def response_head(raw):
     lines = raw.split(b"\r\n")
+    ok(re.fullmatch(rb"HTTP/1\.[01] [0-9]{3}(?: [^\r\n]*)?", lines[0]), "bad HTTP status line")
     status = int(lines[0].split()[1])
     headers = {}
     for line in lines[1:]:
         k, _, v = line.partition(b":")
+        ok(b":" in line and re.fullmatch(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+", k) and not re.search(rb"[\x00-\x08\x0a-\x1f\x7f]", v), "malformed HTTP header")
         headers.setdefault(k.decode("latin1").strip().lower(), []).append(v.decode("latin1").strip())
+    lengths, encodings = headers.get("content-length", []), headers.get("transfer-encoding", [])
+    ok(not lengths or (len(lengths) == 1 and re.fullmatch(r"[0-9]+", lengths[0])), "bad Content-Length")
+    ok(not encodings or (not lengths and [v.lower() for v in encodings] == ["chunked"]), "ambiguous HTTP framing")
     return status, headers
 
 
@@ -406,25 +532,28 @@ class Chunked:
         self.sock, self.buf, self.size = sock, buf, None
 
     def more(self, timeout):
-        """The next decoded piece of the body; b'' when the time passed; None at its end or a broken frame."""
+        """b'' at timeout; None only after a complete last chunk and trailer terminator."""
         end = time.monotonic() + timeout
         while True:
-            if self.size is None:
-                if b"\r\n" not in self.buf:
-                    pass
-                else:
-                    line, _, self.buf = self.buf.partition(b"\r\n")
-                    try:
-                        self.size = int(line.split(b";")[0], 16)
-                    except ValueError:
-                        return None
-                    if self.size == 0:
-                        return None
-            if self.size is not None and len(self.buf) >= self.size + 2:
-                if self.buf[self.size : self.size + 2] != b"\r\n":
+            if self.size is None and b"\r\n" in self.buf:
+                line, _, self.buf = self.buf.partition(b"\r\n")
+                size = line.partition(b";")[0]
+                ok(re.fullmatch(rb"[a-fA-F0-9]+", size), "invalid HTTP chunk size")
+                self.size = int(size, 16)
+                ok(self.size <= 2**22, "oversized HTTP chunk")
+            if self.size == 0:
+                if self.buf.startswith(b"\r\n"):
+                    self.buf = self.buf[2:]
                     return None
+                if b"\r\n\r\n" in self.buf:
+                    trailer, _, self.buf = self.buf.partition(b"\r\n\r\n")
+                    ok(all(b":" in l and not l.lower().startswith(b"x-velody-proof:") for l in trailer.split(b"\r\n")), "bad HTTP trailer")
+                    return None
+            elif self.size is not None and len(self.buf) >= self.size + 2:
+                ok(self.buf[self.size : self.size + 2] == b"\r\n", "missing HTTP chunk terminator")
                 piece, self.buf, self.size = self.buf[: self.size], self.buf[self.size + 2 :], None
                 return piece
+            ok(len(self.buf) <= 2**22 + 2, "oversized HTTP framing")
             left = end - time.monotonic()
             if left <= 0:
                 return b""
@@ -433,10 +562,7 @@ class Chunked:
                 c = self.sock.recv(65536)
             except socket.timeout, TimeoutError:
                 return b""
-            except OSError:
-                return None
-            if not c:
-                return None
+            ok(c, "truncated chunked response")
             self.buf += c
 
 
@@ -448,13 +574,13 @@ class Raw:
         if self.buf:
             out, self.buf = self.buf, b""
             return out
-        self.sock.settimeout(max(0.01, timeout))
+        if timeout <= 0:
+            return b""
+        self.sock.settimeout(timeout)
         try:
             c = self.sock.recv(65536)
         except socket.timeout, TimeoutError:
             return b""
-        except OSError:
-            return None
         return c if c else None
 
 
@@ -462,42 +588,36 @@ class Stream:
     """A news stream: frames, beats, bye, end of line. Line ends may be LF, CRLF or CR."""
 
     def __init__(self, client, after, target=None, rcvbuf=None):
-        self.client, self.items, self.buf, self.dec = client, [], b"", None
+        self.client, self.buf, self.dec = client, b"", None
+        self.after_cr = False
         target = target or f"/v1/news?after={after}"
         head, self.nonce = client.head("GET", target, b"")
         self.status, self.headers, self.error, self.body = None, {}, None, b""
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if hasattr(CURRENT, "resources"):
+            CURRENT.resources.callback(self.cut)
         try:
             if rcvbuf is not None:
                 self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
             self.sock.settimeout(10)
             self.sock.connect(("127.0.0.1", client.port))
             self.sock.sendall(head)
-            data = b""
-            while b"\r\n\r\n" not in data:
-                c = self.sock.recv(65536)
-                if not c:
-                    raise ValueError("stream ended before its headers")
-                data += c
-            raw, _, rest = data.partition(b"\r\n\r\n")
-            self.status, self.headers = response_head(raw)
+            reply = receive_head(self.sock, 10, exact=rcvbuf is not None)
+            ok(reply is not None, "stream ended before its headers")
+            self.status, self.headers, rest, raw = reply
             if self.status != 200:
-                self.dec = Chunked(self.sock, rest) if "chunked" in self.headers.get("transfer-encoding", [""])[0].lower() else Raw(self.sock, rest)
-                pieces = bytearray()
-                want = int(self.headers["content-length"][0]) if "content-length" in self.headers else None
-                end = time.monotonic() + 5
-                while (want is None or len(pieces) < want) and time.monotonic() < end:
-                    piece = self.dec.more(end - time.monotonic())
-                    if piece is None or piece == b"":
-                        break
-                    pieces.extend(piece)
-                self.body = bytes(pieces if want is None else pieces[:want])
+                self.body = receive_body(self.sock, self.headers, rest, 5)
                 self.sock.close()
+                client.check_answer(self.status, self.headers, self.body, self.nonce, target, raw=raw)
+                ok(self.status in (410, 422, 503) and self.proof_ok(), f"unauthenticated or unexpected stream refusal {self.status}")
                 return
-            self.dec = Chunked(self.sock, rest) if "chunked" in self.headers.get("transfer-encoding", [""])[0].lower() else Raw(self.sock, rest)
-        except OSError, ValueError:
-            self.error = "no stream headers"
+            client.check_proof(200, self.headers, self.nonce, True)
+            media_type(self.headers, "text/event-stream")
+            ok("content-length" not in self.headers, "finite length for an open stream")
+            self.dec = Chunked(self.sock, rest) if "transfer-encoding" in self.headers else Raw(self.sock, rest)
+        except BaseException:
             self.sock.close()
+            raise
 
     def proof_ok(self):
         p = self.headers.get("x-velody-proof", [])
@@ -507,55 +627,68 @@ class Stream:
         return self.headers.get("content-type", [""])[0].split(";")[0].strip().lower() == "text/event-stream"
 
     def next(self, timeout=5.0):
-        """('data', obj) | ('beat', None) | ('bye', None) | ('eof', None) | ('timeout', None) | ('bad', bytes)."""
+        """One complete block, never just its first line. Preserve split CRLFs."""
         end = time.monotonic() + timeout
-        while True:
-            hold = self.buf.endswith(b"\r")  # a CR may be half of a CRLF: it waits for what comes next
-            norm = (self.buf[:-1] if hold else self.buf).replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-            if b"\n\n" in norm:
-                block, rest = norm.split(b"\n\n", 1)
-                self.buf = rest + (b"\r" if hold else b"")
-                for line in block.split(b"\n"):
-                    if line.startswith(b"data:"):
-                        try:
-                            return "data", json.loads(line[5:].strip())
-                        except ValueError:
-                            return "bad", line[:100]
-                    if line.startswith(b":"):
-                        return ("bye" if b"bye" in line else "beat"), None
-                continue
+        ok(self.dec is not None, f"no event stream: {self.status}")
+        while b"\n\n" not in self.buf:
             left = end - time.monotonic()
             if left <= 0:
                 return "timeout", None
-            if self.dec is None:
-                return "eof", None
             piece = self.dec.more(left)
             if piece is None:
+                ok(not self.buf and not self.dec.buf, "truncated event or data after the final chunk")
                 return "eof", None
-            if piece:
-                self.buf += piece
+            if not piece:
+                return "timeout", None
+            if self.after_cr and piece.startswith(b"\n"):
+                piece = piece[1:]
+            self.after_cr = piece.endswith(b"\r")
+            self.buf += piece.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+            ok(len(self.buf) <= 2**22, "oversized event block")
+        block, _, self.buf = self.buf.partition(b"\n\n")
+        self.block = block
+        if block in (b": beat", b": bye"):
+            return block[2:].decode(), None
+        ok(block.startswith(b"data: ") and b"\n" not in block, "expected one data: line, : beat or : bye per block")
+        item = json_object(block[6:])
+        ok(
+            set(item) == {"seq", "id", "state", "at", "applied"}
+            and type(item["seq"]) is int
+            and item["seq"] > 0
+            and isinstance(item["id"], str)
+            and ID.fullmatch(item["id"])
+            and item["state"] in ACTIVE + TERMINAL
+            and isinstance(item["at"], str)
+            and isinstance(item["applied"], list)
+            and all(type(n) is int for n in item["applied"]),
+            "malformed news event",
+        )
+        return "data", item
 
-    def frames(self, n=None, timeout=5.0):
+    def frames(self, n=1, timeout=5.0):
         out, end = [], time.monotonic() + timeout
-        while (n is None and out == []) or (n is not None and len(out) < n):
-            kind, item = self.next(max(0.01, end - time.monotonic()))
+        while len(out) < n:
+            kind, item = self.next(end - time.monotonic())
+            ok(kind in ("data", "beat") and time.monotonic() <= end, f"got {len(out)}/{n} events within {timeout}s before {kind}")
             if kind == "data":
                 out.append(item)
-            elif kind in ("eof", "bad", "timeout"):
-                break
         return out
 
-    def drain(self, until, timeout=5.0):
-        """Every frame until `until(frame)` is true or the time is over."""
+    def expect(self, r, after, n, timeout=5.0):
+        frames = self.frames(n, timeout)
+        compare_news(r, after, frames, n)
+        ok(not self.available(0.02) and (not self.buf or b": beat\n\n".startswith(self.buf)), f"extra or partial event after {n} events")
+        return frames
+
+    def available(self, timeout):
         out, end = [], time.monotonic() + timeout
         while time.monotonic() < end:
-            kind, item = self.next(max(0.01, end - time.monotonic()))
+            kind, item = self.next(end - time.monotonic())
+            if kind == "timeout":
+                break
+            ok(kind in ("beat", "data"), f"unexpected {kind} on an open stream")
             if kind == "data":
                 out.append(item)
-                if until(item):
-                    break
-            elif kind in ("eof", "bad", "timeout"):
-                break
         return out
 
     def cut(self):
@@ -577,6 +710,9 @@ class Service:
         with open(os.path.join(b.dir, "service.log"), "ab") as log:
             self.proc = b.spawn(SERVICE, service=True, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         self.client = Client(b.port, b.token)
+        self.client.home = b.home
+        if hasattr(b, "priv"):
+            self.client.markers.update((b.priv, b.priv[:8]))
         end = time.monotonic() + 10
         while True:
             if not self.alive():
@@ -775,6 +911,56 @@ def file_news(r, jid):
     return [row["state"] for row in r.rows("SELECT state FROM news WHERE job=? ORDER BY seq", (jid,))]
 
 
+def compare_news(r, after, frames, count, *, prefix=False):
+    """The cursor may cross holes; only actual SQLite rows count."""
+    rows = r.rows("SELECT seq, job AS id, state, at, applied FROM news WHERE seq>? ORDER BY seq", (after,))
+    ok(count > 0 and len(rows) == count, f"news after {after}: expected {count} rows, file has {len(rows)}")
+    if prefix:
+        rows = rows[: len(frames)]
+    ok(len(frames) == len(rows), f"news after {after}: received {len(frames)} of {len(rows)} rows")
+    for frame, stored in zip(frames, rows):
+        stored["applied"] = json.loads(stored["applied"])
+        ok(frame == stored, f"news after {after}: expected {stored}, got {frame}")
+    return rows
+
+
+def check_summaries(snap):
+    ok(type(snap.get("latest_seq")) is int and snap["latest_seq"] >= 0 and isinstance(snap.get("jobs"), list), "invalid watermark or jobs array")
+    got = {}
+    for j in snap["jobs"]:
+        ok(isinstance(j, dict) and set(j) == SUMMARY and type(j["seq"]) is int and type(j["order_no"]) is int and type(j["strict"]) is bool, f"malformed summary {j}")
+        ok(j["id"] not in got, f"duplicate summary {j['id']}")
+        got[j["id"]] = j
+    return got
+
+
+def compare_snapshot(r, snap, *, floor=None):
+    """Concurrent fixture only adds distinct jobs. Other fixtures are quiescent."""
+    got = check_summaries(snap)
+    mark = snap["latest_seq"]
+    latest = r.value("SELECT seq FROM sqlite_sequence WHERE name='news'")
+    ok((latest if floor is None else floor) <= mark <= latest, f"snapshot watermark {mark}, file {latest}, floor {floor}")
+    sql = "SELECT id, seq, order_no, kind, state, title, device, strict FROM jobs WHERE (ended_at IS NULL OR told_at IS NULL)"
+    args = ()
+    if floor is not None:
+        # Only the concurrent admission fixture can have newer jobs. None of
+        # their summary fields change, and there is no pruning in this row.
+        sql += " AND EXISTS (SELECT 1 FROM news WHERE job=jobs.id AND seq<=?)"
+        args = (mark,)
+    want = {}
+    for j in r.rows(sql, args):
+        j["strict"] = bool(j["strict"])
+        j["s"] = PILL.get(j["state"])
+        want[j["id"]] = j
+    ok(got.keys() == want.keys(), f"snapshot at {mark}: omitted or unexpected ids {got.keys() ^ want.keys()}")
+    for jid, j in want.items():
+        ok(got[jid] == j, f"snapshot at {mark}: {got[jid]} != {j}")
+        if floor is not None:
+            state = r.value("SELECT state FROM news WHERE job=? AND seq<=? ORDER BY seq DESC LIMIT 1", (jid, mark))
+            ok(j["state"] == state, f"{jid}: state disagrees with news at {mark}")
+    return got
+
+
 def no_change(r, before, where):
     after = r.whole()
     ok(after == before, f"{where}: the file changed; before {before[:300]} after {after[:300]}")
@@ -823,12 +1009,24 @@ def one_signed_admission_end_to_end():
     s = Service(b)
     r = Reader(b.home)
     c = s.client
-    st, h, proof = c.call("GET", "/v1/health")
-    ok(st == 200 and proof, f"health: {st} proof {proof}")
-    json_type(c, "health")
-    ok(set(h) == {"status", "schema", "latest_seq", "unfinished"} and h["status"] == "ok" and h["schema"] == 1 and h["latest_seq"] == 0 and h["unfinished"] == 0, f"health body {h}")
-    st, snap, proof = snapshot(b, c)
-    ok(st == 200 and proof and set(snap) == {"latest_seq", "jobs"}, f"snapshot {st} {snap}")
+    # A second signed request on the very same HTTP/1.1 connection. Neither
+    # response may depend on the other end closing the socket for framing.
+    with socket.create_connection(("127.0.0.1", b.port), timeout=5) as line:
+        st, h, proof = c.call("GET", "/v1/health", close=False, sock=line)
+        ok(st == 200 and proof, f"health: {st} proof {proof}")
+        json_type(c, "health")
+        ok(
+            set(h) == {"status", "schema", "latest_seq", "unfinished"}
+            and h["status"] == "ok"
+            and all(type(h[k]) is int for k in ("schema", "latest_seq", "unfinished"))
+            and h["schema"] == 1
+            and h["latest_seq"] == 0
+            and h["unfinished"] == 0,
+            f"health body {h}",
+        )
+        st, snap, proof = c.call("GET", "/v1/jobs?order_no=0&after=0", sock=line, case="upper")
+        ok(st == 200 and proof and snap == {"latest_seq": 1, "jobs": []}, f"keep-alive snapshot {st} {snap}")
+        compare_snapshot(r, snap)
     title = b.priv[:8]
     st, old, proof = admitted(c, "old", about="an older week")
     ok(st == 201 and proof, f"admission of the job to be replaced: {st} {old}")
@@ -853,7 +1051,7 @@ def one_signed_admission_end_to_end():
         f"news {news} (the first snapshot raises latest_seq to 1, so the first row is 2)",
     )
     st, h, _ = c.call("GET", "/v1/health")
-    ok(h["latest_seq"] == 4 and h["unfinished"] == 1, f"health after {h}")
+    ok(st == 200 and h["latest_seq"] == 4 and h["unfinished"] == 1, f"health after {h}")
     st, job, proof = c.call("GET", f"/v1/jobs/{jid}")
     ok(st == 200 and proof and set(job) == INSPECT, f"inspect keys {set(job) ^ INSPECT}")
     ok(
@@ -880,6 +1078,45 @@ def one_signed_admission_end_to_end():
     return "one job, one key, its news rows, a replaced job; every answer with its proof"
 
 
+def crash_after_commit(s, r, path, body, extra, sql, args, want, where):
+    """Withhold the answer from the caller. Count a byte-free socket only
+    after reaping; a commit observed before kill alone proves no such thing."""
+    head, _ = s.client.head("POST", path, body, extra=extra)
+    with socket.create_connection(("127.0.0.1", s.b.port), timeout=5) as line:
+        end = time.monotonic() + 5
+        with closing(sqlite3.connect(os.path.join(s.b.home, "queue.db"), timeout=2)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            ok(r.value(sql, args) != want, f"{where}: effect already present")
+            line.sendall(head + body)
+            ok(not select.select([line], [], [], 0.05)[0], f"{where}: answer or disconnect while commit blocked")
+            writer.rollback()
+            # Don't wait for a response to start polling the durable effect.
+            # If the socket becomes readable, sample SQLite again *after*
+            # readiness, so a commit between observations isn't misreported.
+            while time.monotonic() < end:
+                readable = select.select([line], [], [], 0)[0]
+                if r.value(sql, args) == want:
+                    s.kill()
+                    break
+                ok(not readable, f"{where}: socket ready before the commit")
+            else:
+                raise Fail(f"{where}: no commit within 5 seconds")
+        ok(s.proc.returncode == -signal.SIGKILL, f"{where}: not killed by SIGKILL")
+        try:
+            return not line.recv(1, socket.MSG_PEEK)
+        except ConnectionResetError:
+            return False  # not evidence of a clean byte-free disconnect
+
+
+def persisted_admission(r, tag):
+    jobs = r.rows("SELECT id FROM jobs WHERE match_key=?", (f"m-{tag}",))
+    keys = r.rows("SELECT answer FROM order_keys WHERE key=?", (f"k-{tag}",))
+    ok(len(jobs) == len(keys) == 1, f"{tag}: expected one committed job and key")
+    jid = jobs[0]["id"]
+    ok(ID.fullmatch(jid) and json.loads(keys[0]["answer"])["id"] == jid and file_news(r, jid) == ["queued"], f"{tag}: committed job/key/news disagree")
+    return jid
+
+
 @row("the same job handed in twice gives one job")
 def the_same_job_handed_in_twice_gives_one_job():
     """Handing in the same job twice with one key gives one job: in turn, at once, after a lost answer, after kill -9."""
@@ -887,7 +1124,7 @@ def the_same_job_handed_in_twice_gives_one_job():
     s = Service(b)
     r = Reader(b.home)
     c = s.client
-    snapshot(b, c)
+    ok(snapshot(b, c)[0] == 200, "initial handshake")
     body = json.dumps(order("a")).encode()
     st, first, _ = admitted(c, "a", body)
     ok(st == 201 and first["merged"] is False, f"first {st} {first}")
@@ -906,81 +1143,57 @@ def the_same_job_handed_in_twice_gives_one_job():
     st2, low, _ = admitted(c, "case2", key="k-case", title="Lower")
     ok(st == 201 and st2 == 201 and up["id"] != low["id"], f"a key is not folded to another case: {st} {up} {st2} {low}")
     # two at once with one key
-    results = []
-
-    def racer():
-        results.append(admitted(c, "b", json.dumps(order("b")).encode()))
-
-    threads = [threading.Thread(target=racer) for _ in range(2)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: admitted(c, "b"), range(2)))
     ids = {x[1]["id"] for x in results if x[1]}
     ok(len(ids) == 1 and sorted(x[0] for x in results) == [200, 201], f"two at once: {results}")
     ok(r.value("SELECT count(*) FROM jobs WHERE match_key='m-b'") == 1, "two jobs for one key at once")
     # eight at once with eight keys: every one is taken or refused as full, never 500
-    results = []
-
-    def racer8(k):
-        results.append(admitted(c, f"r{k}"))
-
-    threads = [threading.Thread(target=racer8, args=(k,)) for k in range(8)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    ok(all(x[0] in (200, 201, 429) for x in results), f"eight admissions at once: {[x[0] for x in results]} (never 500)")
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(lambda k: admitted(c, f"r{k}"), range(8)))
+    ok(len(results) == 8 and all(x[0] in (200, 201, 429) for x in results), f"eight admissions at once: {[x[0] for x in results]} (never 500)")
     ok(r.value("SELECT count(*) FROM jobs WHERE match_key LIKE 'm-r%'") == sum(1 for x in results if x[0] == 201), "one job for each taken order")
     # the answer thrown away: the server may finish the request or drop it with the line; the repeat finds one job
     key = "k-lost"
     head, _ = c.head("POST", "/v1/jobs", json.dumps(order("lost")).encode(), extra={"Idempotency-Key": key})
-    sock = socket.create_connection(("127.0.0.1", b.port), timeout=5)
-    sock.sendall(head + json.dumps(order("lost")).encode())
-    sock.close()
+    with socket.create_connection(("127.0.0.1", b.port), timeout=5) as sock:
+        sock.sendall(head + json.dumps(order("lost")).encode())
     finished = wait_file(r, "SELECT 1 FROM jobs WHERE match_key='m-lost'", limit=5.0)
     st, lost, _ = admitted(c, "lost", key=key)
     ok(st in (200, 201) and r.value("SELECT count(*) FROM jobs WHERE match_key='m-lost'") == 1, f"after a lost answer (the server {'finished' if finished else 'dropped'} the request): {st} {lost}")
     st, again, _ = admitted(c, "lost", key=key)
-    ok(st == 200 and again["id"] == lost["id"], f"the third send is a repeat: {st} {again}")
+    ok(st == 200 and again["id"] == lost["id"] == persisted_admission(r, "lost"), f"the third send names the committed job: {st} {again}")
     s.close()
     r.close()
     no_systemd(b)
-    # kill -9 between the commit and the answer, ten times: the answer is never read, and the service is killed
-    # as soon as the file shows the commit
+    byte_free = 0
     b = Bench("same-job-kills")
     r = None
     for i in range(10):
         s = Service(b)
         if r is None:
             r = Reader(b.home)
-        snapshot(b, s.client, after=0)
+        ok(snapshot(b, s.client, after=0)[0] == 200, f"round {i}: handshake")
         tag = f"k{i}"
         body = json.dumps(order(tag)).encode()
-        head, _ = s.client.head("POST", "/v1/jobs", body, extra={"Idempotency-Key": f"k-{tag}"})
-        with socket.create_connection(("127.0.0.1", b.port), timeout=5) as unread:
-            unread.sendall(head + body)
-            shown, end = False, time.monotonic() + 5
-            while not shown and time.monotonic() < end:
-                shown = bool(r.value("SELECT 1 FROM jobs WHERE match_key=?", (f"m-{tag}",)))
-                time.sleep(0.001)
-            s.kill()
-        ok(shown, f"round {i}: no commit within 5 s of the request")
+        byte_free += crash_after_commit(s, r, "/v1/jobs", body, {"Idempotency-Key": f"k-{tag}"}, "SELECT count(*) FROM jobs WHERE match_key=?", (f"m-{tag}",), 1, f"round {i}")
+        committed_id = persisted_admission(r, tag)
         s = Service(b)
-        snapshot(b, s.client, after=0)
+        ok(snapshot(b, s.client, after=0)[0] == 200, f"round {i}: restart handshake")
         before = r.whole()
         st, again, _ = admitted(s.client, tag)
         ok(
-            st == 200 and r.value("SELECT count(*) FROM jobs WHERE match_key=?", (f"m-{tag}",)) == 1,
+            st == 200 and again == {"id": committed_id, "merged": False, "replaced": []} and persisted_admission(r, tag) == committed_id,
             f"round {i}: the repeat after kill -9 answered {st} {again}; the file has {r.value('SELECT count(*) FROM jobs WHERE match_key=?', (f'm-{tag}',))} jobs",
         )
         no_change(r, before, f"round {i}: the repeat after kill -9")
         st, third, _ = admitted(s.client, tag)
-        ok(third["id"] == again["id"], "the third send names the same job")
+        ok(st == 200 and third == again, "the third send names the same job")
+        no_change(r, before, f"round {i}: third send")
         s.close()
     r.close()
     no_systemd(b)
-    return "10 kills between commit and answer, one job each; a lost answer; two and eight at once"
+    return f"10 committed kills, {byte_free} byte-free disconnects, {10 - byte_free} raced or indeterminate; durable repeats, lost reply, two and eight at once"
 
 
 @row("wrong input is refused and changes nothing")
@@ -993,7 +1206,7 @@ def wrong_input_is_refused_and_changes_nothing():
     s = Service(b)
     r = Reader(b.home)
     c = s.client
-    snapshot(b, c)
+    ok(snapshot(b, c)[0] == 200, "initial handshake")
     before = r.whole()
     p = b.priv
     cases = [  # (what the order holds besides the marker, the fields the message may begin with, the status)
@@ -1069,7 +1282,7 @@ def every_limit_at_its_last_allowed_value():
     s = Service(b)
     r = Reader(b.home)
     c = s.client
-    snapshot(b, c)
+    ok(snapshot(b, c)[0] == 200, "initial handshake")
     base = json.dumps(order("a")).encode()
     body = base + b" " * (16384 - len(base))
     for chunked in (False, True):
@@ -1139,7 +1352,7 @@ def the_signature_comes_before_anything_else():
     s = Service(b)
     r = Reader(b.home)
     c = s.client
-    snapshot(b, c)
+    ok(snapshot(b, c)[0] == 200, "initial handshake")
     body = json.dumps(order("a")).encode()
     before = r.whole()
     for kw in ({"omit": ("time",)}, {"nonce": "0" * 31}, {"nonce": "zz" * 16}, {"sign": False}, {"omit": ("auth",)}):
@@ -1170,6 +1383,9 @@ def the_signature_comes_before_anything_else():
     ok(st == 401 and not proof, f"cancel without a signature: {st}")
     no_change(r, before, "after the calls without a signature")
     # a nonce once, as received: again, in another case, or burnt by a refused signature
+    upper = "AB" + secrets.token_hex(15).upper()
+    st, _, proof = c.call("GET", "/v1/health", nonce=upper, host=f"localhost:{b.port}")
+    ok(st == 200 and proof, "proof must cover the original uppercase nonce on localhost")
     nonce = "ab" + secrets.token_hex(15)
     st, ans, proof = c.call("GET", "/v1/health", nonce=nonce)
     ok(st == 200 and proof, f"first use of a nonce: {st} {proof}")
@@ -1191,14 +1407,15 @@ def the_signature_comes_before_anything_else():
     st, ans, proof = c.call("GET", "/v1/nothing")
     ok(st == 404 and proof and ans.get("error") == "not_found", f"unknown path: {st} {ans}")
     st, ans, proof = c.call("DELETE", "/v1/jobs")
-    ok(st in (404, 405) and proof, f"DELETE /v1/jobs: {st} {ans}")
+    ok(st == 405 and proof and ans.get("error") == "method_not_allowed", f"DELETE /v1/jobs: {st} {ans}")
     st, ans, proof = c.call("PUT", f"/v1/jobs/{job}/cancel", b"{}")
-    ok(st in (404, 405) and proof, f"PUT /cancel: {st} {ans}")
+    ok(st == 405 and proof and ans.get("error") == "method_not_allowed", f"PUT /cancel: {st} {ans}")
     no_change(r, before, "after the refusals")
     # the signature covers method, path and body
     for field, method, target, body, old, new in (
         ("method", "GET", "/v1/health", b"", b"GET /v1/health", b"POST /v1/health"),
         ("path", "GET", "/v1/health", b"", b"/v1/health", b"/v1/jobs"),
+        ("query", "GET", "/v1/jobs?order_no=0&after=0", b"", b"after=0", b"after=1"),
         ("body", "POST", "/v1/jobs", json.dumps(order("signed")).encode(), b"gardening", b"gardeninx"),
     ):
 
@@ -1222,13 +1439,27 @@ def broken_frames_and_big_numbers_are_refused():
     s = Service(b)
     r = Reader(b.home)
     c = s.client
-    snapshot(b, c)
+    ok(snapshot(b, c)[0] == 200, "initial handshake")
     before = r.whole()
     p = b.priv.encode()
     st, ans, _ = admitted(c, "a", b'{"kind":"podcast","request":{"about":"\xff\xfe' + p + b'"}}')
     ok(st == 400 and ans.get("error") == "bad_json" and b.priv not in json.dumps(ans), f"no UTF-8: {st} {ans}")
     st, ans, _ = admitted(c, "b", b'{"kind":"podcast",')
     ok(st == 400 and ans.get("error") == "bad_json", f"cut JSON: {st} {ans}")
+    # Do not half-close: leave the service waiting for the rest of a body.
+    partial = json.dumps(order("timeout", about=b.priv)).encode()
+    # On a fresh connection headers and body share 1.5 s. A later request on an
+    # authenticated connection gets the full five-second body deadline.
+    for first, budget in ((True, 1.5), (False, 5.0)):
+        with socket.create_connection(("127.0.0.1", c.port), timeout=7) as sock:
+            if not first:
+                status, _, signed = c.call("GET", "/v1/health", sock=sock, close=False)
+                ok(status == 200 and signed, "expected an authenticated keep-alive connection")
+            started = time.monotonic()
+            st, ans, proof = c.call("POST", "/v1/jobs", partial, sock=sock, cl=len(partial) + 1, timeout=7, extra={"Idempotency-Key": "k-timeout"})
+            elapsed = time.monotonic() - started
+            ok(st == 408 and not proof and ans.get("error") == "body_timeout" and budget - 0.1 <= elapsed <= budget + 1, f"incomplete body with {budget}s budget: {st} after {elapsed:.2f}s")
+    no_change(r, before, "after body_timeout")
     st, ans, _ = admitted(c, "c", json.dumps(order("c")).encode(), cut=True)
     ok(st in (None, 400, 401, 408, 413, 422), f"a body cut off: {st} {ans}")
     st, ans, _ = admitted(c, "d", json.dumps(order("d")).encode(), cl=10)
@@ -1332,13 +1563,30 @@ def no_mutating_call_before_the_first_snapshot():
         ("resolve", lambda: c.call("POST", f"/v1/jobs/{ids['uncertain']}/resolve", {"effect": 1, "answer": "dismiss"})),
         ("told", lambda: c.call("POST", f"/v1/jobs/{ids['succeeded']}/told", {"state": "succeeded"})),
     ]
-    for name, call in calls:
-        st, ans, proof = call()
-        ok(st == 503 and proof and ans.get("error") == "snapshot_required", f"{name} before the snapshot: {st} {ans}")
-    no_change(r, before, "before the snapshot")
+
+    def gated(when):
+        for name, call in calls:
+            st, ans, proof = call()
+            ok(st == 503 and proof and ans.get("error") == "snapshot_required", f"{name} {when}: {st} {ans}")
+        denied = Stream(c, 0)
+        ok(denied.status == 503 and json.loads(denied.body)["error"] == "snapshot_required", f"stream {when}: {denied.status}")
+        no_change(r, before, when)
+
+    def bad_handshake():
+        st, _, _ = c.call("GET", "/v1/jobs?order_no=1000000&after=1000000", sign=False)
+        ok(st == 401, f"unsigned handshake: {st}")
+        gated("after an unsigned handshake")
+        st, ans, proof = snapshot(b, c, order_no=10**6, after=10**6, episode="not-an-episode")
+        ok(st == 422 and proof and begins("snapshot", ans.get("message")), f"failed handshake: {st} {ans}")
+        no_change(r, before, "invalid handshake")
+        gated("after the failed handshake")
+
+    gated("before the snapshot")
+    bad_handshake()
     st, snap, proof = snapshot(b, c, order_no=5, after=3)
     latest0 = r.value("SELECT max(seq) FROM news WHERE job IN (?,?,?,?,?)", tuple(ids.values()))
     ok(st == 200 and proof and snap["latest_seq"] == max(latest0, 4) and set(j["id"] for j in snap["jobs"]) == set(ids.values()), f"the snapshot {st} {snap}")
+    compare_snapshot(r, snap)
     ok(
         r.meta("order_no") == "6" and r.value("SELECT seq FROM sqlite_sequence WHERE name='news'") == max(latest0, 4),
         f"the counters were not raised: order_no {r.meta('order_no')} latest {r.value('SELECT seq FROM sqlite_sequence WHERE name=?', ('news',))}",
@@ -1346,19 +1594,25 @@ def no_mutating_call_before_the_first_snapshot():
     st, ans, _ = admitted(c, "a")
     ok(st == 201 and r.job(ans["id"])["order_no"] == 7 and r.rows("SELECT seq FROM news WHERE job=?", (ans["id"],))[0]["seq"] == max(latest0, 4) + 1, f"after the snapshot: {st} {ans}")
     e1 = "velody-pod-" + "1" * 32
-    st, snap, _ = snapshot(b, c, order_no=10**6, after=0, episode=e1)
-    ok(r.meta("order_no") == str(10**6 + 1) and r.meta("episode_id") == e1 and r.meta("episode_since"), "order_no raised, episode adopted")
+    high = 10**6
+    st, snap, _ = snapshot(b, c, order_no=high, after=high, episode=e1)
+    ok(
+        st == 200 and snap["latest_seq"] == high + 1 and r.meta("order_no") == str(high + 1) and r.meta("episode_id") == e1 and r.meta("episode_since"),
+        "order_no and latest_seq raised, episode adopted",
+    )
+    compare_snapshot(r, snap)
     st, ans, _ = admitted(c, "b")
     ok(st == 201 and r.job(ans["id"])["order_no"] == 10**6 + 2, "the next order number is above the gateway's")
     s.kill()
     s = Service(b)
     before = r.whole()
-    for name, call in calls:
-        st, ans, _ = call()
-        ok(st == 503 and ans.get("error") == "snapshot_required", f"{name} after kill -9 before the snapshot: {st} {ans}")
-    no_change(r, before, "after the restart before the snapshot")
-    st, snap, _ = snapshot(b, c, after=r.value("SELECT seq FROM sqlite_sequence WHERE name='news'"))
-    ok(st == 200, f"the snapshot of the new start: {st}")
+    c = s.client
+    gated("after kill -9 before the snapshot")
+    bad_handshake()
+    last = r.value("SELECT seq FROM sqlite_sequence WHERE name='news'")
+    st, snap, _ = snapshot(b, c, after=last)
+    ok(st == 200 and snap["latest_seq"] == last + 1, f"the snapshot of the new start: {st}")
+    compare_snapshot(r, snap)
     st, ans, _ = admitted(c, "c")
     ok(st == 201, f"after the snapshot of the new start: {st} {ans}")
     no_systemd(b)
@@ -1377,55 +1631,49 @@ def the_snapshot_lists_every_unfinished_and_untold_job():
     r = Reader(b.home)
     c = s.client
     st, snap, _ = snapshot(b, c, after=0)
-    got = {j["id"]: j for j in snap["jobs"]}
+    ok(st == 200, f"initial snapshot: {st}")
+    got = compare_snapshot(r, snap)
     want = {ids[k] for k in names if k != "told"}
     ok(set(got) == want, f"listed {sorted(set(got) ^ want)} wrongly (the ids of the file: {sorted(ids.values())})")
-    for jid, j in got.items():
-        ok(
-            set(j) == SUMMARY
-            and j["s"] == PILL.get(j["state"])
-            and type(j["seq"]) is int
-            and type(j["order_no"]) is int
-            and isinstance(j["strict"], bool)
-            and j["strict"] == bool(r.job(j["id"])["strict"]),
-            f"summary {j}",
-        )
-    latest = r.value("SELECT seq FROM sqlite_sequence WHERE name='news'")
-    ok(snap["latest_seq"] == latest and type(snap["latest_seq"]) is int, f"watermark {snap['latest_seq']} file {latest}")
-    # many snapshots beside many admissions: every listed job is covered by the watermark; no call answers 500
-    stops, bad = [False], []
+    stop = threading.Event()
+    start = threading.Barrier(7, timeout=10)
 
     def snapper():
-        rr = Reader(b.home)  # a connection of its own: one connection, one thread
-        while not stops[0] and not b.run.closed:
-            st, snap, _ = snapshot(b, c, order_no=0, after=0)
-            if st != 200:
-                bad.append(f"snapshot {st}")
-                continue
-            for j in snap["jobs"]:
-                row = rr.one("SELECT state FROM news WHERE job=? AND seq<=? ORDER BY seq DESC LIMIT 1", (j["id"], snap["latest_seq"]))
-                if row is None:
-                    bad.append(f"{j['id']} listed at {j['state']} beyond the watermark {snap['latest_seq']}")
-                elif row["state"] != j["state"]:
-                    bad.append(f"{j['id']} listed as {j['state']} but the file at the watermark says {row['state']}")
-        rr.close()
+        count = 0
+        with closing(Reader(b.home)) as rr:
+            start.wait()
+            while not stop.is_set() or not count:
+                b.run.require_open()
+                floor = rr.value("SELECT seq FROM sqlite_sequence WHERE name='news'")
+                st, answer, _ = snapshot(b, c)
+                ok(st == 200 and set(answer) == {"latest_seq", "jobs"}, f"concurrent snapshot: {st}")
+                compare_snapshot(rr, answer, floor=floor)
+                count += 1
+        return count
 
     def admitter(k):
+        start.wait()
         for i in range(12):
+            b.run.require_open()
             st, ans, _ = admitted(c, f"c{k}-{i}")
-            if st not in (200, 201, 429):
-                bad.append(f"admission answered {st}")
+            ok(st in (200, 201, 429), f"concurrent admission answered {st}")
+        return 12
 
-    workers = [threading.Thread(target=snapper) for _ in range(3)] + [threading.Thread(target=admitter, args=(k,)) for k in range(4)]
-    for w in workers:
-        w.start()
-    for w in workers[3:]:
-        w.join()
-    stops[0] = True
-    for w in workers[:3]:
-        w.join()
-    ok(not bad, f"{len(bad)} calls out of step: {bad[:4]}")
+    with concurrent.futures.ThreadPoolExecutor(7) as pool:
+        readers = [pool.submit(snapper) for _ in range(3)]
+        writers = [pool.submit(admitter, k) for k in range(4)]
+        try:
+            ok(sum(f.result() for f in writers) == 48, "unfinished admission workers")
+        finally:
+            stop.set()
+        counts = [f.result() for f in readers]
+        ok(min(counts) > 0, f"idle snapshot readers: {counts}")
     st, snap, _ = snapshot(b, c, after=0)
+    ok(st == 200, f"final snapshot: {st}")
+    compare_snapshot(r, snap)
+    active = r.value("SELECT count(*) FROM jobs WHERE ended_at IS NULL")
+    added = r.value("SELECT count(*) FROM jobs WHERE match_key GLOB 'm-c[0-3]-[0-9]*'")
+    ok(active == 32 and added == 29, f"expected 29 new jobs beside three unfinished fixtures, got {added} new and {active} active")
     listed = r.value(f"SELECT count(*) FROM jobs WHERE state IN ({','.join('?' * 7)}) OR (told_at IS NULL AND ended_at IS NOT NULL)", ACTIVE)
     ok(snap["latest_seq"] == r.value("SELECT seq FROM sqlite_sequence WHERE name='news'") and len(snap["jobs"]) == listed, f"final snapshot {snap['latest_seq']} {len(snap['jobs'])} listed {listed}")
     no_systemd(b)
@@ -1440,17 +1688,20 @@ def told_only_once_of_its_own_state():
     ids = {k: build(d, k, k) for k in ("queued", "failed", "cancelled", "uncertain")}
     ea, eb, ec = ("velody-pod-" + c * 32 for c in "abc")
     ids["A"], ids["B"], ids["C"] = (build(d, "succeeded", k, result=dict(RESULT, id=e)) for k, e in zip("ABC", (ea, eb, ec)))
+    ed = "velody-pod-" + "d" * 32
+    ids["D"] = build(d, "succeeded", "D", result=dict(RESULT, id=ed))
     # This episode was already adopted before the first acknowledgement of A.
     saved_since = "2026-01-01T00:00:00Z"
-    with sqlite3.connect(os.path.join(b.home, "queue.db")) as db:
+    with closing(sqlite3.connect(os.path.join(b.home, "queue.db"))) as db, db:
         oa = db.execute("SELECT order_no FROM jobs WHERE id=?", (ids["A"],)).fetchone()[0]
         db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [("episode_id", ea), ("episode_order_no", str(oa)), ("episode_since", saved_since)])
     d.close()
     s = Service(b)
     r = Reader(b.home)
     c = s.client
-    snapshot(b, c, after=0)
+    ok(snapshot(b, c, after=0)[0] == 200, "initial handshake")
     told = lambda jid, body: c.call("POST", f"/v1/jobs/{jid}/told", body)
+    before = r.whole()
     st, ans, _ = told(ids["queued"], {"state": "queued"})
     ok(st == 409 and ans["error"] == "not_terminal" and ans.get("state") == "queued", f"told of a queued job: {st} {ans}")
     st, ans, _ = told(ids["uncertain"], {"state": "uncertain"})
@@ -1461,6 +1712,7 @@ def told_only_once_of_its_own_state():
     ok(st == 409 and ans["error"] == "contradiction", f"an earlier state of its history: {st} {ans}")
     st, ans, _ = told("q-" + "0" * 32, {"state": "succeeded"})
     ok(st == 404, f"no such job: {st}")
+    no_change(r, before, "after told on the wrong job or state")
     before = r.whole()
     for body in (
         {"state": 5},
@@ -1483,17 +1735,20 @@ def told_only_once_of_its_own_state():
     ok(st == 409 and ans["error"] == "contradiction", f"another order number: {st} {ans}")
     no_change(r, before, "after the contradictions")
     v = r.job(ids["A"])["version"]
+    old_news = r.rows("SELECT * FROM news WHERE job=? ORDER BY seq", (ids["A"],))
+    ok(old_news and all(n["told"] == 0 for n in old_news), "expected unflagged news before told")
     st, ans, _ = told(ids["A"], {"state": "succeeded", "episode": ea, "order_no": oa})
     ok(st == 200 and ans == {"id": ids["A"], "told": True, "already": False}, f"told: {st} {ans}")
     j = r.job(ids["A"])
     ok(j["told_at"] and j["version"] == v + 1 and all(n["told"] == 1 for n in r.rows("SELECT told FROM news WHERE job=?", (j["id"],))) and r.meta("episode_id") == ea, f"after told {dict(j)}")
+    ok(r.rows("SELECT * FROM news WHERE job=? ORDER BY seq", (j["id"],)) == [dict(n, told=1) for n in old_news], "told must preserve and flag every row")
     since = r.meta("episode_since")
     ok(since == saved_since and r.meta("episode_order_no") == str(oa), f"told of the already adopted episode does not reset episode_since: {since}")
     before = r.whole()
     st, ans, _ = told(ids["A"], {"state": "succeeded"})
     ok(st == 200 and ans["already"] is True, f"told again: {st} {ans}")
     st, ans, _ = told(ids["A"], {"state": "succeeded", "episode": ea, "order_no": oa})
-    ok(st == 200 and ans["already"] is True, f"told again with an episode only now: {st} {ans}")
+    ok(st == 200 and ans["already"] is True, f"told again with the same episode: {st} {ans}")
     no_change(r, before, "after the repeated told")
     oc = r.job(ids["C"])["order_no"]
     st, ans, _ = told(ids["C"], {"state": "succeeded", "episode": ec, "order_no": oc})
@@ -1509,7 +1764,15 @@ def told_only_once_of_its_own_state():
     ok(st == 200 and ans["already"] is False and r.meta("episode_id") == ec and r.meta("episode_since") == since_c, f"an older job's told never replaces the newer episode: {r.meta('episode_id')}")
     st, ans, _ = told(ids["failed"], {"state": "failed"})
     ok(st == 200 and ans["already"] is False, f"told of failed: {st} {ans}")
+    st, ans, _ = told(ids["D"], {"state": "succeeded"})
+    ok(st == 200 and ans == {"id": ids["D"], "told": True, "already": False} and r.job(ids["D"])["told_at"] and r.meta("episode_id") == ec, "first told without an episode")
+    before = r.whole()
+    st, ans, _ = told(ids["D"], {"state": "succeeded", "episode": ed, "order_no": r.job(ids["D"])["order_no"]})
+    ok(st == 200 and ans == {"id": ids["D"], "told": True, "already": True}, f"episode first supplied on repeat: {st} {ans}")
+    no_change(r, before, "episode first supplied on repeat, even for a newer job")
     st, snap, _ = snapshot(b, c, after=0)
+    ok(st == 200, f"snapshot after told: {st}")
+    compare_snapshot(r, snap)
     ok(set(j["id"] for j in snap["jobs"]) == {ids["queued"], ids["cancelled"], ids["uncertain"]}, f"told jobs are not listed: {[j['id'] for j in snap['jobs']]}")
     no_systemd(b)
     return "told once, flagged, adopted by the newest job only, kept"
@@ -1530,18 +1793,23 @@ def cancel_and_retry_answers_and_refusals():
     s = Service(b)
     r = Reader(b.home)
     c = s.client
-    snapshot(b, c, after=0)
+    ok(snapshot(b, c, after=0)[0] == 200, "initial handshake")
     call = lambda jid, verb, body=b"": c.call("POST", f"/v1/jobs/{jid}/{verb}", body)
+    before = r.whole()
     st, ans, _ = call(ids["failed"], "retry")
     ok(st == 429 and ans["error"] == "queue_full", f"retry on a full queue: {st} {ans}")
+    no_change(r, before, "full queue retry")
     st, ans, _ = call(ids["queued"], "cancel")
     ok(st == 200 and ans == {"id": ids["queued"], "state": "cancelled"} and file_news(r, ids["queued"])[-1] == "cancelled", f"cancel queued: {st} {ans}")
+    ok(r.job(ids["queued"])["state"] == "cancelled" and r.job(ids["queued"])["ended_at"], "queued cancellation not persisted")
     before = r.whole()
     st, ans, _ = call(ids["queued"], "cancel")
     ok(st == 409 and ans["error"] == "terminal" and ans.get("state") == "cancelled" and "last_code" in ans, f"cancel again: {st} {ans}")
     no_change(r, before, "after the repeated cancel")
+    prior = file_news(r, ids["running"])
     st, ans, _ = call(ids["running"], "cancel")
     ok(st == 200 and ans == {"id": ids["running"], "state": "cancelling"}, f"cancel running: {st} {ans}")
+    ok(r.job(ids["running"])["state"] == "cancelling" and file_news(r, ids["running"]) == prior + ["cancelling"], "running cancel must commit cancelling and one news row")
     before = r.whole()
     st, ans, _ = call(ids["running"], "cancel")
     ok(st == 200 and ans["state"] == "cancelling", f"cancel in cancelling: {st} {ans}")
@@ -1557,11 +1825,13 @@ def cancel_and_retry_answers_and_refusals():
         ok(st == 409 and ans["error"] == "not_retryable" and ans.get("state") == r.job(ids[k])["state"] and ans.get("last_code") == r.job(ids[k])["last_code"], f"retry {k}: {st} {ans}")
     st, ans, _ = call(x, "retry")
     ok(st == 409 and ans["error"] == "retry_conflict" and ans.get("state") == "failed" and ans.get("last_code") == r.job(x)["last_code"], f"retry beside a waiting match: {st} {ans}")
+    no_change(r, before, "cancel and retry refusals")
     st, ans, _ = call(y, "cancel")
     ok(st == 200, f"the waiting match is cancelled: {st} {ans}")
     st, ans, _ = call(x, "retry")
     ok(st == 201 and ans["retry_of"] == x and r.value("SELECT count(*) FROM jobs WHERE retry_of=?", (x,)) == 1, f"retry once a place is free: {st} {ans}")
     retry_id = ans["id"]
+    ok(r.job(retry_id)["retry_of"] == x, "retry response names the wrong committed job")
     before = r.whole()
     st, ans, _ = call(x, "retry")
     ok(st == 200 and ans["id"] == retry_id and ans["retry_of"] == x, f"retry again: {st} {ans}")
@@ -1573,7 +1843,7 @@ def cancel_and_retry_answers_and_refusals():
     apply(d, retry_id, "exit_fatal", {"attempt": 1, "exit": {"result": "exit-code", "code": "exited", "status": "9"}})
     d.close()
     s = Service(b)
-    snapshot(b, c, after=0)
+    ok(snapshot(b, c, after=0)[0] == 200, "restart handshake")
     st, ans, _ = call(retry_id, "retry")
     ok(st == 201 and ans["retry_of"] == retry_id, f"the retry of a retry: {st} {ans}")
     no_systemd(b)
@@ -1587,11 +1857,14 @@ def approval_covers_the_payload_file_bytes():
     d = Door(b)
     names = ("awaiting", "awaiting", "awaiting", "awaiting", "two", "uncertain", "queued", "uncertain")
     ids = [build(d, n, f"j{i}") for i, n in enumerate(names)]
+    same_length = build(d, "awaiting", "same-length")
+    applied = build(d, "uncertain", "applied")
     strict = build(d, "succeeded", "s", kind="file_task", title="File task", result={"location": "tmpfs"})
     d.close()
     a, a_tamper, a_none, a_decl, two, unc, q, unc2 = ids
     write_payload(b, a)
     write_payload(b, a_tamper, data=b'{"made": "up", "by": "somebody else"}\n')
+    write_payload(b, same_length, data=b'{"made": "Up"}\n')
     write_payload(b, a_decl)
     write_payload(b, two)
     write_payload(b, two, n=2, data=PAYLOAD2)
@@ -1599,7 +1872,7 @@ def approval_covers_the_payload_file_bytes():
     s = Service(b)
     r = Reader(b.home)
     c = s.client
-    snapshot(b, c, after=0)
+    ok(snapshot(b, c, after=0)[0] == 200, "initial handshake")
     st, job, _ = c.call("GET", f"/v1/jobs/{a}")
     ok(st == 200 and job["state"] == "awaiting_user" and job["effects"][0]["payload_text"] == '{"made": "up"}\n' and job["resolve_effect"] is None, f"inspect awaiting: {job['effects']}")
     st, job, _ = c.call("GET", f"/v1/jobs/{unc}")
@@ -1610,12 +1883,14 @@ def approval_covers_the_payload_file_bytes():
         f"inspect a strict success before told: {job['result']} {job['result_text']} {job['result_state']}",
     )
     post = lambda jid, rest, body=b"": c.call("POST", f"/v1/jobs/{jid}/{rest}", body)
+    before = r.whole()
     st, ans, _ = post(a, "effects/1/approve", {"payload_hash": "ab" * 31 + "cd"})
     ok(st == 409 and ans["error"] == "hash_mismatch" and ans.get("state") == "awaiting_user", f"another hash: {st} {ans}")
     st, ans, _ = post(a, "effects/2/approve", {"payload_hash": HASH})
     ok(st == 409 and ans["error"] == "not_awaiting", f"no such effect: {st} {ans}")
     st, ans, _ = post(q, "effects/1/approve", {"payload_hash": HASH})
     ok(st == 409 and ans["error"] == "not_awaiting", f"approve while queued: {st} {ans}")
+    no_change(r, before, "approval refusals")
     before = r.whole()
     st, ans, _ = post(two, "effects/2/approve", {"payload_hash": HASH2})
     ok(st == 409 and ans["error"] == "not_awaiting", f"the second effect while the first is open: {st} {ans}")
@@ -1630,10 +1905,13 @@ def approval_covers_the_payload_file_bytes():
     no_change(r, before, "after the repeat and the contradiction")
     st, job, _ = c.call("GET", f"/v1/jobs/{a}")
     ok(job["effects"][0]["payload_text"] is None, "no payload text outside awaiting_user")
-    for jid, why in ((a_tamper, "other bytes"), (a_none, "no file")):
+    for jid, why in ((a_tamper, "other bytes"), (same_length, "other bytes of the same length"), (a_none, "no file")):
+        st, job, _ = c.call("GET", f"/v1/jobs/{jid}")
+        ok(st == 200 and job["effects"][0]["payload_text"] is None, f"inspect disclosed {why}")
         st, ans, _ = post(jid, "effects/1/approve", {"payload_hash": HASH})
         ok(
             st == 200
+            and r.job(jid)["state"] == "failed"
             and ans["state"] == "failed"
             and r.job(jid)["last_code"] == "payload_lost"
             and r.rows("SELECT state, approved_at FROM effects WHERE job=?", (jid,))[0]["state"] == "proposed"
@@ -1670,6 +1948,28 @@ def approval_covers_the_payload_file_bytes():
     no_change(r, before, "after the repeated resolve")
     st, ans, _ = post(unc2, "resolve", {"effect": 1, "answer": "not_applied"})
     ok(st == 200 and ans["state"] == "failed" and r.job(unc2)["last_code"] == "not_applied", f"resolve not_applied: {st} {ans}")
+    before = r.whole()
+    st, ans, _ = post(unc2, "resolve", {"effect": 1, "answer": "not_applied"})
+    ok(st == 200 and ans == {"id": unc2, "state": "failed", "already": True}, f"repeat not_applied: {st} {ans}")
+    no_change(r, before, "repeat not_applied")
+    prior = file_news(r, applied)
+    decision = {"effect": 1, "answer": "applied"}
+    st, ans, _ = post(applied, "resolve", decision)
+    ok(st == 200 and ans == {"id": applied, "state": "succeeded", "already": False}, f"single effect resolved applied: {st} {ans}")
+    effect = r.one("SELECT state FROM effects WHERE job=?", (applied,))
+    st, view, _ = c.call("GET", f"/v1/jobs/{applied}")
+    ok(effect["state"] == "applied" and r.job(applied)["state"] == "succeeded", "effect decision not persisted")
+    ok(
+        st == 200 and view["state"] == "succeeded" and view["effects"][0]["state"] == "applied" and view["effects"][0]["resolved"] and view["resolve_effect"] is None,
+        "inspect omits the applied decision or still asks the question",
+    )
+    ok(file_news(r, applied) == prior + ["succeeded"] and json.loads(r.value("SELECT applied FROM news WHERE job=? ORDER BY seq DESC LIMIT 1", (applied,))) == [1], "missing applied news")
+    before = r.whole()
+    st, ans, _ = post(applied, "resolve", decision)
+    ok(st == 200 and ans == {"id": applied, "state": "succeeded", "already": True}, f"repeat applied: {st} {ans}")
+    st, ans, _ = post(applied, "resolve", {"effect": 1, "answer": "not_applied"})
+    ok(st == 409 and ans["error"] == "contradiction", f"contradict applied: {st} {ans}")
+    no_change(r, before, "repeat and contradict applied")
     st, ans, _ = post(strict, "told", {"state": "succeeded"})
     ok(st == 200 and ans["already"] is False, f"told of the strict job: {st} {ans}")
     st, job, _ = c.call("GET", f"/v1/jobs/{strict}")
@@ -1686,11 +1986,24 @@ def sigterm_exits_zero_and_a_corrupt_file_degrades():
     admit(d, "a")
     d.close()
     s = Service(b)
-    snapshot(b, s.client, after=0)
-    rc, secs = s.sigterm()
+    st, _, _ = snapshot(b, s.client, after=0)
+    ok(st == 200, "shutdown fixture handshake failed")
+    with closing(Reader(b.home)) as r:
+        before = r.whole()
+        with socket.create_connection(("127.0.0.1", b.port), timeout=2) as line:
+            sent = time.monotonic()
+            s.terminate()
+            # The first complete request is sent only after SIGTERM, on an
+            # already connected socket. Probe fresh connections as well.
+            for i, sock in enumerate((line, None, None)):
+                st, ans, _ = s.client.call("POST", "/v1/jobs", order(f"stop{i}"), extra={"Idempotency-Key": f"stop{i}"}, sock=sock, timeout=2)
+                ok(st is None or (st == 503 and ans["error"] == "stopping"), f"new write during shutdown: {st} {ans}")
+        rc = b.wait(s.proc, max(0, sent + 10 - time.monotonic()))
+        secs = time.monotonic() - sent
+        no_change(r, before, "new requests during shutdown")
     ok(rc == 0 and secs <= 10, f"exit {rc} after {secs:.1f} s")
-    st = s.client.call("GET", "/v1/health", timeout=2)[0]
-    ok(st in (None, 503), f"after SIGTERM a call gets {st}")
+    st, ans, _ = s.client.call("GET", "/v1/health", timeout=2)
+    ok(st is None or (st == 503 and ans["error"] == "stopping"), f"after SIGTERM a call gets {st}")
     # a corrupt database: up, degraded, nothing taken
     for suffix in ("", "-wal", "-shm"):
         p = os.path.join(b.home, "queue.db" + suffix)
@@ -1700,7 +2013,12 @@ def sigterm_exits_zero_and_a_corrupt_file_degrades():
         f.write(b"not a database at all" * 100)
     s = Service(b)
     st, h, proof = s.client.call("GET", "/v1/health")
-    ok(st == 503 and h.get("error") == "degraded" and h.get("reason") == "database_corrupt" and s.alive(), f"degraded health: {st} {h}")
+    ok(st == 503 and proof and h.get("error") == "degraded" and h.get("reason") == "database_corrupt" and s.alive(), f"degraded health: {st} {h}")
+    for path in ("/v1/health", "/v1/jobs?order_no=0&after=0", "/v1/news?after=0"):
+        st, ans, proof = s.client.call("GET", path, sign=False)
+        ok(st == 401 and not proof and ans["error"] == "bad_token", f"unsigned during degraded: {st}")
+    st, ans, proof = s.client.call("GET", "/v1/health", host="bad.invalid")
+    ok(st == 403 and proof and ans["error"] == "bad_host", f"signed bad Host during degraded: {st} {ans}")
     for name, call in (
         ("admission", lambda: admitted(s.client, "z")),
         ("snapshot", lambda: snapshot(b, s.client)),
@@ -1715,7 +2033,7 @@ def sigterm_exits_zero_and_a_corrupt_file_degrades():
 
 @row("mutating calls killed between commit and answer")
 def mutating_calls_killed_between_commit_and_answer():
-    """All seven calls that change something, killed between the commit and the answer, then sent again: the second answer tells how it ended."""
+    """Kill on observation of each durable mutation; replay without consuming the original reply."""
     b = Bench("mutating-kills")
     d = Door(b)
     queued = [build(d, "queued", f"q{i}") for i in range(2)]
@@ -1728,23 +2046,16 @@ def mutating_calls_killed_between_commit_and_answer():
         write_payload(b, j)
     r = Reader(b.home)
 
-    def call(name, i):
+    def request(name, i):
         if name == "admission":
-            return admitted(s.client, f"k{i}")
-        if name == "retry":
-            return s.client.call("POST", f"/v1/jobs/{failed[i]}/retry")
-        if name == "approve":
-            return s.client.call("POST", f"/v1/jobs/{awaiting[i]}/effects/1/approve", {"payload_hash": HASH})
-        if name == "decline":
-            return s.client.call("POST", f"/v1/jobs/{awaiting[i]}/effects/1/decline")
-        if name == "resolve":
-            return s.client.call("POST", f"/v1/jobs/{uncertain[i]}/resolve", {"effect": 1, "answer": "dismiss"})
-        if name == "told":
-            return s.client.call("POST", f"/v1/jobs/{succeeded[i]}/told", {"state": "succeeded"})
-        return s.client.call("POST", f"/v1/jobs/{queued[i]}/cancel")
+            return "/v1/jobs", json.dumps(order(f"k{i}")).encode(), {"Idempotency-Key": f"k-k{i}"}
+        jid = failed[i] if name == "retry" else target[name](i)
+        verb = f"effects/1/{name}" if name in ("approve", "decline") else name
+        obj = {"approve": {"payload_hash": HASH}, "resolve": {"effect": 1, "answer": "dismiss"}, "told": {"state": "succeeded"}}.get(name)
+        return f"/v1/jobs/{jid}/{verb}", json.dumps(obj).encode() if obj else b"", {}
 
     target = {"cancel": lambda i: queued[i], "approve": lambda i: awaiting[i], "decline": lambda i: awaiting[i], "told": lambda i: succeeded[i], "resolve": lambda i: uncertain[i]}
-    committed = {"admission": ("SELECT 1 FROM jobs WHERE match_key=?", lambda i: (f"m-k{i}",)), "retry": ("SELECT 1 FROM jobs WHERE retry_of=?", lambda i: (failed[i],))}
+    committed = {"admission": ("SELECT count(*) FROM jobs WHERE match_key=?", lambda i: (f"m-k{i}",)), "retry": ("SELECT count(*) FROM jobs WHERE retry_of=?", lambda i: (failed[i],))}
 
     def once(name, i, v0):
         if name == "admission":
@@ -1752,53 +2063,57 @@ def mutating_calls_killed_between_commit_and_answer():
         if name == "retry":
             return r.value("SELECT count(*) FROM jobs WHERE retry_of=?", (failed[i],)) == 1
         j = r.job(target[name](i))
+        if name == "told" and not (j["told_at"] and r.value("SELECT min(told) FROM news WHERE job=?", (j["id"],)) == 1):
+            return False
         want = {"cancel": "cancelled", "approve": "queued", "decline": "declined", "resolve": "unknown", "told": "succeeded"}[name]
         return j["version"] == v0 + 1 and j["state"] == want and file_news(r, j["id"]).count(want) == (1 if name != "approve" else 2)
 
-    total, killed_first = 0, 0
+    total, byte_free = 0, 0
     for name in ("admission", "cancel", "retry", "approve", "decline", "resolve", "told"):
         s = Service(b)
-        snapshot(b, s.client, after=0)
+        ok(snapshot(b, s.client, after=0)[0] == 200, f"{name}: initial handshake")
         i = {"decline": 1}.get(name, 0)
         v0 = r.job(target[name](i))["version"] if name in target else None
-        box = []
-        t = threading.Thread(target=lambda: box.append(call(name, i)))
-        t.start()
+        path, body, extra = request(name, i)
         sql, args = committed.get(name, ("SELECT version FROM jobs WHERE id=?", lambda i: (target[name](i),)))
-        shown, end = False, time.monotonic() + 5
-        while time.monotonic() < end:
-            val = r.value(sql, args(i))
-            if val and (name in committed or val == v0 + 1):
-                shown = True
-                break
-            time.sleep(0.001)
-        s.kill()
-        t.join(10)
-        ok(shown or (box and box[0][0] is not None), f"{name}: neither the commit nor an answer was seen")
-        killed_first += 1 if shown and not box else 0
-        s = Service(b)
-        snapshot(b, s.client, after=0)
-        st, again, proof = call(name, i)
+        byte_free += crash_after_commit(s, r, path, body, extra, sql, args(i), 1 if name in committed else v0 + 1, name)
+        ok(once(name, i, v0), f"{name}: missing or duplicated effect before restart")
         if name == "admission":
-            good = st == 200 and again["merged"] is False
+            committed_id = persisted_admission(r, f"k{i}")
+        elif name == "retry":
+            committed_id = r.value("SELECT id FROM jobs WHERE retry_of=?", (failed[i],))
+            ok(committed_id and file_news(r, committed_id) == ["queued"], "retry missing its queued news")
+        s = Service(b)
+        ok(snapshot(b, s.client, after=0)[0] == 200, f"{name}: restart handshake")
+        before = r.whole()
+        st, again, proof = s.client.call("POST", path, body, extra=extra)
+        if name == "admission":
+            good = st == 200 and again == {"id": committed_id, "merged": False, "replaced": []}
         elif name == "cancel":
             good = st == 409 and again["error"] == "terminal" and again.get("state") == "cancelled" and "last_code" in again
         elif name == "retry":
-            good = st == 200 and again["retry_of"] == failed[i]
+            good = st == 200 and again == {"id": committed_id, "retry_of": failed[i]}
         else:
             state = {"approve": "queued", "decline": "declined", "resolve": "unknown", "told": None}[name]
             good = st == 200 and again["already"] is True and again["id"] == target[name](i) and (state is None or again["state"] == state)
-        ok(good and proof, f"{name}: the repeat after kill -9 between commit and answer said {st} {again}; it does not tell how it ended")
+            if name == "approve":
+                good = good and type(again.get("effect")) is int and again["effect"] == 1
+            if name == "told":
+                good = good and again.get("told") is True
+        ok(good and proof, f"{name}: the repeat after kill -9 said {st} {again}; it does not tell how it ended")
+        no_change(r, before, f"{name}: first replay")
         ok(
             once(name, i, v0),
             f"{name}: the file shows more than once: {r.job(target[name](i))['version'] if name in target else 'jobs ' + str(r.value('SELECT count(*) FROM jobs WHERE match_key LIKE ?', ('m-k%',)))}",
         )
-        st, third, _ = call(name, i)
-        ok(st in (200, 409), f"{name}: the third send {st} {third}")
+        st3, third, _ = s.client.call("POST", path, body, extra=extra)
+        ok(st3 == st and (third == again if st == 200 else third["error"] == again["error"]), f"{name}: the third send {st3} {third}")
+        no_change(r, before, f"{name}: third send")
         s.close()
         total += 1
     no_systemd(b)
-    return f"{total} calls killed between commit and answer, each repeat tells how it ended"
+    ok(total == 7, f"only {total} committed crash/replay observations")
+    return f"{total} committed kills and durable repeats, {byte_free} byte-free disconnects, {total - byte_free} raced or indeterminate"
 
 
 @row("nothing private stands in the log or an unsigned answer")
@@ -1809,32 +2124,44 @@ def nothing_private_stands_in_the_log_or_an_unsigned_answer():
     p = b.priv
     j = admit(d, "a", title=p[:8], about=p + " in the garden")
     awaiting = build(d, "awaiting", "w", title=p[:8])
+    payload = json.dumps({"private": "payload-" + secrets.token_hex(8)}).encode()
+    digest = hashlib.sha256(payload).hexdigest()
+    private = admit(d, "private", kind="file_task", title=p[:8])
+    apply(d, private, "start", {"resource": "gpu0"})
+    apply(d, private, "exit_proposal", {"attempt": 1, "effects": [{"n": 1, "payload_hash": digest, "receiver": "file_task", "keyed": True}]})
     d.close()
     write_payload(b, awaiting, data=("payload " + p).encode())
+    write_payload(b, private, data=payload)
     s = Service(b)
     c = s.client
-    snapshot(b, c, after=0, episode=RESULT["id"])
-    admitted(c, "z", title=p[:8], about="about " + p)
-    c.call("GET", f"/v1/jobs/{j}")
-    c.call("POST", f"/v1/jobs/{awaiting}/effects/1/approve", {"payload_hash": hashlib.sha256(("payload " + p).encode()).hexdigest()})
-    c.call("POST", f"/v1/jobs/{j}/cancel")
-    c.call("POST", f"/v1/jobs/{j}/told", {"state": "cancelled"})
+    episode = "velody-pod-" + secrets.token_hex(16)
+    markers = {b.token.decode(), p, p[:8], "payload " + p, "about " + p, json.loads(payload)["private"], episode, RESULT["id"]}
+    c.markers.update(markers)
+    ok(snapshot(b, c, after=0, episode=RESULT["id"])[0] == 200 and snapshot(b, c, episode=episode)[0] == 200, "private episode handshake")
+    ok(admitted(c, "z", title=p[:8], about="about " + p)[0] == 201, "private order not admitted")
+    ok(c.call("GET", f"/v1/jobs/{j}")[1]["title"] == p[:8], "private title not exercised")
+    ok(c.call("GET", f"/v1/jobs/{private}")[1]["effects"][0]["payload_text"] == payload.decode(), "private payload not exercised")
+    ok(c.call("POST", f"/v1/jobs/{private}/effects/1/approve", {"payload_hash": digest})[0] == 200, "private payload approval")
+    ok(c.call("POST", f"/v1/jobs/{awaiting}/effects/1/approve", {"payload_hash": hashlib.sha256(("payload " + p).encode()).hexdigest()})[0] == 409, "wrong payload hash")
+    ok(c.call("POST", f"/v1/jobs/{j}/cancel")[0] == 200 and c.call("POST", f"/v1/jobs/{j}/told", {"state": "cancelled"})[0] == 200, "private cancel and told")
+    for path in ("/v1/health", f"/v1/jobs/{j}", f"/v1/jobs/{private}", f"/v1/jobs?order_no=0&after=0&episode={episode}", "/v1/news?after=0"):
+        ok(c.call("GET", path, sign=False)[0] == 401, "unsigned private read")
     for bad in ({"about": p + " api_key=x"}, {"title": "t" * 17, "about": p}, {"kind": p, "about": p}, {"gpu": 1, "about": p}, {"request": {"since": p, "until": "2026-12-27", "about": p}}):
-        c.call("POST", "/v1/jobs", json.dumps(order("bad", **bad)).encode(), extra={"Idempotency-Key": "k"})
-    c.call("POST", "/v1/jobs", json.dumps(order("bad", about=p)).encode(), extra={"Idempotency-Key": "k"}, sign=False)
-    c.call("POST", "/v1/jobs", b"\xff" + p.encode(), extra={"Idempotency-Key": "k"})
-    c.call("POST", "/v1/jobs", b"\xff" + p.encode(), extra={"Idempotency-Key": "k"}, sign=False)
-    c.call("GET", "/v1/jobs", host=p)
-    c.call("GET", f"/v1/jobs/{j}/told", p.encode(), sign=False)
-    text = b.log()
-    cmdline = open(f"/proc/{s.proc.pid}/cmdline", "rb").read().decode("latin1", "replace")
-    markers = [b.token.decode(), p, "payload " + p, "about " + p, RESULT["id"]]
-    for m in markers:
-        ok(m not in text, f"{m[:12]}… stands in the log: {text[-300:]!r}" if m in text else "")
-        ok(m not in cmdline, f"{m[:12]}… stands in the arguments of the service")
+        ok(c.call("POST", "/v1/jobs", json.dumps(order("bad", **bad)).encode(), extra={"Idempotency-Key": "k"})[0] == 422, "invalid private order")
+    ok(c.call("POST", "/v1/jobs", json.dumps(order("bad", about=p)).encode(), extra={"Idempotency-Key": "k"}, sign=False)[0] == 401, "unsigned order")
+    ok(c.call("POST", "/v1/jobs", b"\xff" + p.encode(), extra={"Idempotency-Key": "k"})[0] == 400, "private bad JSON")
+    ok(c.call("POST", "/v1/jobs", b"\xff" + p.encode(), extra={"Idempotency-Key": "k"}, sign=False)[0] == 401, "unsigned bad JSON")
+    ok(c.call("GET", "/v1/jobs", host=p)[0] == 403, "private Host")
+    ok(c.call("GET", f"/v1/jobs/{j}/told", p.encode(), sign=False)[0] == 401, "unsigned wrong method")
     for bod in (json.dumps(order("bad", about=p, title=p[:8])).encode(), b"\xff" + p.encode(), p.encode()):
         st, ans, proof = c.call("POST", "/v1/jobs", bod, extra={"Idempotency-Key": "k"}, sign=False)
         ok(st == 401 and not proof and p not in json.dumps(ans) and p not in b.log(), f"a caller without a signature learns nothing: {st} {ans}")
+    cmdline = Path(f"/proc/{s.proc.pid}/cmdline").read_bytes().decode("latin1")
+    rc, elapsed = s.sigterm()
+    ok(rc == 0 and elapsed <= 10, "service did not stop after private requests")
+    text = b.log()
+    for marker in markers:
+        ok(marker not in text and marker not in cmdline, "private marker in log or process arguments")
     no_systemd(b)
     return "title, request, payload, token: nowhere but the file"
 
@@ -1852,42 +2179,37 @@ def the_stream_shows_every_row_in_order():
     c = s.client
     st, stream = None, Stream(c, 0)
     ok(stream.status == 503 and json.loads(stream.body).get("error") == "snapshot_required" and stream.proof_ok(), f"the stream before the snapshot: {stream.status} {stream.body[:80]}")
-    snapshot(b, c, after=0)
+    ok(snapshot(b, c, after=0)[0] == 200, "initial handshake")
     stream = Stream(c, 0)
     ok(stream.status == 200 and stream.proof_ok() and stream.event_stream(), f"stream {stream.status} {stream.headers}")
-    frames = stream.frames(4)
-    ok([f["seq"] for f in frames] == [1, 2, 3, 4], f"frames {[f.get('seq') for f in frames]}")
-    for f in frames:
-        row = r.one("SELECT * FROM news WHERE seq=?", (f["seq"],))
-        ok(
-            set(f) == {"seq", "id", "state", "at", "applied"} and f["id"] == row["job"] and f["state"] == row["state"] and f["at"] == row["at"] and f["applied"] == json.loads(row["applied"]),
-            f"frame {f} against {dict(row)}",
-        )
+    frames = stream.expect(r, 0, 4)
+    ok([f["seq"] for f in frames] == [1, 2, 3, 4], "initial sequence")
     for i in range(5):
-        admitted(c, f"n{i}")
-    frames = stream.frames(5, timeout=4.0)
+        ok(admitted(c, f"n{i}")[0] == 201, f"new admission {i}")
+    frames = stream.expect(r, 4, 5, timeout=4.0)
     ok([f["seq"] for f in frames] == [5, 6, 7, 8, 9], f"news without asking, within 4 s: {[f.get('seq') for f in frames]}")
     kind, _ = stream.next(5.0)
     ok(kind == "beat", f"a beat within 5 s when nothing changes: {kind}")
     late = Stream(c, 2)
-    ok(late.status == 200 and [f["seq"] for f in late.frames(1)] == [3], "a stream from after=2 starts at row 3")
+    ok(late.status == 200 and [f["seq"] for f in late.expect(r, 2, 7)] == list(range(3, 10)), "a stream from after=2 starts at row 3")
     late.cut()
     slow = Stream(c, 0)
     for i in range(40):
-        admitted(c, f"m{i}", match="m-a0")
-    frames = slow.frames(49, timeout=6.0)
+        ok(admitted(c, f"m{i}", match="m-a0")[0] == 200, f"merge {i}")
+    frames = slow.expect(r, 0, 49, timeout=6.0)
     ok([f["seq"] for f in frames] == list(range(1, 50)), f"a reader that waited: {[f.get('seq') for f in frames]}")
     slow.cut()
     # Replay a committed backlog below the per-reader limit, independent of socket speed.
     replay = Stream(c, 5)
     ok(replay.status == 200 and replay.proof_ok(), f"replay headers: {replay.status}")
-    frames = replay.frames(44, timeout=6.0)
+    frames = replay.expect(r, 5, 44, timeout=6.0)
+    ok(not replay.available(0.05), "extra events after backlog")
     replay.cut()
     ok([f["seq"] for f in frames] == list(range(6, 50)), f"replay after a lag lost events: {[f.get('seq') for f in frames]}")
     # two rows of one commit: a replacement ends one job and admits another
-    stream.drain(lambda f: f["seq"] >= r.value("SELECT seq FROM sqlite_sequence WHERE name='news'"), timeout=8.0)  # what came before is read first
+    stream.expect(r, 9, 40, timeout=8.0)
     st, both, _ = admitted(c, "new", replaces=["m-old"])
-    frames = stream.frames(2, timeout=4.0)
+    frames = stream.expect(r, 49, 2, timeout=4.0)
     ok(
         st == 201 and [(f["state"], f["id"]) for f in frames] == [("queued", both["id"]), ("replaced", old)],
         f"both rows of one commit, in order (the new job's row, then the replaced job's): {frames}",
@@ -1896,20 +2218,24 @@ def the_stream_shows_every_row_in_order():
     latest = r.value("SELECT seq FROM sqlite_sequence WHERE name='news'")
     joiner = Stream(c, latest)
     ok(joiner.status == 200 and joiner.event_stream() and joiner.proof_ok(), f"a stream at the newest row: {joiner.status}")
-    admitted(c, "right-now")
+    st, just, _ = admitted(c, "right-now")
     shown = time.monotonic()
     ok(wait_file(r, "SELECT 1 FROM news WHERE job=(SELECT id FROM jobs WHERE match_key='m-right-now')", limit=5.0), "the commit was not seen in the file")
-    frames = joiner.frames(1, timeout=4.0)
+    frames = joiner.expect(r, latest, 1, timeout=1.0)
     took = time.monotonic() - shown
-    ok(len(frames) == 1 and took <= 1.0, f"news after the commit within 1 s: got {len(frames)} frame(s) after {took:.2f} s")
+    ok(st == 201 and frames[0]["id"] == just["id"] and frames[0]["state"] == "queued" and took <= 1.0, f"wrong or late joined event after {took:.2f}s: {frames}")
+    ok(stream.expect(r, latest, 1, 4.0) == frames and not joiner.available(0.05), "joined and waiting readers disagree or extra frames")
     joiner.cut()
     stream.cut()
     # cursors: equal to the newest is valid, above it is gone, and a 410 carries the snapshot from one read
     latest = r.value("SELECT seq FROM sqlite_sequence WHERE name='news'")
     same = Stream(c, latest)
     ok(same.status == 200 and same.proof_ok(), f"a cursor equal to the newest: {same.status}")
+    ok(not same.available(0.05), "unexpected replay at latest_seq")
     same.cut()
     st, snap, _ = snapshot(b, c, after=0)
+    ok(st == 200, f"snapshot for cursor comparison: {st}")
+    compare_snapshot(r, snap)
     gone = Stream(c, latest + 1)
     body = json.loads(gone.body)
     ok(
@@ -1924,23 +2250,29 @@ def the_stream_shows_every_row_in_order():
         ("/v1/news?after=1&foo=2", 422),
         ("/v1/news?after=1&after=2", 410),
         (f"/v1/news?after={2**53}", 422),
-    ):  # a cursor twice: gone or invalid, both honest
+    ):
         x = Stream(c, 0, target=target)
         ans = json.loads(x.body) if x.body else {}
         ok(x.status == status and x.proof_ok() and ans.get("error") == ("gone" if status == 410 else "invalid"), f"{target}: {x.status} {x.body[:100]}")
+        if status == 410:
+            compare_snapshot(r, ans)
+        else:
+            ok(begins("snapshot", ans["message"]), f"{target}: cursor field first")
     s.kill()
     # gap_seq: below it is gone, equal to it is valid
-    con = sqlite3.connect(os.path.join(b.home, "queue.db"), isolation_level=None)
-    con.execute("INSERT OR REPLACE INTO meta VALUES ('gap_seq', '5')")
-    con.close()
+    with closing(sqlite3.connect(os.path.join(b.home, "queue.db"), isolation_level=None)) as con:
+        con.execute("INSERT OR REPLACE INTO meta VALUES ('gap_seq', '5')")
     s = Service(b)
-    snapshot(b, c, after=0)  # the gate of the new start
+    ok(snapshot(b, c, after=0)[0] == 200, "restart handshake")
     below = Stream(c, 4)
     ok(below.status == 410 and below.proof_ok() and json.loads(below.body).get("error") == "gone" and "jobs" in json.loads(below.body), f"a cursor below gap_seq: {below.status} {below.body[:80]}")
+    compare_snapshot(r, json.loads(below.body))
     edge = Stream(c, 5)
     ok(edge.status == 200 and edge.event_stream(), f"a cursor equal to gap_seq: {edge.status}")
+    edge.expect(r, 5, 47)
     edge.cut()
     s.close()
+    no_systemd(b)
     return "rows from after in order, both of one commit, news at once, a beat; cursors at every edge"
 
 
@@ -1956,65 +2288,84 @@ def the_line_cut_seventy_times_misses_nothing():
     s = Service(b)
     r = Reader(b.home)
     c = s.client
-    cursor, knowledge, collected, covered, stop = 0, {}, set(), set(), [False]
+    cursor, knowledge, collected, covered = 0, {}, set(), set()
 
     def handshake():
         nonlocal cursor
         st, snap, proof = snapshot(b, c, order_no=0, after=cursor)
-        ok(st == 200 and proof, f"handshake {st} {snap}")
-        covered.update(range(cursor + 1, snap["latest_seq"] + 1))
-        cursor = max(cursor, snap["latest_seq"])
-        for j in snap["jobs"]:
-            knowledge[j["id"]] = j["state"]
+        ok(st == 200 and proof and snap["latest_seq"] >= cursor, f"handshake {st} {snap}")
+        listed = compare_snapshot(r, snap)
+        for event in r.rows("SELECT seq, job FROM news WHERE seq>? AND seq<=?", (cursor, snap["latest_seq"])):
+            ok(event["job"] in listed or r.job(event["job"])["told_at"], "handshake missed an untold event")
+            covered.add(event["seq"])
+        cursor = snap["latest_seq"]
+        knowledge.update((jid, j["state"]) for jid, j in listed.items())
+
+    def writer(first, turn, stop):
+        # One replay and one live cancellation are mandatory before each cut.
+        # More live changes race the cut; the handshake can cover that suffix only.
+        jid, pairs = first, 0
+        while True:
+            b.run.require_open()
+            st, answer, _ = c.call("POST", f"/v1/jobs/{jid}/cancel")
+            ok(st == 200 and answer == {"id": jid, "state": "cancelled"}, f"writer cancel: {st} {answer}")
+            st, told, _ = c.call("POST", f"/v1/jobs/{jid}/told", {"state": "cancelled"})
+            ok(st == 200 and told == {"id": jid, "told": True, "already": False}, f"writer told: {st} {told}")
+            pairs += 1
+            if stop.wait(0.01):
+                return pairs
+            st, answer, _ = admitted(c, f"w{turn}-{pairs}")
+            ok(st == 201, f"writer admission: {st}")
+            jid = answer["id"]
 
     handshake()
-
-    def writer():
-        i, live = 0, []
-        while not stop[0] and not b.run.closed:
-            i += 1
-            st, ans, _ = admitted(c, f"w{i}")
-            if st == 201:
-                live.append(ans["id"])
-                st2, c2, _ = c.call("POST", f"/v1/jobs/{ans['id']}/cancel")
-                if st2 == 200:
-                    c.call("POST", f"/v1/jobs/{ans['id']}/told", {"state": c2["state"]})
-            time.sleep(0.01)
-
-    w = threading.Thread(target=writer)
-    w.start()
     cuts, frames = 0, 0
-    try:
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
         while cuts < 70:
+            st, made, _ = admitted(c, f"w{cuts}-0")
+            ok(st == 201, f"admission before reconnect: {st}")
             stream = Stream(c, cursor)
-            ok(stream.status == 200 and stream.proof_ok(), f"stream after a cut: {stream.status}")
-            for f in stream.drain(lambda f: False, timeout=(cuts * 37 % 130 + 20) / 1000.0):
+            ok(stream.status == 200, f"stream after a cut: {stream.status}")
+            stop = threading.Event()
+            writing = pool.submit(writer, made["id"], cuts, stop)
+            try:
+                seen = stream.frames(2, 4.0)
+                seen.extend(stream.available((cuts * 37 % 130 + 20) / 1000.0))
+            finally:
+                stream.cut()
+                stop.set()
+                pairs = writing.result()
+            compare_news(r, cursor, seen, 2 * pairs, prefix=True)
+            for queued_event, cancelled_event in zip(seen[::2], seen[1::2]):
+                ok(queued_event["state"] == "queued" and cancelled_event["state"] == "cancelled" and queued_event["id"] == cancelled_event["id"], "cut crossed an out-of-order job history")
+            ok([(f["id"], f["state"]) for f in seen[:2]] == [(made["id"], "queued"), (made["id"], "cancelled")], "missing replay or live cancellation")
+            for f in seen:
+                ok(f["seq"] > cursor, f"duplicate or out-of-order event at {cursor}")
                 collected.add(f["seq"])
                 knowledge[f["id"]] = f["state"]
-                cursor = max(cursor, f["seq"])
+                cursor = f["seq"]
                 frames += 1
-            stream.cut()
             cuts += 1
             handshake()
-    finally:
-        stop[0] = True
-        w.join()
+    ok(cuts == 70 and frames >= 140 and len(collected) == frames, f"only {frames} frames in {cuts} cuts")
     handshake()
     stream = Stream(c, cursor)
-    for f in stream.drain(lambda f: False, timeout=1.0):
-        collected.add(f["seq"])
-        knowledge[f["id"]] = f["state"]
+    ok(stream.status == 200 and not stream.available(1.0), "unexpected replay after final handshake")
     stream.cut()
     for seq in r.rows("SELECT seq FROM news"):
         ok(seq["seq"] in collected or seq["seq"] in covered, f"news {seq['seq']} neither collected nor covered by a snapshot")
     for j in r.rows("SELECT id, state FROM jobs WHERE told_at IS NULL"):
         ok(knowledge.get(j["id"]) == j["state"], f"job {j['id']} is {j['state']} in the file, the reader believes {knowledge.get(j['id'])}")
+    ok(r.value("SELECT count(*) FROM news JOIN jobs ON jobs.id=news.job WHERE jobs.told_at IS NOT NULL AND news.told<>1") == 0, "told left unflagged news")
     told_job = next(j["id"] for j in r.rows("SELECT id FROM jobs WHERE state='cancelled' AND told_at IS NOT NULL"))
     s.kill()
     s = Service(b)
     st, snap, _ = snapshot(b, c, after=0)
+    ok(st == 200, "restart handshake failed")
+    compare_snapshot(r, snap)
     ok(told_job not in [j["id"] for j in snap["jobs"]] and r.job(told_job)["told_at"], "told is kept across kill -9")
     s.close()
+    no_systemd(b)
     return f"{cuts} cuts, {frames} frames collected; every news collected or covered; every state known"
 
 
@@ -2047,14 +2398,6 @@ def laggard_closed(s, slow):
         if info is None or info[1] not in ("01", "08"):
             return True, info
         time.sleep(0.05)
-    # A protocol-level bye/end can release the stream while retaining the TCP socket.
-    end = time.monotonic() + 3
-    while time.monotonic() < end:
-        kind, _ = slow.next(max(0.01, end - time.monotonic()))
-        if kind in ("bye", "eof"):
-            return True, info
-        if kind in ("timeout", "bad"):
-            break
     return False, info
 
 
@@ -2072,13 +2415,14 @@ def four_streams_a_laggard_closed_bye_on_sigterm():
     with open("/proc/sys/net/core/wmem_max") as limits:
         explicit_max = int(limits.read()) * 2  # Linux doubles the explicit SO_SNDBUF value
     backlog = max(60_000, max(auto_max, explicit_max) // 90 + 10_000)
-    with sqlite3.connect(os.path.join(b.home, "queue.db")) as con:
+    with closing(sqlite3.connect(os.path.join(b.home, "queue.db"))) as con, con:
         base = con.execute("SELECT id FROM jobs LIMIT 1").fetchone()[0]
-        con.executemany("INSERT INTO news (job, state, at, applied) VALUES (?, 'queued', '2026-12-27T09:00:00Z', '[]')", ((base,) for _ in range(backlog)))
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        con.executemany("INSERT INTO news (job, state, at, applied) VALUES (?, 'queued', ?, '[]')", ((base, now) for _ in range(backlog)))
     s = Service(b)
     r = Reader(b.home)
     c = s.client
-    snapshot(b, c, after=0)
+    ok(snapshot(b, c, after=0)[0] == 200, "initial handshake")
     latest = r.value("SELECT seq FROM sqlite_sequence WHERE name='news'")
     streams = [Stream(c, latest)]
     ok(streams[0].status == 200 and streams[0].proof_ok(), f"first idle stream: {streams[0].status}")
@@ -2096,10 +2440,15 @@ def four_streams_a_laggard_closed_bye_on_sigterm():
     ok(closed, f"a reader that never reads was not closed ({backlog} ready events; server Send-Q/state: {info})")
     fourth = Stream(c, latest)
     ok(fourth.status == 200 and fourth.proof_ok(), f"the place of the laggard is free: {fourth.status}")
-    slow.cut()
+    # No drain (not even to seek a protocol bye) and no cut until the slot
+    # was reused, with the other three streams still occupying their places.
     streams.append(fourth)
     fifth = Stream(c, latest)
     ok(fifth.status == 503 and json.loads(fifth.body).get("error") == "too_many_streams" and fifth.proof_ok(), f"the fifth: {fifth.status} {fifth.body[:80]}")
+    for peer in streams:
+        info = tcp_info(s, peer)
+        ok(info is not None and info[1] == "01", "an idle reader was evicted instead of the laggard")
+    slow.cut()
     streams[0].cut()
     fifth = None
     end = time.monotonic() + 5
@@ -2107,9 +2456,9 @@ def four_streams_a_laggard_closed_bye_on_sigterm():
         fifth = Stream(c, latest)
         if fifth.status == 200:
             break
-        fifth.sock.close()
+        ok(fifth.status == 503 and json.loads(fifth.body)["error"] == "too_many_streams", f"unexpected refusal during slot return: {fifth.status}")
         time.sleep(0.3)
-    ok(fifth.status == 200, f"a place is free again within 5 s: {fifth.status}")
+    ok(fifth is not None and fifth.status == 200 and time.monotonic() <= end, "cut did not return a place within 5 s")
     # Beside a reader that never reads, the other reader drains concurrently with the writer.
     never, reader = streams[1:3]
     fourth.cut()
@@ -2125,6 +2474,8 @@ def four_streams_a_laggard_closed_bye_on_sigterm():
                     st, _, proof = c.call("GET", "/v1/health")
                     ok(st == 200 and proof, f"health during the flood: {st}")
             frames = reading.result()
+            compare_news(r, start, frames, 300)
+            ok(not reader.available(0.05), "extra events after 300 merges")
         finally:
             reader.cut()
             never.cut()
@@ -2137,6 +2488,7 @@ def four_streams_a_laggard_closed_bye_on_sigterm():
             x = Stream(c, latest)
             if x.status != 503 or time.monotonic() >= end:
                 break
+            ok(json.loads(x.body)["error"] == "too_many_streams", "wrong refusal during churn")
             time.sleep(0.05)
         ok(x.status == 200 and x.proof_ok(), f"reader did not get a place before cutting: {x.status}")
         x.cut()
@@ -2146,9 +2498,9 @@ def four_streams_a_laggard_closed_bye_on_sigterm():
         if x.status == 200:
             four.append(x)
         else:
-            x.sock.close()
+            ok(x.status == 503 and json.loads(x.body)["error"] == "too_many_streams", f"unexpected stream refusal: {x.status}")
             time.sleep(0.2)
-    ok(len(four) == 4, f"after 100 readers that never came back: {len(four)} of 4 places in 10 s")
+    ok(len(four) == 4 and time.monotonic() <= end, f"after 100 readers that never came back: {len(four)} of 4 places in 10 s")
     last = Stream(c, latest)
     ok(last.status == 503 and json.loads(last.body).get("error") == "too_many_streams", f"a fifth after that: {last.status}")
     # SIGTERM: every stream gets `: bye`, then the end of the line, and the exit is in time
@@ -2156,25 +2508,34 @@ def four_streams_a_laggard_closed_bye_on_sigterm():
     s.terminate()
 
     def ending(x):
-        kinds, end = [], sent + 3.5
-        while time.monotonic() < end:
+        end = sent + 3.5
+        try:
+            while True:
+                kind, _ = x.next(end - time.monotonic())
+                if kind != "beat":
+                    break
+            ok(kind == "bye", f"expected literal : bye on shutdown, got {kind}")
             kind, _ = x.next(end - time.monotonic())
-            kinds.append(kind)
-            if kind in ("eof", "timeout"):
-                break
-        return kinds
+            ok(kind == "eof", f"expected clean EOF immediately after : bye, got {kind}")
+            if isinstance(x.dec, Chunked):
+                x.sock.settimeout(max(0.001, end - time.monotonic()))
+                ok(x.sock.recv(1) == b"", "trailing bytes after terminal HTTP chunk")
+            ok(time.monotonic() <= end, "late stream shutdown")
+            return True
+        finally:
+            x.cut()
 
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         byes = list(pool.map(ending, four))
-    ok(all(k[-2:] == ["bye", "eof"] for k in byes), f"every stream gets `: bye` then the end of the line within 3.5 s: {byes}")
+    ok(len(byes) == 4 and all(byes), "not every stream closed with bye then EOF within 3.5 seconds")
     try:
         rc = b.wait(s.proc, max(0, sent + 10 - time.monotonic()))
     except subprocess.TimeoutExpired:
         rc = None
     secs = time.monotonic() - sent
     ok(rc == 0 and secs <= 10, f"exit {rc} after {secs:.1f} s")
-    st = c.call("GET", "/v1/health", timeout=2)[0]
-    ok(st in (None, 503), f"after SIGTERM a call gets {st}")
+    st, ans, _ = c.call("GET", "/v1/health", timeout=2)
+    ok(st is None or (st == 503 and ans["error"] == "stopping"), f"after SIGTERM a call gets {st}")
     no_systemd(b)
     return "cap 4, laggard closed, nobody held up, bye on SIGTERM"
 
@@ -2187,22 +2548,31 @@ def two_gateways_see_each_other():
     done = build(d, "succeeded", "done")
     d.close()
     s = Service(b)
+    r = Reader(b.home)
     ga, gb = s.client, Client(b.port, b.token)
-    snapshot(b, ga, after=0)
-    made = [admitted(gb, f"b{i}")[1]["id"] for i in range(5)]
-    ok(all(ID.fullmatch(j) for j in made), "gateway B mutates without a snapshot of its own")
-    snapshot(b, gb, after=0)
+    gb.home = b.home
+    ok(snapshot(b, ga, after=0)[0] == 200, "gateway A handshake")
+    made = []
+    for i in range(5):
+        st, ans, _ = admitted(gb, f"b{i}")
+        ok(st == 201 and ans["id"] == persisted_admission(r, f"b{i}"), f"gateway B admission {i} without a handshake")
+        made.append(ans["id"])
+    ok(len(set(made)) == 5 and all(ID.fullmatch(j) for j in made), "gateway B mutates without a snapshot of its own")
+    ok(snapshot(b, gb, after=0)[0] == 200, "gateway B handshake")
     sa, sb = Stream(ga, 0), Stream(gb, 0)
     ok(sa.status == 200 and sb.status == 200 and sa.proof_ok() and sb.proof_ok(), "two streams")
-    fa, fb = sa.frames(8), sb.frames(8)
+    fa, fb = sa.expect(r, 0, 8), sb.expect(r, 0, 8)
+    ok(fa == fb, "the two streams differ")
     ok([f["seq"] for f in fa] == [f["seq"] for f in fb] == list(range(1, 9)), f"both streams show the same rows {[f['seq'] for f in fa]} {[f['seq'] for f in fb]}")
     st, cl, _ = gb.call("POST", f"/v1/jobs/{made[0]}/cancel")
     ok(st == 200 and cl["state"] == "cancelled", f"B cancels: {st} {cl}")
-    fa, fb = sa.frames(1, 4.0), sb.frames(1, 4.0)
-    ok(fa and fb and fa[0]["state"] == "cancelled" and fb[0]["state"] == "cancelled", f"both hear of the cancel: {fa} {fb}")
+    fa, fb = sa.expect(r, 8, 1, 4.0), sb.expect(r, 8, 1, 4.0)
+    ok(fa == fb and fa[0]["id"] == made[0] and fa[0]["state"] == "cancelled", f"both hear of the same cancel: {fa} {fb}")
     st, t, _ = ga.call("POST", f"/v1/jobs/{done}/told", {"state": "succeeded"})
     ok(st == 200 and t["already"] is False, f"A tells: {st} {t}")
     st, snap, _ = snapshot(b, gb, after=0)
+    ok(st == 200 and set(compare_snapshot(r, snap)) == set(made), "gateway B snapshot after A told")
+    ok(not sa.available(0.05) and not sb.available(0.05), "extra frames after the cancellation")
     ok(done not in [j["id"] for j in snap["jobs"]], "B's snapshot no longer lists the told job")
     sa.cut()
     sb.cut()
@@ -2232,65 +2602,67 @@ def try_json(data):
         return data[:200].decode("latin1")
 
 
-def play_queue(doc, service, token, restart, known):
-    """What the plan adds to play/ for a signed line: about 35 lines. Each `send` is signed with time and a
-    fresh nonce; each `expect` holds the answer to its proof; `stream: true` keeps the answer open and
-    `frames` asks for `data:` frames in order; `drop` cuts it; `restart` kills -9 and starts again."""
-    client = Client(service.b.port, token)
-    stream, got = None, None
-    for n, step in enumerate(doc["steps"], 1):
-        known["at"] = f"step {n}"
-        if "restart" in step:
-            restart()
-            continue
-        if "drop" in step:
-            stream.cut()
-            stream = None
-            continue
-        if "return" in step:
-            continue
-        if "send" in step:
-            req = RUNNER.fill(step["send"], known)
-            body = fill_body(req.get("body"))
-            extra = {k: v for k, v in req.get("headers", {}).items()}
-            if req.get("stream"):
-                stream = Stream(client, 0, target=req["path"])
-                got = {"status": stream.status, "headers": headers_of(stream.headers), "body": try_json(getattr(stream, "body", b""))}
-                if stream.status == 200 and not stream.proof_ok():
-                    raise Fail(f"step {n}: the stream's headers carry no proof")
+def run_conversation(play, doc, service, restart, known):
+    """Use play.queue's actual schema checks, including its per-line check.
+    Adapt only its restart channel and add the missing proof check on refusals.
+    This module instance is private to the conversation, not global sys.stdin.
+    """
+    client = service.client
+    opened, statuses = [], []
+
+    def resume():
+        restart()
+        return "ready\n"
+
+    class CheckedStream(play.QueueStream):
+        def __init__(self, address, request, check=None):
+            try:
+                super().__init__(address, request, check=check)
+            except BaseException:
+                for field in ("lines", "sock", "conn"):
+                    resource = getattr(self, field, None)
+                    if resource is not None:
+                        resource.close()
+                raise
+            statuses.append((True, self.status))
+            if self.status == 200:
+                opened.append(self)
+            headers = {}
+            for k, v in self.lines.getheaders():
+                headers.setdefault(k.lower(), []).append(v)
+            nonce = request["headers"]["X-Velody-Nonce"]
+            if self.status == 200:
+                client.check_proof(200, headers, nonce, True)
+                media_type(headers, "text/event-stream")
             else:
-                st, body, proof = client.call(req["method"], req["path"], body, extra=extra, sign=req.get("signed", True))
-                if st is not None and not proof and req.get("signed") is not False:
-                    raise Fail(f"step {n}: no proof on {st} to {req['method']} {req['path']}")
-                got = {"status": st, "headers": headers_of(client.last_headers), "body": body}
-            continue
-        want = RUNNER.fill(step["expect"], known)
-        if "frames" in want:
-            end, left = time.monotonic() + step.get("within", 3000) / 1000, list(want["frames"])
-            while left and time.monotonic() < end:
-                kind, item = stream.next(max(0.01, end - time.monotonic()))
-                if kind == "data" and RUNNER.matches(RUNNER.fill(left[0], known), item):
-                    left.pop(0)
-                elif kind in ("eof", "bad", "timeout"):
-                    break
-            if left:
-                raise Fail(f"step {n}: expected frames {RUNNER.said(left)}; got {kind}")
-            continue
-        for name, field in step.get("save", {}).items():
-            if field.startswith("body.") and field[5:] not in (got["body"] or {}):
-                raise Fail(f"step {n}: save {field}; got {got}")
-            known[name] = got["body"][field[5:]] if field.startswith("body.") else got[field]
-        want = {k: v for k, v in want.items() if k not in ("save", "frames", "within", "may")}
-        if not RUNNER.matches(want, got):
-            raise Fail(f"step {n}: expected {RUNNER.said(want)}; got {RUNNER.said(got)}")
-    if stream:
-        stream.cut()
+                client.check_answer(self.status, headers, json.dumps(self.body).encode(), nonce, request["path"], request.get("signed", True))
+                ok(self.status in (410, 422, 503) and request.get("signed", True), f"unexpected stream refusal {self.status}")
+                if service.b.row == "conversation-gate":
+                    ok(self.status == 503 and self.body.get("error") == "snapshot_required", "gate stream refused for another reason")
 
+    original = play.answered
 
-def fill_body(body):
-    if body is None:
-        return b""
-    return body.encode() if isinstance(body, str) else json.dumps(body).encode()
+    def checked(address, request, timeout):
+        got = original(address, request, timeout)
+        if isinstance(got, dict):
+            statuses.append((False, got["status"]))
+            headers = {k.lower(): [v] for k, v in got["headers"].items()}
+            client.check_answer(got["status"], headers, json.dumps(got["body"]).encode(), request["headers"]["X-Velody-Nonce"], request["path"], request.get("signed", True))
+        return got
+
+    play.answered = checked
+    play.QueueStream = CheckedStream
+    play.sys = SimpleNamespace(stdin=SimpleNamespace(readline=resume))
+    try:
+        with open(os.path.join(service.b.dir, "play.log"), "w") as log:
+            play.print = lambda *args, **kwargs: print(*args, file=log, **kwargs)
+            play.queue(doc, known["address"], known, service.b.token.decode())
+            ok(len(statuses) == sum("send" in step for step in doc["steps"]), "play.queue did not answer every request")
+            if service.b.row == "conversation-gate":
+                ok((True, 503) in statuses, "gate conversation did not receive its signed stream 503")
+    finally:
+        for stream in opened:
+            stream.cut()
 
 
 def conversations():
@@ -2300,14 +2672,14 @@ def conversations():
 @row("the queue conversations pass against the service")
 def the_queue_conversations_pass_against_the_service():
     """The conversations of the line `queue` pass against the service, in the form of play/."""
-    global RUNNER
-    RUNNER = RUNNER or runner()
     names = conversations()
-    ok(len(names) >= 8, f"{len(names)} conversations")
+    expected = {"approve.json", "cancel.json", "follow.json", "gate.json", "hand-in-again.json", "hand-in.json", "lose-the-line.json", "refuse.json", "restart.json"}
+    ok(set(names) == expected, f"missing or unexpected queue conversations: {expected ^ set(names)}")
     for name in names:
         path = CONTRACTS / "play" / "conversations" / "queue" / name
-        doc, links = RUNNER.load(Path(path))
-        ok(doc["line"] == "queue" and set(doc) <= RUNNER.TOP, f"{name}: form")
+        play = runner()
+        doc, links = play.load(path)
+        ok(doc["line"] == "queue" and set(doc) <= play.TOP and any("send" in s for s in doc["steps"]) and any("expect" in s for s in doc["steps"]), f"{name}: form or empty conversation")
         b = Bench("conversation-" + name[:-5])
         d = Door(b)
         ask = None
@@ -2325,12 +2697,11 @@ def the_queue_conversations_pass_against_the_service():
         known = {"run": secrets.token_hex(5), "address": f"127.0.0.1:{b.port}", "hash": HASH}
         known["ask"] = ask or "q-" + "0" * 32
         try:
-            play_queue(doc, s, b.token, restart, known)
+            run_conversation(play, doc, s, restart, known)
         except Fail:
             raise
         except Exception as e:
             raise Fail(f"conversation {name}: {type(e).__name__}: {e} at {known.get('at')}") from e
-        ok(True, "")
         s.close()
         no_systemd(b)
     return f"{len(names)} conversations PASS"
@@ -2370,13 +2741,74 @@ def check_contracts(b, copy, mode):
         return subprocess.CompletedProcess(args, status, out.read(), err.read())
 
 
+EXCHANGE = {
+    "get-health-200",
+    "get-health-503",
+    "get-job-200",
+    "get-jobs-200",
+    "get-news-200",
+    "get-news-410",
+    "post-approve-200",
+    "post-cancel-200",
+    "post-decline-200",
+    "post-jobs-200",
+    "post-jobs-201",
+    "post-resolve-200",
+    "post-retry-200",
+    "post-retry-201",
+    "post-told-200",
+    *(f"error-{n}" for n in (400, 401, 403, 404, 405, 408, 409, 413, 422, 429, 500, 503)),
+}
+
+
+def differences(a, b):
+    """Count distinct JSON paths, including array indices and type changes."""
+    if type(a) is not type(b):
+        return 1
+    if isinstance(a, dict):
+        return len(a.keys() ^ b.keys()) + sum(differences(a[k], b[k]) for k in a.keys() & b.keys())
+    if isinstance(a, list):
+        return abs(len(a) - len(b)) + sum(differences(x, y) for x, y in zip(a, b))
+    return int(a != b)
+
+
+def contract_examples(line, direction, expected):
+    import jsonschema
+
+    root = CONTRACTS / line
+    schema = json_object((root / f"{direction}.schema.json").read_bytes())
+    defs = schema["$defs"]
+    ok(set(defs) == expected, f"{line}/{direction}: missing or unexpected definitions {set(defs) ^ expected}")
+    whole = jsonschema.Draft202012Validator(schema)
+    exdir = root / "examples" / direction
+    examples = {}
+    for name in sorted(expected):
+        one = jsonschema.Draft202012Validator({"$defs": defs, "$ref": f"#/$defs/{name}"})
+        valids = sorted(exdir.glob(f"{name}-valid*.json"))
+        invalids = sorted(exdir.glob(f"{name}-invalid-*.json"))
+        ok(valids and invalids, f"{name}: missing valid or refusal example")
+        good = []
+        for path in valids:
+            obj = json_object(path.read_bytes())
+            ok(one.is_valid(obj) and whole.is_valid(obj), f"{path.name}: invalid for its own definition or the line")
+            if name == "post-jobs-201" and not obj["request"]["body"]["replaces"]:
+                ok(obj["response"]["body"]["replaced"] == [], f"{path.name}: unrequested replacement")
+            good.append(obj)
+            if name not in examples or path.name == f"{name}-valid.json":
+                examples[name] = obj
+        for path in invalids:
+            obj = json_object(path.read_bytes())
+            ok(not one.is_valid(obj) and not whole.is_valid(obj), f"{path.name}: refusal accepted by its definition or by the line")
+            ok(any(differences(v, obj) == 1 for v in good), f"{path.name}: not one JSON path from a valid {name}")
+    return schema, examples
+
+
 @row("the contract fits the live answers")
 def the_contract_fits_the_live_answers():
     """The contract: queue/exchange and the worker's files pass the repo's check.py (lint, examples) on a copy;
     a kind that cannot come to be is refused; every `$def` has its examples; the service's live answers fit
     their `$def` and what the examples show."""
-    global RUNNER
-    RUNNER = RUNNER or runner()
+    play = runner()
     import jsonschema
 
     b = Bench("contract")
@@ -2398,35 +2830,15 @@ def the_contract_fits_the_live_answers():
             tally = f"{len(good)} ok, {len(refused)} refused, 0 failed"
             ok(good and (mode != "examples" or refused) and p.stdout.splitlines()[-1] == tally, f"check.py {mode}: missing decisions or inconsistent tally: {p.stdout[-300:]}")
             CURRENT.n += len(good) + len(refused)
-            print(f"check.py {mode}: {len(good)} ok, {len(refused)} refused, {len(bad)} FAIL", flush=True)
+            print(f"check.py {mode}: {len(good)} ok, {len(refused)} refused, 0 FAIL", flush=True)
         lines["impossible-line"] = {"older": "gateway", "directions": {"never": {"kind": "cannot-come-to-be", "from": "gateway", "to": "queue"}}}
         with open(Path(copy) / "lines.json", "w") as altered:
             json.dump(lines, altered, indent=1)
         p = check_contracts(b, copy, "lint")
         ok(p.returncode == 1 and "impossible-line/never kind must be" in p.stdout, f"check.py lint accepted a kind that cannot come to be: {p.stdout[:300]} {p.stderr[-300:]}")
-    schema = json.load(open(CONTRACTS / "queue" / "exchange.schema.json"))
-    validator = jsonschema.Draft202012Validator(schema)
-
-    def paths(a, b, at=""):
-        if isinstance(a, dict) and isinstance(b, dict):
-            return sum((paths(a[k], b[k], at + "/" + k) for k in a if k in b), []) + [at + "/" + k for k in set(a) ^ set(b)]
-        return [] if a == b else [at]
-
-    exdir = CONTRACTS / "queue" / "examples" / "exchange"
-    examples = {}
-    for name in schema["$defs"]:
-        one = jsonschema.Draft202012Validator({**schema, "$ref": f"#/$defs/{name}"})
-        valids = sorted(f for f in os.listdir(exdir) if f.startswith(name + "-valid") and f.endswith(".json") and "-invalid-" not in f)
-        invalids = sorted(f for f in os.listdir(exdir) if f.startswith(name + "-invalid-"))
-        ok(valids and invalids, f"{name}: examples")
-        plain = name + "-valid.json"
-        v = json.load(open(exdir / (plain if plain in valids else valids[0])))
-        examples[name] = v
-        ok(not list(one.iter_errors(v)) and not list(validator.iter_errors(v)), f"{name}-valid does not fit its $def alone: {next(iter(validator.iter_errors(v)), None)}")
-        all_valids = [json.load(open(exdir / fn)) for fn in valids]
-        for fn in invalids:
-            i = json.load(open(exdir / fn))
-            ok(list(validator.iter_errors(i)) and any(len(paths(vv, i)) == 1 for vv in all_valids), f"{fn}: refused and one JSON path from a valid example")
+    schema, examples = contract_examples("queue", "exchange", EXCHANGE)
+    contract_examples("queue-worker", "order", {"order"})
+    contract_examples("queue-worker", "records", {"exit", "failure", "proposal", "receipt", "result", "result-strict"})
     d = Door(b)
     jid = admit(d, "a")
     awaiting = [build(d, "awaiting", f"w{i}") for i in range(2)]
@@ -2461,17 +2873,19 @@ def the_contract_fits_the_live_answers():
         ):
             exb.pop("error")  # the $def names several codes: which one the live call gives is the call's
             ob.pop("error", None)
-        ok(RUNNER.matches(exb, ob), f"the example of {name} shows what the service never answers: {RUNNER.said(ex['response']['body'])} against {RUNNER.said(obj)}")
+        ok(play.matches(exb, ob), f"the example of {name} shows what the service never answers: {play.said(ex['response']['body'])} against {play.said(obj)}")
         if name == "post-jobs-201" and not ex["request"]["body"]["replaces"]:
             ok(ex["response"]["body"]["replaced"] == obj["replaced"] == [], f"the example of {name} shows replacements the service never answers without a target")
         ok(
-            RUNNER.matches(norm(ex["response"]["headers"]), norm(got["response"]["headers"])),
+            play.matches(norm(ex["response"]["headers"]), norm(got["response"]["headers"])),
             f"the example of {name} names headers the service never sends: {ex['response']['headers']} against {got['response']['headers']}",
         )
         live += 1
 
     fits("get-health-200", "GET", "/v1/health")
     fits("error-503", "POST", "/v1/jobs", json.dumps(order("x")).encode(), extra={"Idempotency-Key": "k-x"})
+    denied = Stream(c, 0)
+    ok(denied.status == 503 and denied.proof_ok() and json.loads(denied.body)["error"] == "snapshot_required", "contract gate stream lacks a signed snapshot_required denial")
     fits("get-jobs-200", "GET", "/v1/jobs?order_no=0&after=0&episode=")
     body = json.dumps(order("x")).encode()
     fits("post-jobs-201", "POST", "/v1/jobs", body, extra={"Idempotency-Key": "k-x"})
@@ -2496,12 +2910,14 @@ def the_contract_fits_the_live_answers():
     kind, item = stream.next(5.0)
     got = {
         "request": {"method": "GET", "path": "/v1/news", "query": {"after": "0"}, "headers": {}, "body": {}},
-        "response": {"status": 200, "headers": headers_of(stream.headers), "body": "data: " + json.dumps(item, separators=(",", ":"))},
+        "response": {"status": 200, "headers": headers_of(stream.headers), "body": stream.block.decode("utf-8")},
     }
     ok(
         kind == "data" and not list(jsonschema.Draft202012Validator({**schema, "$ref": "#/$defs/get-news-200"}).iter_errors(got)),
         f"the stream's answer does not fit get-news-200: {kind} {got['response']['headers']}",
     )
+    with closing(Reader(b.home)) as r:
+        ok(item["seq"] == r.value("SELECT min(seq) FROM news"), "contract stream skipped the first news row")
     stream.cut()
     latest = r_latest(b)
     gone = Stream(c, latest + 1)
@@ -2521,7 +2937,8 @@ def the_contract_fits_the_live_answers():
     fits("error-403", "GET", "/v1/health", extra={"Origin": "https://example.invalid"})
     s.close()
     no_systemd(b)
-    return f"{len(schema['$defs'])} $defs with examples, check.py lint and examples ok, {live + 2} live answers fit their $def"
+    ok(live + 2 == 24, f"expected 24 live exchanges, got {live + 2}")
+    return f"27 exchange and 7 worker definitions with paired examples, lint and examples ok, {live + 2} live answers fit their $def"
 
 
 def r_latest(b):
@@ -2529,9 +2946,6 @@ def r_latest(b):
     v = r.value("SELECT seq FROM sqlite_sequence WHERE name='news'")
     r.close()
     return v
-
-
-RUNNER = None
 
 
 # ---- running ----
@@ -2545,7 +2959,8 @@ def run_row(run):
         CURRENT.n = 0
         CURRENT.run = run
         try:
-            box["note"] = ROWS[run.name]()
+            with ExitStack() as CURRENT.resources:
+                box["note"] = ROWS[run.name]()
         except Fail as e:
             box["fail"] = str(e)
         except Exception as e:  # a crash of a row is a failure of the row, never of the run

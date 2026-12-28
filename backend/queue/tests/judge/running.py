@@ -53,17 +53,8 @@ BENCHES = []
 _Count = [0]
 _Drives = [0]  # every Drive keeps its own log: nothing is overwritten
 PRIV = "zk" + secrets.token_hex(4)  # private text of the run: a title and a request
-RESTARTS = {
-    "cancel stops only its own unit",
-    "a restart finds the running worker",
-    "a number is launched at most once",
-    "a call in flight is left alone or given up",
-    "stopped attempts settle once",
-    "SIGTERM ends the service, not the unit",
-    "retry pauses grow and are kept in the file",
-    "deadlines come from the stored times",
-    "kills at random moments tell every job once",
-}  # rows that kill the service and start it again
+# §5, by case, not by whether some other part of the same row restarted.
+RESTARTS = {7, 8, 9, 10, 11, 12, 24, 25, 38, 40, 41, 42, 43, 44, 49, 61}
 
 
 class Fail(Exception):
@@ -279,10 +270,18 @@ class Reader:
         self.con.close()
 
 
+def kill_child(proc):
+    # Popen owns this direct child. Neither logs nor manager PIDs are signal targets.
+    ok(proc.poll() is None, f"expected a live child for SIGKILL, already exited {proc.returncode}")
+    proc.kill()
+    rc = proc.wait(timeout=10)
+    ok(rc == -signal.SIGKILL, f"expected SIGKILL exit {-signal.SIGKILL}, got {rc}")
+
+
 class Drive:
     """One store-drive on one folder (with --run: the service). The first line answers the open."""
 
-    def __init__(self, bench, run=False, tag="drive", extra=None):
+    def __init__(self, bench, run=False, tag="drive", extra=None, *, defer_ready=False):
         self.bench, self.run, self.lines, self.pos = bench, run, [], 0
         self.lock, self.changed = threading.Lock(), threading.Event()
         _Drives[0] += 1
@@ -291,6 +290,12 @@ class Drive:
             drive_argv(bench.home, run), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, bufsize=1, env=dict(bench.env(), **(extra or {})), cwd=bench.dir
         )
         threading.Thread(target=self._read, daemon=True).start()
+        if not defer_ready:
+            self.await_ready()
+
+    def await_ready(self):
+        # Recovery may run before the ready line; race probes must observe
+        # those first queries while they are still held in the wrapper.
         self.opened = self.next_line(30)
         ok(isinstance(self.opened, dict) and self.opened.get("opened") == "ready", f"expected the first line to say opened ready, got {self.opened}; log: {self.tail()}")
 
@@ -329,8 +334,7 @@ class Drive:
         return self.next_line(timeout)
 
     def kill(self):
-        self.proc.kill()
-        self.proc.wait()
+        kill_child(self.proc)
 
     def sigterm(self, bound=10):
         self.proc.send_signal(signal.SIGTERM)
@@ -382,9 +386,7 @@ class Service:
         return rc, time.monotonic() - t0
 
     def kill(self):
-        if self.proc.poll() is None:
-            self.proc.kill()
-        self.proc.wait()
+        kill_child(self.proc)
 
     def close(self):
         check_zombies(self.proc.pid)
@@ -421,7 +423,7 @@ class Bench(Manager):
         self.ran = os.path.join(self.dir, "ran.log")
         self.kinds = set()
         write_file(os.path.join(self.workers, "qworker.py"), WORKER.encode())
-        for f in (self.ran, self.sdlog):
+        for f in (self.ran, self.sdlog, self.sdresults):
             open(f, "wb").close()
         self.set_faults([])
         write_file(self.config, cfg)
@@ -476,13 +478,12 @@ class Bench(Manager):
         return e
 
     def set_faults(self, rules):
-        """Rewrite the rules; counts start anew."""
-        write_file(self.faults, {"rules": rules})
-        for suffix in (".used", ".lock"):
-            try:
-                os.unlink(self.faults + suffix)
-            except FileNotFoundError:
-                pass
+        """Change rules and counts under the wrappers' one stable lock."""
+        with open(self.faults + ".lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.batch = secrets.token_hex(8)
+            write_file(self.faults, {"rules": rules, "batch": self.batch})
+            write_file(self.faults + ".used", {})
 
     def set_helper_faults(self, faults):
         cfg = json.load(open(self.config))
@@ -528,6 +529,29 @@ class Bench(Manager):
     def calls_since(self, t):
         return [c for c in self.calls() if c["t"] >= t]
 
+    def fault_call(self, operation, unit=None, *, since=0):
+        """An in-flight call in this rule batch, not evidence of its result."""
+
+        def matched():
+            for c in self.calls_since(since):
+                if c["rule"] >= 0 and c["batch"] == self.batch and c["op"] == operation and (unit is None or unit + ".service" in c["targets"]):
+                    return c
+
+        return wait_until(matched, 15, f"the injected {operation} on {unit or self.prefix}")
+
+    def completed(self, call):
+        def outcome():
+            with open(self.sdresults) as f:
+                for line in f:
+                    if line.endswith("\n"):
+                        result = json.loads(line)
+                        if result["call"] == call["call"]:
+                            return result
+
+        result = wait_until(outcome, 35, f"completed {call['op']} for {call['targets']} (call {call['call']})")
+        ok(result["op"] == call["op"] and result["targets"] == call["targets"] and result["done"] >= call["t"], f"wrong manager completion: {result}")
+        return result
+
     def runs(self, jid=None, n=None):
         """What the workers wrote down: start, term, grand_start, grand_end, end lines."""
         out = []
@@ -553,7 +577,7 @@ class Bench(Manager):
 
     def _calls_with(self, verb, unit):
         """The calls of the verb that name the unit exactly, with or without .service; never a pattern."""
-        return [c for c in self.calls() if c["prog"] == "systemctl" and verb in c["args"] and any(a in (unit, unit + ".service") for a in c["args"])]
+        return [c for c in self.calls() if c["prog"] == "systemctl" and c["op"] == verb and unit + ".service" in c["targets"]]
 
     def stop_calls(self, unit):
         return self._calls_with("stop", unit)
@@ -648,6 +672,59 @@ def must_apply(b, drive, r, jid, event, args=None):
     return a
 
 
+def crash_at_open(b, r, cases):
+    """Kill a real --run opener on the door-built image, not the setup door.
+
+    Hold out writers while the new service opens this exact database. Do not
+    await its ready line: initialization itself can need a write transaction.
+    The caller checks the specific on-disk state after death, before recovery.
+    """
+    r.run_sql("BEGIN IMMEDIATE")
+    try:
+        snapshot = r.whole()
+        proc = b.spawn(drive_argv(b.home, True), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=b.env(), cwd=b.dir)
+        database = os.path.join(b.home, "queue.db")
+
+        def opened():
+            ok(proc.poll() is None, f"{cases}: --run exited before the crash: {proc.returncode}")
+            with os.scandir(f"/proc/{proc.pid}/fd") as files:
+                for file in files:
+                    try:
+                        if os.readlink(file.path) == database:
+                            return True
+                    except FileNotFoundError:
+                        continue  # descriptor closed during the observation
+
+        wait_until(opened, 10, f"{cases}: --run to open the prepared database", step=0.005)
+        kill_child(proc)
+    finally:
+        r.run_sql("ROLLBACK")
+    ok(r.whole() == snapshot, f"{cases}: state changed before SIGKILL")
+
+
+def pending_attempt(b, r, jid, state, resource, case, n=1):
+    """Check the committed state between SIGKILL and recovery, not a later row's restart."""
+    atts = r.attempts(jid)
+    slots = [(s["resource"], s["attempt_n"]) for s in r.slots() if s["job"] == jid]
+    ok(
+        r.state(jid) == state
+        and r.job(jid)["current_attempt"] == n
+        and len(atts) == n
+        and atts[-1]["n"] == n
+        and atts[-1]["outcome"] is None
+        and atts[-1]["recorded_at"] is None
+        and atts[-1]["unit"] == b.unit(jid, n)
+        and slots == [(resource, n)]
+        and not r.terminal_news(jid),
+        f"{case}: expected {jid} {state} a{n}, slot {resource}, no settlement or terminal news at crash; got {r.state(jid)} {slots} {r.terminal_news(jid)}",
+    )
+
+
+def terminal_once(r, jid, expected):
+    state, news = r.state(jid), r.terminal_news(jid)
+    ok(state == expected and news == [expected], f"{jid}: expected {expected} with one matching terminal notice, got {state} and {news}")
+
+
 def settled_after_record(b, r, jid):
     """No slot freed before the stop proof: the settle commit (recorded_at) is not earlier than the exit
     record the helper wrote after the unit's last process died (exit.json's mtime, to the second)."""
@@ -721,6 +798,69 @@ def prepare_by_hand(b, jid, n, mark=True, order=None):
     if mark:
         write_file(os.path.join(folder, "launching"), b"launching\n")
     return folder
+
+
+def prepared_dispatch(b, r, jid, n, *, mark=True, effect=None):
+    """Complete the pre-mark image of 4.1 from the actual admitted job."""
+    job = r.job(jid)
+    order = hand_order(b, jid, n, job["kind"])
+    order.update(request=json.loads(job["request"]), title=job["title"], revision=job["revision"], gpu=job["gpu"], strict=bool(job["strict"]))
+    ok(order["request"]["w"]["ran"] == b.ran, f"{jid}: order must direct any late worker to the row's own log")
+    if effect:
+        order["effect"] = effect
+    for key in ("payload_dir", "result_dir"):
+        os.makedirs(order[key], 0o700, exist_ok=True)
+    os.makedirs(os.path.join(b.runtime, jid, f"a{n}", "tmp"), 0o700, exist_ok=True)
+    folder = prepare_by_hand(b, jid, n, mark=False, order=order)
+    write_file(os.path.join(os.path.dirname(folder), "revoked"), b"revoked\n")
+    if mark:
+        write_file(os.path.join(folder, "launching"), b"launching\n")
+    return order
+
+
+def fence(b, jid, n):
+    folder = b.folder(jid, n)
+    identity = b.fence_id(folder)
+    claim = Path(folder) / "claim"
+    ok(identity and not claim.is_symlink() and claim.read_text().strip() == "revoked", f"{jid} a{n}: expected revoked hard-linked to claim")
+    return identity
+
+
+def one_launch(b, jid, n, *, delay=None, detached=False, rejected=False):
+    """Join the actual forwarding child by call ID, including after its parent died."""
+    unit = b.unit(jid, n)
+    calls = b.launched(unit)
+    ok(len(calls) == 1 and calls[0]["mark"], f"{unit}: expected one launch after mark, got {len(calls)} calls")
+    call = calls[0]
+    result = b.completed(call)
+    rc = 1 if rejected else 0
+    ok(result["rc"] == rc and result["reply"] == rc and result["targets"] == [unit + ".service"], f"{unit}: expected systemd-run exit {rc}, got {result}")
+    if delay is not None:
+        ok(call["rule"] >= 0 and bool(call.get("detached")) == detached and result["sent"] >= call["t"] + delay - 0.01, f"{unit}: missing {delay}s launch fault: {result}")
+    if rejected:
+        ok(result["fence"] == fence(b, jid, n), f"{unit}: the late launch did not encounter the same revoked link")
+        wait_until(lambda: unit + ".service" not in b.units(), 15, f"the rejected unit {unit} to be collected")
+        ok(not b.runs(jid, n) and not os.path.exists(os.path.join(b.folder(jid, n), "exit.json")), f"{unit}: a fenced invocation ran or published an exit")
+    else:
+        starts = b.starts(jid, n)
+        ok(len(starts) == 1 and starts[0]["inv"] and starts[0]["inv"] == starts[0]["claim_at_start"], f"{unit}: expected one start holding its own claim, got {len(starts)}")
+    ok(len(b.launched(unit)) == 1 and not b.stopped_calls(unit), f"{unit}: repeat launch, stop or kill after the manager answered")
+
+
+def launch_history(b, expected_starts, rejected):
+    """Recount the whole row after the last reply and service shutdown.
+
+    Lists, not sets: neither an extra call with a different spelling of the
+    same unit, nor an unexpected attempt number, may hide in the totals.
+    """
+    calls = b.calls()
+    launches = sorted(unit_arg(c["args"]).removesuffix(".service") for c in calls if c["prog"] == "systemd-run")
+    expected = sorted(b.unit(j, n) for j, n in expected_starts + rejected)
+    ok(launches == expected, f"expected these launches once: {expected}, got {launches}")
+    starts = sorted((x["job"], x["n"]) for x in b.runs() if x["ev"] == "start")
+    ok(starts == sorted(expected_starts), f"expected these workers once: {expected_starts}, got {starts}")
+    stops = [c["targets"] for c in calls if c["op"] in ("stop", "kill")]
+    ok(not stops, f"unexpected stop or kill across launch recovery: {stops}")
 
 
 def claim_by_hand(folder, invocation):
@@ -979,7 +1119,8 @@ def the_claim_and_the_fence():
         jid = admit(b, d, b.order("t", {"sleep": 0.3, "result": {"text": "made up"}}, gpu=0))
         must_apply(b, d, r, jid, "start", {"resource": "gpu0"})
         d.close()
-        folder, unit = prepare_by_hand(b, jid, 1), b.unit(jid, 1)
+        prepared_dispatch(b, r, jid, 1)
+        folder, unit = b.folder(jid, 1), b.unit(jid, 1)
         write_file(os.path.join(folder, "exit.json"), EXIT_OK)
         write_file(os.path.join(folder, "result.json"), {"text": "older"})
         b.set_faults([{"prog": "systemctl", "has": ["show", unit], "silent": True}])
@@ -987,9 +1128,27 @@ def the_claim_and_the_fence():
         wait_until(lambda: os.path.exists(os.path.join(folder, "claim")), 15, "the fence")
         a, c = os.stat(os.path.join(b.home, "work", jid, "revoked")), os.stat(os.path.join(folder, "claim"))
         ok(a.st_ino == c.st_ino and c.st_nlink == 2 and open(os.path.join(folder, "claim")).read().strip() == "revoked", "claim should be the job folder's revoked, hard-linked")
+        silent = b.fault_call("show", unit)
+        link = fence(b, jid, 1)
+        ok(silent["fences"][unit + ".service"] == link and b.completed(silent).get("silent"), "#60: no silent confirmation query behind the fence")
         time.sleep(1.5)  # guard: fixed-wait: silence must prove nothing is committed, not a race won
         ok(r.state(jid) == "starting" and any(s["job"] == jid for s in r.slots()), f"on silence nothing is committed and the slot stays: {r.state(jid)} {r.slots()}")
+        # #61: let the real query return absence, but hold out the settle
+        # writer while the wrapper delivers the answer. Crash before M3.
+        b.set_faults([{"prog": "systemctl", "has": ["show", unit], "after": 0.75, "count": 1}])
+        query = b.fault_call("show", unit)
+        r.run_sql("BEGIN IMMEDIATE")
+        try:
+            absent = unit + ".service" not in b.units()
+            result = b.completed(query)
+            ok(absent and result["rc"] in (0, 4) and result["done"] - result["returned"] >= 0.74, f"#61: expected a completed stopped check: {result}")
+            d.kill()
+        finally:
+            r.run_sql("ROLLBACK")
+        pending_attempt(b, r, jid, "starting", "gpu0", "#61")
+        ok(fence(b, jid, 1) == link and not b.stopped_calls(unit), "#61: the fence must survive with no stop")
         b.set_faults([])
+        d = Drive(b, run=True)
         state = settled(r, jid, timeout=30)
         atts = r.attempts(jid)
         ok(
@@ -997,8 +1156,10 @@ def the_claim_and_the_fence():
             f"one outcome and one release for the fenced number, then the next; the older records change nothing: {state} {atts}",
         )
         ok(not b.starts(jid, 1) and len(b.starts(jid, 2)) == 1 and len(b.launched(unit)) == 0 and len(b.launched(b.unit(jid, 2))) == 1, "never a call for the fenced number, one for the next")
-        b.start_unit(jid, 1, "t", order=hand_order(b, jid, 1, "t", {"sleep": 0.2}), expect_rc=1)
-        time.sleep(1.0)  # guard: fixed-wait: a late unit must prove it runs nothing, not that it has not arrived
+        b.start_unit(jid, 1, "t", expect_rc=1)
+        wait_until(lambda: unit + ".service" not in b.units(), 15, "the rejected late unit to be collected")
+        ok(fence(b, jid, 1) == link and not b.stopped_calls(unit) and not b.launched(unit), "the late unit changed the fence, was stopped or was called again")
+        terminal_once(r, jid, "succeeded")
         ok(not b.starts(jid, 1) and read(os.path.join(folder, "exit.json")) == EXIT_OK, "a late unit of the fenced number runs nothing and records nothing")
         d.close()
         # 4.5 4c: the fence before the question whether the unit is there; a unit begins between the two
@@ -1006,15 +1167,19 @@ def the_claim_and_the_fence():
         j2 = admit(b, d, b.order("t", {"sleep": 0.3, "result": {"text": "two"}}, gpu=1))
         must_apply(b, d, r, j2, "start", {"resource": "gpu1"})
         d.close()
-        folder2, unit2 = prepare_by_hand(b, j2, 1), b.unit(j2, 1)
-        t_set = time.time()
+        prepared_dispatch(b, r, j2, 1)
+        folder2, unit2 = b.folder(j2, 1), b.unit(j2, 1)
         b.set_faults([{"prog": "systemctl", "has": ["show", unit2], "before": 2.5, "count": 1}])
-        d = Drive(b, run=True)
+        d = Drive(b, run=True, defer_ready=True)
         wait_until(lambda: os.path.exists(os.path.join(folder2, "claim")), 15, "the fence before any question")
-        fenced_at = os.stat(os.path.join(folder2, "claim")).st_mtime
-        asked = wait_until(lambda: [c for c in b.calls() if c["prog"] == "systemctl" and "show" in c["args"] and c["rule"] >= 0 and c["t"] >= t_set], 5, "the delayed question")
-        ok(fenced_at <= asked[0]["t"] + 0.05, f"the fence stands before the service asks whether the unit is there: fence {fenced_at:.2f} question {asked[0]['t']:.2f}")
-        b.start_unit(j2, 1, "t", order=hand_order(b, j2, 1, "t", {"sleep": 2.0}), expect_rc=1)
+        asked = b.fault_call("show", unit2)
+        ok(asked["fences"][unit2 + ".service"] == fence(b, j2, 1), "the fence must stand before the service asks about this exact unit")
+        b.start_unit(j2, 1, "t", expect_rc=1)
+        rejected = time.time()
+        answer = b.completed(asked)
+        d.await_ready()
+        ok(answer["sent"] >= rejected and answer["sent"] - asked["t"] >= 2.49, "the delayed question must follow the rejected launch")
+        ok(not b.stopped_calls(unit2) and fence(b, j2, 1) == asked["fences"][unit2 + ".service"], "the late launch must not change the fence or trigger a stop")
         ok(
             settled(r, j2, timeout=30) == "succeeded"
             and [x["outcome"] for x in r.attempts(j2)] == ["never_ran", "success"]
@@ -1023,6 +1188,8 @@ def the_claim_and_the_fence():
             and len(b.launched(unit2)) == 0,
             f"a unit that began between the fence and the question runs nothing: {r.attempts(j2)} runs {len(b.starts(j2, 1))}",
         )
+        one_launch(b, j2, 2)
+        terminal_once(r, j2, "succeeded")
         d.close()
         return (
             "the claim once and closed; the record once, in one piece, for its invocation; revoked linked to claim; fenced number never run, by the service, by a late unit or by older records; "
@@ -1086,15 +1253,21 @@ def cancel_stops_only_its_own_unit():
         j2 = admit(b, d, b.order("t", {"sleep": 30}, gpu=1, match="m-two"))
         must_apply(b, d, r, j2, "start", {"resource": "gpu1"})
         d.close()
-        b.start_unit(j2, 1, "t", order=hand_order(b, j2, 1, "t", {"sleep": 30}))
-        wait_until(lambda: os.path.exists(os.path.join(b.folder(j2, 1), "claim")), 15, "the claim of the hand-started unit")
+        b.start_unit(j2, 1, "t", order=prepared_dispatch(b, r, j2, 1))
+        hand = wait_until(lambda: b.starts(j2, 1), 15, "the hand-started worker with its claim")[0]
         d = Drive(b)
         must_apply(b, d, r, j2, "cancel")
         j3 = admit(b, d, b.order("t", {"sleep": 5}, gpu=0, match="m-three"))
         must_apply(b, d, r, j3, "start", {"resource": "gpu0"})
         must_apply(b, d, r, j3, "cancel")
         d.close()
-        ok(r.state(j2) == "cancelling" and r.job(j2)["stop_sent_at"] is None, "the state of entry 38")
+        crash_at_open(b, r, "#38")
+        pending_attempt(b, r, j2, "cancelling", "gpu1", "#38")
+        owned = b.unit(j2, 1)
+        ok(
+            r.job(j2)["stop_sent_at"] is None and not b.stopped_calls(owned) and worker_alive(hand) and b.show(owned)[owned]["InvocationID"] == hand["claim_at_start"] == hand["inv"],
+            "#38: expected a live owned invocation, cancellation committed but no stop yet",
+        )
         d = Drive(b, run=True)
         ok(
             settled(r, j3, timeout=20) == "cancelled" and len(b.launched(b.unit(j3, 1))) == 0 and not b.starts(j3, 1) and not os.path.exists(os.path.join(b.folder(j3, 1), "launching")),
@@ -1106,6 +1279,10 @@ def cancel_stops_only_its_own_unit():
         d = Drive(b, run=True)
         time.sleep(1.5)  # guard: fixed-wait: a restart must prove no second stop, not that the pass has not run
         ok(len(b.stop_calls(b.unit(j2, 1))) == 1 and r.whole()["slots"] == [], "kill and start again: the same owned attempt only")
+        for job in (j2, j3):
+            terminal_once(r, job, "cancelled")
+            ok(not b.launched(b.unit(job, 1)) and not b.kill_calls(b.unit(job, 1)), f"#38: repeat launch or kill for {job}")
+        ok(b.starts(j2, 1) == [hand] and not worker_alive(hand) and not b.stopped_calls(b.unit(j3, 1)), "#38: stop only the one hand-started worker")
         d.close()
         return (
             "cancel: one stop of the owned unit by its full name, the slot held until the settle commit, "
@@ -1132,7 +1309,8 @@ def a_job_that_ignores_term_escalates():
         ok(r.state(jid) == "cancelling" and any(s["job"] == jid for s in r.slots()) and worker_alive(start), "a sent stop frees nothing and proves nothing")
         wait_until(lambda: r.job(jid)["stop_escalated_at"], 15, "the committed escalation")
         kills = wait_until(lambda: [k for k in b.kill_calls(unit) if k["rule"] < 0], 12, "a second kill -s KILL --kill-who=all after one that failed")
-        ok(any(k["rule"] >= 0 for k in b.kill_calls(unit)), f"the first kill failed and was followed by another: {[k['rule'] for k in b.kill_calls(unit)]}")
+        failed = b.completed(b.fault_call("kill", unit))
+        ok(failed.get("nocall") and failed["reply"] == 1 and failed["done"] <= kills[0]["t"], f"expected a failed kill before the retry: {failed}")
         ka = kills[0]["args"]
         ok(
             ka[0] == "kill"
@@ -1170,6 +1348,8 @@ def a_restart_finds_the_running_worker():
         start = wait_until(lambda: b.starts(jid, 1), 20, "the worker to start")[0]
         wait_until(lambda: r.state(jid) == "running", 15, "running")
         d.kill()
+        pending_attempt(b, r, jid, "running", "gpu0", "#12")
+        ok(worker_alive(start) and start["inv"] == start["claim_at_start"] == (Path(b.folder(jid, 1)) / "claim").read_text().strip(), "#12: missing live claim at crash")
         ok(b.show(unit).get(unit, {}).get("ActiveState") == "active", "the unit keeps running: nobody sends it a stop")
         calls = len(b.calls())
         d = Drive(b, run=True)
@@ -1193,6 +1373,7 @@ def a_restart_finds_the_running_worker():
             f"found again and settled once: {state} {r.terminal_news(jid)} runs {len(b.starts(jid, 1))} calls {len(b.launched(unit))}",
         )
         d.close()
+        ok(not b.stopped_calls(unit) and b.starts(jid, 1) == [start] and len(b.launched(unit)) == 1, "#12: repeat launch, worker or stop during recovery")
         return "a running worker is found again after kill -9: the same attempt and claim, the slot kept, one run, one settle"
 
 
@@ -1208,22 +1389,53 @@ def a_number_is_launched_at_most_once():
         must_apply(b, d, r, a, "start", {"resource": "gpu0"})
         bb = admit(b, d, b.order("t", {"sleep": 0.3, "result": {"text": "b"}}, gpu=1))
         must_apply(b, d, r, bb, "start", {"resource": "gpu1"})
-        prepare_by_hand(b, bb, 1, mark=False)
-        c = admit(b, d, b.order("t", {"sleep": 0.3, "result": {"text": "c"}}, gpu=None))
+        before_mark = prepared_dispatch(b, r, bb, 1, mark=False)
+        submitted = b.order("t", {"sleep": 0.3, "result": {"text": "c"}}, gpu=None)
+        c = admit(b, d, submitted)
         must_apply(b, d, r, c, "start", {"resource": "cpu1"})
-        prepare_by_hand(b, c, 1, mark=True)
+        marked = prepared_dispatch(b, r, c, 1)
+        ok(
+            marked["job"] == c and marked["attempt"] == 1 and marked["strict"] and marked["revision"] == 1 and all(marked[field] == submitted[field] for field in ("kind", "gpu", "request", "title")),
+            "#9: the late worker must receive the admitted order for this CPU attempt",
+        )
         dd = admit(b, d, b.order("t", {"sleep": 0.3, "result": {"text": "d"}}, gpu=None))
         must_apply(b, d, r, dd, "start", {"resource": "cpu2"})
-        prepare_by_hand(b, dd, 1, mark=True)
-        b.start_unit(dd, 1, "t", order=hand_order(b, dd, 1, "t", {"sleep": 0.3, "result": {"text": "d"}}))
+        b.start_unit(dd, 1, "t", order=prepared_dispatch(b, r, dd, 1))
         wait_until(
             lambda: read(os.path.join(b.folder(dd, 1), "exit.json")) and b.show(b.unit(dd, 1)).get(b.unit(dd, 1), {}).get("ActiveState") in ("inactive", None), 20, "the unit that ran before the start"
         )
         d.close()
-        d = Drive(b, run=True)
+        crash_at_open(b, r, "#7–10")
+        for case, job, resource in ((7, a, "gpu0"), (8, bb, "gpu1"), (9, c, "cpu1"), (10, dd, "cpu2")):
+            pending_attempt(b, r, job, "starting", resource, f"#{case}")
+            ok(not b.launched(b.unit(job, 1)), f"#{case}: unexpected service launch before recovery")
+        ok(not os.path.exists(b.folder(a, 1)), "#7: the attempt folder must not exist yet")
+        for job, order, has_mark in ((bb, before_mark, False), (c, marked, True)):
+            folder = Path(b.folder(job, 1))
+            ok(read(folder / "order.json") == order and (folder / "launching").is_file() == has_mark and not (folder / "claim").exists(), f"{job}: wrong order, mark or claim at crash")
+        previous = b.starts(dd, 1)
+        ok(len(previous) == 1 and previous[0]["inv"] == previous[0]["claim_at_start"] and read(Path(b.folder(dd, 1)) / "exit.json") == EXIT_OK, "#10: successful hand launch must precede the crash")
+        unit = b.unit(c, 1)
+        ok(unit + ".service" not in b.units() and not b.runs(c, 1), "#9: the marked number must not have run yet")
+        b.set_faults([{"prog": "systemctl", "has": ["show", unit], "before": 2.5, "count": 1}])
+        d = Drive(b, run=True, defer_ready=True)
+        question = b.fault_call("show", unit)
+        link = fence(b, c, 1)
+        ok(question["fences"][unit + ".service"] == link and read(Path(b.folder(c, 1)) / "order.json") == marked, "#9: the real order and the fence must precede the stopped check")
+        b.start_unit(c, 1, "t", order=marked, expect_rc=1)
+        rejected = time.time()
+        answer = b.completed(question)
+        ok(answer["sent"] >= rejected and answer["sent"] - question["t"] >= 2.49, "#9: missed the race between fencing and the stopped check")
+        d.await_ready()
+        wait_until(lambda: unit + ".service" not in b.units(), 15, "#9: rejected unit to disappear")
         for jid in (a, bb, c, dd):
             settled(r, jid, timeout=40)
+            terminal_once(r, jid, "succeeded")
+        ok(link == fence(b, c, 1) and not (Path(b.folder(c, 1)) / "exit.json").exists() and not b.stopped_calls(unit), "#9: a late unit changed the claim, recorded an exit or got a stop")
+        ok(r.attempts(dd)[0]["claim"] == previous[0]["inv"] and not b.stopped_calls(b.unit(dd, 1)) and not r.slots(), "#10: wrong claim, a spurious stop or a slot left held")
+        one_launch(b, c, 2)
         for jid in (a, bb):
+            one_launch(b, jid, 1)
             ok(
                 r.state(jid) == "succeeded"
                 and [x["outcome"] for x in r.attempts(jid)] == ["success"]
@@ -1287,18 +1499,29 @@ def a_call_in_flight_is_left_alone_or_given_up():
             f"this process's call under the limit is left alone: {r.state(e)} {r.attempts(e)}",
         )
         ok(settled(r, e, timeout=20) == "succeeded" and len(r.attempts(e)) == 1 and len(b.starts(e, 1)) == 1, "it runs once on its number")
+        one_launch(b, e, 1, delay=2.0)
         b.set_faults([{"prog": "systemd-run", "has": ["k_f.py"], "detach": True, "before": 8.0, "count": 1}])
         f = admit(b, d, b.order("k_f", {"sleep": 0.3, "result": {"text": "f"}}, gpu=1))
-        wait_until(lambda: b.launched(b.unit(f, 1)), 10, "the call that will be given up")
-        t_call = b.launched(b.unit(f, 1))[0]["t"]
+        delayed = b.fault_call("launch", b.unit(f, 1))
         wait_until(lambda: len(r.attempts(f)) == 2, 20, "the number given up at the limit and tried under the next")
         ok(settled(r, f, timeout=30) == "succeeded" and [x["outcome"] for x in r.attempts(f)] == ["never_ran", "success"], f"given up at the limit: {r.attempts(f)}")
         ok(b.stopped_calls(b.unit(f, 1)) == [], "a call that hit the limit is not answered with a stop")
+        ok(b.launched(b.unit(f, 2))[0]["t"] - delayed["t"] >= 5.5, "the service abandoned its own call before the 6 s grace elapsed")
+        one_launch(b, f, 1, delay=8.0, detached=True, rejected=True)
+        one_launch(b, f, 2)
+        terminal_once(r, f, "succeeded")
         b.set_faults([{"prog": "systemd-run", "has": ["k_g.py"], "detach": True, "before": 3.5, "count": 1}])
         g = admit(b, d, b.order("k_g", {"sleep": 0.3, "result": {"text": "g"}}, gpu=0))
-        wait_until(lambda: b.launched(b.unit(g, 1)), 10, "the call of the process about to die")
-        time.sleep(0.3)
+        flight = b.fault_call("launch", b.unit(g, 1))
+        ok(flight.get("detached") and flight["mark"], "#9/11: expected a marked call already held by the detached child")
         d.kill()
+        pending_attempt(b, r, g, "starting", "gpu0", "#9/11")
+        folder = Path(b.folder(g, 1))
+        order = read(folder / "order.json")
+        ok(
+            order and order["job"] == g and order["attempt"] == 1 and order["request"]["w"]["ran"] == b.ran and (folder / "launching").is_file() and not (folder / "claim").exists(),
+            "#9/11: expected order and mark but no claim at crash",
+        )
         d = Drive(b, run=True)
         wait_until(lambda: os.path.exists(os.path.join(b.folder(g, 1), "claim")), 5, "the fence right after the restart: no grace for a call of a process that is gone")
         ok(
@@ -1309,6 +1532,9 @@ def a_call_in_flight_is_left_alone_or_given_up():
             and b.stopped_calls(b.unit(g, 1)) == [],
             f"the unit that arrived late found the fence: {r.attempts(g)} runs {len(b.starts(g, 1))}",
         )
+        one_launch(b, g, 1, delay=3.5, detached=True, rejected=True)
+        one_launch(b, g, 2)
+        terminal_once(r, g, "succeeded")
         # five launches in a row that never answer: each given up at the limit, the fifth ends the job, and a sixth job still launches
         b.set_faults([{"prog": "systemd-run", "has": ["k_t1.py"], "detach": True, "before": 12.0, "count": 5}])
         t1 = admit(b, d, b.order("k_t1", {"sleep": 0.3}, gpu=0))
@@ -1322,9 +1548,17 @@ def a_call_in_flight_is_left_alone_or_given_up():
         )
         t6 = admit(b, d, b.order("t", {"sleep": 0.3, "result": {"text": "six"}}, gpu=1))
         ok(settled(r, t6, timeout=30) == "succeeded" and len(b.launched(b.unit(t6, 1))) == 1 and len(b.starts(t6, 1)) == 1, "the sixth launch still runs")
-        wait_until(lambda: time.time() > t_call + 10, 15, "the late units to have come and gone")
-        ok(not b.starts(f, 1) and len(b.starts(f, 2)) == 1, f"a late unit of a given-up number runs nothing: runs {len(b.starts(f, 1))}")
+        for n in range(1, 6):
+            one_launch(b, t1, n, delay=12.0, detached=True, rejected=True)
+        one_launch(b, t6, 1)
+        terminal_once(r, t1, "failed")
+        terminal_once(r, t6, "succeeded")
         d.close()
+        ran = [(e, 1), (f, 2), (g, 2), (t6, 1)]
+        rejected = [(f, 1), (g, 1)] + [(t1, n) for n in range(1, 6)]
+        launch_history(b, ran, rejected)
+        for job, n in ran:
+            ok(r.attempts(job)[n - 1]["claim"] == b.starts(job, n)[0]["inv"], f"{job} a{n}: recovered claim differs from the worker's invocation")
         d = Drive(b)
         h = admit(b, d, b.order("t", {"sleep": 0.3, "proposal": [{"n": 1}], "receipt": {"state": "applied", "source": "receiver"}}, gpu=0))
         must_apply(b, d, r, h, "start", {"resource": "gpu0"})
@@ -1333,10 +1567,27 @@ def a_call_in_flight_is_left_alone_or_given_up():
         write_file(os.path.join(b.runtime, h, "payload", "effect-1.json"), PAYLOAD)
         must_apply(b, d, r, h, "approve", {"effect": 1, "payload_hash": HASH, "payload": True})
         must_apply(b, d, r, h, "start", {"resource": "cpu1"})
-        prepare_by_hand(b, h, 2, mark=True)
+        key = r.effects(h)[0]["receiver_key"]
+        payload = os.path.join(b.runtime, h, "payload", "effect-1.json")
+        marked = prepared_dispatch(b, r, h, 2, effect={"n": 1, "key": key, "payload_path": payload, "payload_hash": HASH})
         write_file(os.path.join(b.folder(h, 2), "exit.json"), EXIT_OK)  # records of an older invocation beside the fence
         write_file(os.path.join(b.folder(h, 2), "receipt.json"), {"n": 1, "state": "applied", "source": "receiver"})
         d.close()
+        crash_at_open(b, r, "#49")
+        pending_attempt(b, r, h, "starting", "cpu1", "#49", n=2)
+        folder = Path(b.folder(h, 2))
+        ok(
+            key
+            and r.attempts(h)[1]["effect_n"] == 1
+            and r.effects(h)[0]["attempt_n"] == 2
+            and read(folder / "order.json") == marked
+            and (folder / "launching").is_file()
+            and not (folder / "claim").exists()
+            and b.unit(h, 2) + ".service" not in b.units()
+            and not b.launched(b.unit(h, 2))
+            and not b.runs(h, 2),
+            "#49: expected the marked effect, no claim, call or receiver before recovery",
+        )
         d = Drive(b, run=True)
         ok(settled(r, h, timeout=40) == "succeeded" and [x["outcome"] for x in r.attempts(h)] == ["proposal", "never_ran", "success"], f"the fenced effect attempt: {r.attempts(h)}")
         eff = r.effects(h)[0]
@@ -1345,11 +1596,20 @@ def a_call_in_flight_is_left_alone_or_given_up():
             f"the effect goes back to approved and is dispatched under the next number: {eff}",
         )
         start = b.starts(h, 3)[0]
+        fence(b, h, 2)
+        ok(not b.starts(h, 2) and not b.stopped_calls(b.unit(h, 2)) and not r.slots(), "#49: fenced effect ran, was stopped or retained a slot")
+        one_launch(b, h, 3)
+        terminal_once(r, h, "succeeded")
         ok(
-            start["effect"]["n"] == 1 and start["effect"]["key"] == eff["receiver_key"] and start["payload_ok"] is True,
+            start["effect"]["n"] == 1
+            and start["effect"]["key"] == eff["receiver_key"] == key
+            and start["effect"]["payload_path"] == payload
+            and start["effect"]["payload_hash"] == HASH
+            and start["payload_ok"] is True,
             f"order.json of an effect attempt carries number, key, payload path and hash: {start.get('effect')}",
         )
         d.close()
+        launch_history(b, ran + [(h, 3)], rejected)
         return (
             "a call in flight under the limit is left alone; over the limit the number is given up and fenced without a stop; a dead process's call gets no grace; "
             "five given-up launches, a sixth runs; a fenced effect dispatch returns to approved"
@@ -1369,20 +1629,24 @@ def stopped_means_stopped():
         wait_until(lambda: b.starts(a, 1), 20, "the worker to start")
         b.set_faults([{"prog": "systemctl", "has": ["show", unit], "silent": True}])
         wait_until(lambda: read(os.path.join(b.folder(a, 1), "exit.json")) == EXIT_OK, 20, "the exit record")
+        silence = b.completed(b.fault_call("show", unit, since=time.time()))
+        ok(silence.get("silent"), f"expected silence on the stopped attempt, got {silence}")
         time.sleep(1.5)  # guard: fixed-wait: silence must prove nothing is settled, not a race won
         ok(r.state(a) == "running" and any(s["job"] == a for s in r.slots()) and r.attempts(a)[0]["outcome"] is None, f"on silence nothing is settled: {r.state(a)} {r.slots()}")
         b.set_faults([])
         ok(settled(r, a, timeout=20) == "succeeded", "with an answer it settles")
         # the lock: systemd is slow, the door answers at once
-        t_set = time.time()
         b.set_faults([{"prog": "systemctl", "has": ["show"], "before": 4.0, "count": 1}])
         l = admit(b, d, b.order("t", {"sleep": 8, "result": {"text": "l"}}, gpu=0))
         wait_until(lambda: b.launched(b.unit(l, 1)), 15, "the job whose unit is asked about")
-        wait_until(lambda: [c for c in b.calls() if c["prog"] == "systemctl" and "show" in c["args"] and c["rule"] >= 0 and c["t"] >= t_set], 15, "a slow question to systemd")
+        slow = b.fault_call("show", b.unit(l, 1))
         t0 = time.monotonic()
         ans = d.cmd(cmd="admit", key="k-lock", order=b.order("t", {"sleep": 0.3, "result": {"text": "lock"}}, gpu=None))
         took = time.monotonic() - t0
         ok(ans.get("ok") and took < 1.5, f"the door answered in {took:.1f}s while systemd was slow: no lock is held across a call to systemd")
+        answered = time.time()
+        delayed = b.completed(slow)
+        ok(delayed["sent"] >= answered and delayed["sent"] - slow["t"] >= 3.99, "the exact-unit query was not held across the admission")
         b.set_faults([])
         b.set_helper_faults({"exit_record_delay": 2.5})
         bb = admit(b, d, b.order("t", {"sleep": 0.2, "result": {"text": "b"}}, gpu=1))
@@ -1396,6 +1660,7 @@ def stopped_means_stopped():
             time.sleep(0.1)
         ok(settled(r, bb, timeout=20) == "succeeded" and [s for s in r.slots() if s["job"] == bb] == [], "settled once the record is there")
         b.set_helper_faults({})
+        wait_until(lambda: r.slots() == [], 25, "the jobs of the lock probe to settle")
         d.close()
         d = Drive(b)
         c = admit(b, d, b.order("t", {"sleep": 0.2, "result": {"text": "c"}}, gpu=1))
@@ -1405,11 +1670,22 @@ def stopped_means_stopped():
         write_file(os.path.join(folder, "exit.json"), EXIT_OK)
         write_file(os.path.join(folder, "result.json"), {"location": "tmpfs"})
         r.run_sql("UPDATE attempts SET boot_id='another-boot' WHERE job=? AND n=1", (c,))
+        marked = admit(b, d, b.order("t", {"result": {"text": "marked"}}, gpu=0))
+        must_apply(b, d, r, marked, "start", {"resource": "gpu0"})
+        prepared_dispatch(b, r, marked, 1)
+        current = b.unit(marked, 1)
         d.close()
-        b.set_faults([{"prog": "systemctl", "has": ["show", b.unit(c, 1)], "silent": True}])
+        b.set_faults([{"prog": "systemctl", "has": ["show", u], "silent": True} for u in (b.unit(c, 1), current)])
         d = Drive(b, run=True)
+        quiet = b.fault_call("show", current)
+        ok(b.completed(quiet).get("silent") and quiet["fences"][current + ".service"] == fence(b, marked, 1), "#60: no silent query with the revoked link in place")
         ok(settled(r, c, timeout=15) == "succeeded" and [s for s in r.slots() if s["job"] == c] == [], f"an attempt of an earlier boot counts as stopped whatever systemd says: {r.state(c)}")
+        pending_attempt(b, r, marked, "starting", "gpu0", "#60")
         b.set_faults([])
+        ok(
+            settled(r, marked) == "succeeded" and [x["outcome"] for x in r.attempts(marked)] == ["never_ran", "success"] and not b.launched(current),
+            "#60: the answer must allow one release, never a relaunch",
+        )
         d.close()
         return "no answer keeps the slot; the door answers while systemd is slow; a deactivating unit settles only with its record; an earlier boot proves the stop"
 
@@ -1442,6 +1718,14 @@ def stopped_attempts_settle_once():
         must_apply(b, d, r, e, "cancel")
         claim_by_hand(prepare_by_hand(b, e, 1), "inv-e")
         d.close()
+        crash_at_open(b, r, "#24/25/40")
+        for job, state, resource, inv in ((a, "running", "gpu0", "inv-a"), (bb, "cancelling", "gpu1", "inv-b")):
+            pending_attempt(b, r, job, state, resource, "#24/25/40")
+            folder = Path(b.folder(job, 1))
+            ok(
+                read(folder / "exit.json") == EXIT_OK and read(folder / "result.json") == RESULT and (folder / "claim").read_text() == inv and b.unit(job, 1) + ".service" not in b.units(),
+                f"#24/25/40: expected stopped {job} with intact records before recovery",
+            )
         d = Drive(b, run=True)
         for jid in (a, bb, c, e):
             wait_until(lambda: r.state(jid) in ("retry_wait", "succeeded", "failed", "cancelled"), 30, f"{jid} to settle (it is {r.state(jid)})")
@@ -1460,6 +1744,10 @@ def stopped_attempts_settle_once():
         ok(je["state"] == "cancelled" and r.attempts(e)[0]["outcome"] == "lost" and r.terminal_news(e) == ["cancelled"], f"a cancellation without records is confirmed: {je['state']}")
         snap, runs, calls = r.whole(), len(b.runs()), len(b.calls())
         d.kill()
+        ok(
+            r.whole() == snap and not r.slots() and not runs and not any(c["prog"] == "systemd-run" for c in b.calls()),
+            "#41: the confirmed attempts must be unchanged, slot-free and not relaunched at crash",
+        )
         d = Drive(b, run=True)
         time.sleep(2.0)  # guard: fixed-wait: a restart must prove no second outcome, not that the pass has not run
         ok(r.whole() == snap and len(b.runs()) == runs and not [x for x in b.calls()[calls:] if x["prog"] == "systemd-run"], "kill and start again: no second outcome, no news, no launch")
@@ -1601,18 +1889,26 @@ def sigterm_ends_the_service_not_the_unit():
         ok(r.state(jid) == "running" and any(s["job"] == jid for s in r.slots()) and r.attempts(jid)[0]["outcome"] is None, f"the job stays as it was: {r.state(jid)} {r.slots()}")
         d = Drive(b, run=True)
         ok(settled(r, jid, timeout=30) == "succeeded" and len(b.starts(jid, 1)) == 1 and r.terminal_news(jid) == ["succeeded"], "the next start finds it and it ends once")
-        b.set_faults([{"prog": "systemd-run", "has": ["k_h.py"], "before": 5.0, "count": 1}])
+        b.set_faults([{"prog": "systemd-run", "has": ["k_h.py"], "before": 5.0, "detach": True, "count": 1}])
         y = admit(b, d, b.order("k_h", {"sleep": 2, "result": {"text": "y"}}, gpu=1))
-        wait_until(lambda: b.launched(b.unit(y, 1)), 10, "the call in flight")
+        flight = b.fault_call("launch", b.unit(y, 1))
+        ok(flight.get("detached") and flight["mark"] and not (Path(b.folder(y, 1)) / "claim").exists(), "expected a real outstanding launch before SIGTERM")
         rc, took = d.sigterm()
         ok(rc == 0 and took <= 10, f"SIGTERM with a call in flight should end the service with 0 within 10 s, got {rc} after {took:.1f}s; log: {d.tail()}")
         ok(b.stopped_calls(b.unit(y, 1)) == [], "no stop is sent for the unit whose launch was in flight")
         d = Drive(b, run=True)
+        one_launch(b, y, 1, delay=5.0, detached=True, rejected=True)
         ok(
             settled(r, y, timeout=30) == "succeeded" and not b.starts(y, 1) and len(b.starts(y, 2)) == 1 and b.stopped_calls(b.unit(y, 1)) == [],
             f"the number whose call was in flight is fenced, its late unit runs nothing, the next number runs: {r.attempts(y)} runs {len(b.starts(y, 1))}",
         )
         d.close()
+        one_launch(b, y, 2)
+        ok([a["outcome"] for a in r.attempts(y)] == ["never_ran", "success"] and not r.slots(), "a SIGTERM in flight must fence number one and settle number two once")
+        terminal_once(r, y, "succeeded")
+        launch_history(b, [(jid, 1), (y, 2)], [(y, 1)])
+        for job, n in ((jid, 1), (y, 2)):
+            ok(r.attempts(job)[n - 1]["claim"] == b.starts(job, n)[0]["inv"], f"{job} a{n}: wrong recorded claim after SIGTERM")
         return "SIGTERM: exit 0 within 10 s, no stop sent, the unit keeps running and is found again by the next start; the same with a call in flight"
 
 
@@ -1635,6 +1931,17 @@ def jobs_start_in_sequence_order():
         retry_due_now(r, i)
         j = admit(b, d, b.order("t", {"sleep": 0.8, "result": {"text": "j"}}, gpu=0, match="m-j"))
         d.close()
+        crash_at_open(b, r, "#44")
+        ok(
+            r.state(i) == "retry_wait"
+            and text_time(r.job(i)["retry_at"]) <= time.time()
+            and len(r.attempts(i)) == 1
+            and r.state(j) == "queued"
+            and not r.attempts(j)
+            and not r.slots()
+            and not b.runs(),
+            "#44: expected a due retry and a later job, neither dispatched at the crash",
+        )
         d = Drive(b, run=True)
         names = {"i": i, "j": j}
         for name, gpu, sleep in (("a", 0, 3), ("b", 0, 0.8), ("c", 1, 0.8)):
@@ -1663,6 +1970,9 @@ def jobs_start_in_sequence_order():
         quick = admit(b, d, b.order("t", {"sleep": 0.3, "result": {"text": "q"}}, gpu=1, match="m-quick"))
         settled(r, slow, timeout=30)
         settled(r, quick, timeout=30)
+        one_launch(b, slow, 1, delay=3.0)
+        one_launch(b, quick, 1)
+        one_launch(b, i, 2)
         ts, tq = start_time(b, slow, 1), start_time(b, quick, 1)
         ok(ts and tq and tq < ts - 2.0, f"a slow launch on GPU 0 held up the job on GPU 1: the quick one started {tq - ts:+.1f}s around the slow one")
         ok(
@@ -1717,13 +2027,16 @@ def many_jobs_and_cancels_keep_resources_exclusive():
 
         thread = b.monitor(sampler, stop)
         t0 = time.time()
-        cancelled = []
+        cancelled = set()
         unfinished = "SELECT count(*) FROM jobs WHERE state IN ('queued','starting','running','cancelling','retry_wait','awaiting_user','uncertain')"
         # the queue holds 32 unfinished jobs (1): 500 come in as it drains, with cancels in between
         ignoring = set()  # every eighth job runs 1.5 s and ignores TERM: its cancel lingers about a second
         deadline = time.monotonic() + 240
-        while len(ids) < total and time.monotonic() < deadline:
-            if r.value(unfinished) < 32:
+        while time.monotonic() < deadline:
+            outstanding = r.value(unfinished)
+            if len(ids) == total and (len(cancelled) == 60 or not outstanding):
+                break
+            if len(ids) < total and outstanding < 32:
                 stubborn = len(ids) % 8 == 7
                 w = {"sleep": 1.5, "result": RESULT, "ignore_term": True} if stubborn else {"sleep": 0.05, "result": RESULT}
                 ids.append(admit(b, d, b.order("podcast", w, gpu=gpus[len(ids)])))
@@ -1733,12 +2046,15 @@ def many_jobs_and_cancels_keep_resources_exclusive():
             if len(cancelled) < 60:
                 # two of three while the worker runs, so that its unit lingers; the third whenever it comes, also before its launch
                 states_ = "('running')" if len(cancelled) % 3 else "('starting','running')"
-                begun = {x["job"] for x in b.runs() if x["ev"] == "start"} if len(cancelled) % 3 else ignoring
-                live = [x["id"] for x in r.rows(f"SELECT id FROM jobs WHERE state IN {states_} ORDER BY random() LIMIT 8") if x["id"] in ignoring & begun]
+                live = [x["id"] for x in r.rows(f"SELECT id FROM jobs WHERE state IN {states_} ORDER BY random() LIMIT 8") if x["id"] in ignoring and x["id"] not in cancelled]
+                if live and len(cancelled) % 3:
+                    begun = {x["job"] for x in b.runs() if x["ev"] == "start"}
+                    live = [job for job in live if job in begun]
                 if live and apply(b, d, r, live[0], "cancel").get("ok"):
-                    cancelled.append(live[0])
+                    cancelled.add(live[0])
             time.sleep(0.02)
         ok(len(ids) == total, f"only {len(ids)} of {total} jobs could be admitted in 240 s: the queue never drained")
+        ok(len(cancelled) == 60, f"expected 60 distinct successful cancellations, got {len(cancelled)}")
         wait_until(
             lambda: r.value("SELECT count(*) FROM jobs WHERE state IN ('queued','starting','running','cancelling','retry_wait','awaiting_user','uncertain')") == 0, 240, "every one of 500 jobs to end"
         )
@@ -1751,14 +2067,15 @@ def many_jobs_and_cancels_keep_resources_exclusive():
         for x in jobs:
             states[x["state"]] = states.get(x["state"], 0) + 1
         ok(
-            len(jobs) == total and set(states) <= {"succeeded", "cancelled"} and states.get("cancelled", 0) >= 40 and set(cancelled) <= set(ids),
-            f"every job should end succeeded or cancelled: {states}",
+            len(jobs) == len(set(ids)) == total and {x["id"] for x in jobs} == set(ids) and states == {"cancelled": 60, "succeeded": total - 60},
+            f"expected all 500 admitted jobs, exactly 60 cancelled and 440 succeeded: {states}",
         )
         ok(
             all(x["outcome"] is not None and x["recorded_at"] for x in atts) and r.slots() == [] and r.rows("SELECT * FROM stray_limits") == [] and b.units() == [],
             f"every attempt settled, nothing held or left: slots {r.slots()} units {b.units()}",
         )
         for x in jobs:
+            terminal_once(r, x["id"], "cancelled" if x["id"] in cancelled else "succeeded")
             settled_after_record(b, r, x["id"])
         starts = [x for x in b.runs() if x["ev"] == "start"]
         ran = {}
@@ -1768,9 +2085,10 @@ def many_jobs_and_cancels_keep_resources_exclusive():
         calls = [c for c in b.calls() if c["prog"] == "systemd-run"]
         per_unit = {}
         for c in calls:
-            per_unit[unit_arg(c["args"])] = per_unit.get(unit_arg(c["args"]), 0) + 1
+            unit = unit_arg(c["args"]).removesuffix(".service")
+            per_unit[unit] = per_unit.get(unit, 0) + 1
         # a cancellation committed before the mark launches nothing (4.2): such an attempt has no call and no mark
-        uncalled = [x for x in atts if b.unit(x["job"], x["n"]) not in {u.removesuffix(".service") for u in per_unit}]
+        uncalled = [x for x in atts if b.unit(x["job"], x["n"]) not in per_unit]
         wrong = [
             (x["job"], x["n"], x["outcome"]) for x in uncalled if x["job"] not in cancelled or x["outcome"] != "never_ran" or os.path.exists(os.path.join(b.folder(x["job"], x["n"]), "launching"))
         ]
@@ -1780,7 +2098,7 @@ def many_jobs_and_cancels_keep_resources_exclusive():
             f"{len(uncalled)} without, {len(atts)} attempts, most for one unit {max(per_unit.values(), default=0)}, wrong {wrong[:3]}",
         )
         lingered = sum(1 for j in cancelled if any(x["job"] == j and x["ev"] == "start" for x in starts))
-        ok(lingered >= 30, f"the row needs cancelled workers that ran: {lingered} of {len(cancelled)}")
+        ok(lingered >= 40, f"at least two of three cancellations must be of running workers: {lingered} of {len(cancelled)}")
         recorded = {(x["job"], x["n"]): x["recorded_at"] for x in atts}
         dispatched = {(x["job"], x["n"]): x["dispatched_at"] for x in atts}
         held, overlaps = {}, 0
@@ -1870,6 +2188,9 @@ def a_failing_job_stops_at_its_limit():
             f"five launches that never ran, then failed launch_failed: {r.attempts(c)} {r.job(c)['last_code']}",
         )
         ok(all(len(b.launched(b.unit(c, n))) == 1 for n in range(1, 6)), "one call for each of the five numbers")
+        for n in range(1, 6):
+            denial = b.completed(b.fault_call("launch", b.unit(c, n)))
+            ok(denial.get("nocall") and denial["reply"] == 1, f"expected the injected launch denial on a{n}: {denial}")
         d.close()
         return "fatal at once with its code; retryable three times then failed with voices_failed; five launches that never ran then launch_failed"
 
@@ -1889,28 +2210,51 @@ def retry_pauses_grow_and_are_kept_in_the_file():
         write_file(os.path.join(folder, "exit.json"), {"result": "exit-code", "code": "exited", "status": "75"})
         write_file(os.path.join(folder, "failure.json"), {"code": "voices_failed"})
         d.close()
+        crash_at_open(b, r, "#42")
+        pending_attempt(b, r, a, "running", "gpu0", "#42")
+        ok(
+            read(os.path.join(folder, "exit.json")) == {"result": "exit-code", "code": "exited", "status": "75"}
+            and read(os.path.join(folder, "failure.json")) == {"code": "voices_failed"}
+            and not r.job(a)["retry_at"]
+            and not b.launched(b.unit(a, 1)),
+            "#42: expected the failed worker's records, no retry_wait or relaunch at the crash",
+        )
         d = Drive(b, run=True)
         wait_until(lambda: r.state(a) == "retry_wait", 20, "the exit record to be classified again (42)")
         att = r.attempts(a)[0]
         gap = text_time(r.job(a)["retry_at"]) - text_time(att["recorded_at"])
         ok(att["outcome"] == "retryable" and r.job(a)["last_code"] == "voices_failed" and 28 <= gap <= 32, f"30 s after the end of the attempt, from the end: {gap}")
-        r.run_sql("UPDATE jobs SET retry_at=? WHERE id=? AND state='retry_wait'", (stamp(time.time() + 2.5), a))
+        due = stamp(time.time() + 2.5)
+        r.run_sql("UPDATE jobs SET retry_at=? WHERE id=? AND state='retry_wait'", (due, a))
         d.kill()  # the stored time, 2.5 s ahead, stands across the restart
+        ok(r.state(a) == "retry_wait" and r.job(a)["retry_at"] == due and text_time(due) > time.time() and len(r.attempts(a)) == 1, "#43: expected stored future retry at crash")
         d = Drive(b, run=True)
         t0 = time.time()
         wait_until(lambda: r.state(a) == "retry_wait" and len(r.attempts(a)) == 2, 12, "the retry at the stored time after a restart")
         ok(time.time() - t0 < 10 and len(b.starts(a, 2)) == 1, f"the stored time decided after the restart, not a pause begun again: {time.time() - t0:.1f}s")
+        ok(start_time(b, a, 2) >= text_time(due), "#43: the restarted service fired the retry early")
         gap2 = text_time(r.job(a)["retry_at"]) - text_time(r.attempts(a)[1]["recorded_at"])
         ok(118 <= gap2 <= 122 and len(b.starts(a, 2)) == 1, f"120 s after the second: {gap2}")
         d.kill()
         d = Drive(b, run=True)
         time.sleep(2.0)  # guard: fixed-wait: a restart must prove the stored pause stands, not that the pass has not run
         ok(r.state(a) == "retry_wait" and len(r.attempts(a)) == 2, f"still waiting after another restart (43): {r.state(a)}")
+        d.close()
         retry_due_now(r, a)
+        crash_at_open(b, r, "#44")
+        ok(
+            r.state(a) == "retry_wait" and text_time(r.job(a)["retry_at"]) <= time.time() and len(r.attempts(a)) == 2 and not b.launched(b.unit(a, 3)) and not r.slots() and not r.terminal_news(a),
+            "#44: expected a due timer before dispatch of the third attempt at crash",
+        )
+        d = Drive(b, run=True)
         ok(
             settled(r, a, timeout=40) == "failed" and [x["outcome"] for x in r.attempts(a)] == ["retryable"] * 3 and r.job(a)["last_code"] == "voices_failed" and len(b.starts(a, 3)) == 1,
             f"the third attempt ends the job with its code: {r.state(a)} {r.job(a)['last_code']}",
         )
+        terminal_once(r, a, "failed")
+        for n in (2, 3):
+            one_launch(b, a, n)
+        ok(not b.launched(b.unit(a, 1)), "#42: called the already-recorded attempt again")
         d.close()
         return "30 s after the first attempt and 120 s after the second, counted from the end and kept in the file; due, the next number runs; three, then failed"
 
@@ -2033,6 +2377,8 @@ def stray_units_get_a_limit_before_their_stop():
         )
         b.set_faults([{"prog": "systemctl", "has": ["list-units"], "exit": 1}])
         z = admit(b, d, b.order("t", {"sleep": 0.3, "result": {"text": "z"}}, gpu=0))
+        listing = b.completed(b.fault_call("list-units", since=time.time()))
+        ok(listing["rc"] == 0 and listing["reply"] == 1, f"expected a failed response to the real listing: {listing}")
         time.sleep(2.0)  # guard: fixed-wait: a failed listing must prove starts stay blocked, not that a pass has not run
         ok(r.state(z) == "queued" and r.attempts(z) == [] and not b.launched(b.unit(z, 1)), "a failed listing blocks starts")
         b.set_faults([])
@@ -2056,12 +2402,14 @@ def a_full_disk_freezes_starts_until_writes_work():
         # 1. the datagram comes while a wake is already waiting: the loop is inside a slow question
         b.set_faults([{"prog": "systemctl", "has": ["show"], "before": 2.5, "count": 1}])
         p = admit(b, d, b.order("t", {"sleep": 0.3, "result": {"text": "p"}}, gpu=0))
-        wait_until(lambda: [c for c in b.calls() if c["prog"] == "systemctl" and "show" in c["args"] and c["rule"] >= 0], 10, "the slow question to systemd")
+        slow = b.fault_call("show", b.unit(p, 1))
         q = admit(b, d, b.order("t", {"sleep": 2, "result": {"text": "q"}}, gpu=1))
         say_disk_full(b)
         t0 = time.time()
         wait_until(lambda: d.cmd(cmd="get", id=p).get("code") == "degraded", 8, "the service degraded by a datagram that came while a wake was waiting")
         ok(time.time() - t0 < 5, f"degraded {time.time() - t0:.1f}s after the datagram")
+        delayed = b.completed(slow)
+        ok(delayed["sent"] >= t0 and delayed["sent"] - slow["t"] >= 2.49, "the disk_full wake did not land during the delayed exact-unit query")
         b.set_faults([])
         ref = d.cmd(cmd="admit", key="k-frozen", order=b.order("t", {"sleep": 0.3}, gpu=None))
         ok(ref.get("ok") is False and ref.get("code") == "degraded", f"while degraded an admission is refused: {ref}")
@@ -2182,31 +2530,81 @@ def the_service_picks_up_a_job_admitted_before_its_start():
 
 @row("the crash entries name their rows")
 def the_crash_entries_name_their_rows():
-    """running_crash.json holds one entry per line for the crash points this judge builds: each names
-    the rows that build and judge it, how its state is built, and whether a row restarts the service."""
-    entries = [json.loads(line) for line in open(HERE / "running_crash.json") if line.strip()]
-    ok(len(entries) == 30, f"running_crash.json should hold 30 entries, got {len(entries)}")
-    ok(
-        [e["n"] for e in entries] == sorted(e["n"] for e in entries) and len({e["n"] for e in entries}) == len(entries),
-        f"the entries should be in order with one number each: {[e['n'] for e in entries]}",
-    )
-    ours = {}
+    """Join the project's §5 table to Q4's executable cases and the other leaves' ownership only."""
+    other = {
+        "Q3": (26, 45, 46, 58, 59),
+        "Q5": (1, 2, 3, 4, 27, 28, 35, 47, 69, 70),
+        "Q6": (29, 30, 31, 32, 33, 34, 37),
+        "Q7": (13, 14, 15, 16, 17, 18),
+        "Q10": (5, 36, 52, 53, 54, 55, 56, 57, 62, 63, 64, 65, 66, 67, 68),
+    }
+    design = (HERE.parents[3] / "docs" / "job-queue.md").read_text()
+    table = design.partition("## 5 The crash table")[2].partition("\n## 6 ")[0]
+    points = {}
+    for line in table.splitlines():
+        if re.match(r"^\| \d+ \|", line):
+            number, point, found, actor, action, again = (col.strip() for col in line.strip("|").split("|"))
+            n = int(number)
+            ok(n not in points and all((point, found, actor, action, again)), f"missing evidence or duplicate crash point #{n} in §5")
+            points[n] = (point, action, again)
+    ok(list(points) == list(range(1, 74)), "expected §5 to document every crash point 1–73 once, in order")
+    outside = [n for numbers in other.values() for n in numbers]
+    expected = sorted(set(points).difference(outside))
+    ok(len(outside) == len(set(outside)) == 43 and len(expected) == 30 and RESTARTS <= set(expected), "invalid partition of crash points across leaves")
+    ok(len(ROWS) == 24 and ROWS.keys() == ENTRIES.keys(), "expected the 24 registered judgments and their crash annotations")
+    # Q4's fixed row numbers in declaration order. This also catches a
+    # simultaneous reassignment in the manifest and the row annotations.
+    by_case = {
+        6: (1, 13, 21),
+        7: (7,),
+        8: (7,),
+        9: (7, 8),
+        10: (7,),
+        11: (8,),
+        12: (6,),
+        19: (2,),
+        20: (9,),
+        21: (11,),
+        22: (11,),
+        23: (9,),
+        24: (10,),
+        25: (10,),
+        38: (4,),
+        39: (5,),
+        40: (10,),
+        41: (10,),
+        42: (17,),
+        43: (17,),
+        44: (13, 17),
+        48: (11,),
+        49: (8,),
+        50: (11,),
+        51: (11,),
+        60: (3, 9),
+        61: (3, 7, 8),
+        71: (11,),
+        72: (19,),
+        73: (19,),
+    }
+    names = tuple(ROWS)
+    ok(sorted(by_case) == expected, "Q4 case numbers disagree with the other leaves' ownership")
+    links = [(n, row) for row, numbers in ENTRIES.items() for n in numbers]
+    ok(len(links) == len(set(links)) == 37 and {n for n, _ in links} == set(expected), "duplicate, missing or foreign crash links in row declarations")
+    with open(HERE / "running_crash.json") as source:
+        entries = [json.loads(line) for line in source if line.strip()]
+    numbers = [e["n"] for e in entries]
+    ok(numbers == expected and all(type(n) is int for n in numbers), f"expected only Q4 points {expected}, once in order; got {numbers}")
+    punctuation = str.maketrans({"–": "-", "’": "'", "×": "x"})
     for e in entries:
-        ok(
-            set(e) == {"n", "point", "action", "again", "restart", "rows", "build"} and e.get("point") and e.get("action") and e.get("again"),
-            f"entry {e['n']} should name its point, action, again, restart, rows and build: {e}",
-        )
-        ok(isinstance(e.get("rows"), list) and e["rows"] and all(r in ROWS and e["n"] in ENTRIES[r] for r in e["rows"]), f"entry {e['n']} names rows {e.get('rows')}, which do not all run it")
-        ok(isinstance(e.get("build"), str) and e["build"], f"entry {e['n']} should say how its state is built")
-        ours[e["n"]] = e["rows"]
-        ok(
-            e.get("restart") is any(r in RESTARTS for r in e["rows"]),
-            f"entry {e['n']} says restart {e.get('restart')}; its rows {e['rows']} {'kill the service and start it again' if any(r in RESTARTS for r in e['rows']) else 'do not kill the service'}",
-        )
-    for name, ents in ENTRIES.items():
-        for n in ents:
-            ok(name in ours.get(n, []), f"row {name} runs entry {n}, which running_crash.json gives to {ours.get(n)}")
-    return "running_crash.json: 30 entries, each with the rows that build and judge it"
+        n = e["n"]
+        ok(set(e) == {"n", "point", "action", "again", "restart", "rows", "build"} and isinstance(e["build"], str) and e["build"].strip(), f"#{n}: missing build or invalid case fields")
+        words = tuple(s.translate(punctuation) for s in points[n])
+        ok((e["point"], e["action"], e["again"]) == words, f"#{n}: point, action or recovery differs from §5: expected {words}")
+        rows = sorted(names[i - 1] for i in by_case[n])
+        ok(sorted(name for case, name in links if case == n) == rows, f"#{n}: the declarations must assign this case to {rows}")
+        ok(isinstance(e["rows"], list) and sorted(e["rows"]) == rows, f"#{n}: expected precisely {rows}, got {e['rows']}")
+        ok(e["restart"] is (n in RESTARTS), f"#{n}: expected restart={n in RESTARTS}, got {e['restart']}")
+    return "§5: 73 documented points, 30 Q4 cases with 37 distinct judgment links; 43 assigned to other leaves, not run here"
 
 
 @row("kills at random moments tell every job once")
@@ -2221,17 +2619,22 @@ def kills_at_random_moments_tell_every_job_once():
         with bench(tag) as b:
             d = Drive(b, run=True)
             r = Reader(b.home)
-            ids, kills, seen_runs = [], 0, 0
+            ids, kills = [], 0
             shapes = {"s": {"sleep": 0.1, "result": {"text": "s"}}, "m": {"sleep": 0.7, "result": {"text": "m"}}, "g": {"sleep": 0.3, "grand": 0.5, "result": {"text": "g"}}, "n": {"sleep": 0.05}}
             while kills < count:
-                while r.value("SELECT count(*) FROM jobs WHERE state IN ('queued','starting','running','cancelling','retry_wait')") < 3 and len(ids) < 300:
-                    ids.append(admit(b, d, b.order("t", shapes[rng.choice("ssmggn")], gpu=rng.choice([0, 1, None]))))
-                try:
-                    wait_until(lambda: len(b.runs()) > seen_runs, 6, "a new run")  # a worker has begun since the last kill
-                except Fail:
-                    pass  # nothing began in 6 s: kill anyway and see it recover
+                baseline = len(b.runs())
+
+                def fresh_start():
+                    # Three carry-over workers may occupy all the outstanding
+                    # places. Refill as they end; an end is never a start.
+                    while r.value("SELECT count(*) FROM jobs WHERE state IN ('queued','starting','running','cancelling','retry_wait')") < 3 and len(ids) < 300:
+                        ids.append(admit(b, d, b.order("t", shapes[rng.choice("ssmggn")], gpu=rng.choice([0, 1, None]))))
+                    events = b.runs()
+                    return next((x for x in events[baseline:] if x["ev"] == "start" and x["job"] in ids), None)
+
+                start = wait_until(fresh_start, 12, f"{tag}: a fresh worker start before SIGKILL {kills + 1}/{count}")
+                ok(start["inv"] and start["inv"] == start["claim_at_start"], f"{tag}: worker {start['job']} started without its claim")
                 time.sleep(rng.uniform(0.0, 0.4))  # a random moment after that
-                seen_runs = len(b.runs())
                 d.kill()
                 kills += 1
                 d = Drive(b, run=True)
@@ -2245,19 +2648,23 @@ def kills_at_random_moments_tell_every_job_once():
             states = sorted({j["state"] for j in jobs})
             ok(len(jobs) == len(ids) and len(ids) >= 20 and set(states) <= {"succeeded", "failed"}, f"{len(jobs)} jobs, states {states}")
             ok(all(r.job(j["id"])["last_code"] == "no_result" for j in jobs if j["state"] == "failed"), "the only failures are the workers that write no result")
-            ok(all(len(r.terminal_news(j["id"])) == 1 for j in jobs), "every job is told once")
+            ok({j["id"] for j in jobs} == set(ids), f"{tag}: job identities changed across crashes")
+            for job in jobs:
+                terminal_once(r, job["id"], job["state"])
             ran = {}
             for x in b.runs():
                 if x["ev"] == "start":
                     ran[(x["job"], x["n"])] = ran.get((x["job"], x["n"]), 0) + 1
             ok(max(ran.values(), default=0) == 1, f"a worker of one number ran twice: {[k for k, v in ran.items() if v > 1][:3]}")
+            ok(len(ran) >= count and {jid for jid, _ in ran} == set(ids), f"{tag}: missing worker starts for the admitted jobs")
             calls = {}
             for c in b.calls():
                 if c["prog"] == "systemd-run":
-                    u = unit_arg(c["args"])
+                    u = unit_arg(c["args"]).removesuffix(".service")
                     calls[u] = calls.get(u, 0) + 1
             ok(max(calls.values(), default=0) == 1, f"a number was called twice: {[k for k, v in calls.items() if v > 1][:3]}")
             atts = r.rows("SELECT job, n, outcome, dispatched_at, recorded_at FROM attempts")
+            ok({b.unit(job, n) for job, n in ran} <= calls.keys() <= {b.unit(a["job"], a["n"]) for a in atts}, f"{tag}: launch, worker and attempt identities disagree")
             ok(all(a["outcome"] and a["recorded_at"] for a in atts) and r.slots() == [] and b.units() == [], f"every attempt settled, nothing held: {r.slots()} {b.units()}")
             gpu = {x["id"]: x["gpu"] for x in r.rows("SELECT id, gpu FROM jobs")}
             spans = {}
@@ -2450,13 +2857,12 @@ def a_wake_is_answered_at_once():
         d = Drive(b, run=True)
         r = Reader(b.home)
 
-        def slow(what):
-            """Delay the answer of the next call that has `what` in an argument; return once it is in progress. A job that
-            waits for GPU 0 is handed in: its wake makes a pass, which asks for the running units in both steps."""
-            t_set = time.time()
-            b.set_faults([{"prog": "systemctl", "has": [what], "after": 2.0, "count": 1}])  # after: the answer is old when it comes
+        def slow(job):
+            """Hold a real answer for this worker while a wake arrives."""
+            unit = b.unit(job, 1)
+            b.set_faults([{"prog": "systemctl", "has": ["show", unit], "after": 2.0, "count": 1}])
             admit(b, d, b.order("t", {"sleep": 0.3, "result": {"text": "wake"}}, gpu=0))
-            return wait_until(lambda: [c["t"] for c in b.calls() if c["rule"] >= 0 and c["t"] >= t_set][:1], 15, f"the slow {what}")[0]
+            return b.fault_call("show", unit)
 
         x = admit(b, d, b.order("t", {"sleep": 40, "result": {"text": "x"}}, gpu=0, match="m-x"))
         wait_until(lambda: r.state(x) == "running", 15, "the job that keeps a GPU busy")
@@ -2470,9 +2876,11 @@ def a_wake_is_answered_at_once():
         for _ in range(4):  # the record must come while the loop waits for an old answer
             e = admit(b, d, b.order("t", {"sleep": 1.5, "result": {"text": "e"}}, gpu=1, match="m-e"))
             wait_until(lambda: r.state(e) == "running", 15, "the job whose end is looked at")
-            t_slow = slow("show")
+            question = slow(e)
+            t_slow = question["t"]
             t_rec = wait_until(lambda: os.path.exists(os.path.join(b.folder(e, 1), "exit.json")) and os.path.getmtime(os.path.join(b.folder(e, 1), "exit.json")), 15, "the exit record")
-            fits = t_slow + 0.2 < t_rec < t_slow + 1.7
+            reply = b.completed(question)
+            fits = t_slow + 0.2 < t_rec < t_slow + 1.7 and reply["returned"] <= t_rec <= reply["done"] and reply["done"] - reply["returned"] >= 1.99
             ok(settled(r, e, timeout=6) == "succeeded" and time.time() - t_rec < 5.5, f"settled {time.time() - t_rec:.1f}s after its record, though the loop was busy: {r.state(e)}")
             if fits:
                 break
@@ -2480,9 +2888,11 @@ def a_wake_is_answered_at_once():
         # a cancel while the loop is busy
         w = admit(b, d, b.order("t", {"sleep": 40, "result": {"text": "w"}}, gpu=1, match="m-w"))
         wait_until(lambda: r.state(w) == "running", 15, "the job to cancel")
-        slow("show")
+        question = slow(w)
         must_apply(b, d, r, w, "cancel")
         t_c = time.time()
+        reply = b.completed(question)
+        ok(question["t"] <= t_c < reply["done"] and reply["done"] - reply["returned"] >= 1.99, "cancel missed the delayed question")
         wait_until(lambda: b.stop_calls(b.unit(w, 1)), 6, "the stop after the cancel")
         ok(b.stop_calls(b.unit(w, 1))[0]["t"] - t_c < 3.0, f"the stop came {b.stop_calls(b.unit(w, 1))[0]['t'] - t_c:.1f}s after the cancel, though the loop was busy")
         ok(settled(r, w, timeout=15) == "cancelled", "cancelled once stopped")

@@ -6,8 +6,10 @@
 //! the sweep one interval after start and every interval after that.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -43,7 +45,8 @@ struct AttemptRow {
     job: String,
     n: i64,
     revision: i64,
-    outcome: Option<String>,
+    // NULL outcome: keep the attempt as evidence, even across a reboot.
+    open_boot: Option<String>,
 }
 
 fn is_terminal(state: &str) -> bool {
@@ -62,14 +65,17 @@ fn is_terminal(state: &str) -> bool {
 
 /// Runs in its own thread beside the scheduler: the daily copy check and the sweep/prune
 /// cycle. Nothing here holds the writer over a file or waits on a unit; a failure is
-/// logged and tried at the next interval.
+/// logged and tried at the next interval. A stop cuts the copy being made (`Runner::close`)
+/// and the thread ends after removing its `.part`.
 pub(crate) fn upkeep(run: Arc<Runner>) {
     let times = run.settings.times.clone();
     let mut next_backup = Instant::now();
     let mut next_sweep = Instant::now()
         .checked_add(times.sweep_every)
         .unwrap_or_else(Instant::now);
-    let mut checkpoint_due = false;
+    // A previous process may have stopped between the prune commit and truncation.
+    // Discharge that debt on the first unpaused sweep, even if nothing else expires.
+    let mut checkpoint_due = true;
     while !run.stopping() {
         if paused(&run) {
             crate::sys::sleep(Duration::from_millis(200));
@@ -78,12 +84,17 @@ pub(crate) fn upkeep(run: Arc<Runner>) {
         let now = Instant::now();
         if now >= next_backup {
             let degrades = run.degrades();
-            if run.backup_allowed()
-                && let Err(e) = backup::check(run.db_path(), run.backups_dir(), || {
-                    run.backup_allowed() && run.degrades() == degrades
-                })
-            {
-                error!("the daily backup failed, the next check tries again: {e}");
+            if run.backup_allowed() {
+                let answer = backup::check(
+                    run.db_path(),
+                    run.backups_dir(),
+                    || backup_allowed(&run, degrades),
+                    |handle| run.copying(Some(handle)),
+                );
+                run.copying(None);
+                if let Err(e) = answer {
+                    error!("the daily backup failed, the next check tries again: {e}");
+                }
             }
             next_backup = Instant::now()
                 .checked_add(times.backup_check)
@@ -131,6 +142,11 @@ fn paused(run: &Runner) -> bool {
     }
 }
 
+// Read restore state on each check, not only at the start of the upkeep pass.
+fn backup_allowed(run: &Runner, degrades: u64) -> bool {
+    !paused(run) && !run.stopping() && run.degrades() == degrades
+}
+
 /// 9.4: delete news older than a day and jobs ended over a week ago, told, that no
 /// `retry_of` names; children first; advance `gap_seq` to the greatest removed sequence
 /// in each transaction. At most 1,000 news and 200 jobs in one transaction; stop when
@@ -175,6 +191,7 @@ fn prune_batches(run: &Runner) -> (bool, usize) {
                     AND j.ended_at IS NOT NULL AND j.ended_at <= ?1
                     AND j.told_at IS NOT NULL
                     AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.retry_of = j.id)
+                    AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.job = j.id AND a.outcome IS NULL)
                     ORDER BY j.id LIMIT ?2";
                 let mut stmt = tx.prepare(sql)?;
                 let rows =
@@ -255,21 +272,39 @@ fn prune(run: &Runner) -> bool {
     prune_batches(run).0
 }
 
-/// A passive checkpoint on a separate connection between prune batches: keeps the WAL
-/// from reaching the auto-checkpoint threshold inside a batch commit, never holding the
-/// writer lock and never waiting.
-fn passive_checkpoint(run: &Runner) -> Result<bool, String> {
-    let db_path = run.db_path();
-    if !fs::symlink_metadata(db_path).is_ok_and(|m| m.is_file()) {
+fn check_checkpoint_state(run: &Runner, degrades: u64) -> Result<(), String> {
+    if run.stopping() || run.degraded() || run.degrades() != degrades {
+        return Err("the database is stopping or degraded".into());
+    }
+    Ok(())
+}
+
+fn checkpoint_connection(run: &Runner) -> Result<(rusqlite::Connection, u64), String> {
+    let degrades = run.degrades();
+    check_checkpoint_state(run, degrades)?;
+    let path = run.db_path();
+    let meta =
+        fs::symlink_metadata(path).map_err(|e| format!("cannot inspect the database: {e}"))?;
+    if !meta.is_file() {
         return Err("database path is not a regular file".into());
     }
-    let conn = crate::db::connect_default(db_path).map_err(|e| e.to_string())?;
+    let conn = crate::db::connect(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(|e| e.to_string())?;
     conn.busy_timeout(Duration::ZERO)
         .map_err(|e| e.to_string())?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
         .map_err(|e| e.to_string())?;
     conn.execute_batch("PRAGMA secure_delete = ON;")
         .map_err(|e| e.to_string())?;
+    check_checkpoint_state(run, degrades)?;
+    Ok((conn, degrades))
+}
+
+/// A passive checkpoint on a separate connection between prune batches: keeps the WAL
+/// from reaching the auto-checkpoint threshold inside a batch commit, never holding the
+/// writer lock and never waiting.
+fn passive_checkpoint(run: &Runner) -> Result<bool, String> {
+    let (conn, _) = checkpoint_connection(run)?;
     let (busy, _, _): (i64, i64, i64) = conn
         .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -282,32 +317,13 @@ fn passive_checkpoint(run: &Runner) -> Result<bool, String> {
 /// and never on a link; a separate connection with no wait: a busy answer leaves the
 /// obligation for the next sweep and never degrades the service.
 fn checkpoint(run: &Runner) -> Result<bool, String> {
-    let degrades = run.degrades();
-    if run.stopping() || run.degraded() {
-        return Err("the database is stopping or degraded".into());
-    }
-    let db_path = run.db_path();
-    if !fs::symlink_metadata(db_path).is_ok_and(|m| m.is_file()) {
-        return Err("database path is not a regular file".into());
-    }
-    let conn = crate::db::connect_default(db_path).map_err(|e| e.to_string())?;
-    conn.busy_timeout(Duration::ZERO)
-        .map_err(|e| e.to_string())?;
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
-        .map_err(|e| e.to_string())?;
-    conn.execute_batch("PRAGMA secure_delete = ON;")
-        .map_err(|e| e.to_string())?;
-    if run.stopping() || run.degraded() || run.degrades() != degrades {
-        return Err("the database became degraded or stopping".into());
-    }
+    let (conn, degrades) = checkpoint_connection(run)?;
     let (_, _, _): (i64, i64, i64) = conn
         .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .map_err(|e| e.to_string())?;
-    if run.stopping() || run.degraded() || run.degrades() != degrades {
-        return Err("the database became degraded or stopping".into());
-    }
+    check_checkpoint_state(run, degrades)?;
     let (busy, _, _): (i64, i64, i64) = conn
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -317,23 +333,25 @@ fn checkpoint(run: &Runner) -> Result<bool, String> {
 }
 
 /// Never follow a symbolic link: a link itself is removed, its target is untouched.
-fn remove_tree(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_tree(path: &Path) -> io::Result<()> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
-    if meta.file_type().is_dir() {
-        for entry in fs::read_dir(path)? {
-            remove_tree(&entry?.path())?;
-        }
-        fs::remove_dir(path)
+    remove_entry(path, &meta)
+}
+
+fn remove_entry(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    if meta.is_dir() {
+        // Linux std uses descriptor-relative removal without following child links.
+        fs::remove_dir_all(path)
     } else {
         fs::remove_file(path)
     }
 }
 
-fn aside_stamp(name: &str) -> Option<u64> {
+pub(crate) fn aside_stamp(name: &str) -> Option<u64> {
     let rest = name.strip_prefix("aside-")?;
     if rest.len() < 17 {
         return None;
@@ -345,13 +363,13 @@ fn aside_stamp(name: &str) -> Option<u64> {
 
 /// Commit `result_state = lost` before the unread strict text is removed; false when the
 /// write failed, so that text stays for the next sweep.
-fn mark_lost(run: &Runner, ids: &[String]) -> bool {
+fn mark_lost(run: &Runner, ids: &[&str]) -> bool {
     if ids.is_empty() {
         return true;
     }
     let answer = run.with_maintenance(|conn| {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for id in ids {
+        for &id in ids {
             tx.execute(
                 "UPDATE jobs SET result_state = 'lost'
                  WHERE id = ?1 AND result_state = 'strict' AND told_at IS NULL",
@@ -371,8 +389,169 @@ fn mark_lost(run: &Runner, ids: &[String]) -> bool {
     }
 }
 
+/// Pin a directory so traversing its children never reopens the ambient path.
+pub(crate) struct Directory {
+    file: File,
+    path: PathBuf,
+}
+
+impl Directory {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        const O_DIRECTORY: i32 = 0o200_000; // Linux, like db::O_NOFOLLOW.
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(O_DIRECTORY | crate::db::O_NOFOLLOW | crate::db::O_NONBLOCK)
+            .open(path)?;
+        let path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
+        Ok(Self { file, path })
+    }
+
+    pub(crate) fn file(&self) -> &File {
+        &self.file
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+struct Listed {
+    name: String,
+    identity: (u64, u64),
+    children: Vec<String>,
+}
+
+impl Listed {
+    fn check(&self, meta: &fs::Metadata) -> io::Result<()> {
+        if self.identity != (meta.dev(), meta.ino()) {
+            return Err(io::Error::other("entry changed since the sweep listing"));
+        }
+        Ok(())
+    }
+
+    fn open(&self, root: &Directory) -> io::Result<Directory> {
+        let dir = Directory::open(&root.path.join(&self.name))?;
+        self.check(&dir.file.metadata()?)?;
+        Ok(dir)
+    }
+
+    fn list_children(&mut self, root: &Directory) -> io::Result<()> {
+        let dir = self.open(root)?;
+        for child in fs::read_dir(&dir.path)? {
+            if let Ok(name) = child?.file_name().into_string() {
+                self.children.push(name);
+            }
+        }
+        Ok(())
+    }
+
+    fn remove(&self, root: &Directory) -> io::Result<()> {
+        let path = root.path.join(&self.name);
+        let meta = fs::symlink_metadata(&path)?;
+        self.check(&meta)?;
+        remove_entry(&path, &meta)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Area {
+    Runtime,
+    Work,
+    Asides,
+}
+
+struct Listing {
+    root: Directory,
+    entries: Vec<Listed>,
+}
+
+struct Folders {
+    runtime: Option<Listing>,
+    work: Option<Listing>,
+    asides: Option<Listing>,
+}
+
 /// 9.4: the sweep repeats every due file deletion and never follows a link.
 pub(crate) fn sweep(run: &Runner) {
+    // Folders are listed before the rows: a job admitted in between is in no listing and is not touched.
+    let folders = list_folders(run);
+    sweep_listed(run, folders);
+}
+
+fn scanned<T>(area: Area, action: &str, result: io::Result<T>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(e) => {
+            warn!(?area, "the sweep cannot {action}: {e}");
+            None
+        }
+    }
+}
+
+fn list_area(path: &Path, area: Area) -> Option<Listing> {
+    let root = scanned(area, "open the folder", Directory::open(path))?;
+    let items = scanned(area, "list the folder", fs::read_dir(&root.path))?;
+    let mut entries = Vec::new();
+    for item in items {
+        let Some(entry) = scanned(area, "read a directory entry", item) else {
+            continue;
+        };
+        // Non-UTF-8 names cannot be queue IDs, scripts or asides.
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if matches!(area, Area::Asides) && !name.starts_with("aside-") {
+            continue;
+        }
+        let Some(meta) = scanned(area, "inspect a directory entry", entry.metadata()) else {
+            continue;
+        };
+        // An ended job's work link itself goes, never anything behind it.
+        if !(meta.is_dir() || matches!(area, Area::Work) && meta.is_symlink()) {
+            continue;
+        }
+        let mut folder = Listed {
+            name,
+            identity: (meta.dev(), meta.ino()),
+            children: Vec::new(),
+        };
+        if matches!(area, Area::Work)
+            && meta.is_dir()
+            && let Err(e) = folder.list_children(&root)
+        {
+            warn!(
+                "{}: the sweep cannot list the work folder: {e}",
+                folder.name
+            );
+            continue;
+        }
+        entries.push(folder);
+    }
+    Some(Listing { root, entries })
+}
+
+fn list_folders(run: &Runner) -> Folders {
+    let runtime = list_area(&run.settings.runtime, Area::Runtime);
+    let asides = list_area(&run.settings.home, Area::Asides);
+    let work = asides
+        .as_ref()
+        .and_then(|home| list_area(&home.root.path.join("work"), Area::Work));
+    Folders {
+        runtime,
+        work,
+        asides,
+    }
+}
+
+/// Without a row, only the exact name generated by admission establishes ownership.
+fn job_name(name: &str) -> bool {
+    name.strip_prefix("q-").is_some_and(|hex| {
+        hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+fn sweep_listed(run: &Runner, folders: Folders) {
+    let degrades = run.degrades();
     let now = Now::take().0;
     let read = run.with_maintenance(|conn| {
         let jobs: Vec<JobRow> = {
@@ -393,14 +572,15 @@ pub(crate) fn sweep(run: &Runner) {
             rows.collect::<rusqlite::Result<_>>()?
         };
         let attempts: Vec<AttemptRow> = {
-            let sql = "SELECT job, n, revision, outcome FROM attempts";
+            let sql = "SELECT job, n, revision,
+                       CASE WHEN outcome IS NULL THEN boot_id END FROM attempts";
             let mut stmt = conn.prepare(sql)?;
             let rows = stmt.query_map([], |r| {
                 Ok(AttemptRow {
                     job: r.get(0)?,
                     n: r.get(1)?,
                     revision: r.get(2)?,
-                    outcome: r.get(3)?,
+                    open_boot: r.get(3)?,
                 })
             })?;
             rows.collect::<rusqlite::Result<_>>()?
@@ -415,155 +595,143 @@ pub(crate) fn sweep(run: &Runner) {
             return;
         }
     };
-    let open_attempts: HashSet<String> = attempts
-        .iter()
-        .filter(|a| a.outcome.is_none())
-        .map(|a| a.job.clone())
-        .collect();
-    let revision_of: HashMap<&str, i64> =
-        jobs.iter().map(|j| (j.id.as_str(), j.revision)).collect();
-    let old_attempts: HashSet<(String, i64)> = attempts
-        .iter()
-        .filter(|a| {
-            a.outcome.is_some()
-                && a.revision < revision_of.get(a.job.as_str()).copied().unwrap_or(0)
-        })
-        .map(|a| (a.job.clone(), a.n))
-        .collect();
-    let named_attempts: HashSet<(String, i64)> =
-        attempts.iter().map(|a| (a.job.clone(), a.n)).collect();
-
-    // Strict payload and result on the runtime folder.
-    let runtime = &run.settings.runtime;
-    let runtime_ok = fs::symlink_metadata(runtime).is_ok_and(|m| m.file_type().is_dir());
-    let mut job_paths: HashMap<String, PathBuf> = HashMap::new();
-    if runtime_ok && let Ok(entries) = fs::read_dir(runtime) {
-        for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|t| t.is_dir())
-                && let Ok(name) = entry.file_name().into_string()
-            {
-                job_paths.insert(name, entry.path());
+    let stopped = || run.stopping() || run.degrades() != degrades;
+    let by_id: HashMap<_, _> = jobs.iter().map(|job| (job.id.as_str(), job)).collect();
+    let mut by_number = HashMap::new();
+    let mut open_jobs = HashSet::new();
+    let mut live_scripts = HashSet::new();
+    for attempt in &attempts {
+        let id = attempt.job.as_str();
+        by_number.insert((id, attempt.n), attempt);
+        if let Some(boot) = &attempt.open_boot {
+            open_jobs.insert(id);
+            // A prior boot's worker cannot still use a script. Its attempt folder
+            // remains evidence regardless. With no boot identity, err on keeping it.
+            if run.boot_id.is_empty() || boot.is_empty() || boot == &run.boot_id {
+                live_scripts.insert((id, attempt.revision));
             }
         }
     }
+
+    // Record unread loss even when the tmpfs text is already gone.
+    let mut due_text = HashSet::new();
     let mut lost_ids = Vec::new();
-    let mut due_text: HashMap<String, bool> = HashMap::new();
     for job in &jobs {
-        if !job.strict || open_attempts.contains(&job.id) {
+        if !job.strict || open_jobs.contains(job.id.as_str()) {
             continue;
         }
         let ended = job.ended_at.as_deref().and_then(backup::parse_utc);
-        let due = ended.is_some_and(|t| now.saturating_sub(t) >= STRICT_TEXT);
-        due_text.insert(job.id.clone(), due);
-        let remove_payload =
-            matches!(job.state.as_str(), "declined" | "unanswered") || job.told_at.is_some() || due;
-        if remove_payload && let Some(root) = job_paths.get(&job.id) {
-            let path = root.join("payload");
-            if let Err(e) = remove_tree(&path) {
-                warn!("{}: the strict payload stays: {e}", job.id);
+        if ended.is_some_and(|t| now.saturating_sub(t) >= STRICT_TEXT) {
+            due_text.insert(job.id.as_str());
+            if job.told_at.is_none() && job.result_state == "strict" {
+                lost_ids.push(job.id.as_str());
             }
-        }
-        if job.told_at.is_none() && due && job.result_state == "strict" {
-            lost_ids.push(job.id.clone());
         }
     }
     let marked = mark_lost(run, &lost_ids);
-    let lost: HashSet<&str> = lost_ids.iter().map(String::as_str).collect();
-    for job in &jobs {
-        if !job.strict || open_attempts.contains(&job.id) {
-            continue;
-        }
-        let due = due_text.get(&job.id).copied().unwrap_or(false);
-        if job.told_at.is_none() && due && lost.contains(job.id.as_str()) && !marked {
-            continue;
-        }
-        if (job.told_at.is_some() || due)
-            && let Some(root) = job_paths.get(&job.id)
-        {
-            let path = root.join("result");
-            if let Err(e) = remove_tree(&path) {
-                warn!("{}: the strict result stays: {e}", job.id);
+    if let Some(runtime) = folders.runtime {
+        for folder in runtime.entries {
+            if stopped() {
+                return;
+            }
+            let name = folder.name.as_str();
+            if open_jobs.contains(name) {
+                continue;
+            }
+            let Some(job) = by_id.get(name) else {
+                if job_name(name)
+                    && let Err(e) = folder.remove(&runtime.root)
+                {
+                    warn!("{name}: the orphan runtime folder stays: {e}");
+                }
+                continue;
+            };
+            let expired = job.told_at.is_some() || due_text.contains(name);
+            let declined = matches!(job.state.as_str(), "declined" | "unanswered");
+            if !job.strict || !(expired || declined) {
+                continue;
+            }
+            let dir = match folder.open(&runtime.root) {
+                Ok(dir) => dir,
+                Err(e) => {
+                    warn!("{name}: the sweep cannot open the runtime folder: {e}");
+                    continue;
+                }
+            };
+            if let Err(e) = remove_tree(&dir.path.join("payload")) {
+                warn!("{name}: the strict payload stays: {e}");
+            }
+            if expired
+                && (marked || job.told_at.is_some() || job.result_state != "strict")
+                && let Err(e) = remove_tree(&dir.path.join("result"))
+            {
+                warn!("{name}: the strict result stays: {e}");
             }
         }
     }
 
-    // Work folders: an ended job's folder goes whole; a live job keeps its own revision.
-    let work = run.settings.home.join("work");
-    let ended: HashSet<&str> = jobs
-        .iter()
-        .filter(|j| is_terminal(&j.state) && !open_attempts.contains(&j.id))
-        .map(|j| j.id.as_str())
-        .collect();
-    let live: HashMap<&str, (i64, i64)> = jobs
-        .iter()
-        .filter(|j| !ended.contains(j.id.as_str()))
-        .map(|j| (j.id.as_str(), (j.revision, j.current_attempt)))
-        .collect();
-    if fs::symlink_metadata(&work).is_ok_and(|m| m.file_type().is_dir())
-        && let Ok(entries) = fs::read_dir(&work)
-    {
-        for entry in entries.flatten() {
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
-            let path = entry.path();
-            if ended.contains(name.as_str()) {
-                if let Err(e) = remove_tree(&path) {
-                    warn!("{name}: the ended work folder stays: {e}");
+    if let Some(work) = folders.work {
+        for folder in work.entries {
+            if stopped() {
+                return;
+            }
+            let name = folder.name.as_str();
+            let job = by_id.get(name);
+            if !open_jobs.contains(name)
+                && job.map_or_else(|| job_name(name), |j| is_terminal(&j.state))
+            {
+                if let Err(e) = folder.remove(&work.root) {
+                    warn!("{name}: the ended or orphan work folder stays: {e}");
                 }
                 continue;
             }
-            let Some(&(revision, current_attempt)) = live.get(name.as_str()) else {
-                if let Err(e) = remove_tree(&path) {
-                    warn!("{name}: the orphan work folder stays: {e}");
-                }
-                continue;
-            };
-            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let Some(job) = job else { continue };
+            if folder.children.is_empty() {
                 continue;
             }
-            let Ok(children) = fs::read_dir(&path) else {
-                continue;
-            };
-            for child in children.flatten() {
-                let Ok(child_name) = child.file_name().into_string() else {
+            let dir = match folder.open(&work.root) {
+                Ok(dir) => dir,
+                Err(e) => {
+                    warn!("{name}: the sweep cannot reopen the work folder: {e}");
                     continue;
-                };
-                let remove = if let Some(rest) = child_name.strip_prefix('a') {
-                    rest.parse::<i64>().ok().is_some_and(|n| {
-                        old_attempts.contains(&(name.clone(), n))
-                            || (n <= current_attempt
-                                && !named_attempts.contains(&(name.clone(), n)))
-                    })
-                } else if let Some(rest) = child_name
+                }
+            };
+            for child in &folder.children {
+                let remove = if let Some(rest) = child.strip_prefix('a') {
+                    rest.parse::<i64>()
+                        .ok()
+                        .is_some_and(|n| match by_number.get(&(name, n)) {
+                            Some(a) => a.open_boot.is_none() && a.revision < job.revision,
+                            None => n <= job.current_attempt,
+                        })
+                } else if let Some(rest) = child
                     .strip_prefix("script-")
                     .and_then(|s| s.strip_suffix(".json"))
                 {
-                    rest.parse::<i64>().ok().is_some_and(|r| r < revision)
+                    rest.parse::<i64>()
+                        .ok()
+                        .is_some_and(|r| r < job.revision && !live_scripts.contains(&(name, r)))
                 } else {
                     false
                 };
-                if remove && let Err(e) = remove_tree(&child.path()) {
-                    warn!("{name}/{child_name}: the old revision stays: {e}");
+                if remove && let Err(e) = remove_tree(&dir.path.join(child)) {
+                    warn!("{name}/{child}: the old revision stays: {e}");
                 }
             }
         }
     }
 
     // Asides hold private text and go whole seven days after their restore.
-    if let Ok(entries) = fs::read_dir(&run.settings.home) {
-        for entry in entries.flatten() {
-            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
-                continue;
+    if let Some(asides) = folders.asides {
+        for folder in asides.entries {
+            if stopped() {
+                return;
             }
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
-            if let Some(made) = aside_stamp(&name)
+            if let Some(made) = aside_stamp(&folder.name)
                 && now.saturating_sub(made) >= WEEK
-                && let Err(e) = remove_tree(&entry.path())
+                && let Err(e) = folder.remove(&asides.root)
             {
-                warn!("{name}: the expired aside stays: {e}");
+                warn!("{}: the expired aside stays: {e}", folder.name);
             }
         }
     }
@@ -659,8 +827,10 @@ mod tests {
         for n in 1..=4 {
             fs::create_dir_all(work.join(format!("a{n}"))).unwrap();
         }
-        let orphan = home.join("work/q-orphan/a1");
-        fs::create_dir_all(&orphan).unwrap();
+        let orphan = home.join("work").join(format!("q-{}", "cd".repeat(16)));
+        fs::create_dir_all(orphan.join("a1")).unwrap();
+        let unrelated = home.join("work/q-orphan/a1");
+        fs::create_dir_all(&unrelated).unwrap();
         sweep(&run);
         assert!(work.join("a1").is_dir(), "a named attempt stays");
         assert!(
@@ -671,11 +841,141 @@ mod tests {
             work.join("a3").is_dir(),
             "an attempt above the high-water stays"
         );
-        assert!(!work.join("a4").exists(), "an old revision attempt goes");
+        assert!(!work.join("a4").exists());
+        assert!(!orphan.exists(), "an orphan job folder goes");
+        assert!(unrelated.is_dir(), "a similar but unrelated name stays");
+    }
+
+    #[test]
+    fn sweep_leaves_a_job_admitted_after_the_folders_are_listed() {
+        let (run, home) = crate::sched::test_runner("keep-sweep-race");
+        let folders = list_folders(&run);
+        let job = crate::sched::test_job(&run, "race", 0);
+        let work = home.join("work").join(&job);
+        fs::create_dir_all(work.join("a1")).unwrap();
+        sweep_listed(&run, folders);
         assert!(
-            !home.join("work/q-orphan").exists(),
-            "an orphan job folder goes"
+            work.join("a1").is_dir(),
+            "a job admitted after the listing keeps its work folder"
         );
+    }
+
+    #[test]
+    fn sweep_removes_runtime_of_a_job_no_row_knows() {
+        let (run, _home) = crate::sched::test_runner("keep-sweep-runtime");
+        let orphan = run.settings.runtime.join(format!("q-{}", "ab".repeat(16)));
+        fs::create_dir_all(orphan.join("result")).unwrap();
+        fs::create_dir_all(orphan.join("payload")).unwrap();
+        crate::sys::write_file(orphan.join("result/result.txt"), "made up").unwrap();
+        let known = crate::sched::test_job(&run, "known", 0);
+        let kept = run.settings.runtime.join(&known);
+        fs::create_dir_all(kept.join("result")).unwrap();
+        let unrelated = run.settings.runtime.join("other-service/result");
+        let uppercase = run.settings.runtime.join(format!("q-{}", "AB".repeat(16)));
+        fs::create_dir_all(&unrelated).unwrap();
+        fs::create_dir_all(&uppercase).unwrap();
+        sweep(&run);
+        assert!(
+            !orphan.exists(),
+            "the runtime folder of an unknown job goes"
+        );
+        assert!(kept.is_dir(), "the runtime folder of a known job stays");
+        assert!(unrelated.is_dir());
+        assert!(uppercase.is_dir());
+    }
+
+    #[test]
+    fn substituted_job_links_never_redirect_child_removal() {
+        let (run, home) = crate::sched::test_runner("keep-swap");
+        let live = crate::sched::test_job(&run, "live", 0);
+        let told = crate::sched::test_job(&run, "told", 0);
+        run.with(|conn| {
+            conn.execute("UPDATE jobs SET revision=2 WHERE id=?1", [&live])?;
+            conn.execute(
+                "UPDATE jobs SET state='succeeded', strict=1, ended_at=admitted_at,
+                 told_at=admitted_at WHERE id=?1",
+                [&told],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let work = home.join("work").join(live);
+        let runtime = run.settings.runtime.join(told);
+        let outside = home.join("outside");
+        for dir in [&work, &outside] {
+            fs::create_dir_all(dir).unwrap();
+            crate::sys::write_file(dir.join("script-1.json"), "{}").unwrap();
+        }
+        for dir in [&runtime, &outside] {
+            fs::create_dir_all(dir.join("result")).unwrap();
+            fs::create_dir_all(dir.join("payload")).unwrap();
+        }
+        let folders = list_folders(&run);
+        for dir in [&work, &runtime] {
+            crate::sys::rename_file(dir, dir.with_extension("saved")).unwrap();
+            std::os::unix::fs::symlink(&outside, dir).unwrap();
+        }
+        sweep_listed(&run, folders);
+        assert!(outside.join("script-1.json").is_file());
+        assert!(outside.join("result").is_dir());
+        assert!(outside.join("payload").is_dir());
+        for dir in [&work, &runtime] {
+            fs::remove_file(dir).unwrap();
+            crate::sys::rename_file(dir.with_extension("saved"), dir).unwrap();
+        }
+        sweep(&run);
+        assert!(!work.join("script-1.json").exists());
+        assert!(!runtime.join("result").exists());
+        assert!(!runtime.join("payload").exists());
+    }
+
+    #[test]
+    fn open_attempts_keep_their_rows_and_only_live_scripts() {
+        let (run, home) = crate::sched::test_runner("keep-open");
+        let job = crate::sched::test_job(&run, "open", 0);
+        run.with(|conn| {
+            conn.execute(
+                "UPDATE jobs SET state='failed', revision=3, current_attempt=3,
+                 ended_at='2020-01-01T00:00:00Z', told_at='2020-01-01T00:00:00Z' WHERE id=?1",
+                [&job],
+            )?;
+            conn.execute(
+                "INSERT INTO attempts (job,n,kind,unit,boot_id,revision,dispatched_at,outcome) VALUES
+                 (?1,1,'work','u1',?2,1,'2020-01-01T00:00:00Z',NULL),
+                 (?1,2,'work','u2',?2,1,'2020-01-01T00:00:00Z','success'),
+                 (?1,3,'work','u3','earlier',2,'2020-01-01T00:00:00Z',NULL)",
+                [&job, &run.boot_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let work = home.join("work").join(&job);
+        for n in 1..=3 {
+            fs::create_dir_all(work.join(format!("a{n}"))).unwrap();
+            crate::sys::write_file(work.join(format!("script-{n}.json")), "{}").unwrap();
+        }
+        sweep(&run);
+        assert!(work.join("a1").is_dir() && work.join("a3").is_dir());
+        assert!(!work.join("a2").exists());
+        assert!(work.join("script-1.json").is_file());
+        assert!(!work.join("script-2.json").exists());
+        assert!(work.join("script-3.json").is_file());
+        for n in [1, 3] {
+            assert!(!prune(&run), "a{n} is still open");
+            let settled = run
+                .with(|conn| {
+                    Ok(conn.execute(
+                        "UPDATE attempts SET outcome='lost'
+                         WHERE job=?1 AND n=?2 AND outcome IS NULL",
+                        rusqlite::params![job, n],
+                    )?)
+                })
+                .unwrap();
+            assert_eq!(settled, 1);
+        }
+        sweep(&run);
+        assert!(!work.exists());
+        assert!(prune(&run));
     }
 
     #[test]
@@ -685,17 +985,25 @@ mod tests {
         let wal = home.join("queue.db-wal");
         let before = fs::read(&wal).unwrap();
         assert!(!before.is_empty());
+        let db = home.join("queue.db");
+        let db_before = fs::read(&db).unwrap();
         run.with(|_| Err::<(), _>(Error::DiskFull)).unwrap_err();
         assert!(run.degraded());
         assert!(checkpoint(&run).is_err());
+        assert!(passive_checkpoint(&run).is_err());
+        assert_eq!(fs::read(db).unwrap(), db_before);
         assert_eq!(fs::read(&wal).unwrap(), before);
 
         let (run2, home2) = crate::sched::test_runner("keep-checkpoint-stop");
         let _job = crate::sched::test_job(&run2, "cp", 0);
         let wal2 = home2.join("queue.db-wal");
         let before2 = fs::read(&wal2).unwrap();
+        let db2 = home2.join("queue.db");
+        let db_before2 = fs::read(&db2).unwrap();
         run2.close();
         assert!(checkpoint(&run2).is_err());
+        assert!(passive_checkpoint(&run2).is_err());
+        assert_eq!(fs::read(db2).unwrap(), db_before2);
         assert_eq!(fs::read(&wal2).unwrap(), before2);
     }
 
@@ -709,11 +1017,140 @@ mod tests {
         })
         .unwrap();
         assert!(paused(&run));
+        assert!(!backup_allowed(&run, run.degrades()));
         run.with(|conn| {
             conn.execute_batch("DELETE FROM meta WHERE key = 'restore_pending';")?;
             Ok(())
         })
         .unwrap();
         assert!(!paused(&run));
+        assert!(backup_allowed(&run, run.degrades()));
+    }
+}
+
+#[cfg(test)]
+mod guard_upkeep {
+    use super::*;
+    use crate::sched::{test_job, test_runner};
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    use std::sync::Mutex;
+
+    #[test]
+    fn prune_bounds_each_writer_transaction() {
+        for (news, jobs) in [(1001, 0), (0, 201)] {
+            let (run, _home) = test_runner("keep-batch-guard");
+            let live = test_job(&run, "live", 0);
+            let commits = Arc::new(Mutex::new(0usize));
+            let observed = Arc::clone(&commits);
+            run.with(|conn| {
+                conn.execute(
+                    "WITH RECURSIVE c(n) AS (SELECT 1 WHERE ?1 > 0 UNION ALL SELECT n+1 FROM c WHERE n<?1)
+                     INSERT INTO news (job,state,at,applied)
+                     SELECT ?2,'queued','2020-01-01T00:00:00Z','[]' FROM c",
+                    rusqlite::params![news, live],
+                )?;
+                conn.execute(
+                    "WITH RECURSIVE c(n) AS (SELECT 1 WHERE ?1 > 0 UNION ALL SELECT n+1 FROM c WHERE n<?1)
+                     INSERT INTO jobs (id,seq,order_no,kind,strict,request,title,device,match_key,replaces,state,version,revision,admitted_at,ended_at,told_at,result_state)
+                     SELECT 'old-'||n,1000+n,1000+n,'podcast',0,'{}','T','d','m','[]','succeeded',1,1,
+                       '2020-01-01T00:00:00Z','2020-01-01T00:00:00Z','2020-01-01T00:00:00Z','ordinary' FROM c",
+                    [jobs],
+                )?;
+                conn.trace_v2(
+                    TraceEventCodes::SQLITE_TRACE_STMT,
+                    Some(move |event: TraceEvent<'_>| {
+                        if let TraceEvent::Stmt(stmt, _) = event
+                            && stmt.sql().starts_with("COMMIT")
+                        {
+                            let mut count = observed.lock().unwrap();
+                            *count = count.saturating_add(1);
+                        }
+                    }),
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            let (deleted, batches) = prune_batches(&run);
+            let remaining = run
+                .with(|conn| {
+                    conn.trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)?;
+                    Ok(conn.query_row(
+                        "SELECT (SELECT count(*) FROM news WHERE at='2020-01-01T00:00:00Z')
+                          + (SELECT count(*) FROM jobs WHERE id LIKE 'old-%')",
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )?)
+                })
+                .unwrap();
+            // Two deleting commits, each under a separate writer lock, then an empty pass.
+            let commits = *commits.lock().unwrap();
+            assert_eq!(
+                (deleted, batches, commits, remaining),
+                (true, 2, 3, 0),
+                "prune commits at most 1000 expired news or 200 eligible jobs per writer batch"
+            );
+        }
+    }
+
+    #[test]
+    fn one_failed_work_removal_does_not_stop_the_sweep() {
+        let (run, home) = test_runner("keep-failure-guard");
+        let first = format!("q-{}", "ab".repeat(16));
+        let second = format!("q-{}", "cd".repeat(16));
+        let work = home.join("work");
+        let bad = work.join(&first);
+        let good = work.join(&second);
+        fs::create_dir_all(&bad).unwrap();
+        fs::create_dir_all(&good).unwrap();
+        let mut folders = list_folders(&run);
+        folders
+            .work
+            .as_mut()
+            .unwrap()
+            .entries
+            .sort_by(|a, b| a.name.cmp(&b.name));
+        // The stale entry fails its identity check regardless of process privileges.
+        crate::sys::rename_file(&bad, work.join("moved")).unwrap();
+        fs::create_dir(&bad).unwrap();
+        sweep_listed(&run, folders);
+        assert_eq!(
+            (bad.is_dir(), good.exists()),
+            (true, false),
+            "a failed removal leaves its replacement but not the next orphan"
+        );
+    }
+
+    #[test]
+    fn strict_loss_rechecks_whether_each_result_was_told() {
+        let (run, _home) = test_runner("keep-told-guard");
+        let told = test_job(&run, "told", 0);
+        let unread = test_job(&run, "unread", 0);
+        run.with(|conn| {
+            conn.execute(
+                "UPDATE jobs SET state='succeeded', strict=1, result_state='strict',
+                 ended_at='2020-01-01T00:00:00Z' WHERE id IN (?1, ?2)",
+                [&told, &unread],
+            )?;
+            // This acknowledgement arrives after both IDs were selected for cleanup.
+            conn.execute("UPDATE jobs SET told_at=ended_at WHERE id=?1", [&told])?;
+            Ok(())
+        })
+        .unwrap();
+        let committed = mark_lost(&run, &[&told, &unread]);
+        let states = run
+            .with(|conn| {
+                let state = |id: &str| {
+                    conn.query_row("SELECT result_state FROM jobs WHERE id=?1", [id], |row| {
+                        row.get::<_, String>(0)
+                    })
+                };
+                Ok((state(&told)?, state(&unread)?))
+            })
+            .unwrap();
+        assert_eq!(
+            (committed, states.0.as_str(), states.1.as_str()),
+            (true, "strict", "lost"),
+            "a strict result told after selection cannot be marked lost"
+        );
     }
 }

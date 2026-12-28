@@ -142,6 +142,14 @@ impl UnitPrefix {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// 9.1: a home of one's own and a prefix of one's own come together or not at all.
+    pub fn check_own_home(&self, own_home: bool) -> Result<(), ConfigError> {
+        if own_home == (self.as_str() == DEFAULT_UNIT_PREFIX) {
+            return Err(ConfigError::HalfOwn);
+        }
+        Ok(())
+    }
 }
 
 /// The times of 6.1 the runner keeps; a test configuration shortens them.
@@ -279,9 +287,7 @@ fn runtime_folder(
     own_home: bool,
     prefix: &UnitPrefix,
 ) -> Result<PathBuf, ConfigError> {
-    if own_home == (prefix.as_str() == DEFAULT_UNIT_PREFIX) {
-        return Err(ConfigError::HalfOwn);
-    }
+    prefix.check_own_home(own_home)?;
     let folder = if own_home {
         xdg_runtime.join(format!("velody-queue-test-{}", prefix.as_str()))
     } else {

@@ -232,3 +232,109 @@ impl HttpBody for Frames {
             .map(|frame| frame.map(|data| Ok(Frame::data(data))))
     }
 }
+
+#[cfg(test)]
+mod guard_streams {
+    use super::*;
+    use crate::auth::NonceCache;
+    use crate::db::DegradedReason;
+    use std::sync::Mutex;
+    use tokio::time::{timeout, timeout_at};
+
+    /// A runner on a fresh folder whose snapshot gate is open.
+    fn app(tag: &str) -> (AppState, crate::test_support::TestDir) {
+        let (runner, home) = crate::sched::test_runner(tag);
+        let app = AppState {
+            key: [0; 32],
+            port: 0,
+            nonces: Arc::new(Mutex::new(NonceCache::new(1))),
+            runner,
+        };
+        let request = axum::http::Request::get("/v1/jobs?after=0&order_no=0")
+            .body(())
+            .unwrap();
+        let reply = super::super::dispatch(&app, request.into_parts().0, Bytes::new());
+        assert_eq!(reply.status().as_u16(), 200);
+        (app, home)
+    }
+
+    /// The next frame of a stream, or `None` when it ended.
+    async fn next(body: &mut Body) -> Option<Bytes> {
+        std::future::poll_fn(|cx| Pin::new(&mut *body).poll_frame(cx))
+            .await?
+            .ok()?
+            .into_data()
+            .ok()
+    }
+
+    /// Every reader beats, and one wake reaches every reader (9.4, 9.5).
+    #[tokio::test]
+    async fn every_reader_beats_and_hears_one_wake() {
+        let (app, _home) = app("news-wake");
+        let mut bodies: Vec<Body> = (0..MAX_STREAMS)
+            .map(|_| get(&app, Some("after=0")).ok().unwrap().into_body())
+            .collect();
+        let mut wrong = Vec::new();
+        let by = Instant::now() + Duration::from_millis(4200);
+        for (reader, body) in bodies.iter_mut().enumerate() {
+            let frame = timeout_at(by, next(body)).await.ok().flatten();
+            if frame.as_deref() != Some(BEAT_FRAME) {
+                wrong.push(format!(
+                    "reader {reader}: expected initial beat, got {frame:?}"
+                ));
+            }
+        }
+        let job = crate::sched::test_job(&app.runner, "one-wake", 0);
+        app.runner.wake();
+        let by = Instant::now() + Duration::from_secs(1);
+        for (reader, body) in bodies.iter_mut().enumerate() {
+            let frame = timeout_at(by, next(body)).await.ok().flatten();
+            let heard = frame.as_ref().is_some_and(|bytes| {
+                bytes.starts_with(b"data: ") && String::from_utf8_lossy(bytes).contains(&job)
+            });
+            if !heard {
+                wrong.push(format!(
+                    "reader {reader}: the wake did not bring the job, got {frame:?}"
+                ));
+            }
+        }
+        assert_eq!(
+            wrong,
+            Vec::<String>::new(),
+            "every reader beats and hears one wake"
+        );
+    }
+
+    /// A stream opened under one era ends with `: bye` when the database was degraded and
+    /// came back before the reader looked, also when it never saw the database degraded
+    /// (4.6).
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stream_of_a_former_era_ends_with_bye() {
+        let (app, _home) = app("news-era");
+        let mut body = get(&app, Some("after=0")).ok().unwrap().into_body();
+        // Nothing of the reader runs on this thread until the database is back.
+        app.runner.degrade(
+            DegradedReason::DiskFull,
+            "a full disk, made up for the test",
+        );
+        let _watch = app.runner.test_recovery();
+        let by = std::time::Instant::now() + Duration::from_secs(2);
+        while app.runner.degraded() && std::time::Instant::now() < by {
+            crate::sys::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            !app.runner.degraded(),
+            "test database must recover before the reader runs"
+        );
+        let ending = timeout(Duration::from_secs(1), async {
+            (next(&mut body).await, next(&mut body).await)
+        })
+        .await
+        .ok();
+        assert_eq!(
+            ending,
+            Some((Some(Bytes::from_static(BYE_FRAME)), None)),
+            "a stream of a former era ends with bye"
+        );
+    }
+}

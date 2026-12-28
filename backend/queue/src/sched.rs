@@ -5,7 +5,8 @@
 //!
 //! The one connection is behind a `std::sync::Mutex`, taken for one transaction or a few
 //! reads and writes of it, and never held over an `.await`, a process or an fsync of our own
-//! files.
+//! files. Health never waits for it (9.2 operation 11): what it says is renewed under the
+//! lock after every committed change and at every degrading.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -13,11 +14,12 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::thread::Thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, InterruptHandle};
 use tokio::sync::{Notify, Semaphore, watch};
 use tracing::{error, warn};
 
@@ -30,6 +32,70 @@ use crate::{degraded, launch, settle, stop, strays};
 
 /// The job and number of an attempt.
 type Key = (String, i64);
+
+/// What health shows of the file (9.2 operation 11): the high-water of `news` and the
+/// jobs not ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Well {
+    pub latest_seq: i64,
+    pub unfinished: i64,
+}
+
+/// Why health shows no counters: 503 `stopping`, 503 `degraded` with its reason, or 500
+/// for a read that failed otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unwell {
+    Stopping,
+    Degraded(DegradedReason),
+    Unreadable,
+}
+
+/// How long health waits for a writer before it answers from its last reading.
+const HEALTH_WAIT: Duration = Duration::from_millis(200);
+/// How long the end waits for the upkeep thread (9.6); a hanging disk never holds it longer.
+const UPKEEP_BOUND: Duration = Duration::from_secs(1);
+
+impl Well {
+    fn of(counters: reads::Counters) -> Self {
+        Self {
+            latest_seq: counters.latest_seq,
+            unfinished: counters.unfinished,
+        }
+    }
+}
+
+impl Unwell {
+    /// What a failed use of the database means to health, as `storage_error` answers it.
+    fn of(error: &Error) -> Self {
+        match error {
+            Error::Refused("stopping") => Self::Stopping,
+            Error::DiskFull => Self::Degraded(DegradedReason::DiskFull),
+            Error::Corrupt(_) => Self::Degraded(DegradedReason::DatabaseCorrupt),
+            Error::Degraded(reason) => Self::Degraded(*reason),
+            Error::Busy | Error::NotFound | Error::Refused(_) | Error::Sqlite(_) => {
+                Self::Unreadable
+            }
+        }
+    }
+}
+
+/// Health's reading of the database as it stands, under its lock.
+fn reading(db: &Database) -> Result<Well, Unwell> {
+    match db {
+        Database::Ready(conn) => reads::counters(conn)
+            .map(Well::of)
+            .map_err(|e| Unwell::of(&e)),
+        Database::Degraded { reason, .. } => Err(Unwell::Degraded(*reason)),
+    }
+}
+
+/// Rows the connection has changed since it was opened; a degraded database holds none.
+fn changes(db: &Database) -> u64 {
+    match db {
+        Database::Ready(conn) => conn.total_changes(),
+        Database::Degraded { .. } => 0,
+    }
+}
 
 pub struct Runner {
     pub(crate) settings: Settings,
@@ -61,8 +127,16 @@ pub struct Runner {
     watcher: OnceLock<Thread>,
     /// The upkeep thread, the watcher thread and the pass loop, held so their death is heard.
     watcher_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
-    upkeep: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The upkeep thread and the channel that says it has ended.
+    upkeep: Mutex<Option<(std::thread::JoinHandle<()>, Receiver<()>)>>,
     passes: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The daily copy being made, if any: the interrupt handle of its own connection, so
+    /// `close` cuts it short. Set and cleared by the upkeep thread under this lock.
+    copy: Mutex<Option<InterruptHandle>>,
+    /// Health's last reading of the file (9.2 operation 11), renewed under the database
+    /// lock after every committed change and at every degrading; health answers from it
+    /// while a write holds the database.
+    vital: Mutex<Result<Well, Unwell>>,
 }
 
 /// Held by a launch task. Its drop, however the task ends (return, panic, a dropped
@@ -90,6 +164,7 @@ impl Runner {
     ) -> io::Result<Arc<Self>> {
         let boot_id = fs::read_to_string(BOOT_ID)?.trim().to_owned();
         let strays = Mutex::new(strays::Watch::new(settings.worker_dir.is_some()));
+        let vital = Mutex::new(reading(&db.lock().unwrap_or_else(PoisonError::into_inner)));
         Ok(Arc::new(Self {
             settings,
             boot_id,
@@ -111,6 +186,8 @@ impl Runner {
             watcher_handle: Mutex::new(None),
             upkeep: Mutex::new(None),
             passes: Mutex::new(None),
+            copy: Mutex::new(None),
+            vital,
         }))
     }
 
@@ -162,14 +239,95 @@ impl Runner {
         self.flights().get(&(job.to_owned(), n)).copied()
     }
 
-    /// No write begins after this; one that is open ends first (9.6).
+    /// No write begins after this; one that is open ends first (9.6). The copy being made is
+    /// cut, and the upkeep thread is joined within `UPKEEP_BOUND`, after it removed its
+    /// `.part`: a hanging disk never holds up the end. A published copy is never removed.
     pub fn close(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         self.wake();
         if let Some(watcher) = self.watcher.get() {
             watcher.unpark();
         }
+        self.cut_copy();
+        let upkeep = self
+            .upkeep
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         drop(self.database());
+        if let Some((thread, ended)) = upkeep {
+            Self::join_within(thread, ended, UPKEEP_BOUND);
+        }
+    }
+
+    /// Joins the upkeep thread unless `bound` passes first; a panic of it was heard as it
+    /// happened.
+    fn join_within(thread: std::thread::JoinHandle<()>, ended: Receiver<()>, bound: Duration) {
+        match ended.recv_timeout(bound) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => drop(thread.join()),
+            Err(mpsc::RecvTimeoutError::Timeout) => warn!(
+                "the upkeep thread is still busy at the end; a copy it was making is thrown away at the next start"
+            ),
+        }
+    }
+
+    /// The daily copy being made, for `close` to cut; `None` once it is over.
+    pub(crate) fn copying(&self, copy: Option<InterruptHandle>) {
+        *self.copy.lock().unwrap_or_else(PoisonError::into_inner) = copy;
+    }
+
+    fn cut_copy(&self) {
+        if let Some(handle) = self
+            .copy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            handle.interrupt();
+        }
+    }
+
+    /// What health says (9.2 operation 11). Stopping is said at once. A database that is
+    /// free within `HEALTH_WAIT` is read as it stands and the reading is kept; one that a
+    /// write still holds answers from the kept reading, which every committed change and
+    /// every degrading renewed under the lock: never older than the last commit, and never
+    /// well while degraded.
+    pub fn health(&self) -> Result<Well, Unwell> {
+        if self.stopping() {
+            return Err(Unwell::Stopping);
+        }
+        let read = self.database_within(HEALTH_WAIT).map(|mut db| {
+            self.using(&mut db, |conn| reads::counters(conn))
+                .map(Well::of)
+                .map_err(|e| Unwell::of(&e))
+        });
+        let mut vital = self.vital.lock().unwrap_or_else(PoisonError::into_inner);
+        let answer = match read {
+            Some(answer) => {
+                *vital = answer;
+                answer
+            }
+            None => *vital,
+        };
+        drop(vital);
+        answer
+    }
+
+    /// The database if a writer frees it within `bound`, else `None`.
+    fn database_within(&self, bound: Duration) -> Option<MutexGuard<'_, Database>> {
+        let until = Instant::now()
+            .checked_add(bound)
+            .unwrap_or_else(Instant::now);
+        loop {
+            match self.db.try_lock() {
+                Ok(db) => return Some(db),
+                Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+                Err(TryLockError::WouldBlock) if Instant::now() < until => {
+                    crate::sys::sleep(Duration::from_millis(1));
+                }
+                Err(TryLockError::WouldBlock) => return None,
+            }
+        }
     }
 
     pub(crate) fn degraded(&self) -> bool {
@@ -202,10 +360,14 @@ impl Runner {
         if self.stopping() {
             return Err(Error::Refused("stopping"));
         }
-        match &mut *db {
+        let before = changes(&db);
+        let answer = match &mut *db {
             Database::Ready(conn) => work(conn),
             Database::Degraded { reason, .. } => Err(Error::Degraded(*reason)),
-        }
+        };
+        self.refreshed(&db, before);
+        drop(db);
+        answer
     }
 
     /// The database is given up (4.6).
@@ -215,6 +377,7 @@ impl Runner {
 
     fn give_up(&self, db: &mut Database, reason: DegradedReason, cause: &str) {
         if db.degrade(reason, cause) {
+            *self.vital.lock().unwrap_or_else(PoisonError::into_inner) = reading(db);
             self.snapshot_taken.store(false, Ordering::Relaxed);
             self.degrades.fetch_add(1, Ordering::Relaxed);
             warn!("degraded ({}): {cause}", reason.as_str());
@@ -234,20 +397,33 @@ impl Runner {
         work: impl FnOnce(&mut Connection) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let mut db = self.database();
+        let answer = self.using(&mut db, work);
+        drop(db);
+        answer
+    }
+
+    /// `with` under the database lock, where health reads too without waiting for a writer.
+    fn using<T>(
+        &self,
+        db: &mut Database,
+        work: impl FnOnce(&mut Connection) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         if self.stopping() {
             return Err(Error::Refused("stopping"));
         }
+        let before = changes(db);
         let answer = match &mut *db {
             Database::Ready(conn) => work(conn),
             Database::Degraded { reason, .. } => return Err(Error::Degraded(*reason)),
         };
+        self.refreshed(db, before);
         match &answer {
             Err(Error::DiskFull) => {
                 let cause = "disk_full: the database takes no write";
-                self.give_up(&mut db, DegradedReason::DiskFull, cause);
+                self.give_up(db, DegradedReason::DiskFull, cause);
             }
             Err(Error::Corrupt(why)) => {
-                self.give_up(&mut db, DegradedReason::DatabaseCorrupt, why);
+                self.give_up(db, DegradedReason::DatabaseCorrupt, why);
             }
             Ok(_)
             | Err(
@@ -258,8 +434,15 @@ impl Runner {
                 | Error::Sqlite(_),
             ) => {}
         }
-        drop(db);
         answer
+    }
+
+    /// After work under the lock: what changed is read back at once, so health, held off
+    /// by a later write, shows the last committed change and nothing older.
+    fn refreshed(&self, db: &Database, before: u64) {
+        if changes(db) != before {
+            *self.vital.lock().unwrap_or_else(PoisonError::into_inner) = reading(db);
+        }
     }
 
     /// `with`, the failure logged: the pass goes on without the answer.
@@ -353,10 +536,14 @@ pub fn serve(run: Arc<Runner>) {
         Err(e) => error!("the watcher thread cannot start: {e}"),
     }
     let upkeep = Arc::clone(&run);
-    match crate::sys::thread("upkeep", move || crate::keep::upkeep(upkeep)) {
+    let (done, ended) = mpsc::sync_channel::<()>(0);
+    match crate::sys::thread("upkeep", move || {
+        crate::keep::upkeep(upkeep);
+        drop(done);
+    }) {
         Ok(handle) => {
             let mut held = run.upkeep.lock().unwrap_or_else(PoisonError::into_inner);
-            *held = Some(handle);
+            *held = Some((handle, ended));
         }
         Err(e) => error!("the upkeep thread cannot start: {e}"),
     }
@@ -760,5 +947,43 @@ mod tests {
         run.close();
         assert!(run.stopping());
         assert!(matches!(read(), Err(Error::Refused("stopping"))));
+    }
+
+    #[test]
+    fn committed_deadlines_are_news_even_when_a_later_write_fails() {
+        let (run, _home) = test_runner("due-news");
+        let first = test_job(&run, "a", 0);
+        let second = test_job(&run, "b", 1);
+        run.with(|conn| {
+            conn.execute_batch(
+                "PRAGMA foreign_keys = ON;
+                 UPDATE jobs SET age_deadline = '2000-01-01T00:00:00Z';
+                 CREATE TABLE guard_deadline_parent (id INTEGER PRIMARY KEY);
+                 CREATE TABLE guard_deadline_child (
+                     parent INTEGER REFERENCES guard_deadline_parent(id)
+                         DEFERRABLE INITIALLY DEFERRED
+                 );
+                 CREATE TEMP TRIGGER reject_second_deadline AFTER UPDATE ON jobs
+                 WHEN OLD.seq = (SELECT max(seq) FROM jobs) AND NEW.state = 'expired'
+                 BEGIN INSERT INTO guard_deadline_child VALUES (1); END;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let news = run.news.subscribe();
+        raise_due(&run);
+        assert_eq!(
+            (
+                state(&run, &first),
+                state(&run, &second),
+                news.has_changed().unwrap(),
+            ),
+            (
+                serde_json::json!("expired"),
+                serde_json::json!("queued"),
+                true
+            ),
+            "a committed deadline remains news after a later failure"
+        );
     }
 }

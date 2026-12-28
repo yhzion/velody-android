@@ -286,4 +286,189 @@ mod tests {
         assert_eq!(to_send(long, false, period), Some(Send::Stop));
         assert_eq!(to_send(long, true, period), Some(Send::Kill));
     }
+
+    mod guard_manager {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::Path;
+
+        use super::*;
+        use crate::sys;
+
+        const ROOM: &str = "VELODY_QUEUE_GUARD_MANAGER_ROOM";
+        const SYSTEMCTL: &str = r#"#!/bin/sh
+set -eu
+cd "$VELODY_QUEUE_GUARD_MANAGER_ROOM"
+case " $* " in
+    *' list-units '*)
+        printf 'list\n' >> calls
+        [ ! -f reject_list ]
+        printf '[]\n' ;;
+    *' show '*)
+        printf '%s\n' "$@" > show_args
+        for unit do
+            case "$unit" in
+                vqt-*)
+                    printf 'Id=%s.service\nLoadState=loaded\nActiveState=active\nControlGroup=\n' "$unit"
+                    printf 'InvocationID=%s\nWorkingDirectory=%s\n' \
+                        "$(/bin/cat invocation)" "$VELODY_QUEUE_GUARD_MANAGER_ROOM"
+                    ;;
+            esac
+        done ;;
+    *' stop '*) printf 'stop\n' >> calls; [ ! -f reject_stop ] ;;
+    *' kill '*) printf 'kill\n' >> calls ;;
+    *) exit 1 ;;
+esac
+"#;
+
+        // Set PATH on a separate process, not on the parallel test harness. The child
+        // exercises the queue; the parent alone asserts on the fake manager's observations.
+        async fn observe(name: &str, file: &str) -> String {
+            let room = crate::helpers::test_folder("guard-manager");
+            let ctl = room.join("systemctl");
+            sys::write_file(&ctl, SYSTEMCTL).unwrap();
+            fs::set_permissions(ctl, fs::Permissions::from_mode(0o700)).unwrap();
+            let exact = format!("strays::tests::guard_manager::{name}");
+            let mut again = tokio::process::Command::new(std::env::current_exe().unwrap());
+            again
+                .args(["--exact", &exact])
+                .env(ROOM, room.as_os_str())
+                .env("PATH", room.as_os_str())
+                .kill_on_drop(true);
+            let output =
+                tokio::time::timeout(Duration::from_secs(4), sys::tokio_output(&mut again))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            fs::read_to_string(room.join(file)).unwrap()
+        }
+
+        fn sample(room: &Path) -> Stray {
+            sys::write_file(room.join("calls"), "").unwrap();
+            sys::write_file(room.join("invocation"), "first").unwrap();
+            Stray {
+                unit: "vqt-guard-sample".to_owned(),
+                invocation: "first".to_owned(),
+                folder: room.to_path_buf(),
+                fenced: false,
+                blocks: &ALL,
+            }
+        }
+
+        #[tokio::test]
+        async fn a_replaced_invocation_gets_no_stop() {
+            if let Some(room) = std::env::var_os(ROOM) {
+                let room = Path::new(&room);
+                let (run, _home) = crate::sched::test_runner("guard-swap");
+                let stray = sample(room);
+                sys::write_file(room.join("invocation"), "second").unwrap();
+                stop_one(&run, &stray).await;
+                let replaced = fs::read_to_string(room.join("calls")).unwrap();
+                // A matching invocation must still be stopped, so silence alone is not a pass.
+                sys::write_file(room.join("invocation"), "first").unwrap();
+                stop_one(&run, &stray).await;
+                let all = fs::read_to_string(room.join("calls")).unwrap();
+                sys::write_file(room.join("result"), format!("{replaced:?}; {all:?}")).unwrap();
+            } else {
+                assert_eq!(
+                    observe("a_replaced_invocation_gets_no_stop", "result").await,
+                    r#"""; "stop\n""#,
+                    "a replaced invocation must be left alone"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn each_invocation_gets_its_own_first_stop() {
+            if let Some(room) = std::env::var_os(ROOM) {
+                let room = Path::new(&room);
+                let (run, _home) = crate::sched::test_runner("guard-new");
+                let mut stray = sample(room);
+                stop_one(&run, &stray).await;
+                stray.invocation = "second".to_owned();
+                sys::write_file(room.join("invocation"), "second").unwrap();
+                stop_one(&run, &stray).await;
+            } else {
+                assert_eq!(
+                    observe("each_invocation_gets_its_own_first_stop", "calls").await,
+                    "stop\nstop\n",
+                    "a new invocation starts with its own stop"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_rejected_stop_does_not_authorize_escalation() {
+            if let Some(room) = std::env::var_os(ROOM) {
+                let room = Path::new(&room);
+                let (run, _home) = crate::sched::test_runner("guard-reject");
+                let stray = sample(room);
+                sys::write_file(room.join("reject_stop"), "").unwrap();
+                stop_one(&run, &stray).await;
+                run.with(|conn| {
+                    conn.execute(
+                        "UPDATE stray_limits SET due_at = '2000-01-01T00:00:00Z'",
+                        [],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+                // Advance any recorded send beyond the escalation period without sleeping.
+                if let Some((_, at)) = run.strays().sent.get_mut(&stray.unit) {
+                    *at = at.checked_sub(Duration::from_secs(60)).unwrap();
+                }
+                stop_one(&run, &stray).await;
+            } else {
+                assert_eq!(
+                    observe("a_rejected_stop_does_not_authorize_escalation", "calls").await,
+                    "stop\nstop\n",
+                    "only an accepted stop authorizes escalation"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_failed_listing_is_retried_on_the_next_pass() {
+            if let Some(room) = std::env::var_os(ROOM) {
+                let room = Path::new(&room);
+                let (run, _home) = crate::sched::test_runner("guard-list");
+                let rejected = room.join("reject_list");
+                sys::write_file(&rejected, "").unwrap();
+                assert!(blocked_resources(&run, false).await.is_none());
+                fs::remove_file(rejected).unwrap();
+                drop(blocked_resources(&run, false).await);
+            } else {
+                assert_eq!(
+                    observe("a_failed_listing_is_retried_on_the_next_pass", "calls").await,
+                    "list\nlist\n",
+                    "a failed listing does not postpone the next scan"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn show_requests_only_the_properties_the_queue_uses() {
+            if let Some(room) = std::env::var_os(ROOM) {
+                let stray = sample(Path::new(&room));
+                drop(settle::show(&[(&stray.unit, stray.folder)]).await);
+            } else {
+                let args = observe(
+                    "show_requests_only_the_properties_the_queue_uses",
+                    "show_args",
+                )
+                .await;
+                let props = args.lines().skip_while(|arg| *arg != "-p").nth(1);
+                assert_eq!(
+                    props,
+                    Some("Id,LoadState,ActiveState,ControlGroup,WorkingDirectory,InvocationID"),
+                    "show requests only the queue properties"
+                );
+            }
+        }
+    }
 }

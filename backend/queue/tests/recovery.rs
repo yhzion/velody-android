@@ -1,8 +1,10 @@
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use velody_queue::db::{Database, DegradedReason, open_database};
+use rusqlite::{Connection, OpenFlags};
+use velody_queue::db::{self, Database, DegradedReason, open_database};
 use velody_queue::degraded;
 
 mod support;
@@ -24,6 +26,184 @@ fn make_healthy(dir: &Path) -> PathBuf {
         Ok(Database::Degraded { reason, cause }) => panic!("degraded: {reason:?} {cause}"),
         Err(err) => panic!("error: {err}"),
     }
+}
+
+const SCHEMA_ONE: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                          PRAGMA user_version = 1;";
+
+fn old_database(dir: &Path, statements: &[&str]) -> PathBuf {
+    let path = dir.join("queue.db");
+    let conn = db::connect_default(&path).unwrap();
+    for sql in statements {
+        conn.execute_batch(sql).unwrap();
+    }
+    path
+}
+
+fn wal_writer(path: &Path) -> Connection {
+    let writer = db::open(path).unwrap();
+    writer
+        .set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .unwrap();
+    writer
+}
+
+fn version(conn: &Connection) -> i64 {
+    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap()
+}
+
+fn only_backup(dir: &Path) -> Connection {
+    let mut files = dir.join("backups").read_dir().unwrap();
+    let file = files.next().expect("pre-migration backup").unwrap();
+    assert!(files.next().is_none(), "another backup or leftover part");
+    let name = file.file_name().into_string().unwrap();
+    assert!(name.starts_with("pre-migration-") && name.ends_with(".db"));
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    db::connect(file.path(), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+}
+
+#[test]
+fn an_existing_empty_sqlite_schema_zero_is_backed_up_once() {
+    let dir = fresh_dir("pristine");
+    let path = old_database(&dir, &["PRAGMA user_version = 0;"]);
+    assert!(path.metadata().unwrap().len() > 0);
+    make_healthy(&dir);
+    make_healthy(&dir);
+    let original = only_backup(&dir);
+    assert_eq!(version(&original), 0);
+    let mut objects = original.prepare("SELECT 1 FROM sqlite_schema").unwrap();
+    assert!(!objects.exists([]).unwrap());
+    let live = db::connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(version(&live), 2);
+    assert_eq!(velody_queue::store::counters(&live).unwrap().order_no, 0);
+}
+
+#[test]
+fn schema_one_keeps_metadata_and_seeds_only_missing_counters() {
+    let dir = fresh_dir("schema-one");
+    let path = dir.join("queue.db");
+    // Keep the schema and values in the WAL, ahead of the main file header.
+    let writer = wal_writer(&path);
+    writer.execute_batch(SCHEMA_ONE).unwrap();
+    writer
+        .execute_batch("INSERT INTO meta VALUES ('example', 'kept'), ('order_no', '7');")
+        .unwrap();
+    drop(writer);
+    assert_eq!(&std::fs::read(&path).unwrap()[60..64], &0_i32.to_be_bytes());
+    make_healthy(&dir);
+    make_healthy(&dir);
+    let original = only_backup(&dir);
+    assert_eq!(version(&original), 1);
+    let tables: String = original
+        .query_row(
+            "SELECT group_concat(name) FROM sqlite_schema WHERE type = 'table'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, "meta");
+    let metadata = |conn: &Connection| {
+        conn.query_row(
+            "SELECT group_concat(key || '=' || value ORDER BY key) FROM meta WHERE key != 'boot_id'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(metadata(&original), "example=kept,order_no=7");
+    assert!(
+        !original
+            .prepare("SELECT 1 FROM meta WHERE key = 'boot_id'")
+            .unwrap()
+            .exists([])
+            .unwrap()
+    );
+    let live = db::connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(version(&live), 2);
+    assert_eq!(metadata(&live), "example=kept,gap_seq=0,order_no=7");
+}
+
+#[test]
+fn failed_publication_leaves_schema_one_byte_identical() {
+    let dir = fresh_dir("blocked-copy");
+    let path = old_database(&dir, &[SCHEMA_ONE]);
+    let before = std::fs::read(&path).unwrap();
+    let blocked = dir.join("not-a-directory");
+    std::fs::File::create(&blocked).unwrap();
+    assert!(matches!(
+        open_database(&path, &blocked),
+        Err(db::DbError::CopyRefused(_))
+    ));
+    assert!(std::fs::read(&path).unwrap() == before);
+    assert!(!dir.join("queue.db-wal").exists());
+    make_healthy(&dir);
+    assert_eq!(version(&only_backup(&dir)), 1);
+}
+
+#[test]
+fn foreign_schema_zero_and_malformed_schema_one_are_not_copied_or_changed() {
+    for (schema, fault) in [
+        ("PRAGMA user_version = 0;", "CREATE TABLE old (id INTEGER);"),
+        (
+            "PRAGMA user_version = 1;",
+            "CREATE TABLE meta (key, value);",
+        ),
+        (
+            "PRAGMA user_version = 1;",
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL CHECK(value <> '0'));",
+        ),
+        (
+            "PRAGMA user_version = 1;",
+            "CREATE TABLE meta (value TEXT NOT NULL, key TEXT PRIMARY KEY);",
+        ),
+        (SCHEMA_ONE, "CREATE TABLE other (data TEXT);"),
+        (SCHEMA_ONE, "INSERT INTO meta VALUES ('order_no', 'wrong');"),
+        (SCHEMA_ONE, "INSERT INTO meta VALUES ('gap_seq', '-1');"),
+        (
+            SCHEMA_ONE,
+            "INSERT INTO meta VALUES ('order_no', '9223372036854775807');",
+        ),
+    ] {
+        let dir = fresh_dir("unsupported");
+        let path = old_database(&dir, &[schema, fault]);
+        let before = std::fs::read(&path).unwrap();
+        let backups = dir.join("backups");
+        assert!(
+            matches!(
+                open_database(&path, &backups),
+                Ok(Database::Degraded {
+                    reason: DegradedReason::DatabaseCorrupt,
+                    ..
+                })
+            ),
+            "{fault}"
+        );
+        assert!(std::fs::read(&path).unwrap() == before, "{fault}");
+        assert!(backups.read_dir().unwrap().next().is_none(), "{fault}");
+    }
+}
+
+#[test]
+fn a_future_version_in_the_wal_is_refused_without_checkpointing() {
+    let dir = fresh_dir("future-wal");
+    let path = make_healthy(&dir);
+    let writer = wal_writer(&path);
+    writer.execute_batch("PRAGMA user_version = 3;").unwrap();
+    drop(writer);
+    let wal = dir.join("queue.db-wal");
+    let committed = std::fs::read(&wal).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    assert_eq!(&before[60..64], &2_i32.to_be_bytes());
+    let backups = dir.join("backups");
+    let error = open_database(&path, &backups).err().expect("newer WAL");
+    assert_eq!(error.exit_code(), 3);
+    assert!(std::fs::read(&path).unwrap() == before);
+    assert!(std::fs::read(wal).unwrap() == committed);
+    assert!(backups.read_dir().unwrap().next().is_none());
 }
 
 #[test]
@@ -102,6 +282,29 @@ fn recovery_reopens_only_a_nonempty_database() {
 }
 
 #[test]
+fn restore_refuses_half_own_settings_like_the_service() {
+    use std::process::Command;
+    let dir = TestDir::new("velody-queue-restore-half");
+    let home = dir.join("home");
+    let queue = home.join(".local/share/velody/queue");
+    std::fs::create_dir_all(queue.join("backups")).unwrap();
+    velody_queue::sys::write_file(
+        queue.join("backups/queue-20261220-090000.db"),
+        b"not a database\n",
+    )
+    .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_velody-queue"));
+    cmd.args(["restore", "backups/queue-20261220-090000.db"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("VELODY_QUEUE_UNIT_PREFIX", "vqt-other")
+        .env("PATH", "/usr/bin:/bin");
+    let status = velody_queue::sys::status(&mut cmd).unwrap();
+    assert_eq!(status.code(), Some(2));
+    assert!(!queue.join("queue.lock").exists());
+}
+
+#[test]
 fn a_database_read_error_does_not_restart_as_disk_full() {
     use rusqlite::ffi;
     use velody_queue::store::Error;
@@ -116,7 +319,11 @@ fn a_database_read_error_does_not_restart_as_disk_full() {
 fn hot_rollback_journal_is_rolled_back_and_the_start_is_healthy() {
     let dir = fresh_dir("hot-journal");
     let live = dir.join("live.db");
-    let conn = velody_queue::db::open(&live).expect("source connection");
+    let Database::Ready(conn) =
+        open_database(&live, &dir.join("backups")).expect("source connection")
+    else {
+        panic!("the source database is degraded");
+    };
     conn.execute_batch("PRAGMA journal_mode = DELETE; PRAGMA cache_size = 2;")
         .expect("rollback journal, small page cache");
     conn.execute_batch(
@@ -164,4 +371,98 @@ fn hot_rollback_journal_is_rolled_back_and_the_start_is_healthy() {
         ),
         "the start after the rollback"
     );
+}
+
+/// A queue home of its own whose healthy file is also its only backup.
+fn restore_home(tag: &str) -> (TestDir, PathBuf) {
+    let dir = fresh_dir(tag);
+    make_healthy(&dir);
+    let backup = dir.join("backups/copy.db");
+    std::fs::copy(dir.join("queue.db"), &backup).expect("backup copy");
+    (dir, backup)
+}
+
+/// `velody-queue restore` answers from the backup alone: a refusal there comes
+/// before any unit is listed, so no manager is needed.
+fn restore_exit(dir: &Path) -> std::process::Output {
+    use std::process::Command;
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_velody-queue"));
+    cmd.args(["restore", "backups/copy.db"])
+        .env_clear()
+        .env("HOME", dir)
+        .env("VELODY_QUEUE_HOME", dir)
+        .env("VELODY_QUEUE_UNIT_PREFIX", "vqt-other")
+        .env("PATH", "/usr/bin:/bin");
+    velody_queue::sys::output(&mut cmd).expect("run restore")
+}
+
+fn restore_stderr(out: &std::process::Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn restore_names_a_newer_backup_before_reading_its_schema() {
+    let (dir, backup) = restore_home("restore-future");
+    let conn = db::connect_default(&backup).expect("open the copy");
+    conn.execute_batch(
+        "PRAGMA writable_schema = ON; UPDATE sqlite_schema SET sql = 'CREATE TABLE' WHERE name = 'meta'; PRAGMA user_version = 3;",
+    )
+    .expect("a newer schema this SQLite cannot parse");
+    drop(conn);
+    assert!(
+        db::connect_default(&backup)
+            .expect("reopen the copy")
+            .prepare("SELECT 1 FROM meta")
+            .is_err(),
+        "fixture: the schema cannot be parsed"
+    );
+    let before = std::fs::read(&backup).unwrap();
+    let out = restore_exit(&dir);
+    assert_eq!(out.status.code(), Some(3), "{}", restore_stderr(&out));
+    assert!(restore_stderr(&out).contains("schema 3 is newer"));
+    assert!(std::fs::read(&backup).unwrap() == before);
+    assert!(!dir.join("restore-in-progress").exists());
+}
+
+#[test]
+fn restore_refuses_a_backup_with_a_sidecar_that_holds_commits() {
+    let (dir, backup) = restore_home("restore-sidecar");
+    // The WAL alone holds order number 90; the main file still says 0.
+    let writer = db::open(&backup).expect("open the copy for writing");
+    writer
+        .set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .unwrap();
+    writer
+        .execute("UPDATE meta SET value = '90' WHERE key = 'order_no'", [])
+        .unwrap();
+    drop(writer);
+    let wal = PathBuf::from(format!("{}-wal", backup.display()));
+    assert!(
+        wal.metadata().unwrap().len() > 0,
+        "fixture: the WAL holds a commit"
+    );
+    velody_queue::sys::write_file(
+        PathBuf::from(format!("{}-journal", backup.display())),
+        b"hot journal",
+    )
+    .unwrap();
+    let before = std::fs::read(&backup).unwrap();
+    let committed = std::fs::read(&wal).unwrap();
+    let live = std::fs::read(dir.join("queue.db")).unwrap();
+    let out = restore_exit(&dir);
+    let stderr = restore_stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("copy.db-wal"), "{stderr}");
+    assert!(std::fs::read(&wal).unwrap() == committed);
+    std::fs::remove_file(&wal).unwrap();
+    let out = restore_exit(&dir);
+    let stderr = restore_stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("copy.db-journal"), "{stderr}");
+    assert!(std::fs::read(&backup).unwrap() == before);
+    assert!(std::fs::read(dir.join("queue.db")).unwrap() == live);
+    assert!(!dir.join("restore-in-progress").exists());
 }

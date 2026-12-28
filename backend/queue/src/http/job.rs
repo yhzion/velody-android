@@ -347,3 +347,53 @@ pub(super) fn post(app: &AppState, id: &str, action: Action, body: &[u8]) -> Rep
     };
     Ok(response)
 }
+
+#[cfg(test)]
+mod guard_records {
+    use super::*;
+
+    #[test]
+    fn only_regular_bounded_payloads_are_records() {
+        let dir = crate::test_support::TestDir::new("queue-payload");
+        let payload = dir.join("effect-1.json");
+        let link = dir.join("link");
+        let folder = dir.join("folder");
+        let pipe = dir.join("pipe");
+        let oversized = dir.join("oversized");
+        crate::sys::write_file(&payload, "{}").unwrap();
+        std::os::unix::fs::symlink(&payload, &link).unwrap();
+        fs::create_dir(&folder).unwrap();
+        let mut cmd = std::process::Command::new("mkfifo");
+        assert!(crate::sys::status(cmd.arg(&pipe)).unwrap().success());
+        fs::File::create(&oversized)
+            .unwrap()
+            .set_len((1 << 20) + 1)
+            .unwrap();
+
+        let mut wrong = Vec::new();
+        for (label, path, expected) in [
+            ("regular", payload, Some("{}")),
+            ("link", link, None),
+            ("directory", folder, None),
+            ("FIFO", pipe, None),
+            ("oversized", oversized, None),
+        ] {
+            match read_text(&path) {
+                Ok(text) if text.as_deref() == expected => {}
+                Ok(text) => wrong.push(format!(
+                    "{label}: unexpected record of length {:?}",
+                    text.as_ref().map(String::len)
+                )),
+                Err(failure) => wrong.push(format!(
+                    "{label}: HTTP {} {}",
+                    failure.status, failure.error
+                )),
+            }
+        }
+        assert_eq!(
+            wrong,
+            Vec::<String>::new(),
+            "unusable payloads are absent rather than errors"
+        );
+    }
+}

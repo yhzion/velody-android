@@ -123,9 +123,9 @@ pub fn watch(
             if stopping.load(Ordering::SeqCst) {
                 return;
             }
-            if reason != DegradedReason::DiskFull {
+            let Some(recheck) = reason.recheck() else {
                 continue;
-            }
+            };
             if let Err(e) = probe_both(home, &runtime, "probe-recovery") {
                 error!("still degraded (disk_full): a write does not take: {e}");
                 continue;
@@ -133,18 +133,21 @@ pub fn watch(
             if stopping.load(Ordering::SeqCst) {
                 return;
             }
-            match reopen_database(&db_path, &backups_dir) {
-                Ok(found) => {
+            match reopen_database(&db_path, &backups_dir, recheck) {
+                Ok(mut found) => {
                     let ready = matches!(found, Database::Ready(_));
                     if stopping.load(Ordering::SeqCst) {
                         return;
                     }
-                    if ready && let Err(e) = back() {
-                        error!(
-                            "still degraded (disk_full): the runtime socket cannot be laid: {e}"
-                        );
-                        continue;
-                    }
+                    let ready = if ready && let Err(e) = back() {
+                        let cause = format!("the runtime socket cannot be laid: {e}");
+                        error!("still degraded (disk_full): {cause}");
+                        // The schema was committed; subsequent retries must not recreate it.
+                        found.degrade(DegradedReason::DiskFull, &cause);
+                        false
+                    } else {
+                        ready
+                    };
                     let mut db = lock();
                     if stopping.load(Ordering::SeqCst) {
                         return;
@@ -226,5 +229,154 @@ mod tests {
         let file = home.join("file");
         crate::sys::write_file(&file, "").unwrap();
         assert!(probe_both(&home, &file, "probe-test").is_err());
+    }
+}
+
+#[cfg(test)]
+mod guard_storage {
+    use std::io::Write;
+
+    use super::*;
+
+    /// Run the watch over a degraded database of a healthy folder until `finished` sees
+    /// the state it waits for (three seconds at most), stop it, and say what is left.
+    fn watch_fixture(
+        home: &Path,
+        runtime: &Path,
+        finished: impl Fn(&Database) -> bool,
+    ) -> Option<DegradedReason> {
+        let database = Arc::new(Mutex::new(Database::Degraded {
+            reason: DegradedReason::DiskFull,
+            cause: "a write of the test failed".into(),
+        }));
+        let stopping = Arc::new(AtomicBool::new(false));
+        let worker = watch(
+            Arc::clone(&database),
+            home.join("queue.db"),
+            home.join("backups"),
+            runtime.to_owned(),
+            Duration::from_millis(5),
+            Arc::clone(&stopping),
+            || Ok(()),
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now()
+            .checked_add(Duration::from_secs(3))
+            .unwrap();
+        while !worker.is_finished() && std::time::Instant::now() < deadline {
+            let done = finished(&database.lock().unwrap());
+            if done {
+                break;
+            }
+            crate::sys::sleep(Duration::from_millis(2));
+        }
+        stopping.store(true, Ordering::SeqCst);
+        worker.thread().unpark();
+        worker.join().unwrap();
+        match &*database.lock().unwrap() {
+            Database::Ready(_) => None,
+            Database::Degraded { reason, .. } => Some(*reason),
+        }
+    }
+
+    #[test]
+    fn recovery_does_not_share_settling_probe_names() {
+        let home = helpers::test_folder("probe-distinct");
+        let runtime = helpers::test_folder("probe-distinct-run");
+        let storage = crate::db::prepare_storage(&home).unwrap();
+        drop(crate::db::open_database(&storage.db_path, &storage.backups_dir).unwrap());
+        // Both names of the settle's probe, held as if it paused between its write
+        // and its sync.
+        let names = [home.join("probe-settle"), runtime.join("probe-settle")];
+        let outcome = {
+            let files = names.each_ref().map(|path| {
+                let mut file = helpers::create_private(path).unwrap();
+                file.write_all(b"in flight").unwrap();
+                file
+            });
+            let reason = watch_fixture(&home, &runtime, |db| matches!(db, Database::Ready(_)));
+            let kept = names
+                .each_ref()
+                .map(|path| fs::read(path).is_ok_and(|b| b == b"in flight"));
+            (reason, kept, files)
+        };
+        assert_eq!(
+            (outcome.0, outcome.1),
+            (None, [true, true]),
+            "recovery must leave the settling probes alone"
+        );
+    }
+
+    #[test]
+    fn shutdown_during_recovery_never_publishes_ready() {
+        let home = helpers::test_folder("stop-recovery");
+        let runtime = helpers::test_folder("stop-recovery-run");
+        let storage = crate::db::prepare_storage(&home).unwrap();
+        drop(crate::db::open_database(&storage.db_path, &storage.backups_dir).unwrap());
+        let stopping = Arc::new(AtomicBool::new(false));
+        let database = Arc::new(Mutex::new(Database::Degraded {
+            reason: DegradedReason::DiskFull,
+            cause: "a write of the test failed".into(),
+        }));
+        let (signalled, observed) = std::sync::mpsc::sync_channel(1);
+        let worker = watch(
+            Arc::clone(&database),
+            storage.db_path.clone(),
+            storage.backups_dir.clone(),
+            runtime.to_path_buf(),
+            Duration::from_millis(5),
+            Arc::clone(&stopping),
+            move || {
+                // The socket is back and the database lies open for publishing: the
+                // service is told to stop right here.
+                stopping.store(true, Ordering::SeqCst);
+                signalled.try_send(()).unwrap();
+                Ok(())
+            },
+        )
+        .unwrap();
+        let callback_ran = observed.recv_timeout(Duration::from_secs(3)).is_ok();
+        worker.thread().unpark();
+        worker.join().unwrap();
+        let left = match &*database.lock().unwrap() {
+            Database::Ready(_) => None,
+            Database::Degraded { reason, .. } => Some(*reason),
+        };
+        assert_eq!(
+            (callback_ran, left),
+            (true, Some(DegradedReason::DiskFull)),
+            "shutdown must win over publishing a recovered database"
+        );
+    }
+
+    #[test]
+    fn disk_full_recovery_never_initializes_lost_storage() {
+        // Absent and empty: a lost database stays refused, however often the disk is back.
+        let actual = [false, true].map(|empty| {
+            let home = helpers::test_folder("lost-recovery");
+            let runtime = helpers::test_folder("lost-recovery-run");
+            let storage = crate::db::prepare_storage(&home).unwrap();
+            if empty {
+                crate::sys::write_file(&storage.db_path, b"").unwrap();
+            }
+            let reason = watch_fixture(&home, &runtime, |db| {
+                matches!(
+                    db,
+                    Database::Ready(_)
+                        | Database::Degraded {
+                            reason: DegradedReason::DatabaseCorrupt,
+                            ..
+                        }
+                )
+            });
+            let size = storage.db_path.metadata().ok().map(|md| md.len());
+            (reason, size)
+        });
+        let corrupt = Some(DegradedReason::DatabaseCorrupt);
+        assert_eq!(
+            actual,
+            [(corrupt, None), (corrupt, Some(0))],
+            "disk-full recovery must not replace lost storage with an empty queue"
+        );
     }
 }

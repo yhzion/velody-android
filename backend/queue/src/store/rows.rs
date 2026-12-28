@@ -228,6 +228,25 @@ pub(super) fn write(
     Ok(wrote)
 }
 
+/// Section 2, late evidence: of what the rule filled, only an attempt whose committed
+/// outcome stands is written, as it now reads; the job, the slot, the effects and the news
+/// are not touched. True when anything was written.
+pub(super) fn write_evidence(
+    conn: &Connection,
+    before: &Facts,
+    after: &Facts,
+) -> Result<bool, Error> {
+    let id = &before.job.id;
+    let mut wrote = false;
+    for (was, now) in before.attempts.iter().zip(&after.attempts) {
+        if was.outcome == now.outcome && was != now {
+            write_attempt(conn, id, now)?;
+            wrote = true;
+        }
+    }
+    Ok(wrote)
+}
+
 /// The writer of `jobs`: a new row, or the changed one at `version + 1`, only over the row
 /// that was read. News for a new job, a new state and a merge; unspoken for a replaced job.
 pub(super) fn write_job(

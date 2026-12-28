@@ -93,24 +93,47 @@ impl<T> At<T> for std::io::Result<T> {
 pub enum DegradedReason {
     DatabaseCorrupt,
     DiskFull,
+    /// A full disk prevented initialization of a queue that did not yet exist.
+    DiskFullBeforeInitialization,
 }
 
 impl DegradedReason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::DatabaseCorrupt => "database_corrupt",
-            Self::DiskFull => "disk_full",
+            Self::DiskFull | Self::DiskFullBeforeInitialization => "disk_full",
         }
     }
 
     pub(crate) fn advice(self) -> &'static str {
         match self {
-            Self::DiskFull => "free space on the filesystem; the service tries again by itself",
+            Self::DiskFull | Self::DiskFullBeforeInitialization => {
+                "free space on the filesystem; the service tries again by itself"
+            }
             Self::DatabaseCorrupt => {
                 "the service does not retry; stop it and restore a backup (design 10, Restore and going back)"
             }
         }
     }
+
+    pub(crate) fn recheck(self) -> Option<Recheck> {
+        match self {
+            Self::DatabaseCorrupt => None,
+            Self::DiskFull => Some(Recheck::Existing),
+            Self::DiskFullBeforeInitialization => Some(Recheck::Initialize),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Recheck {
+    Existing,
+    Initialize,
+}
+
+enum Opening {
+    Startup,
+    Recheck(Recheck),
 }
 
 pub enum Database {
@@ -171,15 +194,19 @@ pub fn fault(err: &SqlError) -> Fault {
 
 /// The one place an opening error is sorted: a full disk or a corrupt database keeps the
 /// service up, degraded; anything else ends the start.
-fn degrade(db_path: &Path, err: DbError) -> Result<Database, DbError> {
+fn degrade(db_path: &Path, err: DbError, recheck: Recheck) -> Result<Database, DbError> {
     use rusqlite::ErrorCode::{CannotOpen, ReadOnly};
+    let disk_full = match recheck {
+        Recheck::Existing => DegradedReason::DiskFull,
+        Recheck::Initialize => DegradedReason::DiskFullBeforeInitialization,
+    };
     let reason = match &err {
         DbError::Corrupt(_) | DbError::Store(store::Error::Corrupt(_)) => {
             DegradedReason::DatabaseCorrupt
         }
-        DbError::Store(store::Error::DiskFull) => DegradedReason::DiskFull,
+        DbError::Store(store::Error::DiskFull) => disk_full,
         DbError::Sqlite(sql) | DbError::Store(store::Error::Sqlite(sql)) => match fault(sql) {
-            Fault::DiskFull => DegradedReason::DiskFull,
+            Fault::DiskFull => disk_full,
             Fault::Corrupt => DegradedReason::DatabaseCorrupt,
             // SQLite retries a failed WAL/SHM create read-only and can lose ENOSPC.
             // Only an ENOSPC write in the same directory distinguishes it from rights.
@@ -191,11 +218,11 @@ fn degrade(db_path: &Path, err: DbError) -> Result<Database, DbError> {
                     )
                     .is_err_and(|e| e.raw_os_error() == Some(ENOSPC)) =>
             {
-                DegradedReason::DiskFull
+                disk_full
             }
             Fault::Busy | Fault::Other => return Err(err),
         },
-        DbError::Io(_, err) if err.raw_os_error() == Some(ENOSPC) => DegradedReason::DiskFull,
+        DbError::Io(_, err) if err.raw_os_error() == Some(ENOSPC) => disk_full,
         DbError::Io(..)
         | DbError::FutureSchema(..)
         | DbError::Locked
@@ -212,39 +239,90 @@ fn degrade(db_path: &Path, err: DbError) -> Result<Database, DbError> {
 }
 
 pub fn open_database(db_path: &Path, backups_dir: &Path) -> Result<Database, DbError> {
-    open_database_inner(db_path, backups_dir, true)
+    open_database_inner(db_path, backups_dir, Opening::Startup, connect_queue)
 }
 
-pub(crate) fn reopen_database(db_path: &Path, backups_dir: &Path) -> Result<Database, DbError> {
-    open_database_inner(db_path, backups_dir, false)
+pub(crate) fn reopen_database(
+    db_path: &Path,
+    backups_dir: &Path,
+    recheck: Recheck,
+) -> Result<Database, DbError> {
+    open_database_inner(
+        db_path,
+        backups_dir,
+        Opening::Recheck(recheck),
+        connect_queue,
+    )
 }
 
 fn open_database_inner(
     db_path: &Path,
     backups_dir: &Path,
-    create: bool,
+    opening: Opening,
+    connect: impl FnOnce(&Path) -> Result<Connection, DbError>,
 ) -> Result<Database, DbError> {
-    open_inner(db_path, backups_dir, create)
-        .map(Database::Ready)
-        .or_else(|err| degrade(db_path, err))
+    let files = match check_database_files(db_path) {
+        Ok(files) => files,
+        Err(err) => {
+            let recheck = match opening {
+                Opening::Startup => Recheck::Existing,
+                Opening::Recheck(recheck) => recheck,
+            };
+            return degrade(db_path, err, recheck);
+        }
+    };
+    // Only grant initialization on recheck if we found no database before writing.
+    let recheck = if files.len == 0 && !matches!(opening, Opening::Recheck(Recheck::Existing)) {
+        Recheck::Initialize
+    } else {
+        Recheck::Existing
+    };
+    match open_inner(db_path, backups_dir, opening, files, connect) {
+        Ok(conn) => match write_boot_id(&conn) {
+            Ok(()) => Ok(Database::Ready(conn)),
+            Err(err) => {
+                // The schema is already committed, even though this opening failed.
+                drop(conn);
+                degrade(db_path, err, Recheck::Existing)
+            }
+        },
+        Err(err) => degrade(db_path, err, recheck),
+    }
+}
+
+fn connect_queue(db_path: &Path) -> Result<Connection, DbError> {
+    Ok(connect(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?)
 }
 
 /// Open the database with one connection. The first 100 bytes of the file are looked at
 /// before anything is opened. Then the connection, read-write, looks at it with the
 /// checkpoint on close off, so giving up writes nothing; a `-journal` or `-wal` a sudden
-/// end left is rolled back by SQLite. Good: checkpoint back, backup, pragmas, then
-/// migration and `boot_id` on this connection.
-fn open_inner(db_path: &Path, backups_dir: &Path, create: bool) -> Result<Connection, DbError> {
-    let len = check_database_files(db_path)?;
-    if len == 0 && !create {
-        return Err(DbError::Corrupt(format!(
-            "{db_path:?} is missing or empty on recovery"
-        )));
+/// end left is recovered by SQLite. Validate and back up an older file before enabling
+/// checkpoints, changing journal mode, migrating and writing `boot_id`.
+fn open_inner(
+    db_path: &Path,
+    backups_dir: &Path,
+    opening: Opening,
+    files: DatabaseFiles,
+    connect: impl FnOnce(&Path) -> Result<Connection, DbError>,
+) -> Result<Connection, DbError> {
+    let len = files.len;
+    if len == 0 {
+        // SQLite can discard these files when there is no main database to recover.
+        if let Some(sidecar) = files.recovery_sidecar {
+            return Err(DbError::Corrupt(format!(
+                "{db_path:?} is missing or empty with a nonempty {sidecar} sidecar"
+            )));
+        }
+        if matches!(opening, Opening::Recheck(Recheck::Existing)) {
+            return Err(DbError::Corrupt(format!(
+                "{db_path:?} is missing or empty on recovery"
+            )));
+        }
     }
     for path in DATABASE_FILES.map(|suffix| beside(db_path, suffix)) {
         correct_mode(&path)?;
     }
-    let mut version = 0;
     if len > 0 {
         // The first 100 bytes of the file, read before anything is opened: too short, or
         // without the magic, is `Corrupt`; a `user_version` above ours is `FutureSchema`.
@@ -254,7 +332,7 @@ fn open_inner(db_path: &Path, backups_dir: &Path, create: bool) -> Result<Connec
             return Err(DbError::Corrupt(format!("{db_path:?} is not a database")));
         }
         let bytes = [head[60], head[61], head[62], head[63]];
-        version = i64::from(i32::from_be_bytes(bytes));
+        let version = i64::from(i32::from_be_bytes(bytes));
         if version > SCHEMA_VERSION {
             return Err(DbError::FutureSchema(version, SCHEMA_VERSION));
         }
@@ -262,17 +340,17 @@ fn open_inner(db_path: &Path, backups_dir: &Path, create: bool) -> Result<Connec
         // The file is made here, empty and 0600: SQLite never makes it with another mode.
         drop(open_private(db_path, true)?);
     }
-    let mut conn = crate::db::connect(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let mut conn = connect(db_path)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
-    conn.execute_batch("PRAGMA secure_delete = ON;")?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-    if len > 0 {
-        version = one(&conn, "PRAGMA user_version")?;
-        if version > SCHEMA_VERSION {
-            return Err(DbError::FutureSchema(version, SCHEMA_VERSION));
-        }
+    conn.execute_batch("PRAGMA secure_delete = ON;")?;
+    let version = if len > 0 {
+        // SQLite sees the committed version in the WAL even if the header is older.
+        let version = schema_version(&conn)?;
         // The file can have been truncated since we read its header.
-        if !create && one::<i64>(&conn, "PRAGMA page_count")? == 0 {
+        if matches!(opening, Opening::Recheck(Recheck::Existing))
+            && one::<i64>(&conn, "PRAGMA page_count")? == 0
+        {
             return Err(DbError::Corrupt(format!(
                 "{db_path:?} became empty on recovery"
             )));
@@ -283,16 +361,23 @@ fn open_inner(db_path: &Path, backups_dir: &Path, create: bool) -> Result<Connec
         }
         // 4.6: everything of our own is read here, before anything is written.
         store::check(&conn, version)?;
-    }
+        if version < SCHEMA_VERSION {
+            match opening {
+                Opening::Startup => crate::backup::pre_migration(&conn, backups_dir)?,
+                Opening::Recheck(_) => {
+                    crate::backup::pre_migration_without_pruning(&conn, backups_dir)?;
+                }
+            }
+        }
+        version
+    } else {
+        0
+    };
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
-    if len > 0 && version < SCHEMA_VERSION {
-        backup_before_migration(&conn, backups_dir)?;
-    }
     apply_pragmas(&conn)?;
     if version < SCHEMA_VERSION {
         migrate(&mut conn)?;
     }
-    write_boot_id(&conn)?;
     Ok(conn)
 }
 
@@ -361,29 +446,37 @@ fn one<T: rusqlite::types::FromSql>(conn: &Connection, sql: &str) -> Result<T, D
     Ok(conn.query_row(sql, [], |row| row.get(0))?)
 }
 
-/// The migrations, each one transaction of its statements and `PRAGMA user_version`
-/// (design 10): 1 makes `meta`, 2 makes the seven tables of section 10, the
-/// `jobs_terminal` trigger of section 2, and seeds `order_no` and `gap_seq` where they
-/// are absent. Rows a version 1 file holds in `meta` are kept.
+fn schema_version(conn: &Connection) -> Result<i64, DbError> {
+    let version = one(conn, "PRAGMA user_version")?;
+    if version > SCHEMA_VERSION {
+        return Err(DbError::FutureSchema(version, SCHEMA_VERSION));
+    }
+    if version < 0 {
+        return Err(DbError::Corrupt(format!("unsupported schema {version}")));
+    }
+    Ok(version)
+}
+
+/// A new or empty database gets `meta` as well. Keep an existing schema 1's rows;
+/// the new tables, missing counters and version commit together (design 10).
 pub(crate) fn migrate(conn: &mut Connection) -> Result<(), DbError> {
-    let version = one::<i64>(conn, "PRAGMA user_version")?;
-    if version < 1 {
-        let tx = conn.transaction()?;
-        tx.execute_batch(
-            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             PRAGMA user_version = 1;",
-        )?;
-        tx.commit()?;
+    let version = schema_version(conn)?;
+    if version == SCHEMA_VERSION {
+        return Ok(());
     }
-    if version < 2 {
-        let tx = conn.transaction()?;
-        tx.execute_batch(SCHEMA_2)?;
-        tx.commit()?;
+    let tx = conn.transaction()?;
+    if version == 0 {
+        tx.execute_batch(SCHEMA_1)?;
     }
+    tx.execute_batch(SCHEMA_2)?;
+    tx.commit()?;
     Ok(())
 }
 
-/// Migration 2: the tables of section 10 verbatim, `meta` made by migration 1.
+/// The original declaration, also used to recognize a schema 1 file.
+pub(crate) const SCHEMA_1: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)";
+
+/// Migration 2: the tables of section 10 other than `meta`.
 const SCHEMA_2: &str = "
 CREATE TABLE jobs (id TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, order_no INTEGER NOT NULL, kind TEXT NOT NULL, strict INTEGER NOT NULL,
   request TEXT NOT NULL, title TEXT NOT NULL, device TEXT NOT NULL, gpu INTEGER, match_key TEXT NOT NULL, replaces TEXT NOT NULL,
@@ -426,12 +519,6 @@ fn write_boot_id(conn: &Connection) -> Result<(), DbError> {
     Ok(())
 }
 
-/// The backup before a migration: `VACUUM INTO` a private `.part`, synced, then renamed to
-/// a name that is free and the folder synced. A leftover `.part` is discarded first.
-fn backup_before_migration(conn: &Connection, backups_dir: &Path) -> Result<(), DbError> {
-    crate::backup::pre_migration(conn, backups_dir)
-}
-
 impl Database {
     /// 4.6: a ready database is given up; true when it was. The connection is closed
     /// without a checkpoint, so giving up writes nothing.
@@ -443,7 +530,10 @@ impl Database {
             tracing::warn!("the database could not be told to close without checkpoint: {error}");
         }
         *self = Database::Degraded {
-            reason,
+            reason: match reason {
+                DegradedReason::DiskFullBeforeInitialization => DegradedReason::DiskFull,
+                DegradedReason::DatabaseCorrupt | DegradedReason::DiskFull => reason,
+            },
             cause: cause.to_owned(),
         };
         true
@@ -467,20 +557,30 @@ fn storage_entry(
     }
 }
 
+struct DatabaseFiles {
+    len: u64,
+    recovery_sidecar: Option<&'static str>,
+}
+
 /// Recovery reopens the database without repeating storage preparation. Check all
 /// sidecars before changing any mode or letting SQLite recover a hot journal.
-fn check_database_files(db_path: &Path) -> Result<u64, DbError> {
+fn check_database_files(db_path: &Path) -> Result<DatabaseFiles, DbError> {
     if let Some(parent) = db_path.parent() {
         storage_entry(parent, fs::Metadata::is_dir)?;
     }
-    let mut len = 0;
+    let mut files = DatabaseFiles {
+        len: 0,
+        recovery_sidecar: None,
+    };
     for suffix in DATABASE_FILES {
         let entry = storage_entry(&beside(db_path, suffix), fs::Metadata::is_file)?;
         if suffix.is_empty() {
-            len = entry.map_or(0, |md| md.len());
+            files.len = entry.map_or(0, |md| md.len());
+        } else if matches!(suffix, "-wal" | "-journal") && entry.is_some_and(|md| md.len() > 0) {
+            files.recovery_sidecar = Some(suffix);
         }
     }
-    Ok(len)
+    Ok(files)
 }
 
 /// Make the folder, 0700 whether it is new or was broader.
@@ -534,4 +634,199 @@ fn beside(db_path: &Path, suffix: &str) -> PathBuf {
     let mut text = db_path.as_os_str().to_owned();
     text.push(suffix);
     text.into()
+}
+
+#[test]
+fn a_failed_counter_seed_rolls_back_the_whole_migration() {
+    let mut conn = connect_default(":memory:").unwrap();
+    conn.execute_batch(SCHEMA_1).unwrap();
+    conn.execute_batch(
+        "PRAGMA user_version = 1;
+         CREATE TEMP TRIGGER block_gap BEFORE INSERT ON meta WHEN NEW.key = 'gap_seq'
+         BEGIN SELECT RAISE(ABORT, 'no gap'); END;",
+    )
+    .unwrap();
+    let error = migrate(&mut conn).unwrap_err();
+    assert!(error.to_string().contains("no gap"), "{error}");
+    assert_eq!(schema_version(&conn).unwrap(), 1);
+    assert_eq!(one::<i64>(&conn, "SELECT count(*) FROM meta").unwrap(), 0);
+    store::check(&conn, 1).unwrap();
+    conn.execute_batch("DROP TRIGGER block_gap").unwrap();
+    migrate(&mut conn).unwrap();
+    assert_eq!(schema_version(&conn).unwrap(), 2);
+    store::check(&conn, 2).unwrap();
+}
+
+#[cfg(test)]
+mod guard_storage {
+    use super::*;
+
+    #[test]
+    fn opening_distinguishes_unreadable_pages_from_full_writes() {
+        use rusqlite::ffi;
+
+        let cases = [
+            ffi::SQLITE_IOERR_READ,
+            ffi::SQLITE_IOERR_SHORT_READ,
+            ffi::SQLITE_IOERR_IN_PAGE,
+            ffi::SQLITE_IOERR_WRITE,
+            ffi::SQLITE_IOERR,
+            ffi::SQLITE_FULL,
+        ];
+        let reasons = cases.map(|code| {
+            let error = DbError::Sqlite(SqlError::SqliteFailure(ffi::Error::new(code), None));
+            match degrade(Path::new("queue.db"), error, Recheck::Existing) {
+                Ok(Database::Degraded { reason, .. }) => Some(reason),
+                Ok(Database::Ready(_)) | Err(_) => None,
+            }
+        });
+        use DegradedReason::{DatabaseCorrupt, DiskFull};
+        assert_eq!(
+            reasons,
+            [
+                DatabaseCorrupt,
+                DatabaseCorrupt,
+                DatabaseCorrupt,
+                DiskFull,
+                DiskFull,
+                DiskFull,
+            ]
+            .map(Some),
+            "unreadable pages must not take the disk_full recovery path"
+        );
+    }
+}
+
+#[test]
+fn an_empty_or_missing_database_preserves_recovery_sidecars() {
+    for empty in [false, true] {
+        for suffix in ["-wal", "-journal"] {
+            let home = crate::helpers::test_folder("orphan-sidecar");
+            let storage = prepare_storage(&home).unwrap();
+            if empty {
+                crate::sys::write_file(&storage.db_path, "").unwrap();
+            }
+            let sidecar = beside(&storage.db_path, suffix);
+            let shm = beside(&storage.db_path, "-shm");
+            crate::sys::write_file(&sidecar, "recovery bytes").unwrap();
+            crate::sys::write_file(&shm, "index bytes").unwrap();
+
+            assert!(matches!(
+                open_database(&storage.db_path, &storage.backups_dir).unwrap(),
+                Database::Degraded {
+                    reason: DegradedReason::DatabaseCorrupt,
+                    ..
+                }
+            ));
+            assert_eq!(fs::read(&sidecar).unwrap(), b"recovery bytes");
+            assert_eq!(fs::read(&shm).unwrap(), b"index bytes");
+            if empty {
+                assert_eq!(fs::read(&storage.db_path).unwrap(), b"");
+            } else {
+                assert!(!storage.db_path.exists());
+            }
+            fs::remove_file(shm).unwrap();
+            fs::remove_file(sidecar).unwrap();
+            assert!(matches!(
+                open_database(&storage.db_path, &storage.backups_dir).unwrap(),
+                Database::Ready(_)
+            ));
+        }
+    }
+}
+
+#[test]
+fn recovery_migration_keeps_published_backups() {
+    let home = crate::helpers::test_folder("recovery-migration");
+    let storage = prepare_storage(&home).unwrap();
+    let old = connect_default(&storage.db_path).unwrap();
+    old.execute_batch(SCHEMA_1).unwrap();
+    old.execute_batch("PRAGMA user_version = 1;").unwrap();
+    drop(old);
+    let copies: Vec<_> = (1..=8)
+        .map(|day| {
+            storage
+                .backups_dir
+                .join(format!("queue-2026010{day}-000000.db"))
+        })
+        .collect();
+    for path in &copies {
+        fs::copy(&storage.db_path, path).unwrap();
+    }
+
+    let mut database =
+        reopen_database(&storage.db_path, &storage.backups_dir, Recheck::Existing).unwrap();
+    assert_eq!(
+        schema_version(database.ready().unwrap()).unwrap(),
+        SCHEMA_VERSION
+    );
+    let migration = fs::read_dir(&storage.backups_dir)
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|entry| {
+            entry
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(b"pre-migration-")
+        })
+        .unwrap();
+    let backup = connect(migration.path(), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(schema_version(&backup).unwrap(), 1);
+    assert!(copies.iter().all(|path| path.is_file()));
+}
+
+#[test]
+fn a_full_disk_before_initialization_recovers_on_recheck() {
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    let home = crate::helpers::test_folder("first-start-full");
+    let storage = prepare_storage(&home).unwrap();
+    let database = open_database_inner(
+        &storage.db_path,
+        &storage.backups_dir,
+        Opening::Startup,
+        |path| {
+            let mut conn = connect_queue(path)?;
+            // Force a failed first write without committing a page or relying on a full filesystem.
+            conn.execute_batch("PRAGMA max_page_count = 1;")?;
+            migrate(&mut conn)?;
+            Ok(conn)
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        database,
+        Database::Degraded {
+            reason: DegradedReason::DiskFullBeforeInitialization,
+            ..
+        }
+    ));
+    assert_eq!(fs::metadata(&storage.db_path).unwrap().len(), 0);
+
+    let database = Arc::new(Mutex::new(database));
+    let _watch = crate::test_watch::WatchStop::start(Arc::default(), |stopping, back| {
+        degraded::watch(
+            Arc::clone(&database),
+            storage.db_path.clone(),
+            storage.backups_dir.clone(),
+            home.join("run"),
+            Duration::from_millis(10),
+            stopping,
+            back,
+        )
+        .unwrap()
+    });
+    let deadline = Instant::now().checked_add(Duration::from_secs(2)).unwrap();
+    while Instant::now() < deadline {
+        let ready = database.lock().unwrap().ready().is_some();
+        if ready {
+            break;
+        }
+        crate::sys::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        schema_version(database.lock().unwrap().ready().unwrap()).unwrap(),
+        SCHEMA_VERSION
+    );
 }

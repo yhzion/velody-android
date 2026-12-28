@@ -533,4 +533,57 @@ mod tests {
             assert!(refused.is_err(), "{kind}");
         }
     }
+
+    #[test]
+    fn every_attempt_directory_refuses_links_without_changing_the_target() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let mut wrong = Vec::new();
+        for name in ["work", "work/q", "work/q/a1"] {
+            let home = helpers::test_folder("linked-attempt");
+            let link = home.join(name);
+            let outside = helpers::test_folder("outside-attempt");
+            fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            symlink(&outside, link).unwrap();
+            let refused = make_folders(&home, "q", 1).is_err();
+            let mode = fs::metadata(&outside).unwrap().permissions().mode() & 0o777;
+            let empty = fs::read_dir(&outside).unwrap().next().is_none();
+            if !refused || mode != 0o755 || !empty {
+                wrong.push(format!(
+                    "{name}: refused={refused}, mode={mode:o}, empty={empty}"
+                ));
+            }
+        }
+        assert_eq!(
+            wrong,
+            Vec::<String>::new(),
+            "attempt directories do not follow links"
+        );
+    }
+
+    #[test]
+    fn every_existing_attempt_directory_is_made_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = helpers::test_folder("attempt-modes");
+        let names = ["work", "work/q", "work/q/a1"];
+        fs::create_dir_all(home.join("work/q/a1")).unwrap();
+        for name in names {
+            fs::set_permissions(home.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        make_folders(&home, "q", 1).unwrap();
+        let mut wrong = Vec::new();
+        for name in names {
+            let mode = fs::metadata(home.join(name)).unwrap().permissions().mode() & 0o777;
+            if mode != 0o700 {
+                wrong.push(format!("{name}: {mode:o}"));
+            }
+        }
+        assert_eq!(
+            wrong,
+            Vec::<String>::new(),
+            "attempt directories must be private"
+        );
+    }
 }

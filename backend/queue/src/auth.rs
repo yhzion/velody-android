@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
@@ -106,14 +105,25 @@ impl NonceCache {
         }
     }
 
-    /// Admit a decoded nonce valid until `valid_until`; false on reuse within
-    /// the window or when the cache is full of unexpired entries.
-    pub fn admit(&mut self, nonce: [u8; 16], valid_until: i64, now: i64) -> bool {
+    /// Forget the nonces whose window is over at `now`.
+    fn expire(&mut self, now: i64) {
         // A nonce valid beyond `now + 2 * WINDOW_SECS` came from a clock that has gone
         // back; dropping it is safe: its request is outside the window, refused anyway.
         self.entries.retain(|_, until| {
             *until >= now && *until <= now.saturating_add(WINDOW_SECS.saturating_mul(2))
         });
+    }
+
+    /// Whether a request with `nonce` was admitted and its window is still open.
+    pub(crate) fn holds(&mut self, nonce: [u8; 16], now: i64) -> bool {
+        self.expire(now);
+        self.entries.contains_key(&nonce)
+    }
+
+    /// Admit a decoded nonce valid until `valid_until`; false on reuse within
+    /// the window or when the cache is full of unexpired entries.
+    pub fn admit(&mut self, nonce: [u8; 16], valid_until: i64, now: i64) -> bool {
+        self.expire(now);
         if self.entries.contains_key(&nonce) || self.entries.len() >= self.capacity {
             return false;
         }
@@ -122,7 +132,10 @@ impl NonceCache {
     }
 }
 
-/// Parse the proof headers before waiting for the body. This does not reserve a nonce.
+/// The proof headers of one request. The time and the signature have one spelling: decimal
+/// seconds without a sign, space or leading zero, and lowercase hex. A nonce is its bytes,
+/// in either case. Anything else is the same refusal as a wrong signature. This does not
+/// reserve a nonce.
 pub(crate) struct Credentials<'a> {
     time: &'a str,
     nonce: &'a str,
@@ -137,6 +150,8 @@ pub(crate) fn credentials(headers: &axum::http::HeaderMap) -> Option<Credentials
     let sig = header_value(headers, "authorization")?.strip_prefix("Velody-Queue ")?;
     if nonce.len() != NONCE_HEX_LEN
         || sig.len() != SIGNATURE_HEX_LEN
+        || sig.bytes().any(|b| b.is_ascii_uppercase())
+        || (time.starts_with('0') && time != "0")
         || !time.bytes().all(|b| b.is_ascii_digit())
     {
         return None;
@@ -154,16 +169,42 @@ pub(crate) fn credentials(headers: &axum::http::HeaderMap) -> Option<Credentials
     })
 }
 
-/// Verify one request. On success returns the nonce exactly as received, which
-/// the proof is computed over. A refused call caches no nonce.
-pub(crate) fn authenticate(
+/// A proof that was verified against the request, but has not reserved its nonce.
+pub(crate) struct VerifiedNonce {
+    bytes: [u8; 16],
+    time_secs: i64,
+}
+
+impl VerifiedNonce {
+    /// Whether a request with this nonce was admitted in its window.
+    pub(crate) fn spent(&self, cache: &mut NonceCache) -> bool {
+        cache.holds(self.bytes, now_secs())
+    }
+
+    /// Reserve the nonce until its window ends; false once that window passed or the
+    /// cache is full.
+    pub(crate) fn admit(&self, cache: &mut NonceCache) -> bool {
+        let now = now_secs();
+        now.abs_diff(self.time_secs) <= WINDOW_SECS as u64
+            && cache.admit(self.bytes, self.time_secs.saturating_add(WINDOW_SECS), now)
+    }
+
+    /// Give the nonce back when the request that reserved it was not handled.
+    pub(crate) fn release(&self, cache: &mut NonceCache) {
+        let expires = self.time_secs.saturating_add(WINDOW_SECS);
+        if cache.entries.get(&self.bytes) == Some(&expires) {
+            cache.entries.remove(&self.bytes);
+        }
+    }
+}
+
+pub(crate) fn authenticate<'a>(
     key: &[u8; 32],
-    nonces: &Mutex<NonceCache>,
     method: &str,
     target: &str,
-    credentials: Credentials<'_>,
+    credentials: Credentials<'a>,
     body: &[u8],
-) -> Option<String> {
+) -> Option<(&'a str, VerifiedNonce)> {
     let Credentials {
         time,
         nonce,
@@ -173,18 +214,14 @@ pub(crate) fn authenticate(
     } = credentials;
     let mut mac = hmac(key);
     mac.update(signed_text(method, target, time, nonce, body).as_bytes());
-    if mac.verify_slice(&signature).is_err() {
-        return None;
-    }
-    let mut cache = nonces.lock().ok()?;
-    let now = now_secs();
-    if now.abs_diff(time_secs) > WINDOW_SECS as u64
-        || !cache.admit(nonce_bytes, time_secs.saturating_add(WINDOW_SECS), now)
-    {
-        return None;
-    }
-    drop(cache);
-    Some(nonce.to_owned())
+    mac.verify_slice(&signature).ok()?;
+    (now_secs().abs_diff(time_secs) <= WINDOW_SECS as u64).then_some((
+        nonce,
+        VerifiedNonce {
+            bytes: nonce_bytes,
+            time_secs,
+        },
+    ))
 }
 
 fn header_value<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {

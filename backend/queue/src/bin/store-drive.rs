@@ -8,16 +8,20 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Barrier, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::runtime::{Builder, Runtime};
+use tokio::runtime::Builder;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::oneshot;
 use velody_queue::config::{ConfigError, Settings, UnitPrefix};
 use velody_queue::db::{self, Database, Storage};
 use velody_queue::sched::{self, Runner};
 use velody_queue::store::{self, Event, Submission, table::Report};
+use velody_queue::sys;
 
 fn refuse(code: &str) -> Value {
     json!({"ok": false, "code": code})
@@ -64,31 +68,53 @@ const GATEWAY: [&str; 11] = [
     "told",
 ];
 
+struct Service {
+    runner: Arc<Runner>,
+    door: oneshot::Sender<()>,
+    shutdown: JoinHandle<()>,
+}
+
 /// The service of `--run`: the scheduler beside the door, and `SIGTERM` as in the service:
-/// an open transaction ends, none begins after it, no unit is stopped (9.6).
+/// an open transaction ends, none begins after it, no unit is stopped (9.6). A thread of its
+/// own holds the runtime and ends it within a bound on either way out, as the service does,
+/// so no launcher client outlives the process.
 fn serve(
     settings: Settings,
     storage: &Storage,
     db: &Arc<Mutex<Database>>,
-) -> std::io::Result<(Runtime, Arc<Runner>)> {
+) -> std::io::Result<Service> {
     let runtime = Builder::new_multi_thread().enable_all().build()?;
     let stopping = Arc::new(AtomicBool::new(false));
     let runner = Runner::new(settings, storage, Arc::clone(db), stopping)?;
     let guard = runtime.enter();
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    sched::serve(Arc::clone(&runner));
     drop(guard);
+    let (door, closed) = oneshot::channel();
     let closing = Arc::clone(&runner);
-    runtime.spawn(async move {
-        tokio::select! {
-            _ = terminate.recv() => {}
-            _ = interrupt.recv() => {}
-        }
+    // The main thread may sit in a read of stdin for ever: a thread of its own holds the
+    // runtime and ends it on a signal or once the door is closed.
+    let shutdown = sys::thread("runtime", move || {
+        let signalled = runtime.block_on(async {
+            sched::serve(Arc::clone(&closing));
+            tokio::select! {
+                _ = terminate.recv() => true,
+                _ = interrupt.recv() => true,
+                _ = closed => false,
+            }
+        });
         closing.close();
-        velody_queue::sys::exit(0);
-    });
-    Ok((runtime, runner))
+        // Drop launcher clients, not the units they may have started.
+        runtime.shutdown_timeout(Duration::from_millis(500));
+        if signalled {
+            sys::exit(0);
+        }
+    })?;
+    Ok(Service {
+        runner,
+        door,
+        shutdown,
+    })
 }
 
 fn main() {
@@ -140,13 +166,14 @@ fn main() {
     });
     print_line(&startup);
     velody_queue::sys::report(format_args!("serving {db_path}"));
-    let runner = service.as_ref().map(|(_, runner)| &**runner);
+    let runner = service.as_ref().map(|service| service.runner.as_ref());
     for line in lines() {
         print_line(&command(&db, &prefix, runner, &line));
     }
     // The door is closed: the process ends as on a signal, with no transaction cut.
-    if let Some(runner) = runner {
-        runner.close();
+    if let Some(service) = service {
+        drop(service.door);
+        drop(service.shutdown.join());
     }
 }
 
