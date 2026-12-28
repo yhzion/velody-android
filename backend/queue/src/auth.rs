@@ -90,8 +90,8 @@ pub fn now_secs() -> i64 {
     crate::sys::now_secs()
 }
 
-/// Bounded nonce cache. Only under capacity pressure can a clock step back free an
-/// unexpired nonce, and then only one whose request is too far ahead to be valid now.
+/// Bounded nonce cache. A nonce is given up only when its place is needed, and then only
+/// one whose request the clock now puts outside the window.
 pub struct NonceCache {
     entries: HashMap<[u8; 16], i64>,
     capacity: usize,
@@ -105,23 +105,23 @@ impl NonceCache {
         }
     }
 
-    /// Forget the nonces whose window is over at `now`.
-    fn expire(&mut self, now: i64) {
-        self.entries.retain(|_, until| *until >= now);
-    }
-
-    /// Whether a request with `nonce` was admitted and its window is still open.
-    pub(crate) fn holds(&mut self, nonce: [u8; 16], now: i64) -> bool {
-        self.expire(now);
-        self.entries.contains_key(&nonce)
+    /// Whether `nonce` is taken for a request that is valid until `valid_until`. Its first
+    /// user keeps it while the window is open. A replay carries the same signed time and is
+    /// known by it, so a clock that went forward and came back frees none.
+    pub(crate) fn holds(&self, nonce: [u8; 16], valid_until: i64, now: i64) -> bool {
+        self.entries
+            .get(&nonce)
+            .is_some_and(|until| *until >= now || *until == valid_until)
     }
 
     /// Admit a decoded nonce valid until `valid_until`; false on reuse within
     /// the window or when no place can be made.
     pub fn admit(&mut self, nonce: [u8; 16], valid_until: i64, now: i64) -> bool {
-        self.expire(now);
-        if self.entries.contains_key(&nonce) {
+        if self.holds(nonce, valid_until, now) {
             return false;
+        }
+        if self.entries.len() >= self.capacity {
+            self.entries.retain(|_, until| *until >= now);
         }
         if self.entries.len() >= self.capacity {
             // The request time was one window before its expiry. Give up only a
@@ -186,8 +186,12 @@ pub(crate) struct VerifiedNonce {
 
 impl VerifiedNonce {
     /// Whether a request with this nonce was admitted in its window.
-    pub(crate) fn spent(&self, cache: &mut NonceCache) -> bool {
-        cache.holds(self.bytes, now_secs())
+    pub(crate) fn spent(&self, cache: &NonceCache) -> bool {
+        cache.holds(self.bytes, self.valid_until(), now_secs())
+    }
+
+    fn valid_until(&self) -> i64 {
+        self.time_secs.saturating_add(WINDOW_SECS)
     }
 
     /// Reserve the nonce until its window ends; false once that window passed or the
@@ -195,13 +199,12 @@ impl VerifiedNonce {
     pub(crate) fn admit(&self, cache: &mut NonceCache) -> bool {
         let now = now_secs();
         now.abs_diff(self.time_secs) <= WINDOW_SECS as u64
-            && cache.admit(self.bytes, self.time_secs.saturating_add(WINDOW_SECS), now)
+            && cache.admit(self.bytes, self.valid_until(), now)
     }
 
     /// Give the nonce back when the request that reserved it was not handled.
     pub(crate) fn release(&self, cache: &mut NonceCache) {
-        let expires = self.time_secs.saturating_add(WINDOW_SECS);
-        if cache.entries.get(&self.bytes) == Some(&expires) {
+        if cache.entries.get(&self.bytes) == Some(&self.valid_until()) {
             cache.entries.remove(&self.bytes);
         }
     }
@@ -300,7 +303,10 @@ mod tests {
     fn clock_gone_back_drops_nonces_that_cannot_be_replayed() {
         let mut cache = NonceCache::new(1);
         assert!(cache.admit([1; 16], 3730, 3700));
-        assert!(cache.holds([1; 16], 100), "a lookup alone keeps the nonce");
+        assert!(
+            cache.holds([1; 16], 3730, 100),
+            "a lookup alone keeps the nonce"
+        );
         assert!(
             cache.admit([2; 16], 130, 100),
             "the hour-ahead nonce gave its place"
@@ -321,6 +327,19 @@ mod tests {
         );
         assert!(!cache.admit(nonce, 1030, 1030), "the last valid second");
         assert!(cache.admit(nonce, 1061, 1031), "the first window is over");
+    }
+
+    #[test]
+    fn a_clock_step_forward_and_back_does_not_free_a_nonce_when_there_is_room() {
+        let mut cache = NonceCache::new(3);
+        let nonce = [1; 16];
+        assert!(cache.admit(nonce, 1030, 1000));
+        assert!(cache.admit([2; 16], 2030, 2000));
+        assert!(!cache.holds(nonce, 2031, 2001), "free for another request");
+        assert!(
+            !cache.admit(nonce, 1030, 1001),
+            "the same request is valid again"
+        );
     }
 
     #[test]

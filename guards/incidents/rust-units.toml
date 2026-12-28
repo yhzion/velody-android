@@ -27,10 +27,18 @@ kind = "unbounded"
 [incident.rust]
 guards = ["cargo:velody-queue::stop::tests::systemctl_rejects_stdout_past_the_four_mib_bound"]
 marker = "systemctl rejects stdout exceeding four MiB"
-[incident.rust.replant]
+[[incident.rust.replant]]
 file = "backend/queue/src/sys.rs"
-old = 'let mut stdout = stdout.take(max_bytes.saturating_add(1));'
+old = 'let mut stdout = stdout.take(MAX_ANSWER.saturating_add(1));'
 new = 'let mut stdout = stdout.take(u64::MAX);'
+[[incident.rust.replant]]
+file = "backend/queue/src/sys.rs"
+old = 'drop(out.take(MAX_ANSWER.saturating_add(1)).read_to_end(&mut buf));'
+new = 'drop(out.take(u64::MAX).read_to_end(&mut buf));'
+[[incident.rust.replant]]
+file = "backend/queue/src/sys.rs"
+old = 'let whole = u64::try_from(buf.len()).is_ok_and(|len| len <= MAX_ANSWER);'
+new = 'let whole = true;'
 
 [[incident]]
 id = "faults-queue-51"

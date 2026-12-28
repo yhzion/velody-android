@@ -50,16 +50,16 @@ kind = "lost-state"
 [incident.rust]
 guards = ["cargo:velody-queue::guard_upkeep::sigterm_ends_store_drive_and_its_launcher_client"]
 marker = "SIGTERM ends the outstanding launcher client"
-[[incident.rust.replant]]
+[incident.rust.replant]
 file = "backend/queue/src/bin/store-drive.rs"
-old = '''        runtime.shutdown_timeout(Duration::from_millis(500));
+old = '''        runtime.shutdown_timeout(left.min(Duration::from_millis(500)));
         if signalled {
             sys::exit(0);
         }'''
 new = '''        if signalled {
             sys::exit(0);
         }
-        runtime.shutdown_timeout(Duration::from_millis(500));'''
+        runtime.shutdown_timeout(left.min(Duration::from_millis(500)));'''
 
 [[incident]]
 id = "faults-queue-78"

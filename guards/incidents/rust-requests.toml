@@ -227,7 +227,7 @@ guards = ["cargo:velody-queue::guard_requests::stopping_does_not_spend_a_nonce"]
 marker = "stopping does not spend a nonce"
 [incident.rust.replant]
 file = "backend/queue/src/server.rs"
-old = '''    if nonce.spent(&mut cache) {
+old = '''    if nonce.spent(&cache) {
         return Err(AdmissionRefusal::BadToken);
     }
     if app.runner.stopping() {
@@ -236,7 +236,7 @@ old = '''    if nonce.spent(&mut cache) {
     if !nonce.admit(&mut cache) {
         return Err(AdmissionRefusal::BadToken);
     }'''
-new = '''    if nonce.spent(&mut cache) {
+new = '''    if nonce.spent(&cache) {
         return Err(AdmissionRefusal::BadToken);
     }
     if !nonce.admit(&mut cache) {

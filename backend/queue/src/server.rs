@@ -54,7 +54,7 @@ fn admit(app: &AppState, nonce: &VerifiedNonce) -> Result<(), AdmissionRefusal> 
         .nonces
         .lock()
         .map_err(|_poisoned| AdmissionRefusal::BadToken)?;
-    if nonce.spent(&mut cache) {
+    if nonce.spent(&cache) {
         return Err(AdmissionRefusal::BadToken);
     }
     if app.runner.stopping() {

@@ -19,9 +19,6 @@ use crate::store::{Event, State};
 /// How long an answer of `systemctl` is waited for; the loop waits with it, nothing else.
 const CALL_LIMIT: Duration = Duration::from_secs(20);
 
-/// Space for several thousand `list-units` rows; the requested fields may still be long.
-const SYSTEMCTL_OUTPUT_LIMIT: u64 = 4 * 1024 * 1024;
-
 /// `systemctl --user`, its standard output. `None` is no answer: it failed, could not be
 /// started, exceeded the output bound, or did not finish in time.
 pub(crate) async fn systemctl(args: &[&str]) -> Option<Vec<u8>> {
@@ -35,7 +32,7 @@ pub(crate) async fn systemctl(args: &[&str]) -> Option<Vec<u8>> {
 }
 
 async fn systemctl_answer(mut call: Command, verb: &str) -> Option<Vec<u8>> {
-    match crate::sys::tokio_bounded_output(&mut call, CALL_LIMIT, SYSTEMCTL_OUTPUT_LIMIT).await {
+    match crate::sys::tokio_bounded_output(&mut call, CALL_LIMIT).await {
         Ok((status, stdout)) if status.success() => return Some(stdout),
         Ok((status, _)) => warn!("systemctl {verb}: {status}"),
         Err(e) => warn!("systemctl {verb}: {e}"),
@@ -162,12 +159,16 @@ mod tests {
         };
         let exact = systemctl_answer(answer(at_limit), "fixture").await;
         let over = systemctl_answer(answer(at_limit + 1), "fixture").await;
+        // The restore command asks without a runtime.
+        let [alone, alone_over] = [at_limit, at_limit + 1].map(|bytes| {
+            let mut call = std::process::Command::new("head");
+            call.args(["-c", &bytes.to_string(), "/dev/zero"])
+                .stdout(Stdio::piped());
+            crate::sys::capture_within(&mut call, Duration::from_secs(5))
+        });
         assert_eq!(
-            (
-                exact.map(|bytes| bytes.len()),
-                over.map(|bytes| bytes.len())
-            ),
-            (Some(at_limit), None),
+            [exact, over, alone, alone_over].map(|answer| answer.map(|bytes| bytes.len())),
+            [Some(at_limit), None, Some(at_limit), None],
             "systemctl rejects stdout exceeding four MiB"
         );
     }

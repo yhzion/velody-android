@@ -173,12 +173,15 @@ pub async fn tokio_output(command: &mut tokio::process::Command) -> io::Result<O
     command.output().await
 }
 
-/// Read at most one byte past the stdout bound, discarding stderr. Kill and reap the
-/// child on overflow or timeout; kill-on-drop also covers a cancelled caller.
+/// The longest answer of `systemctl` that is read: several thousand `list-units` rows.
+pub(crate) const MAX_ANSWER: u64 = 4 * 1024 * 1024;
+
+/// The stdout of a child, read to `MAX_ANSWER` and no further; its stderr is discarded. On
+/// overflow, timeout or a cancelled caller the child is killed as it is dropped and reaped
+/// by the runtime: one that cannot end yet holds nobody up.
 pub(crate) async fn tokio_bounded_output(
     command: &mut tokio::process::Command,
     time_limit: Duration,
-    max_bytes: u64,
 ) -> io::Result<(ExitStatus, Vec<u8>)> {
     use std::process::Stdio;
     use tokio::io::AsyncReadExt;
@@ -193,37 +196,34 @@ pub(crate) async fn tokio_bounded_output(
             .stdout
             .take()
             .ok_or_else(|| io::Error::other("stdout is not piped"))?;
-        let mut stdout = stdout.take(max_bytes.saturating_add(1));
+        let mut stdout = stdout.take(MAX_ANSWER.saturating_add(1));
         let mut bytes = Vec::new();
         stdout.read_to_end(&mut bytes).await?;
         if stdout.limit() == 0 {
             return Err(io::Error::other(format!(
-                "stdout exceeds {max_bytes} bytes"
+                "stdout exceeds {MAX_ANSWER} bytes"
             )));
         }
         Ok((child.wait().await?, bytes))
     })
     .await;
-    let error = match result {
-        Ok(Ok(answer)) => return Ok(answer),
-        Ok(Err(error)) => error,
-        Err(_) => io::Error::new(
+    result.unwrap_or_else(|_| {
+        Err(io::Error::new(
             io::ErrorKind::TimedOut,
             format!("no answer in {time_limit:?}"),
-        ),
-    };
-    child.kill().await?;
-    Err(error)
+        ))
+    })
 }
 
 /// Run a std child with stdout captured, kill and reap it at the limit, and return its
-/// stdout on success; `None` is no answer within the bound (systemctl hung shutdown).
+/// stdout on success; `None` is no answer within the bound (systemctl hung shutdown) or
+/// one longer than `MAX_ANSWER`.
 pub fn capture_within(command: &mut Command, limit: Duration) -> Option<Vec<u8>> {
     let mut child = spawn(command).ok()?;
-    let mut out = child.stdout.take()?;
+    let out = child.stdout.take()?;
     let reader = thread("capture", move || {
         let mut buf = Vec::new();
-        drop(out.read_to_end(&mut buf));
+        drop(out.take(MAX_ANSWER.saturating_add(1)).read_to_end(&mut buf));
         buf
     })
     .ok()?;
@@ -232,7 +232,8 @@ pub fn capture_within(command: &mut Command, limit: Duration) -> Option<Vec<u8>>
         match child.try_wait() {
             Ok(Some(status)) => {
                 let buf = reader.join().ok()?;
-                return status.success().then_some(buf);
+                let whole = u64::try_from(buf.len()).is_ok_and(|len| len <= MAX_ANSWER);
+                return (whole && status.success()).then_some(buf);
             }
             Ok(None) if start.elapsed() < limit => sleep(Duration::from_millis(20)),
             _ => {
