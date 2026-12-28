@@ -38,6 +38,7 @@ serde = { version = "=1.0.230", features = ["derive"] }
 tokio = { version = "=1.55.0", default-features = false, features = ["test-util"] } # the course of a scene is played on a hand-moved clock
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false }
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] } # the judge of the cards reads every row
 
 [lints]
 workspace = true

@@ -26,6 +26,9 @@ pub(crate) struct Config {
     pub podcasts: PathBuf,
     /// `~/.local/share/velody`: `memory.db`, `state.json`, `context/`, `images/`, `solids/`, `palate/`, `ear/`.
     pub share: PathBuf,
+    /// What was said around him (`VELODY_SUPPORT_DB`) and his archive (`VELODY_MEMORY_DB`).
+    pub support_db: PathBuf,
+    pub memory_db: PathBuf,
     /// The learned dances (`VELODY_DANCE`).
     pub dance: PathBuf,
     pub comfy: PathBuf,
@@ -81,6 +84,8 @@ impl Config {
             nas,
             data,
             songs: share.join("songs/stage"),
+            support_db: env_path("VELODY_SUPPORT_DB").unwrap_or_else(|| share.join("support.db")),
+            memory_db: nonempty_path("VELODY_MEMORY_DB").unwrap_or_else(|| share.join("memory.db")),
             podcasts: share.join("podcasts"),
             dance: env_path("VELODY_DANCE").unwrap_or_else(|| share.join("dance")),
             comfy: home.join("llms/comfyui"),

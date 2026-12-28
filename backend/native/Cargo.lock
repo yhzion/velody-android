@@ -2011,6 +2011,7 @@ dependencies = [
  "percent-encoding",
  "regex",
  "roxmltree",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",

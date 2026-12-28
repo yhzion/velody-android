@@ -17,6 +17,20 @@ pub fn truthy(value: &Value) -> bool {
     }
 }
 
+/// `a == b`: numbers by their worth (`True` is 1), and dicts whatever their order.
+pub fn equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| equal(a, b)),
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len() && a.iter().all(|(name, value)| b.get(name).is_some_and(|other| equal(value, other)))
+        }
+        _ => match (number(a), number(b)) {
+            (Some(a), Some(b)) => a == b,
+            _ => a == b,
+        },
+    }
+}
+
 /// `map.get(key) or None`
 pub fn some<'v>(value: &'v Value, key: &str) -> Option<&'v Value> {
     value.get(key).filter(|value| truthy(value))
