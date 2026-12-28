@@ -12,7 +12,11 @@ if [[ -z "$1" || "$1" == .* || "$1" == */* ]]; then
 fi
 here="$(cd "$(dirname "$(realpath -- "$0")")/../.." && pwd)"
 # The loader alone computes the source ID from the workspace inputs and the member sources: the folder named by its first 16 characters holds the programs.
-id="$(python3 "$here/backend/velody_native.py")"
+args=()
+if [[ "$1" == velody-queue ]]; then
+  args=(--queue)
+fi
+id="$(python3 "$here/backend/velody_native.py" "${args[@]}")" || exit 1
 program="$here/backend/.native/${id:0:16}/$1"
 shift
 if [[ ! -x "$program" ]]; then

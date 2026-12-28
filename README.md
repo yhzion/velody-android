@@ -133,6 +133,13 @@ python3 tools/stage/health.py           # 모든 부분이 답하는지 한눈�
 - `VELODY_HARU_WS`: 전이중 음성 모델 Haru 서버의 주소. 없으면 마음 모델이 답하고 TTS가 말합니다.
 - `VELODY_RAON_URL`: 로컬 Raon 서버의 `/v1/chat/completions` 주소. 지정하면 빠른 답을 Raon이 쓰고, 생각이 필요한 답과 Raon이 실패한 답은 마음 모델이 씁니다. 기본은 꺼짐(#198).
 
+`velody-queue.service`는 `127.0.0.1:8123`에서 작업 대기열을 맡습니다. 서비스를 내리려면 `systemctl --user disable --now velody-queue`를 실행하세요. `stop`만 하면 다음 배포 때 다시 켜집니다. 맡긴 일은 디스크에 남습니다.
+
+직전 서버 버전으로 돌아가려면 `python3 deploy/roll.py --back`을 실행하세요. 저장 형식이 바뀌었다면 실행할 일이 없어질 때까지 기다린 뒤 백업을 복원합니다. 백업 이후 추가되거나 상태가 바뀐 일이 있으면 멈춥니다. 그 일들을 따로 보관하고 돌아가려면 `--drop-newer`를 붙이세요. 이 명령이 없는 버전은 [수동 복원 절차](docs/job-queue.md#10-storage)를 따르세요.
+
+- 쉬는 동안 대기열 메모리: 약 9 MiB.
+- 1,000개가 기다릴 때 대기열 메모리: 약 11 MiB (격리된 데이터베이스에 넣고 목록을 한 번 읽어 측정).
+
 ### 2. 폰
 
 앱을 설치하고 설정에서 서버 주소와 토큰을 넣습니다. 토큰은 워크스테이션의 `~/.config/velody/gateway.token`에 있습니다. adb로 한 번에 넣을 수도 있습니다.

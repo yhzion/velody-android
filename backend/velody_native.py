@@ -13,16 +13,38 @@ from typing import Any, Protocol, cast
 HERE = Path(__file__).resolve().parent
 
 
+def path_crates(crate: Path) -> set[Path]:
+    """The package and its transitive local build inputs, excluding dev dependencies."""
+    seen: set[Path] = set()
+    pending = [crate]
+    while pending:
+        at = pending.pop()
+        if at in seen:
+            continue
+        seen.add(at)
+        manifest = at / "Cargo.toml"
+        if not manifest.is_file() or any(p.is_symlink() for p in (manifest, *manifest.parents) if not crate.is_relative_to(p)):
+            continue
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        for table in (data, *data.get("target", {}).values()):
+            for kind in ("dependencies", "build-dependencies"):
+                pending.extend(Path(os.path.normpath(at / value["path"])) for value in table.get(kind, {}).values() if isinstance(value, dict) and "path" in value)
+    return seen
+
+
 def id_of(folder: Path) -> str:
     """Hash paths and contents of workspace manifests and crate sources, without following symlinks."""
     workspace = folder / "Cargo.toml"
     files = [workspace, folder / "Cargo.lock", folder / "rust-toolchain.toml"]
-    members = []
+    crates: set[Path] = set()
     if not workspace.is_symlink() and workspace.is_file():
-        members = tomllib.loads(workspace.read_text(encoding="utf-8"))["workspace"]["members"]
-    for member in members:
-        crate = folder / member
-        if any(parent.is_symlink() or parent.name == "target" for parent in (crate, *crate.parents) if parent != folder and parent.is_relative_to(folder)):
+        data = tomllib.loads(workspace.read_text(encoding="utf-8"))
+        if "package" in data:
+            crates = path_crates(folder)
+        else:
+            crates = {folder / member for member in data["workspace"]["members"]}
+    for crate in crates:
+        if any(parent.is_symlink() or parent.name == "target" for parent in (crate, *crate.parents) if not folder.is_relative_to(parent)):
             continue
         files.append(crate / "Cargo.toml")
         src = crate / "src"
@@ -32,9 +54,12 @@ def id_of(folder: Path) -> str:
                 files.extend(directory / name for name in names if name.endswith(".rs"))
 
     digest = hashlib.sha256()
-    for path in sorted(files, key=lambda path: os.fsencode(path.relative_to(folder))):
+    for path in sorted(set(files), key=lambda path: os.fsencode(os.path.relpath(path, folder))):
         if not path.is_symlink() and path.is_file():
-            digest.update(os.fsencode(path.relative_to(folder)))
+            if path.is_relative_to(folder):
+                digest.update(os.fsencode(path.relative_to(folder)))
+            else:
+                digest.update(os.fsencode(os.path.relpath(path, folder)))
             digest.update(b"\0")
             digest.update(path.read_bytes())
             digest.update(b"\0")
@@ -57,7 +82,10 @@ def _load(at: Path) -> ModuleType:
 
 
 if __name__ == "__main__":
-    print(_load(Path(sys.argv[1])).SOURCE_ID if len(sys.argv) > 1 else id_of(HERE / "native"))
+    if sys.argv[1:] == ["--queue"]:
+        print(id_of(HERE / "queue"))
+    else:
+        print(_load(Path(sys.argv[1])).SOURCE_ID if len(sys.argv) > 1 else id_of(HERE / "native"))
 else:
     ID = id_of(HERE / "native")
     AT = HERE / ".native" / ID[:16] / "velody_native.abi3.so"

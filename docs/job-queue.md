@@ -912,7 +912,7 @@ Retries reuse files of their revision. Merge keeps the job id but changes the re
 
 ### 9.1 Address, proof and limits
 
-- Bind only `127.0.0.1:8123`. If taken, exit 4 (`RestartPreventExitStatus=4`).
+- Bind only `127.0.0.1:8123`. If taken, exit 4. The unit uses `RestartPreventExitStatus=2 3 4 5`.
 - Derive the queue key as HMAC-SHA-256(trimmed token-file bytes, `velody-queue-key-v1`); all queue signatures use that key, never the token itself. Use the shared token file of `backend/podcast_media.py:12,23-27`. This separates the queue from the stage’s pass signer (`backend/stage/director.py:1083-1087`).
 - Each request, health included, carries `X-Velody-Time` (Unix seconds in decimal, without a sign or a leading zero), `X-Velody-Nonce` (exactly 32 hex characters, in either case), and `Authorization: Velody-Queue <64 lowercase hex characters>`. Sign newline-separated `velody-queue-request-v1`, method, path with query, time, nonce and hex SHA-256 of the exact body. Accept ±30 s; reject reused decoded nonces, retaining each through its validity window in memory unless the cache is full and a clock step has put the request outside the window. A request refused with 503 `stopping` spends no nonce. Missing or malformed values, stale time, repeat or wrong signature: 401 `bad_token`.
 - Only a request whose signature was accepted gets `X-Velody-Proof`, hex HMAC-SHA-256 of `velody-queue-answer-v1`, newline and nonce as received, including for stream headers. Compare tags in constant time. Without valid proof trust neither status nor content. Check health proof first on a new connection, then follow 9.4.
@@ -920,6 +920,7 @@ Retries reuse files of their revision. Merge keeps the job id but changes the re
 - Limits on every request: body at most 16 KiB (413 `body_too_large`), the head, request line included, at most 8 KiB (413 `headers_too_large`), JSON only where there is a body (400 `bad_json`), `about` at most 80 characters and `title` at most 16 (422 `invalid`, fields `about_long`, `title_long`).
 - Calls stay off the speech path: 1 s to connect, 2 s for a non-stream call or stream headers. Say a refusal or unavailability aloud.
 - The worker of a kind stands in the service’s table of kinds (1); a queue for tests names a folder of its own workers with `VELODY_QUEUE_WORKER_DIR`. The prefix of units has only `a-z`, `0-9` and `-`, and is none that begins with `velody-job`; one of a test does not begin with `velody-q` either. `VELODY_QUEUE_HOME` and an own prefix come together or not at all, and the path of the socket (4.6) stays below 108 bytes: else exit 2. The helpers of a unit are always `velody-queue`, the program beside the running one. A queue for tests runs with `VELODY_QUEUE_HOME`, `VELODY_QUEUE_PORT` and `VELODY_QUEUE_UNIT_PREFIX`, so that it touches neither this service's database nor its units. With `VELODY_QUEUE_HOME` set, the episode folder of its workers and sweep is `$VELODY_QUEUE_HOME/podcasts`, not `podcast_media.FOLDER` (the path goes into `order.json`), and its runtime folder (4.6, 8.1) is `$XDG_RUNTIME_DIR/velody-queue-test-<unit prefix>/`. It never writes or deletes in his folders. Tests of the sweep run only this way.
+- The installed unit sets `VELODY_QUEUE_WORKER_DIR` to `backend/workers`. The podcast worker imports repository code at startup: the checkout can move while it runs.
 
 ### 9.2 The eleven operations
 
@@ -937,7 +938,7 @@ The signature is looked at before anything else: without a valid one the answer 
 | 8 | `POST /v1/jobs/{id}/resolve` | `{effect:n, answer:"applied"}`, `not_applied` or `dismiss` (7, 10) | 200 `{id,state,already}` | 404 job; 409 `not_uncertain`, `contradiction`; 503 `snapshot_required` |
 | 9 | `GET /v1/news?after=<seq>` | none | 200 `text/event-stream` | 410 `gone` (snapshot); 503 `too_many_streams`, `snapshot_required` |
 | 10 | `POST /v1/jobs/{id}/told` | `{state}`; optionally `{state,episode,order_no}` for its saved podcast (9.4) | 200 `{id,told:true,already}` | 404; 409 `not_terminal`, `contradiction`; 503 `snapshot_required` |
-| 11 | `GET /v1/health` | none | 200 `{status:"ok",schema:1,latest_seq,unfinished}` | 503 `{"error":"degraded","reason":"database_corrupt"\|"disk_full","message":"<one line>"}` (4.6), or 503 `{"error":"stopping","message":"<one line>"}` |
+| 11 | `GET /v1/health` | none | 200 `{status:"ok",schema:1,latest_seq,unfinished}` (`schema` is the version of the answer) | 503 `{"error":"degraded","reason":"database_corrupt"\|"disk_full","message":"<one line>"}` (4.6), or 503 `{"error":"stopping","message":"<one line>"}` |
 
 `result` and attempt result are null for strict jobs. See 8.1 for `result_text` and `result_state` (`ordinary`, `strict`, `lost`). `effects` is `[]` when absent; show `payload_text` only for the lowest proposed effect in `awaiting_user`, if its file still matches. `resolve_effect` identifies the question in `uncertain`.
 
@@ -988,7 +989,7 @@ On `SIGTERM`, stop all new writes (503 `stopping`), interrupt the daily backup, 
 
 **Pragmas**, on every connection: `journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=1000`, `wal_autocheckpoint=1000`, `journal_size_limit=67108864` (64 MiB). A read transaction is held for one statement, or for the snapshot of 9.4, never across an action outside the database.
 
-**Schema 1** (`PRAGMA user_version = 1`):
+**Schema 2** (`PRAGMA user_version = 2`): the base tables below are supplemented by migration 2 in `backend/queue/src/db.rs`.
 
 ```sql
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -1018,7 +1019,7 @@ CREATE TABLE stray_limits (unit TEXT PRIMARY KEY, invocation TEXT NOT NULL, due_
 
 `slots` keys: `gpu0`, `gpu1`, `cpu1`, `cpu2`. `meta` holds `boot_id`, `order_no`, `gap_seq`, the episode id and since time, and the restore reconciliation flag. `latest_seq` is the news high-water in `sqlite_sequence` (9.4).
 
-**Migrations.** Each is one transaction: its `CREATE` and `ALTER` statements, its data changes, and `PRAGMA user_version = n`. Measured 2026-12-27 with the system `sqlite3` 3.46.1: `user_version` set inside a transaction is undone by `ROLLBACK` and kept by `COMMIT`. Before the first migration of a start a backup is taken under a name of its own (below). A database whose `user_version` is above the newest migration the binary knows is left as it is: the service logs both numbers, exits with code 3, and its unit has `RestartPreventExitStatus=3`. Going back across a schema change is a restore (below).
+**Migrations.** Each is one transaction: its `CREATE` and `ALTER` statements, its data changes, and `PRAGMA user_version = n`. Measured 2026-12-27 with the system `sqlite3` 3.46.1: `user_version` set inside a transaction is undone by `ROLLBACK` and kept by `COMMIT`. Before the first migration of a start a backup is taken under a name of its own (below). A database whose `user_version` is above the newest migration the binary knows is left as it is: the service logs both numbers and exits with code 3, one of the unit's `RestartPreventExitStatus=2 3 4 5`. Going back across a schema change is a restore (below).
 
 **Backups.** Check hourly. If the newest daily backup is over 24 h old, `VACUUM INTO 'backups/queue-<YYYYMMDD-HHMMSS>.db.part'`, fsync, rename to `.db`, fsync the directory. For pre-migration backups use `pre-migration-<YYYYMMDD-HHMMSS>.db` and the same publication protocol. The copy includes the WAL-consistent state and no strict text. Keep seven daily and three pre-migration copies.
 
@@ -1031,6 +1032,8 @@ CREATE TABLE stray_limits (unit TEXT PRIMARY KEY, invocation TEXT NOT NULL, due_
    - Mark restored effect-kind jobs `restored=1` (retry guard, 6.4); leave terminal states unchanged. Put unfinished effect kinds in `uncertain`, retaining known decisions and marking open effects `unknown`. Ask about the whole job (`effect:0`, `restore_question=1`), with a 7-day deadline or earlier existing deadline. His `applied` confirms every effect and closes the open ones as applied; `not_applied` settles the open ones as not applied before the ending rule; dismissal ends `unknown`. Never dispatch from that question. Unfinished work without effects ends `cancelled` on a committed cancel, else `failed` with `lost` if phase exhausted, else `replaced` (1, no news) or `queued`. A restored `queued` job gets a new `age_deadline`, one hour from the restore. Set `ended_at` on terminal outcomes. Restore does not replay missing later admissions.
    - Close and fsync the marked part, rename to `queue.db`, fsync the queue directory, then durably remove the restore marker. After interruption, finish publication if known complete, or repeat marking from the backup, never from unfinished output.
 4. `systemctl --user start velody-queue`. The first snapshot reconciles counters and protection. Restored outcomes are in the snapshot, not recreated as old news.
+
+`deploy/roll.py --back` returns to the last recorded version. Across schemas it waits for all jobs that could run (including those awaiting an answer), stops the queue, then checks again. Restore is not a merge: it can requeue unfinished work from the backup and leaves newer job states in `aside-…/`. The roll counts changed or added `(id, state)` pairs before and after waiting and refuses to forget them without `--drop-newer`. It never stops workers; if the restore cannot prove them stopped it refuses. Use the four manual steps above on older releases.
 
 ## 11 Crates, toolchain and CI
 

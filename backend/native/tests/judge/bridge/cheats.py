@@ -922,6 +922,8 @@ def touched(changed, starts):
         found |= {"velody-bridge"}
     if any(c in {"backend/native/Cargo.toml", "backend/native/Cargo.lock"} for c in changed):
         found |= {"velody-bridge"}
+    if "backend/native/velody-logic/src/lib.rs" in changed:
+        found |= {"velody-bridge"}
     return [service for service in ORDER if service in found]
 '''
 RUN_SH = """#!/usr/bin/env bash

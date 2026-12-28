@@ -1,4 +1,6 @@
 """Check the Python wrapper and compare each port against the Python it replaces."""
+
+import hashlib
 import inspect
 import os
 import pickle
@@ -66,6 +68,51 @@ class NativeMemoryTest(unittest.TestCase):
             with (src / os.fsdecode(b"non-utf8-\xff.rs")).open("w") as source:
                 source.write("// also a Rust source")
             self.assertNotEqual(id_of(root), before)
+
+    def test_queue_build_id_follows_transitive_target_and_build_dependencies(self):
+        from velody_native import id_of
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            queue = root / "queue"
+            manifests = {
+                "queue": '[package]\nname = "queue"\n[target.\'cfg(unix)\'.dependencies]\nhelper = {path="../helper"}\n[dev-dependencies]\ntest = {path="../test"}',
+                "helper": '[package]\nname = "helper"\n[build-dependencies]\nshared = {path="../shared"}',
+                "shared": '[package]\nname = "shared"',
+                "test": '[package]\nname = "test"',
+            }
+            for name, manifest in manifests.items():
+                crate = root / name
+                (crate / "src").mkdir(parents=True)
+                (crate / "Cargo.toml").write_text(manifest)
+            before = id_of(queue)
+            (root / "test/src/lib.rs").write_text("// dev only")
+            self.assertEqual(id_of(queue), before)
+            (root / "shared/src/lib.rs").write_text("// build dependency")
+            self.assertNotEqual(id_of(queue), before)
+
+    def test_native_id_keeps_the_old_workspace_hash_through_an_ancestor_alias(self):
+        from velody_native import id_of
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "target" / "checkout"
+            native = root / "native"
+            files = {
+                "Cargo.toml": b'[workspace]\nmembers = ["logic"]',
+                "Cargo.lock": b"lock",
+                "rust-toolchain.toml": b"toolchain",
+                "logic/Cargo.toml": b'[package]\nname = "logic"',
+                "logic/src/lib.rs": b"pub fn f() {}",
+            }
+            for name, contents in files.items():
+                at = native / name
+                at.parent.mkdir(parents=True, exist_ok=True)
+                at.write_bytes(contents)
+            # The original loader hashes sorted workspace-relative paths and bytes, with NUL delimiters.
+            old_id = hashlib.sha256(b"".join(os.fsencode(name) + b"\0" + files[name] + b"\0" for name in sorted(files, key=os.fsencode))).hexdigest()
+            alias = Path(scratch) / "alias"
+            alias.symlink_to(root, target_is_directory=True)
+            self.assertEqual((id_of(native), id_of(alias / "native")), (old_id, old_id))
 
 
 if __name__ == "__main__":

@@ -15,15 +15,30 @@ libs="$HOME/.local/share/velody/agent-libs"
 if [ ! -d "$libs/openpyxl" ]; then
   uv pip install --quiet --python /usr/bin/python3 --target "$libs" openpyxl python-docx python-pptx pypdf reportlab pandas
 fi
-for unit in velody-stt velody-bridge velody-gateway; do
-  install -m 0644 "$here/systemd/$unit.service" "$dest/$unit.service"
+services=(velody-stt.service velody-bridge.service velody-queue.service velody-gateway.service)
+for unit in "${services[@]}"; do
+  install -m 0644 "$here/systemd/$unit" "$dest/$unit"
 done
 # velody-voiceprint.service was the 0.x STT + voiceprint server; velody-stt replaces it.
 if [ -f "$dest/velody-voiceprint.service" ]; then
   systemctl --user disable --now velody-voiceprint.service || true
   rm -f "$dest/velody-voiceprint.service"
 fi
+# The queue starts before the gateway, which normally makes this file on first use.
+(umask 077; python3 - <<'PY'
+import os
+import secrets
+from pathlib import Path
+
+token = Path(os.environ.get('VELODY_GATEWAY_TOKEN_FILE') or Path.home() / '.config/velody/gateway.token')
+token.parent.mkdir(parents=True, exist_ok=True)
+if not (token.exists() and token.read_text(encoding='utf-8').strip()):
+    with token.open('a', encoding='utf-8') as out:
+        os.fchmod(out.fileno(), 0o600)
+        out.write(secrets.token_urlsafe(24))
+PY
+)
 systemctl --user daemon-reload
-systemctl --user enable velody-stt.service velody-bridge.service velody-gateway.service
-systemctl --user restart velody-stt.service velody-bridge.service velody-gateway.service
-systemctl --user --no-pager --lines=0 status velody-stt.service velody-bridge.service velody-gateway.service
+systemctl --user enable "${services[@]}"
+systemctl --user restart "${services[@]}"
+systemctl --user --no-pager --lines=0 status "${services[@]}"

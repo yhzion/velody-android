@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 BACKEND = Path(__file__).resolve().parents[2] / "backend"
 sys.path[:0] = [str(BACKEND / "stage"), str(BACKEND)]
 
+import job_queue
 import model_choice
 from common import DATA, MATERIALS, RECORDINGS, SONGS, STAGE_URL
 from models import stream_model
@@ -41,6 +42,16 @@ def fetch(url: str, body: dict | None = None) -> bytes:
 def gateway() -> str:
     phones = json.loads(fetch(f"http://{HOST}:8121/health"))["sessions"]
     return f"전화기 {phones}대 연결됨" if phones else "연결된 전화기 없음"
+
+
+def queue() -> str:
+    status, row = job_queue.health()
+    if status == 503 and row.get("error") == "degraded":
+        raise RuntimeError("디스크가 가득 참" if row.get("reason") == "disk_full" else "데이터베이스가 깨짐")
+    count = row.get("unfinished")
+    if status != 200 or row.get("status") != "ok" or type(count) is not int or count < 0:
+        raise RuntimeError("대기열 상태를 확인할 수 없음")
+    return f"끝나지 않은 일 {count}개"
 
 
 def stage() -> str:
@@ -112,6 +123,7 @@ def model(slot: str):
 # name, probe, what the boss notices when it is down (empty: nothing breaks, Velody has another way)
 PARTS = [
     ("전화기 연결", gateway, "벨로디가 대답하지 않습니다"),
+    ("작업 대기열", queue, "맡긴 일의 상태를 확인할 수 없습니다"),
     ("화면", stage, "화면이 비어 있습니다"),
     ("그림", painter, "그림이 나오지 않습니다"),
     ("살아 있는 삽화", answers("http://127.0.0.1:8192/health"), ""),
