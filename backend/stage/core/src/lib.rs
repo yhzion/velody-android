@@ -1,7 +1,11 @@
 //! What the song screen works out for every frame, apart from drawing it: letters that fall, the fields of letters, and the liquid form
 //! of Velody. The page reads and writes the numbers directly in this module's memory; `web/tumble.js`, `web/field.js` and
 //! `web/liquid.js` give them names. Built with `tools/stage/core.sh`.
-#![allow(unsafe_code, unreachable_pub, reason = "what the page calls, and the memory that it shares with this module")]
+#![allow(
+    unsafe_code,
+    unreachable_pub,
+    reason = "what the page calls, and the memory that it shares with this module"
+)]
 #![allow(
     clippy::arithmetic_side_effects,
     clippy::integer_division,

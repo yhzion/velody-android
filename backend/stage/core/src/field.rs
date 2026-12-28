@@ -10,10 +10,12 @@ const S: usize = N * N;
 const BAND: f64 = 0.2; // em; beyond it a point is only "far"
 
 struct Work {
-    left: f64, top: f64, scale: f64, // from thousandths of an em to points
-    px: f64, // em between two points
-    reach: f64, // points in BAND
-    near: [f32; S], // square of the distance to the nearest edge of this piece
+    left: f64,
+    top: f64,
+    scale: f64,      // from thousandths of an em to points
+    px: f64,         // em between two points
+    reach: f64,      // points in BAND
+    near: [f32; S],  // square of the distance to the nearest edge of this piece
     winds: [i32; S], // which way round the edges go, for every point to the right of them
     parts: [[f32; S]; 3],
     layer: [[u16; 4]; S],
@@ -63,7 +65,9 @@ pub extern "C" fn edge(ax: f64, ay: f64, bx: f64, by: f64) {
     for y in span(ay.min(by) - w.reach, ay.max(by) + w.reach) {
         let down = y as f64 - ay;
         let (ty, down) = ((down * uy) as f32, down as f32);
-        let Some(row) = w.near.get_mut(y * N + across.start..y * N + across.end) else { continue };
+        let Some(row) = w.near.get_mut(y * N + across.start..y * N + across.end) else {
+            continue;
+        };
         for (k, near) in row.iter_mut().enumerate() {
             let x = from + k as i32 as f32;
             let t = x * ux + ty;
@@ -90,7 +94,12 @@ pub extern "C" fn edge(ax: f64, ay: f64, bx: f64, by: f64) {
 pub extern "C" fn piece(part: usize) {
     let w = work();
     let (px, far) = (w.px as f32, (w.reach * w.reach) as f32);
-    for ((near, winds), out) in w.near.chunks_exact_mut(N).zip(w.winds.chunks_exact_mut(N)).zip(w.parts[part].chunks_exact_mut(N)) {
+    for ((near, winds), out) in w
+        .near
+        .chunks_exact_mut(N)
+        .zip(w.winds.chunks_exact_mut(N))
+        .zip(w.parts[part].chunks_exact_mut(N))
+    {
         let mut wind = 0;
         for v in winds.iter_mut() {
             wind += *v;
@@ -110,7 +119,11 @@ pub extern "C" fn piece(part: usize) {
 fn half(v: f32) -> u16 {
     let bits = v.to_bits();
     let size = (bits & 0x7fff_ffff) >> 13;
-    let size = if size < 113 << 10 { 0 } else { size - (112 << 10) };
+    let size = if size < 113 << 10 {
+        0
+    } else {
+        size - (112 << 10)
+    };
     ((bits >> 16 & 0x8000) | size) as u16
 }
 
