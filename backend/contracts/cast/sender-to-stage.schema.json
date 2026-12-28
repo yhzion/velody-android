@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "cast: sender-to-stage",
+  "$defs": {
+    "state": {
+      "type": "object",
+      "required": [
+        "type",
+        "on"
+      ],
+      "properties": {
+        "type": {
+          "const": "state"
+        },
+        "on": {
+          "type": "boolean",
+          "$comment": "Sent: `app/src/main/java/io/github/yhzion/velody/cast/Caster.kt` (`sync`, `stop`) through `app/src/main/java/io/github/yhzion/velody/cast/CastCodec.kt` (`state`). Read: `backend/stage/cast.py` (`Cast._take`, `Cast._switch`), then the presentation (outside this repository)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "quiet": {
+      "type": "object",
+      "required": [
+        "type",
+        "on",
+        "at"
+      ],
+      "properties": {
+        "type": {
+          "const": "quiet"
+        },
+        "on": {
+          "type": "boolean",
+          "$comment": "Sent: `app/src/main/java/io/github/yhzion/velody/cast/Caster.kt` (`sync`, `route`, `stop`) through `app/src/main/java/io/github/yhzion/velody/cast/CastCodec.kt` (`quiet`). Read: `backend/stage/cast.py` (`Cast._take`, `Cast._switch`), then the presentation (outside this repository)."
+        },
+        "at": {
+          "type": "integer",
+          "minimum": 0,
+          "$comment": "Sent: `app/src/main/java/io/github/yhzion/velody/cast/Caster.kt` (`sync`, `route`, `stop`), the phone's clock in microseconds. Read: `backend/stage/cast.py` (`Cast._switch`), then the presentation (outside this repository)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "clock": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "at"
+      ],
+      "properties": {
+        "type": {
+          "const": "clock"
+        },
+        "id": {
+          "type": "integer",
+          "$comment": "Sent: `app/src/main/java/io/github/yhzion/velody/cast/Caster.kt` (`order`), the `id` it was asked with. Read: `backend/stage/cast.py` (`Cast._take`), then the presentation (outside this repository)."
+        },
+        "at": {
+          "type": "integer",
+          "minimum": 0,
+          "$comment": "Sent: `app/src/main/java/io/github/yhzion/velody/cast/Caster.kt` (`order`), the phone's clock in microseconds. Read: the presentation (outside this repository)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/state"
+    },
+    {
+      "$ref": "#/$defs/quiet"
+    },
+    {
+      "$ref": "#/$defs/clock"
+    }
+  ],
+  "unevaluatedProperties": false
+}

@@ -1,0 +1,22 @@
+{"guards": "A receiver that takes nothing holds back nobody, loses what waits for it and begins anew with the settings and the next whole picture.", "line": "cast", "links": {"hall": {"line": "cast", "end": "receiver", "query": {"watch": "${run}"}}, "slow": {"line": "cast", "end": "receiver", "query": {"watch": "${run}"}}, "phone": {"line": "cast", "end": "sender", "query": {"device": "${run}"}}},
+ "steps": [
+  {"expect": "wanted", "on": "phone"},
+  {"expect": "key", "on": "phone"},
+  {"send": ["cover", "tune", "whole"], "on": "phone"},
+  {"expect": "cover", "on": "hall"},
+  {"expect": "tune", "on": "hall"},
+  {"expect": "whole", "on": "hall"},
+  {"expect": "cover", "on": "slow"},
+  {"expect": "tune", "on": "slow"},
+  {"expect": "whole", "on": "slow"},
+  {"stall": true, "on": "slow"},
+  {"send": {"kind": 3, "at": "${n}", "body": "00000001419a", "zeros": 1000000}, "on": "phone", "times": 24, "seen": "hall"},
+  {"send": "whole", "on": "phone", "with": {"at": 25}, "seen": "hall"},
+  {"resume": true, "on": "slow"},
+  {"expect": "cover", "on": "slow", "may": [{"kind": 3, "at": {"$lt": 16}}]},
+  {"expect": "tune", "on": "slow", "may": [{"kind": 3, "at": {"$lt": 16}}]},
+  {"expect": "whole", "on": "slow", "may": [{"kind": 3, "at": {"$lt": 16}}], "with": {"at": 25}},
+  {"send": "part", "on": "phone", "with": {"at": 26}},
+  {"expect": "part", "on": "slow", "with": {"at": 26}},
+  {"expect": "part", "on": "hall", "with": {"at": 26}}
+ ]}

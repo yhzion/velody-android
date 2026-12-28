@@ -50,6 +50,8 @@ def serve(his_home: str, script: str) -> None:
                 path = os.path.realpath(os.fsdecode(args[0]))
                 if path.startswith(closed) and not path.startswith(opened):
                     raise PermissionError(f"a server under test opens nothing of his: {path}")
+        elif event == "socket.sendmsg" and args[1] is None:
+            return  # on a line that stands, which no server here can have opened: asyncio writes a buffer that had filled up so
         elif event in ("socket.connect", "socket.sendto", "socket.sendmsg"):
             raise ConnectionRefusedError("a server under test calls nobody")
         elif event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr"):

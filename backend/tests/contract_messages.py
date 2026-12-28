@@ -51,6 +51,8 @@ TO_STAGE = "stage-control/gateway-to-stage"
 TO_GATEWAY = "stage-control/stage-to-gateway"
 TO_PAGE = "stage-page/stage-to-page"
 BY_FIRST_ARG = "by first argument"  # _pass_on: a page when its first argument says page or ws
+TO_SENDER = "cast/stage-to-sender"
+TO_RECEIVER = "cast/stage-to-receiver"
 
 # the page's JavaScript, read as text
 PAGE_TO_STAGE = "stage-page/page-to-stage"
@@ -64,6 +66,7 @@ ANYWHERE = {"msg": PHONE, "_to_stage": TO_STAGE}
 # Files with places of their own. A new file of backend/stage/ that speaks to a page or to the gateway is added here.
 PLACES = {
     "stage_link.py": {"_send": TO_STAGE},
+    "stage/cast.py": {"send": TO_SENDER, "_tell_receivers": TO_RECEIVER},
     "stage/director.py": {"send": TO_PAGE, "tell": TO_GATEWAY, "_tell_watchers": TO_PAGE, "show_watchers": TO_PAGE,
                           "_pass_on": BY_FIRST_ARG, "ws.send": TO_GATEWAY},
     "stage/cards.py": {"send": TO_PAGE, "tell": TO_GATEWAY, "_pass_on": BY_FIRST_ARG},

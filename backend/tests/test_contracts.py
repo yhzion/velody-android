@@ -24,8 +24,12 @@ import contract_messages
 _spec = importlib.util.spec_from_file_location("contract_check", ROOT / "backend/contracts/check.py")
 check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check)
+_spec = importlib.util.spec_from_file_location("cast_frames", ROOT / "backend/contracts/cast/frames.py")
+frames = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(frames)
 
 K = "app/src/main/java/io/github/yhzion/velody"
+CAST = "backend/stage/cast.py"  # its own line: not one of STAGE_FILES
 # A new file of backend/stage/ that speaks to a page or to the gateway is added here.
 STAGE_FILES = ["backend/stage/director.py", "backend/stage/cards.py",
                "backend/stage/lesson.py", "backend/stage/performance.py"]
@@ -54,6 +58,10 @@ SCANS = {
     "page-to-app": [
         ("backend/stage/web/**/*.js", r"tell\(\{\s*type:\s*'([A-Za-z_]+)'", 1),
     ],
+    "sender-to-stage": [(K + "/cast/CastCodec.kt", r'\{"type":"([a-z]+)"', 1)],
+    "stage-to-sender": [(CAST, r'\.send\(json\.dumps\(\{"type": "([a-z]+)', 1)],
+    "stage-to-receiver": [(CAST, r'_tell_receivers\(json\.dumps\(\{"type": "([a-z]+)', 1)],
+    "receiver-to-stage": [],  # the receiver is the presentation, outside this repository
     "app-to-page": [
         (K + "/ui/**/*.kt", r'put\("type", "([a-z]+)"', 1),
         (K + "/ui/**/*.kt", r'\.tell\("([a-z]+)"', 1),
@@ -66,6 +74,11 @@ EXCEPTIONS = {
     ("page-to-stage", "rest"): "no page sender; stage keeps a branch that clears the screen",
     ("stage-to-page", "models"): "no stage sender in this tree",
     ("app-to-page", "postcard"): "nobody in this tree sends it; the page reads it",
+    ("receiver-to-stage", "hears"): "the presentation sends it, outside this repository",
+    ("receiver-to-stage", "key"): "the presentation sends it, outside this repository",
+    ("receiver-to-stage", "clock"): "the presentation sends it, outside this repository",
+    ("stage-to-sender", "clock"): "cast.py hands on a receiver's text as it came",
+    ("stage-to-receiver", "clock"): "cast.py hands on the sender's text as it came",
 }
 
 
@@ -182,7 +195,8 @@ class StaticTest(unittest.TestCase):
             defs = set(check.defs_of(schema))
             kind = spec.get("kind")
             if kind == "exchange":
-                if line != "bridge":  # the queue's senders are Rust, which this test of the Python, Kotlin and JavaScript sources does not read
+                if line != "bridge":  # the queue's senders are Rust, which this test of the Python, Kotlin and JavaScript sources does not read;
+                    # the cast's one route is judged while the tests of the stage ask it (contract_watch)
                     continue
                 bad += _exchange_check(schema)
                 continue
@@ -219,6 +233,24 @@ class MessagesTest(unittest.TestCase):
         for refusal in report.refusals:
             print(refusal)  # whole, whatever the test summary does with long lines
         self.assertEqual([], bad)
+
+
+class FramesTest(unittest.TestCase):
+    """The examples of the cast's binary frames, which check.py does not read, against contracts/cast/frames.py."""
+
+    def test_every_kind_has_frames_that_are_taken_and_refused(self):
+        folder = ROOT / "backend/contracts/cast/frames"
+        seen = set()
+        for path in sorted(folder.iterdir()):
+            name, kind = path.name.removesuffix(".bin").split("-")[:2]
+            with self.subTest(path.name):
+                data = path.read_bytes()
+                why = frames.whole(data)
+                self.assertEqual(kind == "valid", not why, why)
+                if kind == "valid":
+                    self.assertEqual(frames.NAMES[data[0]], name)
+            seen.add((name, kind))
+        self.assertEqual({(n, k) for n in frames.NAMES.values() for k in ("valid", "invalid")}, seen)
 
 
 class CheckerTest(unittest.TestCase):

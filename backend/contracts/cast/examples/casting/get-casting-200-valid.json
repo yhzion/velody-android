@@ -1,0 +1,12 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/casting"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "casting": true
+    }
+  }
+}

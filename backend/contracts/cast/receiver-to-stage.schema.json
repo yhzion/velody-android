@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "cast: receiver-to-stage",
+  "$defs": {
+    "hears": {
+      "type": "object",
+      "required": [
+        "type",
+        "on",
+        "delayMs"
+      ],
+      "properties": {
+        "type": {
+          "const": "hears"
+        },
+        "on": {
+          "type": "boolean",
+          "$comment": "Sent: the presentation (outside this repository). Read: `app/src/main/java/io/github/yhzion/velody/cast/CastCodec.kt` (`parse`), `app/src/main/java/io/github/yhzion/velody/cast/Caster.kt` (`order`); `backend/stage/cast.py` (`Cast._ask`) hands it on from the newest receiver alone."
+        },
+        "delayMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000,
+          "$comment": "Sent: the presentation (outside this repository). Read: `app/src/main/java/io/github/yhzion/velody/cast/CastCodec.kt` (`parse`), `app/src/main/java/io/github/yhzion/velody/cast/Caster.kt` (`order`)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "key": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "key",
+          "$comment": "Sent: the presentation (outside this repository). Read: `backend/stage/cast.py` (`Cast._ask`), then `app/src/main/java/io/github/yhzion/velody/cast/CastCodec.kt` (`parse`)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "clock": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "clock"
+        },
+        "id": {
+          "type": "integer",
+          "$comment": "Sent: the presentation (outside this repository). Read: `backend/stage/cast.py` (`Cast._ask`), then `app/src/main/java/io/github/yhzion/velody/cast/CastCodec.kt` (`parse`)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/hears"
+    },
+    {
+      "$ref": "#/$defs/key"
+    },
+    {
+      "$ref": "#/$defs/clock"
+    }
+  ],
+  "unevaluatedProperties": false
+}

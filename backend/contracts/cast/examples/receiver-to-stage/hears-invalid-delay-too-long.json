@@ -1,0 +1,5 @@
+{
+  "type": "hears",
+  "on": true,
+  "delayMs": 10001
+}
