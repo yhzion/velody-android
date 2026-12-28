@@ -168,6 +168,9 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
 
 
 class LectureTest(unittest.IsolatedAsyncioTestCase):
+    def test_the_buttons_under_a_lesson_have_english_names(self) -> None:
+        self.assertRegex(lesson.BUTTONS, 'data-do="back" title="Back".*<span>Back</span>.*data-do="pause" title="Pause".*<span>Pause</span>.*data-do="next" title="Next".*<span>Next</span>')
+
     async def answers(self, words: str) -> tuple[str, str, list[str]]:
         sent, told = [], []
         session = mock.Mock(hello=HELLO, send=mock.AsyncMock(side_effect=lambda msg, *of: sent.append(msg)), tell=mock.AsyncMock(side_effect=told.append))

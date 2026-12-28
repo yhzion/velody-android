@@ -38,6 +38,36 @@ pub(crate) fn trunc(x: f64) -> Result<i128, NumError> {
     Ok(x as i128)
 }
 
+/// Python's `divmod` of whole numbers, which rounds down. `None`: divided by nothing, or too large.
+pub fn divmod(x: i128, y: i128) -> Option<(i128, i128)> {
+    let (q, r) = (x.checked_div(y)?, x.checked_rem(y)?);
+    if r != 0 && r.signum() != y.signum() { Some((q.checked_sub(1)?, r.checked_add(y)?)) } else { Some((q, r)) }
+}
+
+/// ... and of floats; `y` is not 0.
+pub fn float_divmod(x: f64, y: f64) -> (f64, f64) {
+    let mut r = x % y;
+    let mut q = (x - r) / y;
+    if r == 0.0 {
+        r = 0_f64.copysign(y);
+    } else if (r < 0.0) != (y < 0.0) {
+        r += y;
+        q -= 1.0;
+    }
+    // q is a whole number but for the last digit
+    let whole = q.floor();
+    (
+        if q == 0.0 {
+            0_f64.copysign(x / y)
+        } else if q - whole > 0.5 {
+            whole + 1.0
+        } else {
+            whole
+        },
+        r,
+    )
+}
+
 pub fn round_half_even(x: f64) -> i128 {
     x.round_ties_even() as i128
 }

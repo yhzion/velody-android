@@ -1,0 +1,10 @@
+[[incident]]
+fixed = "1.2.54"
+says = "이전 질문의 답으로 새 내용을 적용하거나 돌려보내지 않습니다"
+cause = "A stale development answer could settle a different proposal on the same task id."
+kind = "order"
+guards = ["test:test_actions.DecisionTest.test_an_old_button_does_not_decide_the_next_revision_of_the_same_task"]
+[incident.replant]
+file = "backend/actions.py"
+old = 'elif proposal != coordinator.proposal(waiting):'
+new = 'elif proposal is None:'

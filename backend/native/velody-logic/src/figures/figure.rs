@@ -18,6 +18,7 @@
 
 use super::parse::{BinOp, CmpOp, Expr, Stmt, Target, UnOp, const_value, parse_expression, parse_statements};
 use super::shapes::*;
+use crate::py::num::{divmod, float_divmod};
 use std::rc::Rc;
 
 pub struct Figure {
@@ -380,22 +381,9 @@ fn bin_numeric(op: BinOp, a: Value, b: Value) -> Result<Value, Fault> {
                 }
                 Ok(Value::Float(ai as f64 / bi as f64))
             }
-            BinOp::FloorDiv => {
-                if bi == 0 {
-                    return Err(Fault::Other("ZeroDivisionError", "division by zero".to_owned()));
-                }
-                let q = ai / bi;
-                let r = ai % bi;
-                Ok(Value::Int(if r != 0 && ((ai < 0) != (bi < 0)) { q - 1 } else { q }))
-            }
-            BinOp::Mod => {
-                if bi == 0 {
-                    return Err(Fault::Other("ZeroDivisionError", "division by zero".to_owned()));
-                }
-                let q = ai / bi;
-                let r = ai % bi;
-                let q = if r != 0 && ((ai < 0) != (bi < 0)) { q - 1 } else { q };
-                Ok(Value::Int(ai - q * bi))
+            BinOp::FloorDiv | BinOp::Mod => {
+                let (q, r) = divmod(ai, bi).ok_or_else(|| Fault::Other("ZeroDivisionError", "division by zero".to_owned()))?;
+                Ok(Value::Int(if matches!(op, BinOp::Mod) { r } else { q }))
             }
             _ => Err(Fault::wrong("this is not part of the language")),
         };
@@ -411,25 +399,12 @@ fn bin_numeric(op: BinOp, a: Value, b: Value) -> Result<Value, Fault> {
             }
             af / bf
         }
-        BinOp::FloorDiv => {
+        BinOp::FloorDiv | BinOp::Mod => {
             if bf == 0.0 {
                 return Err(Fault::Other("ZeroDivisionError", "division by zero".to_owned()));
             }
-            (af / bf).floor()
-        }
-        BinOp::Mod => {
-            if bf == 0.0 {
-                return Err(Fault::Other("ZeroDivisionError", "division by zero".to_owned()));
-            }
-            let q = (af / bf).floor();
-            let mut r = af - q * bf;
-            if r != 0.0 && (r < 0.0) != (bf < 0.0) {
-                r += bf;
-            }
-            if r == 0.0 {
-                r = bf.copysign(0.0);
-            }
-            r
+            let (q, r) = float_divmod(af, bf);
+            if matches!(op, BinOp::Mod) { r } else { q }
         }
         _ => return Err(Fault::wrong("this is not part of the language")),
     };

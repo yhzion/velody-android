@@ -55,6 +55,7 @@ ADMIN_CODES = {"65001", "90008", "90094", "90095", "900941"}
 OVER = {"invalid_grant", "interaction_required", "login_required", "consent_required"}  # no refresh will help any more
 
 AWAY = "회사 마이크로소프트 계정에 지금은 닿지 못했다"
+NO_APP = "Your organization has not registered this app yet. Connect here after registration."
 
 
 class Trouble(Unread):
@@ -62,6 +63,14 @@ class Trouble(Unread):
 
     def __init__(self, why: str = AWAY):
         super().__init__("", text=why)
+
+
+class NotSignedIn(Trouble):
+    """A sign-in failure for settings. The label is empty when the card itself explains it."""
+
+    def __init__(self, label: str):
+        super().__init__(label)
+        self.label = label
 
 
 class Shut(Trouble):
@@ -201,9 +210,9 @@ def begin(device: str) -> str:
     """The address of Microsoft's page for the phone on which he has pressed the button. What belongs to it stays here."""
     now = app()
     if now is None:
-        raise Trouble("회사 앱이 아직 등록되지 않았어요.")
+        raise NotSignedIn(NO_APP)
     if not device:
-        raise Trouble("어느 휴대폰인지 알 수 없어서 시작하지 못했어요.")
+        raise NotSignedIn("Could not identify this phone. Try again.")
     scope = " ".join([ALWAYS, *SCOPES.values()]) if missing() else ALWAYS
     mark, verifier = f"microsoft.{secrets.token_urlsafe(32)}", secrets.token_urlsafe(64)
     with _began_lock:
@@ -228,7 +237,7 @@ def finish(device: str, answer: dict) -> None:
         began = _began.pop(str(answer.get("state") or ""), None)
     if began is None or began.device != device or began.until < time.monotonic() or began.app != app():
         log.warning("an answer to no sign-in of this phone")
-        raise Trouble("이 로그인은 시간이 지났거나 이 휴대폰에서 시작한 것이 아니에요. 연결을 다시 눌러 주세요.")
+        raise NotSignedIn("This sign-in expired or started on another phone. Select Connect again.")
     try:
         if not answer.get("code"):
             raise _denied("authorize", str(answer.get("error") or ""), re.findall(r"AADSTS(\d{4,8})", str(answer.get("error_description") or "")))
@@ -238,10 +247,11 @@ def finish(device: str, answer: dict) -> None:
             with _alone():
                 if _kept().get("state") != "on":
                     _keep(began.app, state="admin", account=account(), granted=[])
-            raise Trouble("") from None  # the card says it
-        raise Trouble("로그인을 마치지 못했어요. ‘관리자 승인 필요’라는 화면이 나왔다면 회사 관리자가 먼저 승인해야 해요.") from None
+                works = _kept().get("state") == "on" and not missing()
+            raise NotSignedIn("This sign-in needs admin approval. The account that is already connected still works." if works else "") from None  # else the card says it
+        raise NotSignedIn("Could not complete sign-in. If Microsoft requested admin approval, contact your administrator.") from None
     except Trouble:
-        raise Trouble("마이크로소프트에 닿지 못했어요. 잠시 뒤에 연결을 다시 눌러 주세요.") from None
+        raise NotSignedIn("Could not reach Microsoft. Select Connect again in a moment.") from None
     name = _name(got.pop("id_token"))
     with _alone():
         kept = _keep(began.app, **{**got, "state": "on", "account": name, "granted": []})

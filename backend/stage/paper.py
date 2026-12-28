@@ -29,8 +29,8 @@ PAGES = 20  # of a PDF so many are drawn
 WIDTH = 1240  # pixels of a page: sharp on the unfolded screen
 LARGEST = 30_000_000  # bytes of a file, and of one part of a packed one
 CHARS = 200_000  # of words so many are sent
-GONE = "파일이 그 자리에 없어요. 옮기거나 지운 것 같아요."
-UNSHOWN = "이 화면에서는 열 수 없는 파일이에요. 컴퓨터에는 그대로 있어요."
+GONE = "This file is no longer there. It may have been moved or deleted."
+UNSHOWN = "This file can't be opened here. It is still on your computer."
 PICTURES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 
 
@@ -211,14 +211,14 @@ def _sheets(path: Path) -> Iterator[dict]:
                 rows.append(cells)
             if rows:
                 if len(sheets) > 1:
-                    yield {"h": f"시트 {number}"}
+                    yield {"h": f"Sheet {number}"}
                 yield {"table": rows}
 
 
 def _slides(path: Path) -> Iterator[dict]:
     with zipfile.ZipFile(path) as packed:
         for number, slide in enumerate(_numbered(packed, r"ppt/slides/slide(\d+)\.xml"), 1):
-            yield {"h": f"{number}쪽"}
+            yield {"h": f"Slide {number}"}
             for line in _part(packed, slide).iter(f"{A}p"):
                 if text := "".join(t.text or "" for t in line.iter(f"{A}t")).strip():
                     yield {"p": text}

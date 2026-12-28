@@ -1,5 +1,4 @@
 //! Advisory evidence and search metadata. No video or network access.
-#![allow(clippy::arithmetic_side_effects, reason = "frame intervals and source time offsets")]
 use crate::editions::{self, Manifest, PICTURES, Window, voice};
 use crate::music::names::{called, run_of, tokens};
 use crate::py::{num, re::ReError, text};

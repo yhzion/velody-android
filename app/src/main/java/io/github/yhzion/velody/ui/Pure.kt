@@ -88,13 +88,13 @@ fun stripMargins(left: Int, right: Int, width: Int, reach: Int): Pair<Int, Int> 
     else -> 0 to 0
 }
 
-private val clock = DateTimeFormatter.ofPattern("yyyy.MM.dd(E) HH:mm", Locale.KOREAN)
+private val clock = DateTimeFormatter.ofPattern("yyyy.MM.dd(E) HH:mm", Locale.ENGLISH)
 
 fun formatClock(now: LocalDateTime): String = clock.format(now)
 
 fun formatBattery(percent: Int, charging: Boolean): String {
     val pct = percent.coerceIn(0, 100)
-    return if (charging) "${pct}% 충전 중" else "${pct}%"
+    return if (charging) "${pct}% charging" else "${pct}%"
 }
 
 // ---- Provisioning via intent extras ----

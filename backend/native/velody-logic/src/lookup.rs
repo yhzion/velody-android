@@ -1,5 +1,4 @@
 //! Lookup rules, independent of service I/O.
-#![allow(clippy::arithmetic_side_effects, clippy::cast_possible_truncation, reason = "float projection and bounded date and text offsets")]
 
 use crate::py::date::{Date, DateError, DateTime, Offset};
 use crate::py::{
@@ -122,7 +121,7 @@ pub fn passages(s: &str, about: &str, budget: i64) -> Result<String> {
     }
     let joined =
         chosen.into_iter().filter_map(|i| blocks.get(i)).map(|s| text::slice_chars(s, None, Some(900))).collect::<Vec<_>>().join("\n");
-    Ok(text::slice_chars(&joined, None, Some((budget as f64 * 1.2) as i64)))
+    Ok(text::slice_chars(&joined, None, num::trunc(budget as f64 * 1.2).ok().and_then(|chars| i64::try_from(chars).ok())))
 }
 
 pub fn plain(page: &str) -> Result<String> {
@@ -271,15 +270,15 @@ pub fn lunar(month: i64, day: i64, year: Option<i64>, today: Date) -> Result<Dat
         let shift = i64::from_str_radix(part(4, 5)?, 16).map_err(|_| Error::Value)?;
         let bits = i64::from_str_radix(row.get(5..).ok_or(Error::Value)?, 16).map_err(|_| Error::Value)?;
         let mut at = Date::new(y, part(0, 2)?.parse().map_err(|_| Error::Value)?, part(2, 4)?.parse().map_err(|_| Error::Value)?)?;
-        let nth = month - 1 + i64::from(0 < shift && shift < month);
-        let days = |i| 29 + (bits >> (12 - i) & 1);
+        let nth = month.saturating_sub(if 0 < shift && shift < month { 0 } else { 1 });
+        let days = |i: i64| if u32::try_from(12_i64.saturating_sub(i)).is_ok_and(|at| bits.unbounded_shr(at) & 1 == 1) { 30 } else { 29 };
         if day > days(nth) {
             continue;
         }
         for place in 0..nth {
             at = at.add_days(days(place))?;
         }
-        at = at.add_days(day - 1)?;
+        at = at.add_days(day.saturating_sub(1))?;
         if year.is_some() || at >= today {
             return Ok(at);
         }
@@ -307,7 +306,8 @@ pub fn year_named(words: &str, today: Date) -> Result<Option<i16>> {
 }
 
 pub fn age(born: Date, today: Date) -> i32 {
-    i32::from(today.year()) - i32::from(born.year()) - i32::from((today.month(), today.day()) < (born.month(), born.day()))
+    let to_come = (today.month(), today.day()) < (born.month(), born.day());
+    i32::from(today.year()).saturating_sub(i32::from(born.year())).saturating_sub(i32::from(to_come))
 }
 
 pub fn videos_in(node: &Value) -> Vec<&Value> {

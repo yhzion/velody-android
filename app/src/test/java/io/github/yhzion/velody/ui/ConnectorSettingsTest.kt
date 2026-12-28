@@ -35,8 +35,8 @@ class ConnectorSettingsTest {
     val rules: RuleChain = RuleChain.outerRule(HostActivityRule()).around(compose)
 
     private val company = Connector(
-        "company", "회사 메일과 일정", "Microsoft 365, Claude를 통해", "읽기만 해요.", "on", "사용 중", "", "3분 전에 읽었어요",
-        listOf(ConnectorRead("mail", "메일", false), ConnectorRead("calendar", "일정", true)),
+        "company", "Work email and calendar", "Microsoft 365 via Claude", "Read only.", "on", "Active", "", "Last read 3 min ago",
+        listOf(ConnectorRead("mail", "email", false), ConnectorRead("calendar", "calendar", true)),
     )
     private var connectors by mutableStateOf(listOf(company))
     private var online by mutableStateOf(true)
@@ -52,30 +52,30 @@ class ConnectorSettingsTest {
     @Test
     fun `it shows how a service stands and each switch speaks of its own thing`() {
         show()
-        for (text in listOf("연결", "회사 메일과 일정", "사용 중", "3분 전에 읽었어요", "읽기만 해요.")) compose.onNodeWithText(text).assertIsDisplayed()
-        compose.onNodeWithText("다시 확인").assertDoesNotExist()
-        compose.onNodeWithContentDescription("회사 메일과 일정, 일정 읽기").assertIsOn()
-        compose.onNodeWithContentDescription("회사 메일과 일정, 메일 읽기").assertIsOff().performClick()
+        for (text in listOf("Connections", "Work email and calendar", "Active", "Last read 3 min ago", "Read only.")) compose.onNodeWithText(text).assertIsDisplayed()
+        compose.onNodeWithText("Check again").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Work email and calendar, Read calendar").assertIsOn()
+        compose.onNodeWithContentDescription("Work email and calendar, Read email").assertIsOff().performClick()
         assertEquals(listOf(Triple("company", "mail", true)), touches)
     }
 
     @Test
     fun `what does not work says so and can be looked at again`() {
-        connectors = listOf(company.copy(state = "off", status = "로그인 풀림", note = "컴퓨터에서 다시 로그인하면 돼요.", again = "다시 확인"))
+        connectors = listOf(company.copy(state = "off", status = "Signed out", note = "Sign in again on your computer.", again = "Check again"))
         show()
-        compose.onNodeWithText("컴퓨터에서 다시 로그인하면 돼요.").assertIsDisplayed()
-        compose.onNodeWithText("다시 확인").performClick()
+        compose.onNodeWithText("Sign in again on your computer.").assertIsDisplayed()
+        compose.onNodeWithText("Check again").performClick()
         compose.runOnIdle { assertEquals("once when it opened and once for the touch", 2, requests) }
     }
 
     @Test
     fun `he signs in and out and passes the link on with the buttons the gateway names`() {
-        connectors = listOf(company.copy(id = "microsoft", account = "boss@company.example", trouble = "로그인을 마치지 못했어요.", connect = "승인 요청하기", disconnect = "연결 끊기", share = "승인해 주세요. https://login.example/adminconsent"))
+        connectors = listOf(company.copy(id = "microsoft", account = "boss@company.example", trouble = "로그인을 마치지 못했어요.", connect = "Request approval", disconnect = "Disconnect", share = "승인해 주세요. https://login.example/adminconsent"))
         show()
         for (text in listOf("boss@company.example", "로그인을 마치지 못했어요.")) compose.onNodeWithText(text).assertIsDisplayed()
-        compose.onNodeWithText("승인 요청하기").performClick()
-        compose.onNodeWithText("연결 끊기").performClick()
-        compose.onNodeWithText("승인 링크 보내기").performClick()
+        compose.onNodeWithText("Request approval").performClick()
+        compose.onNodeWithText("Disconnect").performClick()
+        compose.onNodeWithText("Send approval link").performClick()
         assertEquals(listOf("connect microsoft", "disconnect microsoft"), pressed)
         val chooser = shadowOf(ApplicationProvider.getApplicationContext<Application>()).nextStartedActivity
         val sent = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
@@ -86,12 +86,12 @@ class ConnectorSettingsTest {
     fun `it asks when the link is there and after the app was made anew`() {
         online = false
         show()
-        compose.onNodeWithContentDescription("회사 메일과 일정, 메일 읽기").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Work email and calendar, Read email").assertIsNotEnabled()
         compose.runOnIdle { assertEquals(0, requests) }
         online = true
         compose.runOnIdle { assertEquals(1, requests) }
         restoration.emulateSavedInstanceStateRestore()
-        compose.onNodeWithText("사용 중").assertIsDisplayed()
+        compose.onNodeWithText("Active").assertIsDisplayed()
         compose.runOnIdle { assertEquals(2, requests) }
     }
 
@@ -99,8 +99,8 @@ class ConnectorSettingsTest {
     fun `a gateway that knows no services leaves no empty section`() {
         connectors = emptyList()
         show()
-        compose.onNodeWithText("연결").assertDoesNotExist()
+        compose.onNodeWithText("Connections").assertDoesNotExist()
         connectors = listOf(company)
-        compose.onNodeWithText("연결").assertIsDisplayed()
+        compose.onNodeWithText("Connections").assertIsDisplayed()
     }
 }

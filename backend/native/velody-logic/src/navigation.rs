@@ -1,6 +1,6 @@
 //! Route geometry, spoken directions and navigation state transitions.
-#![allow(clippy::arithmetic_side_effects, reason = "floating-point geometry and bounded duration arithmetic mirror Python")]
 
+use crate::consent::_syllable;
 use crate::py::num::{self, NumError};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,6 +47,8 @@ pub struct Step {
     pub at: f64,
     pub icon: String,
     pub label: String,
+    /// The screen's wording.
+    pub sign: String,
     pub road: String,
     pub lat: f64,
     pub lon: f64,
@@ -116,34 +118,34 @@ fn norm(x: f64, y: f64) -> f64 {
     r + residual / (2. * r)
 }
 
-pub fn turn(kind: &str, modifier: &str, exit: Option<i64>) -> Option<(&'static str, String)> {
+/// What he has to do there: the icon, how she says it and what the sign on the screen says. `None` when there is nothing to do.
+pub fn turn(kind: &str, modifier: &str, exit: Option<i64>) -> Option<(&'static str, String, String)> {
     let left = modifier.contains("left");
-    let (side, slight) = if left { ("왼쪽", "slight-left") } else { ("오른쪽", "slight-right") };
-    Some(match kind {
-        "arrive" => ("arrive", "도착".into()),
-        "roundabout" | "rotary" => {
-            ("roundabout", exit.filter(|n| *n != 0).map_or_else(|| "회전교차로".into(), |n| format!("{n}번째 출구")))
-        }
-        "off ramp" => (slight, format!("{side} 출구")),
-        "on ramp" => (slight, format!("{side} 진입로")),
-        "fork" => (slight, format!("{side} 길")),
-        "merge" => ("merge", "합류".into()),
+    let (side, direction, slight) = if left { ("왼쪽", "left", "slight-left") } else { ("오른쪽", "right", "slight-right") };
+    let (icon, label, sign): (_, &str, &str) = match kind {
+        "arrive" => ("arrive", "도착", "Arrive"),
+        "roundabout" | "rotary" => match exit.filter(|n| *n != 0) {
+            Some(n) => return Some(("roundabout", format!("{n}번째 출구"), format!("Exit {n}"))),
+            None => ("roundabout", "회전교차로", "Roundabout"),
+        },
+        "off ramp" => return Some((slight, format!("{side} 출구"), format!("Exit {direction}"))),
+        "on ramp" => return Some((slight, format!("{side} 진입로"), format!("Ramp {direction}"))),
+        "fork" => return Some((slight, format!("{side} 길"), format!("Keep {direction}"))),
+        "merge" => ("merge", "합류", "Merge"),
         "turn" | "end of road" | "continue" | "roundabout turn" => match modifier {
             "" | "straight" => return None,
-            "uturn" => ("uturn", "유턴".into()),
-            m if m.starts_with("slight") => (slight, format!("{side} 방향")),
-            m => (
-                match (m.starts_with("sharp"), left) {
-                    (true, true) => "sharp-left",
-                    (true, false) => "sharp-right",
-                    (false, true) => "left",
-                    (false, false) => "right",
-                },
-                if left { "좌회전" } else { "우회전" }.into(),
-            ),
+            "uturn" => ("uturn", "유턴", "U-turn"),
+            m if m.starts_with("slight") => return Some((slight, format!("{side} 방향"), format!("Bear {direction}"))),
+            m => match (m.starts_with("sharp"), left) {
+                (true, true) => ("sharp-left", "좌회전", "Turn left"),
+                (true, false) => ("sharp-right", "우회전", "Turn right"),
+                (false, true) => ("left", "좌회전", "Turn left"),
+                (false, false) => ("right", "우회전", "Turn right"),
+            },
         },
         _ => return None,
-    })
+    };
+    Some((icon, label.into(), sign.into()))
 }
 
 #[derive(Deserialize)]
@@ -191,10 +193,10 @@ pub fn parse_route(data: Osrm) -> Result<Route, Error> {
     let mut gone = 0.;
     for step in found.legs.into_iter().next().ok_or(Error::Index)?.steps {
         let m = step.maneuver;
-        if let Some((icon, label)) = turn(&m.kind, m.modifier.as_deref().unwrap_or_default(), m.exit) {
+        if let Some((icon, label, sign)) = turn(&m.kind, m.modifier.as_deref().unwrap_or_default(), m.exit) {
             let (lon, lat) = m.location.ok_or(Error::Key)?;
             let at = if icon == "arrive" { route.length } else { gone / whole * route.length };
-            route.steps.push(Step { at, icon: icon.into(), label, road: step.name.unwrap_or_default(), lat, lon });
+            route.steps.push(Step { at, icon: icon.into(), label, sign, road: step.name.unwrap_or_default(), lat, lon });
         }
         gone += step.distance;
     }
@@ -222,7 +224,7 @@ pub fn spoken_duration(seconds: f64) -> Result<String, Error> {
 
 pub fn by(word: &str) -> &'static str {
     match word.chars().next_back() {
-        Some(last @ '가'..='힣') if !matches!((u32::from(last) - 0xac00) % 28, 0 | 8) => "으로",
+        Some(last @ '가'..='힣') if !matches!(_syllable(last).2, 0 | 8) => "으로",
         _ => "로",
     }
 }

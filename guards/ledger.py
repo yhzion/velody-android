@@ -636,6 +636,8 @@ if __name__ == "__main__":
         if not found:
             print(table(entries))
     else:
-        found.extend(wrong(entries, (ROOT / "CHANGELOG.md").read_text()))
+        from updates import localized
+
+        found.extend(wrong(entries, localized()))
     print(*found, sep="\n", end="\n" if found else "")
     sys.exit(bool(found))

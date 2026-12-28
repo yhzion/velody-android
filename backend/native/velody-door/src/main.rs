@@ -12,6 +12,7 @@
 )]
 mod access;
 mod agent_acts;
+mod agent_box;
 mod args;
 mod atmosphere;
 mod booked;
@@ -20,6 +21,7 @@ mod charts;
 mod consent;
 mod cues;
 mod editions;
+mod eyes;
 mod figures;
 mod kept;
 mod lesson;
@@ -62,6 +64,8 @@ fn answer(case: &Value) -> Answer {
         Some(("access", name)) => asked(access::call(name, &Args::from_line(case))),
         Some(("cards", name)) => asked(cards::call(name, &Args::from_line(case))),
         Some(("agent_acts", name)) => asked(agent_acts::call(name, &Args::from_line(case))),
+        Some(("agent_box", name)) => asked(agent_box::call(name, &Args::from_line(case))),
+        Some(("eyes", name)) => asked(eyes::call(name, &Args::from_line(case))),
         Some(("consent", name)) => consent::call(name, &Args::from_line(case)),
         Some(("cues", name)) => asked(cues::call(name, &Args::from_line(case))),
         Some(("editions", name)) => asked(editions::call_line(name, case)),

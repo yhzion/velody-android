@@ -20,6 +20,7 @@
 )]
 
 use super::shapes::{Fault, Value};
+use crate::py::text::decimal_digit;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum BinOp {
@@ -142,7 +143,7 @@ fn is_name_start(c: char) -> bool {
     c == '_' || c.is_alphabetic()
 }
 fn is_name_char(c: char) -> bool {
-    c == '_' || c.is_alphanumeric()
+    is_name_start(c) || decimal_digit(c).is_some()
 }
 
 fn lex_number(chars: &[char], i: &mut usize) -> Result<Tok, Fault> {
@@ -479,6 +480,9 @@ impl Parser {
                 } else {
                     break;
                 }
+            }
+            if !matches!(self.peek(), Tok::Newline | Tok::Eof) {
+                return Err(syntax());
             }
             self.skip_newlines();
         }

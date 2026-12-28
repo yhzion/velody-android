@@ -51,8 +51,64 @@ internal data class Shape(val w: Int, val h: Int) {
     }
 }
 
+/** How the phone is held: its display's turn, which display, and where the camera is. Coordinates are in ten-thousandths of the visible window,
+ * the diameter in those of its short side; all three are 0 when no camera hole is known. */
+internal data class Geometry(val turn: Int, val inner: Boolean, val x: Int = 0, val y: Int = 0, val diameter: Int = 0) {
+    companion object {
+        /** What is no small hole within the window is left out: a receiver drops the turn as well when one number is out of range. */
+        fun of(turn: Int, inner: Boolean, window: Shape, left: Float, top: Float, right: Float, bottom: Float): Geometry {
+            val x = (left + right) / 2
+            val y = (top + bottom) / 2
+            val wide = right - left
+            val high = bottom - top
+            val short = minOf(window.w, window.h)
+            if (x !in 0f..window.w.toFloat() || y !in 0f..window.h.toFloat() || minOf(wide, high) <= 0 || maxOf(wide, high) >= short / 8f)
+                return Geometry(turn, inner)
+            return Geometry(turn, inner, (x * 10000 / window.w).toInt(), (y * 10000 / window.h).toInt(), (minOf(wide, high) * 10000 / short).toInt())
+        }
+    }
+}
+
+/** While the phone is folded, unfolded or turned, its window and what is captured differ for a moment. The cast stays on for so long, and the
+ * receiver keeps the last picture. Gate.open still guards every packet. */
+internal class Handoff {
+    private var since: Long? = null
+    fun hold(pending: Boolean, now: Long): Boolean {
+        if (!pending) { since = null; return false }
+        val start = since ?: now.also { since = it }
+        return now - start < HOLD_MS
+    }
+
+    private companion object { const val HOLD_MS = 1100L }
+}
+
+/** The pictures on their way out. No decoder gets over one that was refused (the gate was closed): then they begin anew, with the settings and a
+ * whole picture. */
+internal class Pictures(private val send: (Kind, Long, ByteArray) -> Boolean) {
+    private var begin = true
+    private var gap = false
+
+    /** The next whole picture goes out with the settings before it, and nothing before that. */
+    fun again() { begin = true }
+
+    /** True once after something was refused: a whole picture has to be asked for. */
+    fun gap() = gap.also { gap = false }
+
+    fun put(whole: Boolean, atUs: Long, picture: () -> ByteArray, settings: () -> ByteArray) {
+        if (whole && begin) {
+            begin = !send(Kind.VIDEO_CONFIG, atUs, settings())
+            if (begin) gap = true
+        }
+        if (!begin && !send(if (whole) Kind.KEY else Kind.DELTA, atUs, picture())) {
+            begin = true
+            gap = true
+        }
+    }
+}
+
 /** Android supplies only one app. Refuse its frames until the visible, focused window agrees. */
 internal class Gate {
+    @Volatile var geometry: Geometry? = null
     @Volatile var window: Shape? = null
     @Volatile var captured: Shape? = null
     @Volatile var visible = false

@@ -128,7 +128,6 @@ pub fn as_float(value: &Value, name: &str) -> Result<f64> {
     number(value).or_else(|| value.as_str().and_then(|s| num::float_of(s).ok())).ok_or_else(|| WeatherError::InvalidField(name.to_owned()))
 }
 
-#[allow(clippy::arithmetic_side_effects, reason = "wind conversion only uses floating point and a nonzero divisor")]
 pub fn wind_to_ms(value: f64, unit: Option<&str>) -> f64 {
     let unit = text::lower(unit.unwrap_or(""));
     if unit.contains("km") {
@@ -197,11 +196,10 @@ impl<'a> Span<'a> {
     }
 }
 
-#[allow(clippy::arithmetic_side_effects, reason = "float differences cannot panic; integer hours are widened before subtraction")]
 fn same_span(hour: &Value, end: &Value) -> Result<bool> {
     let integer = |v: &Value| v.as_i64().map(i128::from).or_else(|| v.as_u64().map(i128::from));
     if let (Some(hour), Some(end)) = (integer(hour), integer(end)) {
-        return Ok(hour - end <= 2);
+        return Ok(hour.saturating_sub(end) <= 2);
     }
     Ok(number(hour).ok_or(WeatherError::Type)? - number(end).ok_or(WeatherError::Type)? <= 2.0)
 }

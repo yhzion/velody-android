@@ -9,7 +9,7 @@ file = "backend/stage/figures.py"
 functions = ["alike", "_placed", "_direction", "_dot", "_cross", "_area", "_ears", "_shared", "_centroid", "_angle", "_on", "_inside", "_number", "_point", "_plain", "width_of", "_crosses", "_meets", "_round", "_path", "_head", "_bounds", "_way", "_extent", "_around", "_beside", "_within", "_own", "_look", "_filled", "words", "_lines", "draw", "Figure.add", "Figure.value", "Figure.part_of", "Figure.label_of", "Figure.seen", "Figure.measures", "Figure.numbers", "Figure.told", "Figure.do_point", "Figure.do_mid", "Figure.do_between", "Figure.do_foot", "Figure.do_on", "Figure.do_turn", "Figure.do_shift", "Figure.do_mirror", "Figure.do_center", "Figure.do_meet", "Figure.do_corner", "Figure.do_dot", "Figure.do_segment", "Figure.do_line", "Figure.do_parallel", "Figure.do_perpendicular", "Figure.do_polygon", "Figure.do_square", "Figure.do_regular", "Figure.do_circle", "Figure.do_circumcircle", "Figure.do_arc", "Figure.do_sector", "Figure.do_half", "Figure.do_angle", "Figure.do_right", "Figure.do_tiles", "Figure.do_cells", "Figure.do_mark", "Figure.do_cross", "Figure.do_box", "Figure.do_arrow", "Figure.do_bar", "Figure.do_label", "Figure.do_scene", "Figure.do_hide", "Figure.do_move", "Figure.do_copy", "Figure.do_repeat", "Figure.do_fly", "Figure.do_run", "Figure.do_length", "Figure.do_area", "Figure.do_around", "Figure.do_degrees", "Figure.do_radius", "Figure.do_is_parallel", "Figure.do_is_on", "Figure.do_cell", "Figure.do_count", "Figure.do_height", "Figure.do_fills", "Figure.do_round", "Figure.do_sqrt", "Figure.do_log2", "Figure.do_ceil"]
 
 [cues]
-from = "b37d3f1"
+from = "6f30b2c"
 file = "backend/stage/cues.py"
 functions = ["CueParser.__init__", "CueParser.feed", "attr", "with_attr", "words", "lines", "outline", "box", "spot", "into", "within", "touch", "yield_room", "free_room", "share"]
 
@@ -77,12 +77,12 @@ file = "backend/stage/editions.py"
 functions = ["_alike", "_blockers", "_check", "_fields", "_gaps", "_inside", "_json", "_lacking", "_listed", "_one_of", "_rows", "_sha", "_strict", "_text", "_unpacked", "_window", "approve", "digest", "playable", "roles", "save"]
 
 [lesson]
-from = "b37d3f1"
+from = "6f30b2c"
 file = "backend/stage/lesson.py"
 functions = ["Lecture.__init__", "Lecture._question", "Script.__init__", "Script._check", "Script._work_out", "Script.agrees", "Script.branches", "Script.mistakes", "Script.told", "Script.without", "_words", "_worth", "author", "beside", "board_size", "cues", "keep", "kept", "line", "numbers", "opening", "place_of", "sides", "sums_wrong"]
 
 [navigation]
-from = "b37d3f1"
+from = "6f30b2c"
 file = "backend/navigation.py"
 functions = ["between", "_turn", "parse_route", "spoken_distance", "spoken_duration", "_by", "_order", "Guide.__init__", "Guide.update", "Guide._snap", "Guide._window", "Guide._closest", "Guide._point", "Guide._bearing", "Trip.other_way", "Navigator._in_car", "Navigator._drives", "Navigator.about", "Navigator.stop", "Navigator.phone_arrived"]
 
@@ -135,3 +135,13 @@ functions = ["_text", "shaped"]
 from = "b37d3f1"
 file = "backend/speech.py"
 functions = ["_plain", "faults", "likely", "part", "said_by_him"]
+
+[agent_box]
+from = "b37d3f1"
+file = "backend/agent_box.py"
+functions = ["reach", "model_request", "_plain", "_message", "_part", "_tool"]
+
+[eyes]
+from = "b37d3f1"
+file = "backend/stage/eyes.py"
+functions = ["place", "_own", "_covers", "Tracks.update", "Tracks._oncoming", "_frame"]

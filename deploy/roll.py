@@ -1,18 +1,27 @@
 """Brings the live server to a released version without disturbing the boss, and back again when the new one does not work.
 
-    python3 deploy/roll.py [--to origin/main] [--wait HOURS] [--dry]
+    python3 deploy/roll.py --to TAG_OR_COMMIT [--wait HOURS] [--dry]
+    python3 deploy/roll.py --back [--drop-newer] [--wait HOURS]
 
 It looks at the new code first, in a folder of its own. Then it waits until nobody talks, listens or waits for anything, moves the checkout the services run from, and restarts
 only those whose files have changed, one after another; the phone is back on its line within some seconds and conversation support goes on where it was. When one of them does
 not come back, all of it returns to the version before. The gateway starts this apart from itself (``dev_loop.py``), because it is restarted here, too. While the phone's screen
 is on the slides, the stage is not restarted.
 
-When the new code has Rust sources, it builds them before waiting for quiet, even with ``--dry``. A missing build for the way back is made, too.
+Do not fast-forward the live checkout by hand. Even ``--dry`` takes the lock, fetches main and tags and may load code and build Rust in a temporary worktree.
+It neither installs a build nor moves the checkout, restarts services or records a deployment. A real roll also prepares a missing build for the way back.
 Both builds must still be whole before the move. Uncommitted work in their Rust inputs or loader holds up the move.
 
 What a service runs is not what lies in the folder: somebody may have pulled there since. It is the version the folder had when the service was started, which git's record of
 the folder (``git reflog``) and systemd tell together. Where they cannot tell, the service is restarted.
+Before moving it checks the health and local inputs of services that will not be restarted.
+Before success it checks the loaded commits and health again, even for a duplicate. Exit 2 means the lock was busy, not a successful roll.
 
+The job queue comes with the version that has its unit: it is installed and enabled with it, and switched off on the way back to one that has none. Its health and loaded commit are
+checked like the others'; one that was down before and that the new version does not touch is started once more and reported as down, without giving the version up.
+
+``--back`` returns to the version the last roll left. It asks for no commit, so it writes ``roll.json`` and no receipt by commit. Across a change of the queue's database it restores
+the backup from before the change, and refuses to forget jobs without ``--drop-newer``.
 
 It never merges branches, tags or releases anything, and it leaves the checkout alone when somebody works in it: while the folder is on another branch, has commits that
 origin/main does not have, or has uncommitted work (staged, untracked or ignored by git) where the new version writes, it waits for that, too. Work that is exactly what the
@@ -44,8 +53,10 @@ from typing import NotRequired, TypedDict
 LIVE = Path.home() / "yhzion/velody-android"
 UNITS = Path.home() / ".config/systemd/user"
 STATE = Path.home() / ".local/state/velody"
-RollResult = TypedDict("RollResult", {"from": NotRequired[str], "to": str, "services": list[str], "ok": bool, "problem": str, "queue": NotRequired[str]})
-GATEWAY, STAGE, SENSES, EARS = "http://127.0.0.1:8121/health", "http://127.0.0.1:8122/", "http://127.0.0.1:8131/health", "http://127.0.0.1:8130/"
+RollResult = TypedDict(
+    "RollResult", {"requested": str, "from": str, "to": str, "services": list[str], "ok": bool, "problem": str, "running": NotRequired[dict[str, str]], "queue": NotRequired[str]}
+)
+GATEWAY, STAGE, SENSES, EARS = "http://127.0.0.1:8121/health", "http://127.0.0.1:8122/", "http://127.0.0.1:8131/health", "http://127.0.0.1:8130/health"
 SOLIDS = "http://127.0.0.1:8189/system_stats"
 CASTING = "http://127.0.0.1:8122/casting"
 EYES = "http://127.0.0.1:8132/health"
@@ -63,7 +74,8 @@ ORDER = (
     "velody-stage",
     "velody-gateway",
 )  # who is needed comes first
-DOORS = {"velody-gateway": GATEWAY, "velody-stage": STAGE, "velody-senses": SENSES, "velody-stt": EARS, "velody-solids": SOLIDS, "velody-eyes": EYES}
+CORE = ("velody-stage", "velody-gateway")
+DOORS = {"velody-gateway": GATEWAY, "velody-stage": STAGE, "velody-senses": SENSES, "velody-stt": EARS, "velody-solids": SOLIDS, "velody-eyes": EYES, "velody-bridge": "http://127.0.0.1:8120/health"}
 QUIET_S = 20  # nobody has wanted anything for so long
 COMES_BACK_S, STAYS_S = 90, 6
 LOADS_S = 30  # a service has read its files by then
@@ -233,10 +245,12 @@ def switched_on(service: str) -> bool:
     state = run("systemctl", "--user", "is-active", service, check=False)
     if state in ("active", "activating"):
         return True
-    if service != QUEUE or state not in ("inactive", "failed"):
-        return False
-    enabled = subprocess.run(("systemctl", "--user", "is-enabled", service), stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=False)
-    return enabled.returncode == 0
+    if service == QUEUE and state in ("inactive", "failed"):
+        enabled = subprocess.run(("systemctl", "--user", "is-enabled", service), stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=False)
+        return enabled.returncode == 0
+    if state != "inactive":
+        raise RuntimeError(f"{service} is {state or 'of unknown state'}")
+    return False
 
 
 def started(service: str) -> int:
@@ -264,12 +278,28 @@ def restarts(service: str) -> str:
 
 def answers(url: str) -> bool:
     try:
-        fetch(url)
-    except urllib.error.HTTPError:
-        return True  # it speaks
-    except OSError:
+        body = fetch(url)
+        if url.endswith("/health"):
+            status = json.loads(body)
+            return isinstance(status, dict) and status.get("ok") is True
+        return bool(body)
+    except (OSError, ValueError):
         return False
-    return True
+
+
+def healthy(service: str, allow_degraded: bool = False) -> bool:
+    """``allow_degraded``: a queue that was degraded before may stay so."""
+    if not active(service):
+        return False
+    if service == QUEUE:
+        status = queue_health()
+        return status == "ok" or allow_degraded and status == "degraded"
+    return service not in DOORS or answers(DOORS[service])
+
+
+def require_healthy(service: str, allow_degraded: bool = False) -> None:
+    if not healthy(service, allow_degraded):
+        raise RuntimeError(f"{service} is not healthy")
 
 
 def queue_health() -> str:
@@ -287,22 +317,13 @@ def restart(service: str, allow_degraded: bool = False) -> None:
     time.sleep(TICK_S)
     run("systemctl", "--user", "restart", service)
     end = time.monotonic() + COMES_BACK_S
-
-    def ready() -> bool:
-        if not active(service):
-            return False
-        if service == QUEUE:
-            status = queue_health()
-            return status == "ok" or allow_degraded and status == "degraded"
-        return service not in DOORS or answers(DOORS[service])
-
-    while not ready():
+    while not healthy(service, allow_degraded):
         if time.monotonic() > end:
             raise RuntimeError(f"{service} does not come back")
         time.sleep(0.5)
     before = restarts(service)
     time.sleep(STAYS_S)
-    if not active(service) or restarts(service) != before or service == QUEUE and not ready():
+    if not active(service) or restarts(service) != before or service == QUEUE and not healthy(service, allow_degraded):
         raise RuntimeError(f"{service} falls over again")
 
 
@@ -662,42 +683,106 @@ def back_target(old: str) -> str:
     return target
 
 
+def contains(commit: str, earlier: str) -> bool:
+    return commit == earlier or not run("git", "rev-list", "-n1", f"{commit}..{earlier}", cwd=LIVE)
+
+
 def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bool = False, finish: Callable[[], None] = lambda: None) -> RollResult:
     if not undo:
         run("git", "fetch", "origin", "main", "--tags", cwd=LIVE)
-    old = run("git", "rev-parse", "main", cwd=LIVE)  # not HEAD: somebody may be on another branch
-    new = back_target(old) if undo else run("git", "rev-parse", f"{to}^{{commit}}", cwd=LIVE)
+    old = run("git", "rev-parse", "main", cwd=LIVE)  # not HEAD: somebody may have the folder elsewhere for now
+    if undo:
+        requested, new = "", back_target(old)
+    else:
+        requested = new = run("git", "rev-parse", "--verify", "--end-of-options", f"{to}^{{commit}}", cwd=LIVE)
+        if not contains("origin/main", requested):
+            raise RuntimeError("the requested commit is not in origin/main")
     starts = {name: runs(file.read_text()) for name, file in units(LIVE).items()}
     installed = (UNITS / f"{QUEUE}.service").exists()
-    record, since = moves(), {service: started(service) for service in ORDER if service in starts and (service != QUEUE or installed) and switched_on(service)}
+    record, since = moves(), {}
+    for service in ORDER:
+        if service not in starts or service == QUEUE and not installed:
+            continue
+        try:
+            if not switched_on(service):
+                continue
+        except RuntimeError:
+            if not undo:
+                raise
+            # it gave up: the way back starts it again
+        since[service] = started(service)
     has = {service: loaded(record, at) for service, at in since.items()}  # the version each of them runs
-    ours = [(since[s], has[s]) for s in ("velody-stage", "velody-gateway") if has.get(s) and not run("git", "rev-list", "-n1", has[s], "^origin/main", cwd=LIVE)]
-    back = old if undo else max(ours, default=(0, old))[1]  # the version that ran, not someone's private branch
-    if not undo and not run("git", "rev-list", "-n1", f"{back}..{new}", cwd=LIVE):
-        new = back
+    if undo:
+        back = old
+    else:
+        if not dry:
+            for service in CORE:
+                if service not in has:
+                    raise RuntimeError(f"{service} is not running")
+        # Start order isn't release order. Include a newer release running in just one unit.
+        back = ""
+        for commit in dict.fromkeys(has.values()):
+            if commit and contains("origin/main", commit):
+                if not back or contains(commit, back):
+                    back = commit
+                elif not contains(back, commit):
+                    raise RuntimeError("the running releases have diverged")
+        if back and contains(back, requested):
+            new = back
+        elif back and not contains(requested, back):
+            raise RuntimeError("the requested and running releases have diverged")
+    further = not undo and old != new and contains(old, new)
+    if further and (not back or run("git", "tag", "--list", "--merged", old, "--no-merged", new, "v*.*.*", cwd=LIVE)):
+        raise RuntimeError("a newer release is checked out but not proven running; roll that release instead")
+    back = back or old  # a fallback for recovery, never evidence of a newer running version
     old_queue, new_queue, back_queue = has_queue(old), has_queue(new), has_queue(back)
     new_schema, back_schema = schema(new), schema(back)
     if old not in (new, back):
         schema(old)
     changed = {commit: paths("git", "diff", "--name-only", "--no-renames", "-z", commit, new) for commit in {old, back, *has.values()} - {""}}
-    services = [service for service, commit in has.items() if (not undo and not commit) or service in touched(changed[old if undo else commit], starts, LIVE)]
-    told: RollResult = {"from": back, "to": new, "services": services, "ok": True, "problem": ""}
+    services = [service for service, commit in has.items() if not commit or service in touched(changed[commit], starts, LIVE)]
     install = new_queue and not installed
     remove = old_queue and not new_queue and installed
     queue_on = install or QUEUE in has
     db = QUEUE_HOME / "queue.db"
+    degraded = queue_on and not install and queue_health() == "degraded"
 
     def crossing() -> bool:
         return queue_on and not install and new_queue and new_schema is not None and (version := db_schema(db)) is not None and version != new_schema
 
-    ill = new_queue and queue_on and not (install or remove or crossing() or active(QUEUE)) and QUEUE not in touched(changed[old if undo else has[QUEUE] or back], starts, LIVE)
+    # down before, and the new version does not touch it: it is started once more, and is no reason to give the version up
+    ill = new_queue and queue_on and not (install or remove or crossing() or healthy(QUEUE, True)) and QUEUE not in touched(changed[has[QUEUE] or back], starts, LIVE)
     if install or remove or crossing() or ill:
         services = [service for service in ORDER if service in services or service == QUEUE]
-    told["services"] = services
+    told: RollResult = {"requested": requested, "from": back, "to": new, "services": services, "ok": True, "problem": ""}
     if undo and queue_on and new_queue and new_schema is not None and (version := db_schema(db)) is not None and version > new_schema:
         refuse_loss(forgotten(db, backup_for(backups(), new_schema)), drop_newer)
+
+    def worktree_changes(base: str) -> list[str]:
+        return paths("git", "diff", "--name-only", "--no-renames", "-z", base, "--")
+
+    def verified() -> None:
+        """Notes in ``told`` what runs, after proving that it is ``new``, or as good as it, and healthy."""
+        if dry:
+            return
+        if run("git", "rev-parse", "HEAD", cwd=LIVE) != new:
+            raise RuntimeError("the live checkout moved during the roll")
+        dirty = touched(worktree_changes(new), starts, LIVE)
+        record, running = moves(), {}
+        for service, before in ({**has, QUEUE: ""} if install else has).items():
+            if service == QUEUE and (remove or told.get("queue") == "down"):
+                continue
+            # An unchanged unit can keep the exact commit whose inputs were compared above.
+            actual = loaded(record, started(service))
+            if service in dirty or not actual or (actual != new and (service in services or actual != before)):
+                raise RuntimeError(f"{service} is not proven to be running {new} (loaded {actual or 'unknown'})")
+            require_healthy(service, service == QUEUE and degraded)
+            running[service] = actual
+        told["running"] = running
+
     already = old == new and not services
     if already and not native_tree(new) and not what_holds(new):
+        verified()
         finish()
         return told
     previous = look_at(back, False, reuse=True) if not dry and back != new and native_tree(back) else None
@@ -721,7 +806,6 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
         return (undo or bool(services)) and busy() or "velody-stage" in told["services"] and casting() or crossing() and runnable(db)
 
     stopped = moved = move_attempted = False
-    degraded = False
     loss = ""
     pre_migration: set[Path] = set()
     done: list[str] = []
@@ -732,11 +816,27 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
         nonlocal stopped, degraded, moved, move_attempted, loss, pre_migration
         for build in builds:
             build.require()
-        if (builds or undo) and hold():
-            return False
-        if undo and run("git", "rev-parse", "main", cwd=LIVE) != old:
-            raise RuntimeError("main moved while waiting to go --back")
         degraded = queue_on and not install and queue_health() == "degraded"
+        if not undo:  # the way back is not refused for what it does not restart: verified() tells of it afterwards
+            for service in has:
+                if service not in services:
+                    require_healthy(service, service == QUEUE and degraded)
+        if hold() or disturbs():  # somebody may have come in during the build and health checks
+            return False
+        if run("git", "rev-parse", "HEAD", cwd=LIVE) not in (old, new):
+            raise RuntimeError("the live checkout changed while waiting; retry with fresh evidence")
+        if further and any(started(service) != at for service, at in since.items()):
+            raise RuntimeError("a service restarted on a newer checkout while waiting; retry with fresh evidence")
+        differs, same = in_the_way(new)
+        if differs:
+            return False
+        # Compare with HEAD, not the release. Only local edits outside the matching files survive the move.
+        if has and (local := worktree_changes("HEAD")):
+            if same:
+                local = sorted(set(local).difference(same))
+            for service in touched(local, starts, LIVE):
+                if service in has:
+                    raise RuntimeError(f"uncommitted work for {service} is in the way: {', '.join(local)}")
         with block_interrupts():  # git and restore must also inherit the mask
             if crossing():
                 stopped = True  # a timeout can arrive after systemd accepted the stop
@@ -754,8 +854,8 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
                     services[:] = [service for service in ORDER if service in services or service == QUEUE]
             pre_migration = set(backups()) if queue_on else set()
             try:
-                if same := in_the_way(new)[1]:
-                    run("git", "update-index", "--add", "--remove", "--", *same, cwd=LIVE)
+                if same:
+                    run("git", "update-index", "--add", "--remove", "--", *same, cwd=LIVE)  # noted as what it is to be: the merge then has nothing to write over
                 move_attempted = True
                 bring(new)
             except RuntimeError:
@@ -768,6 +868,7 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
 
     blocked = hold()
     if already and next_build is not None and not blocked:
+        verified()
         finish()
         return told
     problems: list[str] = []
@@ -780,6 +881,12 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
             return False
         return True
 
+    def again(service: str) -> None:
+        if service == QUEUE:
+            restart(service, degraded)
+        else:
+            restart(service)
+
     def recover() -> None:
         nonlocal moved, loss
         if move_attempted and not moved:
@@ -787,7 +894,11 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
                 moved = run("git", "rev-parse", "HEAD", cwd=LIVE) != old
             except FAILURES:
                 moved = True  # the move may have completed despite the interrupted report
-        if moved and not undo:
+        if moved and not undo and run("git", "rev-parse", "HEAD", cwd=LIVE) != new:
+            problems.append("the live checkout is left where somebody moved it")  # never reset somebody else's newer checkout
+            if stopped:
+                attempt(lambda: again(QUEUE), f"{QUEUE}: could not be restarted")
+        elif moved and not undo:
             attempt(lambda: go_back(back, new), "the checkout could not go back")
             attempt(lambda: put_units(LIVE, files), "the old units could not be loaded")
             time.sleep(TICK_S)
@@ -806,7 +917,7 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
                             raise RuntimeError(f"{QUEUE}: jobs can still run")
                         copy = backup_for([path for path in backups() if path not in pre_migration], back_schema)
                         loss = restore(previous, copy, forgotten(db, copy))
-                    restart(QUEUE, degraded)
+                    again(QUEUE)
 
                 attempt(recover_queue, f"{QUEUE}: could not restore or restart the old queue")
             elif remove and back_queue:
@@ -814,18 +925,18 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
                 def reinstall_queue() -> None:
                     queue_unit(True)
                     if queue_on:
-                        restart(QUEUE, degraded)
+                        again(QUEUE)
 
                 attempt(reinstall_queue, f"{QUEUE}: could not reinstate the old unit")
         elif stopped and not moved:
-            attempt(lambda: restart(QUEUE, degraded), f"{QUEUE}: could not restart the queue after refusing the move")
+            attempt(lambda: again(QUEUE), f"{QUEUE}: could not restart the queue after refusing the move")
         elif undo and moved:
             attempt(lambda: put_units(LIVE, files), "the units could not be loaded")
             for service in services:
                 if service == QUEUE and remove:
                     attempt(lambda: queue_unit(False), f"{QUEUE}: could not remove the unit")
                 else:
-                    attempt(lambda: restart(service, degraded) if service == QUEUE else restart(service), f"{service} does not come back")
+                    attempt(lambda: again(service), f"{service} does not come back")
             attempt(lambda: (STATE / "back.json").unlink(missing_ok=True), "could not remove back.json")
 
     try:
@@ -837,22 +948,27 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
             queue_unit(True)
         if remove:
             queue_unit(False)
-        for service in sorted(services, key=lambda service: service != "velody-stage"):
+        for service in sorted(services, key=lambda service: service != "velody-stage"):  # it is the first: nobody can begin to cast between the wait and its restart
             if service == QUEUE and remove:
                 continue
-            if service == QUEUE and ill and not stopped:  # it was down before and this version does not touch it: no reason to give the version up
+            if service == QUEUE and ill and not stopped:
                 try:
-                    restart(service, degraded)
+                    again(service)
                 except FAILURES:
                     told["queue"] = "down"
                 continue
             done.append(service)
             if undo:
-                attempt(lambda: restart(service, degraded) if service == QUEUE else restart(service), f"{service} does not come back")
-            elif service == QUEUE:
-                restart(service, degraded)
+                attempt(lambda: again(service), f"{service} does not come back")
             else:
-                restart(service)
+                again(service)
+        if not undo:
+            verified()
+        elif not problems:  # the way back is made: what does not hold is told, and nothing moves forward again
+            try:
+                verified()
+            except FAILURES as exc:
+                problems.append(str(exc))
         with block_interrupts():
             if undo:
                 (STATE / "back.json").unlink()
@@ -894,16 +1010,17 @@ def remember_back(old: str, new: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--to", default="origin/main")
+    what = parser.add_mutually_exclusive_group(required=True)
+    what.add_argument("--to", help="approved release tag or commit")
+    what.add_argument("--back", action="store_true", help="return to the version before the last roll")
     parser.add_argument("--wait", type=float, default=12.0, help="hours to wait for a quiet moment")
-    parser.add_argument("--dry", action="store_true", help="only say what would be done")
-    parser.add_argument("--back", action="store_true", help="return to the last version")
+    parser.add_argument("--dry", action="store_true", help="fetch refs and preflight (including a Rust build when present), without deploying")
     parser.add_argument("--drop-newer", action="store_true", help="with --back, allow restoring a backup that forgets newer jobs")
     asked = parser.parse_args()
     if asked.drop_newer and not asked.back:
         parser.error("--drop-newer requires --back")
-    if asked.back and (asked.dry or asked.to != "origin/main"):
-        parser.error("--back cannot be combined with --dry or --to")
+    if asked.back and asked.dry:
+        parser.error("--back cannot be combined with --dry")
 
     with roll_signals() as finish:
         return report(asked, finish)
@@ -921,39 +1038,54 @@ def report(asked: argparse.Namespace, finish: Callable[[], None]) -> int:
             return report_locked(asked, finish)
     except (RollInterrupted, OSError) as exc:
         finish()
-        print(json.dumps({"ok": False, "problem": str(exc), "services": [], "to": asked.to}))
+        print(json.dumps({"ok": False, "problem": str(exc), "requested": "", "to": asked.to or "", "from": "", "services": []}))
         return 1
 
 
 def report_locked(asked: argparse.Namespace, finish: Callable[[], None]) -> int:
     try:
-        told = roll(asked.to, asked.wait, asked.dry, undo=asked.back, drop_newer=asked.drop_newer, finish=finish)
+        told = roll(asked.to or "", asked.wait, asked.dry, undo=asked.back, drop_newer=asked.drop_newer, finish=finish)
     except (RollInterrupted, *FAILURES) as exc:
         finish()
-        target = asked.to
+        requested = ""
         if not asked.back:
             with contextlib.suppress(*FAILURES):
-                target = run("git", "rev-parse", "--verify", "--quiet", f"{target}^{{commit}}", cwd=LIVE, check=False) or target
-        told = {"ok": False, "problem": str(exc), "services": [], "to": target}
+                requested = run("git", "rev-parse", "--verify", "--quiet", "--end-of-options", f"{asked.to}^{{commit}}", cwd=LIVE, check=False)
+        told = {"ok": False, "problem": str(exc), "requested": requested, "to": requested or asked.to or "", "from": "", "services": []}
+    code = 0 if told["ok"] else 1
     if not asked.dry:
+        told = {**told, "at": time.time(), "exit": code}
         try:
-            (STATE / "roll.json").write_text(json.dumps({**told, "at": time.time()}))
+            write_receipts(told)
         except OSError:
-            print("could not write roll.json", file=sys.stderr)
-        if not told["ok"] and not asked.back:
-            sys.path.insert(0, str(LIVE / "backend"))
-            try:
-                import growth
-
-                growth.Repairs().propose(
-                    f"roll {told.get('to')}",
-                    "서버를 새 버전으로 바꾸지 못해서 쓰던 버전 그대로 두었어요. 원인을 찾아서 고쳐 볼까요?",
-                    f"벨로디 서버를 새 버전으로 바꾸는 deploy/roll.py가 실패했어. 원인을 찾아서 고쳐 줘. 결과는 이 컴퓨터의 {STATE / 'roll.json'}에 있어.",
-                )
-            except (ImportError, *FAILURES):
-                print("could not propose a repair", file=sys.stderr)
+            print("could not write the roll's receipt", file=sys.stderr)
     print(json.dumps(told))
-    return 0 if told["ok"] else 1
+    if not asked.dry and not told["ok"] and not asked.back:
+        sys.path.insert(0, str(LIVE / "backend"))
+        try:
+            import growth
+
+            growth.Repairs().propose(
+                f"roll {told.get('to')}",
+                "서버에 새 버전이 제대로 적용됐는지 확인하지 못했어요. 원인을 찾아서 고쳐 볼까요?",
+                f"벨로디 서버를 새 버전으로 바꾸는 deploy/roll.py가 실패했어. 원인을 찾아서 고쳐 줘. 결과는 이 컴퓨터의 {STATE / 'roll.json'}에 있어.",
+            )
+        except (ImportError, *FAILURES):
+            print("could not propose a repair", file=sys.stderr)
+    return code
+
+
+def write_receipts(told: dict) -> None:
+    """The last roll, and the roll of the commit that was asked for. One writer under roll.lock; readers never see half a receipt."""
+    receipt = json.dumps(told)
+    destinations = [STATE / "roll.json"]
+    if told["requested"]:
+        (STATE / "rolls").mkdir(exist_ok=True)
+        destinations.append(STATE / "rolls" / f"{told['requested']}.json")
+    for path in destinations:
+        pending = path.with_suffix(".tmp")
+        pending.write_text(receipt)
+        pending.replace(path)
 
 
 if __name__ == "__main__":

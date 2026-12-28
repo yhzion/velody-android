@@ -13,6 +13,7 @@ import ledger
 import prove
 import release
 import rules
+import updates
 
 BAD_AND_GOOD = {
     "child-stdin": ("import subprocess\nsubprocess.run(['x'], timeout=5)\n", "import subprocess\nsubprocess.run(['x'], stdin=subprocess.DEVNULL, timeout=5)\n"),
@@ -669,6 +670,33 @@ class ReleaseTest(unittest.TestCase):
 
     def wrong(self, name="1.0.2", code=8, server="1.0.2", log=LOG, out=None):
         return release.wrong(f"VELODY_VERSION_NAME={name}\nVELODY_VERSION_CODE={code}\n", f'SERVER_VERSION = "{server}"\n', log, {"1.0.1": 7} if out is None else out)
+
+    def test_the_phone_gets_the_same_fix_after_renumbering_and_never_an_untranslated_entry(self):
+        log = self.LOG.replace("1.0.2", "1.0.3")
+        translated = updates.korean(log, '{"x":"문제를 고쳤습니다."}')
+        self.assertEqual(updates.section(translated, "1.0.3"), "### Fixed\n\n- 문제를 고쳤습니다.")
+        for bad in (
+            "{}",
+            '{"x":"English"}',
+            '{"x":"오류", "x":"수정"}',
+            '{"x":"수정", "y":"이전"}',
+            '{"x":null}',
+            '{"x":" 앞 공백"}',
+            r'{"x":"첫째\n둘째"}',
+            r'{"x":"오류\u0000"}',
+            r'{"x":"오류\ud800"}',
+        ):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                updates.korean(log, bad)
+
+    def test_two_entries_cannot_share_a_translation_key(self):
+        with self.assertRaises(ValueError):
+            updates.korean(self.LOG + "## [1.0.1]\n\n  - x\n", '{"x":"문제를 고쳤습니다."}')
+
+    def test_the_current_release_needs_its_own_bullet_and_a_unique_heading(self):
+        for log in ("## [1.0.2]\n### Fixed\n## [1.0.1]\n- x\n", self.LOG + "## [1.0.2]"):
+            with self.subTest(log), self.assertRaises(ValueError):
+                updates.section(log, "1.0.2")
 
     def test_a_version_that_fits_is_let_through(self):
         self.assertEqual(self.wrong(), [])

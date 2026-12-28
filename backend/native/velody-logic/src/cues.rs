@@ -44,6 +44,7 @@ pub struct Patterns {
     open_tag: Re,
     split: Re,
     material: Re,
+    control: Re,
     ws: Re,
 }
 
@@ -61,6 +62,7 @@ impl Patterns {
             open_tag: re(r"<[a-z]", Flags::IGNORECASE)?,
             split: re(r"[\s,]+", Flags::EMPTY)?,
             material: re(r#"data-material="([\w.-]+)""#, Flags::EMPTY)?,
+            control: re(r"<button data-do=.*?</button>", Flags::DOTALL)?,
             ws: re(r"\s+", Flags::EMPTY)?,
         })
     }
@@ -234,6 +236,7 @@ fn shown(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.is_empty())
 }
 
+/// What a cue is, in one line, so the next answer can grow out of it. Fixed controls (`data-do`) are no part of what it says.
 pub fn outline(patterns: &Patterns, cue: &str) -> Result<String, ReError> {
     let op = shown(attr(patterns, cue, "op")?);
     let layer = shown(attr(patterns, cue, "layer")?);
@@ -249,7 +252,7 @@ pub fn outline(patterns: &Patterns, cue: &str) -> Result<String, ReError> {
     let text = format!(
         "- id=\"{id}\" {kind} place=\"{place}\" {} {}",
         things.iter().cloned().collect::<Vec<_>>().join(" "),
-        text::slice_chars(&words(patterns, cue)?, Some(0), Some(90))
+        text::slice_chars(&words(patterns, &patterns.control.sub(" ", cue)?)?, Some(0), Some(90))
     );
     Ok(text::rstrip(&text).to_owned())
 }

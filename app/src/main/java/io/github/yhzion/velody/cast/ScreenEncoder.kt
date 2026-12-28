@@ -25,7 +25,7 @@ internal class ScreenEncoder(
     private val density: Int,
     private val gate: Gate,
     private val queued: () -> Long,
-    private val send: (Kind, Long, ByteArray) -> Unit,
+    private val send: (Kind, Long, ByteArray) -> Boolean,
     private val failed: (Exception) -> Unit,
 ) {
     private val thread = HandlerThread("cast-video").apply { start() }
@@ -52,7 +52,7 @@ internal class ScreenEncoder(
     private fun resize(shape: Shape) {
         display?.surface = null
         video?.close()
-        val encoder = Encoder(shape, load.bitrate)
+        val encoder = Encoder(shape, load.bitrate, send)
         video = encoder
         encoder.open(worker)
         val old = display
@@ -85,6 +85,11 @@ internal class ScreenEncoder(
             val wanted = gate.captured?.fit(load.longSide)
             if (active && gate.open && wanted != null && wanted != video?.shape) resize(wanted)
             val v = checkNotNull(video)
+            if (gate.open && v.geometry != gate.geometry) {
+                v.geometry = gate.geometry
+                refresh.set(true)
+            }
+            if (gate.open && v.pictures.gap()) refresh.set(true)
             if (active && load.queued(queued())) {
                 if (waiting) { waiting = false; refresh.set(true) }
                 if (v.bitrate != load.bitrate) v.rate(load.bitrate)
@@ -94,7 +99,7 @@ internal class ScreenEncoder(
                     val stamp = maxOf(last + 1, now / 1000)
                     last = stamp
                     v.draw(stamp)
-                    count += v.drain(send)
+                    count += v.drain()
                     if (now - lastCheck >= 3_000_000_000L) {
                         val fps = count * 1e9 / (now - lastCheck)
                         Log.d("Cast", "frames/s=$fps size=${v.shape} bitrate=${v.bitrate}")
@@ -123,7 +128,7 @@ internal class ScreenEncoder(
     }
 }
 
-private class Encoder(val shape: Shape, var bitrate: Int) {
+private class Encoder(val shape: Shape, var bitrate: Int, send: (Kind, Long, ByteArray) -> Boolean) {
     private val egl = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
     private var context = EGL14.EGL_NO_CONTEXT
     private var surface = EGL14.EGL_NO_SURFACE
@@ -134,8 +139,9 @@ private class Encoder(val shape: Shape, var bitrate: Int) {
     private val matrix = FloatArray(16)
     private var transform = 0
     private val info = MediaCodec.BufferInfo()
+    var geometry: Geometry? = null
+    val pictures = Pictures(send)
     private var csd: ByteArray? = null
-    private var sendConfig = true
     var arrived = false
     var latched = false
 
@@ -242,29 +248,26 @@ private class Encoder(val shape: Shape, var bitrate: Int) {
     }
 
     fun key() {
-        sendConfig = true
+        pictures.again()
         codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
     }
 
-    fun drain(send: (Kind, Long, ByteArray) -> Unit): Int {
+    fun drain(): Int {
         var frames = 0
         while (true) {
             val i = codec.dequeueOutputBuffer(info, 0)
             if (i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 val format = codec.outputFormat
-                csd = CastCodec.videoConfig(shape.w, shape.h, checkNotNull(format.getByteBuffer("csd-0")).bytes() +
-                    (format.getByteBuffer("csd-1")?.bytes() ?: byteArrayOf()))
-                sendConfig = true
+                csd = checkNotNull(format.getByteBuffer("csd-0")).bytes() +
+                    (format.getByteBuffer("csd-1")?.bytes() ?: byteArrayOf())
+                pictures.again()
                 continue
             }
             if (i < 0) return frames
             if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
-                val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
-                if (key && sendConfig) {
-                    send(Kind.VIDEO_CONFIG, info.presentationTimeUs, checkNotNull(csd))
-                    sendConfig = false
+                pictures.put(info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0, info.presentationTimeUs, { checkNotNull(codec.getOutputBuffer(i)).bytes() }) {
+                    CastCodec.videoConfig(shape.w, shape.h, checkNotNull(csd), geometry)
                 }
-                if (!sendConfig) send(if (key) Kind.KEY else Kind.DELTA, info.presentationTimeUs, checkNotNull(codec.getOutputBuffer(i)).bytes())
                 frames++
             }
             codec.releaseOutputBuffer(i, false)

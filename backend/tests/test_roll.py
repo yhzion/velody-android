@@ -100,7 +100,7 @@ class QuietTest(unittest.TestCase):
 
 
 class RollTest(unittest.TestCase):
-    def go(self, falls="", branch="main", active=lambda service: True):
+    def go(self, falls="", branch="main", active=lambda service: True, changed="backend/actions.py"):
         """What is done, in order, when ``falls`` does not come back."""
         done = []
 
@@ -108,7 +108,7 @@ class RollTest(unittest.TestCase):
             done.append(" ".join(argv))
             if argv[:2] == ("git", "rev-parse"):
                 return "old" if argv[2] == "main" else "new"
-            return {"git branch": branch, "git diff": "backend/actions.py", "git rev-list": "new" if argv[-1] == "old..new" else ""}.get(" ".join(argv[:2]), "")
+            return {"git branch": branch, "git diff": "" if argv[-1] == "--" else changed, "git rev-list": "new" if argv[-1] == "old..new" else ""}.get(" ".join(argv[:2]), "")
 
         def restart(service):
             done.append(f"restart {service}")
@@ -130,14 +130,15 @@ class RollTest(unittest.TestCase):
             TICK_S=0,
             started=lambda service: 100,
             remember_back=lambda *_: None,
-            moves=lambda: [(50, "old")],
+            healthy=lambda service, *_: active(service),
+            moves=lambda: [(50, "new" if "restart velody-stage" in done else "old")],
         ):
             return roll.roll("origin/main", 1, False), done
 
     def test_the_new_version_runs(self):
         told, done = self.go()
         self.assertEqual((told["ok"], told["services"]), (True, ["velody-stage", "velody-gateway"]))
-        self.assertEqual(done[-3:], ["git merge --ff-only --no-overwrite-ignore new", "restart velody-stage", "restart velody-gateway"])
+        self.assertEqual([step for step in done if step.startswith(("git merge", "restart "))], ["git merge --ff-only --no-overwrite-ignore new", "restart velody-stage", "restart velody-gateway"])
 
     def test_all_of_it_goes_back_when_one_does_not_come_back(self):
         told, done = self.go(falls="velody-gateway")
@@ -149,7 +150,9 @@ class RollTest(unittest.TestCase):
             self.go(branch="fix/other")
 
     def test_what_is_switched_off_stays_off(self):
-        self.assertEqual(self.go(active=lambda service: service == "velody-stage")[0]["services"], ["velody-stage"])
+        told, done = self.go(active=lambda service: service != "velody-stt", changed="backend/voice_service.py")
+        self.assertEqual((told["ok"], told["services"]), (True, []))
+        self.assertNotIn("restart velody-stt", done)
 
     def test_builds_are_required_before_the_hold_check(self):
         state, done = {"work": False}, []
@@ -183,6 +186,7 @@ class RollTest(unittest.TestCase):
                 units=lambda root: UNITS,
                 put_units=lambda *a: None,
                 casting=lambda: False,
+                healthy=lambda service, *_: True,
                 TICK_S=0,
                 started=lambda service: 100,
                 moves=lambda: [(50, "old")],
@@ -218,13 +222,35 @@ class MainTest(unittest.TestCase):
         for rev_parse, wanted in (("c" * 40, "c" * 40), ("", "origin/main")):
             with self.subTest(rev_parse=rev_parse):
                 code, told, calls = self.run_main(rev_parse)
-                self.assertEqual((code, told), (1, {"ok": False, "problem": "it did not move", "services": [], "to": wanted}))
+                self.assertEqual((code, told["ok"], told["problem"], told["to"]), (1, False, "it did not move", wanted))
                 self.assertEqual(len(calls), 1)
                 argv, more = calls[0]
                 self.assertEqual(argv[:2], ("git", "rev-parse"))
                 self.assertIn("--verify", argv)
                 self.assertIn("--quiet", argv)
                 self.assertEqual(more, {"cwd": roll.LIVE, "check": False})
+
+    def test_a_late_roll_keeps_its_own_receipt_and_a_busy_or_dry_call_cannot_replace_it(self):
+        asked, newer = "a" * 40, "b" * 40
+        result = {"ok": True, "requested": asked, "from": newer, "to": newer, "problem": "", "services": [], "running": dict.fromkeys(roll.CORE, newer)}
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            mock.patch.object(roll, "STATE", Path(folder)),
+            mock.patch.object(roll, "roll", return_value=result),
+            mock.patch("sys.argv", ["roll.py", "--to", asked]),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(roll.main(), 0)
+            receipt = json.loads((Path(folder) / "roll.json").read_text())
+            self.assertEqual((receipt["to"], receipt["requested"], receipt["exit"]), (newer, asked, 0))
+            self.assertGreater(receipt["at"], 0)
+            with mock.patch.object(roll.fcntl, "flock", side_effect=BlockingIOError):
+                self.assertEqual(roll.main(), 2)
+            sys.argv.append("--dry")
+            self.assertEqual(roll.main(), 0)
+            self.assertEqual(json.loads((Path(folder) / "roll.json").read_text()), receipt)
+            self.assertEqual(json.loads((Path(folder) / "rolls" / f"{asked}.json").read_text()), receipt)
 
     def test_main_restores_handlers(self):
         before = {sig: signal.getsignal(sig) for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)}
@@ -246,7 +272,7 @@ class MainTest(unittest.TestCase):
             signal.raise_signal(signal.SIGHUP)
             return {"ok": True}
 
-        with tempfile.TemporaryDirectory() as folder, mock.patch.multiple(roll, STATE=Path(folder), roll=waiting), mock.patch("sys.argv", ["roll.py", "--dry"]):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.multiple(roll, STATE=Path(folder), roll=waiting), mock.patch("sys.argv", ["roll.py", "--to", "new", "--dry"]):
             self.assertEqual(roll.main(), 0)
 
 
@@ -286,6 +312,8 @@ class BackRefusalsTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, r"1 job\(s\).*--drop-newer"):
                 roll.refuse_loss(roll.forgotten(live, copy), False)
             roll.refuse_loss(roll.forgotten(live, copy), True)
+
+
 
 
 class RunTest(unittest.TestCase):
@@ -384,7 +412,13 @@ class SomebodyWorksThereTest(unittest.TestCase):
             STATE=self.live.parent / "state",
             look_at=lambda target, dry, **_: None,
             put_units=lambda *a: None,
-            switched_on=lambda service: False,
+            units=lambda root: UNITS,
+            switched_on=lambda service: service in roll.CORE,
+            started=lambda service: int(time.time()) + 60,
+            healthy=lambda service, *_: True,
+            busy=lambda: False,
+            casting=lambda: False,
+            restart=lambda service: self.fail(f"unexpected restart: {service}"),
             wait_for_quiet=lambda hours, busy, then: wait(hours, busy, self.clock, sleep, then),
         ):
             return roll.roll("origin/main", 0.1, False)
@@ -639,6 +673,7 @@ class WhatReallyRunsTest(unittest.TestCase):
 
         def restart(service, *_):
             self.done.append(service)
+            self.since[service] = int(time.time()) + 60  # after the real merge's reflog entry
             self.meanwhile(service)
             if service == falls:
                 raise RuntimeError(f"{service} does not come back")
@@ -646,19 +681,23 @@ class WhatReallyRunsTest(unittest.TestCase):
         def asked(answers):
             return bool(answers) and answers.pop(0)
 
-        with mock.patch.multiple(
-            roll,
-            LIVE=self.live,
-            STATE=self.live.parent / "state",
-            run=run,
-            restart=restart,
-            started=lambda s: self.since[s],
-            look_at=roll.look_at if look else lambda target, dry, **_: None,
-            TICK_S=0,
-            put_units=lambda *a: None,
-            busy=lambda: asked(self.busy),
-            casting=lambda: asked(self.cast) and not self.heads.append(self.head()),
-            wait_for_quiet=lambda hours, busy, then=lambda: True: wait(hours, busy, clock, clock.sleep, then),
+        with (
+            mock.patch.dict(self.since),
+            mock.patch.multiple(
+                roll,
+                LIVE=self.live,
+                STATE=self.live.parent / "state",
+                run=run,
+                restart=restart,
+                started=lambda s: self.since[s],
+                fetch=lambda url: b'{"ok":true}',
+                look_at=roll.look_at if look else lambda target, dry, **_: None,
+                TICK_S=0,
+                put_units=lambda *a: None,
+                busy=lambda: asked(self.busy),
+                casting=lambda: asked(self.cast) and not self.heads.append(self.head()),
+                wait_for_quiet=lambda hours, busy, then=lambda: True: wait(hours, busy, clock, clock.sleep, then),
+            ),
         ):
             told = roll.roll(to, 0.1, dry, **options)
         self.waited = clock.t
@@ -689,6 +728,17 @@ class WhatReallyRunsTest(unittest.TestCase):
         ):
             told = self.go()
         self.assertEqual((told["ok"], self.head(), self.done), (True, new, [True, "velody-stage", "velody-queue", "velody-gateway"]))
+        self.assertEqual(told["running"]["velody-queue"], new, "the queue just put in is proven like the others")
+
+    def test_the_way_back_is_not_refused_for_a_service_it_does_not_restart_but_tells_of_it(self):
+        self.commit({"backend/stage/web/stage.js": "2"})
+        self.go()
+        self.done.clear()
+        self.since = dict.fromkeys(self.BOTH, int(time.time()) + 60)  # they run what the roll brought
+        self.activating.add("velody-gateway")
+        told = self.go(undo=True)
+        self.assertEqual((self.head(), self.done), (self.one, ["velody-stage"]))
+        self.assertEqual((told["ok"], told["requested"], told["problem"]), (False, "", "velody-gateway is not healthy"))
 
     def test_a_manual_pull_still_installs_the_queue_and_records_the_way_back(self):
         new = self.queue_release()
@@ -752,6 +802,7 @@ class WhatReallyRunsTest(unittest.TestCase):
         self.commit({"backend/actions.py": "2"})
         self.go()
         self.done.clear()
+        self.since = dict.fromkeys(self.BOTH, int(time.time()) + 60)  # they run what the roll brought
 
         def meanwhile(service):
             if service == "velody-gateway" and self.done.count(service) == 1:
@@ -768,15 +819,17 @@ class WhatReallyRunsTest(unittest.TestCase):
 
     def probe_completed_roll(self):
         new = self.queue_release()
+        signalled = []
 
         def health():
-            self.assertTrue((self.live.parent / "state/back.json").exists())
-            signal.raise_signal(signal.SIGTERM)
+            if (self.live.parent / "state/back.json").exists():  # the look for a degraded queue, after the roll is committed
+                signalled.append(True)
+                signal.raise_signal(signal.SIGTERM)
             return "ok"
 
         with roll.roll_signals() as finish, mock.patch.multiple(roll, UNITS=self.live.parent / "units", queue_unit=lambda _: None, queue_health=health):
             told = self.go(finish=finish)
-        self.assertEqual((self.head(), told["ok"], told["problem"]), (new, True, ""))
+        self.assertEqual((signalled, self.head(), told["ok"], told["problem"]), ([True], new, True, ""))
 
     def test_nothing_is_restarted_that_runs_the_new_version(self):
         self.commit({"backend/actions.py": "2"})
@@ -827,6 +880,101 @@ class WhatReallyRunsTest(unittest.TestCase):
         self.since["velody-gateway"] = self.T0 + 300
         told = self.go(to=two)
         self.assertEqual((told["services"], told["to"], self.head(), self.done), (["velody-stage"], three, three, ["velody-stage"]))
+
+    def test_a_later_start_on_an_older_checkout_cannot_downgrade_the_running_release(self):
+        two = self.commit({"backend/actions.py": "2"})
+        three = self.commit({"backend/actions.py": "3"})
+        self.git(200, "pull", "-q")
+        self.since["velody-stage"] = self.T0 + 300
+        self.git(400, "reset", "--keep", two)
+        self.since["velody-gateway"] = self.T0 + 500
+        told = self.go(to=two)
+        self.assertEqual((told["ok"], told["requested"], told["to"], self.head(), self.done), (True, two, three, three, ["velody-gateway"]))
+        self.assertEqual(told["running"], dict.fromkeys(self.BOTH, three))
+
+    def test_a_newer_tag_in_the_folder_alone_is_neither_downgraded_nor_certified(self):
+        two = self.commit({"backend/actions.py": "2"})
+        three = self.commit({"backend/actions.py": "3"})
+        self.git(150, "tag", "v1.2.3", three, at=self.origin)
+        self.git(200, "pull", "-q")
+        with self.assertRaisesRegex(RuntimeError, "newer release"):
+            self.go(to=two)
+        self.assertEqual((self.head(), self.done), (three, []))
+
+    def test_a_duplicate_is_not_success_when_the_gateway_is_down(self):
+        del self.since["velody-gateway"]
+        with self.assertRaisesRegex(RuntimeError, "velody-gateway is not running"):
+            self.go()
+        self.assertEqual((self.head(), self.done), (self.one, []))
+
+    def test_dirty_gateway_inputs_stop_a_stage_roll_before_even_staging_matching_work(self):
+        page = "backend/stage/web/stage.js"
+        self.commit({page: "2"})
+        (self.live / page).write_text("2")
+        unit = self.live / "tools/systemd/velody-gateway.service"
+        mine = unit.read_text() + "# mine\n"
+        unit.write_text(mine)
+        with self.assertRaisesRegex(RuntimeError, "velody-gateway.*tools/systemd/velody-gateway.service"):
+            self.go()
+        self.assertEqual((self.head(), self.done, self.git(0, "diff", "--cached", "--name-only")), (self.one, [], ""))
+        self.assertEqual(unit.read_text(), mine)
+
+    def test_dirty_stage_inputs_stop_a_roll_that_would_restart_both_services(self):
+        self.commit({"backend/actions.py": "2"})
+        page = self.live / "backend/stage/web/stage.js"
+        page.write_text("mine")
+        with self.assertRaisesRegex(RuntimeError, "velody-stage.*backend/stage/web/stage.js"):
+            self.go()
+        self.assertEqual((self.head(), self.done, page.read_text()), (self.one, [], "mine"))
+
+    def test_an_unhealthy_gateway_at_the_end_of_the_wait_stops_a_stage_roll(self):
+        self.commit({"backend/stage/web/stage.js": "2"})
+
+        def just_before_move(hours, busy, now, sleep, then):
+            self.assertFalse(busy())
+            self.activating.add("velody-gateway")
+            return then()
+
+        with mock.patch.object(roll, "wait_for_quiet", just_before_move), self.assertRaisesRegex(RuntimeError, "velody-gateway is not healthy"):
+            self.go()
+        self.assertEqual((self.head(), self.done), (self.one, []))
+
+    def test_matching_gateway_inputs_do_not_prevent_repairing_the_stage(self):
+        new = self.commit({"backend/actions.py": "2"})
+        self.git(200, "pull", "-q")
+        self.since["velody-gateway"] = self.T0 + 300
+        self.git(400, "reset", "--keep", self.one)
+        (self.live / "backend/actions.py").write_text("2")
+        self.activating.add("velody-stage")
+        self.meanwhile = self.activating.discard
+        told = self.go()
+        self.assertEqual((told["ok"], self.head(), self.done), (True, new, ["velody-stage"]))
+        self.assertEqual(told["running"], dict.fromkeys(self.BOTH, new))
+
+    def test_a_gateway_that_fails_during_the_stage_restart_still_causes_rollback(self):
+        self.commit({"backend/stage/web/stage.js": "2"})
+        self.meanwhile = lambda service: self.activating.add("velody-gateway")
+        told = self.go()
+        self.assertEqual((told["ok"], told["problem"], self.head(), self.done), (False, "velody-gateway is not healthy", self.one, ["velody-stage"] * 2))
+
+    def test_a_successful_restart_command_without_the_new_code_rolls_back(self):
+        self.commit({"backend/actions.py": "2"})
+        self.meanwhile = lambda service: self.since.update({"velody-stage": self.T0 + 100})
+        told = self.go()
+        self.assertEqual((told["ok"], self.head(), self.done), (False, self.one, self.BOTH + self.BOTH))
+        self.assertIn("velody-stage", told["problem"])
+
+    def test_the_first_unit_has_to_still_be_healthy_when_the_last_one_returns(self):
+        self.commit({"backend/actions.py": "2"})
+        self.meanwhile = lambda service: self.activating.add("velody-stage") if service == "velody-gateway" else None
+        told = self.go()
+        self.assertEqual((told["ok"], self.head()), (False, self.one))
+        self.assertIn("velody-stage is not healthy", told["problem"])
+
+    def test_an_http_failure_or_an_unready_model_is_not_a_health_check(self):
+        for reply in (roll.urllib.error.HTTPError(roll.GATEWAY, 503, "down", {}, None), b'{"ok": false}', b"not json"):
+            with self.subTest(reply=reply), mock.patch.object(roll, "fetch", side_effect=[reply]):
+                self.assertFalse(roll.answers(roll.GATEWAY))
 
     def test_the_way_back_holds_though_somebody_works_in_the_folder(self):
         self.commit({"backend/actions.py": "2", "backend/stage/web/stage.js": "2", "backend/added.py": "2"})
@@ -1194,9 +1342,12 @@ chmod +x "$at/velody-bridge"
     def test_a_pull_by_hand_gets_its_missing_build_without_restarting_anybody(self):
         new = self.native()
         self.git(200, "pull", "-q")
-        self.since = {"velody-stage": self.T0 + 300}
+        self.since = dict.fromkeys(self.BOTH, self.T0 + 300)
         self.activating = {"velody-stage"}
-        self.assertEqual((self.native_go()["services"], self.head(), self.done), ([], new, []))
+        with self.assertRaisesRegex(RuntimeError, "velody-stage is not healthy"):
+            self.native_go()
+        self.activating.clear()
+        self.assertEqual((self.head(), self.done), (new, []))
         self.assertEqual((self.installed / roll.MODULE).read_text(), self.id)
         with mock.patch.object(roll, "build_native", side_effect=AssertionError("the working build should be reused")):
             self.assertEqual((self.native_go()["ok"], self.done), (True, []))

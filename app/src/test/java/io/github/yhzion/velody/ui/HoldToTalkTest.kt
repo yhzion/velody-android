@@ -278,44 +278,44 @@ class HoldToTalkTest {
 
     /** Down to the last button of the settings and onto it. The sheet is half open, so a finger would not reach it yet. */
     private fun askToTurnOff() {
-        compose.onNode(hasScrollAction() and hasAnyDescendant(hasContentDescription("벨로디 끄기")))
+        compose.onNode(hasScrollAction() and hasAnyDescendant(hasContentDescription("Turn off Velody")))
             .performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 10_000f) }
         pass(1_000)
-        compose.onNodeWithContentDescription("벨로디 끄기").performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithContentDescription("Turn off Velody").performSemanticsAction(SemanticsActions.OnClick)
         pass(300)
     }
 
     @Test
     fun turningOffIsInTheSettingsAndLeavesOnlyTheOnButton() {
         wholeScreen()
-        compose.onNodeWithContentDescription("벨로디 끄기").assertDoesNotExist()
-        compose.onNodeWithContentDescription("설정").performClick()
+        compose.onNodeWithContentDescription("Turn off Velody").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Settings").performClick()
         pass(500)
         compose.onNodeWithTag("standby-clock").assertDoesNotExist()
-        compose.onNodeWithContentDescription("설정").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Settings").assertDoesNotExist()
         askToTurnOff()
         assertTrue("not before he has confirmed it", controller.ui.value.powered)
-        compose.onNodeWithText("취소").performClick()
+        compose.onNodeWithText("Cancel").performClick()
         pass(300)
         assertTrue(controller.ui.value.powered)
-        compose.onNodeWithText("벨로디를 끌까요?").assertDoesNotExist()
+        compose.onNodeWithText("Turn off Velody?").assertDoesNotExist()
         askToTurnOff() // he is still in the settings
-        compose.onNodeWithText("끄기").performClick()
+        compose.onNodeWithText("Turn off").performClick()
         pass(300)
         assertFalse(controller.ui.value.powered)
-        compose.onNodeWithContentDescription("마이크").assertDoesNotExist()
-        compose.onNodeWithText("벨로디 켜기").performClick()
+        compose.onNodeWithContentDescription("Microphone").assertDoesNotExist()
+        compose.onNodeWithText("Turn on Velody").performClick()
         pass(300)
-        compose.onNodeWithContentDescription("마이크").assertExists()
-        compose.onNodeWithContentDescription("벨로디 끄기").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Microphone").assertExists()
+        compose.onNodeWithContentDescription("Turn off Velody").assertDoesNotExist()
         assertTrue("and the microphone was not touched", done.isEmpty())
     }
 
     @Test
     fun theVoiceButtonSaysItsModeAndWhatATouchDoesWithoutOpeningTheMicrophone() {
         wholeScreen()
-        val speaker = compose.onNodeWithContentDescription("벨로디 목소리")
-        for ((told, next) in listOf("상시" to "헤드셋만으로 바꾸기", "헤드셋만" to "뮤트로 바꾸기", "뮤트" to "상시로 바꾸기", "상시" to "헤드셋만으로 바꾸기")) {
+        val speaker = compose.onNodeWithContentDescription("Velody's voice")
+        for ((told, next) in listOf("Always" to "Switch to Headset only", "Headset only" to "Switch to Muted", "Muted" to "Switch to Always", "Always" to "Switch to Headset only")) {
             val node = speaker.fetchSemanticsNode().config
             assertTrue(node[SemanticsProperties.StateDescription].startsWith("$told."))
             assertEquals(next, node[SemanticsActions.OnClick].label)
@@ -328,7 +328,7 @@ class HoldToTalkTest {
     @Test
     fun theScreenTalksOnlyWhileItIsMutedAndTheButtonChangesThat() {
         wholeScreen()
-        val button = compose.onNodeWithContentDescription("마이크")
+        val button = compose.onNodeWithContentDescription("Microphone")
         button.assertIsOff()
         for (at in listOf(Offset(0.5f, 0.46f), Offset(0.1f, 0.8f))) { // on her, and beside her
             compose.onRoot().performTouchInput { down(Offset(width * at.x, height * at.y)) }
@@ -367,16 +367,16 @@ class HoldToTalkTest {
     @Test
     fun aMissingPermissionIsNotMistakenForAMutedMicrophone() {
         wholeScreen()
-        compose.onNodeWithText("마이크 권한이 필요해요").assertDoesNotExist()
+        compose.onNodeWithText("Allow mic").assertDoesNotExist()
         controller.set(controller.ui.value.copy(needsPermission = true))
         pass(200)
-        compose.onNodeWithText("마이크 권한이 필요해요").assertExists()
+        compose.onNodeWithText("Allow mic").assertExists()
     }
 
     @Test
     fun aLongPressOnTheMuteButtonTalksAndTogglesNothing() {
         wholeScreen()
-        val button = compose.onNodeWithContentDescription("마이크")
+        val button = compose.onNodeWithContentDescription("Microphone")
         button.performTouchInput { down(center) }
         pass(2_000)
         assertEquals(listOf("hold"), done)
@@ -389,7 +389,7 @@ class HoldToTalkTest {
     @Test
     fun sheIsAButtonOnlyWhileATapDoesSomething() {
         wholeScreen()
-        val velody = compose.onNodeWithContentDescription("벨로디.", substring = true)
+        val velody = compose.onNodeWithContentDescription("Velody.", substring = true)
         velody.assertHasNoClickAction()
         controller.set(controller.ui.value.copy(mode = Mode.TAP))
         pass(100)
@@ -537,17 +537,17 @@ class HoldToTalkPictureTest {
         val controller = PreviewVoiceController(without)
         compose.setContent { VelodyRoot(controller, false, {}, {}) }
         pass(500)
-        val speaker = compose.onNodeWithContentDescription("벨로디 목소리")
+        val speaker = compose.onNodeWithContentDescription("Velody's voice")
         val box = speaker.fetchSemanticsNode().boundsInRoot
         // The middle of the left ear pad.
         fun blue() = picture().channels((box.center.x - 6.5f * density).toInt(), (box.top + 32 * density).toInt()).let { (red, _, blue) -> blue - red }
         fun told() = speaker.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
         assertTrue("plain ink: ${blue()}", blue() in -10..10)
-        assertEquals("헤드셋만. 헤드셋이 연결되어 있지 않아서 지금은 글로 보여요", told())
+        assertEquals("Headset only. No headset connected. Replies appear as text for now", told())
         controller.set(without.copy(heardNow = true))
         pass(500)
         assertTrue("blue: ${blue()}", blue() > 60)
-        assertEquals("헤드셋만. 블루투스 헤드셋에서만 들려요", told())
+        assertEquals("Headset only. You can hear Velody only through your Bluetooth headset", told())
     }
 
     private fun labels(text: String): List<TextLayoutResult> =
@@ -560,8 +560,8 @@ class HoldToTalkPictureTest {
         val controller = PreviewVoiceController(UiState(connection = Connection.ONLINE))
         compose.setContent { VelodyRoot(controller, false, {}, {}) }
         pass(500)
-        val mic = compose.onNodeWithContentDescription("마이크").fetchSemanticsNode().boundsInRoot
-        val speaker = compose.onNodeWithContentDescription("벨로디 목소리")
+        val mic = compose.onNodeWithContentDescription("Microphone").fetchSemanticsNode().boundsInRoot
+        val speaker = compose.onNodeWithContentDescription("Velody's voice")
         val box = speaker.fetchSemanticsNode().boundsInRoot
         val half = 23 * density
         fun icon() = picture().let { shot ->
@@ -583,7 +583,7 @@ class HoldToTalkPictureTest {
             val changed = icons[a].indices.count { icons[a][it] != icons[b][it] }
             assertTrue("modes $a and $b look alike: $changed", changed > 20)
         }
-        for (word in listOf("뮤트", "상시", "헤드셋만")) { // from the mode the two touches have left it in
+        for (word in listOf("Muted", "Always", "Headset only")) { // from the mode the two touches have left it in
             val label = labels(word).single()
             val needed = label.multiParagraph.intrinsics.maxIntrinsicWidth
             assertTrue("all of $word can be read", needed <= label.size.width)
@@ -611,7 +611,7 @@ class HoldToTalkPictureTest {
             assertTrue("muted $muted at $scale: ${bounds.right - bounds.left}", bounds.right - bounds.left <= 88.dp)
             assertTrue("microphone leaves room for the player: $bounds", bounds.bottom - bounds.top <= 82.dp)
         }
-        for (text in listOf("음소거", "마이크 켜짐")) {
+        for (text in listOf("Mic off", "Mic on")) {
             val shown = labels(text)
             assertEquals(scales.size, shown.size)
             for (label in shown) {
@@ -630,11 +630,11 @@ class HoldToTalkPictureTest {
             MuteButton(muted, Color.White, { muted = !muted }, inPlayer = true)
         }
         pass(100)
-        val mic = compose.onNodeWithContentDescription("마이크")
+        val mic = compose.onNodeWithContentDescription("Microphone")
         val bounds = mic.getUnclippedBoundsInRoot()
         assertTrue(kotlin.math.abs((bounds.right - bounds.left).value - 62f) < 0.5f)
         assertEquals(bounds.right - bounds.left, bounds.bottom - bounds.top)
-        compose.onNodeWithText("음소거").assertDoesNotExist()
+        compose.onNodeWithText("Mic off").assertDoesNotExist()
         mic.assertIsOff().performTouchInput { down(center); up() }
         compose.runOnUiThread { Snapshot.sendApplyNotifications() }
         assertFalse(muted)
@@ -649,7 +649,7 @@ class HoldToTalkPictureTest {
         }
         pass(100)
         val shown = picture()
-        val button = compose.onNodeWithContentDescription("마이크").fetchSemanticsNode().boundsInRoot
+        val button = compose.onNodeWithContentDescription("Microphone").fetchSemanticsNode().boundsInRoot
         val centerY = button.top + (4 + 23) * density
         fun at(x: Float, y: Float) = shown.channels((button.center.x + x * density).toInt(), (centerY + y * density).toInt())
         val circle = at(0f, -17f)

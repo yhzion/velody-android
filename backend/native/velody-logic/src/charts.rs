@@ -218,7 +218,7 @@ pub fn _moment(stamp: &str, first: Date) -> Result<Option<DateTime>> {
 }
 
 pub fn _open_end(word: &str) -> bool {
-    !word.chars().next_back().is_some_and(|c| ('가'..='힣').contains(&c) && u32::from(c).saturating_sub(0xAC00).rem_euclid(28) != 0)
+    !word.chars().next_back().is_some_and(|c| ('가'..='힣').contains(&c) && crate::consent::_syllable(c).2 != 0)
 }
 
 pub fn _degrees(v: f64) -> String {

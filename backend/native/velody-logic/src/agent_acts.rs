@@ -1,6 +1,6 @@
 //! Validation and consent wording for frozen proposals. This module does not perform proposed acts.
-#![allow(clippy::arithmetic_side_effects, reason = "bounded time, size and display arithmetic")]
 use crate::{
+    consent::_syllable,
     phrases::hour_ko,
     py::{date::DateTime, num, text},
 };
@@ -238,7 +238,7 @@ impl Paths<'_> {
         let count = names.len();
         let mut out = format!("\n이 일이 읽은 것: {}", names.into_iter().take(12).collect::<Vec<_>>().join(", "));
         if count > 12 {
-            out.push_str(&format!(" 외 {}개", count - 12));
+            out.push_str(&format!(" 외 {}개", count.saturating_sub(12)));
         }
         Ok(out)
     }
@@ -589,7 +589,7 @@ fn calendar_time(start: &str, end: &str, whole: bool) -> Result<String, Error> {
     };
     let mut out = day(a);
     if whole {
-        let n = b.date().days_since(a.date()) - i64::from((b.hour(), b.minute()) < (a.hour(), a.minute()));
+        let n = b.date().days_since(a.date()).saturating_sub(i64::from((b.hour(), b.minute()) < (a.hour(), a.minute())));
         if n > 1 {
             let finish = b.date().add_days(-1).map_err(|_| Error::Value)?;
             out.push_str(&format!("부터 {:02}월 {:02}일까지", finish.month(), finish.day()));
@@ -743,11 +743,7 @@ impl Paths<'_> {
                 let name = account.calendar();
                 let when = calendar_time(start, end, *whole)?;
                 let place = if place.is_empty() { String::new() } else { format!("\n장소: {place}") };
-                let part = if when.chars().next_back().is_some_and(|c| (i64::from(u32::from(c)) - 0xac00).rem_euclid(28) != 0) {
-                    "이에요"
-                } else {
-                    "예요"
-                };
+                let part = if when.chars().next_back().is_some_and(|c| _syllable(c).2 != 0) { "이에요" } else { "예요" };
                 q(
                     format!("{name}에 넣을까요?\n{title}\n{when}{place}{}", taken(busy.as_ref().ok_or(Error::Key)?.as_deref())),
                     "일정 넣기",

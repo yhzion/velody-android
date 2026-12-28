@@ -23,6 +23,22 @@ pub(crate) fn got(of: impl Serialize) -> Asked {
     value(of).map(Answer::Got)
 }
 
+/// How bytes stand in a case.
+pub(crate) fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut result = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let a = chunk.first().copied().unwrap_or(0);
+        let b = chunk.get(1).copied().unwrap_or(0);
+        let c = chunk.get(2).copied().unwrap_or(0);
+        result.push(char::from(DIGITS[usize::from(a >> 2)]));
+        result.push(char::from(DIGITS[usize::from(((a & 3) << 4) | (b >> 4))]));
+        result.push(if chunk.len() > 1 { char::from(DIGITS[usize::from(((b & 15) << 2) | (c >> 6))]) } else { '=' });
+        result.push(if chunk.len() > 2 { char::from(DIGITS[usize::from(c & 63)]) } else { '=' });
+    }
+    result
+}
+
 pub(crate) enum Answer {
     Got(Value),
     /// What came back, and the arguments that a caller sees changed afterwards: by their place, an object

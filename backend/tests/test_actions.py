@@ -440,7 +440,7 @@ class FakeDevLoop:
                                     summary="NowPlayingStrip 삭제. PR #51", test_result="", updated_ts=time.time(), twins=[], issue_number=1, pr_number=51)
 
     def active(self):
-        return [] if self.task.stage in ("released", "failed") else [self.task]
+        return [] if self.task.stage in ("released", "failed", "closed") else [self.task]
 
     def poll(self, task):
         return task
@@ -472,7 +472,7 @@ class FakeDevLoop:
 
     def reject(self, task, reason):
         self.decisions.append(("reject", task.id))
-        task.stage = "failed"
+        task.stage = "closed"
         return task
 
 
@@ -4263,6 +4263,101 @@ class DecisionTest(ActionsCase):
         self.assertEqual(devloop.decisions, [])
         self.assertIn("이미 정리된 변경", a.roles.minds[-1], "and he is told so")
 
+    def test_he_hears_whether_a_change_was_really_sent_back(self):
+        for name in ("dev_question", "unfit_question"):
+            for left, told in (("closed", "보스가 돌려보내서"), ("open", "돌려보내지 못했다"), ("revised", "돌려보내지 못했다")):
+                with self.subTest(name, left=left):
+                    devloop = FakeDevLoop()
+                    if left != "closed":
+                        devloop.reject = lambda task, reason, left=left: task if left == "open" else None
+                    a, session = self.announced(devloop)
+                    question = getattr(a, name)(devloop.task)
+                    if question.waits:
+                        a.offer(session, question.waits, task_id=devloop.task.id, request=devloop.task.request, question=None, again=question)
+
+                    async def flow():
+                        a.spawn(a._ask(session, asyncio.Event(), None, question))
+                        await self.press(session, actions.SEND_BACK["answer"], settle=0)
+                        await until(lambda: any("돌려보내" in text for text in a.roles.minds))
+
+                    run(flow())
+                    self.assertIn(told, a.roles.minds[-1])
+
+    def test_what_may_have_been_merged_is_only_tried_again_or_cancelled(self):
+        """Nothing is made ready, repaired or offered for it, and what he hears is what came of his press."""
+        merged, other = {"stage": "applying", "merged_sha": "a" * 40}, "그사이 다른 내용이 올라와 병합됐어요."
+        for button, way, left, told in ((actions.RETRY, "retry", {"stage": "applying"}, "다시 적용하고 있다"), (actions.RETRY, "retry", merged, "이미 병합돼 있었다"),
+                                        (actions.RETRY, "retry", {}, "다시 시도하지 않았다"), (actions.RETRY, "retry", None, "아무것도 하지 않았다"),
+                                        (actions.RETRY, "retry", {"stage": "closed", "unsure": False, "error": ""}, "이미 닫혀"),
+                                        (actions.CANCEL, "cancel", {"stage": "closed", "unsure": False, "error": ""}, "적용을 취소했다"), (actions.CANCEL, "cancel", merged, "이미 병합돼 있었다"),
+                                        (actions.CANCEL, "cancel", {}, "취소됐는지 확인하지 못했다"), (actions.CANCEL, "cancel", {"stage": "closed", "unsure": False, "error": other}, other),
+                                        (actions.CANCEL, "cancel", {"unsure": False, "error": "새로 올라온 내용이 있어서"}, "새로 올라온 내용이 있어서")):
+            with self.subTest(way, left=left):
+                devloop, pressed = FakeDevLoop(stage="failed"), []
+                devloop.task.unsure, devloop.task.closes, devloop.task.waiting, devloop.task.error = True, {}, [], "적용됐는지 확인하지 못했어요."
+                devloop.task.merged_sha = ""
+                devloop.broken = lambda pr: "main과 충돌해요"
+                devloop.open_tasks = lambda prs, devloop=devloop: [devloop.task]
+                devloop.open_prs, devloop.reconcile, devloop.tidy, devloop.set_twins = lambda: {51: {"mergeable": "CONFLICTING"}}, lambda prs: None, lambda: 0, lambda twins: None
+                devloop.refresh = devloop.repair = devloop.reopen = lambda *a: self.fail("nothing is done with it by itself")
+
+                def settled_by(task, way=way, left=left, devloop=devloop, pressed=pressed):
+                    pressed.append(way)
+                    if left is None:
+                        return None
+                    vars(devloop.task).update(left)
+                    return devloop.task
+
+                setattr(devloop, way, settled_by)
+                a, session = self.announced(devloop)
+
+                async def flow():
+                    await a.look_over()
+                    await a.decide_waiting(session, "dev_ask", "t1")
+                    await self.question_is_up(session)
+                    a.show_decision(session.device, devloop.task)
+                    self.assertIn("확인하지 못했어요", str(a.stage.sent), "no conflict is named as the reason")
+                    self.assertNotIn("아직 적용하지 못했어요", str(a.stage.sent), "it may have been applied")
+                    self.assertEqual(session.question.buttons, [actions.RETRY, actions.CANCEL])
+                    self.assertFalse(actions.by_word(a.unsure_question(devloop.task)), "no word presses either")
+                    await self.press(session, button["answer"], settle=0)
+                    await until(lambda: any(told in text for text in a.roles.minds))
+                    await settled(0.05)
+
+                run(flow())
+                self.assertIn(told, "".join(a.roles.minds))
+                self.assertEqual((pressed, devloop.decisions), ([way], [("approve", "t1")] if left and left.get("stage") == "applying" else []), "only what goes on is applied")
+
+    def test_an_old_button_does_not_decide_the_next_revision_of_the_same_task(self):
+        for button, decision in ((actions.APPLY, "approve"), (actions.SEND_BACK, "reject")):
+            for changed in ("approval_head", "said", ""):
+                with self.subTest(button=button, changed=changed):
+                    devloop = FakeDevLoop()
+                    devloop.task.approval_head, devloop.task.said = "a" * 40, ["배지도 달아 줘"]
+                    a, session = self.announced(devloop)
+
+                    def refused():
+                        return any("달라져서" in text for text in a.roles.minds)
+
+                    async def flow():
+                        await a.announce_dev("fold", devloop.task)
+                        if changed == "approval_head":
+                            devloop.task.approval_head = "b" * 40
+                        elif changed:
+                            devloop.task.said.append("색도 바꿔 줘")
+                        await self.press(session, button["answer"], settle=0)
+                        loop = asyncio.get_running_loop()
+                        deadline = loop.time() + 2
+                        while not devloop.decisions and not refused() and loop.time() < deadline:
+                            await settled(0)
+
+                    run(flow())
+                    if changed:
+                        self.assertTrue(refused(), "he is told the change differs from the one he was asked about")
+                        self.assertEqual(devloop.decisions, [])
+                    else:
+                        self.assertEqual(devloop.decisions, [(decision, "t1")])
+
     def test_what_is_decided_while_it_waits_in_line_is_not_asked(self):
         a = self.make(devloop=FakeDevLoop())
         session, done = self.phone(a), []
@@ -4608,7 +4703,7 @@ class QuietNightTest(ActionsCase):
         [card] = self.cards(a)
         self.assertEqual((card["id"], [b["do"] for b in card["buttons"]]), ("dev-inbox", ["dev_ask"]))
         self.assertIn("아직 적용하지 못했어요: 막혔다", card["text"])
-        self.assertEqual((a.change_pills()[0]["t"], "t1" in a.state.get("dev_kept", {})), ("결정해야 할 것 1건", False))
+        self.assertEqual((a.change_pills()[0]["t"], "t1" in a.state.get("dev_kept", {})), ("Decisions: 1", False))
 
     def test_a_card_by_night_stays_until_he_puts_it_away(self):
         with mock.patch.object(sys, "path", [*sys.path, str(Path(actions.__file__).parent / "stage")]):

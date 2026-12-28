@@ -2,6 +2,7 @@ package io.github.yhzion.velody.cast
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.RectF
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
@@ -30,6 +31,7 @@ internal class Caster private constructor(private val owner: Context, private va
             return caster
         }
     }
+    private val handoff = Handoff()
     private val windows = CastWindows<MainActivity>()
     private val focused get() = windows.focused { it.hasWindowFocus() }
     private val pages = mutableMapOf<MainActivity, (Boolean) -> Unit>()
@@ -104,8 +106,18 @@ internal class Caster private constructor(private val owner: Context, private va
 
     private fun updateWindow() {
         val decor = focused?.window?.decorView
-        gate.window = if (decor != null && decor.width > 0 && decor.height > 0)
-            Shape(decor.width, decor.height) else null
+        if (decor == null || decor.width <= 0 || decor.height <= 0) {
+            gate.window = null
+            return
+        }
+        val window = Shape(decor.width, decor.height)
+        val inner = decor.resources.configuration.smallestScreenWidthDp >= 600
+        val turn = decor.display?.rotation ?: 0
+        val cutout = decor.rootWindowInsets?.displayCutout
+        val hole = cutout?.cutoutPath?.takeIf { !it.isEmpty }?.let { path -> RectF().apply { path.computeBounds(this) } }
+            ?: cutout?.boundingRects?.firstOrNull()?.let { RectF(it) } ?: RectF()
+        gate.geometry = Geometry.of(turn, inner, window, hole.left, hole.top, hole.right, hole.bottom)
+        gate.window = window
     }
 
     private fun requestIfNeeded() {
@@ -136,14 +148,14 @@ internal class Caster private constructor(private val owner: Context, private va
         }, main)
         val socket = checkNotNull(link)
         val video = ScreenEncoder(grant, owner.resources.displayMetrics.densityDpi, current,
-            { socket.queued }, { kind, at, bytes -> if (sending && current.open) socket.send(kind, at, bytes) }, failed)
+            { socket.queued }, { kind, at, bytes -> (sending && current.open).also { if (it) socket.send(kind, at, bytes) } }, failed)
         screen = video
         val bounds = windows.latest.windowManager.currentWindowMetrics.bounds
         video.start(Shape(bounds.width(), bounds.height()))
         main.postDelayed({
             if (!matched && projection === grant) {
                 Log.w("Cast", "window mismatch: visible=${gate.visible} view=${gate.window} capture=${gate.captured}")
-                Toast.makeText(owner, "공유할 앱으로 벨로디를 고르세요.", Toast.LENGTH_LONG).show()
+                Toast.makeText(owner, "Select Velody as the app to share.", Toast.LENGTH_LONG).show()
                 stop()
             }
         }, 3000)
@@ -155,6 +167,7 @@ internal class Caster private constructor(private val owner: Context, private va
             Log.i("Cast", "window matched ${gate.window}")
         }
         val active = wanted && matched && gate.open
+        if (handoff.hold(sending && wanted && !active, SystemClock.elapsedRealtime())) return
         if (active == sending) return
         sending = active
         screen?.active = active
@@ -168,7 +181,7 @@ internal class Caster private constructor(private val owner: Context, private va
             val current = gate
             lateinit var capture: SoundCapture
             capture = SoundCapture(checkNotNull(projection),
-                { k, at, bytes -> if (sending && current.open && audio === capture && socket.queued < 1_875_000) socket.send(k, at, bytes) },
+                { k, at, bytes -> (sending && current.open && audio === capture && socket.queued < 1_875_000).also { if (it) socket.send(k, at, bytes) } },
                 { e -> main.post { if (version == generation && audio === capture) fail(e) } })
             audio = capture
             capture.start()
@@ -233,11 +246,12 @@ internal class Caster private constructor(private val owner: Context, private va
 
     private fun fail(e: Exception) {
         Log.w("Cast", "capture stopped", e)
-        Toast.makeText(owner, "화면 송출을 시작할 수 없어요.", Toast.LENGTH_LONG).show()
+        Toast.makeText(owner, "Couldn't start casting the screen.", Toast.LENGTH_LONG).show()
         stop()
     }
 
     fun stop() {
+        handoff.hold(false, 0)
         generation++
         main.removeCallbacksAndMessages(null)
         asking = null

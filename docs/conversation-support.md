@@ -1,145 +1,145 @@
-# 대화 지원
+# Conversation support
 
-벨로디가 곁에서 오가는 말을 듣고, 도움이 될 것을 카드로 보여 주는 모드입니다. 켜 두는 동안에는 어떤 소리도 내지 않습니다.
+In this mode, Velody listens to the conversation around you and shows helpful information on cards. Velody stays silent the entire time the mode is on.
 
-## 켜고 끄기
+## Turning Conversation support on and off
 
-- 화면 위쪽의 "대화 지원"을 누르고 스위치를 켭니다. "대화 지원 켜 줘", "회의 지원 시작해"라고 말해도 됩니다.
-- 끌 때도 같습니다. "대화 지원 꺼"라고 말하거나 스위치를 끕니다.
-- 켜진 상태는 서버가 폰마다 기억합니다. 연결이 끊기거나 서버가 다시 시작돼도 회의 중에 갑자기 말하지 않습니다.
+- Tap "Conversation support" at the top of the screen and turn on the switch. You can also say "대화 지원 켜 줘" or "회의 지원 시작해".
+- Turn it off the same way. Say "대화 지원 꺼" or turn off the switch.
+- The server remembers whether Conversation support is on for each phone. Even if the connection drops or the server restarts, Velody won't suddenly speak up in the middle of a meeting.
 
-| | 대화 지원 꺼짐 | 대화 지원 켜짐 |
+| | Conversation support off | Conversation support on |
 |---|---|---|
-| **마이크 켜짐** | 말을 듣고 목소리로 답합니다 | 듣고 적고 카드로만 돕습니다 |
-| **음소거** | 듣지 않습니다. 화면을 누르는 동안만 듣고 목소리로 답합니다 | 기록이 쉽니다. 화면을 누르는 동안의 말은 벨로디에게 한 말로 듣고 카드로 답합니다 |
+| **Microphone on** | Velody listens and answers aloud | Velody listens, transcribes the conversation, and helps only through cards |
+| **Muted** | Velody listens only while you press and hold the screen and answers aloud | Transcription pauses. Velody treats anything you say while pressing and holding the screen as addressed to Velody and answers with a card |
 
-음소거는 마이크를 열지 닫을지, 대화 지원은 들은 말로 무엇을 할지를 정합니다. 그래서 둘은 따로 켜고 끕니다. 대화 지원을 끄면 마이크는 켜기 전 상태로 돌아갑니다.
+Mute controls whether the microphone is open. Conversation support controls what Velody does with what it hears. That's why you can switch them on and off independently. When you turn off Conversation support, the microphone returns to its previous state.
 
-## 카드
+## Cards
 
-- **묻지 않아도 뜨는 것**: 모르는 용어, 사람, 회사와 제품, 틀린 숫자, 회의에서 정한 것. 같은 것은 45분 안에 다시 설명하지 않고, 카드 사이는 25초 넘게 띄웁니다.
-- **물으면 바로 뜨는 것**: "이게 뭐야?", "그 사람이 누구야?", "벨로디, ...". 적어서 물어도 됩니다.
-- **말하는 즉시 뜨는 것**: 성경 구절(개역한글)과 찬송가 악보(웹에서 찾은 새찬송가).
-- 카드의 모양은 모델이 고릅니다: 짧은 글, 사진, 사진 여러 장, 표, 큰 숫자, 목록, 비교. 모델은 양식을 채울 뿐이고, 그리는 것은 `backend/stage/web/cards.js`입니다. 찾은 자료에 없는 숫자와 이름은 쓰지 않습니다.
-- **닫히는 때**: 읽을 시간(8~20초)이 지나면 저절로 닫힙니다. 물어본 답은 45초, 말씀과 찬송은 다음 것이 나올 때까지 남습니다. 누르면 고정되고, 밀거나 ×를 누르면 치워집니다.
-- 자주 치우는 종류는 드물게 나옵니다. 최근 30일 동안 6장 넘게 본 종류에만 적용합니다.
-- 일을 시키는 말("메일 보내 줘")은 하지 않고, 대화 지원을 끄고 할지 묻는 카드를 보여 줍니다. 회의에서 누가 한 말이 명령이 되는 일은 없습니다.
+- **Cards that appear without prompting**: Unfamiliar terms, people, companies and products, incorrect figures, and decisions made in a meeting. Velody won't explain the same thing twice within 45 minutes and spaces cards more than 25 seconds apart.
+- **Cards that appear as soon as you ask**: "이게 뭐야?", "그 사람이 누구야?", "벨로디, ...". You can also type your question.
+- **Cards that appear as soon as you mention something**: Bible verses (개역한글) and hymn sheet music (from 새찬송가, found online).
+- The model chooses the card layout: short text, a photo, several photos, a table, a large number, a list, or a comparison. The model only fills in the template. `backend/stage/web/cards.js` renders the card. The model uses only numbers and names found in the sources it retrieves.
+- **When cards close**: Cards close automatically after you've had time to read them (8–20 seconds). Answers to your questions stay up for 45 seconds. Bible verses and hymns stay up until the next one appears. Tap a card to pin it, or swipe it away or tap × to dismiss it.
+- Card types you often dismiss appear less frequently. This applies only to types you've seen more than 6 times in the past 30 days.
+- Velody doesn't carry out requests like "메일 보내 줘". Instead, a card asks whether to turn off Conversation support and carry out the request. Nothing anyone says in a meeting becomes a command.
 
-## 기록과 요약
+## Records and summaries
 
-들은 말은 `~/.local/share/velody/support.db`에 글로만 남습니다. 소리는 저장하지 않고, 파일은 사용자 계정만 읽을 수 있습니다. 20분 넘게 조용하면 새 기록이 시작됩니다. 끝난 기록은 요약, 정한 것, 할 일로 정리됩니다. 화면의 "기록"에서 보고, 찾고, 지웁니다. 60개가 넘으면 "이전 기록 더 보기"로 더 봅니다. 지운 기록은 기억에서도 사라집니다.
+Velody saves what it hears as text only in `~/.local/share/velody/support.db`. It doesn't save audio, and only your user account can read the file. After more than 20 minutes of silence, a new record begins. Velody organizes each completed record into a summary, decisions, and action items. You can view, search, and delete records under "History". If you have more than 60 records, tap "Show earlier conversations" to see more. Deleting a record also removes it from memory.
 
-**하루 요약**: 기록 목록의 날짜를 누르면 그날 어떤 일이 있었는지 시간 순서로 정리한 요약과, 그날의 기록들이 나옵니다. 요약은 처음 열 때 만들어 저장해 두고, 그 뒤에 말이 더 쌓였을 때만 다시 만듭니다. 끝난 기록은 그 요약을, 아직 요약이 없는 기록은 들은 말을 재료로 씁니다. 그날의 기록을 하나라도 지우면 하루 요약도 함께 지워지고, 다음에 열 때 남은 말로 다시 만듭니다. 날짜는 기록이 시작된 날을 따릅니다. 음소거 중이거나 대화 지원이 꺼져 있을 때의 일은 들어가지 않습니다.
+**Daily summary**: Tap a date in the record list to see a chronological summary of the day's events along with that day's records. Velody creates and saves the summary the first time you open it and updates it only when there's more conversation to include. It uses the summaries of completed records and the transcripts of records that don't yet have summaries. Deleting any record for the day also deletes the daily summary. The next time you open it, Velody rebuilds it from the remaining conversation. Each record belongs to the day it started. The summary excludes anything that happened while the microphone was muted or Conversation support was off.
 
-들은 말이 가는 곳은 다음과 같습니다.
+Here's where what Velody hears goes:
 
-- 소리를 글로 옮기고 어떤 소리인지 가려내는 일은 이 워크스테이션 안에서 끝납니다. 받아 적은 글은 서비스 로그에 남기지 않습니다.
-- 카드를 고르고 요약하는 일은 이 워크스테이션의 글리머가 합니다. 글리머가 답하지 못해도 외부 모델이 대신하지 않습니다. 그동안 물어본 말에는 "답하지 못했어요" 카드가 뜨고, 요약은 나중에 다시 만듭니다. 앱의 모델 고르기에서 외부 모델을 직접 고르면 그 모델로 갑니다.
-- 자료를 찾는 카드는 글리머가 적은 검색어로 웹과 백과사전에서 찾습니다. 검색어에는 곁에 있는 사람의 이름이나 회사, 금액을 넣지 않게 했습니다. 용어, 사람, 회사, 제품, 장소와 질문의 답은 늘 찾아서 확인합니다. 카드 양식을 채우는 일은 "대화 지원 카드"에 고른 모델이 하고, 그때 질문과 직전에 오간 말 몇 줄을 봅니다. 기본값인 Claude Sonnet 5.6은 외부 서비스입니다. 이것도 밖으로 내보내면 안 되면 "대화 지원 카드"를 글리머로 바꾸세요. 평소 답변 화면을 그리는 "화면 만들기"와는 따로 고릅니다. 카드 사진은 "그림과 영상 보기"에 고른 모델이 고르고, 그때 찾는 것의 이름과 웹에서 찾은 사진만 봅니다.
+- Audio transcription and sound classification take place entirely on this workstation. Service logs don't contain transcripts.
+- Glimmer runs on this workstation and handles card selection and summarization. If Glimmer can't respond, no external model takes over. In the meantime, questions get a card that says "답하지 못했어요", and Velody tries to generate summaries again later. If you explicitly select an external model in the app's model picker, Velody sends the work to that model.
+- For cards that need sources, Velody searches the web and encyclopedias using queries written by Glimmer. Glimmer is instructed to leave the names of people nearby, company names, and monetary amounts out of search queries. Velody always looks up and verifies terms, people, companies, products, places, and answers to questions. The model selected under "Support cards" fills in the card template. It sees the question and the last few lines of conversation. The default, Claude Sonnet 5.6, is an external service. To keep this information on the workstation, change "Support cards" to Glimmer. This setting is independent of "Screen design", which renders the usual response screen. The model selected under "Image and video review" chooses photos for cards. It sees only the name of the subject and the photos found online.
 
-곁에 있는 사람들의 말이 글로 남으므로, 녹취가 문제 될 수 있는 자리에서는 먼저 알리고 켜 주세요.
+Velody keeps a written record of what people around you say. If transcription could be an issue, let them know before turning on Conversation support.
 
-## 잘 동작하는지 확인하는 방법
+## How to check that Conversation support is working
 
-모드를 켜고 말해 본 뒤 워크스테이션에서 다음을 실행합니다.
+Turn on the mode, say something, then run the following on the workstation.
 
 ```bash
 journalctl --user -u velody-gateway -u velody-stage --since today -o cat | grep -E ' (velody\.support|cards) '
 ```
 
-로그에는 길이, 개수, 종류, 걸린 시간만 남고 들은 말과 카드 내용은 남지 않습니다. 순서대로 다음 줄이 보이면 그 단계까지는 동작한 것입니다.
+Logs contain only lengths, counts, types, and elapsed times, not what Velody heard or what appeared on the cards. As the following lines appear in order, each one tells you the process has worked up to that point.
 
-| 로그 | 뜻 |
+| Log entry | Meaning |
 |---|---|
-| `conversation support on` | 모드가 켜졌습니다 |
-| `sound from the microphone arrives` | 마이크 소리가 서버에 들어옵니다 |
-| `of sound understood in` / `not written down (…)` | 말을 글로 옮겼습니다. 버렸으면 괄호에 이유가 나옵니다 |
-| `line written` | 기록에 한 줄을 적었습니다 |
-| `looked at … new line(s)` | 언어 모델이 카드를 골랐습니다. 고른 종류와 알아차린 자리가 나옵니다. 그 사이에 모드를 끄면 `nothing comes of it`이 붙습니다 |
-| `card of kind … held back: …` | 고른 카드를 내지 않은 이유입니다 |
-| `card <종류> <번호>` | 카드를 화면 서버로 보냈습니다 |
-| `card <번호> … laid as …: sent to the page` | 화면 서버가 카드를 열린 화면에 보냈습니다. 화면이 받지 못하면 `the page did not take it`, 열린 화면이 없으면 `no page is open`입니다 |
-| `conversation support off after …` | 끌 때까지의 소리 길이, 적은 줄, 버린 말, 고른 횟수와 실패, 카드 수를 한 줄로 셉니다 |
+| `conversation support on` | Conversation support is on |
+| `sound from the microphone arrives` | The server is receiving microphone audio |
+| `of sound understood in` / `not written down (…)` | Velody transcribed the speech. If it discarded it, the reason appears in parentheses |
+| `line written` | Velody added a line to the record |
+| `looked at … new line(s)` | The language model selected a card. The entry shows the card type and the setting the model detected. If you turned off the mode in the meantime, the entry ends with `nothing comes of it` |
+| `card of kind … held back: …` | The entry explains why Velody didn't show the selected card |
+| `card <종류> <번호>` | Velody sent the card to the display server |
+| `card <번호> … laid as …: sent to the page` | The display server sent the card to the open page. If the page didn't receive it, the entry says `the page did not take it`. If no page was open, it says `no page is open` |
+| `conversation support off after …` | When the mode turns off, one line lists the total audio duration, lines written, utterances discarded, selection attempts and failures, and number of cards |
 
-## 어떤 자리인지 아는 방법
+## How Velody recognizes the setting
 
-말의 내용과 소리(말, 노래, 설교, 회의, 차 안)를 함께 봅니다. 모델이 두 번 이어서 같은 자리로 볼 때만 바꿉니다. 확실하지 않으면 카드로 한 번 묻습니다. 직접 고르거나 말해 주면 그것이 우선합니다.
+Velody considers both what's said and what it hears (speech, singing, a sermon, a meeting, or the sounds inside a car). It changes the setting only when the model identifies the same setting twice in a row. If unsure, it asks once on a card. If you select a setting or tell Velody what it is, your choice takes precedence.
 
-폰에서 나오는 노래의 가사는 가사와 비교해서 걸러 내고, `노래`로만 적습니다.
+Velody filters out singing from songs playing on the phone by matching what it hears against the lyrics. It writes only `노래` in the record.
 
-## 구성
+## Components
 
-| 파일 | 하는 일 |
+| File | What it does |
 |---|---|
-| `backend/support.py` | 듣기, 자리 알아차리기, 카드 고르기, 요약 |
-| `backend/support_store.py` | 켜짐 상태, 기록, 카드, 요약, 하루 요약 |
-| `backend/scripture.py` | 말에서 성경 구절과 찬송가 번호 찾기 |
-| `backend/stage/cards.py` | 자료와 사진을 찾아 카드 양식 채우기 |
-| `backend/stage/web/cards.js`, `records.js` | 카드, 스위치, 기록 화면 |
-| `backend/senses.py`, `tools/senses/server.py` | 소리와 뜻을 가려내는 서비스 `velody-senses` |
-| `backend/recall.py` | 전에 오간 말 찾기 |
-| `backend/model_scout.py` | 허깅페이스에서 모델 찾기와 받기 |
-| `backend/growth.py` | 카드 취향, 되풀이되는 자기 오류. 밤마다 로그를 보고, 낮에 하루 한 번까지 카드로 고칠지 묻습니다 |
-| `deploy/roll.py` | 아무도 쓰지 않을 때 서버를 새 버전으로 바꾸기 |
+| `backend/support.py` | Listens, recognizes the setting, selects cards, and generates summaries |
+| `backend/support_store.py` | Stores the on/off state, records, cards, summaries, and daily summaries |
+| `backend/scripture.py` | Detects Bible references and hymn numbers in speech |
+| `backend/stage/cards.py` | Finds sources and photos and fills in card templates |
+| `backend/stage/web/cards.js`, `records.js` | Displays cards, the switch, and the records screen |
+| `backend/senses.py`, `tools/senses/server.py` | Provides `velody-senses`, the service that distinguishes sounds and meanings |
+| `backend/recall.py` | Retrieves past conversations |
+| `backend/model_scout.py` | Finds and downloads models from Hugging Face |
+| `backend/growth.py` | Tracks card preferences and Velody's recurring mistakes. Reviews logs nightly and asks in a card whether to fix a mistake at most once during the day |
+| `deploy/roll.py` | Switches the server to a new version when no one is using it |
 
-새 버전에 Rust 소스가 있으면 `deploy/roll.py`는 서버가 한가해지기를 기다리기 전에 그 버전을 빌드하고 불러 봅니다. 빌드가 실패하면 실행 중인 버전을 그대로 둡니다. `--dry`도 빌드하지만 결과물을 운영 폴더에 두지 않습니다. 이전 빌드는 되돌릴 때 쓰도록 남겨 둡니다.
+If a new version contains Rust source code, `deploy/roll.py` builds it and tries to load it before waiting for the server to become idle. If the build fails, the current version keeps running. `--dry` also runs the build but doesn't put the output in the production directory. Previous builds remain available for rollbacks.
 
-소리를 막는 곳은 하나입니다. `PhoneSession.send_audio`와 `send_json`이 모드가 켜진 동안 모든 소리와 음악 시작을 버립니다. 누가 소리를 내려고 하든 게이트웨이를 나가지 못합니다. 게이트웨이를 거치지 않는 소리는 화면의 유튜브 영상 하나뿐이라서, 모드가 켜져 있을 때 새로 뜨는 영상은 음소거로 시작합니다. 켜기 전부터 나오던 노래와 영상은 직접 튼 것이므로 그대로 둡니다. 들은 말은 `Support.listen`으로만 가고, 행동을 하는 쪽에는 닿지 않습니다.
+Velody blocks sound in one place. While the mode is on, `PhoneSession.send_audio` and `send_json` drop all audio and all requests to start music. No matter what tries to play sound, it can't get past the gateway. Only YouTube videos on the screen bypass the gateway, so videos that open while the mode is on start muted. Songs and videos already playing when you turn on the mode keep playing because you started them yourself. What Velody hears goes only to `Support.listen` and never reaches the component that performs actions.
 
-## 모델을 고른 근거
+## Why we chose these models
 
-2026-12-25에 이 워크스테이션에서 쟀습니다.
+We took these measurements on this workstation on 2026-12-25.
 
-**소리** (실제 녹음 10초씩: 설교, 찬송, 가요, 노래방, 국회 회의, 카페, 주행)
+**Audio** (10 seconds each of real recordings: a sermon, a hymn, a Korean pop song, karaoke, a National Assembly session, a café, and driving)
 
-| 모델 | 말과 노래 구분 | 자리 구분 | 10초를 듣는 시간 |
+| Model | Speech vs. singing | Setting recognition | Time to process 10 seconds of audio |
 |---|---|---|---|
-| `facebook/pe-a-frame-small` (채택) | 가요 0.80, 찬송 1.00, 설교 0.36 | 설교, 회의, 카페, 차 안을 가려냄 | GPU 36 ms, CPU 1.9 s |
-| `mispeech/ced-mini` | 가요를 노래로 못 들음(0.03~0.12) | 정해진 527종만 | CPU 44 ms |
+| `facebook/pe-a-frame-small` (selected) | Korean pop song 0.80, hymn 1.00, sermon 0.36 | Distinguished a sermon, a meeting, a café, and the inside of a car | GPU 36 ms, CPU 1.9 s |
+| `mispeech/ced-mini` | Failed to recognize Korean pop songs as singing (0.03–0.12) | Limited to 527 predefined categories | CPU 44 ms |
 
-숫자는 "사람들이 노래한다"가 들린 시간의 비율입니다.
+The scores are the fraction of time the model detected "사람들이 노래한다" (people singing).
 
-**뜻으로 찾기** (보스와 나눈 대화 533개, 다른 말로 바꾼 질문 47개)
+**Semantic search** (533 conversations with Boss, 47 paraphrased questions)
 
-| 방법 | 첫 번째 | 다섯 안 | 여덟 안 |
+| Method | First result | Top five | Top eight |
 |---|---|---|---|
-| 글자 비교 | 19% | 36% | 40% |
+| Text matching | 19% | 36% | 40% |
 | `Qwen/Qwen3-Embedding-0.6B` | 32% | 66% | 70% |
-| `google/embeddinggemma-2` (채택) | 32% | 68% | 81% |
+| `google/embeddinggemma-2` (selected) | 32% | 68% | 81% |
 
-글자 비교를 섞으면 다섯 안이 57%로 떨어져서 섞지 않습니다. 끝까지 답하게 했을 때 맞은 답은 전에는 47개 중 0~1개였고, 지금은 세 번 재서 35~38개입니다. 틀린 답은 4~6개입니다. 보스에 대해 아는 사실 78개 중 55개는 전에는 모델에게 전혀 전해지지 않았는데, 그중 24개로 물었을 때 20개를 찾았습니다.
+We don't combine semantic search with text matching because doing so drops the top-five hit rate to 57%. In end-to-end tests, Velody used to answer 0–1 of the 47 questions correctly. Across three runs, it now gets 35–38 right and 4–6 wrong. Of 78 known facts about Boss, 55 previously never reached the model. When asked about 24 of those 55 facts, Velody retrieved 20.
 
-**카드 고르기** (지시문을 다듬을 때 쓰지 않은 상황 91개. 글리머는 세 번씩, Sonnet은 한 번씩)
+**Card selection** (91 scenarios not used to refine the prompt. Three runs per scenario for Glimmer, one for Sonnet)
 
-"중간"은 다른 이야기 세 가지가 먼저 오가고 그 카드도 이미 뜬 뒤입니다. 실제 회의에 더 가깝습니다.
+"Mid-meeting" means three other topics have already come up and their cards have already appeared. This more closely resembles a real meeting.
 
-| 모델과 지시문 | 상황 | 맞는 카드 | 놓친 카드 | 필요 없는데 뜬 카드 | 중앙값 |
+| Model and prompt | Scenario | Correct cards | Missed cards | Unnecessary cards shown | Median |
 |---|---|---|---|---|---|
-| 글리머, 전 지시문 | 처음 | 126 / 153 | 10 | 6 / 120 | 1.2 s |
-| 글리머, 전 지시문 | 중간 | 116 / 153 | 20 | 9 / 120 | 1.3 s |
-| 글리머, 지금 지시문 (채택) | 처음 | 136 / 153 | 1 | 3 / 120 | 2.4 s |
-| 글리머, 지금 지시문 (채택) | 중간 | 135 / 153 | 2 | 1 / 120 | 2.4 s |
-| Claude Sonnet 5.6, 전 지시문 | 중간 | 48 / 51 | 0 | 1 / 40 | 2.4 s |
-| Claude Sonnet 5.6, 지금 지시문 | 중간 | 47 / 51 | 1 | 0 / 40 | 3.3 s |
+| Glimmer, previous prompt | Start | 126 / 153 | 10 | 6 / 120 | 1.2 s |
+| Glimmer, previous prompt | Mid-meeting | 116 / 153 | 20 | 9 / 120 | 1.3 s |
+| Glimmer, current prompt (selected) | Start | 136 / 153 | 1 | 3 / 120 | 2.4 s |
+| Glimmer, current prompt (selected) | Mid-meeting | 135 / 153 | 2 | 1 / 120 | 2.4 s |
+| Claude Sonnet 5.6, previous prompt | Mid-meeting | 48 / 51 | 0 | 1 / 40 | 2.4 s |
+| Claude Sonnet 5.6, current prompt | Mid-meeting | 47 / 51 | 1 | 0 / 40 | 3.3 s |
 
-나머지는 카드가 떴지만 다른 것을 말했거나 종류가 달랐습니다. 노래 여섯 곡의 가사로는 18번 모두 곡을 알려 줬습니다(전 지시문은 24번 중 20번). 글리머는 생각하지 않고 바로 답하므로, 카드를 정하기 전에 새 말을 옮겨 적고 그 안의 질문, 숫자, 정한 것, 노래, 이름을 먼저 적게 했습니다. Sonnet은 이 순서가 없어도 잘 고르고, 있으면 느려집니다. 상황은 모두 지어낸 대화이고 `backend/tests/support_talk.json`에 있습니다. `backend/tests/real_support.py`로 다시 잴 수 있습니다. 시간은 여덟 개를 한꺼번에 물었을 때의 값입니다.
+In the remaining cases, a card appeared but covered the wrong subject or was the wrong type. Given lyrics from six songs, Glimmer identified the song in all 18 trials (20 of 24 with the previous prompt). Glimmer answers immediately without a separate thinking step, so we ask it to copy out the new speech and list the questions, numbers, decisions, songs, and names in it before choosing a card. Sonnet makes good choices without these steps, and adding them slows it down. All scenarios are fictional conversations in `backend/tests/support_talk.json`. You can repeat the measurements with `backend/tests/real_support.py`. We measured the times with eight requests running at once.
 
-글리머가 적는 짧은 설명은 틀릴 때가 있습니다. 그래서 용어, 사람, 회사와 장소, 노래, 질문의 답은 모델이 확신해도 늘 웹에서 확인하고 고쳐 적습니다. 연도나 거리 같은 숫자도 확인합니다. 묻지 않았는데 뜨는 카드는 확인이 끝난 뒤에만 나오고, 확인하지 못하면 나오지 않습니다. 물어본 말에는 바로 제목과 "찾는 중"이 뜨고, 설명은 확인한 뒤에 채워집니다. 사진은 설명보다 늦게 붙을 수 있습니다. 끝내 확인하지 못하면 "웹에서 확인하지 못했어요"라고 함께 적습니다. 찾은 글 어디에도 근거가 없어서 출처를 대지 못한 카드도 확인하지 못한 것으로 봅니다. 확인하지 않고 바로 뜨는 것은 계산, 회의에서 정한 것, 전에 나눈 이야기에서 찾은 답입니다. 계산은 글리머가 식만 적고 프로그램이 합니다. 들은 말에 없는 큰 숫자가 식에 있으면 바로 답하지 않고 따로 찾습니다. 카드에는 식과 결과가 함께 나옵니다. 말로 한 계산 12개를 다섯 번씩 물었을 때, 글리머가 직접 계산하던 때는 55번 중 16번이 틀렸습니다. 지금은 18개를 다섯 번씩 물어 90번 중 5번이 틀립니다. 숫자를 잘못 알아들은 경우와 식을 잘못 세운 경우입니다. 용어, 사람, 장소 카드 52장을 실제 경로로 채우고 다른 모델(Claude Opus 5.6)에게 판정하게 했더니, 틀린 카드가 8장에서 2장으로 줄었습니다. 
+Glimmer sometimes gets the short descriptions wrong. So even when the model is confident, Velody always checks terms, people, companies, places, songs, and answers to questions against web sources and corrects the descriptions. It also checks numbers such as years and distances. Unprompted cards appear only after verification. If verification fails, they don't appear. When you ask a question, the title and "찾는 중" appear immediately. Velody fills in the description after checking it. Photos may appear later than the description. If Velody ultimately can't verify the information, it adds "웹에서 확인하지 못했어요". A card also counts as unverified if none of the retrieved text supports it and Velody can't cite a source. Calculations, meeting decisions, and answers found in past conversations appear immediately without verification. For calculations, Glimmer writes only the expression, and a program evaluates it. If the expression includes a large number that wasn't spoken, Velody looks it up separately instead of answering immediately. The card shows both the expression and the result. When we asked each of 12 spoken math questions five times and Glimmer did the arithmetic itself, 16 of 55 answers were wrong. Now, with 18 questions asked five times each, 5 of 90 answers are wrong. In those cases, Velody misheard a number or set up the expression incorrectly. We used the live process to fill in 52 cards about terms, people, and places and had another model (Claude Opus 5.6) evaluate them. The number of incorrect cards fell from 8 to 2.
 
-**확인에 걸리는 시간** (지시문을 다듬을 때 쓰지 않은 카드 40장, Claude Sonnet 5.6이 쓸 때)
+**Verification time** (40 cards not used to refine the prompt, written by Claude Sonnet 5.6)
 
-| 방법 | 중앙값 | 열에 아홉 | 가장 오래 | 맞음 | 틀림 | 안 뜸 |
+| Method | Median | 90th percentile | Longest | Correct | Incorrect | Not shown |
 |---|---|---|---|---|---|---|
-| 사진과 3D 모델까지 기다림 (1.2.11) | 10.2 s | 11.4 s | 11.7 s | 35 | 3 | 2 |
-| 사실만 기다림 (1.2.12) | 6.2 s | 7.8 s | 8.6 s | 36 | 2 | 2 |
-| 이름으로 바로 찾고 간추리지 않음 (지금) | 3.1 s | 4.0 s | 10.5 s | 37 | 0 | 3 |
+| Wait for photos and 3D models too (1.2.11) | 10.2 s | 11.4 s | 11.7 s | 35 | 3 | 2 |
+| Wait only for the facts (1.2.12) | 6.2 s | 7.8 s | 8.6 s | 36 | 2 | 2 |
+| Look up by name immediately and skip summarization (current) | 3.1 s | 4.0 s | 10.5 s | 37 | 0 | 3 |
 
-카드는 잴 때마다 새로 골랐으므로 세 줄의 카드가 모두 같지는 않습니다. 지금은 카드를 고를 때 검색어와 백과사전 제목을 함께 적으므로, 무엇을 찾을지 다시 묻지 않습니다. 찾은 글은 간추리지 않고 3,000자 남짓으로 줄여 카드를 쓰는 모델에 그대로 줍니다. 근거를 찾지 못하면 전처럼 계획을 세워 다시 찾습니다. 그런 카드는 7~11초가 걸립니다. 날씨, 시세, 길 찾기는 처음부터 그 길로 갑니다.
+We selected cards anew for each measurement, so the three rows don't cover exactly the same cards. Velody now writes the search query and encyclopedia entry title when it selects a card, so it doesn't need to ask the model again what to look up. Instead of summarizing the retrieved text, it trims it to just over 3,000 characters and passes it directly to the model writing the card. If it can't find supporting evidence, it plans a new search and tries again as before. Those cards take 7–11 seconds. Weather, market prices, and directions use this planned search from the start.
 
-카드를 쓰는 모델에 따라 시간이 달라집니다(같은 자료로 쓰는 시간의 중앙값): Sonnet 5.6은 2초, GPT-6.3 Astra는 4.1초입니다. 맞은 카드는 44장 중 42장과 78장 중 77장으로 둘 다 좋습니다. 글리머(1.6초, 44장 중 40장)와 Haiku(1.4초, 44장 중 37장)는 더 틀려서 권하지 않습니다.
+Writing time depends on the model that writes the card. With the same source material, the median is 2 seconds for Sonnet 5.6 and 4.1 seconds for GPT-6.3 Astra. Both are accurate, with 42 of 44 cards correct and 77 of 78 correct, respectively. We don't recommend Glimmer (1.6 seconds, 40 of 44 correct) or Haiku (1.4 seconds, 37 of 44 correct) because they make more mistakes.
 
-카드를 고르는 시간(혼자 물었을 때 3초쯤)은 줄이지 못했습니다. 새 말을 옮겨 적지 않게 하면 0.8초 빨라지지만, 회의 중간에 필요 없는 카드가 82번 중 4번에서 11번으로 늘었습니다. 말이 끝나기 전에 서둘러 봐도 필요 없는 카드가 늘어납니다(66번 중 3번에서 13번). 짧은 말은 6초를 기다렸다가 살펴보는데, 이제 2초 동안 아무 소리도 없으면 바로 봅니다.
+We couldn't shorten card selection time (about 3 seconds for a single request). Skipping the step where the model copies out the new speech saves 0.8 seconds, but unnecessary cards mid-meeting rose from 4 to 11 in 82 trials. Starting before the speaker finishes also increases unnecessary cards (from 3 to 13 in 66 trials). For short utterances, Velody waits 6 seconds before checking, but now checks sooner if it hears 2 seconds of silence.
 
-**받아쓰기에 알려 주는 말** (합성한 문장 24개): 그 자리에서 나온 이름과 용어를 함께 알려 주면 용어를 제대로 적은 문장이 12개 중 7개에서 11개로 늘고, 일상 문장 12개는 달라지지 않았습니다. 잡음만 있을 때 알려 준 말을 늘어놓는 일이 있어서 그런 줄은 버립니다.
+**Giving the transcription model context** (24 synthesized sentences): Providing names and terms from the current conversation increased the number of sentences with correctly transcribed terms from 7 of 12 to 11 of 12. The 12 everyday sentences were unchanged. When there's only background noise, the model sometimes lists the words it was given. Velody discards those lines.
 
-**말이 끝난 뒤 카드까지** (합성한 회의와 예배를 실제 경로로 재생): 말씀 0.2초, 찬송 악보 1.6초, "큐드란트가 뭐야?" 2.5초. 자료를 찾는 카드는 말이 끝나고 7~11초 뒤에 설명이 나옵니다(카드를 GPT-6.3 Astra가 쓸 때. 1.2.12는 같은 음성에서 8~23초).
+**Time from the end of speech to a card** (synthetic meeting and worship service audio played through the live system): Bible verse 0.2 seconds, hymn sheet music 1.6 seconds, "큐드란트가 뭐야?" 2.5 seconds. For cards that need to look up sources, the description appears 7–11 seconds after the speaker finishes (with GPT-6.3 Astra writing the card, compared with 8–23 seconds in 1.2.12 using the same audio).

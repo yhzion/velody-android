@@ -782,7 +782,7 @@ class PhoneSession:
                 await session.open(card, self.deps.reference_wav(), speak_first=bool(report or greeting or farewell))
             except Exception as exc:  # a refused handshake, a drop before the first frame, a crash
                 log.warning("haru open failed: %s", exc)
-                await self.send_json(msg("error", code=exc.code if isinstance(exc, HaruError) else "engine", message="벨로디 목소리 엔진에 연결하지 못했어요."))
+                await self.send_json(msg("error", code=exc.code if isinstance(exc, HaruError) else "engine", message="Could not connect to Velody's voice engine."))
                 self.haru = None
                 return
             finally:

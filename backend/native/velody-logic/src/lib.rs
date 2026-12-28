@@ -7,6 +7,7 @@
 )]
 pub mod access;
 pub mod agent_acts;
+pub mod agent_box;
 pub mod atmosphere;
 pub mod booked;
 pub mod cards;
@@ -14,6 +15,7 @@ pub mod charts;
 pub mod consent;
 pub mod cues;
 pub mod editions;
+pub mod eyes;
 pub mod figures;
 pub mod lesson;
 #[cfg(feature = "line")]
@@ -25,6 +27,7 @@ pub mod music;
 pub mod navigation;
 pub mod phrases;
 pub mod premium_scout;
+pub mod private_read;
 pub mod prompts;
 pub mod py;
 pub mod rex_observer;

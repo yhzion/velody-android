@@ -1,5 +1,4 @@
 //! Korean number words and dimensional analysis of currency expressions.
-#![allow(clippy::arithmetic_side_effects, reason = "amounts use floating point; currency powers use checked arithmetic")]
 
 use super::{
     Error, Result,

@@ -5,37 +5,37 @@ A streaming protocol in which a model sends intent-shaped fragments, called cues
 Status: first complete edition, 22 December 2026. The reference implementation is `backend/stage` in this repository. Where
 it does not yet do what this text requires, [Annex A](#annex-a-state-of-the-reference-implementation) says so.
 
-## 한국어 요약
+## Overview
 
-Cuestream은 언어 모델이 화면을 "큐"라는 조각으로 흘려보내고, 화면 쪽 런타임이 그 조각을 받는 즉시 공연하는 규격입니다.
+Cuestream is a specification for streaming a scene from a language model in pieces called "cues". The display runtime performs each cue as soon as it arrives.
 
-**왜 만들었나.** 카드와 컴포넌트 방식(A2UI, OpenUI, json-render)은 개발자가 미리 만든 부품만 쓸 수 있습니다. 안전하고 빠르지만,
-부품 목록에 없는 모습은 나올 수 없습니다. HTML 한 장을 통째로 만드는 방식은 모습이 자유로운 대신 완성까지 오래 걸리고, 다음 화면과
-이어지지 않습니다. Cuestream은 모습을 모델에게 전부 맡기면서도, 첫 답을 몇 초 안에 보여 주고 화면이 한 번도 끊기지 않게 합니다.
+**Why we built it.** Card- and component-based approaches (A2UI, OpenUI, json-render) can use only components that developers have built in advance. They're safe and fast,
+but they can't show anything outside that catalog. Generating an entire HTML page gives the model visual freedom, but the page takes a long time to finish and
+doesn't flow into the next screen. Cuestream gives the model full control over the visuals while showing the first answer within seconds and keeping every transition seamless.
 
-**원칙은 네 가지입니다.**
+**Four principles guide the design.**
 
-1. 보내는 쪽은 뜻을 말하고, 받는 쪽은 물리를 보장합니다. 모델은 "이것을 여기에, 이 노래 줄이 시작될 때"라고 쓰고, 런타임은 크기를
-   맞추고, 때를 지키고, 화면 밖으로 나가지 않게 합니다.
-2. 아무것도 끊기지 않습니다. 같은 `id`는 같은 뜻입니다. 새 큐는 앞의 것이 변해서 됩니다. 단어는 옮겨 가고 도형은 모양을 바꿉니다.
-3. 사실이 먼저입니다. 조회한 자료에 없는 것은 그리지 않습니다. 상상으로 그린 그림을 실제 모습처럼 보여 주지 않습니다.
-4. 첫 조각이 이미 답입니다. 처음 보이는 큐만 봐도 답을 알 수 있어야 합니다.
+1. The sender expresses intent. The receiver enforces the physics. The model writes "이것을 여기에, 이 노래 줄이 시작될 때", and the runtime
+   sizes the element to fit, shows it at the right time, and keeps it on screen.
+2. Nothing breaks continuity. The same `id` always means the same thing. Each cue transforms into the next. Words move and shapes morph.
+3. Facts come first. Draw only what the retrieved material supports. Never present an imagined picture as a view of the real thing.
+4. The first piece is already an answer. The first visible cue alone must be enough to answer the question.
 
-**어떻게 움직이나.** 큐 하나는 완결된 생각 하나이고, 닫는 태그가 도착하는 순간 그려집니다. 먼저 짧은 첫 스트림이 빛과 답을 올리고 나머지
-자리를 나눕니다. 그러면 여러 "손"이 각자 맡은 자리를 동시에 그립니다. 큐에는 시각을 붙일 수 있어서 노래의 박자와 가사 줄에 맞춰 나타납니다.
-다음에 물어볼 만한 것은 미리 만들어 두었다가 바로 보여 줍니다.
+**How it works.** Each cue expresses one complete thought. The runtime draws it as soon as its closing tag arrives. A short initial stream sets the lighting, displays the answer, and
+divides up the remaining space. Several "hands" then draw their assigned areas in parallel. Cues can carry timestamps so they appear in sync with a song's beat and lines of lyrics.
+Answers to likely follow-up questions are prepared in advance so they can appear immediately.
 
-**잰 결과.** 녹화한 답 8개에서, 자료가 준비된 뒤 답이 처음 보이기까지 중앙값 2.8초, 모든 자리가 채워지기까지 13.3초, 완성까지
-26.0초가 걸렸습니다. 미리 준비한 답은 기다림 없이 시작했습니다. 다만 자료를 찾는 시간은 별도이고, 실시간 웹 검색이 필요하면 20초를 넘기도 했습니다.
+**Measurements.** Across 8 recorded responses, the median time from when the data was ready to the first visible answer was 2.8 seconds. The median time to fill every area was 13.3 seconds, and the median time to completion was
+26.0 seconds. Answers prepared in advance started immediately. These figures exclude retrieval time, which sometimes exceeded 20 seconds when a live web search was needed.
 
-**안전.** 모델의 출력은 믿을 수 없는 입력으로 다룹니다. 스크립트, 외부 주소, 이벤트 속성을 지우고, 브라우저의 콘텐츠 보안 정책을 두 번째
-벽으로 둡니다. 현재 구현의 첫 번째 벽에는 우회로가 일곱 가지 있었고, 제안한 정책을 켜면 모두 막혔습니다. 자세한 내용은 13장에 있습니다.
+**Security.** The runtime treats model output as untrusted input. It strips scripts, external URLs, and event handler attributes, with the browser's Content Security Policy as a second
+line of defense. We found seven ways around the first line of defense in the current implementation. Enabling the proposed policy blocked all seven. See Section 13 for details.
 
-**쓰지 말아야 할 곳.** 정확한 입력 양식, 회사의 디자인 시스템, 운영체제 수준의 접근성, 서로 믿지 않는 업체 사이의 화면에는 A2UI가 더 맞습니다.
+**When not to use it.** A2UI is a better fit for forms that require precise input, corporate design systems, OS-level accessibility, and interfaces shared by companies that don't trust one another.
 
-![저녁 날씨가 옷차림 답으로 변하는 2.7초](design/cuestream/transformation.webp)
+![The evening weather forecast turns into outfit advice in 2.7 seconds](design/cuestream/transformation.webp)
 
-*날씨 화면이 "저녁에 나가는데 뭐 입을까?"의 답으로 변하는 2.7초. 두 화면 모두 모델이 썼고, 그 사이는 런타임이 이었습니다.*
+*In 2.7 seconds, the weather screen turns into an answer to "저녁에 나가는데 뭐 입을까?" The model wrote both screens, and the runtime created the transition between them.*
 
 ---
 

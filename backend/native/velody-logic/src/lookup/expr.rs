@@ -1,9 +1,4 @@
 //! Parser and evaluator for lookup's arithmetic and calendar expressions.
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::cast_possible_truncation,
-    reason = "float arithmetic, checked integer operations and bounded calendar components"
-)]
 
 use super::{Error, Result, age, ahead, clock, lunar, num_error, round, zone};
 use crate::py::re::{Flags, Re, ReError};
@@ -710,12 +705,13 @@ impl Evaluator<'_> {
                 } else if digits < -38 {
                     Q::Int(0)
                 } else {
-                    let div = 10_i128.checked_pow(u32::try_from(-digits).map_err(|_| Error::Overflow)?).ok_or(Error::Overflow)?;
+                    let div =
+                        10_i128.checked_pow(u32::try_from(digits.unsigned_abs()).map_err(|_| Error::Overflow)?).ok_or(Error::Overflow)?;
                     let q = n.checked_div(div).ok_or(Error::Overflow)?;
-                    let r = (n % div).abs();
+                    let r = n.checked_rem(div).ok_or(Error::Overflow)?.saturating_abs();
                     let half = div.div_euclid(2);
                     let up = r > half || r == half && q % 2 != 0;
-                    let q = q + if up { n.signum() } else { 0 };
+                    let q = q.saturating_add(if up { n.signum() } else { 0 });
                     Q::Int(q.checked_mul(div).ok_or(Error::Overflow)?)
                 }
             }
@@ -754,7 +750,8 @@ impl Evaluator<'_> {
                 }
                 let day = d.float()?;
                 let rounded = ((day - 1.0) * DAY as f64).round_ties_even().div_euclid(DAY as f64) + 1.0;
-                Q::Day(lunar(m.integer()?, rounded as i64, y, self.now.date())?)
+                let day = i64::try_from(num::round_half_even(rounded)).map_err(|_| Error::Value)?;
+                Q::Day(lunar(m.integer()?, day, y, self.now.date())?)
             }
             ("months", [Q::Day(d), n]) => Q::Day(months(*d, n.integer()?)?),
             ("age", [Q::Day(d)]) => Q::Int(i128::from(age(*d, self.now.date()))),
@@ -765,9 +762,13 @@ impl Evaluator<'_> {
     }
 }
 fn months(d: Date, n: i64) -> Result<Date> {
-    let offset = (i64::from(d.year()) * 12 + i64::from(d.month()) - 1).checked_add(n).ok_or(Error::Overflow)?;
+    let offset = i64::from(d.year())
+        .saturating_mul(12)
+        .saturating_add(i64::from(d.month().saturating_sub(1)))
+        .checked_add(n)
+        .ok_or(Error::Overflow)?;
     let y = i16::try_from(offset.div_euclid(12)).map_err(|_| Error::Value)?;
-    let m = i8::try_from(offset.rem_euclid(12) + 1).map_err(|_| Error::Value)?;
+    let m = i8::try_from(offset.rem_euclid(12).saturating_add(1)).map_err(|_| Error::Value)?;
     let civil = jiff::civil::Date::new(y, m, 1).map_err(|_| Error::Value)?;
     Ok(Date::new(y, m, d.day().min(civil.days_in_month()))?)
 }
@@ -836,7 +837,10 @@ fn binary(op: Op, a: Quantity, mut b: Quantity) -> Result<Quantity> {
                 _ => Err(Error::Type),
             };
             let (a, b) = (moment(a)?, moment(b)?);
-            return if ordering { Ok(compare(a.partial_cmp(&b))) } else { Ok(Q::Span(((a - b) * 1e6).round_ties_even() as i64)) };
+            if ordering {
+                return Ok(compare(a.partial_cmp(&b)));
+            }
+            return Ok(Q::Span(i64::try_from(num::round_half_even((a - b) * 1e6)).map_err(|_| Error::Overflow)?));
         }
         (Q::Span(a), Q::Span(b)) => {
             return Ok(match op {
@@ -845,7 +849,7 @@ fn binary(op: Op, a: Quantity, mut b: Quantity) -> Result<Quantity> {
                 Op::Div | Op::Floor | Op::Mod if b == 0 => return Err(Error::Division),
                 Op::Div => Q::Float(a as f64 / b as f64),
                 Op::Floor | Op::Mod => {
-                    let (q, r) = divmod(i128::from(a), i128::from(b))?;
+                    let (q, r) = num::divmod(i128::from(a), i128::from(b)).ok_or(Error::Division)?;
                     if op == Op::Floor { Q::Int(q) } else { Q::Span(i64::try_from(r).map_err(|_| Error::Overflow)?) }
                 }
                 Op::Lt | Op::Le | Op::Gt | Op::Ge => compare(Some(a.cmp(&b))),
@@ -882,7 +886,10 @@ fn binary(op: Op, a: Quantity, mut b: Quantity) -> Result<Quantity> {
             Op::Sub => x.checked_sub(y),
             Op::Mul => x.checked_mul(y),
             Op::Floor | Op::Mod => {
-                let (q, r) = divmod(x, y)?;
+                if y == 0 {
+                    return Err(Error::Division);
+                }
+                let (q, r) = num::divmod(x, y).ok_or(Error::Overflow)?;
                 Some(if op == Op::Floor { q } else { r })
             }
             Op::Div | Op::Pow => return float_op(op, x as f64, y as f64),
@@ -892,18 +899,6 @@ fn binary(op: Op, a: Quantity, mut b: Quantity) -> Result<Quantity> {
     }
     let (a, b) = (a.float()?, b.float()?);
     if ordering { Ok(compare(a.partial_cmp(&b))) } else { float_op(op, a, b) }
-}
-fn divmod(x: i128, y: i128) -> Result<(i128, i128)> {
-    if y == 0 {
-        return Err(Error::Division);
-    }
-    let mut q = x.checked_div(y).ok_or(Error::Overflow)?;
-    let mut r = x.checked_rem(y).ok_or(Error::Overflow)?;
-    if r != 0 && r.signum() != y.signum() {
-        q = q.checked_sub(1).ok_or(Error::Overflow)?;
-        r = r.checked_add(y).ok_or(Error::Overflow)?;
-    }
-    Ok((q, r))
 }
 fn guard_power(a: f64, b: f64) -> Result<()> {
     if b.abs() * (a.abs() + 2.0).log2() > 4000.0 { Err(Error::Value) } else { Ok(()) }
@@ -918,13 +913,8 @@ fn float_op(op: Op, a: f64, b: f64) -> Result<Quantity> {
         Op::Mul => a * b,
         Op::Div => a / b,
         Op::Floor | Op::Mod => {
-            let mut r = a % b;
-            let mut q = (a - r) / b;
-            if r != 0.0 && r.is_sign_negative() != b.is_sign_negative() {
-                r += b;
-                q -= 1.0;
-            }
-            if op == Op::Floor { q.round_ties_even() } else { r }
+            let (q, r) = num::float_divmod(a, b);
+            if op == Op::Floor { q } else { r }
         }
         Op::Pow => {
             guard_power(a, b)?;
@@ -947,7 +937,7 @@ fn decimal_power(base: i128, exponent: u32) -> Result<String> {
     let mut remaining = base.unsigned_abs();
     let mut factor = Vec::new();
     while remaining != 0 {
-        factor.push(u64::try_from(remaining % u128::from(RADIX)).map_err(|_| Error::Overflow)?);
+        factor.push(u64::try_from(remaining.checked_rem(u128::from(RADIX)).unwrap_or(0)).map_err(|_| Error::Overflow)?);
         remaining = remaining.div_euclid(u128::from(RADIX));
     }
     let mut digits = vec![1_u64];
@@ -957,7 +947,7 @@ fn decimal_power(base: i128, exponent: u32) -> Result<String> {
             let mut carry = 0_u64;
             for (j, y) in factor.iter().enumerate() {
                 let slot = next.get_mut(i.saturating_add(j)).ok_or(Error::Overflow)?;
-                let sum = *slot + x * y + carry;
+                let sum = x.saturating_mul(*y).saturating_add(*slot).saturating_add(carry);
                 *slot = sum % RADIX;
                 carry = sum.div_euclid(RADIX);
             }

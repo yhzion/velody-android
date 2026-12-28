@@ -134,7 +134,7 @@ fun VelodyRoot(
     val powered by controller.part { it.powered }
     if (!powered) {
         Box(Modifier.fillMaxSize().background(NIGHT), contentAlignment = Alignment.Center) {
-            Button(onClick = { controller.power(true) }) { Text("벨로디 켜기") }
+            Button(onClick = { controller.power(true) }) { Text("Turn on Velody") }
         }
         return
     }
@@ -388,8 +388,8 @@ private fun Hud(
         Row(Modifier.weight(1f).padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             val (notice, onNotice) = when {
                 update != null -> update.text to null
-                needsPermission -> "마이크 권한이 필요해요" to onRequestPermissions
-                lost -> "연결 안 됨" to onSettings
+                needsPermission -> "Allow mic" to onRequestPermissions
+                lost -> "Not connected" to onSettings
                 else -> null to null
             }
             Box(
@@ -414,7 +414,7 @@ private fun Hud(
                             .size(44.dp)
                             .clip(CircleShape)
                             .then(if (active) Modifier.clickable(role = Role.Button, onClick = onSettings) else Modifier)
-                            .semantics { contentDescription = "설정" },
+                            .semantics { contentDescription = "Settings" },
                         contentAlignment = Alignment.Center,
                     ) {
                         GearIcon(Modifier.size(18.dp), ON_PILL)
@@ -447,13 +447,13 @@ internal fun VoiceButton(mode: VoiceMode, heard: Boolean, ink: Color, inPlayer: 
     val labelColor by inkNow(ink)
     val labelSize = with(LocalDensity.current) { minOf(11.sp.toDp(), 12.5.dp).toSp() }
     val (word, told, next) = when (mode) {
-        VoiceMode.ALWAYS -> Triple("상시", "상시. 휴대폰에서도 들려요", "헤드셋만으로 바꾸기")
+        VoiceMode.ALWAYS -> Triple("Always", "Always. You can hear Velody on your phone too", "Switch to Headset only")
         VoiceMode.HEADSET -> Triple(
-            "헤드셋만",
-            if (heard) "헤드셋만. 블루투스 헤드셋에서만 들려요" else "헤드셋만. 헤드셋이 연결되어 있지 않아서 지금은 글로 보여요",
-            "뮤트로 바꾸기",
+            "Headset only",
+            if (heard) "Headset only. You can hear Velody only through your Bluetooth headset" else "Headset only. No headset connected. Replies appear as text for now",
+            "Switch to Muted",
         )
-        VoiceMode.MUTED -> Triple("뮤트", "뮤트. 답을 글로 보여요", "상시로 바꾸기")
+        VoiceMode.MUTED -> Triple("Muted", "Muted. Replies appear as text", "Switch to Always")
     }
     Column(
         modifier = Modifier
@@ -461,7 +461,7 @@ internal fun VoiceButton(mode: VoiceMode, heard: Boolean, ink: Color, inPlayer: 
             .clip(if (inPlayer) CircleShape else RoundedCornerShape(16.dp))
             .then(if (active) Modifier.clickable(onClickLabel = next, role = Role.Button, onClick = onNext) else Modifier)
             .semantics(mergeDescendants = true) {
-                contentDescription = "벨로디 목소리"
+                contentDescription = "Velody's voice"
                 stateDescription = told
             }
             .then(if (inPlayer) Modifier else Modifier.padding(vertical = 4.dp)),
@@ -535,8 +535,8 @@ internal fun MuteButton(
             .clip(if (inPlayer) CircleShape else RoundedCornerShape(16.dp))
             .then(if (active) Modifier.toggleable(value = !muted, role = Role.Switch, onValueChange = { onToggle() }) else Modifier)
             .semantics {
-                contentDescription = "마이크"
-                stateDescription = if (muted) "음소거. 화면을 누르고 있는 동안 말할 수 있어요" else "켜짐. 계속 듣고 있어요"
+                contentDescription = "Microphone"
+                stateDescription = if (muted) "Muted. Touch and hold the screen to talk" else "On. Listening continuously"
             }
             .then(if (inPlayer) Modifier else Modifier.padding(vertical = 4.dp)),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -573,7 +573,7 @@ internal fun MuteButton(
         if (!inPlayer) {
             Spacer(Modifier.height(4.dp))
             Text(
-                if (muted) "음소거" else "마이크 켜짐",
+                if (muted) "Mic off" else "Mic on",
                 color = labelColor.copy(alpha = 0.82f), autoSize = fitted(labelSize, 12.5.dp),
                 lineHeight = 1.25.em, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
                 modifier = Modifier.height(LABEL_HEIGHT),
@@ -667,7 +667,7 @@ private fun BatteryIcon(battery: BatteryInfo, ink: Color) {
         else -> ink
     }
     Canvas(Modifier.size(30.dp, 16.dp).semantics {
-        contentDescription = "배터리 ${formatBattery(battery.percent, battery.charging)}"
+        contentDescription = "Battery ${formatBattery(battery.percent, battery.charging)}"
     }) {
         val u = 1.dp.toPx()
         drawRoundRect(ink, Offset(u, u), Size(25 * u, 14 * u), CornerRadius(4 * u), style = Stroke(1.4f * u))

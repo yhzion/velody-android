@@ -14,6 +14,7 @@ const FORMS = {
   compare: { form: 'compare', title: '비교', sides: [{ name: '앞', points: ['빠르다', '비싸다'] }, { name: '뒤', points: ['느리다', '싸다'] }] },
   scripture: { form: 'scripture', title: '로마서 8:28', text: '', verses: [['28', '우리가 알거니와 하나님을 사랑하는 자 곧 그의 뜻대로 부르심을 입은 자들에게는 모든 것이 합력하여 선을 이루느니라']] },
   note: { form: 'note', title: '대화 지원 중이에요', text: TEXT, buttons: [{ label: '끄고 하기', do: 'off', value: '' }, { label: '괜찮아요', do: 'leave', value: '' }] },
+  decisions: { form: 'note', title: '결정할 작업', text: '', rows: true, buttons: [{ label: '달력 읽기', do: 'dev_ask', value: 'a' }, { label: '메일 읽기', do: 'dev_ask', value: 'b' }] },
 };
 const SIZES = [[475, 751], [751, 475], [821, 1088]];
 const lay = (id, form) => page.evaluate(([id, form]) => {
@@ -28,11 +29,20 @@ const box = (selector) => page.evaluate((s) => [...document.querySelectorAll(s)]
 const apart = (a, b) => a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
 
 try {
+  const labels = await page.evaluate(async () => {
+    const { day, at } = await import('./records.js');
+    const afternoon = new Date(2026, 11, 28, 12, 5);
+    return `${day.format(afternoon)} ${at(afternoon.getTime() / 1000)}`;
+  });
+  assert.doesNotMatch(labels, /\p{Script=Hangul}/u);
+  assert.match(labels, /^Mon, December 28 12:05\sPM$/);
+
   await page.evaluate(() => __stage.handle({ type: 'support', state: { on: true, listening: true } }));
   for (const [width, height] of SIZES) {
     await page.setViewportSize({ width, height });
     for (const [name, form] of Object.entries(FORMS)) {
       await lay(name, form);
+      if (form.rows) assert.deepEqual(await page.locator('#cards .k-rows button').allTextContents(), ['달력 읽기', '메일 읽기']);
       const [card] = await box(`#cards .k-card`);
       const where = `${name} at ${width}x${height}`;
       assert.ok(card, `no card for ${where}`);

@@ -366,10 +366,10 @@ class VoiceControllerTest {
         controller.toggleMute()
         val service = Robolectric.buildService(VelodyService::class.java, app.nextStartedService).create().startCommand(0, 1)
         val shown = shadowOf(service.get()).lastForegroundNotification.extras
-        assertEquals("벨로디와 대화 중이에요", shown.getCharSequence(Notification.EXTRA_TITLE).toString())
-        assertEquals("앱에서 마이크를 켜거나 음소거할 수 있어요", shown.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals("Talking with Velody", shown.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("Turn on or mute the microphone in the app", shown.getCharSequence(Notification.EXTRA_TEXT).toString())
         val channel = context.getSystemService(NotificationManager::class.java).notificationChannels.single { it.id == "velody_listening" }
-        assertEquals("벨로디와 대화하거나 노래를 듣는 동안 표시됩니다.", channel.description)
+        assertEquals("Shown while you talk to Velody or listen to music.", channel.description)
         service.destroy()
     }
 
@@ -397,7 +397,7 @@ class VoiceControllerTest {
         assertTrue(controller.ui.value.navigating)
         val service = Robolectric.buildService(VelodyService::class.java, app.nextStartedService).create().startCommand(0, 1)
         val shown = shadowOf(service.get()).lastForegroundNotification.extras
-        assertEquals("벨로디가 길을 안내하고 있어요", shown.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("Velody is navigating", shown.getCharSequence(Notification.EXTRA_TITLE).toString())
 
         locations.simulateLocation(fix(37.5))
         passOnMain(10)
@@ -515,7 +515,7 @@ class VoiceControllerTest {
 
     @Test
     fun aSwitchOfAServiceIsShownAtOnceAndTheGatewayHasTheLastWord() {
-        fun company(mail: Boolean) = Connector("company", "회사", "", "", "on", "연결됨", "", "", listOf(ConnectorRead("mail", "메일", mail), ConnectorRead("calendar", "일정", true)))
+        fun company(mail: Boolean) = Connector("company", "회사", "", "", "on", "Connected", "", "", listOf(ConnectorRead("mail", "메일", mail), ConnectorRead("calendar", "일정", true)))
         fun shown() = controller.ui.value.connectors.single().reads.map { it.on }
         goOnline()
         hooks.onEvent(ServerEvent.Connectors(listOf(company(mail = false))))

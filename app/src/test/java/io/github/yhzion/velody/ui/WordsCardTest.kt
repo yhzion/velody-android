@@ -177,8 +177,8 @@ class WordsCardTest {
     fun itCoversNeitherTheQuestionNorTheTwoButtons() {
         show() // without the page the native question card is shown
         say(long)
-        val mic = compose.onNodeWithContentDescription("마이크").fetchSemanticsNode().boundsInRoot
-        val voice = compose.onNodeWithContentDescription("벨로디 목소리").fetchSemanticsNode().boundsInRoot
+        val mic = compose.onNodeWithContentDescription("Microphone").fetchSemanticsNode().boundsInRoot
+        val voice = compose.onNodeWithContentDescription("Velody's voice").fetchSemanticsNode().boundsInRoot
         assertFalse(bounds("words").overlaps(mic))
         assertFalse(bounds("words").overlaps(voice))
         controller.set(controller.ui.value.copy(question = Question("q", "보낼까요? ".repeat(10), listOf(Choice("네", "yes"), Choice("아니요", "no")))))

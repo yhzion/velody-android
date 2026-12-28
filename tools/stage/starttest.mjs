@@ -150,9 +150,9 @@ for (const name of ['shuffle', 'previous', 'toggle', 'next', 'repeat_one']) awai
 await page.mouse.click(411, 588); // where the off-screen painter keeps the singer's pose, not a second tap target
 await page.evaluate(() => velody.receive({ type: 'music', id: 'group', position: 3300, playing: false, previous: true, next: true, shuffle: true, repeatOne: true }));
 assert.equal(await page.locator('#player [aria-pressed=true]').count(), 2);
-await page.getByRole('button', { name: '이어듣기' }).click();
+await page.getByRole('button', { name: 'Play', exact: true }).click();
 await page.mouse.click(720, 315);
-await page.getByRole('button', { name: '재생 정지' }).click();
+await page.getByRole('button', { name: 'Stop playback', exact: true }).click();
 assert.deepEqual(await page.evaluate(() => actions), ['shuffle', 'previous', 'pause', 'next', 'repeat_one', 'pause', 'resume', 'resume', 'stop']);
 await page.evaluate(() => velody.receive({ type: 'music', id: '', position: 0, playing: false }));
 assert.ok(await page.locator('#player').isHidden());

@@ -11,7 +11,7 @@ internal fun ByteBuffer.bytes() = ByteArray(remaining()).also { get(it) }
 /** The capture record never opens a microphone. Only our media mixes into the stereo stream. */
 internal class SoundCapture(
     private val projection: MediaProjection,
-    private val send: (Kind, Long, ByteArray) -> Unit,
+    private val send: (Kind, Long, ByteArray) -> Boolean,
     private val failed: (Exception) -> Unit,
 ) {
     @Volatile private var stopped = false
@@ -73,7 +73,7 @@ internal class SoundCapture(
                     if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
                         if (repeatConfig && config != null) {
                             repeatConfig = false
-                            send(Kind.AUDIO_CONFIG, info.presentationTimeUs, config)
+                            if (!send(Kind.AUDIO_CONFIG, info.presentationTimeUs, config)) repeatConfig = true  // refused: it goes before the next
                         }
                         send(Kind.AUDIO, info.presentationTimeUs, checkNotNull(codec.getOutputBuffer(out)).bytes())
                     }
