@@ -8,7 +8,7 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ### Fixed
 
-- When other talk in the room cuts short an order that Velody is reading for your approval, a spoken yes is no longer ignored because of a second reading that was broken off.
+- When talk in the room cuts short an order that Velody reads for your approval, that same talk no longer breaks off her second reading too, so your spoken yes counts once she has read it.
 
 ## [1.2.58] - 2026-12-28
 

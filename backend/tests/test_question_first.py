@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import numpy as np
 
 import actions
+import side_talk
 import teaching
 import voice_gateway
 from test_actions import FakeAgent
@@ -128,9 +129,8 @@ class QuestionFirstTest(FaultCase):
     async def test_talk_in_the_room_that_cuts_her_makes_her_read_it_again(self):
         await self.talk_into_her_reading()
 
-    async def test_room_talk_that_reaches_the_question_late_leaves_her_second_reading(self):
-        """His words may be on their way to the question for a while after his sentence is over. She began to read the order again meanwhile, they cut
-        that reading short, and it counted as the last one."""
+    def late_to_the_question(self):
+        """His words may be on their way to the question for a while after his sentence is over."""
         end = voice_gateway.PhoneSession.end_question
 
         async def late(session, reply, question=None):
@@ -138,16 +138,37 @@ class QuestionFirstTest(FaultCase):
                 await asyncio.sleep(0.5)
             await end(session, reply, question)
 
-        with mock.patch.object(voice_gateway.PhoneSession, "end_question", late):
+        return mock.patch.object(voice_gateway.PhoneSession, "end_question", late)
+
+    async def test_room_talk_that_reaches_the_question_late_leaves_her_second_reading(self):
+        with self.late_to_the_question():
+            await self.talk_into_her_reading()
+
+    async def test_room_talk_that_the_question_takes_late_leaves_her_second_reading(self):
+        """The question has its answer before whoever asked it gets to it: she is not to begin in between either."""
+        ask = voice_gateway.PhoneSession.ask
+
+        async def late(session, *args, **kwargs):
+            reply = await ask(session, *args, **kwargs)
+            if type(reply) is str:
+                await asyncio.sleep(0.5)
+            return reply
+
+        with mock.patch.object(voice_gateway.PhoneSession, "ask", late):
+            await self.talk_into_her_reading()
+
+    async def test_she_does_not_read_it_into_an_answer_on_its_way_while_others_talk(self):
+        """In a tap, once others have been heard talking among themselves, she waits for no pause of theirs; but what may answer her she waits for."""
+        with mock.patch.object(side_talk.SideTalk, "others_talk", new_callable=mock.PropertyMock, return_value=True), self.late_to_the_question():
             await self.talk_into_her_reading()
 
     async def talk_into_her_reading(self):
         phone, session = await self.asked(ORDER)
         self.mind(template="none")
         await self.says(phone, "양말은 거기 뒀잖아")
-        self.mind(template="approve", action={"target": "pending"}, say="네, 그렇게 할게요.")
-        await self.until(lambda: not session.clip_playing and not self.actions.floor(session).locked(), 6.0)
+        await self.until(lambda: len(phone.said()) == 2 and not session.clip_playing and not self.actions.floor(session).locked(), 6.0)
         self.assertEqual((phone.said(), self.done), ([put(ORDER)] * 2, []))
+        self.mind(template="approve", action={"target": "pending"}, say="네, 그렇게 할게요.")
         await self.says(phone, "응")
         await self.until(lambda: self.done)
         self.assertEqual(self.done, [ORDER])

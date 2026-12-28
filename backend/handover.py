@@ -28,6 +28,7 @@ import asyncio
 import logging
 import re
 import unicodedata
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
@@ -189,6 +190,10 @@ class Handed:
         """Returns once nothing works for it any more."""
         if self._tasks:
             await asyncio.wait(self._tasks)
+
+
+# What a task waits for before a sound of hers, besides the end of his sentence, and which task that is: a voice that reads a question aloud sets it for itself.
+held_back: ContextVar[tuple[asyncio.Task | None, Callable[[], bool]] | None] = ContextVar("held_back", default=None)
 
 
 def current() -> Handed | None:
