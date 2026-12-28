@@ -36,6 +36,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -49,9 +50,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -67,6 +70,7 @@ import io.github.yhzion.velody.UpdateState
 import io.github.yhzion.velody.VelodyService
 import io.github.yhzion.velody.voice.Mode
 import io.github.yhzion.velody.voice.Connection
+import io.github.yhzion.velody.voice.LessonHint
 import io.github.yhzion.velody.voice.UpdateLock
 import io.github.yhzion.velody.voice.UiState
 import io.github.yhzion.velody.voice.VoiceController
@@ -188,6 +192,8 @@ internal fun SettingsSheet(
     }
 
     LaunchedEffect(Unit) { if (checkAtOnce) checkUpdate() }
+    // However the settings close, a lesson does not go on behind them.
+    DisposableEffect(controller) { onDispose { controller.endLesson() } }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -416,6 +422,7 @@ private fun ResidentSettings(
         if (resident) Badge("On", Color(0xFF7BE3A1))
     }
     val detail = when {
+        ui.wake == WakeState.LEARNING -> "Learning your voice. Nothing is sent."
         ui.wake == WakeState.WAITING -> "Listening for ‘하이 벨로디’ on this phone only. Unlock to talk. Muting also turns off wake detection."
         ui.wake == WakeState.UNLOCKING -> "Waiting for unlock. No voice is sent."
         resident && ui.mode == Mode.CONTINUOUS && ui.connection != Connection.ONLINE ->
@@ -440,25 +447,28 @@ private fun ResidentSettings(
             }
         }
     }
-    if (!resident || ui.wake == WakeState.OFF && ui.mode == Mode.IDLE) {
-        var permissionHelp by remember { mutableStateOf(false) }
-        var notificationHelp by remember { mutableStateOf(false) }
-        fun request(start: () -> Unit) {
-            if (activity?.lifecycle?.currentState != Lifecycle.State.RESUMED) return
-            val needsPost = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            val missing = buildList {
-                if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                    add(Manifest.permission.RECORD_AUDIO)
-                }
-                if (needsPost) add(Manifest.permission.POST_NOTIFICATIONS)
+    var permissionHelp by remember { mutableStateOf(false) }
+    var notificationHelp by remember { mutableStateOf(false) }
+    var microphoneHelp by remember { mutableStateOf(false) }
+    /** Asks for what is missing and says so; [start] runs only when nothing is. A lesson needs no notifications. */
+    fun request(start: () -> Unit, notifications: Boolean = true) {
+        if (activity?.lifecycle?.currentState != Lifecycle.State.RESUMED) return
+        val needsPost = notifications && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        val missing = buildList {
+            if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.RECORD_AUDIO)
             }
-            permissionHelp = missing.isNotEmpty()
-            notificationHelp = needsPost || (!permissionHelp && !VelodyService.notificationsAllowed(activity))
-            if (permissionHelp) onRequestResidentPermissions(missing.toTypedArray()) else if (!notificationHelp) start()
+            if (needsPost) add(Manifest.permission.POST_NOTIFICATIONS)
         }
+        permissionHelp = notifications && missing.isNotEmpty()
+        microphoneHelp = !notifications && missing.isNotEmpty()
+        notificationHelp = needsPost || (notifications && !permissionHelp && !VelodyService.notificationsAllowed(activity))
+        if (missing.isNotEmpty()) onRequestResidentPermissions(missing.toTypedArray()) else if (!notificationHelp) start()
+    }
+    if (!resident || ui.wake == WakeState.OFF && ui.mode == Mode.IDLE) {
         if (!resident) {
-            Button(onClick = { request(controller::startResident) }, modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = { request(controller::startResident) }, modifier = Modifier.fillMaxWidth(), enabled = ui.lesson == null) {
                 Text("Start continuous conversation", fontSize = 20.sp)
             }
         }
@@ -466,7 +476,7 @@ private fun ResidentSettings(
             "Wake word (experimental) uses the microphone even when the screen is off. Only speech after activation and unlock goes to the server.",
             fontSize = 16.sp, color = Color(0xFFB7BED3),
         )
-        OutlinedButton(onClick = { request(controller::listenForWake) }, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = { request(controller::listenForWake) }, modifier = Modifier.fillMaxWidth(), enabled = ui.lesson == null) {
             Text("Listen for ‘하이 벨로디’")
         }
         if (permissionHelp || notificationHelp) {
@@ -487,6 +497,13 @@ private fun ResidentSettings(
             }
         }
     }
+    OwnVoiceSettings(
+        ui = ui,
+        onTeach = { request(controller::teachVoice, notifications = false) },
+        onEnd = controller::endLesson,
+        onForget = controller::forgetVoice,
+    )
+    if (microphoneHelp) Text("Allow the microphone, then tap again.", fontSize = 18.sp, color = Color(0xFFFFD166))
     Text(
         "Velody cursor is display-only. It cannot read the screen or interact with apps.",
         fontSize = 16.sp, color = Color(0xFFB7BED3),
@@ -519,6 +536,45 @@ private fun ResidentSettings(
             }) { Text("Open test layouts") }
         }
     }
+}
+
+/** What she knows of his call: nothing yet, a pattern of it, or a lesson that hears him now. */
+@Composable
+private fun OwnVoiceSettings(ui: UiState, onTeach: () -> Unit, onEnd: () -> Unit, onForget: () -> Unit) {
+    val lesson = ui.lesson
+    if (lesson != null) {
+        Text(
+            "Say ‘하이 벨로디’ and nothing else. ${lesson.heard} of ${lesson.needed}",
+            fontSize = 18.sp,
+            // Told by a screen reader as it changes, without interrupting what is read.
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+        val hint = when (lesson.hint) {
+            LessonHint.NONE -> null
+            LessonHint.UNCLEAR -> "That was too short or too long. Try again."
+            LessonHint.DIFFERENT -> "That sounded different. Try again."
+        }
+        if (hint != null) Text(hint, fontSize = 16.sp, color = Color(0xFFFFD166))
+        OutlinedButton(onClick = onEnd, modifier = Modifier.fillMaxWidth()) { Text("Cancel", fontSize = 20.sp) }
+        return
+    }
+    // She learns only while nothing else hears him.
+    val canTeach = ui.mode == Mode.IDLE && ui.wake == WakeState.OFF
+    Text(
+        if (ui.ownVoice) "Velody knows your voice."
+        else "Velody recognizes the wake word better once it knows your voice. No sound is kept. Only a pattern of your voice stays on this phone.",
+        fontSize = 16.sp, color = Color(0xFFB7BED3),
+    )
+    OutlinedButton(onClick = onTeach, modifier = Modifier.fillMaxWidth(), enabled = canTeach) {
+        Text(if (ui.ownVoice) "Teach again" else "Teach my voice", fontSize = 20.sp)
+    }
+    if (ui.ownVoice) {
+        OutlinedButton(onClick = onForget, modifier = Modifier.fillMaxWidth()) {
+            Text("Delete my voice pattern", fontSize = 20.sp)
+        }
+    }
+    if (!canTeach) Text("Mute the microphone to teach your voice.", fontSize = 18.sp, color = Color(0xFFFFD166))
+    ui.lessonProblem?.let { Text(it, fontSize = 18.sp, color = Color(0xFFFF9B9B)) }
 }
 
 private fun Context.openSystemSettings(intent: Intent) {

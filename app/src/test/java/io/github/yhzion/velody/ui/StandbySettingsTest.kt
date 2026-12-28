@@ -8,6 +8,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -21,18 +23,23 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.Lifecycle
 import io.github.yhzion.velody.BuildConfig
 import io.github.yhzion.velody.voice.Connection
+import io.github.yhzion.velody.voice.LessonHint
 import io.github.yhzion.velody.voice.Mode
 import io.github.yhzion.velody.voice.PreviewVoiceController
 import io.github.yhzion.velody.voice.Settings
 import io.github.yhzion.velody.voice.UiState
 import io.github.yhzion.velody.voice.WakeState
+import io.github.yhzion.velody.voice.VoiceLesson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.RuleChain
@@ -54,6 +61,9 @@ class StandbySettingsTest {
     private val residentRequests = mutableListOf<List<String>>()
     private var starts = 0
     private var mutes = 0
+    private var ends = 0
+    private var forgets = 0
+    private var holds = 0
     private val controller = object : PreviewVoiceController(UiState(settings = Settings(token = "open-sesame"))) {
         override fun startResident() {
             starts++ // The controller may refuse. Only its state can change the button to Stop.
@@ -65,6 +75,20 @@ class StandbySettingsTest {
 
         override fun mute() {
             mutes++
+        }
+
+        override fun endLesson() {
+            ends++
+            super.endLesson()
+        }
+
+        override fun forgetVoice() {
+            forgets++
+            super.forgetVoice()
+        }
+
+        override fun onHold() {
+            holds++
         }
 
         override fun power(on: Boolean) {
@@ -104,6 +128,9 @@ class StandbySettingsTest {
 
     private val cast get() = compose.onNodeWithContentDescription("Cast screen")
     private val start get() = compose.onNodeWithText("Start continuous conversation")
+    private val teach get() = compose.onNodeWithText("Teach my voice")
+    private val listens get() = compose.onNodeWithText("Listen for ‘하이 벨로디’")
+    private val unknown = "Velody recognizes the wake word better once it knows your voice. No sound is kept. Only a pattern of your voice stays on this phone."
     private val app get() = shadowOf(compose.activity.application)
 
     @Test
@@ -327,5 +354,119 @@ class StandbySettingsTest {
         val written = field.config[SemanticsProperties.EditableText].text
         assertEquals("open-sesame".length, written.length)
         assertEquals("one sign for every letter", 1, written.toSet().size)
+    }
+
+    @Test
+    fun `the own voice part shows nothing known a pattern or a lesson`() {
+        show()
+        compose.onNodeWithText(unknown).assertExists()
+        teach.assertIsEnabled()
+        compose.onNodeWithText("Teach again").assertDoesNotExist()
+        compose.onNodeWithText("Delete my voice pattern").assertDoesNotExist()
+        controller.set(controller.ui.value.copy(ownVoice = true))
+        compose.onNodeWithText("Velody knows your voice.").assertExists()
+        compose.onNodeWithText(unknown).assertDoesNotExist()
+        compose.onNodeWithText("Teach again").assertIsEnabled()
+        compose.onNodeWithText("Delete my voice pattern").assertIsEnabled()
+        teach.assertDoesNotExist()
+        controller.set(controller.ui.value.copy(wake = WakeState.LEARNING, lesson = VoiceLesson(heard = 2, hint = LessonHint.UNCLEAR)))
+        val progress = compose.onNodeWithText("Say ‘하이 벨로디’ and nothing else. 2 of 5")
+        assertEquals("a screen reader is told how it goes", LiveRegionMode.Polite, progress.fetchSemanticsNode().config[SemanticsProperties.LiveRegion])
+        compose.onNodeWithText("That was too short or too long. Try again.").assertExists()
+        val cancel = compose.onNodeWithText("Cancel").assertIsEnabled()
+        compose.onNodeWithText("Teach again").assertDoesNotExist()
+        compose.onNodeWithText("Velody knows your voice.").assertDoesNotExist()
+        start.assertIsNotEnabled()
+        listens.assertIsNotEnabled()
+        controller.set(controller.ui.value.copy(lesson = VoiceLesson(heard = 3, hint = LessonHint.DIFFERENT)))
+        compose.onNodeWithText("Say ‘하이 벨로디’ and nothing else. 3 of 5").assertExists()
+        compose.onNodeWithText("That sounded different. Try again.").assertExists()
+        compose.onNodeWithText("That was too short or too long. Try again.").assertDoesNotExist()
+        controller.set(controller.ui.value.copy(lesson = VoiceLesson())) // it starts over
+        compose.onNodeWithText("Say ‘하이 벨로디’ and nothing else. 0 of 5").assertExists()
+        compose.onNodeWithText("That sounded different. Try again.").assertDoesNotExist()
+        cancel.assertIsEnabled()
+        val problem = "The microphone is unavailable. Try again."
+        controller.set(controller.ui.value.copy(wake = WakeState.OFF, lesson = null, lessonProblem = problem))
+        compose.onNodeWithText(problem).assertExists()
+    }
+
+    @Test
+    fun `teaching asks for the microphone only and starts nothing by itself`() {
+        val mic = Manifest.permission.RECORD_AUDIO
+        app.denyPermissions(mic, Manifest.permission.POST_NOTIFICATIONS)
+        show()
+        teach.performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle {
+            assertEquals(listOf(listOf(mic)), residentRequests)
+            assertEquals(0, requests)
+            assertNull("not before he taps again", controller.ui.value.lesson)
+        }
+        compose.onNodeWithText("Allow the microphone, then tap again.").assertExists()
+        app.grantPermissions(mic)
+        controller.onPermissionsChanged()
+        compose.runOnIdle { assertNull("the grant alone starts nothing", controller.ui.value.lesson) }
+        teach.performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle {
+            assertEquals(1, residentRequests.size)
+            assertEquals(WakeState.LEARNING, controller.ui.value.wake)
+            assertEquals(VoiceLesson(), controller.ui.value.lesson)
+        }
+        compose.onNodeWithText("Allow the microphone, then tap again.").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a voice is taught only while the microphone is muted`() {
+        controller.set(controller.ui.value.copy(ownVoice = true, mode = Mode.CONTINUOUS))
+        show()
+        compose.onNodeWithText("Teach again").assertIsNotEnabled()
+        compose.onNodeWithText("Mute the microphone to teach your voice.").assertExists()
+        compose.onNodeWithText("Delete my voice pattern").assertIsEnabled()
+        controller.set(controller.ui.value.copy(mode = Mode.IDLE, wake = WakeState.WAITING))
+        compose.onNodeWithText("Teach again").assertIsNotEnabled()
+        controller.set(controller.ui.value.copy(wake = WakeState.OFF))
+        compose.onNodeWithText("Teach again").assertIsEnabled()
+        compose.onNodeWithText("Mute the microphone to teach your voice.").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a lesson ends with its cancel or with the settings and the pattern is forgotten at once`() {
+        val learning = controller.ui.value.copy(wake = WakeState.LEARNING, lesson = VoiceLesson(heard = 1))
+        controller.set(learning)
+        show()
+        compose.onNodeWithText("Cancel").performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle {
+            assertEquals(1, ends)
+            assertNull(controller.ui.value.lesson)
+            assertEquals(WakeState.OFF, controller.ui.value.wake)
+        }
+        controller.set(learning)
+        compose.runOnIdle { open = false }
+        compose.runOnIdle {
+            assertEquals("closed however it is", 2, ends)
+            assertNull(controller.ui.value.lesson)
+        }
+        compose.runOnIdle { open = true }
+        controller.set(controller.ui.value.copy(ownVoice = true))
+        compose.onNodeWithText("Delete my voice pattern").performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle {
+            assertEquals(1, forgets)
+            assertFalse(controller.ui.value.ownVoice)
+        }
+    }
+
+    @Test
+    fun `the microphone is on while she learns his voice and its tap mutes`() {
+        controller.set(controller.ui.value.copy(wake = WakeState.LEARNING, lesson = VoiceLesson(heard = 1)))
+        showScreen()
+        val microphone = compose.onNodeWithContentDescription("Microphone").assertIsOn()
+        assertEquals("Learning your voice. Tap to stop.", microphone.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+        compose.onNodeWithText("Learning").assertExists()
+        compose.onRoot().performTouchInput { down(Offset(width * 0.5f, height * 0.46f)) } // holding the screen is not for talking
+        compose.mainClock.advanceTimeBy(HOLD_MS + 100)
+        compose.onRoot().performTouchInput { up() }
+        compose.runOnIdle { assertEquals(0, holds) }
+        microphone.performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(1, mutes) }
     }
 }

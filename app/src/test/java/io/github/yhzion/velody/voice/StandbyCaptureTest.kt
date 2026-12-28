@@ -60,6 +60,8 @@ class StandbyRecord {
 
     companion object {
         val events = CopyOnWriteArrayList<Event>()
+        val reads = AtomicInteger()
+        @Volatile var zeros = 0 // so many reads give nothing yet
     }
 
     @RealObject private lateinit var real: AudioRecord
@@ -76,7 +78,7 @@ class StandbyRecord {
 
     @Implementation
     fun read(samples: ShortArray, offset: Int, count: Int): Int {
-        samples.fill(7000, offset, offset + count)
+        samples.fill(if (reads.incrementAndGet() > zeros) 7000 else 0, offset, offset + count)
         return count
     }
 
@@ -121,6 +123,8 @@ class StandbyCaptureTest {
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         sessions.clear()
         StandbyRecord.events.clear()
+        StandbyRecord.reads.set(0)
+        StandbyRecord.zeros = 0
         VoiceTrackVolume.events.clear()
         DuplexAudio.debugCapture = { Thread.sleep(10); ShortArray(2400) { 7000 } }
         audio = DuplexAudio(app, thread)
@@ -501,6 +505,51 @@ class StandbyCaptureTest {
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
         assertEquals(0, failures.get())
         assertPrivate()
+    }
+
+    /** What a local listener gets first from a recorder that begins with [zeros] empty reads, and with which read. */
+    private fun firstHeard(zeros: Int): Pair<Short, Int>? {
+        val first = LinkedBlockingQueue<Pair<Short, Int>>()
+        audio.onLocalAudio = { samples, _ -> first.offer(samples[0] to StandbyRecord.reads.get()) }
+        DuplexAudio.debugCapture = null
+        StandbyRecord.zeros = zeros
+        switch(CaptureMode.LOCAL)
+        return first.poll(3, TimeUnit.SECONDS)
+    }
+
+    @Test
+    fun theZerosOfARecorderBeingSwitchedOnAreNotTakenForAQuietRoom() =
+        assertEquals(7000.toShort() to 5, firstHeard(zeros = 4))
+
+    @Test
+    fun aSecondOfZerosIsSilence() = assertEquals(0.toShort() to 10, firstHeard(zeros = Int.MAX_VALUE))
+
+    @Test
+    fun theCallModeVelodyHasJustLeftIsNobodyElses() {
+        val busy = AtomicInteger()
+        audio.onLocalBusy = { busy.incrementAndGet() }
+        val watched = phone as WatchedAudioManager
+        switch(CaptureMode.FULL)
+        assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
+        var before = sessions.size
+        watched.late = true
+        switch(CaptureMode.LOCAL)
+        recording() // the phone tells that the conversation's recorder is gone
+        assertEquals("not yet", before, sessions.size)
+        watched.late = false
+        manager.mode = AudioManager.MODE_NORMAL
+        pass(1)
+        assertEquals(before + 1, sessions.size)
+        assertEquals(0, busy.get())
+
+        switch(CaptureMode.FULL)
+        before = sessions.size
+        watched.late = true
+        switch(CaptureMode.LOCAL)
+        pass(1)
+        assertEquals("one that stays is somebody's", 1, busy.get())
+        assertEquals(before, sessions.size)
+        watched.late = false
     }
 
     @Test

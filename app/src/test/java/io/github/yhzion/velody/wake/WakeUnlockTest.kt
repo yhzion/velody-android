@@ -270,21 +270,38 @@ class WakeUnlockTest {
     }
 
     @Test
-    fun `unlock then relock without screen off retires the attached request`() {
+    fun `an unlocked phone continues although the system never answers the dismissal`() {
         detect()
-        val callback = requestedDismissal(window().get())
+        val activity = window().get()
+        val callback = requestedDismissal(activity)
+        main.idleFor(Duration.ofSeconds(1))
+        assertTrue(outcomes.isEmpty())
         guard.setKeyguardLocked(false)
         main.idleFor(Duration.ofMillis(250))
-        assertTrue(outcomes.isEmpty())
-        guard.setKeyguardLocked(true)
-        main.idleFor(Duration.ofMillis(250))
-        assertEquals(listOf("cancel"), outcomes)
+        assertEquals(listOf("resume"), outcomes)
+        assertTrue(activity.isFinishing)
         assertTrue(notices.activeNotifications.isEmpty())
 
-        // A stale success still cannot hand off, even if the device is open again.
-        guard.setKeyguardLocked(false)
+        // A late answer changes nothing.
+        callback.onDismissCancelled()
         callback.onDismissSucceeded()
-        assertEquals(listOf("cancel"), outcomes)
+        assertEquals(listOf("resume"), outcomes)
+    }
+
+    @Test
+    fun `a lock that engages after the display went off keeps the request`() {
+        guard.setKeyguardLocked(false)
+        power.setIsInteractive(false)
+        detect()
+        main.idleFor(Duration.ofSeconds(1))
+        guard.setKeyguardLocked(true)
+        main.idleFor(Duration.ofSeconds(1))
+        power.setIsInteractive(true)
+        main.idleFor(Duration.ofSeconds(1))
+        assertTrue(outcomes.isEmpty())
+        guard.setKeyguardLocked(false)
+        main.idleFor(Duration.ofMillis(250))
+        assertEquals(listOf("resume"), outcomes)
     }
 
     @Test

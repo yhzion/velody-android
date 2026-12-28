@@ -18,7 +18,7 @@ internal class WakeDetector private constructor(
         this(positive.size, extract(positive, negative))
 
     private val frame = Frame()
-    private val levels = DoubleArray(120)
+    private val levels = DoubleArray(120) { Double.POSITIVE_INFINITY }
     private var nextLevel = 0
     private val utterance = ByteArray(MAX_FRAMES * DIM)
     private var voiced = 0
@@ -28,26 +28,44 @@ internal class WakeDetector private constructor(
     private val rowA = IntArray(MAX_FRAMES + 1)
     private val rowB = IntArray(MAX_FRAMES + 1)
 
+    /** His own calls, if he has taught them: they count beside the built-in ones. */
+    var own: OwnVoice? = null
+
     /** Consumes the entire valid prefix of a 24 kHz mono PCM16 read, even on a hit. */
     fun accept(samples: ShortArray, count: Int): Boolean {
+        var hit = false
+        feed(samples, count) { matches().also { if (it) hit = true } }
+        return hit
+    }
+
+    /** For learning a voice: the features of an utterance that ended within this read, instead of a match. */
+    fun utterance(samples: ShortArray, count: Int): ByteArray? {
+        var heard: ByteArray? = null
+        feed(samples, count) {
+            heard = utterance.copyOf(voiced * DIM)
+            false
+        }
+        return heard
+    }
+
+    /** [ended] is asked at the end of every utterance that is long enough; true holds the detector for a while. */
+    private inline fun feed(samples: ShortArray, count: Int, ended: () -> Boolean) {
         require(count in 0..samples.size)
         var offset = 0
-        var hit = false
         while (offset < count) {
             val n = minOf(SAMPLES - frame.size, count - offset)
             frame.append(samples, offset, n)
             offset += n
             if (frame.size == SAMPLES) {
-                if (onFrame()) hit = true
+                if (utteranceEnded()) discard(if (voiced >= MIN_FRAMES && ended()) REFRACTORY else 0)
                 frame.clear()
             }
         }
-        return hit
     }
 
     fun reset() {
         frame.clear()
-        levels.fill(0.0)
+        levels.fill(Double.POSITIVE_INFINITY) // not known yet, which is not quiet: steady noise at the start is no speech
         nextLevel = 0
         discard(0)
     }
@@ -60,7 +78,7 @@ internal class WakeDetector private constructor(
         inhibited = hold
     }
 
-    private fun onFrame(): Boolean {
+    private fun utteranceEnded(): Boolean {
         val rms = frame.rms
         // Test against the recent quiet decile without sorting or storing audio.
         val speech = rms >= MIN_RMS && levels.count { it * 2.6 < rms } >= levels.size / 10
@@ -83,54 +101,55 @@ internal class WakeDetector private constructor(
             }
             return false
         }
-        if (++quiet < END_FRAMES) return false
-        val hit = voiced >= MIN_FRAMES && matches()
-        discard(if (hit) REFRACTORY else 0)
-        return hit
+        return ++quiet >= END_FRAMES
     }
 
     private fun matches(): Boolean {
+        own?.let { if (it.calls.any { call -> distance(utterance, voiced, call, rowA, rowB) < it.limit }) return true }
         var best = Float.POSITIVE_INFINITY
-        for (i in 0 until positiveCount) best = minOf(best, distance(templates[i]))
+        for (i in 0 until positiveCount) best = minOf(best, distance(utterance, voiced, templates[i], rowA, rowB))
         if (best >= MAX_DISTANCE) return false
         for (i in positiveCount until templates.size) {
-            if (best >= NEGATIVE_RATIO * distance(templates[i])) return false
+            if (best >= NEGATIVE_RATIO * distance(utterance, voiced, templates[i], rowA, rowB)) return false
         }
         return true
     }
 
-    /** Endpoint-to-endpoint DTW in a band about the relative-time diagonal. Diagonals consume two
-     * frames, insertions/deletions one, so every path has the same normalization weight. */
-    private fun distance(reference: ByteArray): Float {
-        val m = reference.size / DIM
-        if (minOf(voiced, m) * 5 < maxOf(voiced, m) * 3) return Float.POSITIVE_INFINITY
-        val radius = maxOf(2, m / 5)
-        var prev = rowA
-        var curr = rowB
-        prev.fill(INF, 0, m + 1)
-        prev[0] = 0
-        for (i in 1..voiced) {
-            curr.fill(INF, 0, m + 1)
-            val center = i * m / voiced
-            val a = (i - 1) * DIM
-            for (j in maxOf(1, center - radius)..minOf(m, center + radius)) {
-                val b = (j - 1) * DIM
-                var cost = 0
-                for (k in 0 until DIM) {
-                    val delta = utterance[a + k] - reference[b + k]
-                    cost += delta * delta
-                }
-                val stretch = minOf(prev[j], curr[j - 1]) + STRETCH_COST
-                curr[j] = cost + minOf(prev[j - 1] + cost, stretch)
-            }
-            val tmp = prev
-            prev = curr
-            curr = tmp
-        }
-        return prev[m].toFloat() / ((voiced + m) * SCALE * SCALE)
-    }
-
     companion object {
+        /** Endpoint-to-endpoint DTW of the first [n] frames of [a] with [reference], in a band about the relative-time
+         * diagonal. Diagonals consume two frames, insertions/deletions one, so every path has the same normalization weight. */
+        private fun distance(a: ByteArray, n: Int, reference: ByteArray, rowA: IntArray, rowB: IntArray): Float {
+            val m = reference.size / DIM
+            if (minOf(n, m) * 5 < maxOf(n, m) * 3) return Float.POSITIVE_INFINITY
+            val radius = maxOf(2, m / 5)
+            var prev = rowA
+            var curr = rowB
+            prev.fill(INF, 0, m + 1)
+            prev[0] = 0
+            for (i in 1..n) {
+                curr.fill(INF, 0, m + 1)
+                val center = i * m / n
+                val from = (i - 1) * DIM
+                for (j in maxOf(1, center - radius)..minOf(m, center + radius)) {
+                    val b = (j - 1) * DIM
+                    var cost = 0
+                    for (k in 0 until DIM) {
+                        val delta = a[from + k] - reference[b + k]
+                        cost += delta * delta
+                    }
+                    val stretch = minOf(prev[j], curr[j - 1]) + STRETCH_COST
+                    curr[j] = cost + minOf(prev[j - 1] + cost, stretch)
+                }
+                val tmp = prev
+                prev = curr
+                curr = tmp
+            }
+            return prev[m].toFloat() / ((n + m) * SCALE * SCALE)
+        }
+
+        internal fun distance(a: ByteArray, b: ByteArray): Float =
+            distance(a, a.size / DIM, b, IntArray(MAX_FRAMES + 1), IntArray(MAX_FRAMES + 1))
+
         private const val RATE = 24_000
         private const val SAMPLES = RATE / 50
         private const val MIN_RMS = 100.0
@@ -142,7 +161,7 @@ internal class WakeDetector private constructor(
         private const val NEGATIVE_RATIO = 0.90f
         private const val STRETCH_COST = 400 // ~0.025 in unit-vector squared distance
         private const val INF = Int.MAX_VALUE / 2
-        private const val DIM = 12
+        const val DIM = 12
         private const val SCALE = 127
         private const val MAGIC = 0x56574B01 // VWK, feature format 1
         private const val MAX_PER_CLASS = 512

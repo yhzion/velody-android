@@ -105,7 +105,7 @@ class VoiceController(
     private var serviceNotice: Triple<WakeState, Boolean, Boolean>? = null
 
     private val main = Handler(Looper.getMainLooper())
-    private val standby = Standby(appContext, main, this)
+    private val standby = Standby(appContext, main, audioThread, this)
     private val giveUpWay = Runnable { navigate(false) } // the gateway has been away too long to guide him
     private val letGo = Runnable {
         if (!powered) return@Runnable
@@ -113,6 +113,8 @@ class VoiceController(
         if (machine.held) socket.sendText(WireCodec.release())
         changeMode(InteractionMachine.Event.Release)
     }
+    /** A minute without a good call: he is not teaching now. */
+    private val lessonLimit = Runnable { endLesson() }
 
     init {
         _ui.value = UiState(
@@ -123,6 +125,7 @@ class VoiceController(
             powered = powered,
             voiceMode = prefs.getString(KEY_VOICE_MODE, null).let { kept -> VoiceMode.entries.firstOrNull { it.name == kept } }
                 ?: VoiceMode.ALWAYS,
+            ownVoice = standby.own() != null,
         )
         audio.setVoiceMode(_ui.value.voiceMode)
 
@@ -150,6 +153,7 @@ class VoiceController(
         audio.onLocalAudio = standby::accept
         audio.onLocalReset = standby::reset
         audio.onLocalFailure = standby::failure
+        audio.onLocalBusy = standby::busy
         audio.listener = object : DuplexAudio.Listener {
             override fun onAudioInUse(now: AudioInUse) {
                 // What the phone really has now, told whenever an audio session starts or ends or its sound moves.
@@ -270,11 +274,12 @@ class VoiceController(
         audio.setCaptureMode(CaptureMode.OFF)
         PhoneTasks.cancel()
         microphoneReady = false
-        _ui.update { it.copy(powered = false, resident = false, wake = WakeState.OFF, phoneAccess = false) }
+        _ui.update { it.copy(powered = false, resident = false, wake = WakeState.OFF, lesson = null, phoneAccess = false) }
         standby.end()
         if (!change.commit()) Log.e(TAG, "could not persist power-off")
         main.removeCallbacks(giveUpWay)
         main.removeCallbacks(letGo)
+        main.removeCallbacks(lessonLimit)
         updateJob?.cancel()
         val wasNavigating = follow != null
         navigate(false)
@@ -304,7 +309,8 @@ class VoiceController(
         socket.sendText(WireCodec.setMode(Mode.IDLE, reason, false))
         socket.sendText("""{"type":"location","off":true}""")
         socket.disconnect()
-        _ui.value = UiState(settings = settings, powered = false, voiceMode = _ui.value.voiceMode, heardNow = audio.heardNow)
+        _ui.update { UiState(settings = settings, powered = false, voiceMode = it.voiceMode,
+            heardNow = audio.heardNow, ownVoice = it.ownVoice) }
     }
 
     override fun onOrbTap() = changeMode(InteractionMachine.Event.OrbTap)
@@ -363,7 +369,7 @@ class VoiceController(
         if (!powered) return
         val before = machine.mode
         if (event != InteractionMachine.Event.Disconnected &&
-            (_ui.value.wake == WakeState.WAITING || _ui.value.wake == WakeState.UNLOCKING)) return
+            (_ui.value.wake == WakeState.WAITING || _ui.value.wake == WakeState.UNLOCKING || _ui.value.wake == WakeState.LEARNING)) return
         val transition = machine.onEvent(event)
         if (transition.mode != Mode.CONTINUOUS && _ui.value.phoneAccess) allowPhoneTasks(false)
         if (transition.mode == Mode.IDLE && _ui.value.wake == WakeState.TALKING) {
@@ -536,19 +542,92 @@ class VoiceController(
 
     @Synchronized
     override fun listenForWake() {
-        if (!powered || (_ui.value.resident && (machine.mode != Mode.IDLE || _ui.value.wake != WakeState.OFF)) || !standby.present()) return
+        if (!powered || _ui.value.wake == WakeState.LEARNING ||
+            (_ui.value.resident && (machine.mode != Mode.IDLE || _ui.value.wake != WakeState.OFF)) || !standby.present()) return
         if (!hasMicPermission() || !VelodyService.notificationsAllowed(appContext)) {
             _ui.update { it.copy(error = "Allow the microphone and notifications before starting.") }
             return
         }
         microphoneReady = false
         serviceFor = null // a new promotion is needed even if an ordinary conversation already runs the service
-        _ui.update { it.copy(resident = true, error = null) }
+        _ui.update { it.copy(resident = true, error = null, lessonProblem = null) }
         enterStandby()
     }
 
+    /** He teaches her his call. It needs neither the gateway nor the service: the app is in front, and the microphone is his. */
+    @Synchronized
+    override fun teachVoice() {
+        if (!powered || _ui.value.wake != WakeState.OFF || machine.mode != Mode.IDLE ||
+            !hasMicPermission() || !standby.present() || !inForeground()) return
+        machine.localOnly() // what the gateway has not answered yet is no answer to a lesson
+        _ui.update { it.copy(wake = WakeState.LEARNING, lesson = VoiceLesson(), lessonProblem = null) }
+        standby.beginLesson()
+        main.postDelayed(lessonLimit, LESSON_LIMIT_MS)
+        applyCapture()
+        showLesson()
+    }
+
+    @Synchronized
+    override fun endLesson() {
+        if (_ui.value.wake == WakeState.LEARNING) finishLesson()
+    }
+
+    @Synchronized
+    override fun forgetVoice() {
+        standby.forget()
+    }
+
+    /** Release the recorder before unregistering or writing anything. The gateway hears nothing. */
+    @Synchronized
+    private fun finishLesson() {
+        audio.setCaptureMode(CaptureMode.OFF)
+        main.removeCallbacks(lessonLimit)
+        standby.end()
+        _ui.update { it.copy(wake = WakeState.OFF, lesson = null) }
+        showLesson()
+    }
+
+    /** The resident notice says what the microphone does, with or without a service behind it. */
+    private fun showLesson() {
+        if (!_ui.value.resident) return
+        if (serviceFor == null) idleNotice() else syncService()
+    }
+
+    private fun idleNotice() = VelodyService.idle(appContext, generation, _ui.value.takeIf { it.wake == WakeState.LEARNING })
+
+    /** What his last call was worth, on main. One that was heard before the lesson ended belongs to no lesson. */
+    @Synchronized
+    internal fun lessonHeard(token: Any, heard: OwnVoice.Lesson.Heard, count: Int, own: OwnVoice?) {
+        if (!powered || _ui.value.wake != WakeState.LEARNING || !standby.listening(token)) return
+        if (own != null) {
+            finishLesson()
+            standby.keep(own)
+            return
+        }
+        if (heard == OwnVoice.Lesson.Heard.GOOD) {
+            main.removeCallbacks(lessonLimit)
+            main.postDelayed(lessonLimit, LESSON_LIMIT_MS)
+        }
+        _ui.update {
+            it.copy(lesson = VoiceLesson(count, hint = when (heard) {
+                OwnVoice.Lesson.Heard.GOOD, OwnVoice.Lesson.Heard.DONE -> LessonHint.NONE
+                OwnVoice.Lesson.Heard.UNCLEAR -> LessonHint.UNCLEAR
+                OwnVoice.Lesson.Heard.DIFFERENT -> LessonHint.DIFFERENT
+            }))
+        }
+    }
+
+    /** From the audio thread: his voice is in the file, or could not be. */
+    internal fun voiceKept(kept: Boolean) = _ui.update {
+        if (kept) it.copy(ownVoice = true, lessonProblem = null)
+        else it.copy(lessonProblem = "Your voice could not be saved. Try again.")
+    }
+
+    internal fun voiceForgotten() = _ui.update { it.copy(ownVoice = false, lessonProblem = null) }
+
     /** A local wake grant never survives an explicit mute. Do not reconnect it after a link failure. */
     private fun muteStandby() {
+        if (_ui.value.wake == WakeState.LEARNING) return finishLesson()
         standby.end()
         PhoneTasks.cancel()
         _ui.update { it.copy(wake = WakeState.OFF) }
@@ -557,7 +636,9 @@ class VoiceController(
 
     @Synchronized
     internal fun returnToStandby() {
-        if (!powered || _ui.value.wake != WakeState.TALKING && _ui.value.wake != WakeState.UNLOCKING) return
+        if (!powered) return
+        if (_ui.value.wake == WakeState.LEARNING) return finishLesson() // the screen went off
+        if (_ui.value.wake != WakeState.TALKING && _ui.value.wake != WakeState.UNLOCKING) return
         enterStandby()
     }
 
@@ -609,6 +690,11 @@ class VoiceController(
     @Synchronized
     internal fun wakeUnavailable(token: Any) {
         if (!powered || !standby.listening(token)) return
+        if (_ui.value.wake == WakeState.LEARNING) {
+            finishLesson()
+            _ui.update { it.copy(lessonProblem = "The microphone is unavailable. Try again.") }
+            return
+        }
         muteStandby()
         _ui.update { it.copy(error = "Wake detection unavailable. Start it again in settings.") }
     }
@@ -624,7 +710,7 @@ class VoiceController(
         if (!powered) return false
         return when (_ui.value.wake) {
             WakeState.OFF -> true
-            WakeState.WAITING, WakeState.UNLOCKING -> false
+            WakeState.WAITING, WakeState.UNLOCKING, WakeState.LEARNING -> false
             WakeState.TALKING -> standby.present() && hasMicPermission()
         }
     }
@@ -633,12 +719,12 @@ class VoiceController(
 
     @Synchronized
     override fun startResident() {
-        if (!powered || _ui.value.resident) return
+        if (!powered || _ui.value.resident || _ui.value.wake == WakeState.LEARNING) return
         if (!hasMicPermission() || !VelodyService.notificationsAllowed(appContext)) {
             _ui.update { it.copy(error = "Allow the microphone and notifications before starting.") }
             return
         }
-        _ui.update { it.copy(resident = true, error = null) }
+        _ui.update { it.copy(resident = true, error = null, lessonProblem = null) }
         microphoneReady = false
         serviceFor = null
         if (machine.mode != Mode.CONTINUOUS) changeMode(InteractionMachine.Event.MuteToggle)
@@ -678,6 +764,12 @@ class VoiceController(
         val granted = hasMicPermission()
         val needed = !granted
         _ui.update { if (it.needsPermission == needed) it else it.copy(needsPermission = needed) }
+        val wake = _ui.value.wake
+        if (wake == WakeState.LEARNING) {
+            if (granted) audio.setCaptureMode(CaptureMode.LOCAL) // no microphone service; a song keeps its service
+            else finishLesson()
+            return
+        }
         if (_ui.value.resident && (!granted || !VelodyService.notificationsAllowed(appContext))) {
             stopFromService()
             return
@@ -687,7 +779,6 @@ class VoiceController(
             syncService(false)
             return
         }
-        val wake = _ui.value.wake
         if (wake == WakeState.WAITING || wake == WakeState.UNLOCKING) {
             syncService(true)
             val local = powered && microphoneReady && wake == WakeState.WAITING
@@ -740,7 +831,7 @@ class VoiceController(
                 else VelodyService.start(appContext, this, generation, keepListening, keepSong, navigating, state.resident)
             } else {
                 VelodyService.stop(appContext)
-                if (_ui.value.resident) VelodyService.idle(appContext, generation)
+                if (_ui.value.resident) idleNotice()
             }
         } catch (e: Exception) {
             Log.w(TAG, "foreground service update failed", e)
@@ -1048,6 +1139,7 @@ class VoiceController(
         private const val WAY_LOST_MS = 10 * 60_000L
         private const val LEVEL_UI_INTERVAL_MS = 33L
         private const val LAST_SOUND_MS = 250L
+        private const val LESSON_LIMIT_MS = 60_000L
 
         /** Choosing a model includes a real trial answer from it. */
         private const val MODELS_LIMIT_MS = 60_000L

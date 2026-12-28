@@ -60,12 +60,12 @@ class WakeDetectorTest {
     @Test
     fun explicitNegativeRejectsAnOtherwiseCloseMatchAndTiesFailClosed() {
         val distantOnly = WakeDetector(listOf(keyword), listOf(other))
-        assertEquals(1, hits(distantOnly, near + pause))
+        assertEquals(1, hits(distantOnly, pause + near + pause))
         val detector = detector()
-        assertEquals(0, hits(detector, near + pause))
+        assertEquals(0, hits(detector, pause + near + pause))
         assertEquals(1, hits(detector, keyword + pause))
         val ambiguous = WakeDetector(listOf(keyword), listOf(keyword))
-        assertEquals(0, hits(ambiguous, keyword + pause))
+        assertEquals(0, hits(ambiguous, pause + keyword + pause))
     }
 
     @Test
@@ -73,7 +73,7 @@ class WakeDetectorTest {
         val slow = phrase(lengths = intArrayOf(13, 6, 5, 13, 5, 12))
         for (i in slow.indices) slow[i] = (slow[i] / 3).toShort()
         val detector = WakeDetector(listOf(keyword), listOf(other))
-        assertEquals(1, hits(detector, ShortArray(137) + slow + pause))
+        assertEquals(1, hits(detector, pause + ShortArray(137) + slow + pause))
     }
 
     @Test
@@ -91,18 +91,18 @@ class WakeDetectorTest {
     @Test
     fun resetDropsPartialSpeechAndClearsRefractoryState() {
         val detector = detector()
-        assertFalse(detector.accept(keyword, keyword.size - 91))
+        assertFalse(detector.accept(pause + keyword, pause.size + keyword.size - 91))
         detector.reset()
         assertEquals(0, hits(detector, pause))
         assertEquals(1, hits(detector, keyword + pause))
         detector.reset()
-        assertEquals(1, hits(detector, keyword + pause))
+        assertEquals(1, hits(detector, pause + keyword + pause))
     }
 
     @Test
     fun rejectsUnrelatedSpeechFragmentsAndAnOverlongRunEndingInTheKeyword() {
         val detector = WakeDetector(listOf(keyword), listOf(near.copyOf(8 * 480)))
-        assertEquals(0, hits(detector, other + pause))
+        assertEquals(0, hits(detector, pause + other + pause))
         assertEquals(0, hits(detector, keyword.copyOf(keyword.size / 2) + pause))
         val continuous = ShortArray(5 * keyword.size) { keyword[it % keyword.size] }
         assertEquals(0, hits(detector, continuous + pause))
@@ -113,10 +113,10 @@ class WakeDetectorTest {
     fun packagedMatricesPreserveClassBoundariesAndDetection() {
         val data = WakeDetector.compile(listOf(other, keyword), listOf(near))
         val loaded = WakeDetector.load(data)
-        assertEquals(0, hits(loaded, near + pause))
+        assertEquals(0, hits(loaded, pause + near + pause))
         assertEquals(1, hits(loaded, keyword + pause))
         loaded.reset()
-        assertTrue(loaded.accept(other + pause, other.size + pause.size))
+        assertTrue(loaded.accept(pause + other + pause, other.size + 2 * pause.size))
         assertThrows(IllegalArgumentException::class.java) { WakeDetector.load(data.copyOf(data.size - 1)) }
         assertThrows(IllegalArgumentException::class.java) { WakeDetector.load(data + 0.toByte()) }
     }

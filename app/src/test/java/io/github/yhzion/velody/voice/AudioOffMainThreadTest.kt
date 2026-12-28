@@ -51,7 +51,10 @@ private object AudioCalls {
 @Implements(AudioManager::class)
 class WatchedAudioManager : ShadowAudioManager() {
     @Implementation
-    public override fun setMode(mode: Int) = AudioCalls.note("setMode").also { super.setMode(mode) }
+    public override fun setMode(mode: Int) = AudioCalls.note("setMode").also { if (!late) super.setMode(mode) }
+
+    /** The phone has not followed yet when Velody looks at its mode again. */
+    @Volatile var late = false
 
     @Implementation
     public override fun setCommunicationDevice(device: AudioDeviceInfo): Boolean {

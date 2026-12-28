@@ -350,10 +350,12 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     @Volatile
     var listener: Listener? = null
 
-    /** Borrowed for the duration of the callback. All three callbacks are serialized on [thread], outside the relay. */
+    /** Borrowed for the duration of the callback. All of these are serialized on [thread], outside the relay. */
     @Volatile internal var onLocalAudio: ((ShortArray, Int) -> Unit)? = null
     @Volatile internal var onLocalReset: (() -> Unit)? = null
     @Volatile internal var onLocalFailure: (() -> Unit)? = null
+    /** Another app or a call has the microphone; LOCAL takes it back later by itself. */
+    @Volatile internal var onLocalBusy: (() -> Unit)? = null
 
     private val CaptureMode.conversation get() = this == CaptureMode.FULL || this == CaptureMode.MUTED
 
@@ -941,6 +943,18 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     private fun localBusy() = audioManager.mode != AudioManager.MODE_NORMAL ||
             otherRecorder(audioManager.activeRecordingConfigurations) != null
 
+    private fun yieldLocal() = localBusy().also { if (it) onLocalBusy?.invoke() }
+
+    private var ownModeUntil = 0L
+
+    /** The call mode Velody has just left stays for a moment, and it is nobody else's: LOCAL looks again after it. */
+    private fun ownModeLeaves(): Boolean {
+        if (localMic != null || SystemClock.uptimeMillis() >= ownModeUntil ||
+            audioManager.mode != AudioManager.MODE_IN_COMMUNICATION) return false
+        if (!thread.handler.hasCallbacks(reopenLocal)) thread.handler.postDelayed(reopenLocal, MODE_MS)
+        return true
+    }
+
     private val reopenLocal = Runnable { openLocal() }
 
     // Android 11 has no mode listener. Recording callbacks alone miss a ringing phone.
@@ -953,10 +967,12 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     }
 
     private fun localConditionsChanged(interrupted: Boolean = false) {
+        if (!interrupted && ownModeLeaves()) return
         val busy = localBusy()
         if (interrupted || busy) {
             thread.handler.removeCallbacks(reopenLocal)
             localMic?.let(::close)
+            onLocalBusy?.invoke()
         }
         if (!busy && localMic == null && !thread.handler.hasCallbacks(reopenLocal)) {
             thread.handler.postDelayed(reopenLocal, HANDOVER_GRACE_MS)
@@ -978,9 +994,10 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                 thread.handler.postDelayed(pollLocalMode, SETTLE_MS)
             }
             // Subscribe before the snapshot, both on cold entry and at the end of the grace period.
-            if (localBusy() || !localWanted) return
+            if (ownModeLeaves()) return
+            if (yieldLocal() || !localWanted) return
             if (hasMicPermission() && openMicrophone(false, AudioDeviceInfo.TYPE_BUILTIN_MIC, local = true)) return
-            if (localBusy()) return
+            if (yieldLocal()) return
         } catch (_: RuntimeException) {
             // A permission or device can disappear between the checks and opening the recorder.
         }
@@ -1389,6 +1406,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     private fun restoreAudio() {
         if (!callModeSet) return
         callModeSet = false
+        ownModeUntil = SystemClock.uptimeMillis() + MODE_MS
         Log.d(TAG, "call audio mode off")
         // Always back to a normal phone: a mode saved while another app (a ringing call) had the audio would be
         // put back over it otherwise.
@@ -1508,6 +1526,12 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                 if (returned != null) {
                     // A local read stays local even when a touch arrived while read() was blocked.
                     if (!localWanted) break
+                    if (!live) {
+                        // The zeros of a recorder being switched on, as below: a detector takes them for a quiet room.
+                        sounded += n
+                        live = source != null || (0 until n).any { buf[it].toInt() != 0 } || sounded >= AudioMath.SAMPLE_RATE
+                        if (!live) continue
+                    }
                     thread.handler.post {
                         try {
                             if (localMic === mic && localWanted) onLocalAudio?.invoke(buf, n)

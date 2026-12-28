@@ -74,7 +74,6 @@ internal class WakeUnlock(context: Context, private val audible: () -> Boolean =
         private var swipe: PendingIntent? = null
         private var registered = false
         private var wasOn = screenOn()
-        private var wasUnlocked = unlocked()
 
         fun start() {
             val posted = try { postNotice() } catch (_: SecurityException) { false }
@@ -93,7 +92,6 @@ internal class WakeUnlock(context: Context, private val audible: () -> Boolean =
             if (channel.importance == NotificationManager.IMPORTANCE_NONE) return false
 
             val filter = IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
-                addAction(Intent.ACTION_USER_PRESENT)
                 addAction(DISMISS)
             }
             ContextCompat.registerReceiver(app, this, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -120,29 +118,26 @@ internal class WakeUnlock(context: Context, private val audible: () -> Boolean =
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> end(End.CANCEL)
                 DISMISS -> if (intent.identifier == id) end(End.CANCEL)
-                // Once attached, only the system dismissal result can authorize this window.
-                Intent.ACTION_USER_PRESENT -> if (activity == null) end(End.RESUME)
             }
         }
 
         fun live(): Boolean {
             if (pending !== this) return false
             val on = screenOn()
-            val open = unlocked()
-            if (!allowed() || SystemClock.elapsedRealtime() >= deadline || (wasOn && !on) || (wasUnlocked && !open)) {
+            if (!allowed() || SystemClock.elapsedRealtime() >= deadline || (wasOn && !on)) {
                 end(End.CANCEL)
                 return false
             }
             wasOn = on
-            wasUnlocked = open
             return true
         }
 
         override fun run() {
-            // Relocking and revocation need not generate a screen-off broadcast.
+            // Revocation need not generate a broadcast.
             if (!live()) return
-            // The display came on with nothing to unlock: no dismissal or broadcast will tell.
-            if (activity == null && ready()) return end(End.RESUME)
+            // Android drops a dismissal request without an answer while the keyguard is already going away, so the
+            // lock itself decides, with or without the window.
+            if (ready()) return end(End.RESUME)
             if (!audible()) cue.stop() // he has turned her voice off meanwhile
             main.postDelayed(this, minOf(250L, deadline - SystemClock.elapsedRealtime()))
         }
