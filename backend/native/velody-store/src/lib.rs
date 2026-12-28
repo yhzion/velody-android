@@ -4,6 +4,7 @@
 pub mod context_monitor;
 pub mod db;
 pub mod editions;
+pub mod glyphs;
 pub mod growth;
 pub mod means;
 pub mod memory;
@@ -13,5 +14,6 @@ pub mod recall;
 pub mod rex_observer;
 pub mod songs;
 pub mod support_store;
+pub mod tiles;
 
 pub use db::{Error, Result};

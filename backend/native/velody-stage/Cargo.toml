@@ -28,6 +28,8 @@ serde_json = { version = "=1.0.157", features = ["float_roundtrip", "preserve_or
 velody-logic = { path = "../velody-logic", features = ["line"] }
 velody-out = { path = "../velody-out" }
 velody-serve = { path = "../velody-serve" }
+roxmltree = "=0.21.3" # the parts of an office file (paper.rs)
+serde = { version = "=1.0.230", features = ["derive"] }
 
 [dev-dependencies]
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }

@@ -31,6 +31,7 @@ functions = ["_minutes", "_clock", "_date", "_days", "read", "moved", "alike", "
 from = "b37d3f1"
 file = "backend/stage/type_direction.py"
 functions = ["letters_line", "faces", "is_typed", "typed", "_attributes", "as_text", "key_word", "phrases", "verse", "title", "below", "_latin"]
+outside = ["ready", "outlines"]
 
 [charts]
 from = "b37d3f1"
@@ -214,7 +215,8 @@ functions = ["Said.heard", "Said.given", "Said.give", "Sentence.text", "Sentence
 [paper]
 from = "6f30b2c"
 file = "backend/stage/paper.py"
-functions = ["_cut", "_plain", "_markdown", "_separated", "_part", "_numbered", "_said", "_paragraphs"]
+functions = ["_cut", "_plain", "_markdown", "_separated", "_part", "_numbered", "_said", "_paragraphs", "_drawn", "_text", "_word", "_sheets", "_slides"]
+outside = ["prune", "cleanup", "shown"]
 
 [stage_link]
 from = "b37d3f1"
@@ -382,6 +384,18 @@ functions = ["Store.__init__", "Store._open", "Store.mode", "Store.set_mode", "S
 from = "6f30b2c"
 file = "backend/context_monitor.py"
 functions = ["_clean", "_doc_text", "ContextMonitor.__init__", "ContextMonitor._connect", "ContextMonitor._db", "ContextMonitor._init_db", "ContextMonitor.capture_once", "ContextMonitor.compact_once", "ContextMonitor._build_doc", "ContextMonitor.status", "ContextMonitor.doc", "ContextMonitor.brief_lines"]
+
+[tile_index]
+from = "2c8c815"
+file = "backend/stage/tile_index.py"
+functions = ["_open", "stamp", "remember", "_bundled", "_files", "_inventory", "catalogue", "review"]
+outside = ["opened_tile", "classify"]
+
+[glyphs]
+from = "2c8c815"
+file = "backend/stage/glyphs.py"
+functions = ["_faces", "_all_faces", "_font", "_spare", "_drawing", "_flat", "_clean", "_area", "_inside", "Blob.__init__", "_blobs", "_gap", "_jamo_parts", "_parts", "_hull", "_numbers", "_db"]
+outside = ["weight_of", "jamo", "draw", "letters", "Blob.cut"]
 
 [senses]
 from = "b37d3f1"

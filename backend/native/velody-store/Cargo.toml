@@ -6,9 +6,11 @@ license.workspace = true
 description = "What the gateway and the stage keep in SQLite, as Python keeps it, so that both can read and write the same files."
 
 [dependencies]
+brotli-decompressor = "=6.4.2" # the typefaces of the stage are WOFF2
+flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
+read-fonts = "=0.47.0" # their tables: cmap, glyf, gvar, HVAR, CFF
 velody-logic = { path = "../velody-logic", features = ["line"] } # `sys`: the one durable write of a file
 velody-pil = { path = "../velody-pil" }
-flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 rustix = { version = "=1.1.7", features = ["fs"] }
 serde = { version = "=1.0.230", features = ["derive"] }

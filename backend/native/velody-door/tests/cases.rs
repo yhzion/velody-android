@@ -90,6 +90,8 @@ impl Coverage {
         let asked = match store {
             "support_store" => "support_store.Store",
             "context_monitor" => "context_monitor.ContextMonitor",
+            // a module of functions
+            "tile_index" => "tile_index",
             "memory" => "memory.Memory",
             "rex_observer" => "rex_observer.RexObserver",
             "recall" => "recall.Recall",

@@ -32,7 +32,7 @@ fn door(line: &Path) -> io::Result<Value> {
 }
 
 /// Every table of a database: the names of its columns, then its rows. What was never made has none.
-fn tables(path: &Path) -> Result<Value, Box<dyn std::error::Error>> {
+fn tables(path: &Path, order: &str) -> Result<Value, Box<dyn std::error::Error>> {
     if !path.exists() {
         return Ok(json!({}));
     }
@@ -41,7 +41,7 @@ fn tables(path: &Path) -> Result<Value, Box<dyn std::error::Error>> {
     let names: Vec<String> = names.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
     let mut all = Map::new();
     for name in names {
-        let mut select = db.prepare(&format!("SELECT * FROM {name} ORDER BY rowid"))?;
+        let mut select = db.prepare(&format!("SELECT * FROM {name} ORDER BY {order}"))?;
         let columns: Vec<Value> = select.column_names().map(Value::from).collect();
         let width = columns.len();
         let mut rows = vec![Value::Array(columns)];
@@ -101,19 +101,25 @@ fn guard_every_kept_script_is_answered_and_left_as_before() -> Result<(), Box<dy
                 Some("memory") => "velody/memory.db",
                 Some("song_library") => "velody/library.db",
                 Some("editions") => "velody/editions.db",
+                Some("tile_index") => "velody/index.db",
                 Some("recall") => "velody/recall.db",
                 Some("growth") => "velody/growth.json",
                 Some("means") => "velody/means.json",
                 _ => return Err(format!("{here}: unknown store").into()),
             };
             let file = folder.0.join(database);
+            // tiles are written down in the order their folder lists them, which is the file system's
+            let (order, mut wanted) = (if kept["store"] == "tile_index" { "name" } else { "rowid" }, kept["tables"].clone());
+            if let Some([_names, rows @ ..]) = wanted.get_mut("tiles").and_then(Value::as_array_mut).map(Vec::as_mut_slice) {
+                rows.sort_by_key(|row| row[0].as_str().map(str::to_owned));
+            }
             // a store that is one JSON file is left as its words
             let left = if database.ends_with(".json") {
                 json!({"file": [if file.is_file() { fs::read_to_string(&file)? } else { String::new() }]})
             } else {
-                tables(&file)?
+                tables(&file, order)?
             };
-            assert_eq!(left.to_string().replace(own, "$F"), kept["tables"].to_string(), "{here}");
+            assert_eq!(left.to_string().replace(own, "$F"), wanted.to_string(), "{here}");
         }
     }
     assert!(nth > 0, "no script is kept");

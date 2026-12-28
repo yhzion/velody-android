@@ -35,6 +35,7 @@ pub mod editions;
 pub mod eyes;
 pub mod figures;
 pub mod foresight;
+pub mod glyphs;
 pub mod google_read;
 pub mod growth;
 pub mod handover;
@@ -89,6 +90,7 @@ pub mod support_store;
 #[cfg(feature = "line")]
 pub mod sys;
 pub mod teaching;
+pub mod tile_index;
 pub mod type_direction;
 pub mod voice_gateway;
 pub mod weather;

@@ -2,7 +2,7 @@
 
 use crate::cues;
 use crate::py::re::{Flags, Re};
-use crate::py::text;
+use crate::py::{num, text};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -102,6 +102,58 @@ pub fn faces(kind: &str) -> Result<FacePair, TypeError> {
 
 pub fn below(korean: &str) -> String {
     format!(r#"<cue layer="letters" font="Noto Sans KR" weight="500" set="even" in="" hold="" out="">{}</cue>"#, text::html_escape(korean))
+}
+
+/// Typefaces that have nearly every letter there is, for a word whose own one lacks a letter.
+const ANY: [Face; 2] = [("Noto Sans KR", 700), ("Noto Serif KR", 700)];
+
+/// What a cue asks of the shapes of its letters.
+pub struct Lettering {
+    pub words: String,
+    /// The `font` of the cue, empty when it names none.
+    pub font: String,
+    pub weight: i64,
+}
+
+impl Lettering {
+    /// The typefaces to try, the one the cue names first: the first that can draw all of it is taken.
+    pub fn families(&self) -> impl Iterator<Item = (&str, i64)> {
+        let named = self.font.split('|').next().unwrap_or("");
+        let mut any = ANY;
+        if ["erif", "Batang", "yeong"].iter().any(|part| self.font.contains(part)) {
+            any.reverse();
+        }
+        std::iter::once((named, self.weight)).chain(any).filter(|(family, _)| !family.is_empty())
+    }
+}
+
+pub fn lettering(cue: &str) -> Result<Lettering, TypeError> {
+    let p = patterns()?;
+    let words = text::html_unescape(&p.marks.sub(" ", cue)?);
+    let font = cues::attr(&p.cues, cue, "font")?.unwrap_or_default();
+    let weight = cues::attr(&p.cues, cue, "weight")?.unwrap_or_default();
+    let digits: String = weight.chars().filter(|&c| text::decimal_digit(c).is_some()).collect();
+    let weight = match digits.as_str() {
+        "" => 600,
+        digits => num::int_of(digits).ok().and_then(|n| i64::try_from(n).ok()).unwrap_or(i64::MAX),
+    };
+    Ok(Lettering { words, font, weight })
+}
+
+/// The cue with the typeface whose outlines go before it.
+pub fn set_in(cue: &str, font: &str) -> Result<String, TypeError> {
+    cues::with_attr(&patterns()?.cues, cue, "font", font)?.ok_or(TypeError::Type)
+}
+
+/// The name under which the page keeps the shapes of a cue.
+pub fn shapes_key(cue: &str) -> Result<String, TypeError> {
+    let id = cues::attr(&patterns()?.cues, cue, "id")?;
+    Ok(format!("glyphs {}", id.as_deref().unwrap_or("None")))
+}
+
+/// Whether a cue has letters whose shapes the page needs.
+pub fn wants_shapes(cue: &str) -> Result<bool, TypeError> {
+    Ok(is_typed(cue)? && cues::attr(&patterns()?.cues, cue, "op")?.as_deref() != Some("remove"))
 }
 
 pub fn _latin(s: &str) -> Result<bool, TypeError> {
