@@ -4,6 +4,8 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.58] - 2026-12-28
+
 ### Fixed
 
 - Hands and forearms are less likely to disappear into Velody’s head when she plays an already learned dance or a dance she learns later.
