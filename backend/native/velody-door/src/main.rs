@@ -27,6 +27,7 @@ mod calendars;
 mod cards;
 mod cast;
 mod charts;
+mod choreo;
 mod company_calendar;
 mod company_read;
 mod connectors;
@@ -87,6 +88,7 @@ mod side_talk;
 mod sing_along;
 mod skeleton;
 mod solids;
+mod song_acting;
 mod song_concept;
 mod song_library;
 mod song_space;
@@ -99,6 +101,7 @@ mod store_stage;
 mod store_tiles;
 mod streams;
 mod support;
+mod taste;
 mod teaching;
 mod type_direction;
 mod vectors;
@@ -145,6 +148,9 @@ fn answer(case: &Value) -> Answer {
         Some(("remote_phone", name)) => asked(remote_phone::call(name, &Args::from_line(case))),
         Some(("scripture", name)) => asked(scripture::call(name, &Args::from_line(case))),
         Some(("teaching", name)) => asked(teaching::call(name, &Args::from_line(case))),
+        Some(("choreo", name)) => asked(choreo::call(name, &Args::from_line(case))),
+        Some(("song_acting", name)) => asked(song_acting::call(name, &Args::from_line(case))),
+        Some(("taste", name)) => asked(taste::call(name, &Args::from_line(case))),
         Some(("atmosphere", name)) => asked(atmosphere::call(name, &Args::from_line(case))),
         Some(("actions", name)) => asked(actions::call_line(name, case)),
         Some(("booked", name)) => asked(booked::call(name, &Args::from_line(case))),

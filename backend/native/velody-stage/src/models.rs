@@ -22,7 +22,7 @@ use velody_logic::models as rules;
 use velody_logic::streams::AHEAD;
 use velody_logic::sys;
 use velody_out::net::{ModelStreamReq, OutError, StreamDialect, StreamEvent, model_stream};
-use velody_serve::{Cancel, Clock, Queue, Task, TaskSet, WhenFull};
+use velody_serve::{Cancel, Cancelled, Clock, Queue, Task, TaskSet, WhenFull, until};
 
 /// Why no words came.
 #[derive(Debug)]
@@ -522,6 +522,35 @@ impl Models {
     fn asked_last(&self, model: &str, seconds: f64, why: &dyn fmt::Display) {
         self.tables.0.tables.borrow_mut().resting.insert(model.to_owned(), self.clock.mono() + seconds);
         sys::report(format_args!("models: {model} rests for {seconds:.0}s: {why}"));
+    }
+
+    /// `asyncio.wait_for(asyncio.to_thread(stream_model, ..), seconds)` with its `stop` set afterwards: one model, one
+    /// call, what it has said when it ends, fails or the time is up, and why it did not end well. The call is read until
+    /// its next line whoever has left, as Python's thread is. Only on the loop thread.
+    pub(crate) async fn within(&self, request: Request<'_>, seconds: f64, cancel: &Cancel) -> Result<(String, Option<Failed>), Cancelled> {
+        let said = Rc::<RefCell<String>>::default();
+        let heard = Rc::clone(&said);
+        let (ended, end) = oneshot::channel();
+        let mut asked = Asked(Vec::with_capacity(1));
+        asked.0.push(self.tables.0.behind.spawn("words", |stop| {
+            let call = self.stream(request, stop, move |event| {
+                if let StreamEvent::Delta(text) = event {
+                    heard.borrow_mut().push_str(&text);
+                }
+            });
+            async move {
+                // whoever asked may be gone
+                drop(ended.send(call.await));
+                Ok(())
+            }
+        }));
+        let why = match until(cancel, self.clock.timeout(seconds, end)).await? {
+            Ok(Ok(Ok(()))) => None,
+            Ok(Ok(Err(why))) => Some(Failed::Call(why)),
+            Ok(Err(_died)) => Some(Failed::Nobody),
+            Err(_late) => Some(Failed::Silent),
+        };
+        Ok((said.take(), why))
     }
 
     /// What a model says to `who`, or the next one if it is refused, silent or gone. Nothing is asked before `next`.

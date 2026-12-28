@@ -101,7 +101,7 @@ fn system_text(stage: &Rc<RefCell<Stage>>) -> Result<Rc<str>, Stop> {
         return Ok(Rc::clone(text));
     }
     let catalog = Value::Array(catalog(stage)?);
-    let feelings = direction::feelings(stage);
+    let feelings = direction::feelings(stage)?;
     let text = Rc::<str>::from(prompts::system_prompt(&catalog, &feelings)?);
     Ok(Rc::clone(stage.borrow().streams.system.get_or_init(|| text)))
 }

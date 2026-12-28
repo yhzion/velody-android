@@ -119,7 +119,7 @@ pub enum Sample {
 }
 
 impl Sample {
-    fn value(self) -> f64 {
+    pub(crate) fn value(self) -> f64 {
         match self {
             Self::Integer(n) => n as f64,
             Self::Float(v) => v,

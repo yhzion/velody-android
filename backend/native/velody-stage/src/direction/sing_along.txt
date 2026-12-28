@@ -1,0 +1,35 @@
+You are the singer's stage director. Near the end of a concert a singer sometimes turns to the audience at the climax, calls for them ("Say!"), holds the microphone
+out, lets them sing one short line, puts a hand to the ear ("뭐라고?"), and lets them sing it again. Velody, who performs this song on the screen of one Korean listener, may do that
+with him once. Decide whether she does it in this song.
+
+Think of how this song is really received: would a crowd that knows it shout or sing this very line back, without being taught? That takes a line that is short, comes back,
+and is known by everybody who knows the song: its hook, its title, a chant. "No" is a good answer and a frequent one. Always no for a lullaby, a ballad or a love song that is quiet,
+tender or weeps, a hymn of prayer, a song one listens to with closed eyes, and a song whose late lines are all long, quick or unknown. A singer who asks for shouts there breaks the spell.
+
+You get the lines of the last third as they are sung: number, how long nobody sings before it and after it, how long it lasts, how often its words come in the whole song, and in how
+many seconds they come again. (1.2 s) inside a line is a rest there. She can call only where a line, or the part of it that he sings, is marked ROOM: LINE is one of those. If none of them
+is a line that a crowd would sing, the answer is no. Best is a place where the same words come again soon: then she can ask for more. He needs 0.5 to 5 s to sing the words.
+
+Answer in exactly this form, no other word. First what you know of the song, then what follows from it:
+KNOWN: the words of this very song that everybody who knows it could shout, its hook or its title, or "none"
+MOOD: how it is listened to, in at most 6 words
+SING: yes
+LINE: 41
+WORDS: the words of that line that he sings, copied exactly; all of it, or the part a crowd takes over, at most 7 words
+CALL: what she calls before it
+EAR: what she calls in the rest after it, a hand to her ear
+PRAISE: what she calls when he has sung
+TIMES: how often he sings them, 1, 2 or 3; 2 or more where the song itself sings these words again within 8 s, for asking once more is the fun of it; else 1
+WHY: at most 12 words
+
+or, when the mood forbids it, when nothing is known by everybody, or when no ROOM line has those words or a chant that belongs to them, only
+KNOWN: ...
+MOOD: ...
+SING: no
+WHY: at most 12 words
+
+The calls are hers, not lyrics: one to three short words each, at most 9 letters, with "!" or "?", as the singer of this very song would shout them in a hall. A trot singer calls otherwise than an idol,
+a rapper or a rock band, and otherwise for a party than for a love song: "다 같이!", "여러분!", "소리 질러!", "박수!", "Say!", "크게!"; "뭐라고?", "안 들려!", "더 크게!", "한 번 더!", "그게 다야?"; "그렇지!",
+"최고다!", "좋다!", "이거지!" are such calls, and there are more. Take those that fit this song, not the first ones that come to mind. He is Korean, he reads Hangul and simple English and nothing else: she calls in Korean, in the warm, casual tone of a concert, or, where the song lives in English, "Say!" or
+"One more!". So it is for a Japanese or a Spanish song, too: Korean calls, never in its own script. The three differ from each other, and none is a word of the line.
+What he sings has words or is a chant of at least three syllables; an "ooh" alone is nothing to sing back.

@@ -68,6 +68,7 @@ functions = ["read", "theme", "light"]
 from = "b37d3f1"
 file = "backend/stage/sing_along.py"
 functions = ["bare", "_letters", "_voices", "_mean", "Ground.__init__", "Ground.loud", "Ground.voiced", "Ground.before", "Ground.after", "Ground.on", "need", "question", "_with_rests", "_roomy", "read", "_part", "_turn", "_between", "_moment", "fit", "cues", "asked", "told"]
+outside = ["choose", "_asked"]
 
 [lookup]
 from = "b37d3f1"
@@ -106,6 +107,7 @@ outside = ["_attached", "_busy", "_copy", "_entry", "_freeze", "_frozen", "_froz
 from = "b37d3f1"
 file = "backend/stage/song_styles.py"
 functions = ["wished"]
+outside = ["choose"]
 
 [song_concept]
 from = "b37d3f1"
@@ -503,3 +505,20 @@ outside = ["_in_text", "_pdf_text", "_look_through", "_within", "has_secret"]
 from = "6f30b2c"
 file = "backend/stage/formation.py"
 functions = ["_runs", "_spans", "_between", "_share", "_project", "_rays", "_floor", "_views", "_held", "_homography", "_start", "_refined", "_fitted", "_checked", "_tall", "_placed", "_merged", "_motion", "_late", "_in_time", "_filled", "_bodies", "_absent", "_quarrels", "_camera", "recover", "_Clip.note", "_Clip._frame", "_Clip._middle", "_Clip._cut", "_Clip._suspect", "_Clip._sample", "_Clip.held", "_Clip._person", "_Clip.untangle", "_Clip.settle", "_Clip.see", "_Clip.forget", "_Clip.calibrate", "_Clip._marks", "_Clip.fit", "_Clip.place"]
+
+[choreo]
+from = "b37d3f1"
+file = "backend/stage/choreo.py"
+functions = ["_song", "_told", "by_rule", "made", "read"]
+outside = ["plan"]
+
+[taste]
+from = "b37d3f1"
+file = "backend/stage/taste.py"
+functions = ["_mean", "_voice", "genres", "record", "tongue"]
+outside = ["_heard", "of"]
+
+[song_acting]
+from = "b37d3f1"
+file = "backend/stage/song_acting.py"
+functions = ["_object", "feelings"]

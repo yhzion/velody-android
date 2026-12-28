@@ -4,9 +4,34 @@
 use crate::state::Stage;
 use serde_json::Value;
 use std::cell::RefCell;
+use std::ffi::OsString;
+use std::path::PathBuf;
 use std::rc::Rc;
 use velody_logic::director::Object;
-use velody_serve::{Cancel, Parts, Stop, not_yet};
+use velody_serve::{Cancel, Clock, Parts, Stop, not_yet};
+
+/// `songs.Resident`: a helper that is loaded once and asked about one recording after the other. A clone is the same one.
+#[derive(Clone)]
+pub(crate) struct Resident;
+
+/// One asking of it; when dropped, its answer is nobody's.
+pub(crate) struct Asking;
+
+impl Resident {
+    pub(crate) fn new(python: PathBuf, script: PathBuf, env: Vec<(OsString, OsString)>, clock: Clock) -> Self {
+        not_yet("S7", "Resident")
+    }
+
+    pub(crate) async fn ask(&self, last: &'static str, patience: f64, question: Object, cancel: &Cancel) -> Result<Asking, Stop> {
+        not_yet("S7", "Resident")
+    }
+}
+
+impl Asking {
+    pub(crate) async fn next(&mut self, cancel: &Cancel) -> Result<Option<Object>, Stop> {
+        not_yet("S7", "Resident")
+    }
+}
 
 /// `songs.ear`: the listener that is loaded once.
 #[derive(Default)]
