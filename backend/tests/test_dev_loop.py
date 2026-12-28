@@ -1019,11 +1019,20 @@ class CoordinatedTaskTest(unittest.TestCase):
 
     def test_an_older_question_does_not_settle_a_later_unsure_change(self):
         task = self.unsure()
-        for later in ({"round": 1}, {"approved_at": task.approved_at + 60}):
-            with self.subTest(later):
-                self.loop._save(dataclasses.replace(task, **later))
-                calls = len(self.runner.calls)
-                self.assertEqual((self.loop.retry(task), self.loop.cancel(task), len(self.runner.calls)), (None, None, calls))
+        self.loop._save(dataclasses.replace(task, round=1))
+        calls = len(self.runner.calls)
+        self.assertEqual((self.loop.retry(task), self.loop.cancel(task), len(self.runner.calls)), (None, None, calls))
+
+    def test_an_older_question_does_not_settle_what_was_tried_again_since(self):
+        shown = self.unsure()
+        self.merging((1, "", "connection reset"))
+        self.assertEqual(self.loop.approve(self.loop.retry(shown)).stage, "applying")
+        self.clock.sleep(dev_loop.UNSURE_S)
+        again = self.loop.approve(self.loop.load(shown.id))
+        self.assertEqual((again.stage, again.unsure, len(self.merged())), ("failed", True, 2))
+        calls = len(self.runner.calls)
+        self.assertEqual((self.loop.retry(shown), self.loop.cancel(shown), len(self.runner.calls)), (None, None, calls))
+        self.assertIsNotNone(self.loop.cancel(again), "the question about this attempt does")
 
     def test_a_merge_that_lands_while_it_is_cancelled_is_published(self):
         task = self.unsure()

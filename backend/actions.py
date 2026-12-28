@@ -3605,8 +3605,9 @@ class Actions:
     def decisions(self) -> list:
         """What he is to decide, the oldest first; of changes that are the same only the newest, and none that is closed with one he has agreed to. One that may
         have been merged is always there: nothing else settles it."""
-        going = set(self._dev_applying).union(*self._dev_applying.values())
-        waiting = [t for t in self._changes if t.stage in ("asked", "awaiting_approval", "failed") and t.id not in going]
+        closing = set().union(*self._dev_applying.values())
+        waiting = [t for t in self._changes if t.stage in ("asked", "awaiting_approval", "failed") and t.id not in self._dev_applying
+                   and (getattr(t, "unsure", False) or t.id not in closing)]
         return [t for t in waiting if getattr(t, "unsure", False) or not any(o.id in t.twins and o.issue_number > t.issue_number for o in waiting)]
 
     def change_pills(self) -> list[dict]:

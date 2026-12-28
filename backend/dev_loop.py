@@ -752,7 +752,7 @@ class DevLoop:
     def _unsure(self, shown: DevTask) -> DevTask | None:
         """The task as it stands, if it is still the unsure one that he was asked about. Read under the lock."""
         now = self.load(shown.id)
-        same = now is not None and coordinator.proposal(now) == coordinator.proposal(shown) and now.approved_at == shown.approved_at
+        same = now is not None and coordinator.proposal(now) == coordinator.proposal(shown) and now.merge_since == shown.merge_since  # each request has its own
         return now if now is not None and same and now.stage == "failed" and now.unsure else None
 
     def retry(self, task: DevTask) -> DevTask | None:

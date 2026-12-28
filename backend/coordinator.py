@@ -102,6 +102,6 @@ def card_text(task, tasks: list, why: str) -> str:
         lines += [told, *(f"· {one}" for one in getattr(task, "left", []))]
     if task.waiting:
         lines.append("아직 담기지 않은 말: " + ", ".join(f"'{words[:60]}'" for words in task.waiting))
-    if same := twins_of(task, tasks):
+    if not getattr(task, "unsure", False) and (same := twins_of(task, tasks)):
         lines.append("같은 일: " + ", ".join(f"'{t.request[:40]}'" for t in same) + " (이것을 적용하면 닫아요)")
     return "\n".join(lines)

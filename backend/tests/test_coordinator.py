@@ -189,6 +189,12 @@ class PlaceTest(ActionsCase):
         self.assertEqual([t.id for t in a.decisions()], ["t0", "t1"])
         self.assertNotIn("먼저 맡긴 일", a.dev_question(loop.task).text)
         self.assertNotIn("먼저 맡긴 일", coordinator.card_text(loop.task, [old, loop.task], ""))
+        self.assertNotIn("이것을 적용하면 닫아요", coordinator.card_text(old, [old, loop.task], ""), "trying it again closes only what his approval named")
+        a._dev_applying = {"t1": ("t0",)}  # an approval from before it was unsure names it
+        self.assertEqual([t.id for t in a.decisions()], ["t0"])
+        a._dev_applying = {"t0": ()}
+        self.assertEqual([t.id for t in a.decisions()], ["t1"], "his press on it is being carried out")
+        a._dev_applying = {}
         old.unsure = False
         self.assertEqual([t.id for t in a.decisions()], ["t1"])
         self.assertIn("먼저 맡긴 일", a.dev_question(loop.task).text)
