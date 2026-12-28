@@ -2057,6 +2057,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-util",
+ "toml",
  "tracing",
  "velody-logic",
  "velody-out",

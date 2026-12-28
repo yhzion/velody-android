@@ -1,0 +1,56 @@
+[
+ {
+  "name": "a stranger may reach into the house",
+  "file": "backend/native/velody-out/src/net/connect.rs",
+  "old": "Guard::Peer if !global(ip) =>",
+  "new": "Guard::Peer if false && !global(ip) =>"
+ },
+ {
+  "name": "the whole time of a fetch is not looked at",
+  "file": "backend/native/velody-out/src/net/stranger.rs",
+  "old": "if Instant::now() > ends {",
+  "new": "if false && Instant::now() > ends {"
+ },
+ {
+  "name": "no cut at 12 MiB",
+  "file": "backend/native/velody-out/src/web/lookups.rs",
+  "old": "const LARGEST: usize = 12_000_000;",
+  "new": "const LARGEST: usize = 13_000_000;"
+ },
+ {
+  "name": "a spent search is asked again",
+  "file": "backend/native/velody-out/src/web/lookups.rs",
+  "old": "self.spent(retry_after.map_or(60.0, |after| after.min(600.0)));",
+  "new": "let _unused = retry_after;"
+ },
+ {
+  "name": "empty handed waits no longer",
+  "file": "backend/native/velody-out/src/web/lookups.rs",
+  "old": "const EMPTY_HANDED: Duration = Duration::from_secs(2);",
+  "new": "const EMPTY_HANDED: Duration = Duration::from_secs(0);"
+ },
+ {
+  "name": "the second answer of a shy job is its old links",
+  "file": "backend/native/velody-logic/src/agent_reach.rs",
+  "old": "        self.named.clear();\n",
+  "new": ""
+ },
+ {
+  "name": "a path goes on the line as the url crate writes it",
+  "file": "backend/native/velody-out/src/net/wire.rs",
+  "old": "direct = Some(agent_reach::target(clean.path(), clean.query()));",
+  "new": "direct = Some(clean.query().map_or_else(|| clean.path().to_owned(), |query| format!(\"{}?{query}\", clean.path())));"
+ },
+ {
+  "name": "the longest link of a host is not the one",
+  "file": "backend/native/velody-logic/src/lookup/web.rs",
+  "old": "if address.chars().count() > kept.chars().count() {",
+  "new": "if address.chars().count() < kept.chars().count() {"
+ },
+ {
+  "name": "a page is read as utf-8 whatever it names",
+  "file": "backend/native/velody-out/src/web/reach.rs",
+  "old": "let page = named.unwrap_or_else(",
+  "new": "let page = None.unwrap_or_else("
+ }
+]

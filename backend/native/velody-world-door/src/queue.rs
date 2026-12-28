@@ -63,17 +63,14 @@ fn failed<E>(_why: E) -> Failed {
     Failed::Line("")
 }
 
-/// The tree this program was built from.
+/// The tree that is judged.
 fn tree() -> io::Result<PathBuf> {
-    let exe = std::env::current_exe()?;
-    exe.ancestors().nth(5).map(Path::to_owned).ok_or_else(|| io::Error::other("not in a tree"))
+    sys::env_var("VELODY_WORLD_TREE").map(PathBuf::from).map_err(io::Error::other)
 }
 
-/// The folder of the judge's two scripts for this slice.
+/// The folder of the two scripts of this slice.
 fn scripts() -> io::Result<PathBuf> {
-    let tree = tree()?;
-    let beside = tree.parent().ok_or_else(|| io::Error::other("a tree without a folder"))?;
-    Ok(beside.join("_runs/rust-319/W3/outside/queue"))
+    Ok(tree()?.join("tools/native/world/slices/queue"))
 }
 
 fn home() -> io::Result<PathBuf> {
@@ -116,14 +113,14 @@ fn run(program: Vec<String>, line: &Value) -> CollectSpec {
     }
 }
 
-/// The Python side's doing of one call, for what the new side left to be read and written on by the old one.
+/// One call done by the other side, for what this one left to be read and written on: by the old code while today's Python is judged
+/// against; in a replay of kept cases there is none, and this program does it in a process of its own.
 async fn other_side(name: &str, args: &Value) -> Result<Value, Failed> {
-    let argv = vec![
-        "/usr/bin/python3".to_owned(),
-        "-B".to_owned(),
-        scripts()?.join("ops.py").display().to_string(),
-        tree()?.display().to_string(),
-    ];
+    let argv = if sys::env_var("VELODY_WORLD_OTHER").is_ok_and(|other| other == "python") {
+        vec!["/usr/bin/python3".to_owned(), "-B".to_owned(), scripts()?.join("ops.py").display().to_string(), tree()?.display().to_string()]
+    } else {
+        vec![std::env::current_exe()?.display().to_string(), "queue".to_owned()]
+    };
     let line = json!({"calls": [{"call": format!("queue.{name}"), "args": args}]});
     let done = collect(&run(argv, &line)).await.map_err(kit)?;
     let Some(OutputData::Bytes(out)) = done.stdout else { return Err(Failed::Kit("no output".into())) };
@@ -395,8 +392,9 @@ impl Case {
                 Ok(json!({"status": reply.status, "row": self.normal(&reply.body)}))
             }
             "call" => {
-                let mut line = Line::connect(self.port, &queue::token_file()?).await?;
-                Ok(self.request(&mut line, text(0), text(1), text(2), "").await?)
+                let (target, body) = (self.real_id(text(1)), self.real_id(text(2)));
+                let reply = queue::call(self.port, &queue::token_file()?, text(0), &target, body.as_bytes()).await?;
+                Ok(json!({"status": reply.status, "row": self.normal(&reply.body)}))
             }
             "post" => {
                 let token = queue::token_file()?;

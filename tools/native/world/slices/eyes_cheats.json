@@ -1,0 +1,38 @@
+[
+  {
+    "name": "a wrong path: the service is asked at /look",
+    "file": "backend/native/velody-out/src/eyes.rs",
+    "old": "format!(\"{url}/see\")",
+    "new": "format!(\"{url}/look\")"
+  },
+  {
+    "name": "a wrong header: the turn under another name",
+    "file": "backend/native/velody-out/src/eyes.rs",
+    "old": "\"X-Turn\"",
+    "new": "\"X-Turned\""
+  },
+  {
+    "name": "a wrong timeout: the service is waited for a second longer",
+    "file": "backend/native/velody-out/src/eyes.rs",
+    "old": "const ASK_S: f64 = 5.0;",
+    "new": "const ASK_S: f64 = 6.0;"
+  },
+  {
+    "name": "a falsy list is no empty one",
+    "file": "backend/native/velody-out/src/eyes.rs",
+    "old": "for list in [\"objects\", \"lanes\"] {",
+    "new": "for list in [\"lanes\"] {"
+  },
+  {
+    "name": "an empty thumb is passed on",
+    "file": "backend/native/velody-out/src/eyes.rs",
+    "old": "fields.remove(\"thumb\").filter(value::truthy)",
+    "new": "fields.remove(\"thumb\")"
+  },
+  {
+    "name": "a byte order mark is not taken",
+    "file": "backend/native/velody-out/src/eyes.rs",
+    "old": "bytes.strip_prefix(b\"\\xef\\xbb\\xbf\").unwrap_or(&bytes)",
+    "new": "&bytes"
+  }
+]

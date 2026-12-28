@@ -1,0 +1,80 @@
+[
+ {
+  "file": "backend/native/velody-logic/src/models.rs",
+  "old": ".min_by_key(|(_, one)| *one)?",
+  "new": ".min_by_key(|(_, one)| one.1)?",
+  "name": "the gate lets in by call alone, the rank does not count"
+ },
+ {
+  "file": "backend/native/velody-logic/src/models.rs",
+  "old": "(rank != AHEAD || inside.filter(|rank| *rank == AHEAD).count() < BACKGROUND.min(spare)).then_some(at)",
+  "new": "(rank != AHEAD || inside.filter(|rank| *rank == AHEAD).count() < spare).then_some(at)",
+  "name": "what is prepared ahead fills more than two places"
+ },
+ {
+  "file": "backend/native/velody-logic/src/models.rs",
+  "old": "429 => 60.0,",
+  "new": "429 => 25.0,",
+  "name": "a 429 rests too short"
+ },
+ {
+  "file": "backend/native/velody-logic/src/models.rs",
+  "old": "partition(|one| !resting(one))",
+  "new": "partition(|one| !resting(one) || true)",
+  "name": "a resting model is not asked last"
+ },
+ {
+  "file": "backend/native/velody-logic/src/models.rs",
+  "old": "pub const ANSWER_S: f64 = 8.0;",
+  "new": "pub const ANSWER_S: f64 = 10.0;",
+  "name": "the rival comes late"
+ },
+ {
+  "file": "backend/native/velody-logic/src/models.rs",
+  "old": "pub const EAGER_S: f64 = 1.3;",
+  "new": "pub const EAGER_S: f64 = 2.3;",
+  "name": "the second try comes late"
+ },
+ {
+  "file": "backend/native/velody-stage/src/models.rs",
+  "old": "self.voices.retain(|voice| voice.id == id);",
+  "new": "self.voices.retain(|_voice| true);",
+  "name": "the late answers are not dropped"
+ },
+ {
+  "file": "backend/native/velody-stage/src/models.rs",
+  "old": "voice.place.take_if(|place| place.inside())",
+  "new": "voice.place.take_if(|_place| false)",
+  "name": "a silent model keeps its place before the rival"
+ },
+ {
+  "file": "backend/native/velody-stage/src/models.rs",
+  "old": "if let Some(at) = gate.waiting.iter().position(|one| one.ticket == self.ticket) {\n            gate.waiting.remove(at);",
+  "new": "if let Some(at) = gate.waiting.iter().position(|one| one.ticket == self.ticket) {\n            let _ = at;",
+  "name": "a cancelled waiter stays in line"
+ },
+ {
+  "file": "backend/native/velody-stage/src/models.rs",
+  "old": "Err(why @ (OutError::Declined(_) | OutError::Decode(_))) => return Err(Failed::Call(why)),",
+  "new": "Err(why @ OutError::Declined(_)) => return Err(Failed::Call(why)),",
+  "name": "another model is asked after an unreadable answer"
+ },
+ {
+  "file": "backend/native/velody-stage/src/models.rs",
+  "old": "task.cancel();\n        }\n    }\n}",
+  "new": "let _ = task;\n        }\n    }\n}",
+  "name": "the losers of _said are never stopped"
+ },
+ {
+  "file": "backend/native/velody-out/src/net/model.rs",
+  "old": "if stage && stop.is_cancelled() {\n                    return Ok(());",
+  "new": "if false {\n                    return Ok(());",
+  "name": "a stopped stream goes on"
+ },
+ {
+  "file": "backend/native/velody-out/src/net/model.rs",
+  "old": "headers.set(\"Connection\", \"\");",
+  "new": "",
+  "name": "says that it will close"
+ }
+]

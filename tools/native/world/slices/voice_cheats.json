@@ -1,0 +1,38 @@
+[
+  {
+    "name": "a wrong timeout: the sound is fetched with a second more patience",
+    "file": "backend/native/velody-out/src/voice.rs",
+    "old": "const FETCH_S: f64 = 30.0;",
+    "new": "const FETCH_S: f64 = 31.0;"
+  },
+  {
+    "name": "one sound more is kept",
+    "file": "backend/native/velody-logic/src/voice_gateway/services.rs",
+    "old": "pub const SOUNDS_KEPT: usize = 64;",
+    "new": "pub const SOUNDS_KEPT: usize = 65;"
+  },
+  {
+    "name": "a cancelled sentence hangs up: the asking ends with the one who asked",
+    "file": "backend/native/velody-out/src/behind.rs",
+    "old": "under_way.spawn(async move { drop(tell.send(work.await)) });",
+    "new": "under_way.spawn(async move { let mut tell = tell; let out = tokio::select! { () = tell.closed() => None, out = work => Some(out) }; if let Some(out) = out { drop(tell.send(out)) } });"
+  },
+  {
+    "name": "half a sample is swallowed",
+    "file": "backend/native/velody-logic/src/voice_gateway/services.rs",
+    "old": "if !odd.is_empty() {",
+    "new": "if odd.len() > 1 {"
+  },
+  {
+    "name": "resampled sound is reckoned from the sample behind",
+    "file": "backend/native/velody-logic/src/voice_gateway/services.rs",
+    "old": "(at(before.saturating_add(1)) - low) * (x - before as f64) + low",
+    "new": "(at(before.saturating_sub(1)) - low) * (x - before as f64) + low"
+  },
+  {
+    "name": "a swallowed error: a refused ear heard nothing",
+    "file": "backend/native/velody-out/src/voice.rs",
+    "old": "let answer = ask(EAR.into(), Some(body.into_bytes()), JSON, EAR_S).await?;",
+    "new": "let answer = ask(EAR.into(), Some(body.into_bytes()), JSON, EAR_S).await.unwrap_or_else(|_| b\"{}\".to_vec());"
+  }
+]

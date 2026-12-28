@@ -8,12 +8,13 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 use velody_logic::private_read::Search;
 use velody_logic::py::date::DateTime;
 use velody_logic::sys;
 use velody_out::microsoft::{Error, Microsoft, Scope, State};
 
-/// The other program of a race: today's Python, on the same files.
+/// The other program of a race while today's Python is judged against: the old code, on the same files.
 const OTHER: &str = "import sys, json, datetime\nsys.path.insert(0, sys.argv[1])\nimport microsoft\n\
     first, last = (datetime.datetime.fromisoformat(at) for at in sys.argv[2:4])\n\
     print(json.dumps(microsoft.events(first, last), ensure_ascii=False))";
@@ -68,18 +69,37 @@ pub(crate) fn search(value: Option<&Value>) -> Option<Search> {
     serde_json::from_value(value?.clone()).ok()
 }
 
-/// Old and new read the calendar at once, on one token file: the one started first is the Python.
+/// The calendar read by two programs at once, on one token file. The one started first is today's Python while it is judged
+/// against; a replay of kept cases has none, and then it is another of this program.
 async fn race(microsoft: &Microsoft, first: &str, last: &str, head_start: Duration) -> io::Result<Value> {
-    let mut other = tokio::process::Command::new("python3");
-    other.args(["-c", OTHER, concat!(env!("CARGO_MANIFEST_DIR"), "/../.."), first, last]).stdout(Stdio::piped()).stderr(Stdio::null());
-    let other = sys::tokio_spawn(&mut other)?;
+    let python = sys::env_var("VELODY_WORLD_OTHER").is_ok_and(|other| other == "python");
+    let mut other = if python {
+        let mut other = tokio::process::Command::new("/usr/bin/python3");
+        other.args(["-c", OTHER, concat!(env!("CARGO_MANIFEST_DIR"), "/../.."), first, last]);
+        other
+    } else {
+        let mut other = tokio::process::Command::new(std::env::current_exe()?);
+        other.arg("microsoft");
+        other
+    };
+    other.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut other = sys::tokio_spawn(&mut other)?;
+    if let Some(mut input) = other.stdin.take() {
+        let case = json!({"calls": [{"call": "microsoft.events", "args": [first, last]}]});
+        if !python {
+            input.write_all(format!("{case}\n").as_bytes()).await?;
+        }
+    }
     tokio::time::sleep(head_start).await;
     let (Ok(from), Ok(to)) = (DateTime::fromisoformat(first), DateTime::fromisoformat(last)) else {
         return Err(io::Error::other("no times"));
     };
     let mine = told(microsoft.events(from, to).await);
     let theirs = other.wait_with_output().await?;
-    let theirs: Value = serde_json::from_slice(&theirs.stdout).unwrap_or(Value::Null);
+    let mut theirs: Value = serde_json::from_slice(&theirs.stdout).unwrap_or(Value::Null);
+    if !python {
+        theirs = theirs.pointer_mut("/results/0/got").map(Value::take).unwrap_or_default();
+    }
     Ok(json!({"got": [mine, {"got": theirs}]}))
 }
 

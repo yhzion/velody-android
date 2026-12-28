@@ -124,6 +124,8 @@ jobs:
           export VELODY_JUDGE_PYTHON="$envdir/venv/bin/python"
           uv pip install --python "$VELODY_JUDGE_PYTHON" --only-binary :all: 'pillow==13.0.0' 'fonttools==4.68.0'
           python3 -IB tests/judge/run.py
+          # What the Rust asks of the outside, against the kept cases in a sealed world; a runner that cannot seal fails here.
+          python3 -IB ../../tools/native/world/check.py
 
       - name: Queue service, the two programs
         id: queue_programs

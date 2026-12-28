@@ -1,0 +1,20 @@
+[
+  {"name": "a silent model is not asked last", "file": "backend/native/velody-out/src/roles.rs",
+   "old": "held(&self.resting).insert(model.to_owned(), self.now() + rules::REST_S);", "new": "let _spare = model;"},
+  {"name": "an effort turned away with 422 is not dropped", "file": "backend/native/velody-out/src/model_choice.rs",
+   "old": "status: 400 | 422, ..", "new": "status: 400, .."},
+  {"name": "a model that thinks for ever is waited for", "file": "backend/native/velody-out/src/roles.rs",
+   "old": "Instant::now() > deadline", "new": "Instant::now() < deadline && false"},
+  {"name": "a busy model with nobody behind it is not asked again", "file": "backend/native/velody-out/src/roles.rs",
+   "old": "        if again {\n            tokio::time::sleep", "new": "        let again = false;\n        if again {\n            tokio::time::sleep"},
+  {"name": "a refused effort is forgotten", "file": "backend/native/velody-out/src/roles.rs",
+   "old": "held(&self.models.refused_efforts).insert((model.clone(), effort.to_owned()));", "new": "let _spare = effort;"},
+  {"name": "a reader is told the wrong way of the model that serves", "file": "backend/native/velody-out/src/roles.rs",
+   "old": "Told::Served { model, thought } => on(Said::Served { model, thought: *thought }),", "new": "Told::Served { model, thought } => on(Said::Served { model, thought: !*thought }),"},
+  {"name": "a missing model is a refusal of the provider", "file": "backend/native/velody-logic/src/model_choice.rs",
+   "old": "401..=403 | 429", "new": "401..=404 | 429"},
+  {"name": "the choice is written without its last newline", "file": "backend/native/velody-out/src/model_choice.rs",
+   "old": "    out.push('\\n');\n", "new": ""},
+  {"name": "a slow model for a role is followed by another", "file": "backend/native/velody-out/src/model_choice.rs",
+   "old": "            if left.is_zero() {\n", "new": "            let left = left.max(Duration::from_secs(1));\n            if left.is_zero() {\n"}
+]
