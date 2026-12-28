@@ -73,6 +73,11 @@ def proposal(task) -> list:
     return [getattr(task, key, None) for key in ("repo", "pr_number", "branch", "round", "approval_head")] + [list(getattr(task, "said", []))]
 
 
+def twins_of(task, tasks: list) -> list:
+    """Those that are closed when it is applied. One that may have been merged is not among them."""
+    return [t for t in tasks if t.id in task.twins and t.stage in ("awaiting_approval", "failed") and not getattr(t, "unsure", False)]
+
+
 def what_is_left(task) -> str:
     """What he has to know of the review before he decides; nothing when all that it has found is mended."""
     left = getattr(task, "left", [])
@@ -87,7 +92,9 @@ def card_text(task, tasks: list, why: str) -> str:
     lines = [f"'{task.request[:80]}'"]
     if task.summary:
         lines.append(task.summary)
-    if why or task.stage == "failed" and task.error:
+    if getattr(task, "unsure", False):
+        lines.append(task.error)
+    elif why or task.stage == "failed" and task.error:
         lines.append(f"아직 적용하지 못했어요: {why or task.error}")
     if getattr(task, "unchecked", False):
         lines.append("검토하지 못한 변경이에요.")
@@ -95,7 +102,6 @@ def card_text(task, tasks: list, why: str) -> str:
         lines += [told, *(f"· {one}" for one in getattr(task, "left", []))]
     if task.waiting:
         lines.append("아직 담기지 않은 말: " + ", ".join(f"'{words[:60]}'" for words in task.waiting))
-    same = [t for t in tasks if t.id in task.twins and t.stage in ("awaiting_approval", "failed")]
-    if same:
+    if same := twins_of(task, tasks):
         lines.append("같은 일: " + ", ".join(f"'{t.request[:40]}'" for t in same) + " (이것을 적용하면 닫아요)")
     return "\n".join(lines)

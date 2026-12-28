@@ -3603,10 +3603,11 @@ class Actions:
         self._changes = await asyncio.to_thread(self.devloop.open_tasks, self._prs)
 
     def decisions(self) -> list:
-        """What he is to decide, the oldest first; of changes that are the same only the newest, and none that is closed with one he has agreed to."""
+        """What he is to decide, the oldest first; of changes that are the same only the newest, and none that is closed with one he has agreed to. One that may
+        have been merged is always there: nothing else settles it."""
         going = set(self._dev_applying).union(*self._dev_applying.values())
         waiting = [t for t in self._changes if t.stage in ("asked", "awaiting_approval", "failed") and t.id not in going]
-        return [t for t in waiting if not any(o.id in t.twins and o.issue_number > t.issue_number for o in waiting)]
+        return [t for t in waiting if getattr(t, "unsure", False) or not any(o.id in t.twins and o.issue_number > t.issue_number for o in waiting)]
 
     def change_pills(self) -> list[dict]:
         """How many changes of the app wait for his decision and how many are worked on. Not their words: somebody may look at the screen with him."""
@@ -3804,7 +3805,7 @@ class Actions:
 
     def dev_question(self, task) -> Question:
         """Names whatever his yes does: the change that is applied, and those of the same wish that are closed with it."""
-        same = [t for t in self._changes if t.id in task.twins and t.stage in ("awaiting_approval", "failed")]
+        same = coordinator.twins_of(task, self._changes)
         does = "적용하고, 같은 일을 한 " + ", ".join(f"'{phrases.spoken(t.request)[:30]}'" for t in same) + " 변경은 닫을까요?" if same else "적용할까요?"
         settle = partial(self.settle_dev, task=task, proposal=coordinator.proposal(task), closes={t.id: coordinator.proposal(t) for t in same})
         said = ("검토하지 못한 변경이에요. " if getattr(task, "unchecked", False) else "") + coordinator.what_is_left(task)
@@ -3827,7 +3828,7 @@ class Actions:
 
     def unsure_question(self, task) -> Question:
         """For a change that GitHub was asked to merge and nobody knows whether it has: only he has it tried again or gives it up."""
-        settle = partial(self.settle_unsure, task=task)
+        settle = partial(self.settle_unsure, task=copy.copy(task))
         name = phrases.spoken(task.request)[:40]
         return Question(f"'{name}' 바꾼 것이 적용됐는지 확인하지 못했어요. 다시 시도할까요, 취소할까요?", [RETRY, CANCEL], [partial(settle, again=True), partial(settle, again=False)],
                         kind="change", told=name, button=True)
@@ -3843,20 +3844,26 @@ class Actions:
                 left = await asyncio.to_thread(self.devloop.retry if again else self.devloop.cancel, task)
             finally:
                 self._dev_applying.pop(task.id, None)
-        stage = left.stage if left is not None else ""
-        if left is not None and stage == "applying":
+        if left is None:  # settled, revised, or another phone's press is being carried out
+            state, plain = "그사이 상태가 바뀌어서 이 버튼으로는 아무것도 하지 않았다. 지금 상태를 확인해야 한다", "그사이 상태가 바뀌어서 그대로 뒀어요. 지금 상태를 다시 확인해 주세요."
+        elif left.merged_sha:
+            state, plain = "이미 병합돼 있었다. 새 버전으로 나온다", "이미 적용돼 있었어요. 새 버전으로 나와요."
+        elif left.stage == "applying":
+            state, plain = "다시 적용하고 있다. 끝나면 새 버전이 나온다", "다시 적용해 볼게요."
+        elif left.unsure and again:
+            state, plain = "GitHub에서 아직 확인하지 못해서 다시 시도하지 않았다. 결정할 것에 남아 있다", "아직 확인하지 못해서 다시 시도하지 않았어요. 결정할 것에 남겨 둘게요."
+        elif left.unsure:
+            state, plain = "취소됐는지 확인하지 못했다. 결정할 것에 남아 있다", "취소됐는지 확인하지 못했어요. 결정할 것에 남겨 둘게요."
+        elif left.error:
+            state = plain = left.error
+        else:
+            state, plain = ("PR이 이미 닫혀 있어서 적용하지 않는다", "PR이 이미 닫혀 있어서 적용하지 않아요.") if again else ("적용을 취소했다", "적용을 취소했어요.")
+        if left is not None and left.stage == "applying":
             self._forget_dev(left.id)
             self._dev_applying[left.id] = tuple(left.closes)
             self.spawn(self._apply_dev(session.device, left, left.closes))
         await self.refresh_changes()
         self._queue(*self.phones)
-        state, plain = {
-            ("applying", True): ("다시 적용하고 있다. 끝나면 새 버전이 나온다", "다시 적용해 볼게요."),
-            ("applying", False): ("이미 병합돼서 취소하지 못했다. 새 버전으로 나온다", "이미 적용돼서 취소하지 못했어요. 새 버전으로 나와요."),
-            ("closed", False): ("적용을 취소했다", "적용을 취소했어요."),
-            ("failed", True): ("GitHub에 닿지 못했거나 내용이 달라져서 다시 시도하지 못했다. 결정할 것에 남아 있다", "아직 다시 시도하지 못했어요. 결정할 것에 남겨 둘게요."),
-            ("failed", False): ("취소하지 못했거나 취소됐는지 확인하지 못했다. 결정할 것에 남아 있다", "아직 취소하지 못했어요. 결정할 것에 남겨 둘게요."),
-        }.get((stage, again), ("이미 정리된 변경이라 바뀐 것이 없다", "이미 정리된 변경이에요."))
         await tell_about(self, session, task.request, {"state": state}, "한 문장만.", plain)
 
     def _owe(self, *ids: str) -> None:
@@ -3955,14 +3962,14 @@ class Actions:
             facts = {"request": task.request, "done": phrases.spoken(task.summary), "problem": phrases.spoken(task.error)}
             question = None
             if task.stage == "failed":
-                facts["state"], note = "끝내지 못함", "왜 안 됐는지 쉬운 말로 한 문장."
+                facts["state"], note = ("적용됐는지 모름", "무엇을 확인하지 못했고 무엇을 정해야 하는지 쉬운 말로 한 문장.") if getattr(task, "unsure", False) else ("끝내지 못함", "왜 안 됐는지 쉬운 말로 한 문장.")
             elif task.stage == "awaiting_approval":
                 question = self.dev_question(task)
                 note = "무엇이 달라졌는지만 한 문장으로 말한다. 묻지 않는다. 적용할지는 이어서 따로 묻는다."
             else:
                 question = self.update_question(session, task.version)
                 note = "부탁한 변경이 든 새 버전이 나왔다고만 한 문장으로 말한다. 묻지 않는다. 지금 받을지는 이어서 따로 묻는다."
-            self.show(session, APP_NEWS, data={"state": {"failed": "끝내지 못함", "awaiting_approval": "적용할지 보스의 결정을 기다림"}.get(task.stage, "새 버전이 나옴")}, optional=session.music_playing)
+            self.show(session, APP_NEWS, data={"state": {"failed": facts.get("state"), "awaiting_approval": "적용할지 보스의 결정을 기다림"}.get(task.stage, "새 버전이 나옴")}, optional=session.music_playing)
             plain = phrases.brief(facts["problem"] if task.stage == "failed" else facts["done"])
             if quiet() or not await tell_about(self, session, task.request, facts, note, plain or ("부탁하신 일이 다 됐어요." if question else NO_MODEL),
                                                keep=False, asks=question is None, quiet=quiet):

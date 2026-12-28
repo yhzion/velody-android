@@ -440,7 +440,7 @@ class DevLoop:
 
     def _held(self, task: DevTask) -> bool:
         other = self.load(task.after) if task.after else None
-        return other is not None and other.stage not in TERMINAL_STAGES
+        return other is not None and (other.stage not in TERMINAL_STAGES or other.unsure)
 
     def _begin(self, task: DevTask) -> DevTask:
         code, out, err = self.runner(
@@ -707,6 +707,8 @@ class DevLoop:
             sha = commit.get("oid") if isinstance(commit, dict) else None
             if isinstance(sha, str) and dev_delivery.SHA.fullmatch(sha):
                 task.merged_sha = sha
+                if task.stage == "failed":  # it was unsure: in the same save it goes back to ``approve``, which publishes it
+                    task.stage, task.error, task.merge_since = "applying", "", 0.0
             self._save(task, news=False)
         if task.merge_seen:
             return "MERGED", task.refreshed_head or task.approval_head
@@ -735,27 +737,30 @@ class DevLoop:
         return task.merge_requested or not state
 
     def _learn(self, task: DevTask, state: str, head: str) -> None:
-        """An unsure task goes on as soon as GitHub shows for certain what has come of it."""
-        if state == "MERGED" and head:
-            if not task.merged_sha:
-                return  # GitHub has not named the commit yet
-            task.stage, task.error, task.merge_since = "applying", "", 0.0  # ``approve`` publishes it
-        elif state and (state != "OPEN" or not head):
-            task.merge_requested = False
-            if state == "OPEN":
-                task.error = "새로 올라온 내용이 있어서 적용하지 않았어요. 다시 보고 정해 주세요."
-            else:
-                task.stage = "closed"
-        else:
+        """An unsure task is unsure no longer when GitHub shows for certain that nothing came of the request. (Of a merge ``_look`` learns.)"""
+        if not state or head and state != "CLOSED":
             return
+        task.merge_requested = False
+        if state == "CLOSED":
+            task.stage, task.error = "closed", ""
+        elif state == "MERGED":
+            task.stage, task.error = "closed", "그사이 다른 내용이 올라와 병합됐어요."
+        else:
+            task.error = "새로 올라온 내용이 있어서 적용하지 않았어요. 다시 보고 정해 주세요."
         self._save(task)
+
+    def _unsure(self, shown: DevTask) -> DevTask | None:
+        """The task as it stands, if it is still the unsure one that he was asked about. Read under the lock."""
+        now = self.load(shown.id)
+        same = now is not None and coordinator.proposal(now) == coordinator.proposal(shown) and now.approved_at == shown.approved_at
+        return now if now is not None and same and now.stage == "failed" and now.unsure else None
 
     def retry(self, task: DevTask) -> DevTask | None:
         """He has it tried again though nobody knows what came of the last request. It is still only what he has agreed to that may be merged.
-        None when it is no longer unsure."""
+        None when it is not the unsure one he was asked about any more."""
         with self._lock:
-            now = self.load(task.id)
-            if now is None or now.stage != "failed" or not now.unsure:
+            now = self._unsure(task)
+            if now is None:
                 return None
             state, head = self._look(now)
             if state == "OPEN" and head:
@@ -767,10 +772,10 @@ class DevLoop:
 
     def cancel(self, task: DevTask) -> DevTask | None:
         """He gives it up though nobody knows whether it was merged. It is over only when GitHub shows it closed: one that was merged after all is
-        published. None when it is no longer unsure."""
+        published. None as in ``retry``."""
         with self._lock:
-            now = self.load(task.id)
-            if now is None or now.stage != "failed" or not now.unsure:
+            now = self._unsure(task)
+            if now is None:
                 return None
             state, head = self._look(now)
             if state == "OPEN" and head:

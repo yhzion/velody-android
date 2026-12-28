@@ -4285,11 +4285,17 @@ class DecisionTest(ActionsCase):
 
     def test_what_may_have_been_merged_is_only_tried_again_or_cancelled(self):
         """Nothing is made ready, repaired or offered for it, and what he hears is what came of his press."""
-        for button, way, left, told in ((actions.RETRY, "retry", "applying", "다시 적용하고 있다"), (actions.RETRY, "retry", "failed", "GitHub에 닿지"), (actions.RETRY, "retry", None, "이미 정리된"),
-                                        (actions.CANCEL, "cancel", "closed", "취소했다"), (actions.CANCEL, "cancel", "applying", "이미 병합"), (actions.CANCEL, "cancel", "failed", "확인하지 못했다")):
+        merged, other = {"stage": "applying", "merged_sha": "a" * 40}, "그사이 다른 내용이 올라와 병합됐어요."
+        for button, way, left, told in ((actions.RETRY, "retry", {"stage": "applying"}, "다시 적용하고 있다"), (actions.RETRY, "retry", merged, "이미 병합돼 있었다"),
+                                        (actions.RETRY, "retry", {}, "다시 시도하지 않았다"), (actions.RETRY, "retry", None, "아무것도 하지 않았다"),
+                                        (actions.RETRY, "retry", {"stage": "closed", "unsure": False, "error": ""}, "이미 닫혀"),
+                                        (actions.CANCEL, "cancel", {"stage": "closed", "unsure": False, "error": ""}, "적용을 취소했다"), (actions.CANCEL, "cancel", merged, "이미 병합돼 있었다"),
+                                        (actions.CANCEL, "cancel", {}, "취소됐는지 확인하지 못했다"), (actions.CANCEL, "cancel", {"stage": "closed", "unsure": False, "error": other}, other),
+                                        (actions.CANCEL, "cancel", {"unsure": False, "error": "새로 올라온 내용이 있어서"}, "새로 올라온 내용이 있어서")):
             with self.subTest(way, left=left):
                 devloop, pressed = FakeDevLoop(stage="failed"), []
                 devloop.task.unsure, devloop.task.closes, devloop.task.waiting, devloop.task.error = True, {}, [], "적용됐는지 확인하지 못했어요."
+                devloop.task.merged_sha = ""
                 devloop.broken = lambda pr: "main과 충돌해요"
                 devloop.open_tasks = lambda prs, devloop=devloop: [devloop.task]
                 devloop.open_prs, devloop.reconcile, devloop.tidy, devloop.set_twins = lambda: {51: {"mergeable": "CONFLICTING"}}, lambda prs: None, lambda: 0, lambda twins: None
@@ -4299,7 +4305,7 @@ class DecisionTest(ActionsCase):
                     pressed.append(way)
                     if left is None:
                         return None
-                    devloop.task.stage = left
+                    vars(devloop.task).update(left)
                     return devloop.task
 
                 setattr(devloop, way, settled_by)
@@ -4311,6 +4317,7 @@ class DecisionTest(ActionsCase):
                     await self.question_is_up(session)
                     a.show_decision(session.device, devloop.task)
                     self.assertIn("확인하지 못했어요", str(a.stage.sent), "no conflict is named as the reason")
+                    self.assertNotIn("아직 적용하지 못했어요", str(a.stage.sent), "it may have been applied")
                     self.assertEqual(session.question.buttons, [actions.RETRY, actions.CANCEL])
                     self.assertFalse(actions.by_word(a.unsure_question(devloop.task)), "no word presses either")
                     await self.press(session, button["answer"], settle=0)
@@ -4319,7 +4326,7 @@ class DecisionTest(ActionsCase):
 
                 run(flow())
                 self.assertIn(told, "".join(a.roles.minds))
-                self.assertEqual((pressed, devloop.decisions), ([way], [("approve", "t1")] if left == "applying" else []), "only what goes on is applied")
+                self.assertEqual((pressed, devloop.decisions), ([way], [("approve", "t1")] if left and left.get("stage") == "applying" else []), "only what goes on is applied")
 
     def test_an_old_button_does_not_decide_the_next_revision_of_the_same_task(self):
         for button, decision in ((actions.APPLY, "approve"), (actions.SEND_BACK, "reject")):

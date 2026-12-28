@@ -109,3 +109,36 @@ guards = ["test:test_microsoft.SignInTest.test_a_second_phone_hears_that_its_sig
 file = "backend/microsoft.py"
 old = '''still works." if works else ""'''
 new = '''still works." if False else ""'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "이미 적용된 변경을 다시 만들게 하거나 발행을 빠뜨리지 않습니다"
+cause = "A stop between learning of a late merge and handing it on left a merged change that nobody published or could settle."
+kind = "silent"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_a_stop_as_soon_as_an_unsure_merge_is_seen_does_not_lose_it"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''if task.stage == "failed":  # it was unsure:'''
+new = '''if False:  # it was unsure:'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "적용됐는지 확인하지 못하면 다시 시도할지 취소할지 여쭙니다"
+cause = "A change that waited for another one was begun while nobody knew whether that one had been merged."
+kind = "order"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_what_comes_after_an_unsure_change_waits_until_it_is_settled"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''(other.stage not in TERMINAL_STAGES or other.unsure)'''
+new = '''other.stage not in TERMINAL_STAGES'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "적용됐는지 확인하지 못하면 다시 시도할지 취소할지 여쭙니다"
+cause = "A newer change of the same wish hid the one that may have been merged, so he could neither repeat nor cancel it."
+kind = "stuck"
+guards = ["test:test_coordinator.PlaceTest.test_an_unsure_change_is_neither_hidden_by_a_newer_one_nor_closed_with_it"]
+[incident.replant]
+file = "backend/actions.py"
+old = '''if getattr(t, "unsure", False) or not any(o.id in t.twins'''
+new = '''if not any(o.id in t.twins'''

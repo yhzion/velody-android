@@ -179,6 +179,20 @@ class PlaceTest(ActionsCase):
         run(flow())
         self.assertEqual(closed, ["t2"])
 
+    def test_an_unsure_change_is_neither_hidden_by_a_newer_one_nor_closed_with_it(self):
+        loop = Loop(stage="awaiting_approval")
+        loop.task.issue_number, loop.task.twins = 9, ["t0"]
+        old = SimpleNamespace(**{**vars(loop.task), "id": "t0", "request": "먼저 맡긴 일", "issue_number": 5, "stage": "failed", "twins": ["t1"], "unsure": True, "error": "적용됐는지 확인하지 못했어요."})
+        loop.open_tasks = lambda prs: [old, loop.task]
+        a, session = self.placed({}, loop)
+        run(a.refresh_changes())
+        self.assertEqual([t.id for t in a.decisions()], ["t0", "t1"])
+        self.assertNotIn("먼저 맡긴 일", a.dev_question(loop.task).text)
+        self.assertNotIn("먼저 맡긴 일", coordinator.card_text(loop.task, [old, loop.task], ""))
+        old.unsure = False
+        self.assertEqual([t.id for t in a.decisions()], ["t1"])
+        self.assertIn("먼저 맡긴 일", a.dev_question(loop.task).text)
+
     def test_all_that_he_has_to_decide_stands_there_at_once(self):
         """2026-12-27: six waited and the card showed one of them."""
         loop = Loop(stage="awaiting_approval")

@@ -1,4 +1,5 @@
 import contextlib
+import dataclasses
 import json
 import stat
 import sys
@@ -992,6 +993,37 @@ class CoordinatedTaskTest(unittest.TestCase):
                 self.assertIn(task.id, [t.id for t in self.loop.active()], "the watcher has it again")
                 self.assertEqual((self.loop.approve(self.loop.load(task.id)).stage, len(self.merged())), ("merged", 1))
                 self.assertFalse(any(argv[:3] == ["gh", "pr", "close"] for argv in self.runner.args()))
+
+    def test_a_stop_as_soon_as_an_unsure_merge_is_seen_does_not_lose_it(self):
+        task = self.unsure()
+        self.runner.on(["gh", "pr", "view"], pr_view(task, "MERGED"))
+        with mock.patch.object(self.loop, "_learn", side_effect=SystemExit), contextlib.suppress(SystemExit):
+            self.loop.reconcile({})
+        self.assertIn(task.id, [t.id for t in self.loop.active()], "the watcher has it again")
+        self.assertEqual((self.loop.approve(self.loop.load(task.id)).stage, len(self.merged())), ("merged", 1))
+
+    def test_what_comes_after_an_unsure_change_waits_until_it_is_settled(self):
+        task = self.unsure()
+        after = self.loop.start("그다음 일", title="Next", after=task.id)
+        self.assertEqual((after.stage, self.loop.poll(after).stage), ("queued", "queued"))
+        self.runner.on(["gh", "pr", "view"], pr_view(task, "CLOSED"))
+        self.assertEqual(self.loop.cancel(task).stage, "closed")
+        self.assertEqual(self.loop.poll(after).stage, "implementing")
+
+    def test_a_merge_of_something_else_is_no_cancellation(self):
+        task = self.unsure()
+        self.runner.on(["gh", "pr", "view"], pr_view(task, "MERGED", "replacement"))
+        now = self.loop.cancel(task)
+        self.assertEqual((now.stage, now.unsure, now.merged_sha), ("closed", False, ""))
+        self.assertIn("다른 내용", now.error)
+
+    def test_an_older_question_does_not_settle_a_later_unsure_change(self):
+        task = self.unsure()
+        for later in ({"round": 1}, {"approved_at": task.approved_at + 60}):
+            with self.subTest(later):
+                self.loop._save(dataclasses.replace(task, **later))
+                calls = len(self.runner.calls)
+                self.assertEqual((self.loop.retry(task), self.loop.cancel(task), len(self.runner.calls)), (None, None, calls))
 
     def test_a_merge_that_lands_while_it_is_cancelled_is_published(self):
         task = self.unsure()
