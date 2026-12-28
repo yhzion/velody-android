@@ -1,0 +1,2 @@
+The true map of the place is the whole screen behind your words, with the place itself marked by a blue dot in the middle; both are drawn already.
+You draw no map, no pin and no direction. Say where this is in one short line, or whatever else he asked, in var(--ink) alone.

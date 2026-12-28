@@ -35,3 +35,18 @@ functions = ["letters_line", "faces", "is_typed", "typed", "_attributes", "as_te
 from = "b37d3f1"
 file = "backend/stage/charts.py"
 functions = ["said", "of", "_skies", "_row", "_day", "_moment", "_hours", "_weather", "_week", "_won", "_called", "_money", "_sources", "_compared", "_bars", "ticks", "at_foot", "_wide", "cue", "_text", "_rule", "_panel", "_line", "_columns", "_bar_rows", "words", "_open_end", "_is", "_degrees", "_clock", "_sky_words", "_price_words", "asks_for_one", "_attrs", "_nodes", "fake", "_unfilled", "typeset", "_bold"]
+
+[weather]
+from = "b37d3f1"
+file = "backend/weather.py"
+functions = ["condition_from_code", "_forecast_url", "_as_float", "_wind_to_ms", "_hour_label", "day_offsets", "_falls", "_reverse_url", "by_hour"]
+
+[prompts]
+from = "b37d3f1"
+file = "backend/stage/prompts.py"
+functions = ["fonts_block", "system_prompt", "_json", "safe_size", "screen_note", "size_of", "_drawable", "_road", "_turns", "drawn", "_named", "_standing", "is_look", "looked_up", "_said", "_choices", "_before", "light_prompt", "names_prompt", "opening_prompt", "more_prompt", "_days", "_day", "entries", "one_day", "day_cue", "figure", "credit", "thing_figure", "shown", "thing_cue", "the_map", "map_cues", "thing_brief", "_whole", "hand_prompt", "richer_prompt", "revise_prompt", "unify", "composition", "neighbours"]
+
+[song_library]
+from = "b37d3f1"
+file = "backend/stage/song_library.py"
+functions = ["_number", "remember", "_said", "_is_of", "recognised", "_whole", "_bare", "alike", "_names", "offered", "keep_release", "version", "_song", "lines", "release", "_is_cover", "dance", "recording"]

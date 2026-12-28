@@ -14,8 +14,11 @@ pub mod figures;
 pub mod line;
 pub mod memory;
 pub mod phrases;
+pub mod prompts;
 pub mod py;
 pub mod roles;
+pub mod song_library;
 #[cfg(feature = "line")]
 pub mod sys;
 pub mod type_direction;
+pub mod weather;

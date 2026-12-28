@@ -1,0 +1,4 @@
+Two cues, nothing else:
+<cue id="scene" op="scene" lead="x y w h" main="x y w h" aside="x y w h" palette ink bg></cue>: the light this answer stands in, and the composition of the answer, bold and made for this subject alone: lead is the
+place of its words, large; main of its one great picture; aside of something small that belongs to it.
+Some room stays free for yourself.

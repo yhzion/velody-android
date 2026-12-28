@@ -19,9 +19,12 @@ mod figures;
 mod kept;
 mod phrases;
 mod pil;
+mod prompts;
 mod py;
 mod roles;
+mod song_library;
 mod type_direction;
+mod weather;
 
 use args::{Answer, Args, Asked};
 use serde_json::Value;
@@ -42,10 +45,13 @@ fn answer(case: &Value) -> Answer {
         Some(("cues", name)) => asked(cues::call(name, &Args::from_line(case))),
         Some(("figures", name)) => figures::call(name, &Args::tagged(case)),
         Some(("phrases", name)) => phrases::call(name, &Args::from_line(case)),
+        Some(("prompts", name)) => asked(prompts::call_line(name, case)),
         Some(("pil", name)) => pil::call(name, &Args::from_line(case)),
         Some(("py", name)) => py::call(name, &Args::from_line(case)),
         Some(("roles", name)) => asked(roles::call(name, &Args::from_line(case))),
+        Some(("song_library", name)) => asked(song_library::call(name, &Args::from_song_line(case))),
         Some(("type_direction", name)) => asked(type_direction::call(name, &Args::from_line(case))),
+        Some(("weather", name)) => asked(weather::call(name, &Args::from_line(case))),
         Some((part, _)) => Answer::NotAsked(format!("unknown part: {part}")),
         None => Answer::NotAsked("no part in call".to_owned()),
     }
@@ -84,5 +90,21 @@ fn main() -> ExitCode {
             drop(writeln!(io::stderr(), "velody-door: {error}"));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::answer;
+    use serde_json::json;
+
+    #[test]
+    fn prompt_replay_uses_noon_only_when_clock_is_omitted() {
+        let mut case = json!({"call": "prompts._said", "args": ["test", {}]});
+        assert_eq!(answer(&case).into_json(), json!({"got": "He said: \"test\"\nIt is Saturday 03 October 2026, 14:05.\nTrue: {}"}));
+        case["now"] = json!("2026-01-01T00:00:00");
+        assert_eq!(answer(&case).into_json(), json!({"got": "He said: \"test\"\nIt is Thursday 01 January 2026, 00:00.\nTrue: {}"}));
+        case["now"] = json!(null);
+        assert!(answer(&case).into_json().get("not_asked").is_some());
     }
 }

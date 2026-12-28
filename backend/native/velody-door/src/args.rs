@@ -30,7 +30,6 @@ pub(crate) enum Answer {
     After(Value, Map<String, Value>),
     Raises(&'static str),
     /// An exception class of our own, with its words.
-    #[allow(dead_code, reason = "the first part with an exception of its own takes this away")]
     Says(&'static str, String),
     /// `raises` in the language of the cases: `["Wrong", "the words"]`.
     RaisesTagged(Value),
@@ -56,7 +55,6 @@ pub(crate) struct Args {
     pub positional: Vec<Value>,
     pub named: Map<String, Value>,
     /// What the clock shows, in the time of this computer: `2026-10-03T14:05:06.500000`. Python was asked with the same.
-    #[allow(dead_code, reason = "prompts, the first part that asks the clock, comes next")]
     pub now: String,
 }
 
@@ -65,6 +63,14 @@ impl Args {
         let args = line.get("args").and_then(Value::as_array).into_iter().flatten().map(plain).collect();
         let named = line.get("kwargs").and_then(Value::as_object).into_iter().flatten().map(|(k, v)| (k.clone(), plain(v))).collect();
         Args { positional: args, named, now: now(line) }
+    }
+
+    pub(crate) fn from_song_line(line: &Value) -> Args {
+        let mut args = Self::tagged(line);
+        for arg in args.positional.iter_mut().chain(args.named.values_mut()) {
+            *arg = song_value(arg);
+        }
+        args
     }
 
     /// The arguments as they stand in the line, for a part that tells an `$int` from a `$float`.
@@ -153,6 +159,39 @@ impl Args {
             other => Err(NotAsked(format!("{name} is not a sequence of strings: {other}"))),
         }
     }
+
+    pub(crate) fn bytes(&self, place: usize, name: &str) -> Result<Vec<u8>, NotAsked> {
+        let text = self.text(place, name)?;
+        let mut out = Vec::with_capacity(text.len() / 4 * 3);
+        let (chunks, remainder) = text.as_bytes().as_chunks::<4>();
+        if !remainder.is_empty() {
+            return Err(NotAsked(format!("{name}: not base64")));
+        }
+        let mut chunks = chunks.iter();
+        let digit = |byte| match byte {
+            b'A'..=b'Z' => Ok(byte - b'A'),
+            b'a'..=b'z' => Ok(byte - b'a' + 26),
+            b'0'..=b'9' => Ok(byte - b'0' + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err(NotAsked(format!("{name}: not base64"))),
+        };
+        while let Some(chunk) = chunks.next() {
+            let [a, b, c, d] = *chunk;
+            let (a, b) = (digit(a)?, digit(b)?);
+            out.push((a << 2) | (b >> 4));
+            if c == b'=' && d == b'=' && chunks.len() == 0 {
+                break;
+            }
+            let c = digit(c)?;
+            out.push((b << 4) | (c >> 2));
+            if d == b'=' && chunks.len() == 0 {
+                break;
+            }
+            out.push((c << 6) | digit(d)?);
+        }
+        Ok(out)
+    }
 }
 
 /// A value of a case file as plain JSON: a tuple, a list or a set is an array, an object of a class the object
@@ -170,6 +209,37 @@ fn plain(value: &Value) -> Value {
         },
         other => other.clone(),
     }
+}
+
+// Song records use only text keys. Do not turn a mixed-key dictionary into
+// a list: the Python rules distinguish the two, even if they ignore extra keys.
+fn song_value(value: &Value) -> Value {
+    if let Some(map) = value.as_object() {
+        if let Some(pairs) = map.get("$dict").and_then(Value::as_array).filter(|_| map.len() == 1) {
+            return Value::Object(
+                pairs
+                    .iter()
+                    .filter_map(|pair| {
+                        let key = pair.get(0)?.get("$str")?.as_str()?;
+                        Some((key.to_owned(), song_value(pair.get(1)?)))
+                    })
+                    .collect(),
+            );
+        }
+        if let Some(list) = map.get("$list").and_then(Value::as_array).filter(|_| map.len() == 1) {
+            return Value::Array(list.iter().map(song_value).collect());
+        }
+        if map.len() != 1 || map.keys().all(|k| !k.starts_with('$')) {
+            return Value::Object(map.iter().map(|(k, v)| (k.clone(), song_value(v))).collect());
+        }
+        if map.contains_key("$tuple") || map.contains_key("$set") || map.contains_key("$frozenset") {
+            return value.clone();
+        }
+    }
+    if let Value::Array(list) = value {
+        return Value::Array(list.iter().map(song_value).collect());
+    }
+    plain(value)
 }
 
 fn tagged(tag: &str, inner: &Value) -> Option<Value> {
@@ -193,5 +263,10 @@ fn tagged(tag: &str, inner: &Value) -> Option<Value> {
 }
 
 fn now(line: &Value) -> String {
-    line.get("now").and_then(Value::as_str).unwrap_or_default().to_owned()
+    // Same default as kit/v2/port.py::NOON, used only when the case omits the clock.
+    match line.get("now") {
+        None => "2026-10-03T14:05:06.500000",
+        Some(value) => value.as_str().unwrap_or_default(),
+    }
+    .to_owned()
 }
