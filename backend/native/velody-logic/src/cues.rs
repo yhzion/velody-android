@@ -4,6 +4,7 @@ use crate::py::num;
 use crate::py::re::{Flags, Re, ReError};
 use crate::py::text;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 pub const MAX_CUE: usize = 24000;
@@ -65,6 +66,16 @@ impl Patterns {
             control: re(r"<button data-do=.*?</button>", Flags::DOTALL)?,
             ws: re(r"\s+", Flags::EMPTY)?,
         })
+    }
+}
+
+impl Patterns {
+    /// `TAG.sub("", cue, 1)`: the cue without its first tag.
+    pub(crate) fn without_first_tag<'a>(&self, cue: &'a str) -> Result<Cow<'a, str>, ReError> {
+        let Some((start, end)) = self.tag.search(cue)?.and_then(|found| found.byte_span(0)) else {
+            return Ok(Cow::Borrowed(cue));
+        };
+        Ok(Cow::Owned([cue.get(..start).unwrap_or_default(), cue.get(end..).unwrap_or_default()].concat()))
     }
 }
 

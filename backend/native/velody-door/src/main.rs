@@ -20,19 +20,23 @@ mod atmosphere;
 mod booked;
 mod calendars;
 mod cards;
+mod cast;
 mod charts;
 mod company_calendar;
 mod consent;
 mod cues;
+mod director;
 mod editions;
 mod eyes;
 mod figures;
+mod foresight;
 mod kept;
 mod lesson;
 mod lookup;
 mod model_choice;
 mod music;
 mod navigation;
+mod performance;
 mod phrases;
 mod pil;
 mod premium_scout;
@@ -73,13 +77,16 @@ fn answer(case: &Value) -> Answer {
         Some(("company_calendar", name)) => asked(company_calendar::call(name, &Args::from_line(case))),
         Some(("answer", name)) => asked(answer::call_line(name, case)),
         Some(("cards", name)) => asked(cards::call(name, &Args::from_line(case))),
+        Some(("cast", name)) => asked(cast::call(name, case)),
         Some(("agent_acts", name)) => asked(agent_acts::call(name, &Args::from_line(case))),
         Some(("agent_box", name)) => asked(agent_box::call(name, &Args::from_line(case))),
         Some(("eyes", name)) => asked(eyes::call(name, &Args::from_line(case))),
         Some(("consent", name)) => consent::call(name, &Args::from_line(case)),
         Some(("cues", name)) => asked(cues::call(name, &Args::from_line(case))),
+        Some(("director", name)) => asked(director::call(name, &Args::from_line(case))),
         Some(("editions", name)) => asked(editions::call_line(name, case)),
         Some(("figures", name)) => figures::call(name, &Args::tagged(case)),
+        Some(("foresight", name)) => asked(foresight::call(name, &Args::from_line(case))),
         Some(("lookup", name)) => asked(lookup::call_line(name, case)),
         Some(("lesson", name)) => asked(lesson::call(name, case)),
         Some(("model_choice", name)) => asked(model_choice::call(name, &Args::from_line(case))),
@@ -87,6 +94,7 @@ fn answer(case: &Value) -> Answer {
         Some(("speech", name)) => asked(speech::call(name, &Args::from_line(case))),
         Some(("music", name)) => asked(music::call(name, &Args::from_line(case))),
         Some(("navigation", name)) => asked(navigation::call(name, &Args::from_line(case))),
+        Some(("performance", name)) => asked(performance::call(name, case)),
         Some(("phrases", name)) => phrases::call(name, &Args::from_line(case)),
         Some(("prompts", name)) => asked(prompts::call_line(name, case)),
         Some(("pil", name)) => pil::call(name, &Args::from_line(case)),

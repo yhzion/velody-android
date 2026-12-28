@@ -77,7 +77,7 @@ pub(crate) struct Args {
 }
 
 /// Whether a dict of the case has a key that is no text.
-fn odd_keys(value: &Value) -> bool {
+pub(crate) fn odd_keys(value: &Value) -> bool {
     match value {
         Value::Array(items) => items.iter().any(odd_keys),
         Value::Object(fields) => {
@@ -197,43 +197,47 @@ impl Args {
     }
 
     pub(crate) fn bytes(&self, place: usize, name: &str) -> Result<Vec<u8>, NotAsked> {
-        let text = self.text(place, name)?;
-        let mut out = Vec::with_capacity(text.len() / 4 * 3);
-        let (chunks, remainder) = text.as_bytes().as_chunks::<4>();
-        if !remainder.is_empty() {
-            return Err(NotAsked(format!("{name}: not base64")));
-        }
-        let mut chunks = chunks.iter();
-        let digit = |byte| match byte {
-            b'A'..=b'Z' => Ok(byte - b'A'),
-            b'a'..=b'z' => Ok(byte - b'a' + 26),
-            b'0'..=b'9' => Ok(byte - b'0' + 52),
-            b'+' => Ok(62),
-            b'/' => Ok(63),
-            _ => Err(NotAsked(format!("{name}: not base64"))),
-        };
-        while let Some(chunk) = chunks.next() {
-            let [a, b, c, d] = *chunk;
-            let (a, b) = (digit(a)?, digit(b)?);
-            out.push((a << 2) | (b >> 4));
-            if c == b'=' && d == b'=' && chunks.len() == 0 {
-                break;
-            }
-            let c = digit(c)?;
-            out.push((b << 4) | (c >> 2));
-            if d == b'=' && chunks.len() == 0 {
-                break;
-            }
-            out.push((c << 6) | digit(d)?);
-        }
-        Ok(out)
+        unbase64(&self.text(place, name)?).ok_or_else(|| NotAsked(format!("{name}: not base64")))
     }
+}
+
+/// Standard base64 with its padding, as the cases hold bytes.
+pub(crate) fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (chunks, remainder) = text.as_bytes().as_chunks::<4>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    let mut chunks = chunks.iter();
+    let digit = |byte| match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    while let Some(chunk) = chunks.next() {
+        let [a, b, c, d] = *chunk;
+        let (a, b) = (digit(a)?, digit(b)?);
+        out.push((a << 2) | (b >> 4));
+        if c == b'=' && d == b'=' && chunks.len() == 0 {
+            break;
+        }
+        let c = digit(c)?;
+        out.push((b << 4) | (c >> 2));
+        if d == b'=' && chunks.len() == 0 {
+            break;
+        }
+        out.push((c << 6) | digit(d)?);
+    }
+    Some(out)
 }
 
 /// A value of a case file as plain JSON: a tuple, a list or a set is an array, an object of a class the object
 /// of its fields, a dict an object (an array of pairs if a key is no text), a date its ISO text, a member of
 /// an enum its name. Only a number that JSON cannot hold stays tagged: `{"$float": "nan"}`.
-fn plain(value: &Value) -> Value {
+pub(crate) fn plain(value: &Value) -> Value {
     match value {
         Value::Array(items) => items.iter().map(plain).collect(),
         Value::Object(map) => match (map.get("fields"), map.iter().next()) {

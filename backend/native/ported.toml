@@ -172,3 +172,22 @@ functions = ["system", "ObjectReader.feed", "ObjectReader.inside", "as_said", "m
 from = "6f30b2c"
 file = "backend/actions.py"
 functions = ["as_done", "came_of", "night", "first_asks", "by_word", "pressed_for", "barred", "youtube_refusal", "_norm", "title_in", "heard_as", "clear_wish", "picked", "_bare", "song_button", "song_name", "_pill", "queue_of", "Actions.confides_mail", "Actions.confides", "Actions.holds_his", "Actions.about_his", "Actions.forget_private", "Actions.without", "Actions.adds", "Actions.replaces", "Actions.asks_her", "Actions.live", "Actions.wanted", "Actions.supersede", "Actions.drop_unfinished", "Actions.drop", "Actions.jobs_in_view", "Actions.keep", "Actions.names", "Actions.meant", "Actions.tab_names", "Actions.own", "Actions.wish", "Actions.decide", "Actions.repeats", "Actions.echoes", "Actions.names_change", "Actions.to_read", "Actions.picked", "Actions.live_offers", "Actions.booked_in_view", "Actions._numbered", "Actions._booked_words", "Actions.last_songs", "Actions.once_more", "Actions.decisions", "Actions.change_pills", "Actions._work"]
+[director]
+from = "b37d3f1"
+file = "backend/stage/director.py"
+functions = ["known", "says", "_large", "on_screen", "how_it_went", "by_address", "welcome", "locate", "policy", "Session.shape", "Session.snapshot", "Session.air", "Session.looked_at", "Session._pin", "Session.keep_question", "Session.question", "Session.over", "Session.busy", "Session.singing", "Session.watched", "Session.nearby", "Session.outside", "Session.performing", "Session._placed"]
+
+[performance]
+from = "b37d3f1"
+file = "backend/stage/performance.py"
+functions = ["Performance.learn", "Performance.take", "Performance._reword", "Performance._divide", "Performance._parts", "Performance._colours", "Performance._next", "Performance.wish", "Performance.now", "Performance.clock", "Performance._cues", "Performance.away"]
+
+[foresight]
+from = "b37d3f1"
+file = "backend/stage/foresight.py"
+functions = ["sky", "describe", "effect", "_here", "region", "shape", "_said", "Prepared.fits", "Store.world", "Store.worth", "Store._end", "Store.tidy", "Store.answered"]
+
+[cast]
+from = "b37d3f1"
+file = "backend/stage/cast.py"
+functions = ["Receiver.put", "Cast._forget", "Cast._keep", "Cast._take", "Cast._tell_receivers"]

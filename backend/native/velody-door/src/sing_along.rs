@@ -2,7 +2,7 @@ use crate::args::{Answer, Args, Asked, NotAsked, got, value};
 use serde::Serialize;
 use velody_logic::sing_along::{self as sing, Fault, Ground};
 
-fn answer(result: Result<impl Serialize, Fault>) -> Asked {
+pub(crate) fn answer(result: Result<impl Serialize, Fault>) -> Asked {
     match result {
         Err(Fault::Lettering(e)) => crate::song_space::answer(Err::<(), _>(e)),
         Ok(v) => got(v),

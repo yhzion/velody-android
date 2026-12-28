@@ -15,7 +15,7 @@ pub struct Network {
 }
 
 /// The way out that may stand behind `%` is left away.
-fn address(name: &str) -> Option<IpAddr> {
+pub(crate) fn address(name: &str) -> Option<IpAddr> {
     if !name.contains(':') {
         return name.parse::<Ipv4Addr>().ok().map(IpAddr::V4);
     }

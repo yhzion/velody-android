@@ -127,7 +127,7 @@ impl Sample {
     }
 }
 
-fn sum(values: &[Sample]) -> f64 {
+pub(crate) fn sum(values: &[Sample]) -> f64 {
     let mut integers = 0_i128;
     let mut remaining = values.iter().copied();
     let mut high = loop {
