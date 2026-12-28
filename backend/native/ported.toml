@@ -100,6 +100,7 @@ functions = ["_findings", "_shots", "_parts", "_line", "_without", "_stated", "_
 from = "b37d3f1"
 file = "backend/agent_acts.py"
 functions = ["_clean", "_place", "_paper", "_account", "_words", "_tab", "_size", "_is", "_texts", "_files", "_read", "_taken", "question", "_asks", "_ours", "_programs", "freeze_mail", "freeze_telegram", "freeze_command", "freeze_tab_new", "freeze_web", "freeze_choose"]
+outside = ["_attached", "_busy", "_copy", "_entry", "_freeze", "_frozen", "_frozen_copy", "_holds", "_left", "_login_env", "_open_in", "_rename_new", "_same_name", "_sha", "_state", "_sure", "_text", "_within", "do", "do_cal_add", "do_cal_change", "do_cal_delete", "do_command", "do_delete", "do_mac_place", "do_mail", "do_mail_move", "do_move", "do_phone_step", "do_phone_use", "do_place", "do_tab_close", "do_tab_new", "do_tab_say", "do_telegram", "do_web", "freeze", "freeze_cal_add", "freeze_cal_change", "freeze_cal_delete", "freeze_delete", "freeze_mac_place", "freeze_mail_move", "freeze_move", "freeze_phone_step", "freeze_phone_use", "freeze_place", "freeze_tab_close", "freeze_tab_say"]
 
 [song_styles]
 from = "b37d3f1"
@@ -264,7 +265,7 @@ functions = ["search", "span", "_day", "_midnight", "_number"]
 from = "6f30b2c"
 file = "backend/agent_reach.py"
 functions = ["line", "as_his", "in_home", "seen", "_number_in", "_plain", "mac_path", "_word", "Web._key", "Web._known", "Web.check", "Web.little", "Web._name"]
-outside = ["_public", "_get", "Web.__init__", "Web.search", "Web.open"]
+outside = ["_public", "_get", "Web.__init__", "Web.search", "Web.open", "run", "rex", "tabs", "mac"]
 
 [company_read]
 from = "6f30b2c"
@@ -280,6 +281,7 @@ functions = ["gmail", "_who", "_at"]
 from = "6f30b2c"
 file = "backend/mails.py"
 functions = ["account_of", "movable", "_missed"]
+outside = ["note", "seen", "send", "move"]
 
 [microsoft]
 from = "6f30b2c"
@@ -291,11 +293,13 @@ outside = ["Trouble.__init__", "NotSignedIn.__init__", "_Denied.__init__", "_sig
 from = "6f30b2c"
 file = "backend/connectors.py"
 functions = ["_title", "_moment", "_ago"]
+outside = ["_official", "_through_claude", "answer", "_his_yes", "_look", "cards"]
 
 [remote_phone]
 from = "6f30b2c"
 file = "backend/remote_phone.py"
 functions = ["named", "step", "_box", "_words", "_touched", "_field", "_shown", "_lines", "_typed", "_risky", "_near"]
+outside = ["adb", "_shell", "connected", "reach", "screen", "judge", "perform"]
 
 [agent_jobs]
 from = "6f30b2c"
@@ -323,6 +327,7 @@ functions = ["onset", "Teaching.steer"]
 from = "6f30b2c"
 file = "backend/scripture.py"
 functions = ["number", "Passage.name", "passages", "verses", "hymn"]
+outside = ["_bible"]
 
 [pr_refresh]
 from = "6f30b2c"
@@ -481,3 +486,15 @@ from = "b37d3f1"
 file = "backend/stage/common.py"
 functions = []
 outside = ["texture_directory"]
+
+[agent_explain]
+from = "bd18a12"
+file = "backend/agent_explain.py"
+functions = []
+outside = ["explain"]
+
+[agent_secrets]
+from = "bd18a12"
+file = "backend/agent_secrets.py"
+functions = ["_read_out"]
+outside = ["_in_text", "_pdf_text", "_look_through", "_within", "has_secret"]

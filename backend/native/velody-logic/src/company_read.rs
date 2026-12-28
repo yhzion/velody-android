@@ -134,7 +134,7 @@ pub fn refusal(words: &str) -> Raised {
 
 pub const OF_SERVER: &str = "mcp__claude_ai_Microsoft_365__";
 pub const OF_GOOGLE: &str = "mcp__claude_ai_Google_Calendar__";
-const OF_GMAIL: &str = "mcp__claude_ai_Gmail__";
+pub const OF_GMAIL: &str = "mcp__claude_ai_Gmail__";
 
 /// Every tool of the three connectors by name, so that a run has only the one it is for.
 const TOOLS: [(&str, &str); 3] = [

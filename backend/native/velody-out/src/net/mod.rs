@@ -18,6 +18,6 @@ pub use http::{
     Decode, Headers, HttpReq, HttpResp, HttpValue, Method, Multipart, MultipartFile, ReadMode, Redirects, RetryPolicy, http, http_bytes,
 };
 pub use model::{ModelLines, ModelStreamReq, StreamDialect, StreamEvent, model_stream};
-pub use smtp::{Attachment, SmtpReq, smtp_send};
+pub use smtp::{Attachment, SmtpError, SmtpReq, smtp_send};
 pub use stranger::{PiecesMeta, PiecesReq, StrangerMode, StrangerReq, StrangerResp, fetch_pieces, fetch_pieces_file, stranger};
 pub use websocket::{HaruFrame, HaruReq, HaruSession, WsClient, WsMessage, WsReq, haru_open, ws_connect};

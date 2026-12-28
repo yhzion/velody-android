@@ -13,6 +13,8 @@ pub mod memory_views;
 mod npz;
 pub mod recall;
 pub mod rex_observer;
+pub mod scripture;
+pub mod secrets;
 pub mod songs;
 pub mod support_store;
 pub mod tiles;

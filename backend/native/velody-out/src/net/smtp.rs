@@ -11,8 +11,26 @@ use lettre::{
         header::{ContentTransferEncoding, ContentType},
     },
 };
-use std::collections::BTreeMap;
 use tokio::io::{AsyncWriteExt, BufReader};
+
+/// Why a mail did not go: what `smtplib` raises for it, and what happened on the line.
+#[derive(Debug)]
+pub struct SmtpError {
+    pub raised: &'static str,
+    pub why: OutError,
+}
+
+impl std::fmt::Display for SmtpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.raised, self.why)
+    }
+}
+
+impl std::error::Error for SmtpError {}
+
+fn raise(raised: &'static str, why: &str) -> SmtpError {
+    SmtpError { raised, why: OutError::Network(why.to_owned()) }
+}
 
 pub struct Attachment {
     pub name: String,
@@ -76,97 +94,243 @@ fn message(req: &mut SmtpReq) -> Result<Message, OutError> {
     builder.multipart(mime).map_err(|_why| invalid())
 }
 
-struct Smtp {
-    reader: BufReader<IdleIo<Line>>,
+/// What the server says it can do, of its answer to `EHLO`.
+#[derive(Default)]
+struct Features {
+    starttls: bool,
+    size: bool,
+    smtputf8: bool,
+    auth: Option<String>,
+}
+
+impl Features {
+    fn read(lines: &[String]) -> Self {
+        let mut found = Self::default();
+        for line in lines.iter().skip(1) {
+            let more = |auth: &mut Option<String>, said: &str| {
+                let auth = auth.get_or_insert_default();
+                auth.push(' ');
+                auth.push_str(said);
+            };
+            // the old way of naming them
+            if line.get(..5).is_some_and(|head| head.eq_ignore_ascii_case("auth=")) {
+                more(&mut found.auth, line.get(5..).unwrap_or_default());
+                continue;
+            }
+            let end = line.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(line.len());
+            let (word, rest) = line.split_at_checked(end).unwrap_or((line, ""));
+            if !word.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+                continue;
+            }
+            match word.to_ascii_lowercase().as_str() {
+                "starttls" => found.starttls = true,
+                "size" => found.size = true,
+                "smtputf8" => found.smtputf8 = true,
+                "auth" => more(&mut found.auth, rest.trim()),
+                _ => {}
+            }
+        }
+        found
+    }
 }
 
 struct Reply {
-    code: u16,
+    code: i32,
     lines: Vec<String>,
 }
-impl Reply {
-    fn expect(&self, codes: &[u16]) -> Result<(), OutError> {
-        if codes.contains(&self.code) { Ok(()) } else { Err(OutError::Network(format!("SMTP returned {}", self.code))) }
+
+/// Whether `base64.decodebytes` takes this: it passes over what is no digit, and wants the padding of the last group.
+fn decodes(challenge: &[u8]) -> bool {
+    let digits = challenge.iter().filter(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='));
+    let data = digits.clone().take_while(|byte| **byte != b'=').count();
+    let padding = digits.skip(data).count();
+    match data & 3 {
+        0 => true,
+        1 => false,
+        rest => padding >= 4_usize.saturating_sub(rest),
     }
-    fn feature(&self, name: &str) -> Option<impl Iterator<Item = &str>> {
-        self.lines.iter().find_map(|line| {
-            let mut fields = line.split_ascii_whitespace();
-            fields.next().filter(|field| field.eq_ignore_ascii_case(name)).map(|_| fields)
-        })
-    }
+}
+
+/// The line to the server, none once it is closed.
+struct Smtp {
+    line: Option<BufReader<IdleIo<Line>>>,
+}
+
+fn closed() -> SmtpError {
+    raise("SMTPServerDisconnected", "the server closed the line")
 }
 
 impl Smtp {
     fn new(line: Line, budget: Budget) -> Self {
-        Self { reader: BufReader::new(IdleIo::new(line, budget.idle)) }
+        Self { line: Some(BufReader::new(IdleIo::new(line, budget.idle))) }
     }
 
-    async fn write(&mut self, bytes: &[u8]) -> Result<(), OutError> {
-        let line = self.reader.get_mut();
-        line.write_all(bytes).await.map_err(io_error)?;
-        line.flush().await.map_err(io_error)
+    async fn write(&mut self, bytes: &[u8]) -> Result<(), SmtpError> {
+        let line = self.line.as_mut().ok_or_else(closed)?.get_mut();
+        let written = async {
+            line.write_all(bytes).await?;
+            line.flush().await
+        };
+        if let Err(why) = written.await {
+            self.line = None;
+            return Err(SmtpError { raised: "SMTPServerDisconnected", why: io_error(why) });
+        }
+        Ok(())
     }
 
-    async fn reply(&mut self) -> Result<Reply, OutError> {
-        let bad = || OutError::Network("invalid SMTP reply".into());
+    /// A whole answer; its code is that of its last line, -1 when that is no number.
+    async fn reply(&mut self) -> Result<Reply, SmtpError> {
         let mut lines = Vec::new();
-        let mut prior = None;
         for _ in 0..100 {
-            let response = control_line(&mut self.reader, 4096).await?;
-            let line = std::str::from_utf8(&response).map_err(|_why| bad())?.trim_end_matches(['\r', '\n']);
-            let code = line.get(..3).and_then(|s| s.parse::<u16>().ok()).ok_or_else(bad)?;
-            if !(200..=599).contains(&code) || prior.is_some_and(|n| n != code) {
-                return Err(bad());
-            }
-            prior = Some(code);
-            if let Some(text) = line.get(4..) {
-                lines.push(text.to_owned());
-            }
-            match line.as_bytes().get(3) {
-                None | Some(b' ') => return Ok(Reply { code, lines }),
-                Some(b'-') => (),
-                _ => return Err(bad()),
+            let reader = self.line.as_mut().ok_or_else(closed)?;
+            let response = match control_line(reader, 8192).await {
+                Ok(response) => response,
+                Err(why) => {
+                    self.line = None;
+                    return Err(SmtpError { raised: "SMTPServerDisconnected", why });
+                }
+            };
+            let text = String::from_utf8_lossy(response.get(4..).unwrap_or_default());
+            lines.push(text.trim_matches([' ', '\t', '\r', '\n']).to_owned());
+            let code = response.get(..3).and_then(|code| std::str::from_utf8(code).ok()).and_then(|code| code.trim().parse::<i32>().ok());
+            let Some(code) = code else { return Ok(Reply { code: -1, lines }) };
+            if response.get(3) != Some(&b'-') {
+                return Ok(Reply { code, lines });
             }
         }
-        Err(bad())
+        self.line = None;
+        Err(closed())
     }
 
-    async fn command(&mut self, command: &str) -> Result<Reply, OutError> {
+    async fn command(&mut self, command: &str) -> Result<Reply, SmtpError> {
         self.write(command.as_bytes()).await?;
         self.reply().await
     }
 
-    async fn auth(&mut self, ehlo: &Reply, req: &SmtpReq) -> Result<(), OutError> {
-        let error = || OutError::Network("SMTP authentication failed".into());
-        let methods = ehlo.feature("AUTH").ok_or_else(error)?.collect::<Vec<_>>();
-        let user = req.user.expose_secret();
-        let password = req.password.expose_secret();
-        if methods.iter().any(|method| method.eq_ignore_ascii_case("PLAIN")) {
-            let credentials = STANDARD.encode(format!("\0{user}\0{password}"));
-            let mut reply = self.command(&format!("AUTH PLAIN {credentials}\r\n")).await?;
-            if reply.code == 334 {
-                reply = self.command(&format!("{credentials}\r\n")).await?;
-            }
-            if matches!(reply.code, 235 | 503) {
-                return Ok(());
-            }
+    /// `EHLO`, and `HELO` when that is not taken.
+    async fn hello(&mut self) -> Result<Features, SmtpError> {
+        let ehlo = self.command("EHLO [127.0.0.1]\r\n").await?;
+        if (200..=299).contains(&ehlo.code) {
+            return Ok(if ehlo.code == 250 { Features::read(&ehlo.lines) } else { Features::default() });
         }
-        if methods.iter().any(|method| method.eq_ignore_ascii_case("LOGIN")) {
-            let reply = self.command(&format!("AUTH LOGIN {}\r\n", STANDARD.encode(user))).await?;
-            if matches!(reply.code, 235 | 503) {
-                return Ok(());
-            }
-            if reply.code == 334 && matches!(self.command(&format!("{}\r\n", STANDARD.encode(password))).await?.code, 235 | 503) {
-                return Ok(());
-            }
+        let helo = self.command("HELO [127.0.0.1]\r\n").await?;
+        if !(200..=299).contains(&helo.code) {
+            return Err(raise("SMTPHeloError", "the greeting was refused"));
         }
-        Err(error())
+        Ok(Features::default())
     }
 
-    async fn data(&mut self, body: &[u8]) -> Result<(), OutError> {
-        self.command("DATA\r\n").await?.expect(&[354])?;
-        let mut stuffed = Vec::with_capacity(body.len());
-        for line in body.split_inclusive(|byte| *byte == b'\n') {
+    async fn secure(&mut self, host: &str, budget: Budget) -> Result<(), SmtpError> {
+        if !self.hello().await?.starttls {
+            return Err(SmtpError { raised: "SMTPNotSupportedError", why: OutError::Tls("SMTP server does not offer STARTTLS".into()) });
+        }
+        if self.command("STARTTLS\r\n").await?.code != 220 {
+            return Err(raise("SMTPResponseException", "STARTTLS was refused"));
+        }
+        let reader = self.line.take().ok_or_else(closed)?;
+        if !reader.buffer().is_empty() {
+            return Err(SmtpError { raised: "SSLError", why: OutError::Tls("unexpected bytes before STARTTLS".into()) });
+        }
+        let line = connect::tls(reader.into_inner().into_inner(), host, budget).await.map_err(|why| {
+            let raised = if why.to_string().contains("certificate") { "SSLCertVerificationError" } else { "SSLError" };
+            SmtpError { raised, why }
+        })?;
+        *self = Self::new(line, budget);
+        Ok(())
+    }
+
+    /// `AUTH`: the ways of it in the order `smtplib` tries them. `CRAM-MD5`, which it would try first, is not spoken here.
+    async fn auth(&mut self, features: &Features, req: &SmtpReq) -> Result<(), SmtpError> {
+        let Some(advertised) = &features.auth else { return Err(raise("SMTPNotSupportedError", "no SMTP AUTH")) };
+        let user = req.user.expose_secret();
+        let password = req.password.expose_secret();
+        let mut refused = None;
+        for method in ["PLAIN", "LOGIN"].into_iter().filter(|method| advertised.split_ascii_whitespace().any(|one| one == *method)) {
+            if !user.is_ascii() || !password.is_ascii() {
+                return Err(raise("UnicodeEncodeError", "a name or password that is not ASCII"));
+            }
+            let plain = method == "PLAIN";
+            let first = if plain { STANDARD.encode(format!("\0{user}\0{password}")) } else { STANDARD.encode(user) };
+            let mut reply = self.command(&format!("AUTH {method} {first}\r\n")).await?;
+            let mut challenges = 1_u8;
+            while reply.code == 334 {
+                // `auth` reads the challenge before it answers, also where the answer does not hang on it
+                if !decodes(reply.lines.join("\n").as_bytes()) {
+                    return Err(raise("Error", "the server's challenge is no base64"));
+                }
+                challenges = challenges.saturating_add(1);
+                let answer = if plain { first.clone() } else { STANDARD.encode(password) };
+                reply = self.command(&format!("{answer}\r\n")).await?;
+                if challenges > 5 {
+                    return Err(raise("SMTPException", "the server keeps asking"));
+                }
+            }
+            if matches!(reply.code, 235 | 503) {
+                return Ok(());
+            }
+            refused = Some(raise("SMTPAuthenticationError", "SMTP authentication failed"));
+        }
+        Err(refused.unwrap_or_else(|| raise("SMTPException", "no way to authenticate")))
+    }
+
+    /// Forgets the mail that has been begun; a line that is gone by then shows at the next command.
+    async fn reset(&mut self) {
+        if let Err(why) = self.command("RSET\r\n").await {
+            tracing::debug!("RSET: {}", why.raised);
+        }
+    }
+
+    async fn refused(&mut self, code: i32, raised: &'static str) -> SmtpError {
+        if code == 421 {
+            self.line = None;
+        } else {
+            self.reset().await;
+        }
+        raise(raised, &format!("SMTP returned {code}"))
+    }
+
+    /// `send_message` to all of `to_addrs`: those it has not taken, with what it said of each.
+    async fn send(&mut self, features: &Features, req: &mut SmtpReq) -> Result<Vec<(String, u16)>, SmtpError> {
+        let recipients: Vec<String> = req.to.iter().chain(&req.cc).chain(&req.bcc).cloned().collect();
+        let from = req.from.clone();
+        let utf8 = !from.is_ascii() || recipients.iter().any(|one| !one.is_ascii());
+        if utf8 && !features.smtputf8 {
+            return Err(raise("SMTPNotSupportedError", "SMTP server does not offer SMTPUTF8"));
+        }
+        let data = message(req).map_err(|why| SmtpError { raised: "ValueError", why })?.formatted();
+        let mut options = if features.size { format!(" size={}", data.len()) } else { String::new() };
+        if utf8 {
+            options.push_str(" SMTPUTF8 BODY=8BITMIME");
+        }
+        let code = self.command(&format!("MAIL FROM:<{from}>{options}\r\n")).await?.code;
+        if code != 250 {
+            return Err(self.refused(code, "SMTPSenderRefused").await);
+        }
+        let mut refused: Vec<(String, u16)> = Vec::new();
+        for recipient in &recipients {
+            let code = self.command(&format!("RCPT TO:<{recipient}>\r\n")).await?.code;
+            if !matches!(code, 250 | 251) {
+                let said = u16::try_from(code).unwrap_or_default();
+                match refused.iter_mut().find(|(one, _)| one == recipient) {
+                    Some(one) => one.1 = said,
+                    None => refused.push((recipient.clone(), said)),
+                }
+            }
+            if code == 421 {
+                self.line = None;
+                return Err(raise("SMTPRecipientsRefused", "SMTP service unavailable"));
+            }
+        }
+        if refused.len() == recipients.len() {
+            self.reset().await;
+            return Err(raise("SMTPRecipientsRefused", "SMTP refused all recipients"));
+        }
+        let code = self.command("DATA\r\n").await?.code;
+        if code != 354 {
+            return Err(raise("SMTPDataError", &format!("SMTP returned {code}")));
+        }
+        let mut stuffed = Vec::with_capacity(data.len());
+        for line in data.split_inclusive(|byte| *byte == b'\n') {
             if line.starts_with(b".") {
                 stuffed.push(b'.');
             }
@@ -177,57 +341,66 @@ impl Smtp {
         }
         stuffed.extend_from_slice(b".\r\n");
         self.write(&stuffed).await?;
-        self.reply().await?.expect(&[250])
+        let code = self.reply().await?.code;
+        if code != 250 {
+            return Err(self.refused(code, "SMTPDataError").await);
+        }
+        Ok(refused)
+    }
+
+    async fn session(&mut self, req: &mut SmtpReq, budget: Budget) -> Result<Vec<(String, u16)>, SmtpError> {
+        let host = req.host.clone();
+        self.secure(&host, budget).await?;
+        let features = self.hello().await?;
+        self.auth(&features, req).await?;
+        self.send(&features, req).await
     }
 }
 
-pub async fn smtp_send(mut req: SmtpReq) -> Result<BTreeMap<String, u16>, OutError> {
-    if req.user.expose_secret().contains('\0') || req.password.expose_secret().contains('\0') {
-        return Err(invalid());
-    }
-    let mail = message(&mut req)?;
-    let budget = Budget::new(req.timeout_s, None)?;
-    let line = connect::tcp(&req.host, req.port, Guard::Off, budget).await?;
-    let mut smtp = Smtp::new(Box::new(line), budget);
-    smtp.reply().await?.expect(&[220])?;
-    let ehlo = smtp.command("EHLO [127.0.0.1]\r\n").await?;
-    ehlo.expect(&[250])?;
-    if ehlo.feature("STARTTLS").is_none() {
-        return Err(OutError::Tls("SMTP server does not offer STARTTLS".into()));
-    }
-    smtp.command("STARTTLS\r\n").await?.expect(&[220])?;
-    if !smtp.reader.buffer().is_empty() {
-        return Err(OutError::Tls("unexpected bytes before STARTTLS".into()));
-    }
-    let line = connect::tls(smtp.reader.into_inner().into_inner(), &req.host, budget).await?;
-    let mut smtp = Smtp::new(line, budget);
-    let ehlo = smtp.command("EHLO [127.0.0.1]\r\n").await?;
-    ehlo.expect(&[250])?;
-    smtp.auth(&ehlo, &req).await?;
-    let envelope = mail.envelope();
-    let from = envelope.from().ok_or_else(invalid)?;
-    let utf8 = !from.to_string().is_ascii() || envelope.to().iter().any(|addr| !addr.to_string().is_ascii());
-    if utf8 && ehlo.feature("SMTPUTF8").is_none() {
-        return Err(OutError::Network("SMTP server does not offer SMTPUTF8".into()));
-    }
-    let options = if utf8 { " SMTPUTF8 BODY=8BITMIME" } else { "" };
-    smtp.command(&format!("MAIL FROM:<{from}>{options}\r\n")).await?.expect(&[250])?;
-    let mut refused = BTreeMap::new();
-    let mut accepted = false;
-    for recipient in envelope.to() {
-        let code = smtp.command(&format!("RCPT TO:<{recipient}>\r\n")).await?.code;
-        if matches!(code, 250 | 251) {
-            accepted = true;
-        } else if code == 421 {
-            return Err(OutError::Network("SMTP service unavailable".into()));
-        } else {
-            refused.insert(recipient.to_string(), code);
+fn unreached(why: OutError) -> SmtpError {
+    let said = why.to_string();
+    let raised = match &why {
+        OutError::Timeout(_) => "TimeoutError",
+        OutError::Incomplete(_) => "ConnectionResetError",
+        OutError::HttpStatus { .. }
+        | OutError::Refused(_)
+        | OutError::ModelRefused { .. }
+        | OutError::Declined(_)
+        | OutError::CutShort(_)
+        | OutError::HaruError { .. }
+        | OutError::Forbidden(_)
+        | OutError::TooLarge(_)
+        | OutError::Tls(_)
+        | OutError::Decode(_)
+        | OutError::Network(_) => {
+            if said.contains("name lookup failed") {
+                "gaierror"
+            } else if said.contains("connection refused") {
+                "ConnectionRefusedError"
+            } else {
+                "OSError"
+            }
         }
+    };
+    SmtpError { raised, why }
+}
+
+/// One mail over one line, as `smtplib` sends it with `starttls`, `login` and `send_message`: the addresses it has not taken,
+/// in the order they were given.
+pub async fn smtp_send(mut req: SmtpReq) -> Result<Vec<(String, u16)>, SmtpError> {
+    let budget = Budget::new(req.timeout_s, None).map_err(unreached)?;
+    let line = connect::tcp(&req.host, req.port, Guard::Off, budget).await.map_err(unreached)?;
+    let mut smtp = Smtp::new(Box::new(line), budget);
+    if smtp.reply().await?.code != 220 {
+        return Err(raise("SMTPConnectError", "the server did not greet"));
     }
-    if !accepted {
-        return Err(OutError::Network("SMTP refused all recipients".into()));
+    let sent = smtp.session(&mut req, budget).await;
+    // as leaving Python's `with` does, whatever happened
+    if smtp.line.is_some()
+        && let Ok(quit) = smtp.command("QUIT\r\n").await
+        && quit.code != 221
+    {
+        return Err(raise("SMTPResponseException", "QUIT was refused"));
     }
-    smtp.data(&mail.formatted()).await?;
-    smtp.command("QUIT\r\n").await?.expect(&[221])?;
-    Ok(refused)
+    sent
 }

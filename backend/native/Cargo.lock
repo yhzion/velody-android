@@ -1905,6 +1905,7 @@ name = "velody-logic"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "encoding_rs",
  "fancy-regex",
  "form_urlencoded",
  "hmac",
@@ -1948,10 +1949,12 @@ dependencies = [
  "hyper",
  "hyper-util",
  "idna",
+ "jiff",
  "lettre",
  "libc",
  "log",
  "percent-encoding",
+ "roxmltree",
  "rustix",
  "rustls",
  "rustls-native-certs",
@@ -1963,6 +1966,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "tokio-util",
+ "toml",
  "tracing",
  "url",
  "velody-logic",
@@ -2035,8 +2039,11 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
  "tracing",
  "velody-logic",
+ "velody-out",
  "velody-pil",
 ]
 

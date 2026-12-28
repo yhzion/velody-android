@@ -820,7 +820,7 @@ class ActsTest(BoxCase):
     def test_a_link_in_the_box_leads_nowhere(self):
         (self.box["work"] / "l").symlink_to(self.home / ".ssh/id_ed25519")
         (self.box["work"] / "d").symlink_to(self.home / ".ssh")
-        for source in ("/work/l", "/work/d/id_ed25519", "/work/../home/.ssh/id_ed25519", str(self.home / ".ssh/id_ed25519")):
+        for source in ("/work/l", "/work/d/id_ed25519", "/work/../home/.ssh/id_ed25519", str(self.home / ".ssh/id_ed25519"), f"/{self.home / '.ssh/id_ed25519'}"):
             with self.assertRaises(Refused, msg=source):
                 self.freeze("place", files=[{"from": source, "to": "~/Documents/x.txt"}])
 

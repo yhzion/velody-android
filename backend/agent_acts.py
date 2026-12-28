@@ -112,7 +112,7 @@ def _open_in(box: dict[str, Path], path) -> int:
     """A regular file of the box, by the path it has there; no link on the way is followed, whatever the job does meanwhile."""
     parts = Path(str(path)).parts
     top, rest = (parts[1], parts[2:]) if parts and parts[0] == "/" and len(parts) > 2 else ("work", parts)
-    if top not in box or not rest or ".." in rest:
+    if top not in box or not rest or ".." in rest or rest[0].startswith("/"):  # `//etc/x` is a root of its own, and would be opened from there
         raise Refused(f"/work나 /in 안의 파일이어야 한다: {path}")
     at = os.open(box[top], os.O_RDONLY | os.O_DIRECTORY)
     try:

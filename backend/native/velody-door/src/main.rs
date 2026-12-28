@@ -16,6 +16,7 @@ mod agent_acts;
 mod agent_box;
 mod agent_jobs;
 mod agent_reach;
+mod agent_secrets;
 mod answer;
 mod args;
 #[allow(dead_code, reason = "the arrays of a case, shared with the parts of the other modules of numbers")]
@@ -132,6 +133,7 @@ fn answer(case: &Value) -> Answer {
         Some(("growth", name)) => asked(growth::call(name, &Args::from_line(case))),
         Some(("haru_realtime", name)) => asked(haru_realtime::call(name, &Args::from_line(case))),
         Some(("mails", name)) => asked(mails::call(name, &Args::from_line(case))),
+        Some(("agent_secrets", name)) => asked(agent_secrets::call(name, &Args::from_line(case))),
         Some(("means", name)) => asked(means::call(name, &Args::from_line(case))),
         Some(("microsoft", name)) => asked(microsoft::call(name, &Args::from_line(case))),
         Some(("model_scout", name)) => asked(model_scout::call(name, &Args::from_line(case))),

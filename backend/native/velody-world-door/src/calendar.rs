@@ -108,7 +108,7 @@ impl Case {
 fn said(error: &Error) -> Value {
     match error {
         Error::Microsoft(why) => microsoft::said(why),
-        Error::Unread(words) => json!({"raises": "Unread", "text": words}),
+        Error::Unread(words) | Error::Undone(words) => json!({"raises": "Unread", "text": words}),
         Error::Refused(words) => json!({"raises": "Refused", "text": words}),
         Error::Failed(_) => json!({"raises": "failed"}),
     }

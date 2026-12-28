@@ -53,7 +53,7 @@ pub enum ModelError {
 
 impl ModelError {
     /// Whether this is what Python's `except (OSError, ValueError)` takes: an answer that stopped short is neither.
-    fn is_caught(&self) -> bool {
+    pub(crate) fn is_caught(&self) -> bool {
         !matches!(self, ModelError::Call(error) if error.body_cut())
     }
 }

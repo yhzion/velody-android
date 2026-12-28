@@ -21,6 +21,9 @@ pub enum Error {
     /// The connector of his Claude account, or the published address: words for the mind, holding nothing of what has come and no
     /// address.
     Unread(String),
+    /// What `Connector::ask` gives for a tool that changes something, when it is known to have changed nothing: refused before
+    /// anything was asked, or the connector is gone, signed out or spent. Every other `Unread` of such a tool leaves it open.
+    Undone(String),
     /// What the agent wrote cannot be put into a calendar; the words are for it.
     Refused(String),
     /// What the Python only fell over.
@@ -33,7 +36,7 @@ impl Error {
         match self {
             Self::Microsoft(microsoft::Error::Failed(_)) | Self::Refused(_) | Self::Failed(_) => None,
             Self::Microsoft(why) => Some(why.to_string()),
-            Self::Unread(why) => Some(why.clone()),
+            Self::Unread(why) | Self::Undone(why) => Some(why.clone()),
         }
     }
 }
@@ -42,7 +45,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Microsoft(why) => why.fmt(f),
-            Self::Unread(words) | Self::Refused(words) => f.write_str(words),
+            Self::Unread(words) | Self::Undone(words) | Self::Refused(words) => f.write_str(words),
             Self::Failed(why) => f.write_str(why),
         }
     }

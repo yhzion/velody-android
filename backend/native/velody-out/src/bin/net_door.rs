@@ -381,8 +381,9 @@ async fn smtp_call(a: Args<'_>) -> DoorResult<Value> {
         attachments,
         timeout_s: a.time("timeout_s", 60.0)?,
     })
-    .await?;
-    Ok(json!({"refused":result}))
+    .await
+    .map_err(|e| e.why)?;
+    Ok(json!({"refused":result.into_iter().collect::<std::collections::BTreeMap<_, _>>()}))
 }
 
 async fn call(line: Value) -> DoorResult<Value> {

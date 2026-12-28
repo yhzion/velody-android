@@ -9,7 +9,10 @@ description = "What the gateway and the stage keep in SQLite, as Python keeps it
 brotli-decompressor = "=6.4.2" # the typefaces of the stage are WOFF2
 flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
 read-fonts = "=0.47.0" # their tables: cmap, glyf, gvar, HVAR, CFF
+tempfile = "3"
+tokio = { version = "=1.55.0", default-features = false, features = ["rt"] }
 velody-logic = { path = "../velody-logic", features = ["line"] } # `sys`: the one durable write of a file
+velody-out = { path = "../velody-out" }
 velody-pil = { path = "../velody-pil" }
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 rustix = { version = "=1.1.7", features = ["fs"] }

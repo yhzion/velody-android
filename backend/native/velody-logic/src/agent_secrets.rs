@@ -1,0 +1,217 @@
+//! What tells that a writing holds a password, a key or a token, from `backend/agent_secrets.py`. What is packed in a file is taken
+//! out by `velody_store::secrets`; here is what is looked for in the bytes of one writing.
+
+use crate::py::{
+    re::{Flags, Re, ReError},
+    text,
+};
+use std::borrow::Cow;
+use std::io::{self, Read};
+use std::sync::LazyLock;
+
+const PIECE: usize = 1 << 20;
+const TAIL: usize = 4096;
+
+/// Words that stand before a password in Korean.
+const WORDS: &str = "비밀번호|비번|암호|패스워드";
+
+/// A pattern of the Python's `bytes`: every byte is one character, so that the Korean words are their bytes, and only ASCII
+/// letters have two cases.
+fn pattern(written: &str) -> Result<Re, ReError> {
+    let bytes: String = written.bytes().map(char::from).collect();
+    Re::new(&bytes, Flags::ASCII)
+}
+
+struct Sign {
+    /// One of which stands in every such secret; looked for first, in lower case: that is fast.
+    signs: &'static [&'static str],
+    secret: Result<Re, ReError>,
+}
+
+static TEXTS: LazyLock<[Sign; 7]> = LazyLock::new(|| {
+    let column = format!(
+        r#"(?im:(?:^|[,;|\t])[ "]*(?:(?-i:{WORDS})|password|passwd|pwd?)[ "]*(?:[,;|\t][^\n]*)?\r?\n[^\n]*[,;|\t][^\n]*[0-9A-Za-z])"#
+    );
+    let written = [
+        (&["private key"][..], r"-----BEGIN [A-Z ]*PRIVATE KEY".to_owned()),
+        (
+            &["sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "akia", "xox", "ya29.", "aiza"][..],
+            r"\bsk-[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bAKIA[0-9A-Z]{16}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bya29\.[\w-]{20,}|\bAIza[\w-]{30,}".to_owned(),
+        ),
+        (&[":aa"][..], r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{33}".to_owned()), // a bot of Telegram
+        (&["eyj", "bearer"][..], r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ|\b[Bb]earer\s+[A-Za-z0-9._~+/-]{16,}".to_owned()),
+        (&["://"][..], r"\b[a-z][a-z0-9+.-]{1,20}://[!-.0-9;-?A-~]{0,60}:[!-.0-?A-~]{1,100}@[A-Za-z0-9]".to_owned()), // a password in an address
+        (
+            &["password", "passwd", "api_key", "api-key", "apikey", "secret", "token"][..],
+            concat!(
+                r#"(?i:password|passwd|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)["']?\s*[:=]\s*["']?[^\s"']{6,}"#,
+                r#"|(?i:token|secret)["']?\s*[:=]\s*["']?(?=[A-Za-z_./+-]*[0-9])[A-Za-z0-9_./+-]{8,}"#
+            )
+            .to_owned(),
+        ),
+        (
+            &["비밀번호", "비번", "암호", "패스워드", "password", "passwd", "pw"][..],
+            [
+                format!(r"(?:{WORDS})\s*[:=]\s*[!-~]{{4,}}"),
+                // With a weaker sign, or none, what follows has to look like a password: a letter and a digit.
+                format!(
+                    r#"(?:{WORDS}|(?<![A-Za-z])(?i:password|passwd|pwd?)(?![A-Za-z]))(?:은|는|이|가)?["']?[\s,;|:=]{{1,8}}["']?(?=[^\s,"'{{}}|()]*[0-9])(?=[^\s,"'{{}}|()]*[A-Za-z])[^\s,"'{{}}|()]{{6,}}"#
+                ),
+                column, // A column of them.
+            ]
+            .join("|"),
+        ),
+    ];
+    written.map(|(signs, written)| Sign { signs, secret: pattern(&written) })
+});
+
+fn holds(look: &[u8], signs: &[Sign]) -> io::Result<bool> {
+    let low = look.to_ascii_lowercase();
+    let mut latin = None;
+    for sign in signs {
+        if !sign.signs.iter().any(|word| low.windows(word.len()).any(|at| at == word.as_bytes())) {
+            continue;
+        }
+        let secret = sign.secret.as_ref().map_err(|why| io::Error::other(why.to_string()))?;
+        let text = latin.get_or_insert_with(|| look.iter().copied().map(char::from).collect::<String>());
+        if secret.search(text).map_err(|why| io::Error::other(why.to_string()))?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The writing of a part of an Office document: the runs of a paragraph joined, a line for each paragraph and each cell.
+pub fn read_out(part: &str) -> Result<String, ReError> {
+    static BREAK: LazyLock<Result<Re, ReError>> =
+        LazyLock::new(|| Re::new(r"</(?:w:p|a:p|w:tc|si|is|row|text:p|hp:p)>|<(?:w:tab|w:br|a:br)\b[^>]*>", Flags::EMPTY));
+    static TAG: LazyLock<Result<Re, ReError>> = LazyLock::new(|| Re::new(r"<[^>]*>", Flags::EMPTY));
+    let broken = BREAK.as_ref().map_err(Clone::clone)?.sub("\n", part)?;
+    Ok(text::html_unescape(&TAG.as_ref().map_err(Clone::clone)?.sub("", &broken)?))
+}
+
+#[derive(Clone, Copy)]
+enum Wide {
+    Little,
+    Big,
+}
+
+/// `decode(utf16, errors)`: a half of a pair that stands alone is left out, or with `replaced` marked; so is an odd last byte.
+fn utf16(bytes: &[u8], wide: Wide, replaced: bool) -> String {
+    let units = bytes.as_chunks::<2>().0.iter().map(|pair| match wide {
+        Wide::Little => u16::from_le_bytes(*pair),
+        Wide::Big => u16::from_be_bytes(*pair),
+    });
+    let mut said = String::with_capacity(bytes.len() >> 1);
+    for unit in char::decode_utf16(units) {
+        match unit {
+            Ok(c) => said.push(c),
+            Err(_) if replaced => said.push('\u{fffd}'),
+            Err(_) => {}
+        }
+    }
+    if replaced && !bytes.len().is_multiple_of(2) {
+        said.push('\u{fffd}');
+    }
+    said
+}
+
+/// `decode("cp949", "ignore")`: what is no pair of it loses its first byte alone.
+fn cp949(mut bytes: &[u8]) -> String {
+    let mut said = String::with_capacity(bytes.len());
+    while let Some((&first, rest)) = bytes.split_first() {
+        if first.is_ascii() {
+            said.push(char::from(first));
+            bytes = rest;
+            continue;
+        }
+        let pair = bytes.get(..2).and_then(|pair| encoding_rs::EUC_KR.decode_without_bom_handling_and_without_replacement(pair));
+        match pair {
+            Some(pair) if pair.chars().count() == 1 => {
+                said.push_str(&pair);
+                bytes = bytes.get(2..).unwrap_or_default();
+            }
+            _ => bytes = rest,
+        }
+    }
+    said
+}
+
+/// `decode("utf-8", "ignore")`
+fn utf8_ignore(bytes: &[u8]) -> Cow<'_, str> {
+    match std::str::from_utf8(bytes) {
+        Ok(said) => Cow::Borrowed(said),
+        Err(_) => Cow::Owned(bytes.utf8_chunks().map(|chunk| chunk.valid()).collect()),
+    }
+}
+
+/// Korean in UTF-16 without the mark that says so.
+fn unmarked(piece: &[u8]) -> bool {
+    if !piece.contains(&0) {
+        return false;
+    }
+    let start = utf16(piece.get(..TAIL).unwrap_or(piece), Wide::Little, true);
+    let (mut plain, mut all) = (0_usize, 0_usize);
+    for c in start.chars() {
+        all = all.saturating_add(1);
+        let ascii = c.is_ascii() && (matches!(c, ' '..='~') || matches!(c, '\t'..='\r' | '\x1c'..='\x1f'));
+        plain = plain.saturating_add(usize::from(ascii || matches!(c, '가'..='힣')));
+    }
+    // more than nine in ten
+    plain.saturating_mul(10) > all.saturating_mul(9)
+}
+
+/// Fills `piece` as far as the source gives.
+fn fill(source: &mut impl Read, piece: &mut Vec<u8>) -> io::Result<usize> {
+    let before = piece.len();
+    source.take(PIECE as u64).read_to_end(piece)?;
+    Ok(piece.len().saturating_sub(before))
+}
+
+/// Whether there is a secret in what `source` reads, wherever it stands and in whatever writing. `sealed`: nothing is written
+/// after its head; `office`: the runs of an Office document are joined first.
+pub fn in_text(source: &mut impl Read, sealed: bool, office: bool) -> io::Result<bool> {
+    let mut piece = Vec::new();
+    let mut wide = None;
+    loop {
+        let read = fill(source, &mut piece)?;
+        if read == 0 {
+            return Ok(false);
+        }
+        // The first piece says how the whole is written.
+        let wide = *wide.get_or_insert_with(|| match piece.get(..2) {
+            Some(b"\xff\xfe") => Some(Wide::Little),
+            Some(b"\xfe\xff") => Some(Wide::Big),
+            _ => unmarked(&piece).then_some(Wide::Little),
+        });
+        let mut looks: Vec<Cow<'_, [u8]>> = vec![Cow::Borrowed(&piece)];
+        let nuls = piece.iter().filter(|byte| **byte == 0).count();
+        if nuls > piece.len() >> 2 {
+            looks.push(Cow::Owned(piece.iter().copied().filter(|byte| *byte != 0).collect()));
+        }
+        if let Some(wide) = wide {
+            looks.push(Cow::Owned(utf16(&piece, wide, false).into_bytes()));
+        } else if nuls == 0 && !piece.is_ascii() {
+            // its ends may stand in the middle of a sign
+            let inner = if piece.len() > TAIL { piece.get(4..piece.len().saturating_sub(4)).unwrap_or_default() } else { &piece };
+            if std::str::from_utf8(inner).is_err() {
+                looks.push(Cow::Owned(cp949(&piece).into_bytes()));
+            }
+        }
+        if office {
+            looks.push(Cow::Owned(read_out(&utf8_ignore(&piece)).map_err(|why| io::Error::other(why.to_string()))?.into_bytes()));
+        }
+        for look in &looks {
+            // The last of them would find its words by chance in what is no writing.
+            let signs = if look.contains(&0) { TEXTS.get(..6).unwrap_or_default() } else { &TEXTS[..] };
+            if holds(look, signs)? {
+                return Ok(true);
+            }
+        }
+        if sealed {
+            return Ok(false);
+        }
+        drop(looks);
+        piece.drain(..piece.len().saturating_sub(TAIL));
+    }
+}

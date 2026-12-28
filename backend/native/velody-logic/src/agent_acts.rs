@@ -1,4 +1,4 @@
-//! Validation and consent wording for frozen proposals. This module does not perform proposed acts.
+//! Validation and consent wording for frozen proposals, and the words of what came of them. `velody_out::acts` performs them.
 use crate::{
     agent_reach::{in_home, line, secret_name, unseen},
     consent::_syllable,
@@ -1132,4 +1132,98 @@ pub fn choose(given: &Map<String, Value>) -> Result<Choice, Error> {
         return Err(refuse("options에 같은 것이 두 번 있다"));
     }
     Ok(Choice { question: cleaned(given, "question", "물음", 200)?, options })
+}
+
+/// His folders, where things may be moved and thrown away.
+pub const FOLDERS: [&str; 6] = ["Documents", "Downloads", "Desktop", "Pictures", "Music", "Videos"];
+/// New papers in here need no button.
+pub const OURS: &str = "Documents/벨로디";
+/// How many files one proposal places or renames, and how many it moves.
+pub const FILES: usize = 40;
+pub const MOVES: usize = 500;
+/// Characters of a text file that he reads before he presses.
+pub const SCRIPT: usize = 8000;
+/// What the proposals of one job may hold in all, and what goes with a mail, a Telegram message and to the Mac.
+pub const JOB_BYTES: u64 = 1 << 30;
+pub const MAIL_FILES: u64 = 20 << 20;
+pub const TELEGRAM_FILES: u64 = 45 << 20;
+pub const MAC_FILES: u64 = 1 << 30;
+
+/// How a paper that is no plain text begins. Anything else under such a name is text, or nothing that he should be told is a paper.
+pub fn is_document(name: &str, head: &[u8]) -> bool {
+    let file = file_name(name);
+    let suffix = file.trim_start_matches('.').rsplit_once('.').map(|(_, after)| text::lower(after));
+    let begins: &[&[u8]] = match suffix.as_deref() {
+        Some("pdf") => &[b"%PDF-"],
+        Some("png") => &[b"\x89PNG"],
+        Some("jpg" | "jpeg") => &[b"\xff\xd8\xff"],
+        Some("gif") => &[b"GIF8"],
+        Some("webp" | "wav") => &[b"RIFF"],
+        Some("mp3") => &[b"ID3", b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"],
+        Some("xlsx" | "docx" | "pptx" | "zip") => &[b"PK\x03\x04", b"PK\x05\x06"],
+        Some("mp4" | "m4a") => &[b"\0\0\0"],
+        _ => &[],
+    };
+    paper(name) && begins.iter().any(|one| head.starts_with(one))
+}
+
+/// All that stands in a text file, to the last sign, as he reads it: refused when he could not.
+pub fn checked_text(name: &str, raw: &[u8]) -> Result<String, Error> {
+    let raw = std::str::from_utf8(raw)
+        .map_err(|_why| refuse(format!("{name}: 보스가 읽을 수 있는 글이 아니고, 이름과 같은 종류의 문서도 아니다")))?;
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw).replace("\r\n", "\n");
+    let limit = i64::try_from(SCRIPT).unwrap_or(i64::MAX);
+    let shown = clean(&raw, name, limit, true, true)?;
+    if shown != raw.strip_suffix('\n').unwrap_or(&raw) {
+        return Err(refuse(format!("{name}: 앞이나 뒤에 빈칸이나 빈 줄이 붙어 있다")));
+    }
+    Ok(shown.to_owned())
+}
+
+/// What is said of an act that did less than it was asked to, or of which nobody knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Short {
+    Partly,
+    NotDone,
+    Unsure,
+}
+
+impl Short {
+    /// As `agent_jobs.settle` keeps it.
+    pub fn note(self) -> &'static str {
+        match self {
+            Self::Partly => "partly",
+            Self::NotDone => "not done",
+            Self::Unsure => "unsure",
+        }
+    }
+}
+
+/// It was sent off, and no answer says whether it was done.
+pub const NOBODY_KNOWS: &str =
+    "실패했다는 답이 왔거나 답이 오지 않았다. 됐는지 확인하지 못했다. 다시 하지 말고, 보스에게 직접 확인해 달라고 한다";
+
+/// What is said of `count` mails moved to `to`, of which `missed` were not.
+pub fn mail_moved(count: usize, missed: i64, to: crate::mails::Folder) -> (String, Option<Short>) {
+    use crate::mails::Folder;
+    let folder = match to {
+        Folder::Trash => "휴지통",
+        Folder::Archive => "보관함",
+        Folder::Spam => "스팸함",
+    };
+    let moved = i64::try_from(count).unwrap_or(i64::MAX).saturating_sub(missed);
+    let said = format!("메일 {moved}통을 {folder}으로 옮겼다");
+    if missed == 0 {
+        return (said, None);
+    }
+    (format!("{said}. {missed}통은 옮기지 못했다"), Some(if moved == 0 { Short::NotDone } else { Short::Partly }))
+}
+
+/// What came of a line in a shell: a command that failed may have done part of what it does.
+pub fn command_ended(code: i32, out: &[u8]) -> (String, Option<Short>) {
+    let said = String::from_utf8_lossy(out);
+    let said = text::strip(&said);
+    let skipped = text::len_chars(said).saturating_sub(6000);
+    let last: String = said.chars().skip(skipped).collect();
+    (format!("끝났다(코드 {code}). {last}"), (code != 0).then_some(Short::Unsure))
 }
