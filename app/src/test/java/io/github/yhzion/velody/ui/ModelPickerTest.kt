@@ -61,6 +61,7 @@ class ModelPickerTest {
         assertEquals(listOf(free), find("프리"))
         assertEquals(listOf(uncensored), find("무검열"))
         assertEquals(listOf(glimmer), find("이 워크스테이션"))
+        assertEquals(listOf(glimmer), find("이워크스테이션"))
         assertEquals(listOf(bunker), find("데이터메이커"))
     }
 

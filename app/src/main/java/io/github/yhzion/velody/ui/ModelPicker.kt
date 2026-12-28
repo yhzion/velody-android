@@ -122,7 +122,7 @@ private val READINGS = mapOf(
     "ergo" to "에르고", "step" to "스텝", "iceman" to "아이스맨", "flash" to "플래시 플래쉬", "pro" to "프로",
     "max" to "맥스", "plus" to "플러스", "turbo" to "터보", "lite" to "라이트", "fast" to "패스트", "super" to "슈퍼",
     "glimmer" to "글리머", "free" to "무료 프리", "uncensored" to "무검열",
-    "workstation" to "워크스테이션", "datamaker" to "데이터메이커", "fold" to "폴드",
+    "this" to "이", "workstation" to "워크스테이션", "datamaker" to "데이터메이커", "fold" to "폴드",
     "opencode" to "오픈코드", "go" to "고", "console" to "콘솔", "hydra" to "하이드라", "coral" to "코랄", "bricks" to "브릭스",
 )
 private val WORD = Regex("[a-z]+|[0-9]+|[가-힣]+")

@@ -115,6 +115,7 @@ class ModelChoiceTest(unittest.TestCase):
             "opencode-go/kimi-k3.1-pro": "Kimi K3.1 Pro",
         }.items():
             self.assertEqual(model_choice.readable(id), name)
+        self.assertNotRegex(" ".join(model_choice.PROVIDERS.values()), "[가-힣]")
 
     def test_a_choice_is_kept_per_role(self):
         chosen = {"mind": "zai/glm-5.4", "screen": "zai/glm-5", "song": "anthropic/claude-opus-5-6", "dance": "zai/glm-5", "lyrics": "anthropic/claude-opus-5-6"}
