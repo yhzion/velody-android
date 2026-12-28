@@ -793,6 +793,12 @@ class VoiceControllerTest {
                 idle()
             }
         }
+
+        /** Without an end, as a microphone gives it: a conversation opens two recorders, and here they share one source. */
+        fun goOn(name: String) {
+            val level = phrases.getValue(name)
+            DuplexAudio.debugCapture = { Thread.sleep(5); ShortArray(2400) { level } }
+        }
     }
 
     private fun standbyTrial(test: (WakeReplay) -> Unit) {
@@ -833,7 +839,7 @@ class VoiceControllerTest {
         assertEquals(0, link.loud + link.silent)
         assertEquals(WakeState.TALKING, controller.ui.value.wake)
         assertEquals("continuous" to "orb_unmute", lastMode())
-        replay.play("other")
+        replay.goOn("other")
         waitFor("a fresh utterance crosses the link") { link.loud > 0 }
         answered()
         context.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF))
@@ -1235,7 +1241,7 @@ class VoiceControllerTest {
             idle()
             hooks.onEvent(ServerEvent.ModeChanged(Mode.CONTINUOUS, "wake"))
             assertEquals(Mode.TAP, controller.ui.value.mode)
-            repeat(5) { replay.input.add(ShortArray(2400) { 5_000 }) }
+            replay.goOn("call")
             repeat(4) { hooks.onAudio(ByteArray(6400) { 20 }) }
             waitFor("the report plays and only silence goes back") { played.get() > 0 && link.silent > 0 }
             assertEquals(0, link.loud)
