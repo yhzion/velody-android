@@ -1,6 +1,7 @@
 # Guards
 
-What has gone wrong in Velody once is written down here, with what stops it from going wrong again. CI asks all of it for every pull request.
+What has gone wrong in Velody once is written down here, with what stops it from going wrong again. CI asks all guards for every pull request, and puts the failures back when guards, tests or, for the
+Rust half, the crates have changed.
 
     python3 guards/run.py              what can be seen without running her: rules, ruff, types, scripts, ledger, release (15 s)
     python3 guards/ledger.py --table   what kinds of failures there were, and what stands before them
@@ -23,10 +24,20 @@ replant is stale, say how the failure would look today; when it cannot happen an
 ## What has moved to Rust
 
 Put the Rust `guards` and `replant` under `[incident.rust]` beside the Python ones. While both files are there, CI asks both halves; when the Python file goes, the Rust half carries the entry.
+Give a historical entry its `id` and `kind` from `rust-faults.toml`; use `rust-later-...` for a new failure. The replant changes product code only: put back the old fault, not a new way to turn the guard red.
+An E-number counts only when the complete old code no longer compiles.
 Name a denied `clippy:<lint>` or `rustc:<lint>`, a compiler error like `rustc:E0308`, an exact `cargo:<crate>::<module>::<test>`, or `check:rust`.
 For a test in `tests/`, put the target before the name: `cargo:velody-queue::running_jobs::a_name`.
+A compiler error or lint stands alone: the build stops there. For `cargo:` and `check:rust`, give a `marker` in the Rust half; several Cargo guards share it.
+A test earns credit only for a bare `assert!` (the marker is its expression), or for `assert_eq!`, `assert_ne!`, `assert!` or `panic!` with a message in the test (the marker is that message). Anything else earns nothing.
 `python3 guards/prove.py --rust [words]` keeps the Cargo build in each copy, with only loopback in its network namespace. Install `unshare` and `ip` and give Cargo the locked dependencies beforehand; the copies never fetch them.
 `--rust --wide` asks only denied lints, `check:rust`, and tests in `guard_*` files or modules; a build that breaks does not count as a failed test.
+Runs with words or `--wide` are for diagnosis: when they do not fail, they exit 2, not 0. A run fails when an entry that names a guard and a replant was not caught. A clean test that fails once has to pass twice
+before it counts as the starting point, and it has to pass again right after every red: a slow machine earns nothing.
+
+The faults that were found while the backend moved to Rust stay a fixed list of 126 (`rust-faults.toml`), even when a guard goes away; at least 114 of them have to be stopped. Some broke a rule that lives in Python now
+(the contract checker): their entry says under `[incident.rust]` why no Rust guard can see them, and has Python guards and a replant for the place where the rule is. `prove.py --moved --report PYTHON.json` puts these back;
+there only a failed assertion of the named test counts. `prove.py --rust --report RUST.json` does the others, and `prove.py --judge RUST.json PYTHON.json` counts both for this revision and shows them apart.
 `ledger.py --table` counts the Rust half separately. Once there are ten Rust entries, nine out of ten must have a Rust guard too.
 
 ## Where a rule has to be broken

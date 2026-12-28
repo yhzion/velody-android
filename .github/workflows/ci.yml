@@ -178,15 +178,43 @@ jobs:
           tools/native/build.sh
           python3 guards/prove.py
 
+  # The 126 faults that were found while the backend moved to Rust: at least 114 of them have to be stopped when they are really put back.
+  prove-rust:
+    needs: guards
+    runs-on: [self-hosted, linux, x64, velody]
+    timeout-minutes: 60  # the proof ends itself after 40, so that its verdict is still written
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Add Cargo to PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       - name: Put the Rust failures back (offline, with no live services)
-        if: ${{ !cancelled() }}
         shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && git cat-file -e "$BASE^{commit}" 2>/dev/null && git diff --quiet "$BASE" HEAD -- guards backend/queue backend/native backend/contracts/checker; then
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && git cat-file -e "$BASE^{commit}" 2>/dev/null && git diff --quiet "$BASE" HEAD -- guards backend/queue backend/native backend/contracts backend/velody_native.py backend/tests .github/workflows/ci.yml; then
             echo "No Rust guard or crate has changed."
             exit 0
           fi
-          python3 -B guards/prove.py --rust
+          for workspace in backend/queue backend/native backend/contracts/checker; do
+            cargo fetch --locked --manifest-path "$workspace/Cargo.toml"  # the proof itself has no network
+          done
+          tools/native/build.sh
+          report_dir=$(mktemp -d "$RUNNER_TEMP/rust-proof.XXXXXXXX")
+          trap 'rm -rf -- "$report_dir"' EXIT
+          moved=0
+          python3 -B guards/prove.py --moved --report "$report_dir/python.json" || moved=$?
+          proof=0
+          python3 -B guards/prove.py --rust --report "$report_dir/rust.json" || proof=$?
+          verdict=0
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          python3 -B guards/prove.py --judge "$report_dir/rust.json" "$report_dir/python.json" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || verdict=$?
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          if [ "$verdict" -ne 0 ]; then exit "$verdict"; fi
+          exit "$((proof || moved))"

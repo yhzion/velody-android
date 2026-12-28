@@ -81,24 +81,32 @@ def rust_history() -> list[dict]:
     return tomllib.loads((HERE / "rust-faults.toml").read_text())["fault"]
 
 
+def _backend_product_file(file: Path) -> bool:
+    if not file.parts or file.parts[0] != "backend" or ".." in file.parts or "tests" in file.parts[1:-1]:
+        return False
+    path = ROOT / file
+    return path.is_file() and path.resolve() == path
+
+
 def history_errors(history: list[dict], entries: list[dict]) -> list[str]:
     """The original cohort is fixed even when a component or its check is retired."""
     errors = []
-    remaining = set(RUST_HISTORY)
+    kinds: dict[str, str] = {}
     for fault in history:
         key = fault.get("id")
-        if key not in remaining:
+        if not isinstance(key, str) or key not in RUST_HISTORY or key in kinds:
             errors.append(f"duplicate or unexpected historical ID: {key}")
             continue
-        remaining.remove(key)
+        kinds[key] = fault.get("kind", "")
         if (
             fault.get("kind") not in KINDS
             or fault.get("family") not in {"clippy", "rule", "general-test", "targeted-test"}
             or not all(isinstance(fault.get(field), str) and fault[field].strip() for field in ("title", "invariant"))
         ):
             errors.append(f"{key}: missing title, failure kind, check family or invariant")
-    errors.extend(f"missing historical ID: {key}" for key in sorted(remaining))
+    errors.extend(f"missing historical ID: {key}" for key in sorted(RUST_HISTORY - kinds.keys()))
     linked = set()
+    recipes: list[tuple[str, frozenset[str], frozenset[tuple[Path, str, str]]]] = []
     for entry in entries:
         key = entry.get("id")
         if key is None:
@@ -111,6 +119,26 @@ def history_errors(history: list[dict], entries: list[dict]) -> list[str]:
         if key in RUST_HISTORY:
             if not is_rust(entry) or entry.get("no_failure"):
                 errors.append(f"{entry['at']}: {key} must identify a Rust failure")
+            if key in kinds and entry.get("kind") != kinds[key]:
+                errors.append(f"{entry['at']}: {key} kind must be {kinds[key]!r} as in rust-faults.toml")
+            items = rust_replants(entry)
+            errors.extend(f"{entry['at']}: {key} replant must name an existing file under backend/ outside tests/: {item['file']}" for item in items if not _backend_product_file(Path(item["file"])))
+            # Without comments and spaces, so that a remark does not make the same edit another one.
+            edits = frozenset((Path(item["file"]), " ".join(_tokens(item["old"])), " ".join(_tokens(item["new"]))) for item in items)
+            if edits:
+                guards = frozenset(rust_guards(entry))
+                places = {(file, old) for file, old, _ in edits}
+                for other, other_guards, other_edits in recipes:
+                    if key == other:
+                        continue  # already reported as a duplicate ID
+                    if edits == other_edits:
+                        errors.append(f"{key} and {other} have the same normalized replant")
+                    elif guards & other_guards and (edits < other_edits or other_edits < edits):
+                        larger, smaller = (key, other) if edits > other_edits else (other, key)
+                        errors.append(f"{larger} contains the complete replant of {smaller} with the same guard")
+                    elif guards & other_guards and places == {(file, old) for file, old, _ in other_edits}:
+                        errors.append(f"{key} and {other} change the same place under the same guard")
+                recipes.append((key, guards, edits))
         elif is_rust(entry) and not re.fullmatch(r"rust-later-[a-z0-9-]+", key):
             errors.append(f"{entry['at']}: unknown Rust incident ID {key}")
     return errors
@@ -401,6 +429,20 @@ def coverage(one: dict) -> tuple[list[str], list[str]]:
     return [g for g in other if exists(g)], [g for g in rust if rust_guard(g) and exists(g, one)]
 
 
+def _rust_guard_errors(one: dict, guards: list[str]) -> list[str]:
+    half = one.get("rust", one)
+    if any(half.get(reason) or one.get(reason) for reason in ("unproven", "unguarded")):
+        return []
+    at = one["at"]
+    errors = []
+    if len(guards) > 1 and any(g.startswith(("clippy:", "rustc:")) for g in guards):
+        errors.append(f"{at}: a compiler error or lint must be the only Rust guard; the build stops there")
+    marker = half.get("marker")
+    if any(g.startswith("cargo:") or g == "check:rust" for g in guards) and not (isinstance(marker, str) and marker.strip()):
+        errors.append(f"{at}: cargo: and check:rust guards need a non-empty marker")
+    return errors
+
+
 def wrong(entries: list[dict], changelog: str) -> list[str]:
     said = []
     lines = fixes(changelog)
@@ -421,6 +463,7 @@ def wrong(entries: list[dict], changelog: str) -> list[str]:
             said.append(f"{at}: says no cause")
         other = other_half(one, ROOT)
         old, rust = other["guards"], rust_guards(one)
+        said.extend(_rust_guard_errors(one, rust))
         if not (old or rust or one.get("unguarded") or one.get("rust", {}).get("unguarded")):
             said.append(f"{at}: needs either guards or a reason why there is none (unguarded)")
         for guards, items, unproven, label in ((old, replants(other), one.get("unproven"), ""), (rust, rust_replants(one), one.get("rust", {}).get("unproven") or one.get("unproven"), "Rust ")):
@@ -474,8 +517,43 @@ def table(entries: list[dict]) -> str:
             f"{'':12} {len(counted):4} {has:4} {len(rust):4} {sum(map(bool, rust)):4}  {has / count:.1%} guarded;"
             f" {proven / count:.1%} have replay recipes; {wide / count:.1%} name a general guard;"
             f" {rust_wide} of {len(rust)} Rust failures name a general Rust guard; {told} lines tell of no failure",
-            f"Rust history: {sum(bool(guards) and e.get('id') in RUST_HISTORY for e, _, guards in counted)} of {len(RUST_HISTORY)} have a registered guard."
-            f" Availability is not detection. Run prove.py --rust for the {RUST_REQUIRED}-catch gate.",
+            f"Rust history: {sum(bool(guards) and e.get('id') in RUST_HISTORY for e, _, guards in counted)} of {len(RUST_HISTORY)} have a registered Rust guard."
+            f" Availability is not detection. prove.py --judge says how many of them are stopped; {RUST_REQUIRED} must be.",
+        ]
+    )
+
+
+RUST_MOVED = "in Python"  # the fault was found in Rust; the rule it broke lives in Python now and is proven there
+RUST_CATEGORIES = ("compiler", "lint", "shared", "general-test", "targeted-test", RUST_MOVED, "unproven")
+RUST_GENERAL = frozenset({"lint", "shared", "general-test"})
+
+
+def rust_category(guard: str) -> str:
+    """Classify a Rust guard, not the failure that happened to reach it."""
+    if guard.startswith("rustc:") and not general(guard):
+        return "compiler"
+    if guard.startswith(("rustc:", "clippy:")):
+        return "lint"
+    if guard == "check:rust":
+        return "shared"
+    return "general-test" if general(guard) else "targeted-test"
+
+
+def rust_proof_table(counts: dict[str, int], gaps: list[str]) -> str:
+    total = len(RUST_HISTORY)
+    caught = total - len(gaps)
+    moved = counts.get(RUST_MOVED, 0)
+    general_only = sum(counts.get(category, 0) for category in RUST_GENERAL)
+    return "\n".join(
+        [
+            f"Rust proof: {caught} of {total} historical failures caught ({RUST_REQUIRED} required): {caught - moved} in Rust, {moved} where the rule lives in Python now",
+            f"General Rust checks alone: {general_only} of {total} (excluding compiler E-numbers and targeted tests)",
+            "",
+            f"{'Category':<15} IDs",
+            *(f"{category:<15} {counts.get(category, 0):3}" for category in RUST_CATEGORIES),
+            "",
+            "Unproven historical IDs:",
+            *(gaps or ["none"]),
         ]
     )
 
