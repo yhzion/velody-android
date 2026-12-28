@@ -2008,11 +2008,14 @@ dependencies = [
 name = "velody-store"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "rusqlite",
  "rustix",
  "serde",
  "serde_json",
+ "tracing",
  "velody-logic",
+ "velody-pil",
 ]
 
 [[package]]

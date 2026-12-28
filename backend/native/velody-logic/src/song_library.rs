@@ -1,19 +1,29 @@
 //! Song identification, timed words, albums and dance views, without storage or file I/O.
 
-use crate::music::names::{self as music, SAME_LENGTH_S, bare, called, clean_title, findall};
+use crate::music::names::{self as music, SAME_LENGTH_S, bare, called, clean_title, findall, without_edition};
 use crate::py::{
+    num,
+    raised::Raised,
     re::{Flags, Re, ReError},
-    text,
+    text, url, value,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Number, Value};
 use sha1::{Digest, Sha1};
-use sha2::Sha256;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+/// One upload is told to be so much longer or shorter at the most.
 const SAME_S: f64 = 2.0;
-const SUPPLIED: &str = "supplied";
+/// A cover's longer side, in pixels.
+pub const COVER: u32 = 400;
+/// Without a picture for so long, a span of a dance ends.
+const GAP_MS: i64 = 200;
+/// Before the shop is asked again, in seconds.
+const RETRY_S: [u64; 2] = [1, 3];
+/// The shops that are asked for an album.
+pub const SHOPS: [&str; 3] = ["us", "kr", "jp"];
 
 struct Patterns {
     other: Re,
@@ -119,6 +129,27 @@ pub struct Track {
     pub sung: bool,
 }
 
+impl Track {
+    /// A track as it comes, a dict: `None` where Python raises `AttributeError`, for the track or its video is none.
+    pub fn of(track: &Value) -> Option<Self> {
+        let map = track.as_object()?;
+        let none = Map::new();
+        let video = match map.get("video") {
+            Some(video) if value::truthy(video) => video.as_object()?,
+            _ => &none,
+        };
+        Some(Self {
+            id: value::said(map, "id"),
+            title: value::said(map, "title"),
+            artist: value::said(map, "artist"),
+            upload: value::said(video, "title"),
+            channel: value::said(video, "channel"),
+            duration_ms: map.get("duration_ms").and_then(Value::as_f64),
+            sung: map.contains_key("_sung"),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Said {
     pub id: String,
@@ -188,17 +219,32 @@ pub struct Recording {
     pub id: String,
     pub title: String,
     pub artist: String,
-    pub duration_ms: f64,
+    pub duration_ms: i64,
 }
 
-pub fn recording(track_id: &str, row: Option<&RecordingRow>) -> Option<Recording> {
-    let row = row.filter(|row| row.id == track_id)?;
-    Some(Recording {
+impl Recording {
+    /// The track of a kept recording, as `said` reads it again.
+    pub fn track(&self) -> Track {
+        Track {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            artist: self.artist.clone(),
+            duration_ms: Some(self.duration_ms as f64),
+            ..Track::default()
+        }
+    }
+}
+
+/// The track that is kept in a row; `Err` for a length that no whole number holds.
+pub fn recording(track_id: &str, row: Option<&RecordingRow>) -> Result<Option<Recording>, num::NumError> {
+    let Some(row) = row.filter(|row| row.id == track_id) else { return Ok(None) };
+    let ms = num::round(row.seconds.unwrap_or(0.0) * 1000.0)?;
+    Ok(Some(Recording {
         id: row.id.clone(),
         title: row.title.clone(),
         artist: row.artist.clone(),
-        duration_ms: (row.seconds.unwrap_or(0.0) * 1000.0).round_ties_even(),
-    })
+        duration_ms: i64::try_from(ms).map_err(|_too_long| num::NumError::Overflow)?,
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
@@ -217,39 +263,60 @@ impl LineIndex {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+/// A line as it is kept: every number as it was given, a whole one stays whole.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct WholeLine {
     pub n: LineIndex,
-    pub t: f64,
-    pub end: f64,
+    pub t: Number,
+    pub end: Number,
     pub text: String,
-    pub chars: Vec<f64>,
+    pub chars: Vec<Number>,
 }
 
-pub fn whole(timed: Vec<WholeLine>, seconds: Option<f64>) -> Vec<WholeLine> {
-    if timed.len() > 1000 {
-        return Vec::new();
+/// A number that Python takes for one: finite, and no truth value.
+fn real(value: Option<&Value>) -> Option<(Number, f64)> {
+    let Value::Number(n) = value? else { return None };
+    n.as_f64().filter(|v| v.is_finite()).map(|v| (n.clone(), v))
+}
+
+/// The lines with nothing but what belongs to them, or none when one of them is not as the ear gives them.
+pub fn whole(timed: &Value, seconds: Option<f64>) -> Vec<WholeLine> {
+    let Some(rows) = timed.as_array().filter(|rows| rows.len() <= 1000) else { return Vec::new() };
+    let mut out = Vec::with_capacity(rows.len());
+    let mut before = None;
+    for row in rows {
+        let Some((line, at)) = line(row, seconds, before) else { return Vec::new() };
+        before = Some(at);
+        out.push(line);
     }
-    let mut previous: Option<&WholeLine> = None;
-    for line in &timed {
-        if text::strip(&line.text).is_empty()
-            || line.text.chars().count() > 500
-            || line.text.contains("://")
-            || !number(Some(line.t))
-            || !number(Some(line.end))
-            || line.t < 0.0
-            || line.t > line.end
-            || line.chars.is_empty()
-            || line.chars.iter().any(|&c| !number(Some(c)) || c < 0.0)
-            || line.chars.iter().zip(line.chars.iter().skip(1)).any(|(&a, &b)| b < a - 0.05)
-            || seconds.is_some_and(|s| s != 0.0 && line.t > s + SAME_S)
-            || previous.is_some_and(|prev| line.n.integer() <= prev.n.integer() || line.t < prev.t)
-        {
-            return Vec::new();
-        }
-        previous = Some(line);
+    out
+}
+
+/// One line, and its number and start for the one that follows.
+fn line(row: &Value, seconds: Option<f64>, before: Option<(i128, f64)>) -> Option<(WholeLine, (i128, f64))> {
+    let n = match row.get("n")? {
+        Value::Bool(is) => LineIndex::Flag(*is),
+        other => LineIndex::Integer(value::int(other)?),
+    };
+    let said = row.get("text")?.as_str()?;
+    let (t, at) = real(row.get("t"))?;
+    let (end, till) = real(row.get("end"))?;
+    let chars = row.get("chars")?.as_array().filter(|chars| !chars.is_empty())?;
+    let chars: Vec<_> = chars.iter().map(|c| real(Some(c))).collect::<Option<_>>()?;
+    if text::strip(said).is_empty()
+        || said.chars().count() > 500
+        || said.contains("://")
+        || at < 0.0
+        || at > till
+        || chars.iter().any(|&(_, c)| c < 0.0)
+        || chars.iter().zip(chars.iter().skip(1)).any(|(&(_, a), &(_, b))| b < a - 0.05)
+        || seconds.is_some_and(|s| s != 0.0 && at > s + SAME_S)
+        || before.is_some_and(|(number, start)| n.integer() <= number || at < start)
+    {
+        return None;
     }
-    timed
+    let number = n.integer();
+    Some((WholeLine { n, t, end, text: said.to_owned(), chars: chars.into_iter().map(|(c, _)| c).collect() }, (number, at)))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -259,103 +326,110 @@ pub struct Offer {
     pub verified: bool,
 }
 
-#[derive(Debug, Clone)]
-pub struct LyricRow {
-    pub source: String,
-    pub verified: bool,
-    pub lines: Vec<WholeLine>,
-    pub kept: f64,
-}
-
-pub struct Remembered {
-    pub recording: RecordingRow,
-    pub lyrics: Option<LyricWrite>,
-}
-
-pub struct LyricWrite {
-    pub row: LyricRow,
-}
-
-impl LyricWrite {
-    pub fn replaces(&self, old: &LyricRow) -> bool {
-        old.source == self.row.source || (self.row.verified && old.verified)
-    }
-}
-
-pub fn remember(
-    track: &Track,
-    timed: Vec<WholeLine>,
-    verified: bool,
-    source: &str,
-    kept: f64,
-    row: Option<&RecordingRow>,
-    prior_lyrics: &[LyricRow],
-) -> Result<Option<Remembered>, ReError> {
-    let said = said(track);
-    if !recognised(&said, track.sung)? {
-        return Ok(None);
-    }
-    let lines = whole(timed, said.seconds);
-    if lines.is_empty() {
-        return Ok(None);
-    }
-    let mut recording = if let Some(row) = row {
-        if !found(&said, track.sung, Some(row))? {
-            return Ok(None);
-        }
-        row.clone()
-    } else {
-        RecordingRow {
-            song: song(&said.title, &said.artist)?,
-            id: said.id,
-            title: said.title,
-            artist: said.artist,
-            upload: String::new(),
-            seconds: None,
-        }
-    };
-    if recording.upload.is_empty() {
-        recording.upload = said.upload;
-    }
-    recording.seconds = recording.seconds.or(said.seconds);
-    let source = source.chars().take(80).collect::<String>();
-    let lyrics = LyricRow { source, verified, lines, kept };
-    // The recording's missing metadata is filled even when the lyric conflict refuses the write.
-    let lyrics = (!prior_lyrics.iter().any(|r| !verified && r.verified && r.source == lyrics.source)).then_some(lyrics);
-    let lyrics = lyrics.map(|row| LyricWrite { row });
-    Ok(Some(Remembered { recording, lyrics }))
-}
-
-pub fn offered(track: &Track, row: Option<&RecordingRow>, lyrics: &[LyricRow]) -> Result<Option<Offer>, ReError> {
-    let said = said(track);
-    if !found(&said, track.sung, row)? {
-        return Ok(None);
-    }
-    let mut rows: Vec<_> = lyrics.iter().collect();
-    rows.sort_by(|a, b| {
-        (b.verified, b.source == SUPPLIED).cmp(&(a.verified, a.source == SUPPLIED)).then_with(|| b.kept.total_cmp(&a.kept))
-    });
-    for row in rows {
-        let lines = whole(row.lines.clone(), said.seconds);
-        if !lines.is_empty() {
-            return Ok(Some(Offer { lines, source: row.source.clone(), verified: row.verified }));
-        }
-    }
-    Ok(None)
-}
-
-pub fn lines(offer: Option<Offer>) -> Vec<WholeLine> {
-    offer.filter(|offer| offer.verified).map_or_else(Vec::new, |offer| offer.lines)
-}
-
+/// A song as Apple's shop lists it, in the words of the library.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct About {
     pub title: String,
     pub artist: String,
     pub album: String,
-    pub seconds: f64,
     pub released: String,
+    pub seconds: f64,
     pub link: String,
+}
+
+/// `row.get(key) or ""` of an entry of the shop, which has to be a text.
+fn told<'a>(row: &'a Map<String, Value>, key: &str) -> Result<&'a str, Raised> {
+    match row.get(key).filter(|v| value::truthy(v)) {
+        None => Ok(""),
+        Some(value) => value.as_str().ok_or(Raised::Python("TypeError")),
+    }
+}
+
+/// `urllib.parse.parse_qs(query).get(name, [""])[0]`: the first value of the name that is not empty.
+fn first_of(query: &str, name: &str) -> String {
+    let pairs = query.split('&').filter_map(|pair| pair.split_once('='));
+    let mut found = pairs.filter(|(key, value)| !value.is_empty() && url::unquote_plus(key) == name);
+    found.next().map(|(_, value)| url::unquote_plus(value)).unwrap_or_default()
+}
+
+/// An entry of the shop's answer. The link stays only when it leads to the shop.
+pub fn entry(row: &Value) -> Result<About, Raised> {
+    let row = row.as_object().ok_or(Raised::Python("AttributeError"))?;
+    // `urlsplit` takes anything for bytes, and fails with its own words.
+    let link = url::urlsplit(told(row, "trackViewUrl").map_err(|_no_text| Raised::Python("AttributeError"))?)?;
+    let netloc = link.netloc.unwrap_or_default();
+    let safe = link.scheme.as_deref() == Some("https") && matches!(netloc.as_str(), "music.apple.com" | "itunes.apple.com");
+    let song = first_of(link.query.as_deref().unwrap_or_default(), "i");
+    let milliseconds = match row.get("trackTimeMillis").filter(|v| value::truthy(v)) {
+        None => 0.0,
+        Some(v) => value::number(v).ok_or(Raised::Python("TypeError"))?,
+    };
+    Ok(About {
+        title: told(row, "trackName")?.to_owned(),
+        artist: told(row, "artistName")?.to_owned(),
+        album: text::strip(&without_edition(told(row, "collectionName")?)?).to_owned(),
+        released: told(row, "releaseDate")?.chars().take(10).collect(),
+        seconds: milliseconds / 1000.0,
+        link: match safe {
+            false => String::new(),
+            true if text::isdecimal(&song) => format!("https://{netloc}{}?i={song}", link.path),
+            true => format!("https://{netloc}{}", link.path),
+        },
+    })
+}
+
+/// An album that only gathers old songs.
+pub fn gathered(album: &str) -> Result<bool, ReError> {
+    static RE: LazyLock<Result<Re, ReError>> = LazyLock::new(|| {
+        Re::new(r"best|hits?\b|collection|greatest|remix|first take|scream|live|베스트|골든|히트|모음|ベスト", Flags::IGNORECASE)
+    });
+    Ok(RE.as_ref().map_err(Clone::clone)?.search(album)?.is_some())
+}
+
+/// What the shop is asked for a recording: the address of its search in one country.
+pub fn search_url(said: &Said, country: &str) -> Result<String, ReError> {
+    let clean = clean_title(&said.title)?;
+    let parted = patterns()?.parted.fullmatch(&clean)?;
+    let term = match parted.as_ref().and_then(|m| Some((m.group(1)?, m.group(2).or_else(|| m.group(3))?))) {
+        Some((by, song)) => format!("{by} {song}"),
+        None => format!("{} {clean}", said.artist),
+    };
+    Ok(format!("{}search?term={}&entity=song&limit=50&country={country}", music::SHOP, text::quote_plus(&term)))
+}
+
+/// The entries of an answer that are this recording, the likeliest first, each with what it says its cover's address is.
+pub fn fits(answer: &Value, said: &Said) -> Result<Vec<(About, String)>, Raised> {
+    let results = answer.as_object().ok_or(Raised::Python("TypeError"))?.get("results").ok_or(Raised::Python("KeyError"))?;
+    let mut fits = Vec::new();
+    for row in results.as_array().ok_or(Raised::Python("TypeError"))? {
+        let about = entry(row)?;
+        if is_of(&about, said)? {
+            let collection = row.get("collectionName").map_or_else(|| "None".to_owned(), value::str);
+            let art = row.get("artworkUrl100").filter(|v| value::truthy(v)).map(value::str).unwrap_or_default();
+            fits.push((gathered(&about.album)?, collection.ends_with("- Single"), about, art));
+        }
+    }
+    let seconds = said.seconds.ok_or(Raised::Python("TypeError"))?;
+    let off = |about: &About| (about.seconds - seconds).abs();
+    fits.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then_with(|| off(&a.2).total_cmp(&off(&b.2))));
+    Ok(fits.into_iter().map(|(_, _, about, art)| (about, art)).collect())
+}
+
+/// The address of the large cover, when what an entry says is one of the shop's pictures.
+pub fn cover_url(art: &str) -> Result<Option<String>, Raised> {
+    let at = url::urlsplit(art)?;
+    let netloc = at.netloc.unwrap_or_default();
+    let host = netloc.rsplit_once('@').map_or(netloc.as_str(), |(_, host)| host);
+    let host = host.split_once(':').map_or(host, |(host, _)| host).to_ascii_lowercase();
+    let ours = at.scheme.as_deref() == Some("https") && host.ends_with(".mzstatic.com");
+    Ok(ours.then(|| art.replace("100x100", "600x600")))
+}
+
+/// How long to wait before the shop is asked again, the `tried`th time; `None`: it has refused for good or often enough.
+pub fn pause(tried: usize, code: Option<u16>) -> Option<u64> {
+    let pause = RETRY_S.get(tried).copied();
+    // The shop says 403 when it is asked too often.
+    pause.filter(|_| !code.is_some_and(|code| code != 0 && code < 500 && code != 403 && code != 429))
 }
 
 pub fn is_of(about: &About, said: &Said) -> Result<bool, ReError> {
@@ -368,45 +442,7 @@ pub fn is_of(about: &About, said: &Said) -> Result<bool, ReError> {
 pub fn is_cover(width: u32, height: u32) -> bool {
     let short = width.min(height);
     let long = width.max(height);
-    short >= 100 && long <= 400 && f64::from(long) <= 1.1 * f64::from(short)
-}
-
-#[derive(Debug, Clone)]
-pub struct ReleaseRow {
-    pub song: String,
-    pub about: About,
-    pub image: Vec<u8>,
-    pub digest: String,
-}
-
-fn digest(image: &[u8]) -> String {
-    Sha256::digest(image).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-pub fn keep_release(
-    said: &Said,
-    about: About,
-    image: Vec<u8>,
-    cover: impl FnOnce(&[u8]) -> bool,
-    previous: impl FnOnce(&str) -> Option<f64>,
-) -> Result<Option<ReleaseRow>, ReError> {
-    if said.title.is_empty() || said.artist.is_empty() || !is_of(&about, said)? || !cover(&image) {
-        return Ok(None);
-    }
-    let song = song(&said.title, &said.artist)?;
-    if previous(&song).is_some_and(|seconds| {
-        let difference = (seconds - about.seconds).abs();
-        difference.is_nan() || difference > SAME_LENGTH_S
-    }) {
-        return Ok(None);
-    }
-    let digest = digest(&image);
-    Ok(Some(ReleaseRow { song, about, image, digest }))
-}
-
-pub fn release<'a>(said: &Said, row: Option<&'a ReleaseRow>) -> Result<Option<&'a ReleaseRow>, ReError> {
-    let Some(row) = row else { return Ok(None) };
-    Ok((is_of(&row.about, said)? && digest(&row.image) == row.digest).then_some(row))
+    short >= 100 && long <= COVER && f64::from(long) <= 1.1 * f64::from(short)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -485,6 +521,154 @@ pub fn dance(row: &DanceRow, stamp: &str, spans: &[SpanRow]) -> Option<Dance> {
         end: row.end_ms / 1000.0,
         spans,
     })
+}
+
+/// Where `skeleton.py` keeps one dance: 17 joints, so 68 numbers a picture.
+const ROW: usize = 68;
+
+/// The first line of a dance file; `None` for what is no such file, or one of another version.
+pub fn dance_head(line: &str) -> Option<Map<String, Value>> {
+    let head: Value = serde_json::from_str(line).ok()?;
+    let Value::Object(head) = head else { return None };
+    (head.get("version").and_then(value::number) == Some(1.0)).then_some(head)
+}
+
+/// The recording that a dance says it is of, and its file's name as that song's id has it.
+pub fn dance_track(head: &Map<String, Value>) -> Option<(Track, String)> {
+    let song = head.get("song")?.as_object()?;
+    let text = |key| value::said(song, key);
+    let seconds = real(song.get("seconds")).map(|(_, seconds)| seconds);
+    let track = Track {
+        id: text("id"),
+        title: text("title"),
+        artist: text("artist"),
+        duration_ms: seconds.map(|seconds| seconds * 1000.0),
+        ..Track::default()
+    };
+    Some((track, format!("{}.jsonl", song.get("id").map_or_else(|| "None".to_owned(), value::str))))
+}
+
+/// The rows of a dance: when it starts and ends, in seconds, and the videos it was read from.
+#[derive(Debug, PartialEq)]
+pub struct DanceBody {
+    pub first: f64,
+    pub last: f64,
+    pub videos: Vec<Value>,
+}
+
+/// The whole of a dance file after its first line was taken for one; `None` for one that breaks off or is something else.
+pub fn dance_body(head: Map<String, Value>, file: &str) -> Option<DanceBody> {
+    let lines = text::splitlines(file);
+    let mut lines = lines.iter();
+    lines.next()?;
+    let Value::Object(sound) = serde_json::from_str(lines.next()?).ok()? else { return None };
+    let mut head = head;
+    head.extend(sound);
+    let (mut first, mut last) = (None, 0.0);
+    for line in lines {
+        let Value::Array(row) = serde_json::from_str(line).ok()? else { return None };
+        let mut times = 0.0;
+        if row.len() != ROW {
+            return None;
+        }
+        // As `numpy.array(rows, float)` takes them; what is no finite number is refused.
+        for (column, cell) in row.iter().enumerate() {
+            let number = match cell {
+                Value::Number(n) => n.as_f64(),
+                Value::Bool(is) => Some(f64::from(*is)),
+                Value::String(text) => num::float_of(text).ok(),
+                Value::Null | Value::Array(_) | Value::Object(_) => None,
+            }
+            .filter(|number| number.is_finite())?;
+            if column == 0 {
+                times = number / 1000.0;
+            }
+        }
+        if first.is_some() && times <= last {
+            return None;
+        }
+        first.get_or_insert(times);
+        last = times;
+    }
+    let videos = match head.remove("videos") {
+        Some(Value::Array(videos)) => videos,
+        _ => Vec::new(),
+    };
+    Some(DanceBody { first: first?, last, videos })
+}
+
+/// The arrays beside a dance that say which picture is of whom: milliseconds, video and dancer of every row, and how many videos have a size.
+pub struct Points<'a> {
+    pub t: &'a [i64],
+    pub video: &'a [i64],
+    pub who: &'a [i64],
+    pub sizes: usize,
+}
+
+/// A span as it is entered; `video` is what stands under the source's `id`.
+#[derive(Debug, PartialEq)]
+pub struct Spanned {
+    pub first: usize,
+    pub pictures: usize,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub video: Value,
+    pub begins: f64,
+    pub mirrored: bool,
+    pub who: i64,
+}
+
+/// Why the points tell no spans.
+#[derive(Debug)]
+pub enum Unspanned {
+    /// The points are not as `skeleton.py` writes them; the words are for the log.
+    Broken(&'static str),
+    /// A source without an `id`: Python's `KeyError`, which nobody catches.
+    NoId,
+    Pattern(ReError),
+}
+
+/// One span for every stretch of the points in which video and dancer stay the same. The arrays are of one length, and not empty.
+pub fn spans(points: &Points<'_>, videos: &[Value]) -> Result<Vec<Spanned>, Unspanned> {
+    let &Points { t, video, who, sizes } = points;
+    let late = |a: &[i64], b: &[i64]| a.iter().zip(b).any(|(&a, &b)| b.wrapping_sub(a) <= 0);
+    let known = videos.len().min(sizes);
+    if late(t, t.get(1..).unwrap_or_default()) || video.iter().any(|&v| usize::try_from(v).map_or(true, |v| v >= known)) {
+        return Err(Unspanned::Broken("points out of order, or of no known video"));
+    }
+    let mut out = Vec::new();
+    let mut a = 0;
+    let parted = |z: usize| {
+        let before = z.checked_sub(1)?;
+        Some(video.get(z)? != video.get(before)? || who.get(z)? != who.get(before)? || t.get(z)?.wrapping_sub(*t.get(before)?) > GAP_MS)
+    };
+    for z in (1..t.len()).filter(|&z| parted(z) == Some(true)).chain(std::iter::once(t.len())) {
+        let row = |of: &[i64], at: usize| of.get(at).copied().ok_or(Unspanned::Broken("not the points of a dance"));
+        let at = usize::try_from(row(video, a)?).ok().and_then(|v| videos.get(v));
+        let unnamed = Unspanned::Broken("a video without a name or a beginning");
+        let Some(source) = at.and_then(Value::as_object) else { return Err(unnamed) };
+        let id = source.get("id");
+        let written = id.map_or_else(|| "None".to_owned(), value::str);
+        let named = named().map_err(Unspanned::Pattern)?.fullmatch(&written).map_err(Unspanned::Pattern)?.is_some();
+        let Some((_, begins)) = real(source.get("offset")).filter(|_| named) else { return Err(unnamed) };
+        out.push(Spanned {
+            first: a,
+            pictures: z.saturating_sub(a),
+            start_ms: row(t, a)?,
+            end_ms: row(t, z.saturating_sub(1))?,
+            video: id.ok_or(Unspanned::NoId)?.clone(),
+            begins,
+            mirrored: source.get("mirrored").is_some_and(value::truthy),
+            who: row(who, a)?,
+        });
+        a = z;
+    }
+    Ok(out)
+}
+
+fn named() -> Result<&'static Re, ReError> {
+    static RE: LazyLock<Result<Re, ReError>> = LazyLock::new(|| Re::new(r"[\w-]{1,64}", Flags::EMPTY));
+    RE.as_ref().map_err(Clone::clone)
 }
 
 #[cfg(test)]

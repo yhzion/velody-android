@@ -90,6 +90,7 @@ mod song_styles;
 mod speech;
 mod stage_link;
 mod store;
+mod store_stage;
 mod streams;
 mod support;
 mod teaching;

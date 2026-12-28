@@ -45,6 +45,24 @@ pub fn decode_jpeg(data: &[u8]) -> Result<Picture> {
     Picture::new(mode, width, height, buf)
 }
 
+/// Width and height of a WebP file, from its head alone.
+pub fn webp_size(data: &[u8]) -> Option<(u32, u32)> {
+    let (mut width, mut height) = (0, 0);
+    // SAFETY: data is a valid slice and both sizes are writable.
+    let found = unsafe { libwebp_sys::WebPGetInfo(data.as_ptr(), data.len(), &mut width, &mut height) };
+    (found != 0).then(|| u32::try_from(width).ok().zip(u32::try_from(height).ok()))?
+}
+
+/// `Image.open(..., formats=("JPEG", "PNG", "WEBP"))` and `load()`, the kind told by the first bytes.
+pub fn decode(data: &[u8]) -> Result<Picture> {
+    match data {
+        [0xff, 0xd8, 0xff, ..] => decode_jpeg(data),
+        [0x89, b'P', b'N', b'G', ..] => decode_png(data),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => decode_webp(data),
+        _ => Err(PilError::Decode),
+    }
+}
+
 pub fn decode_webp(data: &[u8]) -> Result<Picture> {
     let mut features = libwebp_sys::WebPBitstreamFeatures { width: 0, height: 0, has_alpha: 0, has_animation: 0, format: 0, pad: [0; 5] };
     // SAFETY: data is a valid slice and features is a valid writable struct of the ABI version we link.

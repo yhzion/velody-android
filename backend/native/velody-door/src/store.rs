@@ -30,14 +30,14 @@ pub(crate) fn script(line: &Value) -> Answer {
             "context_monitor" => each(calls, &folder.join("context.db"), |path| ContextMonitor::new(path), context),
             "memory" => each(calls, &folder.join("memory.db"), |path| Memory::new(path), memory),
             "rex_observer" => each(calls, &folder.join("context.db"), rex_observer::Watch::new, rex_observer::watch),
-            other => Err(NotAsked(format!("unknown store: {other}"))),
+            other => crate::store_stage::script(other, &folder, calls).unwrap_or_else(|| Err(NotAsked(format!("unknown store: {other}")))),
         }
     };
     done().map_or_else(|no| Answer::NotAsked(no.0), Answer::Got)
 }
 
 /// What one call has come to.
-enum Said {
+pub(crate) enum Said {
     Got(std::result::Result<Value, NotAsked>),
     Failed(Error),
     /// An exception that no store raises by itself, with its words.
@@ -54,7 +54,7 @@ impl<T: serde::Serialize> From<Result<T>> for Said {
 }
 
 /// The store is made before its first call, and anew by `init`, as after a restart.
-fn each<C: DeserializeOwned, S>(
+pub(crate) fn each<C: DeserializeOwned, S>(
     calls: &[Value],
     path: &Path,
     make: impl Fn(&Path) -> Result<S>,

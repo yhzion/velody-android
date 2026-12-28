@@ -10,6 +10,14 @@ use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
 
 pub const SAME_LENGTH_S: f64 = 4.0;
+/// The American shop: it finds a singer by the Korean name, too, and the Korean one tells nothing.
+pub const SHOP: &str = "https://itunes.apple.com/";
+
+/// The name of an album without what the shop adds to it: " - EP", " - Single", " - the 2nd album".
+pub fn without_edition(name: &str) -> Result<String, ReError> {
+    static EDITION: LazyLock<Result<Re, ReError>> = LazyLock::new(|| Re::new(r"\s+-\s+(?:EP|Single|the\b.*\balbum)$", Flags::IGNORECASE));
+    EDITION.as_ref().map_err(Clone::clone)?.sub("", name)
+}
 
 struct Patterns {
     token: Re,

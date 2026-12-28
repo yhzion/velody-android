@@ -414,11 +414,11 @@ pub fn alike(a: &str, b: &str) -> Result<bool> {
 
 #[derive(Debug, Serialize)]
 pub struct Blocker {
-    stage: &'static str,
-    pub(crate) rule: &'static str,
-    pub(crate) what: String,
+    pub stage: &'static str,
+    pub rule: &'static str,
+    pub what: String,
     #[serde(flatten)]
-    pub(crate) time: Option<Window>,
+    pub time: Option<Window>,
 }
 pub fn blockers(m: &Manifest) -> Result<Vec<Blocker>> {
     let mut out = Vec::new();
@@ -646,7 +646,7 @@ pub fn strict(value: &Value) -> Result<String> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Revision {
-    pub revision: u64,
+    pub revision: i64,
     pub digest: String,
 }
 pub fn next_revision(previous: Option<&Revision>, digest: String) -> Revision {
@@ -658,6 +658,7 @@ pub fn next_revision(previous: Option<&Revision>, digest: String) -> Revision {
     Revision { revision, digest }
 }
 impl Manifest {
+    /// The recording and the edition under which the ledger keeps it.
     pub fn key(&self) -> (&str, &str) {
         (&self.recording.id, &self.evidence.edition)
     }
@@ -673,55 +674,66 @@ pub fn sha(bytes: &[u8]) -> String {
 pub fn digest(value: &Value) -> Result<String> {
     Ok(sha(strict(value)?.as_bytes()))
 }
-pub fn prepare_save(value: &Value) -> Result<(Manifest, String)> {
-    let mark = digest(value)?;
-    Ok((check(value)?, mark))
-}
-
+/// Why a review does not hold, in the words of the ledger.
 #[derive(Debug)]
 pub enum StaleReview {
     Missing,
-    Verdict,
+    Verdict(String),
     Manifest,
     Rules,
-    LaterVerdict,
+    LaterVerdict(String),
 }
-pub struct Review<'a> {
-    pub verdict: &'a str,
-    pub revision: u64,
-    pub manifest: &'a str,
-    pub renderer: &'a str,
-    pub ruleset: &'a str,
-    pub package: &'a str,
+
+impl std::fmt::Display for StaleReview {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => out.write_str("there is no such review of this edition"),
+            Self::Verdict(verdict) => write!(out, "this review says {verdict}"),
+            Self::Manifest => out.write_str("the manifest has changed since"),
+            Self::Rules => out.write_str("the renderer or the rules have changed since"),
+            Self::LaterVerdict(verdict) => write!(out, "a later review of this package says {verdict}"),
+        }
+    }
 }
-pub fn approve<'a>(
+
+/// A review as the ledger keeps it: what it said, and of what.
+pub struct Review {
+    pub verdict: String,
+    pub revision: i64,
+    pub manifest: String,
+    pub renderer: String,
+    pub ruleset: String,
+    pub package: String,
+}
+
+/// The digest of the package of a review that passed and still holds. The code that draws is read only when it has come to that, and
+/// `later` tells what the last review of the same package said after it that was no pass.
+pub fn standing<'a, E: From<StaleReview>>(
     current: Option<&Revision>,
-    review: Option<&Review<'a>>,
-    renderer: &str,
+    review: Option<&'a Review>,
+    renderer: impl FnOnce() -> Result<String, E>,
     ruleset: &str,
-    later_failure: bool,
-) -> std::result::Result<&'a str, StaleReview> {
+    later: impl FnOnce(&Review) -> Result<Option<String>, E>,
+) -> Result<&'a str, E> {
     let (current, review) = current.zip(review).ok_or(StaleReview::Missing)?;
     if review.verdict != "pass" {
-        return Err(StaleReview::Verdict);
+        return Err(StaleReview::Verdict(review.verdict.clone()).into());
     }
     if review.revision != current.revision || review.manifest != current.digest {
-        return Err(StaleReview::Manifest);
+        return Err(StaleReview::Manifest.into());
     }
-    if review.renderer != renderer || review.ruleset != ruleset {
-        return Err(StaleReview::Rules);
+    if review.renderer != renderer()? || review.ruleset != ruleset {
+        return Err(StaleReview::Rules.into());
     }
-    if later_failure {
-        return Err(StaleReview::LaterVerdict);
+    if let Some(worse) = later(review)? {
+        return Err(StaleReview::LaterVerdict(worse).into());
     }
-    Ok(review.package)
+    Ok(&review.package)
 }
-pub fn playable(track_ms: f64, edition_ms: f64, package: &str, expected_digest: &str) -> Option<Value> {
-    if (track_ms - edition_ms).abs() < 1000.0 && sha(package.as_bytes()) == expected_digest {
-        serde_json::from_str(package).ok()
-    } else {
-        None
-    }
+
+/// Platforms tell whole seconds: a track of another length than this is another recording.
+pub fn of_length(track_ms: f64, edition_ms: i64) -> bool {
+    (track_ms - edition_ms as f64).abs() < 1000.0
 }
 
 /// `base64.b64decode(text, validate=True)` of Python 3.14, faults and their words included.
@@ -892,13 +904,281 @@ pub fn unpacked(package: &Value, m: &Manifest) -> Result<Unpacked> {
     Ok(Unpacked { cast, rail, shot, aim: number_rows(get(camera, "aim"), frames)? })
 }
 
-pub fn renderer<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Result<String> {
-    let marks = Value::Object(files.into_iter().map(|(name, content)| (name.to_owned(), Value::String(sha(content)))).collect());
-    digest(&marks)
+/// The digest of the code that draws, from the digest of every file of it.
+pub fn renderer(marks: impl IntoIterator<Item = (String, String)>) -> Result<String> {
+    digest(&Value::Object(marks.into_iter().map(|(name, mark)| (name, Value::String(mark))).collect()))
 }
 
 pub fn measurement_digest(dtype: &str, shape: &[usize], bytes: &[u8]) -> (String, Vec<usize>, String) {
     (dtype.to_owned(), shape.to_vec(), sha(bytes))
+}
+
+/// How far what was drawn may be from the package: standing heights, degrees, and shares of the range.
+const NEAR_ROOT: f64 = 0.02;
+const NEAR_BONES: f64 = 3.0;
+const NEAR_RAIL: f64 = 0.5;
+const NEAR_RANGE: f64 = 0.01;
+const NEAR_AIM: f64 = 0.02;
+
+/// Something wrong with what was measured, at a frame and of a dancer.
+pub struct Finding<'a> {
+    pub state: &'static str,
+    pub axis: &'static str,
+    pub rule: &'a str,
+    pub frame: i64,
+    pub member: &'a str,
+}
+
+/// `holder[key]`
+fn of<'a>(holder: &'a Value, key: &str) -> Result<&'a Value> {
+    holder.as_object().ok_or(Error::Type)?.get(key).ok_or(Error::Key)
+}
+
+/// `_numbers`: what `numpy.asarray` makes of these lists, if it is numbers of this shape; with `whole`, whole ones.
+fn numbers(value: &Value, shape: &[usize], whole: bool) -> Result<Vec<f64>> {
+    fn flat(value: &Value, shape: &[usize], out: &mut Vec<f64>, kinds: &mut (bool, bool)) -> Result<()> {
+        match shape.split_first() {
+            Some((&len, rest)) => {
+                let items = value.as_array().filter(|items| items.len() == len).ok_or(Error::Value)?;
+                items.iter().try_for_each(|item| flat(item, rest, out, kinds))
+            }
+            None => {
+                if let Value::Number(n) = value {
+                    kinds.0 = true;
+                    kinds.1 |= n.is_f64();
+                }
+                out.push(crate::py::value::number(value).ok_or(Error::Value)?);
+                Ok(())
+            }
+        }
+    }
+    let (mut out, mut kinds) = (Vec::new(), (false, false));
+    flat(value, shape, &mut out, &mut kinds)?;
+    // Truth values alone are no numbers; beside numbers they count.
+    let (number, float) = kinds;
+    if !number || whole && float {
+        return Err(Error::Value);
+    }
+    Ok(out)
+}
+
+/// `numpy.array_equal`: of one shape and equal element by element; what has no shape equals nothing.
+fn array_equal(a: &Value, b: &Value) -> bool {
+    fn shape(value: &Value) -> Option<Vec<usize>> {
+        let Value::Array(items) = value else { return Some(Vec::new()) };
+        let mut inner = items.iter().map(shape);
+        let first = inner.next().unwrap_or_else(|| Some(Vec::new()))?;
+        inner.all(|other| other.as_ref() == Some(&first)).then(|| std::iter::once(items.len()).chain(first).collect())
+    }
+    fn equal(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| equal(a, b)),
+            _ => match (crate::py::value::number(a), crate::py::value::number(b)) {
+                (Some(a), Some(b)) => a == b,
+                _ => a == b,
+            },
+        }
+    }
+    shape(a).is_some_and(|a_shape| shape(b) == Some(a_shape)) && equal(a, b)
+}
+
+/// The sources that `id in cited` finds, whatever kind of thing `cited` is.
+fn cited(cited: &Value, m: &Evidence) -> Result<Vec<String>> {
+    Ok(match cited {
+        Value::Array(items) => items.iter().filter_map(|item| item.as_str().map(str::to_owned)).collect(),
+        Value::Object(map) => map.keys().cloned().collect(),
+        Value::String(said) => m.sources.iter().filter(|s| said.contains(&s.id)).map(|s| s.id.clone()).collect(),
+        Value::Null | Value::Bool(_) | Value::Number(_) if m.sources.is_empty() => Vec::new(),
+        Value::Null | Value::Bool(_) | Value::Number(_) => return Err(Error::Type),
+    })
+}
+
+/// Whether `sorted(said)` is the sorted cast; an error where Python cannot sort it.
+fn same_cast(said: &Value, cast: &[&str]) -> Result<bool> {
+    let mut names: Vec<String> = match said {
+        Value::Array(items) if items.iter().all(Value::is_string) => {
+            items.iter().filter_map(|item| item.as_str().map(str::to_owned)).collect()
+        }
+        Value::Array(items)
+            if items.len() < 2
+                || items.iter().all(|item| crate::py::value::number(item).is_some())
+                || items.iter().all(Value::is_array) =>
+        {
+            return Ok(false);
+        }
+        Value::Object(map) => map.keys().cloned().collect(),
+        Value::String(text) => text.chars().map(String::from).collect(),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) => return Err(Error::Type),
+    };
+    names.sort_unstable();
+    let mut cast = cast.to_vec();
+    cast.sort_unstable();
+    Ok(names == cast)
+}
+
+fn first(wrong: impl IntoIterator<Item = bool>) -> Option<i64> {
+    wrong.into_iter().zip(0..).find_map(|(wrong, at)| wrong.then_some(at))
+}
+
+/// What is not known to be near is wrong: nothing is greater than NaN.
+fn near(off: f64, limit: f64) -> bool {
+    off <= limit
+}
+
+fn apart(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| (a - b) * (a - b)).sum::<f64>().sqrt()
+}
+
+fn angle(a: &[f64], b: &[f64]) -> f64 {
+    let norm = |v: &[f64]| v.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let dot: f64 = a.iter().zip(b).map(|(a, b)| a * b).sum();
+    (dot / (norm(a) * norm(b)).max(1e-9)).clamp(-1.0, 1.0).acos().to_degrees()
+}
+
+/// `_bind`: both sides of the comparison belong to this edition, and what was measured is what this package makes them do. An error
+/// is what Python catches there: the measurements are not complete. What was told before it stays told.
+pub fn bind(
+    m: &Manifest,
+    reference: &Value,
+    rendered: &Value,
+    made: &Unpacked,
+    package: &str,
+    drawn: &str,
+    issue: &mut impl FnMut(Finding<'_>),
+) -> Result<()> {
+    let n = m.recording.frames.ok_or(Error::Value)?;
+    let frames = usize::try_from(n).map_err(|_error| Error::Value)?;
+    let cast: Vec<&str> = m.roster.members.iter().map(|p| p.id.as_str()).collect();
+    let mut tell = |state, axis, rule: &str, frame, member: &str| issue(Finding { state, axis, rule, frame, member });
+    for side in [reference, rendered] {
+        let (recording, edition) = (of(side, "recording")?, of(side, "edition")?);
+        let (length, members) = (of(side, "frames")?, of(side, "members")?);
+        let same = same_cast(members, &cast)?;
+        if recording.as_str() != Some(&m.recording.id)
+            || edition.as_str() != Some(&m.evidence.edition)
+            || crate::py::value::number(length) != Some(n as f64)
+            || !same
+        {
+            tell("incomplete", "evidence", "wrong_edition", 0, "");
+            return Ok(());
+        }
+    }
+    if of(rendered, "package")?.as_str() != Some(package) {
+        tell("incomplete", "evidence", "other_package", 0, "");
+    }
+    if of(rendered, "renderer")?.as_str() != Some(drawn) {
+        tell("incomplete", "evidence", "other_renderer", 0, "");
+    }
+    if !lacking(&m.evidence, "dance", &cited(of(reference, "sources")?, &m.evidence)?, None)?.is_empty() {
+        tell("incomplete", "evidence", "reference_sources", 0, "");
+    }
+    let actor = |side, who| of(of(side, "actors")?, who);
+    let mut itself = true;
+    'compared: for who in &cast {
+        for key in ["bones", "root"] {
+            let (ours, theirs) = (of(actor(reference, who)?, key)?, of(actor(rendered, who)?, key)?);
+            if !array_equal(ours, theirs) {
+                itself = false;
+                break 'compared;
+            }
+        }
+    }
+    if itself {
+        tell("incomplete", "evidence", "compared_with_itself", 0, "");
+    }
+    let mut planned = BTreeMap::new();
+    for &who in &cast {
+        let mine = made.cast.get(who).ok_or(Error::Key)?;
+        let shown = actor(rendered, who)?;
+        let present = |value| Result::Ok(numbers(value, &[frames], false)?.into_iter().map(|v| v > 0.0).collect::<Vec<_>>());
+        planned.insert(who, present(of(actor(reference, who)?, "track")?)?);
+        let on = present(of(shown, "track")?)?;
+        let both: Vec<_> = on.iter().zip(&mine.on).map(|(a, b)| *a && *b).collect();
+        let root = numbers(of(shown, "root")?, &[frames, 2], false)?;
+        let away = root.chunks(2).zip(&mine.root).map(|(a, b)| !near(apart(a, b), NEAR_ROOT));
+        let bones = numbers(of(shown, "bones")?, &[frames, 18, 3], false)?;
+        let turned =
+            bones.chunks(54).zip(&mine.bones).map(|(frame, mine)| !frame.chunks(3).zip(mine).all(|(a, b)| angle(a, b) <= NEAR_BONES));
+        let cut = first(on.iter().zip(&mine.on).map(|(a, b)| a != b));
+        let away = first(away.zip(&both).map(|(away, both)| away && *both));
+        let turned = first(turned.zip(&both).map(|(turned, both)| turned && *both));
+        for (axis, rule, wrong) in
+            [("formation", "package_cast", cut), ("formation", "package_path", away), ("dance", "package_dance", turned)]
+        {
+            if let Some(frame) = wrong {
+                tell("redo", axis, rule, frame, who);
+            }
+        }
+    }
+    let camera = of(rendered, "camera")?;
+    let rail = numbers(of(camera, "rail")?, &[frames, 4], false)?;
+    let swung = first(rail.chunks(4).zip(&made.rail).map(|(shown, mine)| {
+        let turned = |(a, b): (&f64, &f64)| near((crate::py::num::float_divmod(a - b + 180.0, 360.0).1 - 180.0).abs(), NEAR_RAIL);
+        let ([_, _, _, range], [_, _, _, wanted]) = (<[f64; 4]>::try_from(shown).unwrap_or_default(), *mine);
+        !shown.iter().zip(mine).take(3).all(turned) || !near((range / wanted - 1.0).abs(), NEAR_RANGE)
+    }));
+    let aim = numbers(of(camera, "aim")?, &[frames, 3], false)?;
+    let aimed = first(aim.chunks(3).zip(&made.aim).map(|(a, b)| !near(apart(a, b), NEAR_AIM)));
+    let shot = numbers(of(camera, "shot")?, &[frames], false)?;
+    let cuts = first(shot.iter().zip(&made.shot).map(|(a, &b)| *a != b as f64));
+    for (rule, wrong) in [("package_rail", swung), ("package_aim", aimed), ("package_cuts", cuts)] {
+        if let Some(frame) = wrong {
+            tell("redo", "camera", rule, frame, "");
+        }
+    }
+    for r in &m.roles {
+        let Role { role, members, time } = &r.role;
+        if voice(role) {
+            continue; // a voice needs nobody on stage
+        }
+        let (lo, hi) = inside(*time);
+        let range = usize::try_from(lo).map_err(|_error| Error::Value)?..usize::try_from(hi).map_err(|_error| Error::Value)?;
+        for who in members {
+            let there = planned.get(who.as_str()).ok_or(Error::Key)?;
+            let mine = made.cast.get(who).ok_or(Error::Key)?;
+            let gone = there.iter().zip(&mine.on).map(|(a, b)| !(*a && *b));
+            if let Some(at) = first(gone.skip(range.start).take(range.len())) {
+                tell("redo", "formation", &format!("{role}_offstage"), lo.saturating_add(at), who);
+            }
+            if role != "camera" {
+                continue;
+            }
+            let focus = of(of(camera, "focus")?, who)?.as_array().ok_or(Error::Value)?;
+            let focus: Vec<bool> = focus.iter().map(Value::as_bool).collect::<Option<_>>().ok_or(Error::Value)?;
+            if focus.len() != frames {
+                return Err(Error::Value);
+            }
+            if let Some(at) = first(focus.iter().skip(range.start).take(range.len()).map(|seen| !seen)) {
+                tell("redo", "camera", "wrong_focus", lo.saturating_add(at), who);
+            }
+            let sections = match of(reference, "sections")? {
+                Value::Array(sections) => sections.as_slice(),
+                Value::Object(map) if map.is_empty() => &[],
+                Value::String(text) if text.is_empty() => &[],
+                Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_) => return Err(Error::Type),
+            };
+            for section in sections {
+                let at = |key| crate::py::value::number(of(section, key)?).ok_or(Error::Type);
+                let from = at("from")?;
+                if from >= hi as f64 || lo as f64 >= at("till")? {
+                    continue;
+                }
+                let protect = of(section, "protect")?;
+                let protected = match protect {
+                    Value::Object(map) => map.contains_key(who),
+                    Value::Array(items) => items.iter().any(|item| item.as_str() == Some(who)),
+                    Value::String(text) => text.contains(who.as_str()),
+                    Value::Null | Value::Bool(_) | Value::Number(_) => return Err(Error::Type),
+                };
+                if !protected {
+                    let frame =
+                        crate::py::num::trunc(from.max(lo as f64)).ok().and_then(|at| i64::try_from(at).ok()).ok_or(Error::Value)?;
+                    tell("incomplete", "camera", "unprotected_subject", frame, who);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

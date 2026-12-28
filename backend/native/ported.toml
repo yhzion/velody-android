@@ -51,7 +51,7 @@ functions = ["fonts_block", "system_prompt", "_json", "safe_size", "screen_note"
 [song_library]
 from = "b37d3f1"
 file = "backend/stage/song_library.py"
-functions = ["_number", "remember", "_said", "_is_of", "recognised", "_whole", "_bare", "alike", "_names", "offered", "keep_release", "version", "_song", "lines", "release", "_is_cover", "dance", "recording"]
+functions = ["_number", "remember", "_said", "_is_of", "recognised", "_whole", "_bare", "alike", "_names", "offered", "keep_release", "version", "_song", "lines", "release", "_is_cover", "dance", "recording", "_open", "_or", "_same", "_found", "_entered", "_track", "_stamp", "_spans", "index_dance", "webp", "entry", "_patiently", "find_release", "without_album"]
 
 [song_space]
 from = "b37d3f1"
@@ -77,7 +77,7 @@ outside = ["remembered", "_Stranger.connect", "_Strangers.http_open", "_Stranger
 [editions]
 from = "b37d3f1"
 file = "backend/stage/editions.py"
-functions = ["_alike", "_blockers", "_check", "_fields", "_gaps", "_inside", "_json", "_lacking", "_listed", "_one_of", "_rows", "_sha", "_strict", "_text", "_unpacked", "_window", "approve", "digest", "playable", "roles", "save"]
+functions = ["_alike", "_blockers", "_check", "_fields", "_gaps", "_inside", "_json", "_lacking", "_listed", "_one_of", "_rows", "_sha", "_strict", "_text", "_unpacked", "_window", "approve", "digest", "playable", "roles", "save", "_open", "renderer", "_rules", "_bytes", "_numbers", "_angles", "_compared_with_itself", "_bind", "_current", "_standing", "load", "missing", "review"]
 
 [lesson]
 from = "6f30b2c"

@@ -1,6 +1,6 @@
 //! Which of the videos that YouTube finds are songs, and how well each will do.
 
-use super::names::{called, fits, run_of, tokens};
+use super::names::{called, fits, run_of, tokens, without_edition};
 use crate::py::{
     diff,
     num::{self, NumError},
@@ -309,8 +309,7 @@ pub fn sound(name: &str) -> Result<Vec<char>> {
 
 /// How surely an album the shop calls `name` is the one he calls `title`: 0 to 1.
 pub fn named_alike(title: &str, name: &str) -> Result<f64> {
-    let edition = pattern!(r"\s+-\s+(?:EP|Single|the\b.*\balbum)$", Flags::IGNORECASE);
-    let (wanted, bare) = (called(title)?, edition.sub("", name)?);
+    let (wanted, bare) = (called(title)?, without_edition(name)?);
     if !wanted.is_disjoint(&called(&bare)?) {
         return Ok(1.0);
     }

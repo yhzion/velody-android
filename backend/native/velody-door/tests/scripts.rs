@@ -31,8 +31,11 @@ fn door(line: &Path) -> io::Result<Value> {
     Ok(serde_json::from_slice(&done.stdout)?)
 }
 
-/// Every table of a database: the names of its columns, then its rows.
+/// Every table of a database: the names of its columns, then its rows. What was never made has none.
 fn tables(path: &Path) -> Result<Value, Box<dyn std::error::Error>> {
+    if !path.exists() {
+        return Ok(json!({}));
+    }
     let db = velody_store::db::connect(path)?;
     let mut names = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")?;
     let names: Vec<String> = names.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
@@ -51,7 +54,8 @@ fn tables(path: &Path) -> Result<Value, Box<dyn std::error::Error>> {
                     ValueRef::Integer(number) => number.into(),
                     ValueRef::Real(number) => number.into(),
                     text @ ValueRef::Text(_) => text.as_str()?.into(),
-                    ValueRef::Blob(_) => return Err("no store keeps bytes".into()),
+                    // As the judge writes them down, in hexadecimal.
+                    ValueRef::Blob(bytes) => bytes.iter().map(|b| format!("{b:02x}")).collect::<String>().into(),
                 });
             }
             rows.push(Value::Array(cells));
@@ -76,13 +80,16 @@ fn guard_every_kept_script_is_answered_and_left_as_before() -> Result<(), Box<dy
                 Ok(serde_json::to_writer(out, &json!({"store": kept["store"], "folder": folder.0, "calls": kept["calls"]}))?)
             })?;
             let said = door(&asked)?;
+            // Each run has a folder of another name.
+            let own = folder.0.to_str().ok_or("a folder with no name")?;
+            let said: Value = serde_json::from_str(&said.to_string().replace(own, "$F"))?;
             // As text, for the order of the keys is part of an answer.
             let (is, was) =
                 (said["got"].as_array().ok_or_else(|| format!("{here}: {said}"))?, kept["answers"].as_array().ok_or("no answers")?);
             assert_eq!(is.len(), was.len(), "{here}");
             for (call, (is, was)) in is.iter().zip(was).enumerate() {
                 // Python's own exceptions are told apart by their names, its words for them are not ours to say.
-                if is["raises"] == "ValueError" || is["raises"] == "TypeError" {
+                if ["ValueError", "TypeError", "KeyError", "AttributeError", "OSError"].iter().any(|own| is["raises"] == *own) {
                     assert_eq!(is["raises"], was["raises"], "{here}, call {call}");
                 } else {
                     assert_eq!(is.to_string(), was.to_string(), "{here}, call {call}: {}", kept["calls"][call]);
@@ -90,10 +97,14 @@ fn guard_every_kept_script_is_answered_and_left_as_before() -> Result<(), Box<dy
             }
             let database = match kept["store"].as_str() {
                 Some("support_store") => "velody/support.db",
+                Some("context_monitor" | "rex_observer") => "velody/context.db",
                 Some("memory") => "velody/memory.db",
-                _ => "velody/context.db",
+                Some("song_library") => "velody/library.db",
+                Some("editions") => "velody/editions.db",
+                _ => return Err(format!("{here}: unknown store").into()),
             };
-            assert_eq!(tables(&folder.0.join(database))?.to_string(), kept["tables"].to_string(), "{here}");
+            let left = tables(&folder.0.join(database))?.to_string().replace(own, "$F");
+            assert_eq!(left, kept["tables"].to_string(), "{here}");
         }
     }
     assert!(nth > 0, "no script is kept");

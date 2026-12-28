@@ -3,12 +3,13 @@
 use rusqlite::{Connection, ErrorCode, Params, Row};
 use rustix::fs::{AtFlags, CWD, Timespec, Timestamps, UTIME_NOW, utimensat};
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, OpenOptions, Permissions};
 use std::io;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::time::Duration;
-use velody_logic::py::{date::DateError, num::NumError, re::ReError};
+use velody_logic::editions::{self, StaleReview};
+use velody_logic::py::{date::DateError, num::NumError, raised::Raised, re::ReError};
 
 /// `sqlite3.connect(path, timeout=10)`. The SQLite that comes with the crate is built otherwise than the one of this machine, so what
 /// Python gets from its build is said here.
@@ -38,6 +39,25 @@ pub fn touch_private(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// A database that nobody else may read, made before SQLite opens it and kept so; a link is refused.
+pub(crate) fn private(path: &Path) -> Result<Connection> {
+    if path.is_symlink() {
+        return Err(io::Error::other(format!("{} leads elsewhere", path.display())).into());
+    }
+    if !path.exists() {
+        make_parent(path)?;
+        // Only when it is new: closing a file takes the locks that SQLite has on it away.
+        match OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(path) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
+            Ok(_) | Err(_) => {}
+        }
+    }
+    if fs::metadata(path)?.permissions().mode() & 0o7777 != 0o600 {
+        fs::set_permissions(path, Permissions::from_mode(0o600))?;
+    }
+    Ok(connect(path)?)
+}
+
 /// `[take(row) for row in db.execute(sql, params)]`.
 pub(crate) fn rows<T>(
     db: &Connection,
@@ -60,6 +80,14 @@ pub enum Error {
     Number(NumError),
     Date(DateError),
     Pattern(ReError),
+    /// A `ValueError` of a store's own, with its words.
+    Value(String),
+    /// A `KeyError`: what is not there.
+    Key(&'static str),
+    /// What a rule of an edition refuses.
+    Edition(editions::Error),
+    /// What a rule raises where the Python raises.
+    Raised(Raised),
     /// A rule of `velody-logic` whose patterns do not compile.
     Rules(String),
 }
@@ -81,6 +109,13 @@ impl Error {
             Self::Number(error) => (if matches!(error, NumError::Overflow) { "OverflowError" } else { "ValueError" }, error.to_string()),
             Self::Date(error) => ("ValueError", error.to_string()),
             Self::Pattern(error) => ("error", error.to_string()),
+            Self::Value(words) => ("ValueError", words.clone()),
+            Self::Key(key) => ("KeyError", format!("'{key}'")),
+            Self::Edition(editions::Error::Base64(words)) => ("Error", words.clone()),
+            Self::Edition(error) => (error.name(), error.name().to_owned()),
+            Self::Raised(Raised::Python(name)) => (name, (*name).to_owned()),
+            Self::Raised(Raised::Ours(name, words)) => (name, words.clone()),
+            Self::Raised(Raised::Pattern(error)) => ("error", error.to_string()),
             Self::Rules(error) => ("ImportError", error.clone()),
         }
     }
@@ -123,3 +158,10 @@ macro_rules! from {
     )*};
 }
 from!(Sql(rusqlite::Error), Files(io::Error), Json(serde_json::Error), Number(NumError), Date(DateError), Pattern(ReError));
+from!(Edition(editions::Error), Raised(Raised));
+
+impl From<StaleReview> for Error {
+    fn from(stale: StaleReview) -> Self {
+        Self::Value(stale.to_string())
+    }
+}

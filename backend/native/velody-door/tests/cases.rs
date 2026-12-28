@@ -84,19 +84,20 @@ impl Coverage {
         Ok(Self { missing, figure })
     }
 
-    /// A kept script of a store (`scripts/STORE.jsonl`) asks the methods of its one class.
+    /// A kept script of a store (`scripts/STORE.jsonl`) asks the methods of its one class, or the functions of a module that keeps one.
     fn observe_script(&mut self, script: &Value) -> io::Result<()> {
         let store = script.get("store").and_then(Value::as_str).unwrap_or("");
-        let class = match store {
-            "support_store" => "Store",
-            "context_monitor" => "ContextMonitor",
-            "memory" => "Memory",
-            "rex_observer" => "RexObserver",
+        let asked = match store {
+            "support_store" => "support_store.Store",
+            "context_monitor" => "context_monitor.ContextMonitor",
+            "memory" => "memory.Memory",
+            "rex_observer" => "rex_observer.RexObserver",
+            "song_library" | "editions" => store,
             _ => return Err(io::Error::other(format!("unknown store {store:?}"))),
         };
         for call in script.get("calls").and_then(Value::as_array).ok_or_else(|| io::Error::other("missing calls"))? {
             let name = call.get("call").and_then(Value::as_str).ok_or_else(|| io::Error::other("missing call"))?;
-            self.missing.remove(&format!("{store}.{class}.{name}"));
+            self.missing.remove(&format!("{asked}.{name}"));
         }
         Ok(())
     }

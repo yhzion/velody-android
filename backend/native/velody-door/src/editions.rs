@@ -1,14 +1,8 @@
 use crate::args::{Answer, Args, Asked, NotAsked, got};
 use serde::Serialize;
 use serde_json::Value;
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-use velody_logic::editions::{self as e, Error, Revision, Window};
+use velody_logic::editions::{self as e, Error, Window};
 
-thread_local! {
-    // The recorded save calls share a ledger. Only the door keeps their prior revisions.
-    static REVISIONS: RefCell<BTreeMap<(String, String), Revision>> = const { RefCell::new(BTreeMap::new()) };
-}
 fn answer(result: Result<impl Serialize, Error>) -> Asked {
     match result {
         Ok(v) => got(v),
@@ -93,30 +87,6 @@ pub(crate) fn call(name: &str, a: &Args) -> Asked {
         "_strict" => answer(e::strict(arg(0, "value")?)),
         "_sha" => got(e::sha(text(0, "text")?.as_bytes())),
         "digest" => answer(e::digest(arg(0, "package")?)),
-        "save" => match e::prepare_save(arg(0, "manifest")?) {
-            Ok((manifest, digest)) => REVISIONS.with_borrow_mut(|ledger| {
-                let (recording, edition) = manifest.key();
-                let key = (recording.to_owned(), edition.to_owned());
-                let revision = e::next_revision(ledger.get(&key), digest);
-                let said = got(&revision);
-                ledger.insert(key, revision);
-                said
-            }),
-            Err(e) => Ok(Answer::Raises(e.name())),
-        },
-        "approve" => {
-            let key = (text(0, "recording")?, text(1, "edition")?);
-            text(2, "digest")?;
-            REVISIONS.with_borrow(|ledger| match e::approve(ledger.get(&key), None, "", "", false) {
-                Ok(_) => got(()),
-                Err(_) => Ok(Answer::Raises("ValueError")),
-            })
-        }
-        // No review or approval is supplied by these calls; there can be no playable candidate.
-        "playable" => {
-            a.read::<serde_json::Map<String, Value>>(0, "track", None)?;
-            got(Option::<Value>::None)
-        }
         _ => Err(NotAsked(format!("unknown editions function: {name}"))),
     }
 }
