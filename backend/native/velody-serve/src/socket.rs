@@ -8,6 +8,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
 
+use futures_util::future::LocalBoxFuture;
 use futures_util::stream::SplitStream;
 use futures_util::{Sink, SinkExt as _, StreamExt as _};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
@@ -121,6 +122,34 @@ impl Drop for Held<'_> {
     }
 }
 
+/// A message on its way. As with a transport, it is written although its sender has gone meanwhile.
+struct Going {
+    line: Rc<Line>,
+    work: Option<LocalBoxFuture<'static, Result<(), Gone>>>,
+}
+
+impl Going {
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Gone>> {
+        let Some(work) = &mut self.work else { return Poll::Ready(Err(Gone)) };
+        let written = std::task::ready!(work.as_mut().poll(cx));
+        self.work = None;
+        Poll::Ready(written)
+    }
+}
+
+impl Drop for Going {
+    fn drop(&mut self) {
+        if let Some(work) = self.work.take()
+            && !self.line.dead.is_cancelled()
+        {
+            self.line.tasks.spawn("socket rest", |cancel| async move {
+                until(&cancel, work).await?.unwrap_or_default();
+                Ok(())
+            });
+        }
+    }
+}
+
 impl Sender {
     /// Sends one message and waits for as long as the peer takes it. The place among the senders is taken at the call.
     pub fn send(&self, data: Data) -> impl Future<Output = Result<(), Gone>> + use<'_> {
@@ -144,15 +173,17 @@ impl Sender {
     }
 
     fn write(&self, message: Message) -> impl Future<Output = Result<(), Gone>> + use<'_> {
-        let turn = self.0.turn.enter();
+        let (turn, line) = (self.0.turn.enter(), Rc::clone(&self.0));
+        let work = async move {
+            let _turn = turn.await;
+            let sink = line.sink.borrow_mut().take().ok_or(Gone)?;
+            let mut held = Held { line: &line, sink: Some(sink) };
+            held.sink.as_mut().ok_or(Gone)?.send(message).await.map_err(|_gone| Gone)
+        };
+        let mut going = Going { line: Rc::clone(&self.0), work: Some(Box::pin(work)) };
         async move {
-            let written = until(&self.0.dead, async move {
-                let _turn = turn.await;
-                let sink = self.0.sink.borrow_mut().take().ok_or(Gone)?;
-                let mut held = Held { line: &self.0, sink: Some(sink) };
-                held.sink.as_mut().ok_or(Gone)?.send(message).await.map_err(|_gone| Gone)
-            });
-            written.await.unwrap_or(Err(Gone))
+            let written = until(&self.0.dead, std::future::poll_fn(|cx| going.poll(cx))).await;
+            written.unwrap_or(Err(Gone))
         }
     }
 

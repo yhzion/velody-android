@@ -966,6 +966,10 @@ impl Support {
             Self::id(phone), if situation.is_empty() { "unknown" } else { &situation });
         let (store, device, on, now) = (Arc::clone(&self.store), Self::device(phone), self.on.get(), self.now());
         in_thread(move || store.set_mode(&device, on, &situation, &hint, now)).await?;
+        // The switch was touched meanwhile, and what it wrote may have been written over. She would speak in a meeting.
+        if on != self.on.get() {
+            self.keep(phone)?;
+        }
         self.place_record().await?;
         self.tell_stage(phone);
         Ok(())

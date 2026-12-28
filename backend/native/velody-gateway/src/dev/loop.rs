@@ -568,7 +568,7 @@ impl DevLoop {
         }
         let written = serde_json::to_string_pretty(task)?;
         let path = self.task_path(&task.id);
-        sys::replace_file(&path, 0o600, written.as_bytes()).map_err(file_fault(&path))
+        sys::replace_file_unsynced(&path, 0o600, written.as_bytes()).map_err(file_fault(&path))
     }
 
     /// The tasks, the last changed first.

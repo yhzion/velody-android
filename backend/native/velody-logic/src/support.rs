@@ -152,7 +152,7 @@ pub fn view(seen: &View<'_>, new: &[String]) -> String {
     sounds.sort_by(|a, b| b.1.total_cmp(&a.1));
     let sound = sounds.iter().map(|(name, share)| format!("{name} {}", num::fixed(*share, 1))).collect::<Vec<_>>().join(", ");
     let shown: Vec<&str> = seen.shown.iter().filter(|(_, at)| seen.now - at < AGAIN_S).map(|(term, _)| term.as_str()).collect();
-    let shown = shown.get(shown.len().saturating_sub(30)..).unwrap_or_default().join(", ");
+    let shown = shown.get(shown.len().saturating_sub(30)..).filter(|shown| !shown.is_empty()).map(|shown| shown.join(", "));
     let labelled = |label: &str, said: &str| (!said.is_empty()).then(|| format!("{label}: {said}"));
     let told = [
         labelled("About him", seen.about),
@@ -161,7 +161,8 @@ pub fn view(seen: &View<'_>, new: &[String]) -> String {
         labelled("The place sounds like", &sound),
         seen.music_playing.then(|| "A song plays on his phone.".to_owned()),
         (!seen.habits_told.is_empty()).then(|| seen.habits_told.to_owned()),
-        labelled("shown", &shown),
+        // also of a card without a name
+        shown.map(|shown| format!("shown: {shown}")),
     ];
     let lines = seen.lines.iter().skip(seen.lines.len().saturating_sub(CONTEXT_LINES.saturating_add(new.len())));
     let before = lines.map(|line| if line.sung { format!("({})", line.text) } else { line.text.clone() });

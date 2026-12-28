@@ -164,7 +164,7 @@ impl DevLoop {
         }
         let all: Map<String, Value> = records.0.into_iter().map(|(tag, item)| (tag, Value::Object(item))).collect();
         let written = serde_json::to_string_pretty(&all).map_err(|wrong| held(wrong.to_string()))?;
-        sys::replace_file(&path, 0o666, written.as_bytes()).map_err(os_held(&path))
+        sys::replace_file_unsynced(&path, 0o666, written.as_bytes()).map_err(os_held(&path))
     }
 
     fn clock_value(&self) -> Value {

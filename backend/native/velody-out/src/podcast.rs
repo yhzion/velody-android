@@ -203,9 +203,8 @@ fn milliseconds(path: &Path) -> Result<i64, String> {
 /// When ffmpeg fails or the file cannot be put in its place.
 pub async fn encode(spoken: &Path, out: &Path) -> Result<(), String> {
     let part = out.with_extension("part.m4a");
-    let made = encoded(spoken, &part)
-        .await
-        .and_then(|()| sys::rename_file(&part, out).map_err(|wrong| velody_logic::py::os::error(&wrong, &part)));
+    let put = || fs::File::open(&part)?.sync_all().and_then(|()| sys::rename_file(&part, out));
+    let made = encoded(spoken, &part).await.and_then(|()| put().map_err(|wrong| velody_logic::py::os::error(&wrong, &part)));
     match fs::remove_file(&part) {
         Err(wrong) if wrong.kind() != io::ErrorKind::NotFound => Err(velody_logic::py::os::error(&wrong, &part)),
         _ => made,

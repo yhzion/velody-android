@@ -377,9 +377,15 @@ impl DevLoop {
     /// `_implementer_state`: true while the implementer runs, false when it has ended, `None` unknown.
     async fn implementer_runs(&self, task: &DevTask) -> Result<Option<bool>, Stop> {
         let tabs = self.tabs_named(&self.label(task)).await?;
-        let named = |process: &Map<String, Value>, key| process.get(key).and_then(|one| one.get("name")) == Some(&"omp".into());
-        if tabs.iter().flatten().flatten().any(|process| named(process, "child") || named(process, "foreground")) {
-            return Ok(Some(true));
+        for process in tabs.iter().flatten().flatten() {
+            for key in ["child", "foreground"] {
+                match process.get(key).filter(|one| value::truthy(one)) {
+                    Some(Value::Object(one)) if one.get("name") == Some(&"omp".into()) => return Ok(Some(true)),
+                    Some(Value::Object(_)) | None => {}
+                    // told in a form nobody knows: taken for ended, a second one would start in the same worktree
+                    Some(_) => return Err(Stop::Failed(format!("rex tells {key} in another form").into())),
+                }
+            }
         }
         let over = |process: &Map<String, Value>| ["child", "last_exit"].iter().any(|key| process.get(*key).is_some_and(value::truthy));
         let settled = !tabs.is_empty() && tabs.iter().all(|tab| tab.as_ref().is_some_and(|tab| tab.iter().all(over)));
