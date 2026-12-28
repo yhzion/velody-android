@@ -58,8 +58,16 @@ pub(crate) fn call(name: &str, a: &Args) -> Asked {
     let num = |i, key| a.number(i, key);
     match name {
         "between" => got(n::between(a.read(0, "a", None)?, a.read(1, "b", None)?)),
-        "_turn" => got(n::turn(&a.text(0, "kind")?, &a.text(1, "modifier")?, a.read(2, "exit", None)?)),
-        "parse_route" => result(n::parse_route(a.read(0, "data", None)?)),
+        "_turn" => {
+            let exit = a.read::<Option<i64>>(2, "exit", None)?.filter(|n| *n != 0).map(|n| n.to_string());
+            got(n::turn(&a.text(0, "kind")?, &a.text(1, "modifier")?, exit.as_deref()))
+        }
+        "parse_route" => match n::parse_route(&a.read(0, "data", None)?) {
+            // Python passes such a value on unread or falls over it only later, and a dict with keys that are no words comes here
+            // as a list: what it does with them is judged where an answer arrives, `kit/world/slices/places.py`.
+            Err(Error::Type | Error::Number(num::NumError::Value)) => Err(NotAsked("another type than a route has".to_owned())),
+            other => result(other),
+        },
         "spoken_distance" => result(n::spoken_distance(num(0, "metres")?)),
         "spoken_duration" => result(n::spoken_duration(num(0, "seconds")?)),
         "_by" => got(n::by(&a.text(0, "word")?)),

@@ -1,0 +1,64 @@
+//! The new side of the judge in the sealed world (`kit/world`): reads a case per line, makes its calls, says what each gave and how
+//! long it took. One file per slice; the binary is never installed.
+//!
+//! `velody-world-door SLICE`
+
+mod places;
+
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::io::{self, BufRead, Write};
+use std::process::ExitCode;
+use std::time::Instant;
+
+#[derive(Serialize)]
+struct Done {
+    results: Vec<Value>,
+    took: Vec<f64>,
+}
+
+/// The calls of one case, on a state of its own.
+async fn case(slice: &str, case: &Value) -> io::Result<Done> {
+    let calls = case.get("calls").and_then(Value::as_array).ok_or_else(|| io::Error::other("a case without calls"))?;
+    let places = velody_out::places::Places::default();
+    let mut done = Done { results: Vec::new(), took: Vec::new() };
+    for call in calls {
+        let name = call.get("call").and_then(Value::as_str).unwrap_or("");
+        let args = call.get("args").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        let began = Instant::now();
+        let result = match slice {
+            "places" => places::call(&places, name, args).await,
+            _ => json!({"not_asked": format!("no slice {slice}")}),
+        };
+        done.results.push(result);
+        done.took.push((began.elapsed().as_secs_f64() * 100.0).round() / 100.0);
+        places.settle().await; // what goes on after the answer is part of what was done
+    }
+    Ok(done)
+}
+
+fn serve(slice: &str) -> io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let mut out = io::stdout().lock();
+    for line in io::stdin().lock().lines() {
+        let line = serde_json::from_str(&line?)?;
+        let done = runtime.block_on(case(slice, &line))?;
+        writeln!(out, "{}", serde_json::to_string(&done)?)?;
+        out.flush()?;
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let Some(slice) = std::env::args().nth(1) else {
+        drop(writeln!(io::stderr(), "velody-world-door SLICE"));
+        return ExitCode::FAILURE;
+    };
+    match serve(&slice) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            drop(writeln!(io::stderr(), "velody-world-door: {error}"));
+            ExitCode::FAILURE
+        }
+    }
+}

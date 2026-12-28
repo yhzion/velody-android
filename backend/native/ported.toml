@@ -40,6 +40,7 @@ functions = ["said", "of", "_skies", "_row", "_day", "_moment", "_hours", "_weat
 from = "b37d3f1"
 file = "backend/weather.py"
 functions = ["condition_from_code", "_forecast_url", "_as_float", "_wind_to_ms", "_hour_label", "day_offsets", "_falls", "_reverse_url", "by_hour"]
+outside = ["current", "forecast", "place_name", "_town", "find_place", "air", "look", "_http_get_json"]
 
 [prompts]
 from = "b37d3f1"
@@ -85,6 +86,7 @@ functions = ["Lecture.__init__", "Lecture._question", "Script.__init__", "Script
 from = "6f30b2c"
 file = "backend/navigation.py"
 functions = ["between", "_turn", "parse_route", "spoken_distance", "spoken_duration", "_by", "_order", "Guide.__init__", "Guide.update", "Guide._snap", "Guide._window", "Guide._closest", "Guide._point", "Guide._bearing", "Trip.other_way", "Navigator._in_car", "Navigator._drives", "Navigator.about", "Navigator.stop", "Navigator.phone_arrived"]
+outside = ["_get", "fetch", "_around", "_nominatim", "_tagged", "destination"]
 
 [premium_scout]
 from = "b37d3f1"

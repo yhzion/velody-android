@@ -1878,6 +1878,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "velody-world-door"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+ "velody-logic",
+ "velody-out",
+]
+
+[[package]]
 name = "want"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

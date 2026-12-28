@@ -2,7 +2,11 @@
 
 use crate::consent::_syllable;
 use crate::py::num::{self, NumError};
+use crate::py::text;
+use crate::py::value::{self, truthy};
+use crate::weather::{Coordinate, float_of};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 const METRES: f64 = 111_195.0;
@@ -13,6 +17,10 @@ pub type Point = (f64, f64);
 pub enum Error {
     Index,
     Key,
+    /// An answer of another shape than the service has: Python's `TypeError` or `AttributeError`.
+    Type,
+    /// Overpass says in its answer that it gave up; the list beside that is empty and means nothing.
+    GaveUp,
     Number(NumError),
 }
 impl From<NumError> for Error {
@@ -25,6 +33,8 @@ impl Error {
         match self {
             Self::Index => "IndexError",
             Self::Key => "KeyError",
+            Self::Type => "TypeError",
+            Self::GaveUp => "OSError",
             Self::Number(NumError::Value) => "ValueError",
             Self::Number(NumError::Overflow) => "OverflowError",
         }
@@ -119,12 +129,12 @@ fn norm(x: f64, y: f64) -> f64 {
 }
 
 /// What he has to do there: the icon, how she says it and what the sign on the screen says. `None` when there is nothing to do.
-pub fn turn(kind: &str, modifier: &str, exit: Option<i64>) -> Option<(&'static str, String, String)> {
+pub fn turn(kind: &str, modifier: &str, exit: Option<&str>) -> Option<(&'static str, String, String)> {
     let left = modifier.contains("left");
     let (side, direction, slight) = if left { ("왼쪽", "left", "slight-left") } else { ("오른쪽", "right", "slight-right") };
     let (icon, label, sign): (_, &str, &str) = match kind {
         "arrive" => ("arrive", "도착", "Arrive"),
-        "roundabout" | "rotary" => match exit.filter(|n| *n != 0) {
+        "roundabout" | "rotary" => match exit {
             Some(n) => return Some(("roundabout", format!("{n}번째 출구"), format!("Exit {n}"))),
             None => ("roundabout", "회전교차로", "Roundabout"),
         },
@@ -148,57 +158,282 @@ pub fn turn(kind: &str, modifier: &str, exit: Option<i64>) -> Option<(&'static s
     Some((icon, label.into(), sign.into()))
 }
 
-#[derive(Deserialize)]
-pub struct Osrm {
-    routes: Vec<OsrmRoute>,
-}
-#[derive(Deserialize)]
-struct OsrmRoute {
-    geometry: Geometry,
-    duration: f64,
-    #[serde(default, deserialize_with = "nullable")]
-    distance: Option<Option<f64>>,
-    legs: Vec<Leg>,
-}
-#[derive(Deserialize)]
-struct Geometry {
-    coordinates: Vec<(f64, f64)>,
-}
-#[derive(Deserialize)]
-struct Leg {
-    steps: Vec<OsrmStep>,
-}
-#[derive(Deserialize)]
-struct OsrmStep {
-    maneuver: Maneuver,
-    name: Option<String>,
-    distance: f64,
-}
-#[derive(Deserialize)]
-struct Maneuver {
-    #[serde(rename = "type", default)]
-    kind: String,
-    modifier: Option<String>,
-    exit: Option<i64>,
-    location: Option<(f64, f64)>,
-}
-fn nullable<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<f64>>, D::Error> {
-    Option::<f64>::deserialize(d).map(Some)
+/// What he asks the closest one of, as OpenStreetMap tags it.
+const KINDS: [(&str, &str); 12] = [
+    ("주유소", "amenity=fuel"),
+    ("충전소", "amenity=charging_station"),
+    ("편의점", "shop=convenience"),
+    ("카페", "amenity=cafe"),
+    ("약국", "amenity=pharmacy"),
+    ("화장실", "amenity=toilets"),
+    ("주차장", "amenity=parking"),
+    ("병원", "amenity~'hospital|clinic'"),
+    ("식당", "amenity=restaurant"),
+    ("은행", "amenity=bank"),
+    ("마트", "shop=supermarket"),
+    ("지하철역", "station=subway"),
+];
+
+/// The tag of the kind of place his words name, if they name one.
+pub fn tag_of(to: &str) -> Option<&'static str> {
+    KINDS.iter().find(|(kind, _)| to.contains(kind)).map(|(_, tag)| *tag)
 }
 
-pub fn parse_route(data: Osrm) -> Result<Route, Error> {
-    let found = data.routes.into_iter().next().ok_or(Error::Index)?;
-    let mut route = Route::new(found.geometry.coordinates.into_iter().map(|(lon, lat)| (lat, lon)).collect(), found.duration, Vec::new());
-    let whole = nonzero(found.distance.ok_or(Error::Key)?.unwrap_or_default());
-    let mut gone = 0.;
-    for step in found.legs.into_iter().next().ok_or(Error::Index)?.steps {
-        let m = step.maneuver;
-        if let Some((icon, label, sign)) = turn(&m.kind, m.modifier.as_deref().unwrap_or_default(), m.exit) {
-            let (lon, lat) = m.location.ok_or(Error::Key)?;
-            let at = if icon == "arrive" { route.length } else { gone / whole * route.length };
-            route.steps.push(Step { at, icon: icon.into(), label, sign, road: step.name.unwrap_or_default(), lat, lon });
+/// The router's address for a way by car or on foot; a place is (latitude, longitude).
+pub fn router_url(start: (Coordinate, Coordinate), end: (Coordinate, Coordinate), walk: bool) -> String {
+    let router = if walk { "routed-foot/route/v1/foot/" } else { "routed-car/route/v1/driving/" };
+    format!(
+        "https://routing.openstreetmap.de/{router}{},{};{},{}?overview=full&geometries=geojson&steps=true",
+        start.1, start.0, end.1, end.0
+    )
+}
+
+/// The form of an Overpass query for what carries `tag` within `radius` metres.
+pub fn overpass_form(tag: &str, radius: u32, here: (Coordinate, Coordinate)) -> String {
+    let query = format!("[out:json][timeout:6];nwr[{tag}](around:{radius},{},{});out center;", here.0, here.1);
+    format!("data={}", text::quote_plus(&query))
+}
+
+/// Nominatim's search, with what lies `half` degrees around him first. `asked` are its own parameters, in their order.
+pub fn nominatim_url(here: Point, half: f64, asked: &[(&str, &str)]) -> String {
+    let mut url = "https://nominatim.openstreetmap.org/search?".to_owned();
+    for (name, value) in asked {
+        url.push_str(&format!("{name}={}&", text::quote_plus(value)));
+    }
+    let corners = [here.1 - half, here.0 + half, here.1 + half, here.0 - half].map(num::float_str).join(",");
+    url.push_str(&format!("format=jsonv2&accept-language=ko&viewbox={}", text::quote_plus(&corners)));
+    url
+}
+
+/// The tag Nominatim knows a kind by.
+pub fn nominatim_query(tag: &str) -> String {
+    let tag = match tag {
+        "amenity~'hospital|clinic'" => "amenity=hospital",
+        "station=subway" => "railway=station",
+        other => other,
+    };
+    format!("[{tag}]")
+}
+
+pub fn photon_url(to: &str, here: (Coordinate, Coordinate)) -> String {
+    format!(
+        "https://photon.komoot.io/api/?q={}&lat={}&lon={}&limit=10",
+        text::quote_plus(to),
+        text::quote_plus(&here.0.to_string()),
+        text::quote_plus(&here.1.to_string())
+    )
+}
+
+/// A place a search has named: its (latitude, longitude) as the service wrote them, and its name, which may be anything or nothing.
+pub struct Spot {
+    at: Vec<Value>,
+    name: Value,
+}
+
+/// Where the route is to lead.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Destination {
+    pub name: Value,
+    pub lat: Value,
+    pub lon: Value,
+}
+
+fn float_value(n: f64) -> Value {
+    serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number)
+}
+
+fn number_at(value: &Value, key: &str) -> Result<Value, Error> {
+    let found = value.get(key).ok_or(Error::Key)?;
+    Ok(float_value(float_of(found).map_err(|_why| Error::Type)?))
+}
+
+/// `value[key]` as Python does it: a dict may lack the key, nothing else can be asked for one.
+fn entry<'a>(value: &'a Value, key: &str) -> Result<&'a Value, Error> {
+    value.as_object().ok_or(Error::Type)?.get(key).ok_or(Error::Key)
+}
+
+fn items(value: &Value) -> Result<&[Value], Error> {
+    value.as_array().map(Vec::as_slice).ok_or(Error::Type)
+}
+
+/// What Overpass found around him; empty when there is nothing within that radius.
+pub fn around(answer: &Value) -> Result<Vec<Spot>, Error> {
+    let elements = entry(answer, "elements")?;
+    if !truthy(elements) {
+        let gave_up = match answer.get("remark") {
+            None => false,
+            Some(Value::String(remark)) => remark.contains("runtime error"),
+            Some(Value::Array(remarks)) => remarks.iter().any(|r| r.as_str() == Some("runtime error")),
+            Some(Value::Object(remarks)) => remarks.contains_key("runtime error"),
+            Some(Value::Null | Value::Bool(_) | Value::Number(_)) => return Err(Error::Type),
+        };
+        return if gave_up { Err(Error::GaveUp) } else { Ok(Vec::new()) };
+    }
+    items(elements)?
+        .iter()
+        .filter(|one| one.as_object().is_none_or(|o| !o.is_empty()))
+        .map(|one| {
+            let one = one.as_object().ok_or(Error::Type)?;
+            let center = one.get("center").map(|c| c.as_object().ok_or(Error::Type)).transpose()?;
+            // A way or an area has its place under "center", which goes before what stands beside it.
+            let field = |key| center.and_then(|c| c.get(key)).or_else(|| one.get(key)).ok_or(Error::Key);
+            let number = |key| float_of(field(key)?).map(float_value).map_err(|_why| Error::Type);
+            let at = vec![number("lat")?, number("lon")?];
+            let name = field("tags")?.as_object().ok_or(Error::Type)?.get("name").cloned().unwrap_or(Value::Null);
+            Ok(Spot { at, name })
+        })
+        .collect()
+}
+
+/// Every hit of a Nominatim search.
+pub fn tagged(found: &Value) -> Result<Vec<Spot>, Error> {
+    if !truthy(found) {
+        return Ok(Vec::new());
+    }
+    items(found)?
+        .iter()
+        .map(|spot| {
+            entry(spot, "lat")?;
+            let at = vec![number_at(spot, "lat")?, number_at(spot, "lon")?];
+            Ok(Spot { at, name: spot.get("name").cloned().unwrap_or(Value::Null) })
+        })
+        .collect()
+}
+
+/// The first hit of a Nominatim search for a name, as the destination called `to`.
+pub fn first_hit(found: &Value, to: &str) -> Result<Option<Destination>, Error> {
+    if !truthy(found) {
+        return Ok(None);
+    }
+    let first = match found {
+        Value::Array(hits) => hits.first().ok_or(Error::Index)?,
+        Value::Object(_) => return Err(Error::Key),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => return Err(Error::Type),
+    };
+    entry(first, "lat")?;
+    Ok(Some(Destination { name: to.into(), lat: number_at(first, "lat")?, lon: number_at(first, "lon")? }))
+}
+
+/// What Photon found, which knows names written another way.
+pub fn photon(answer: &Value) -> Result<Vec<Spot>, Error> {
+    let features = entry(answer, "features")?;
+    if !truthy(features) {
+        return Ok(Vec::new());
+    }
+    items(features)?
+        .iter()
+        .map(|feature| {
+            let at = match entry(entry(feature, "geometry")?, "coordinates")? {
+                Value::Array(at) => at.iter().rev().cloned().collect(),
+                // A word is reversed letter by letter; it falls over only if this place is the one taken.
+                Value::String(word) => word.chars().rev().map(|c| c.to_string().into()).collect(),
+                Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => return Err(Error::Type),
+            };
+            let name = entry(feature, "properties")?.as_object().ok_or(Error::Type)?.get("name").cloned().unwrap_or(Value::Null);
+            Ok(Spot { at, name })
+        })
+        .collect()
+}
+
+/// The closest of `spots` to him, or the first; `None` when there are none. A kind of place without a name is called `to`.
+pub fn choose(spots: Vec<Spot>, to: &str, here: Point, nearest: bool) -> Result<Option<Destination>, Error> {
+    let mut best: Option<(f64, Spot)> = None;
+    for spot in spots {
+        if !nearest {
+            best = Some((0., spot));
+            break;
         }
-        gone += step.distance;
+        // Python measures from the first two of (coordinates..., name): with one coordinate the name is the second.
+        let number = |at: usize| match spot.at.get(at).or_else(|| (at == spot.at.len()).then_some(&spot.name)) {
+            Some(Value::Number(n)) => n.as_f64().ok_or(Error::Type),
+            Some(Value::Bool(b)) => Ok(f64::from(*b)),
+            Some(_) => Err(Error::Type),
+            None => Err(Error::Index),
+        };
+        let away = between(here, (number(0)?, number(1)?));
+        if best.as_ref().is_none_or(|(least, _)| away < *least) {
+            best = Some((away, spot));
+        }
+    }
+    let Some((_, spot)) = best else {
+        return Ok(None);
+    };
+    let [lat, lon] = <[Value; 2]>::try_from(spot.at).map_err(|_why| Error::Number(NumError::Value))?;
+    let name = if nearest && truthy(&spot.name) { spot.name } else { to.into() };
+    Ok(Some(Destination { name, lat, lon }))
+}
+
+/// A number where the router puts one. Python keeps whatever stands there and falls over it later, at the words or the drawing.
+fn figure(value: &Value) -> Result<f64, Error> {
+    match value {
+        Value::Number(n) => n.as_f64().ok_or(Error::Type),
+        Value::Bool(b) => Ok(f64::from(*b)),
+        Value::Null | Value::String(_) | Value::Array(_) | Value::Object(_) => Err(Error::Type),
+    }
+}
+
+/// `a, b = value` of a pair of numbers.
+fn two(value: &Value) -> Result<(f64, f64), Error> {
+    match value {
+        Value::Array(pair) => match pair.as_slice() {
+            [a, b] => Ok((figure(a)?, figure(b)?)),
+            _ => Err(Error::Number(NumError::Value)),
+        },
+        Value::Object(map) if map.len() != 2 => Err(Error::Number(NumError::Value)),
+        Value::String(word) if word.chars().count() != 2 => Err(Error::Number(NumError::Value)),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_) => Err(Error::Type),
+    }
+}
+
+/// `for one in value`: what of JSON can be walked without falling over at once.
+fn walked(value: &Value) -> Result<&[Value], Error> {
+    match value {
+        Value::Array(items) => Ok(items),
+        Value::Object(map) if map.is_empty() => Ok(&[]),
+        Value::String(word) if word.is_empty() => Ok(&[]),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_) => Err(Error::Type),
+    }
+}
+
+/// `value[0]`.
+fn first_of(value: &Value) -> Result<&Value, Error> {
+    match value {
+        Value::Array(items) => items.first().ok_or(Error::Index),
+        Value::String(word) if word.is_empty() => Err(Error::Index),
+        Value::Object(_) => Err(Error::Key),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Err(Error::Type),
+    }
+}
+
+/// The router's answer (OSRM with `steps` and a GeoJSON line).
+pub fn parse_route(data: &Value) -> Result<Route, Error> {
+    let found = first_of(entry(data, "routes")?)?;
+    let line = walked(entry(entry(found, "geometry")?, "coordinates")?)?
+        .iter()
+        .map(|place| two(place).map(|(lon, lat)| (lat, lon)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut route = Route::new(line, figure(entry(found, "duration")?)?, Vec::new());
+    let distance = entry(found, "distance")?;
+    let whole = if truthy(distance) { figure(distance)? } else { 1. };
+    let mut gone = 0.;
+    for step in walked(entry(first_of(entry(found, "legs")?)?, "steps")?)? {
+        let maneuver = entry(step, "maneuver")?.as_object().ok_or(Error::Type)?;
+        let kind = maneuver.get("type").and_then(Value::as_str).unwrap_or_default();
+        let modifier = match maneuver.get("modifier").filter(|m| truthy(m)) {
+            Some(modifier) => modifier.as_str().ok_or(Error::Type)?,
+            None => "",
+        };
+        let exit = maneuver.get("exit").filter(|e| truthy(e)).map(value::str);
+        if let Some((icon, label, sign)) = turn(kind, modifier, exit.as_deref()) {
+            let (lon, lat) = two(maneuver.get("location").ok_or(Error::Key)?)?;
+            let at = if icon == "arrive" { route.length } else { gone / whole * route.length };
+            let road = match step.get("name").filter(|n| truthy(n)) {
+                Some(name) => name.as_str().ok_or(Error::Type)?.to_owned(),
+                None => String::new(),
+            };
+            route.steps.push(Step { at, icon: icon.into(), label, sign, road, lat, lon });
+        }
+        gone += figure(entry(step, "distance")?)?;
     }
     Ok(route)
 }

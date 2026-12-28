@@ -67,7 +67,15 @@ pub enum OutError {
     Network(String),
 }
 
+/// The text of [`OutError::Incomplete`] when the line was closed inside a body: urllib's `IncompleteRead`.
+pub(super) const BODY_CUT: &str = "the answer ended early";
+
 impl OutError {
+    /// Whether the line was closed inside a body, which Python's readers tell apart from a line that was never answered.
+    pub fn body_cut(&self) -> bool {
+        matches!(self, Self::Incomplete(why) if why == BODY_CUT)
+    }
+
     pub fn kind(&self) -> &'static str {
         match self {
             Self::HttpStatus { .. } => "HttpStatus",

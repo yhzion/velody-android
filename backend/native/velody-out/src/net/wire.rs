@@ -1,6 +1,7 @@
 use super::{
     Headers, Method, OutError, Redirects, SecretString,
     connect::{self, Guard, Line},
+    error::BODY_CUT,
     ftp,
     reader::{Budget, IdleIo},
 };
@@ -205,7 +206,10 @@ impl Reply {
                         if partial_cl && body.cl && error_kind(&error) == Some(io::ErrorKind::UnexpectedEof) {
                             Poll::Ready(Ok(None))
                         } else {
-                            Poll::Ready(Err(hyper_error(&error)))
+                            let kind = error_kind(&error);
+                            let cut = kind != Some(io::ErrorKind::ConnectionReset)
+                                && (kind == Some(io::ErrorKind::UnexpectedEof) || error.is_incomplete_message());
+                            Poll::Ready(Err(if cut { OutError::Incomplete(BODY_CUT.into()) } else { hyper_error(&error) }))
                         }
                     }
                     Poll::Ready(None) => Poll::Ready(Ok(None)),

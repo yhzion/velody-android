@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """What `main` has changed in Python since it was ported: `python3 tools/native/drift.py [REVISION, default origin/main]`.
 
-`backend/native/ported.toml` names, for each module, the commit its Rust was made from and the functions that are ported. A function
+`backend/native/ported.toml` names, for each module, the commit its Rust was made from and the functions that are ported: `functions`
+are held by the kept cases of velody-door, `outside` (what asks something of the outside) in a sealed made-up world. A function
 counts as changed when its own code, or anything of its module that it uses (another function, a table, a pattern), reads otherwise
 now; comments, docstrings and layout do not count. One line for each, exit 1 when there is one: its cases come first, then its Rust.
 """
@@ -68,7 +69,7 @@ def main() -> int:
     for module, entry in tomllib.loads((ROOT / "backend/native/ported.toml").read_text()).items():
         file = entry.get("file", f"backend/{module}.py")
         old, new = (parts(source(revision, file)) for revision in (entry["from"], now))
-        for name in entry["functions"]:
+        for name in entry["functions"] + entry.get("outside", []):
             before, after = reached(name, old), reached(name, new)
             if not before:
                 print(f"{file}: {name} is not in {entry['from']}")

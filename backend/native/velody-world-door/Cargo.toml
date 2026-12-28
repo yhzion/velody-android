@@ -1,0 +1,21 @@
+[package]
+name = "velody-world-door"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "What reaches outside, asked case by case by the judge in its sealed world. Never installed."
+publish = false
+
+[[bin]]
+name = "velody-world-door"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+tokio = { version = "=1.55.0", default-features = false, features = ["rt", "net", "time"] }
+velody-logic = { path = "../velody-logic" }
+velody-out = { path = "../velody-out" }
+
+[lints]
+workspace = true
