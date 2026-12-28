@@ -7,8 +7,7 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 ### Added
 
 - Start a continuous conversation in Settings to keep talking to Velody while you use other apps. Turn on Velody cursor in Android's accessibility settings to see a small cursor at the side of the screen.
-- Turn on the wake word in Settings to start a conversation by saying "하이 벨로디" (experimental). The wake word is checked on the phone only. If the phone is locked, the conversation starts after you unlock it. Muting also turns the wake word off.
-- Teach Velody your voice in Settings if it misses "하이 벨로디": say it five times. Only a pattern of your voice is kept, on the phone, and you can delete it at any time.
+- Turn on the wake word in Settings to start a conversation by saying "하이 벨로디" (experimental). The wake word is checked on the phone only, by a small Korean speech model that makes the app about 34 MB larger. If the phone is locked, the conversation starts after you unlock it. Muting also turns the wake word off.
 
 ### Changed
 

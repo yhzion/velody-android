@@ -350,12 +350,12 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     @Volatile
     var listener: Listener? = null
 
-    /** Borrowed for the duration of the callback. All of these are serialized on [thread], outside the relay. */
+    /** Before the microphone opens, on [thread]. It may take a moment; the microphone stays closed when it is false. */
+    @Volatile internal var onLocalOpening: (() -> Boolean)? = null
+    /** Borrowed for the duration of the callback. All three callbacks are serialized on [thread], outside the relay. */
     @Volatile internal var onLocalAudio: ((ShortArray, Int) -> Unit)? = null
     @Volatile internal var onLocalReset: (() -> Unit)? = null
     @Volatile internal var onLocalFailure: (() -> Unit)? = null
-    /** Another app or a call has the microphone; LOCAL takes it back later by itself. */
-    @Volatile internal var onLocalBusy: (() -> Unit)? = null
 
     private val CaptureMode.conversation get() = this == CaptureMode.FULL || this == CaptureMode.MUTED
 
@@ -943,8 +943,6 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     private fun localBusy() = audioManager.mode != AudioManager.MODE_NORMAL ||
             otherRecorder(audioManager.activeRecordingConfigurations) != null
 
-    private fun yieldLocal() = localBusy().also { if (it) onLocalBusy?.invoke() }
-
     private var ownModeUntil = 0L
 
     /** The call mode Velody has just left stays for a moment, and it is nobody else's: LOCAL looks again after it. */
@@ -972,7 +970,6 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         if (interrupted || busy) {
             thread.handler.removeCallbacks(reopenLocal)
             localMic?.let(::close)
-            onLocalBusy?.invoke()
         }
         if (!busy && localMic == null && !thread.handler.hasCallbacks(reopenLocal)) {
             thread.handler.postDelayed(reopenLocal, HANDOVER_GRACE_MS)
@@ -995,9 +992,11 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
             }
             // Subscribe before the snapshot, both on cold entry and at the end of the grace period.
             if (ownModeLeaves()) return
-            if (yieldLocal() || !localWanted) return
-            if (hasMicPermission() && openMicrophone(false, AudioDeviceInfo.TYPE_BUILTIN_MIC, local = true)) return
-            if (yieldLocal()) return
+            if (localBusy() || !localWanted) return
+            val ready = onLocalOpening?.invoke() != false
+            if (localBusy() || !localWanted) return // he may have stopped it meanwhile
+            if (ready && hasMicPermission() && openMicrophone(false, AudioDeviceInfo.TYPE_BUILTIN_MIC, local = true)) return
+            if (localBusy()) return
         } catch (_: RuntimeException) {
             // A permission or device can disappear between the checks and opening the recorder.
         }

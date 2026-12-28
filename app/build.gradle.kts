@@ -20,6 +20,8 @@ android {
         targetSdk = 37
         versionCode = velodyVersionCode
         versionName = velodyVersionName
+        // The wake word model's runtime is 26 MB for each kind of processor. Every phone it is meant for has this one.
+        ndk { abiFilters += "arm64-v8a" }
     }
     signingConfigs {
         if (hasReleaseSigning) {
@@ -38,6 +40,7 @@ android {
             buildConfigField("int", "CAST_PORT", port.toString())
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            ndk { abiFilters += "x86_64" } // the emulator
         }
         release {
             buildConfigField("int", "CAST_PORT", "8122")
@@ -66,6 +69,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.core:core-ktx:1.19.0")
     implementation("androidx.webkit:webkit:1.18.0")
+    implementation("k2-fsa:sherpa-onnx-static-link-onnxruntime:2.0.4@aar")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
@@ -91,8 +95,23 @@ val robolectricSdkDir = tasks.register<Sync>("robolectricSdkDir") {
     from(robolectricSdks.map { it })
     into(layout.buildDirectory.dir("robolectric"))
 }
+// The same runtime for the machine the tests run on: they hear the model that is in the app.
+val sherpaHost = configurations.create("sherpaHost") {
+    isCanBeConsumed = false
+    isTransitive = false
+    defaultDependencies { add(project.dependencies.create("k2-fsa:sherpa-onnx-native-lib-linux-x64:2.0.4@jar")) }
+}
+abstract class Archives @Inject constructor(val operations: ArchiveOperations) // zipTree of the script itself keeps Gradle from caching the task
+val sherpaHostDir = tasks.register<Sync>("sherpaHostDir") {
+    val archives = objects.newInstance<Archives>().operations
+    from(sherpaHost.elements.map { jars -> jars.map { archives.zipTree(it) } }) { include("**/*.so") }
+    eachFile { path = name }
+    includeEmptyDirs = false
+    into(layout.buildDirectory.dir("sherpa"))
+}
 tasks.withType<Test>().configureEach {
-    dependsOn(robolectricSdkDir)
+    dependsOn(robolectricSdkDir, sherpaHostDir)
+    systemProperty("java.library.path", layout.buildDirectory.dir("sherpa").get().asFile.path)
     // Robolectric's own names: it looks for <artifact>-<version>.jar in this one directory and downloads nothing.
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir", layout.buildDirectory.dir("robolectric").get().asFile.path)

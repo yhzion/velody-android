@@ -90,6 +90,7 @@ class StandbyRecord {
 
     @Implementation
     fun release() {
+        if (Thread.currentThread().name == "Finalizer") return // the garbage collector releases what an earlier test used once more
         events.add(Event(Action.RELEASE, real.audioSessionId))
     }
 }
@@ -526,30 +527,34 @@ class StandbyCaptureTest {
 
     @Test
     fun theCallModeVelodyHasJustLeftIsNobodyElses() {
-        val busy = AtomicInteger()
-        audio.onLocalBusy = { busy.incrementAndGet() }
         val watched = phone as WatchedAudioManager
-        switch(CaptureMode.FULL)
-        assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
-        var before = sessions.size
-        watched.late = true
-        switch(CaptureMode.LOCAL)
-        recording() // the phone tells that the conversation's recorder is gone
-        assertEquals("not yet", before, sessions.size)
-        watched.late = false
-        manager.mode = AudioManager.MODE_NORMAL
-        pass(1)
-        assertEquals(before + 1, sessions.size)
-        assertEquals(0, busy.get())
+        for (told in listOf(true, false)) { // does the phone tell that the conversation's recorder is gone?
+            switch(CaptureMode.FULL)
+            assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
+            val before = sessions.size
+            watched.late = true
+            switch(CaptureMode.LOCAL)
+            if (told) recording()
+            assertEquals("not yet", before, sessions.size)
+            watched.late = false
+            manager.mode = AudioManager.MODE_NORMAL
+            pass(1)
+            assertEquals(before + 1, sessions.size)
+        }
 
         switch(CaptureMode.FULL)
-        before = sessions.size
+        val before = sessions.size
         watched.late = true
         switch(CaptureMode.LOCAL)
         pass(1)
-        assertEquals("one that stays is somebody's", 1, busy.get())
         assertEquals(before, sessions.size)
         watched.late = false
+        manager.mode = AudioManager.MODE_NORMAL
+        audio.onAudioModeChanged(AudioManager.MODE_NORMAL)
+        pass(1)
+        assertEquals("one that stays is somebody's, and he may go on", before, sessions.size)
+        pass(9)
+        assertEquals(before + 1, sessions.size)
     }
 
     @Test
@@ -564,5 +569,40 @@ class StandbyCaptureTest {
         assertTrue(sessions.isEmpty())
         assertFalse(audio.hearsAudioModes)
         assertPrivate()
+    }
+    @Test
+    fun theMicrophoneIsStillClosedWhileTheEarIsMadeAndNotNeededWhenHeStopsMeanwhile() {
+        var made = 0
+        audio.onLocalOpening = {
+            made++
+            assertTrue(sessions.isEmpty())
+            audio.setCaptureMode(CaptureMode.OFF)
+            true
+        }
+        switch(CaptureMode.LOCAL)
+        pass(9)
+        assertEquals(1, made)
+        assertTrue(sessions.isEmpty())
+        assertEquals(0, failures.get())
+        audio.onLocalOpening = { true }
+        switch(CaptureMode.LOCAL)
+        assertEquals(1, sessions.size)
+    }
+
+    @Test
+    fun aCallThatComesWhileTheEarIsMadeGetsTheMicrophone() {
+        audio.onLocalOpening = { true.also { manager.mode = AudioManager.MODE_IN_CALL } }
+        switch(CaptureMode.LOCAL)
+        assertTrue(sessions.isEmpty())
+        assertEquals(0, failures.get())
+    }
+
+    @Test
+    fun withoutAnEarTheMicrophoneStaysClosedAndThatIsToldOnce() {
+        audio.onLocalOpening = { false }
+        switch(CaptureMode.LOCAL)
+        pass(9)
+        assertTrue(sessions.isEmpty())
+        assertEquals(1, failures.get())
     }
 }

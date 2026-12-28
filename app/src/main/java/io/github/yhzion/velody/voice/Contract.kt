@@ -164,12 +164,6 @@ data class UiState(
     val powered: Boolean = true,
     val resident: Boolean = false,
     val wake: WakeState = WakeState.OFF,
-    /** He is teaching her his call right now; null otherwise. */
-    val lesson: VoiceLesson? = null,
-    /** Why the last lesson came to nothing, told where he teaches. */
-    val lessonProblem: String? = null,
-    /** The phone keeps calls in his voice. */
-    val ownVoice: Boolean = false,
     val phoneAccess: Boolean = false,
     /** He is on a way: the screen stays on, and where the phone is, is reported as it moves. */
     val navigating: Boolean = false,
@@ -180,13 +174,8 @@ data class UiState(
     val words: HerWords = HerWords(),
 )
 
-/** Local only. The gateway sees an idle phone until the user is present. LEARNING hears only his calls for [OwnVoice]. */
-enum class WakeState { OFF, WAITING, UNLOCKING, TALKING, LEARNING }
-
-/** [heard] of [needed] calls are good; [hint] is about the last one. */
-data class VoiceLesson(val heard: Int = 0, val needed: Int = 5, val hint: LessonHint = LessonHint.NONE)
-
-enum class LessonHint { NONE, UNCLEAR, DIFFERENT }
+/** Local only. The gateway sees an idle phone until the user is present. */
+enum class WakeState { OFF, WAITING, UNLOCKING, TALKING }
 
 /** When her voice is heard. A touch of its button goes to the next one. */
 enum class VoiceMode {
@@ -229,11 +218,6 @@ interface VoiceControllerApi {
     fun power(on: Boolean)
     fun startResident()
     fun listenForWake()
-
-    /** Learns his call in front of him, with the microphone muted before and after. It ends by itself. */
-    fun teachVoice()
-    fun endLesson()
-    fun forgetVoice()
     fun allowPhoneTasks(allow: Boolean)
 
     /** Short tap on Velody: ends the exchange that is open, or turns to her in a continuous conversation. */
@@ -306,14 +290,11 @@ open class PreviewVoiceController(initial: UiState = UiState()) : VoiceControlle
     override fun listenForWake() {
         state.value = state.value.copy(resident = true, wake = WakeState.WAITING, mode = Mode.IDLE)
     }
-    override fun teachVoice() { state.update { it.copy(wake = WakeState.LEARNING, lesson = VoiceLesson()) } }
-    override fun endLesson() { state.update { if (it.lesson == null) it else it.copy(wake = WakeState.OFF, lesson = null) } }
-    override fun forgetVoice() { state.update { it.copy(ownVoice = false) } }
     override fun allowPhoneTasks(allow: Boolean) { state.value = state.value.copy(phoneAccess = allow) }
     override fun onOrbTap() {}
     override fun toggleMute() {}
     override fun mute() {
-        state.update { it.copy(wake = WakeState.OFF, mode = Mode.IDLE, phoneAccess = false, lesson = null) }
+        state.update { it.copy(wake = WakeState.OFF, mode = Mode.IDLE, phoneAccess = false) }
     }
     override fun nextVoiceMode() {
         val mode = state.value.voiceMode.next()

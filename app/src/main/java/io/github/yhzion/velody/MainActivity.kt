@@ -90,7 +90,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
-        if (::controller.isInitialized) controller.endLesson() // a lesson hears him only with the app in front
         if (Build.VERSION.SDK_INT >= 37) caster?.front(this, false)
         super.onPause()
     }

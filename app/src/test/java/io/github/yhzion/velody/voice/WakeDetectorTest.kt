@@ -1,132 +1,173 @@
 package io.github.yhzion.velody.voice
 
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertThrows
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.math.PI
-import kotlin.math.roundToInt
-import kotlin.math.sin
+
+private const val SECOND = AudioMath.SAMPLE_RATE
 
 class WakeDetectorTest {
-    // Synthetic two-formant sweeps, not examples of Korean speech. The confuser changes just 60 ms.
-    private fun phrase(
-        middle: Int = 760,
-        shift: Int = 0,
-        lengths: IntArray = intArrayOf(8, 10, 3, 9, 9, 9),
-    ): ShortArray {
-        val frequencies = intArrayOf(410, 1410, middle, 1770, 550, 1110)
-        val pcm = ShortArray(lengths.sum() * 480)
-        var offset = 0
-        for (part in frequencies.indices) {
-            val f = frequencies[part] + shift
-            val length = lengths[part] * 480
-            for (i in 0 until length) {
-                val u = i.toDouble() / length
-                val t = 2 * PI * i / 24_000
-                val envelope = 0.25 + 0.75 * sin(PI * u)
-                val first = sin(t * (f - 60 + 70 * u))
-                val second = sin(t * (1.7 * f + 270 - 50 * u))
-                pcm[offset++] = (envelope * (8500 * first + 3900 * second)).roundToInt().toShort()
-            }
+    /** Keeps what each utterance brought and answers [call] with whether the last one holds a call by now. */
+    private class Notes(val call: (List<Float>) -> Boolean = { false }) : CallSpotter {
+        val utterances = ArrayList<ArrayList<Float>>()
+        var open = false
+
+        override fun begin() {
+            assertFalse("the last one was not ended", open)
+            open = true
+            utterances.add(ArrayList())
         }
-        return pcm
-    }
 
-    private val keyword = phrase()
-    private val near = phrase(middle = 2250)
-    private val other = phrase(shift = 2400)
-    private val pause = ShortArray(18 * 480)
-
-    private fun detector() = WakeDetector(listOf(keyword), listOf(near))
-
-    // Reuse a read buffer with a stale tail and boundaries unrelated to analysis frames.
-    private fun hits(detector: WakeDetector, pcm: ShortArray): Int {
-        val chunk = ShortArray(1024)
-        val sizes = intArrayOf(1, 219, 953, 640, 83)
-        var offset = 0
-        var reads = 0
-        var found = 0
-        while (offset < pcm.size) {
-            val n = minOf(sizes[reads++ % sizes.size], pcm.size - offset)
-            pcm.copyInto(chunk, 0, offset, offset + n)
-            if (detector.accept(chunk, n)) found++
-            offset += n
+        override fun hear(samples: FloatArray): Boolean {
+            assertTrue("nobody began", open)
+            samples.forEach(utterances.last()::add)
+            return call(utterances.last())
         }
-        return found
+
+        override fun end() {
+            open = false
+        }
+    }
+
+    /** A tone as loud as [level] all the way through. */
+    private fun sound(level: Int, seconds: Double) =
+        ShortArray((seconds * SECOND).toInt()) { (if (it / 40 % 2 == 0) level else -level).toShort() }
+
+    /** How many calls it hears in [pcm]. */
+    private fun WakeDetector.listen(pcm: ShortArray, read: Int = SECOND / 10): Int {
+        val buffer = ShortArray(read)
+        return (pcm.indices step read).count { from ->
+            val count = minOf(read, pcm.size - from)
+            pcm.copyInto(buffer, 0, from, from + count)
+            accept(buffer, count)
+        }
     }
 
     @Test
-    fun explicitNegativeRejectsAnOtherwiseCloseMatchAndTiesFailClosed() {
-        val distantOnly = WakeDetector(listOf(keyword), listOf(other))
-        assertEquals(1, hits(distantOnly, pause + near + pause))
-        val detector = detector()
-        assertEquals(0, hits(detector, pause + near + pause))
-        assertEquals(1, hits(detector, keyword + pause))
-        val ambiguous = WakeDetector(listOf(keyword), listOf(keyword))
-        assertEquals(0, hits(ambiguous, pause + keyword + pause))
+    fun theModelRestsWhileNothingStandsOutOfTheRoom() {
+        val notes = Notes()
+        val ear = WakeDetector(notes)
+        ear.listen(sound(30, 10.0))
+        assertEquals("a quiet room", 0, notes.utterances.size)
+        ear.reset()
+        ear.listen(sound(3000, 10.0))
+        assertEquals("a noise that was there from the start", 0, notes.utterances.size)
+        ear.listen(sound(12_000, 0.5))
+        assertEquals("a voice above it", 1, notes.utterances.size)
     }
 
     @Test
-    fun matchesUnevenPacingWithLowerGainAndAnUnalignedOnset() {
-        val slow = phrase(lengths = intArrayOf(13, 6, 5, 13, 5, 12))
-        for (i in slow.indices) slow[i] = (slow[i] / 3).toShort()
-        val detector = WakeDetector(listOf(keyword), listOf(other))
-        assertEquals(1, hits(detector, pause + ShortArray(137) + slow + pause))
+    fun aKnockIsNoUtterance() {
+        val notes = Notes()
+        WakeDetector(notes).listen(sound(20, 3.0) + sound(20_000, 0.05) + sound(20, 1.0))
+        assertEquals(0, notes.utterances.size)
     }
 
     @Test
-    fun needsAnEndpointAndDoesNotRetriggerUntilRearmed() {
-        val detector = detector()
-        assertEquals(0, hits(detector, ShortArray(48_000)))
-        assertFalse(detector.accept(keyword, keyword.size))
-        assertFalse(detector.accept(pause, 1920))
-        assertEquals(1, hits(detector, pause))
-        assertEquals(0, hits(detector, keyword + pause))
-        assertEquals(0, hits(detector, ShortArray(48_000)))
-        assertEquals(1, hits(detector, keyword + pause))
+    fun theModelHearsHowAnUtteranceBeganInItsOrder() {
+        val notes = Notes()
+        val rising = ShortArray(SECOND) { (it * 60 / SECOND).toShort() } // too soft to stand out, and each part of it is its own
+        WakeDetector(notes).listen(sound(0, 3.0) + rising + sound(5000, 0.4))
+        val heard = notes.utterances.single()
+        val first = heard.indexOfFirst { it > 0f }
+        val speech = heard.indexOfFirst { abs(it) > 0.1f }
+        val soft = heard.subList(first, speech)
+        assertEquals("30 frames, the last 3 of them loud", 27 * SECOND / 50, soft.size)
+        assertTrue(soft.zipWithNext().all { (a, b) -> a <= b })
     }
 
     @Test
-    fun resetDropsPartialSpeechAndClearsRefractoryState() {
-        val detector = detector()
-        assertFalse(detector.accept(pause + keyword, pause.size + keyword.size - 91))
-        detector.reset()
-        assertEquals(0, hits(detector, pause))
-        assertEquals(1, hits(detector, keyword + pause))
-        detector.reset()
-        assertEquals(1, hits(detector, pause + keyword + pause))
+    fun farAndNearComeAtOneLevelAndAPauseStaysAPause() {
+        for (level in listOf(200, 1000, 9000)) {
+            val notes = Notes()
+            WakeDetector(notes).listen(sound(20, 3.0) + sound(level, 0.5) + sound(20, 0.2))
+            val heard = notes.utterances.single()
+            val speech = abs(heard[heard.size - SECOND * 3 / 10])
+            assertEquals("said at $level", 0.12f, speech, 0.01f)
+            assertEquals("the pause after $level", 20f / level, abs(heard.last()) / speech, 2f / level)
+        }
     }
 
     @Test
-    fun rejectsUnrelatedSpeechFragmentsAndAnOverlongRunEndingInTheKeyword() {
-        val detector = WakeDetector(listOf(keyword), listOf(near.copyOf(8 * 480)))
-        assertEquals(0, hits(detector, pause + other + pause))
-        assertEquals(0, hits(detector, keyword.copyOf(keyword.size / 2) + pause))
-        val continuous = ShortArray(5 * keyword.size) { keyword[it % keyword.size] }
-        assertEquals(0, hits(detector, continuous + pause))
-        assertEquals(1, hits(detector, keyword + pause))
+    fun everyUtteranceIsHeardAfreshAndEndsWithAPause() {
+        val notes = Notes()
+        val said = sound(20, 3.0) + sound(5000, 0.6) + sound(20, 1.5)
+        WakeDetector(notes).listen(said + said)
+        assertEquals(2, notes.utterances.size)
+        assertFalse(notes.open)
+        for (heard in notes.utterances) assertTrue("silence at its end", heard.takeLast(SECOND).all { it == 0f })
+    }
+
+    /** The model gives its answer only after a pause: often that is the one it is given at the end. */
+    @Test
+    fun aCallIsToldOnceWhetherTheModelKnowsItEarlyOrOnlyAfterThePause() {
+        val said = sound(20, 3.0) + sound(5000, 0.8) + sound(20, 1.5)
+        val early = Notes { heard -> heard.count { abs(it) > 0.1f } > SECOND / 2 }
+        assertEquals(2, WakeDetector(early).listen(said + said))
+        assertFalse(early.open)
+        val late = Notes { heard -> heard.size > SECOND && heard.takeLast(SECOND).all { it == 0f } }
+        assertEquals(2, WakeDetector(late).listen(said + said))
     }
 
     @Test
-    fun packagedMatricesPreserveClassBoundariesAndDetection() {
-        val data = WakeDetector.compile(listOf(other, keyword), listOf(near))
-        val loaded = WakeDetector.load(data)
-        assertEquals(0, hits(loaded, pause + near + pause))
-        assertEquals(1, hits(loaded, keyword + pause))
-        loaded.reset()
-        assertTrue(loaded.accept(pause + other + pause, other.size + 2 * pause.size))
-        assertThrows(IllegalArgumentException::class.java) { WakeDetector.load(data.copyOf(data.size - 1)) }
-        assertThrows(IllegalArgumentException::class.java) { WakeDetector.load(data + 0.toByte()) }
+    fun afterAResetNothingIsLeftOfWhatWasHeard() {
+        val said = sound(30, 0.31) + sound(6000, 0.6) + sound(30, 1.5) // too short to push out what was kept before
+        val used = Notes()
+        val ear = WakeDetector(used)
+        ear.listen(sound(20, 3.0) + sound(9000, 0.333)) // in the midst of a word
+        assertTrue(used.open)
+        ear.reset()
+        assertFalse("the model lets go of it too", used.open)
+        used.utterances.clear()
+        ear.listen(said)
+        val fresh = Notes()
+        WakeDetector(fresh).listen(said)
+        assertEquals(1, fresh.utterances.size)
+        assertEquals(fresh.utterances, used.utterances)
     }
 
     @Test
-    fun rejectsSilentReferencesMissingConfusersAndInvalidReadLengths() {
-        assertThrows(IllegalArgumentException::class.java) { WakeDetector.compile(listOf(pause), listOf(near)) }
-        assertThrows(IllegalArgumentException::class.java) { WakeDetector(listOf(keyword), emptyList()) }
-        val detector = detector()
-        assertThrows(IllegalArgumentException::class.java) { detector.accept(keyword, keyword.size + 1) }
-        assertThrows(IllegalArgumentException::class.java) { detector.accept(keyword, -1) }
+    fun howMuchIsReadAtOnceMakesNoDifference() {
+        val said = sound(20, 3.0) + sound(5000, 0.6) + sound(20, 1.5)
+        val (all, few) = listOf(said.size, 331).map { read -> Notes().also { WakeDetector(it).listen(said, read) }.utterances }
+        assertEquals(1, all.size)
+        assertEquals(all, few)
+    }
+
+    /**
+     * The model that is in the app, on speech made by Qwen3-TTS; what it makes of a real voice was measured on recordings that
+     * are not kept. Only this class may use it: a library belongs to one class loader, and Robolectric brings its own.
+     */
+    @Test
+    fun theModelOfTheAppKnowsTheCall() {
+        val model = KoreanSpotter(null, "src/main/assets/wake")
+        fun said(name: String): ShortArray {
+            val bytes = requireNotNull(javaClass.getResourceAsStream("/wake/$name.pcm")).use { it.readBytes() }
+            return AudioMath.bytesToShorts(bytes)
+        }
+        val ear = WakeDetector(model)
+        val room = sound(20, 1.0)
+        fun calls(name: String, loudness: Float) = ear.listen(room + ShortArray(said(name).size) { (said(name)[it] * loudness).toInt().toShort() } + room)
+        for (loudness in listOf(0.5f, 0.05f)) {
+            assertEquals("하이 멜로디", 0, calls("near", loudness))
+            assertEquals("other speech", 0, calls("other", loudness))
+            assertEquals("하이 벨로디", 1, calls("call", loudness))
+        }
+        ear.reset()
+
+        val call = FloatArray(said("call").size) { said("call")[it] / 32768f }
+        fun halves(between: () -> Unit): Boolean {
+            model.begin()
+            val first = model.hear(call.copyOfRange(0, call.size / 2))
+            between()
+            return (model.hear(call.copyOfRange(call.size / 2, call.size)) or model.hear(FloatArray(SECOND)) or first).also { model.end() }
+        }
+        assertTrue("one call", halves {})
+        assertFalse("two halves of different utterances", halves { model.end(); model.begin() })
+
+        assertNotNull("no model", runCatching { KoreanSpotter(null, "src/main/assets/none") }.exceptionOrNull() as? IllegalArgumentException)
     }
 }

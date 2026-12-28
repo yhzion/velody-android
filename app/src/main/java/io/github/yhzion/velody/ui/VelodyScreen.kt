@@ -535,7 +535,6 @@ internal fun MuteButton(
     reconnecting: Boolean = false,
 ) {
     val waiting = wake == WakeState.WAITING || wake == WakeState.UNLOCKING
-    val learning = wake == WakeState.LEARNING
     val accent = if (muted) Color.White.copy(alpha = 0.86f) else Color(0xFF9CC2FF)
     val labelColor by inkNow(ink)
     // The page's buttons beside it do not move for larger text, so the label grows only as far as there is room.
@@ -550,7 +549,6 @@ internal fun MuteButton(
                 stateDescription = when {
                     wake == WakeState.WAITING -> "On-device wake word. Tap to mute."
                     wake == WakeState.UNLOCKING -> "Waiting for unlock. Tap to mute."
-                    learning -> "Learning your voice. Tap to stop."
                     reconnecting -> "Reconnecting. No voice is sent."
                     muted -> "Muted. Touch and hold the screen to talk"
                     else -> "On. Listening continuously"
@@ -591,7 +589,7 @@ internal fun MuteButton(
         if (!inPlayer) {
             Spacer(Modifier.height(4.dp))
             Text(
-                if (learning) "Learning" else if (waiting) "Wake word" else if (muted) "Mic off" else if (reconnecting) "Offline" else "Mic on",
+                if (waiting) "Wake word" else if (muted) "Mic off" else if (reconnecting) "Offline" else "Mic on",
                 color = labelColor.copy(alpha = 0.82f), autoSize = fitted(labelSize, 12.5.dp),
                 lineHeight = 1.25.em, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
                 modifier = Modifier.height(LABEL_HEIGHT),

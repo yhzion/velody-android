@@ -8,11 +8,10 @@ This project includes or depends on the following third-party software:
 - Veloride / Joyride, Copyright (c) 2026 Thomas Dimson and contributors — MIT License. The screen observation and control
   design (`app/src/main/java/io/github/yhzion/velody/phone/`) is adapted from it. The full license text is in
   `app/src/main/assets/veloride-LICENSE.txt` and ships in the APK.
-
-Used to build the wake-word data (not bundled; `tools/wake/BuildWake.kt`):
-
-- eSpeak NG 1.52 — GPL-3.0-or-later; SoX — GPL-2.0-or-later. Both run as programs of their own and only made synthetic speech.
-  `app/src/main/assets/wake-ko.bin` holds features computed from that speech, no recording and no code of theirs.
+- sherpa-onnx 2.0.4 (k2-fsa) — Apache License 2.0; it contains ONNX Runtime — MIT License. It runs the wake word model on the phone.
+- ko-kws-zipformer-tiny (kairess on Hugging Face, revision c2430dd97501) — Apache License 2.0. The wake word model in
+  `app/src/main/assets/wake/`; its card says that it was trained on speech from AI Hub. The license texts are in `LICENSE.txt` beside it
+  and ship in the APK.
 
 Bundled with the stage page (not in the APK):
 

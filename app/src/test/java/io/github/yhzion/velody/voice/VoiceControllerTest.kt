@@ -16,7 +16,6 @@ import android.media.AudioManager
 import android.media.audiofx.AcousticEchoCanceler
 import androidx.test.core.app.ApplicationProvider
 import org.json.JSONObject
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -39,6 +38,7 @@ import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.shadows.ShadowTextToSpeech
 import org.robolectric.shadows.ShadowToneGenerator
 import org.robolectric.util.ReflectionHelpers.getField
+import org.robolectric.util.ReflectionHelpers.setField
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
@@ -98,6 +98,23 @@ private class FakeLink(private val hooks: VoiceLinkHooks) : VoiceLink {
     fun sent(type: String) = sent.filter { it.optString("type") == type }
 }
 
+private const val CALL: Short = 5000
+
+/** Takes a block of the level [CALL] for a call, once it is over, as the real ear hears one. */
+private class LevelEar : WakeEar {
+    private var before: Short = 0
+
+    override fun accept(samples: ShortArray, count: Int): Boolean {
+        val call = before == CALL && samples[0] != CALL
+        before = samples[count - 1]
+        return call
+    }
+
+    override fun reset() {
+        before = 0
+    }
+}
+
 /** The real controller on Robolectric, with the real audio path: what it tells the gateway and when the phone is a call. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], shadows = [Canceller::class, EffectSwitch::class])
@@ -111,7 +128,7 @@ class VoiceControllerTest {
     @Before
     fun up() {
         shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>()).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
-        controller = VoiceController(context) { h ->
+        controller = VoiceController(context, { LevelEar() }) { h ->
             hooks = h
             FakeLink(h).also { link = it }
         }
@@ -730,13 +747,13 @@ class VoiceControllerTest {
         }
     }
 
-    // Offline Korean synthesis, not microphone recordings. Replay through the actual local capture path.
+    // Blocks of one level each; what the real ear makes of speech is WakeDetectorTest's. The path to it is the app's own.
+    private val phrases = mapOf<String, Short>("silence" to 0, "other" to 3000, "near" to 4000, "call" to CALL)
+
     private inner class WakeReplay(val input: LinkedBlockingQueue<ShortArray>) {
         fun queue(name: String) {
-            val phrase = if (name == "silence") ShortArray(24_000) else {
-                val bytes = requireNotNull(javaClass.getResourceAsStream("/wake/$name.pcm")).use { it.readBytes() }
-                AudioMath.bytesToShorts(bytes)
-            }
+            val level = phrases.getValue(name)
+            val phrase = ShortArray(24_000) { level }
             for (i in phrase.indices step 2400) input.add(phrase.copyOfRange(i, minOf(i + 2400, phrase.size)))
             repeat(5) { input.add(ShortArray(2400)) }
         }
@@ -769,7 +786,6 @@ class VoiceControllerTest {
             assertFalse(link.sent("hello").single().getBoolean("wake"))
             assertEquals(AudioManager.MODE_NORMAL, manager.mode)
             val replay = WakeReplay(input)
-            replay.play("silence") // a recorder that has just opened does not know the room yet
             replay.play("other")
             replay.play("near")
             assertEquals(WakeState.WAITING, controller.ui.value.wake)
@@ -857,7 +873,7 @@ class VoiceControllerTest {
         goOnline()
         passOnMain(1)
         assertNoWake()
-        replay.play("silence") // the detector rearms after 1.2 s without speech
+        replay.play("silence")
         replay.play("call") // a fresh call still works without restarting standby
         assertEquals(WakeState.UNLOCKING, controller.ui.value.wake)
     }
@@ -923,6 +939,51 @@ class VoiceControllerTest {
         assertTrue(ShadowToneGenerator.getPlayedTones().isEmpty())
     }
 
+    @Test fun `a call coming in does not end the wait for his call`() = standbyTrial {
+        val before = controller.ui.value
+        manager.mode = AudioManager.MODE_IN_CALL
+        idle()
+        passOnMain(5)
+        idle()
+        assertNull(getField<Any?>(getField<DuplexAudio>(controller, "audio"), "localMic"))
+        assertEquals(WakeState.WAITING, controller.ui.value.wake)
+        assertEquals(before.error, controller.ui.value.error)
+    }
+
+    @Test fun `what was heard before a break has nothing to do with what comes after it`() = standbyTrial { replay ->
+        replay.input.add(ShortArray(2400) { CALL }) // the call is not over yet
+        waitFor("local input consumed") { replay.input.isEmpty() }
+        manager.mode = AudioManager.MODE_IN_CALL
+        idle()
+        manager.mode = AudioManager.MODE_NORMAL
+        idle()
+        shadowOf(controller.audioThread.looper).idleFor(Duration.ofSeconds(9))
+        replay.play("silence")
+        assertNoWake()
+        replay.play("call")
+        assertEquals(WakeState.TALKING, controller.ui.value.wake)
+    }
+
+    private fun cannotHear(reason: Throwable) = standbyTrial {
+        val standby = getField<Standby>(controller, "standby")
+        setField(standby, "newEar", { _: Context -> throw reason })
+        setField(standby, "ear", null)
+        manager.mode = AudioManager.MODE_IN_CALL
+        idle()
+        manager.mode = AudioManager.MODE_NORMAL
+        idle()
+        shadowOf(controller.audioThread.looper).idleFor(Duration.ofSeconds(9)) // it would listen again now
+        passOnMain(1)
+        idle()
+        assertNull(getField<Any?>(getField<DuplexAudio>(controller, "audio"), "localMic"))
+        assertEquals(WakeState.OFF, controller.ui.value.wake)
+        assertEquals("Wake detection unavailable. Start it again in settings.", controller.ui.value.error)
+    }
+
+    @Test fun `a missing wake word model ends the wait and says so`() = cannotHear(IllegalArgumentException("no model"))
+
+    @Test fun `a phone that cannot run the wake word model ends the wait and says so`() = cannotHear(UnsatisfiedLinkError("no library"))
+
     @Test fun `another app letting go after Stop neither records nor reconnects`() = standbyTrial {
         val audio = getField<DuplexAudio>(controller, "audio")
         fun recording(vararg configs: android.media.AudioRecordingConfiguration) {
@@ -974,446 +1035,6 @@ class VoiceControllerTest {
         assertEquals(WakeState.UNLOCKING, controller.ui.value.wake)
         assertEquals(0, link.loud + link.silent)
         assertEquals(emptySet<java.io.File>(), files() - before)
-    }
-
-    // ---- Teaching her his call ----
-
-    private val ownFile get() = java.io.File(context.noBackupFilesDir, Standby.OWN_VOICE)
-
-    private fun assertRecorderReleased() {
-        val audio = getField<DuplexAudio>(controller, "audio")
-        assertNull(getField<Any?>(audio, "localMic"))
-        assertTrue(getField<Set<*>>(audio, "openMics").isEmpty())
-    }
-
-    private fun filesKept() = context.dataDir.walkTopDown().filter { it.isFile && it != ownFile }.toSet()
-
-    private fun processImportance(value: Int) {
-        val process = ActivityManager.RunningAppProcessInfo().apply {
-            pid = android.os.Process.myPid()
-            importance = value
-        }
-        shadowOf(context.getSystemService(ActivityManager::class.java)).setProcesses(listOf(process))
-    }
-
-    @Test fun `starting and ending a lesson leaves a song and its service alone`() {
-        goOnline()
-        shadowOf(context.getSystemService(android.os.PowerManager::class.java)).setIsInteractive(true)
-        shadowOf(context.getSystemService(android.app.KeyguardManager::class.java)).setKeyguardLocked(false)
-        processImportance(ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND)
-        playSong()
-        val service = Robolectric.buildService(VelodyService::class.java, requireNotNull(app.nextStartedService))
-            .create().startCommand(0, 1)
-        DuplexAudio.debugCapture = { Thread.sleep(5); null }
-        try {
-            controller.teachVoice()
-            idle()
-            assertEquals(WakeState.LEARNING, controller.ui.value.wake)
-            controller.endLesson()
-            idle()
-            assertRecorderReleased()
-            assertTrue(controller.ui.value.music.playing)
-            assertNull(app.nextStoppedService)
-            assertEquals(0, drainStarted())
-        } finally {
-            controller.endLesson()
-            idle()
-            DuplexAudio.debugCapture = null
-            service.destroy()
-        }
-    }
-
-    /** The microphone is his alone: a lesson needs no link, no notification permission and no service. */
-    private fun lessonTrial(test: (WakeReplay) -> Unit) {
-        val input = LinkedBlockingQueue<ShortArray>()
-        shadowOf(context.getSystemService(android.os.PowerManager::class.java)).setIsInteractive(true)
-        shadowOf(context.getSystemService(android.app.KeyguardManager::class.java)).setKeyguardLocked(false)
-        processImportance(ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND)
-        app.denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
-        repeat(3) { input.add(ShortArray(2400)) } // he reads what to say before he says it
-        DuplexAudio.debugCapture = { input.poll(5, TimeUnit.MILLISECONDS) }
-        val replay = WakeReplay(input)
-        try {
-            controller.teachVoice()
-            idle()
-            assertEquals(WakeState.LEARNING, controller.ui.value.wake)
-            test(replay)
-        } finally {
-            controller.endLesson()
-            controller.power(false)
-            idle()
-            passOnMain(1)
-            DuplexAudio.debugCapture = null
-        }
-    }
-
-    @Test fun `five good calls are his voice, and nothing else leaves the phone`() = lessonTrial { replay ->
-        goOnline() // a link that could carry something
-        val sent = link.sent.toList()
-        assertFalse(controller.ui.value.ownVoice)
-        assertEquals(VoiceLesson(), controller.ui.value.lesson)
-        assertFalse("no service is needed with the app in front", isService(app.peekNextStartedService()))
-        val before = filesKept()
-        repeat(4) { n ->
-            replay.play("call")
-            assertEquals(VoiceLesson(heard = n + 1), controller.ui.value.lesson)
-            assertEquals(WakeState.LEARNING, controller.ui.value.wake)
-            assertFalse(ownFile.exists())
-        }
-        val audio = getField<DuplexAudio>(controller, "audio")
-        val recorder = getField<android.media.AudioRecord>(requireNotNull(getField<Any?>(audio, "localMic")), "record")
-        replay.play("call")
-        assertTrue(controller.ui.value.ownVoice)
-        assertEquals(WakeState.OFF, controller.ui.value.wake)
-        assertNull(controller.ui.value.lesson)
-        assertEquals(Mode.IDLE, controller.ui.value.mode)
-        assertEquals(android.media.AudioRecord.STATE_UNINITIALIZED, recorder.state)
-        assertRecorderReleased()
-        assertEquals(OwnVoice.CALLS, OwnVoice.read(ownFile.readBytes()).calls.size)
-        assertEquals("no other file of it", before, filesKept())
-        assertEquals("no set_mode and nothing else is sent", sent, link.sent.toList())
-        assertEquals(0, link.loud + link.silent)
-    }
-
-    @Test fun `while he teaches, the gateway, his touches and the standby buttons open nothing`() = lessonTrial { replay ->
-        goOnline() // the link coming up changes nothing either
-        val sent = link.sent.toList()
-        replay.play("call")
-        hooks.onEvent(ServerEvent.ModeChanged(Mode.CONTINUOUS, "wake"))
-        hooks.onEvent(ServerEvent.ModeChanged(Mode.TAP, "report"))
-        hooks.onAudio(ByteArray(6400) { 20 })
-        controller.onHold()
-        controller.onOrbTap()
-        idle()
-        assertEquals(VoiceLesson(heard = 1), controller.ui.value.lesson)
-        assertEquals(WakeState.LEARNING, controller.ui.value.wake)
-        assertEquals(Mode.IDLE, controller.ui.value.mode)
-        assertEquals(sent, link.sent.toList())
-        assertEquals(0, link.loud + link.silent)
-        app.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS) // or they would be refused for that alone
-        controller.startResident()
-        controller.listenForWake()
-        assertEquals(WakeState.LEARNING, controller.ui.value.wake)
-        assertFalse(controller.ui.value.resident)
-    }
-
-    @Test fun `a different phrase does not count and says so`() = lessonTrial { replay ->
-        replay.play("call")
-        assertEquals(VoiceLesson(heard = 1), controller.ui.value.lesson)
-        replay.play("other")
-        assertEquals(VoiceLesson(heard = 1, hint = LessonHint.DIFFERENT), controller.ui.value.lesson)
-        assertEquals(WakeState.LEARNING, controller.ui.value.wake)
-        replay.play("call")
-        assertEquals(VoiceLesson(heard = 2), controller.ui.value.lesson)
-    }
-
-    @Test fun `his voice counts at once, without a restart`() = lessonTrial { replay ->
-        goOnline()
-        repeat(5) { replay.play("other") }
-        assertTrue(controller.ui.value.ownVoice)
-        app.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
-        controller.listenForWake()
-        val service = Robolectric.buildService(VelodyService::class.java, requireNotNull(app.nextStartedService)).create()
-        try {
-            service.startCommand(0, 1)
-            idle()
-            assertEquals(WakeState.WAITING, controller.ui.value.wake)
-            replay.play("silence")
-            replay.play("other")
-            assertEquals(WakeState.TALKING, controller.ui.value.wake)
-        } finally {
-            controller.mute()
-            idle()
-            service.destroy()
-        }
-    }
-
-    @Test fun `the resident notice does not call the microphone off while he teaches`() = standbyTrial {
-        fun title() = context.getSystemService(android.app.NotificationManager::class.java).activeNotifications
-            .single { it.id == 1002 }.notification.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString()
-        processImportance(ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND)
-        controller.mute()
-        idle()
-        assertEquals("Velody is on · microphone off", title())
-        controller.teachVoice()
-        assertEquals(WakeState.LEARNING, controller.ui.value.wake)
-        assertEquals("Learning your voice · nothing sent", title())
-        controller.endLesson()
-        assertEquals("Velody is on · microphone off", title())
-    }
-
-    @Test fun `a call only his own features know wakes, until it is forgotten`() = lessonTrial { replay ->
-        goOnline() // after the lesson had begun without it
-        repeat(5) { replay.play("other") }
-        assertTrue(controller.ui.value.ownVoice)
-        assertTrue(ownFile.exists())
-        lateinit var again: VoiceLinkHooks
-        val fresh = VoiceController(context) { h -> again = h; FakeLink(h).also { it.isOnline = true } }
-        fun idleFresh() = shadowOf(fresh.audioThread.looper).idle()
-        fun hear(name: String) {
-            replay.queue(name)
-            waitFor("local input consumed") { replay.input.isEmpty() }
-            idleFresh()
-            passOnMain(1)
-            idleFresh()
-        }
-        try {
-            assertTrue("known again as long as the file is there", fresh.ui.value.ownVoice)
-            controller.power(false)
-            idle()
-            again.onConnection(Connection.ONLINE)
-            again.onOpen()
-            idleFresh()
-            app.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
-            fresh.listenForWake()
-            val service = Robolectric.buildService(VelodyService::class.java, requireNotNull(app.nextStartedService)).create()
-            try {
-                service.startCommand(0, 1)
-                idleFresh()
-                assertEquals(WakeState.WAITING, fresh.ui.value.wake)
-                hear("silence")
-                hear("other")
-                assertEquals(WakeState.TALKING, fresh.ui.value.wake)
-                fresh.mute()
-                idleFresh()
-                fresh.listenForWake()
-                service.get().onStartCommand(requireNotNull(app.nextStartedService), 0, 2)
-                idleFresh()
-                assertEquals(WakeState.WAITING, fresh.ui.value.wake)
-                fresh.forgetVoice()
-                idleFresh()
-                assertFalse(fresh.ui.value.ownVoice)
-                assertFalse(ownFile.exists())
-                hear("silence")
-                hear("other")
-                assertEquals("not recognised any more", WakeState.WAITING, fresh.ui.value.wake)
-            } finally {
-                fresh.mute()
-                idleFresh()
-                service.destroy()
-            }
-        } finally {
-            fresh.stopFromService()
-        }
-    }
-
-    /** A voice taught to the end stays: a lesson that is cut off writes nothing over it. */
-    private fun assertLessonEnds(cut: () -> Unit) = lessonTrial { replay ->
-        repeat(5) { replay.play("call") }
-        val kept = ownFile.readBytes()
-        assertTrue(controller.ui.value.ownVoice)
-        controller.teachVoice()
-        idle()
-        replay.play("silence")
-        repeat(2) { replay.play("other") }
-        assertEquals(VoiceLesson(heard = 2), controller.ui.value.lesson)
-        val audio = getField<DuplexAudio>(controller, "audio")
-        val recorder = getField<android.media.AudioRecord>(requireNotNull(getField<Any?>(audio, "localMic")), "record")
-        cut()
-        idle()
-        passOnMain(1)
-        idle()
-        assertEquals(WakeState.OFF, controller.ui.value.wake)
-        assertNull(controller.ui.value.lesson)
-        assertEquals(Mode.IDLE, controller.ui.value.mode)
-        assertTrue("the voice he had is kept", controller.ui.value.ownVoice)
-        assertArrayEquals(kept, ownFile.readBytes())
-        assertEquals(android.media.AudioRecord.STATE_UNINITIALIZED, recorder.state)
-        assertRecorderReleased()
-        // A call afterwards is heard by nobody: the recorder is gone, so the input stays where it is
-        val after = controller.ui.value
-        val sent = link.sent.toList()
-        replay.queue("call")
-        pass(9_000)
-        passOnMain(1)
-        idle()
-        assertFalse(replay.input.isEmpty())
-        assertEquals(after, controller.ui.value)
-        assertEquals(sent, link.sent.toList())
-    }
-
-    @Test fun `ending a lesson keeps the voice he had`() = assertLessonEnds { controller.endLesson() }
-
-    @Test fun `a call heard just before the lesson ends counts for nothing`() = lessonTrial { replay ->
-        repeat(4) { replay.play("call") }
-        val audio = getField<DuplexAudio>(controller, "audio")
-        val recorder = getField<android.media.AudioRecord>(requireNotNull(getField<Any?>(audio, "localMic")), "record")
-        replay.play("call", drainMain = false) // the fifth call is on its way to the main thread
-        controller.endLesson()
-        passOnMain(1)
-        idle()
-        assertEquals(WakeState.OFF, controller.ui.value.wake)
-        assertNull(controller.ui.value.lesson)
-        assertFalse(controller.ui.value.ownVoice)
-        assertFalse(ownFile.exists())
-        assertEquals(android.media.AudioRecord.STATE_UNINITIALIZED, recorder.state)
-        assertRecorderReleased()
-    }
-
-    @Test fun `mute ends a lesson`() = assertLessonEnds { controller.mute() }
-
-    @Test fun `the mute button ends a lesson`() = assertLessonEnds { controller.toggleMute() }
-
-    @Test fun `Stop ends a lesson`() = assertLessonEnds { controller.stopFromService() }
-
-    @Test fun `the screen going off ends a lesson`() = assertLessonEnds {
-        context.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF))
-        passOnMain(5)
-    }
-
-    @Test fun `losing the microphone permission ends a lesson`() = assertLessonEnds {
-        app.denyPermissions(android.Manifest.permission.RECORD_AUDIO)
-        controller.onPermissionsChanged()
-    }
-
-    @Test fun `another server ends a lesson`() = assertLessonEnds {
-        controller.updateSettings(controller.ui.value.settings.copy(serverHost = "other.example"))
-    }
-
-    @Test fun `a recorder that fails ends a lesson`() = assertLessonEnds { standby.failure() }
-
-    @Test fun `a call coming in ends a lesson`() = assertLessonEnds { manager.mode = AudioManager.MODE_IN_CALL }
-
-    @Test fun `a call coming in does not end the wait for his call`() = standbyTrial {
-        val before = controller.ui.value
-        manager.mode = AudioManager.MODE_IN_CALL
-        idle()
-        passOnMain(5)
-        idle()
-        assertRecorderReleased()
-        assertEquals(WakeState.WAITING, controller.ui.value.wake)
-        assertEquals(before.error, controller.ui.value.error)
-        assertNull(controller.ui.value.lessonProblem)
-    }
-
-    @Test fun `the notice of a song tells of the lesson too`() = standbyTrial {
-        fun title() = context.getSystemService(android.app.NotificationManager::class.java).activeNotifications
-            .single { it.id == 1001 }.notification.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString()
-        processImportance(ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND)
-        controller.mute()
-        idle()
-        playSong()
-        val service = Robolectric.buildService(VelodyService::class.java, requireNotNull(app.nextStartedService))
-            .create().startCommand(0, 1)
-        try {
-            controller.teachVoice()
-            passOnMain(1)
-            assertEquals("Learning your voice · nothing sent", title())
-            controller.endLesson()
-            passOnMain(1)
-            assertEquals("Velody is playing music", title())
-        } finally {
-            service.destroy()
-        }
-    }
-
-    @Test fun `a microphone in use ends a lesson and says so`() {
-        manager.mode = AudioManager.MODE_IN_CALL
-        lessonTrial {
-            passOnMain(1)
-            idle()
-            assertEquals(WakeState.OFF, controller.ui.value.wake)
-            assertNull(controller.ui.value.lesson)
-            assertEquals("The microphone is unavailable. Try again.", controller.ui.value.lessonProblem)
-            assertRecorderReleased()
-        }
-    }
-
-    @Test fun `why a lesson failed is not told any longer than it matters`() {
-        manager.mode = AudioManager.MODE_IN_CALL
-        lessonTrial {
-            app.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
-            for (next in listOf(controller::forgetVoice, controller::startResident, controller::listenForWake)) {
-                controller.teachVoice()
-                idle()
-                passOnMain(1)
-                assertEquals("The microphone is unavailable. Try again.", controller.ui.value.lessonProblem)
-                next()
-                idle()
-                assertNull(next.name, controller.ui.value.lessonProblem)
-                controller.mute()
-                idle()
-            }
-            controller.voiceKept(false)
-            assertEquals("Your voice could not be saved. Try again.", controller.ui.value.lessonProblem)
-            controller.voiceKept(true)
-            assertNull(controller.ui.value.lessonProblem)
-        }
-    }
-
-    @Test fun `a lesson nobody speaks in ends after a minute`() = lessonTrial {
-        passOnMain(59_000)
-        assertEquals(WakeState.LEARNING, controller.ui.value.wake)
-        passOnMain(2_000)
-        assertEquals(WakeState.OFF, controller.ui.value.wake)
-        idle()
-        assertRecorderReleased()
-    }
-
-    @Test fun `a minute without a good call ends a lesson`() = lessonTrial { replay ->
-        passOnMain(50_000)
-        assertEquals(WakeState.LEARNING, controller.ui.value.wake)
-        replay.play("call")
-        passOnMain(50_000) // the good call began the minute again
-        assertEquals(VoiceLesson(heard = 1), controller.ui.value.lesson)
-        assertEquals(WakeState.LEARNING, controller.ui.value.wake)
-        replay.play("other")
-        assertEquals(VoiceLesson(heard = 1, hint = LessonHint.DIFFERENT), controller.ui.value.lesson)
-        passOnMain(11_000)
-        assertEquals(WakeState.OFF, controller.ui.value.wake)
-        assertNull(controller.ui.value.lesson)
-        idle()
-        assertRecorderReleased()
-    }
-
-    @Test fun `a lesson is refused unless he is muted, in front, unlocked and allowed the microphone`() {
-        goOnline()
-        shadowOf(context.getSystemService(android.os.PowerManager::class.java)).setIsInteractive(true)
-        shadowOf(context.getSystemService(android.app.KeyguardManager::class.java)).setKeyguardLocked(false)
-        processImportance(ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND)
-        fun refused() {
-            val wake = controller.ui.value.wake
-            val mode = controller.ui.value.mode
-            controller.teachVoice()
-            assertNull(controller.ui.value.lesson)
-            assertEquals(wake, controller.ui.value.wake)
-            assertEquals(mode, controller.ui.value.mode)
-        }
-        controller.toggleMute()
-        idle()
-        assertEquals(Mode.CONTINUOUS, controller.ui.value.mode)
-        refused()
-        controller.toggleMute()
-        answered()
-        hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
-        idle()
-        assertEquals(Mode.IDLE, controller.ui.value.mode)
-        app.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
-        controller.listenForWake()
-        assertEquals(WakeState.WAITING, controller.ui.value.wake)
-        refused()
-        controller.mute()
-        answered()
-        lockDisplay()
-        refused()
-        shadowOf(context.getSystemService(android.os.PowerManager::class.java)).setIsInteractive(true)
-        shadowOf(context.getSystemService(android.app.KeyguardManager::class.java)).setKeyguardLocked(false)
-        processImportance(ActivityManager.RunningAppProcessInfo.IMPORTANCE_BACKGROUND)
-        refused()
-        processImportance(ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND)
-        app.denyPermissions(android.Manifest.permission.RECORD_AUDIO)
-        refused()
-    }
-
-    @Test fun `a file of his voice that cannot be read is no voice and goes`() {
-        ownFile.parentFile.mkdirs()
-        for (broken in listOf(ByteArray(0), "not a voice".toByteArray())) {
-            ownFile.writeBytes(broken)
-            val fresh = VoiceController(context) { FakeLink(it) }
-            assertFalse(fresh.ui.value.ownVoice)
-            assertFalse(ownFile.exists())
-            fresh.stopFromService()
-        }
     }
 
     private fun assertStandbyCutoff(replay: WakeReplay, powered: Boolean, cut: () -> Unit) {

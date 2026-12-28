@@ -255,11 +255,11 @@ class VelodyService : Service() {
             if (running) context.stopService(Intent(context, VelodyService::class.java))
         }
 
-        internal fun idle(context: Context, id: String, learning: UiState? = null) {
+        internal fun idle(context: Context, id: String) {
             if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED) return
             context.getSystemService(NotificationManager::class.java).notify(IDLE_ID,
-                notification(context, id, listening = false, navigating = false, playing = false, resident = true, ui = learning))
+                notification(context, id, listening = false, navigating = false, playing = false, resident = true))
         }
 
         internal fun clearIdle(context: Context) {
@@ -283,7 +283,6 @@ class VelodyService : Service() {
                 ui?.wake == WakeState.WAITING -> "Wake word · on this phone only"
                 ui?.wake == WakeState.UNLOCKING -> "Waiting for unlock · no voice sent"
                 ui?.wake == WakeState.TALKING -> "Conversation active · voice may be sent"
-                ui?.wake == WakeState.LEARNING -> "Learning your voice · nothing sent"
                 resident && ui?.mode == Mode.CONTINUOUS && ui.connection != Connection.ONLINE -> "Reconnecting · no voice sent"
                 navigating -> "Velody is navigating"
                 listening -> "Talking with Velody"

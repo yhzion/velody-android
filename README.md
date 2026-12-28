@@ -85,9 +85,10 @@ Swiping the listening notification away mutes the microphone and leaves the curs
 2. The microphone waits for the wake word even while the screen is off. The sound is checked on the phone only. It isn't saved or sent to the server.
 3. Say "하이 벨로디" to start a conversation. If the phone is locked, tap the notification and unlock it yourself. Your voice doesn't unlock the phone. With the speaker button set to Always you also hear a short spoken reminder; with Headset only or Muted you see only the notification. If you don't unlock within 20 seconds, Velody waits for the wake word again.
 4. When the conversation ends or the screen turns off, Velody waits for the wake word again. Muting the microphone or swiping the listening notification away also turns the wake word off.
-5. If Velody misses your call, mute the microphone and tap **Teach my voice** in Settings. Say only "하이 벨로디", five times, until the count is full. Velody doesn't check the words, so it learns whatever you say. No sound is kept and nothing is sent: only a pattern of your voice stays on the phone. Tap **Delete my voice pattern** to remove it. Leaving the app or closing Settings ends the lesson and keeps the pattern you had before.
 
-Calling does nothing while the server connection is down. While Velody waits for the wake word or learns your voice it doesn't speak first, so you won't hear scheduled reports. The wake word has been tested only with synthetic voices. In 83 voices it wasn't trained on, it recognized 25–30% of the calls, and 94–95% after it had learned the voice. After learning, 3–6% of very similar phrases such as "하이 멜로디" also started it; before, almost none did. Real voices may do worse.
+Calling does nothing while the server connection is down. While Velody waits for the wake word it doesn't speak first, so you won't hear scheduled reports.
+
+A small Korean speech model in the app listens for the wake word, so you don't have to teach Velody your voice. In recordings of one person in a quiet room, it recognized 29 of 30 calls from up to 2 m away. It didn't react to 10 similar phrases such as "하이 멜로디" or to 2 hours of other Korean speech. Its settings were chosen on the same recordings, so everyday use may be worse. It misses many calls when there is noise or when other people are talking.
 
 Development builds have a separate test feature that reads and taps the screen. It works only on the test screens inside the app and doesn't read or operate other apps. The released app doesn't include this accessibility service.
 
