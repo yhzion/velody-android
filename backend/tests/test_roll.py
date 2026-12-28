@@ -668,6 +668,9 @@ class WhatReallyRunsTest(unittest.TestCase):
             if argv[:3] == ("systemctl", "--user", "restart"):
                 self.done.append(argv[-1])
                 return ""
+            if argv[:3] in (("systemctl", "--user", "stop"), ("systemctl", "--user", "start")):
+                self.done.append(f"{argv[2]} {argv[-1]}")
+                return ""
             self.assertNotEqual(argv[0], "systemctl")
             return real(*argv, **more)
 
@@ -768,6 +771,136 @@ class WhatReallyRunsTest(unittest.TestCase):
             told = self.go(falls="velody-queue")
         self.assertEqual((told["ok"], told.get("queue"), self.head()), (True, "down", new))
         self.assertEqual(self.done, ["velody-stage", "velody-queue", "velody-gateway"])
+        # dev_delivery takes the receipt only when every service named in it runs the new version
+        self.assertEqual([(name, told["running"].get(name)) for name in told["services"]], [(name, new) for name in self.BOTH])
+
+    def test_a_failed_roll_to_a_version_without_the_queue_puts_the_queue_back(self):
+        self.queue_release()
+        self.git(50, "pull", "-q")
+        before = self.head()
+        (self.origin / roll.QUEUE_UNIT).unlink()
+        self.commit({"backend/actions.py": "3"})
+        self.since["velody-queue"] = self.T0 + 100
+        units = self.live.parent / "units"
+        units.mkdir()
+        (units / "velody-queue.service").write_text("")
+
+        def queue_unit(install):
+            self.done.append(install)
+            self.since["velody-queue"] = 0  # nothing is known of a unit that is gone, or that has not been started
+
+        with mock.patch.multiple(roll, UNITS=units, queue_unit=queue_unit, queue_health=lambda: "ok"):
+            told = self.go(falls="velody-gateway")
+        self.assertEqual((told["ok"], self.head()), (False, before))
+        self.assertEqual(self.done, [False, "velody-stage", "velody-gateway", "velody-stage", "velody-gateway", True, "velody-queue"])
+
+    def crossing(self, job_at="velody-gateway", gateway_dies=False, interrupted=False):
+        """A roll that changes the queue's database, with the queue installed and running."""
+        self.queue_release()
+        self.git(50, "pull", "-q")
+        before = self.head()
+        new = self.commit({"backend/actions.py": "3"})
+        self.since["velody-queue"] = self.T0 + 100
+        units = self.live.parent / "units"
+        units.mkdir()
+        (units / "velody-queue.service").write_text("")
+        database = {"version": 2, "jobs": False}
+
+        def meanwhile(service):
+            if service == "velody-queue":
+                if interrupted and self.done.count(service) == 1:
+                    raise roll.RollInterrupted("interrupted by SIGTERM")  # before it has changed the database
+                if not interrupted:
+                    database["version"] = 3
+                elif "stop velody-queue" not in self.done[self.done.index(service) :]:
+                    database["version"] = 3  # left running, the new queue has changed it by now
+                    raise RuntimeError("the old queue cannot read the database")
+            if service == job_at:
+                database["jobs"] = True
+            if gateway_dies and service == "velody-gateway":
+                self.activating.add(service)
+
+        self.meanwhile = meanwhile
+        with mock.patch.multiple(
+            roll,
+            UNITS=units,
+            schema=lambda commit: 3 if commit == new else 2,
+            db_schema=lambda _: database["version"],
+            runnable=lambda _: database["jobs"],
+            queue_health=lambda: "ok",
+        ):
+            told = self.go(falls="" if interrupted else "velody-gateway")
+        return told, before, new
+
+    def test_a_failed_roll_stays_when_a_job_can_run_on_the_new_database(self):
+        told, before, new = self.crossing()
+        self.assertEqual((told["ok"], self.head()), (False, new))
+        self.assertIn("so the new version stays", told["problem"])
+        self.assertEqual(self.done, ["stop velody-queue", "velody-stage", "velody-queue", "velody-gateway", "stop velody-queue", "velody-queue"], "the queue runs again")
+        self.assertEqual(json.loads((self.live.parent / "state/back.json").read_text()), {"from": before, "to": new})
+
+    def test_a_job_does_not_keep_a_version_whose_gateway_does_not_run(self):
+        told, before, _ = self.crossing(gateway_dies=True)
+        self.assertEqual((told["ok"], self.head()), (False, before))
+        self.assertIn("velody-queue: left stopped, its jobs kept", told["problem"])
+        self.assertEqual(self.done[-1], "stop velody-queue")
+        self.assertFalse((self.live.parent / "state/back.json").exists())
+
+    def test_an_interruption_before_the_queue_changed_its_database_leaves_no_new_queue_running(self):
+        told, before, _ = self.crossing(job_at="", interrupted=True)
+        self.assertEqual((told["ok"], told["problem"], self.head()), (False, "interrupted by SIGTERM", before))
+
+    def test_the_way_back_is_not_refused_for_work_that_neither_version_touches(self):
+        self.commit({"backend/memory.py": "1"})
+        self.git(50, "pull", "-q")
+        before = self.head()
+        self.commit({"backend/actions.py": "2"})
+        self.go()
+        self.done.clear()
+        self.since = dict.fromkeys(self.BOTH, int(time.time()) + 60)  # they run what the roll brought
+        (self.live / "backend/memory.py").write_text("mine")
+        told = self.go(undo=True)
+        self.assertEqual((self.head(), self.done, (self.live / "backend/memory.py").read_text()), (before, self.BOTH, "mine"))
+        self.assertFalse(told["ok"], "what lies there is told of")
+
+    def test_the_way_back_starts_a_stopped_core_service(self):
+        self.commit({"backend/actions.py": "2"})
+        self.go()
+        self.done.clear()
+        self.since = {"velody-stage": int(time.time()) + 60}
+        told = self.go(undo=True)
+        self.assertEqual((told["ok"], self.head(), self.done, sorted(told["running"])), (True, self.one, self.BOTH, sorted(self.BOTH)))
+
+    def test_the_way_back_asks_nothing_of_the_build_it_leaves(self):
+        before = self.native()
+        self.assertTrue(self.native_go()["ok"])
+        self.since = dict.fromkeys(self.BOTH, int(time.time()) + 60)
+        self.native("b")
+        self.assertTrue(self.native_go()["ok"])
+        self.since = dict.fromkeys(self.BOTH, int(time.time()) + 60)
+        (self.installed / "velody-bridge").unlink()
+        self.assertEqual((self.native_go(undo=True)["ok"], self.head()), (True, before))
+
+    def test_git_failing_once_does_not_end_the_way_back(self):
+        self.commit({"backend/actions.py": "2"})
+        real, broken = roll.run, []
+
+        def run(*argv, **more):
+            if argv == ("git", "rev-parse", "HEAD") and broken:
+                broken.clear()
+                raise RuntimeError("fatal: io")
+            return real(*argv, **more)
+
+        self.meanwhile = lambda service: broken.append(True) if service == "velody-gateway" else None
+        with mock.patch.object(roll, "run", run):
+            told = self.go(falls="velody-gateway")
+        self.assertEqual((told["ok"], told["problem"], self.head(), self.done), (False, "velody-gateway does not come back", self.one, self.BOTH + self.BOTH))
+
+    def test_one_that_came_back_on_the_new_files_before_its_turn_is_restarted_on_the_way_back(self):
+        self.commit({"backend/actions.py": "2"})
+        self.meanwhile = lambda service: self.since.update({"velody-gateway": int(time.time()) + 60})  # it fell meanwhile
+        told = self.go(falls="velody-stage")
+        self.assertEqual((told["ok"], self.head(), self.done), (False, self.one, ["velody-stage", *self.BOTH]))
 
     def test_move_and_recovery_children_inherit_the_mask(self):
         child_probe(type(self).__name__, "probe_move_and_recovery")

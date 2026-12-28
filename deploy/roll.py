@@ -20,6 +20,9 @@ Before success it checks the loaded commits and health again, even for a duplica
 The job queue comes with the version that has its unit: it is installed and enabled with it, and switched off on the way back to one that has none. Its health and loaded commit are
 checked like the others'; one that was down before and that the new version does not touch is started once more and reported as down, without giving the version up.
 
+A roll that fails stays on the new version only when a job can run on a database that the new queue has changed and stage and gateway are healthy on it: it says so and fails. Otherwise it goes
+back; a queue whose jobs the version before cannot read is then left stopped, with its jobs kept.
+
 ``--back`` returns to the version the last roll left. It asks for no commit, so it writes ``roll.json`` and no receipt by commit. Across a change of the queue's database it restores
 the backup from before the change, and refuses to forget jobs without ``--drop-newer``.
 
@@ -704,13 +707,15 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
         if service not in starts or service == QUEUE and not installed:
             continue
         try:
-            if not switched_on(service):
-                continue
+            on = switched_on(service)
         except RuntimeError:
             if not undo:
                 raise
-            # it gave up: the way back starts it again
-        since[service] = started(service)
+            on = True  # it gave up: it is restarted when the way back touches it, or nobody can tell what it ran
+        if on:
+            since[service] = started(service)
+        elif undo and service in CORE:
+            since[service] = 0  # nobody can tell what a stopped one ran: the way back starts it, and it is checked
     has = {service: loaded(record, at) for service, at in since.items()}  # the version each of them runs
     if undo:
         back = old
@@ -785,7 +790,8 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
         verified()
         finish()
         return told
-    previous = look_at(back, False, reuse=True) if not dry and back != new and native_tree(back) else None
+    # for the way back from a roll that fails; --back asks nothing of the build of the version it leaves
+    previous = look_at(back, False, reuse=True) if not (dry or undo) and back != new and native_tree(back) else None
     next_build = look_at(new, dry, reuse=not dry and (undo or back == new))
     if dry:
         finish()
@@ -831,7 +837,7 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
         if differs:
             return False
         # Compare with HEAD, not the release. Only local edits outside the matching files survive the move.
-        if has and (local := worktree_changes("HEAD")):
+        if not undo and has and (local := worktree_changes("HEAD")):
             if same:
                 local = sorted(set(local).difference(same))
             for service in touched(local, starts, LIVE):
@@ -887,18 +893,59 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
         else:
             restart(service)
 
+    def up(service: str) -> bool:
+        try:
+            return healthy(service)
+        except FAILURES:
+            return False
+
+    def came_back(service: str) -> bool:
+        """It was started since the roll looked at it: it may be on the new files though its turn had not come."""
+        try:
+            return started(service) != since[service]
+        except FAILURES:
+            return True  # nobody can tell: it is started once more
+
+    def newer_once_stopped() -> bool:
+        """Whether the database is past what the version before can read. The queue is stopped first: one just started may not have changed it yet, and no job comes after the look."""
+        nonlocal stopped
+        stopped = True
+        run("systemctl", "--user", "stop", QUEUE)
+        return back_schema is not None and (version := db_schema(db)) is not None and version > back_schema
+
+    def jobs_hold_the_new_database() -> bool:
+        try:
+            return (stopped or QUEUE in done) and newer_once_stopped() and runnable(db)
+        except FAILURES:
+            return False  # nobody can tell: no reason to stay
+
+    def stays() -> bool:
+        """Brings all of it up on the new version. False when stage or gateway will not run it: she would be gone, so it goes back after all."""
+        for service in services:
+            if service == QUEUE or service not in done or not up(service):
+                attempt(lambda: again(service), f"{service} does not come back")
+        done.extend([service for service in services if service not in done])
+        return all(map(up, CORE))
+
     def recover() -> None:
         nonlocal moved, loss
+        try:
+            head = run("git", "rev-parse", "HEAD", cwd=LIVE)
+        except FAILURES:
+            head = new  # nobody can tell: the move is taken as done, and as ours
         if move_attempted and not moved:
-            try:
-                moved = run("git", "rev-parse", "HEAD", cwd=LIVE) != old
-            except FAILURES:
-                moved = True  # the move may have completed despite the interrupted report
-        if moved and not undo and run("git", "rev-parse", "HEAD", cwd=LIVE) != new:
+            moved = head != old
+        if moved and not undo and head != new:
             problems.append("the live checkout is left where somebody moved it")  # never reset somebody else's newer checkout
             if stopped:
                 attempt(lambda: again(QUEUE), f"{QUEUE}: could not be restarted")
         elif moved and not undo:
+            done.extend([service for service in services if service not in done and service in since and not (service == QUEUE and remove) and came_back(service)])
+            if jobs_hold_the_new_database() and stays():
+                problems.append(f"{QUEUE}: a job can run on the new database, so the new version stays")
+                if back != new:
+                    attempt(lambda: remember_back(back, new), "the way back could not be noted")
+                return
             attempt(lambda: go_back(back, new), "the checkout could not go back")
             attempt(lambda: put_units(LIVE, files), "the old units could not be loaded")
             time.sleep(TICK_S)
@@ -911,10 +958,10 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
 
                 def recover_queue() -> None:
                     nonlocal loss
-                    if back_schema is not None and (version := db_schema(db)) is not None and version > back_schema:
-                        run("systemctl", "--user", "stop", QUEUE)
+                    if newer_once_stopped() and back_schema is not None:
                         if runnable(db):
-                            raise RuntimeError(f"{QUEUE}: jobs can still run")
+                            problems.append(f"{QUEUE}: left stopped, its jobs kept: the version before cannot read the new database")
+                            return
                         copy = backup_for([path for path in backups() if path not in pre_migration], back_schema)
                         loss = restore(previous, copy, forgotten(db, copy))
                     again(QUEUE)
@@ -956,6 +1003,7 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
                     again(service)
                 except FAILURES:
                     told["queue"] = "down"
+                    services.remove(QUEUE)  # the receipt's services are those proven to run the new version
                 continue
             done.append(service)
             if undo:
@@ -991,7 +1039,7 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
     if queue_on and not remove and queue_health() == "degraded":
         told["queue"] = "degraded"
     told["ok"] = ok
-    told["problem"] = "; ".join(problems)
+    told["problem"] = "; ".join(dict.fromkeys(problems))  # one that was tried again is told of once
     return told
 
 
