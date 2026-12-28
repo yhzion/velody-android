@@ -171,8 +171,8 @@ class SignInTest(Signed):
 
         async def flow():
             card = (await touch(type="connectors"))["items"][0]
-            self.assertEqual((card["status"], card["connect"], card["reads"]), ("연결 안 됨", "연결", []))
-            for word in ("읽기만", "언어 모델 회사"):
+            self.assertEqual((card["status"], card["connect"], card["reads"]), ("Not connected", "Connect", []))
+            for word in ("Read only", "model provider"):
                 self.assertIn(word, card["about"])
             page = await touch(type="connect", id="microsoft")
             return page["url"], (await touch(**self.there.signs_in(page["url"])))["items"][0]
@@ -182,7 +182,7 @@ class SignInTest(Signed):
         asked = dict(parse_qsl(urlsplit(url).query))
         self.assertEqual((asked["scope"], asked["code_challenge_method"], asked["response_type"], asked["client_id"], asked["redirect_uri"]),
                          ("openid profile offline_access", "S256", "code", CLIENT, "msauth://io.github.yhzion.velody/kV2GU8xT7ZPyjzpLzuv8%2F%2B9mDoA%3D"))
-        self.assertEqual((card["status"], card["account"], card["disconnect"], [(one["title"], one["on"]) for one in card["reads"]]), ("사용 중", BOSS, "연결 끊기", [("메일", True), ("일정", True)]))
+        self.assertEqual((card["status"], card["account"], card["disconnect"], [(one["title"], one["on"]) for one in card["reads"]]), ("Active", BOSS, "Disconnect", [("email", True), ("calendar", True)]))
         self.assertEqual({scope for form in self.there.tokens for scope in form["scope"].split()}, {"openid", "profile", "offline_access", "Mail.Read", "Calendars.Read"})
         self.assertFalse([form for form in self.there.tokens if "client_secret" in form])
         verifier = self.there.tokens[0]["code_verifier"]
@@ -222,8 +222,8 @@ class SignInTest(Signed):
     def test_what_is_not_approved_is_told_and_the_rest_works_and_approval_needs_nothing_else(self):
         self.there.approved = {"Calendars.Read"}
         card = self.sign_in()
-        self.assertEqual((card["status"], [one["title"] for one in card["reads"]], card["again"]), ("일부 사용 중", ["일정"], "승인됐는지 확인"))
-        self.assertIn("메일은 회사 관리자의 승인을 기다려요", card["note"])
+        self.assertEqual((card["status"], [one["title"] for one in card["reads"]], card["again"]), ("Partially active", ["calendar"], "Check approval"))
+        self.assertIn("Admin approval pending for email", card["note"])
         link = urlsplit(re.search(r"\S+adminconsent\S+", card["share"])[0])
         about = dict(parse_qsl(link.query))
         self.assertEqual((link.path, about["client_id"], about["redirect_uri"]), (f"/login/{TENANT}/v2.0/adminconsent", CLIENT, ms.REDIRECT))
@@ -233,36 +233,36 @@ class SignInTest(Signed):
         self.assertEqual(set(dict(parse_qsl(urlsplit(page).query))["scope"].split()), {"openid", "profile", "offline_access", "Mail.Read", "Calendars.Read"}, "there he can ask for it")
         with quiet_microsoft():
             card = self.official(**self.there.signs_in(page, code=None, error="access_denied", error_description="AADSTS90095: SECRET"))
-        self.assertEqual((card["status"], company.way("calendar")), ("일부 사용 중", ms), "what works goes on")
+        self.assertEqual((card["status"], company.way("calendar")), ("Partially active", ms), "what works goes on")
         self.there.approved.add("Mail.Read")
-        self.assertEqual(self.official()["status"], "사용 중")
+        self.assertEqual(self.official()["status"], "Active")
         self.assertEqual(len([form for form in self.there.tokens if form["grant_type"] == "authorization_code"]), 1)
 
     def test_nothing_approved_is_a_state_of_its_own_whoever_says_so(self):
         self.there.approved = set()
-        self.assertEqual((self.sign_in()["status"], company.way("mail")), ("승인 필요", None))
+        self.assertEqual((self.sign_in()["status"], company.way("mail")), ("Approval required", None))
         for error, text in (("access_denied", "AADSTS90094: SECRET an admin"), ("access_denied", "AADSTS90095: SECRET"), ("consent_required", "SECRET"), ("invalid_client", "AADSTS900941: SECRET")):
             ms.forget()
             with self.assertLogs("velody.microsoft", "WARNING") as logs:
                 answer = self.there.signs_in(ms.begin("fold"), code=None, error=error, error_description=text)
                 card = self.official(**answer)
-            self.assertEqual((card["status"], card["connect"], "adminconsent" in card["share"]), ("승인 필요", "연결", True), error)
+            self.assertEqual((card["status"], card["connect"], "adminconsent" in card["share"]), ("Approval required", "Connect", True), error)
             self.assertNotIn("SECRET", str(card) + str(logs.output))
         self.there.approved = {"Mail.Read", "Calendars.Read"}
-        self.assertEqual(self.sign_in()["status"], "사용 중")
+        self.assertEqual(self.sign_in()["status"], "Active")
 
     def test_he_has_turned_back_on_the_page(self):
         with quiet_microsoft():
             card = self.official(**self.there.signs_in(ms.begin("fold"), code=None, error="access_denied", error_description="the user canceled the authentication"))
-        self.assertEqual((card["status"], "마치지 못했어요" in card["trouble"]), ("연결 안 됨", True))
+        self.assertEqual((card["status"], "마치지 못했어요" in card["trouble"]), ("Not connected", True))
 
     def test_who_never_comes_back_from_the_page_can_press_again(self):
         """The page itself says that an administrator is needed, and there he stays."""
         ms.begin("fold")
         card, other = self.official(), self.official("velvet")
-        self.assertEqual((card["status"], card["connect"], "승인을 기다리는 중" in card["note"], "adminconsent" in card["share"]), ("연결 안 됨", "연결", True, True))
-        self.assertEqual((other["status"], other["note"], other["share"]), ("연결 안 됨", "", ""))
-        self.assertEqual(self.sign_in()["status"], "사용 중")
+        self.assertEqual((card["status"], card["connect"], "waiting for admin approval" in card["note"], "adminconsent" in card["share"]), ("Not connected", "Connect", True, True))
+        self.assertEqual((other["status"], other["note"], other["share"]), ("Not connected", "", ""))
+        self.assertEqual(self.sign_in()["status"], "Active")
 
     def test_without_the_app_of_the_company_the_card_says_so(self):
         for text in (None, "{", '{"client_id": "x", "tenant": "y"}', json.dumps({"client_id": CLIENT})):
@@ -270,13 +270,13 @@ class SignInTest(Signed):
             path.unlink() if text is None else path.write_text(text)
             with quiet_microsoft():
                 card = self.official()
-                self.assertEqual((card["status"], card["connect"], "등록되지 않았어요" in card["note"]), ("준비 전", "", True), text)
+                self.assertEqual((card["status"], card["connect"], "not registered" in card["note"]), ("Not set up", "", True), text)
                 self.assertIn("등록되지", self.official(type="connect", id="microsoft")["trouble"])
 
     def test_who_signs_out_leaves_nothing_behind(self):
         self.sign_in()
         card = self.official(type="disconnect", id="microsoft")
-        self.assertEqual((card["status"], card["account"], company.way("mail")), ("연결 안 됨", "", None))
+        self.assertEqual((card["status"], card["account"], company.way("mail")), ("Not connected", "", None))
         self.assertEqual([path.name for path in self.folder.glob("microsoft-token*")], [])
 
     def test_a_sign_in_with_another_app_is_none(self):
@@ -347,9 +347,9 @@ class TokenTest(Signed):
         self.assertNotIn("SECRET", str(logs.output) + str(caught.exception))
         self.assertIn("다시 로그인", str(caught.exception))
         card = self.official()
-        self.assertEqual((card["status"], card["connect"], card["account"]), ("로그인 풀림", "다시 로그인", BOSS))
+        self.assertEqual((card["status"], card["connect"], card["account"]), ("Signed out", "Sign in again", BOSS))
         self.assertNotIn("SECRET", json.dumps(self.kept()))
-        self.assertEqual(self.sign_in()["status"], "사용 중")
+        self.assertEqual(self.sign_in()["status"], "Active")
 
     def test_a_line_that_is_down_is_no_end_of_the_sign_in(self):
         self.grows_old()
@@ -474,7 +474,7 @@ class WayTest(Signed):
         diary.warm()
         self.assertEqual((self.titles(diary), len(company.mails(private_read.search({}))["mails"]), len(self.noted("runs"))), (["직접 읽은 회의"], 1, runs))
         items = connectors.answer("fold", {"type": "connectors"})[1]["items"]
-        self.assertEqual([(one["status"], len(one["reads"])) for one in items], [("사용 중", 2), ("쉬는 중", 0)])
+        self.assertEqual([(one["status"], len(one["reads"])) for one in items], [("Active", 2), ("On standby", 0)])
         self.assertEqual(len(self.noted("runs")), runs)
         cr.look(again=True)
         self.there.live.clear()
@@ -482,19 +482,19 @@ class WayTest(Signed):
         with quiet_microsoft(), mock.patch.object(company.log, "warning"):
             self.assertEqual(self.titles(), ["클로드로 읽은 회의"])
         items = connectors.answer("fold", {"type": "connectors"})[1]["items"]
-        self.assertEqual([(one["status"], len(one["reads"])) for one in items], [("로그인 풀림", 0), ("사용 중", 2)])
+        self.assertEqual([(one["status"], len(one["reads"])) for one in items], [("Signed out", 0), ("Active", 2)])
         self.play(mode="gone")
         with quiet():
             cr.look(again=True)
             items = connectors.answer("fold", {"type": "connectors"})[1]["items"]
-        self.assertEqual([(one["status"], len(one["reads"])) for one in items], [("로그인 풀림", 2), ("연결 안 됨", 0)], "neither can read, and neither says that the other does")
+        self.assertEqual([(one["status"], len(one["reads"])) for one in items], [("Signed out", 2), ("Not connected", 0)], "neither can read, and neither says that the other does")
 
     def test_each_thing_takes_its_own_way(self):
         self.there.approved = {"Calendars.Read"}
         self.sign_in()
         self.assertEqual((company.way("calendar"), company.way("mail")), (ms, cr))
         items = connectors.answer("fold", {"type": "connectors"})[1]["items"]
-        self.assertEqual([[one["title"] for one in card["reads"]] for card in items], [["일정"], ["메일"]])
+        self.assertEqual([[one["title"] for one in card["reads"]] for card in items], [["calendar"], ["email"]])
         found = company.mails(private_read.search({}))["mails"]
         self.assertTrue(found[0]["id"].startswith("company:"))
 

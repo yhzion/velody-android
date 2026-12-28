@@ -58,13 +58,13 @@ class StandbySettingsTest {
         }
     }
 
-    private val cast get() = compose.onNodeWithContentDescription("화면 송출")
+    private val cast get() = compose.onNodeWithContentDescription("Cast screen")
 
     @Test
     fun `it can be switched on once the page is ready and the settings are gone before it starts`() {
         show()
         cast.assertIsNotEnabled().assertIsOff()
-        compose.onNodeWithText("화면이 준비되면 켤 수 있어요").assertExists()
+        compose.onNodeWithText("Available when the screen is ready").assertExists()
         broadcast = Broadcast(enabled = false, watching = false)
         cast.assertIsEnabled().assertIsOff().performSemanticsAction(SemanticsActions.OnClick)
         compose.runOnIdle { assertEquals(listOf(true to false), asked) }
@@ -75,9 +75,9 @@ class StandbySettingsTest {
     fun `the switch follows the page and not the touch`() {
         broadcast = Broadcast(enabled = true, watching = false)
         show()
-        compose.onNodeWithText("발표 화면 연결을 기다리고 있어요").assertExists()
+        compose.onNodeWithText("Waiting for the presentation display to connect").assertExists()
         broadcast = Broadcast(enabled = true, watching = true)
-        compose.onNodeWithText("발표 화면에 송출하고 있어요").assertExists()
+        compose.onNodeWithText("Casting to the presentation display").assertExists()
         cast.assertIsOn().performSemanticsAction(SemanticsActions.OnClick)
         compose.runOnIdle { assertEquals("turning it off leaves the settings open", listOf(false to true), asked) }
         cast.assertIsOn()
@@ -89,7 +89,7 @@ class StandbySettingsTest {
     fun `another setting starts nothing`() {
         broadcast = Broadcast(enabled = false, watching = false)
         show()
-        compose.onNodeWithContentDescription("날짜와 시간 표시").assertIsOn().performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithContentDescription("Show date and time").assertIsOn().performSemanticsAction(SemanticsActions.OnClick)
         compose.runOnIdle {
             assertFalse(controller.ui.value.settings.showClock)
             assertTrue(open)

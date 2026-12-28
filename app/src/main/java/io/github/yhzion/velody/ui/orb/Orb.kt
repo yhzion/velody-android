@@ -92,7 +92,7 @@ fun Orb(
             }
         }
     val access = Modifier.semantics {
-        contentDescription = "벨로디. 마이크를 켜거나, 음소거일 때 화면을 누르고 있으면 말할 수 있어요"
+        contentDescription = "Velody. Turn on the microphone to talk, or touch and hold the screen when muted."
     }
     Canvas(modifier.fillMaxSize().then(access).then(button)) {
         val minDim = min(size.width, size.height)

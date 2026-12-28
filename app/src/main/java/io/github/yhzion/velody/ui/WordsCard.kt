@@ -121,7 +121,7 @@ internal fun WordsCard(controller: VoiceControllerApi, speaking: Boolean, asked:
                     .background(Color(0xFF141624).copy(alpha = 0.94f))
                     // A long press is a finger that rests while he reads: it puts nothing away.
                     .combinedClickable(
-                        interactionSource = touch, indication = null, onClickLabel = "치우기",
+                        interactionSource = touch, indication = null, onClickLabel = "Dismiss",
                         onLongClick = {}, onClick = controller::putWordsAway,
                     )
                     .semantics { liveRegion = LiveRegionMode.Polite }

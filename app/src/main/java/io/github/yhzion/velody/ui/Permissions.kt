@@ -51,28 +51,28 @@ fun PermissionIntroScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                text = "벨로디를 시작해 볼까요?",
+                text = "Ready to start Velody?",
                 fontSize = 30.sp,
                 lineHeight = 38.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color(0xFFF2F4FF),
             )
             Text(
-                text = "보스 곁에서 대화를 듣고 알려 드리려면 몇 가지 권한이 필요해요.",
+                text = "Velody needs a few permissions to listen to your conversations and keep you informed.",
                 fontSize = 20.sp,
                 lineHeight = 28.sp,
                 color = Color(0xFFB7BED3),
             )
-            PermissionRow("마이크", "보스 목소리를 듣기 위해 필요해요")
-            PermissionRow("알림", "다른 앱을 쓰는 동안에도 대화를 이어 가요")
-            PermissionRow("위치", "날씨와 지역 정보를 알려 드려요")
-            PermissionRow("블루투스", "이어폰 마이크로도 대화할 수 있어요")
+            PermissionRow("Microphone", "Lets Velody hear your voice")
+            PermissionRow("Notifications", "Keep talking while you use other apps")
+            PermissionRow("Location", "Get local weather and information")
+            PermissionRow("Bluetooth", "Talk using your headset microphone")
             Spacer(Modifier.height(4.dp))
             Button(onClick = onAllow, modifier = Modifier.fillMaxWidth()) {
-                Text("권한 허용하기", fontSize = 20.sp)
+                Text("Grant permissions", fontSize = 20.sp)
             }
             TextButton(onClick = onSkip, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                Text("나중에 할게요", fontSize = 18.sp, color = Color(0xFFB7BED3))
+                Text("Not now", fontSize = 18.sp, color = Color(0xFFB7BED3))
             }
         }
     }

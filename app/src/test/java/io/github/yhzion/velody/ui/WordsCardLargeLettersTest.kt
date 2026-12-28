@@ -47,7 +47,7 @@ class WordsCardLargeLettersTest {
         compose.setContent { MaterialTheme { VelodyRoot(controller, false, {}, {}) } }
         compose.mainClock.advanceTimeBy(1_000)
         val words = compose.onNodeWithTag("words").fetchSemanticsNode().boundsInRoot
-        for (button in listOf("마이크", "벨로디 목소리")) {
+        for (button in listOf("Microphone", "Velody's voice")) {
             assertFalse(button, words.overlaps(compose.onNodeWithContentDescription(button).fetchSemanticsNode().boundsInRoot))
         }
         val results = mutableListOf<TextLayoutResult>()
@@ -63,8 +63,8 @@ class WordsCardLargeLettersTest {
         val controller = PreviewVoiceController(UiState(connection = Connection.ONLINE, mode = Mode.CONTINUOUS))
         compose.setContent { MaterialTheme { VelodyRoot(controller, false, {}, {}) } }
         compose.mainClock.advanceTimeBy(1_000)
-        val mic = compose.onNodeWithContentDescription("마이크").fetchSemanticsNode().boundsInRoot
-        val voice = compose.onNodeWithContentDescription("벨로디 목소리").fetchSemanticsNode().boundsInRoot
+        val mic = compose.onNodeWithContentDescription("Microphone").fetchSemanticsNode().boundsInRoot
+        val voice = compose.onNodeWithContentDescription("Velody's voice").fetchSemanticsNode().boundsInRoot
         assertEquals("$mic $voice", mic.top, voice.top, 1f)
         assertEquals("$mic $voice", mic.bottom, voice.bottom, 1f)
     }

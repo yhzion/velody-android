@@ -1,18 +1,19 @@
 """Brings the live server to a released version without disturbing the boss, and back again when the new one does not work.
 
-    python3 deploy/roll.py [--to origin/main] [--wait HOURS] [--dry]
+    python3 deploy/roll.py --to TAG_OR_COMMIT [--wait HOURS] [--dry]
 
 It looks at the new code first, in a folder of its own. Then it waits until nobody talks, listens or waits for anything, moves the checkout the services run from, and restarts
 only those whose files have changed, one after another; the phone is back on its line within some seconds and conversation support goes on where it was. When one of them does
 not come back, all of it returns to the version before. The gateway starts this apart from itself (``dev_loop.py``), because it is restarted here, too. While the phone's screen
 is on the slides, the stage is not restarted.
 
-When the new code has Rust sources, it builds them before waiting for quiet, even with ``--dry``. A missing build for the way back is made, too.
+Do not fast-forward the live checkout by hand. Even ``--dry`` takes the lock, fetches main and tags and may load code and build Rust in a temporary worktree.
+It neither installs a build nor moves the checkout, restarts services or records a deployment. A real roll also prepares a missing build for the way back.
 Both builds must still be whole before the move. Uncommitted work in their Rust inputs or loader holds up the move.
 
 What a service runs is not what lies in the folder: somebody may have pulled there since. It is the version the folder had when the service was started, which git's record of
 the folder (``git reflog``) and systemd tell together. Where they cannot tell, the service is restarted.
-
+Before success it checks the loaded commits and health again, even for a duplicate. Exit 2 means the lock was busy, not a successful roll.
 
 It never merges branches, tags or releases anything, and it leaves the checkout alone when somebody works in it: while the folder is on another branch, has commits that
 origin/main does not have, or has uncommitted work (staged, untracked or ignored by git) where the new version writes, it waits for that, too. Work that is exactly what the
@@ -40,12 +41,13 @@ from pathlib import Path, PurePosixPath
 LIVE = Path.home() / "yhzion/velody-android"
 UNITS = Path.home() / ".config/systemd/user"
 STATE = Path.home() / ".local/state/velody"
-GATEWAY, STAGE, SENSES, EARS = "http://127.0.0.1:8121/health", "http://127.0.0.1:8122/", "http://127.0.0.1:8131/health", "http://127.0.0.1:8130/"
+GATEWAY, STAGE, SENSES, EARS = "http://127.0.0.1:8121/health", "http://127.0.0.1:8122/", "http://127.0.0.1:8131/health", "http://127.0.0.1:8130/health"
 SOLIDS = "http://127.0.0.1:8189/system_stats"
 CASTING = "http://127.0.0.1:8122/casting"
 EYES = "http://127.0.0.1:8132/health"
 ORDER = ("velody-senses", "velody-stt", "velody-images", "velody-vectors", "velody-solids", "velody-eyes", "velody-songs", "velody-bridge", "velody-stage", "velody-gateway")  # who is needed comes first
-DOORS = {"velody-gateway": GATEWAY, "velody-stage": STAGE, "velody-senses": SENSES, "velody-stt": EARS, "velody-solids": SOLIDS, "velody-eyes": EYES}
+CORE = ("velody-stage", "velody-gateway")
+DOORS = {"velody-gateway": GATEWAY, "velody-stage": STAGE, "velody-senses": SENSES, "velody-stt": EARS, "velody-solids": SOLIDS, "velody-eyes": EYES, "velody-bridge": "http://127.0.0.1:8120/health"}
 QUIET_S = 20  # nobody has wanted anything for so long
 COMES_BACK_S, STAYS_S = 90, 6
 LOADS_S = 30  # a service has read its files by then
@@ -137,7 +139,10 @@ def active(service: str) -> bool:
 
 def switched_on(service: str) -> bool:
     """Also when it is between two starts, because it fell over."""
-    return run("systemctl", "--user", "is-active", service, check=False) in ("active", "activating")
+    state = run("systemctl", "--user", "is-active", service, check=False)
+    if state not in ("active", "activating", "inactive"):
+        raise RuntimeError(f"{service} is {state or 'of unknown state'}")
+    return state != "inactive"
 
 
 def started(service: str) -> int:
@@ -165,12 +170,17 @@ def restarts(service: str) -> str:
 
 def answers(url: str) -> bool:
     try:
-        fetch(url)
-    except urllib.error.HTTPError:
-        return True  # it speaks
-    except OSError:
+        body = fetch(url)
+        if url.endswith("/health"):
+            status = json.loads(body)
+            return isinstance(status, dict) and status.get("ok") is True
+        return bool(body)
+    except (OSError, ValueError):
         return False
-    return True
+
+
+def healthy(service: str) -> bool:
+    return active(service) and (service not in DOORS or answers(DOORS[service]))
 
 
 def restart(service: str) -> None:
@@ -178,7 +188,7 @@ def restart(service: str) -> None:
     time.sleep(TICK_S)
     run("systemctl", "--user", "restart", service)
     end = time.monotonic() + COMES_BACK_S
-    while not (active(service) and (service not in DOORS or answers(DOORS[service]))):
+    while not healthy(service):
         if time.monotonic() > end:
             raise RuntimeError(f"{service} does not come back")
         time.sleep(0.5)
@@ -440,22 +450,64 @@ def go_back(back: str, new: str) -> None:
             (LIVE / file).unlink(missing_ok=True)
 
 
+def contains(commit: str, earlier: str) -> bool:
+    return commit == earlier or not run("git", "rev-list", "-n1", f"{commit}..{earlier}", cwd=LIVE)
+
+
 def roll(to: str, hours: float, dry: bool) -> dict:
     run("git", "fetch", "origin", "main", "--tags", cwd=LIVE)
-    old, new = (run("git", "rev-parse", name, cwd=LIVE) for name in ("main", f"{to}^{{commit}}"))  # main, not HEAD: somebody may have the folder elsewhere for now
+    old = run("git", "rev-parse", "main", cwd=LIVE)  # not HEAD: somebody may have the folder elsewhere for now
+    requested = run("git", "rev-parse", "--verify", "--end-of-options", f"{to}^{{commit}}", cwd=LIVE)
+    if not contains("origin/main", requested):
+        raise RuntimeError("the requested commit is not in origin/main")
     starts = {name: runs(file.read_text()) for name, file in units(LIVE).items()}
     record, since = moves(), {service: started(service) for service in ORDER if service in starts and switched_on(service)}
     has = {service: loaded(record, at) for service, at in since.items()}  # the version each of them runs
-    ours = [(since[s], has[s]) for s in ("velody-stage", "velody-gateway") if has.get(s) and not run("git", "rev-list", "-n1", has[s], "^origin/main", cwd=LIVE)]
-    back = max(ours, default=(0, old))[1]  # what ran last, whatever lies in the folder; never what somebody tried on a branch of his own
-    if not run("git", "rev-list", "-n1", f"{back}..{new}", cwd=LIVE):
-        new = back  # a newer one runs already: this one comes late, and the others are to have what runs
-    told = {"from": back, "to": new, "services": [], "ok": True, "problem": ""}
+    if not dry:
+        for service in CORE:
+            if service not in has:
+                raise RuntimeError(f"{service} is not running")
+    # Start order isn't release order. Include a newer release running in just one unit.
+    back = ""
+    for commit in dict.fromkeys(has.values()):
+        if commit and contains("origin/main", commit):
+            if not back or contains(commit, back):
+                back = commit
+            elif not contains(back, commit):
+                raise RuntimeError("the running releases have diverged")
+    new = requested
+    if back and contains(back, requested):
+        new = back
+    elif back and not contains(requested, back):
+        raise RuntimeError("the requested and running releases have diverged")
+    further = old != new and contains(old, new)
+    if further and (not back or run("git", "tag", "--list", "--merged", old, "--no-merged", new, "v*.*.*", cwd=LIVE)):
+        raise RuntimeError("a newer release is checked out but not proven running; roll that release instead")
+    back = back or old  # a fallback for recovery, never evidence of a newer running version
     changed = {commit: paths("git", "diff", "--name-only", "--no-renames", "-z", commit, new) for commit in {old, back, *has.values()} - {""}}
-    told["services"] = [service for service, commit in has.items() if not commit or service in touched(changed[commit], starts)]
-    already = old == new and not told["services"]
+    services = [service for service, commit in has.items() if not commit or service in touched(changed[commit], starts)]
+    told = {"requested": requested, "from": back, "to": new, "services": services, "ok": True, "problem": ""}
+
+    def verified() -> dict:
+        if dry:
+            return told
+        if run("git", "rev-parse", "HEAD", cwd=LIVE) != new:
+            raise RuntimeError("the live checkout moved during the roll")
+        dirty = touched(paths("git", "diff", "--name-only", "--no-renames", "-z", new, "--"), starts)
+        record, running = moves(), {}
+        for service, before in has.items():
+            # An unchanged unit can keep the exact commit whose inputs were compared above.
+            actual = loaded(record, started(service))
+            if service in dirty or not actual or (actual != new and (service in services or actual != before)):
+                raise RuntimeError(f"{service} is not proven to be running {new} (loaded {actual or 'unknown'})")
+            if not healthy(service):
+                raise RuntimeError(f"{service} is not healthy")
+            running[service] = actual
+        return {**told, "running": running}
+
+    already = old == new and not services
     if already and not native_tree(new) and not what_holds(new):
-        return told
+        return verified()
     previous = look_at(back, False, reuse=True) if not dry and back != new and native_tree(back) else None
     next_build = look_at(new, dry, reuse=not dry and back == new)
     if dry:
@@ -481,6 +533,10 @@ def roll(to: str, hours: float, dry: bool) -> dict:
             build.require()
         if builds and hold():  # somebody may have begun work after the last poll
             return False
+        if run("git", "rev-parse", "HEAD", cwd=LIVE) not in (old, new):
+            raise RuntimeError("the live checkout changed while waiting; retry with fresh evidence")
+        if further and any(started(service) != at for service, at in since.items()):
+            raise RuntimeError("a service restarted on a newer checkout while waiting; retry with fresh evidence")
         try:
             if same := in_the_way(new)[1]:
                 run("git", "update-index", "--add", "--remove", "--", *same, cwd=LIVE)  # noted as what it is to be: the merge then has nothing to write over
@@ -493,31 +549,33 @@ def roll(to: str, hours: float, dry: bool) -> dict:
 
     blocked = hold()
     if already and next_build is not None and not blocked:
-        return told
-    if blocked or told["services"] or not move():
+        return verified()
+    if blocked or services or not move():
         if not wait_for_quiet(hours, lambda: hold() or disturbs(), then=move):
             raise RuntimeError(held or "it was never quiet long enough")
     done, files = [], sorted({file for some in changed.values() for file in some})
     try:
         put_units(LIVE, files)
-        for service in sorted(told["services"], key=lambda service: service != "velody-stage"):  # it is the first: nobody can begin to cast between the wait and its restart
+        for service in sorted(services, key=lambda service: service != "velody-stage"):  # it is the first: nobody can begin to cast between the wait and its restart
             done.append(service)
             restart(service)
+        return verified()
     except (RuntimeError, subprocess.SubprocessError, OSError) as exc:
+        if run("git", "rev-parse", "HEAD", cwd=LIVE) != new:
+            raise  # never reset somebody else's newer checkout
         go_back(back, new)
         put_units(LIVE, files)
         time.sleep(TICK_S)
         for service in done:
             run("systemctl", "--user", "restart", service, check=False)
         return {**told, "ok": False, "problem": str(exc)}
-    return told
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--to", default="origin/main")
+    parser.add_argument("--to", required=True, help="approved release tag or commit")
     parser.add_argument("--wait", type=float, default=12.0, help="hours to wait for a quiet moment")
-    parser.add_argument("--dry", action="store_true", help="only say what would be done")
+    parser.add_argument("--dry", action="store_true", help="fetch refs and preflight (including a Rust build when present), without deploying")
     asked = parser.parse_args()
     STATE.mkdir(parents=True, exist_ok=True)
     with (STATE / "roll.lock").open("w") as lock:
@@ -529,17 +587,31 @@ def main() -> int:
         try:
             told = roll(asked.to, asked.wait, asked.dry)
         except (RuntimeError, subprocess.SubprocessError, OSError) as exc:
-            told = {"ok": False, "problem": str(exc), "to": run("git", "rev-parse", "--verify", "--quiet", f"{asked.to}^{{commit}}", cwd=LIVE, check=False) or asked.to}
-        print(json.dumps(told))
+            requested = run("git", "rev-parse", "--verify", "--quiet", "--end-of-options", f"{asked.to}^{{commit}}", cwd=LIVE, check=False)
+            told = {"ok": False, "problem": str(exc), "requested": requested, "to": requested or asked.to, "from": "", "services": []}
+        code = 0 if told["ok"] else 1
         if not asked.dry:
-            (STATE / "roll.json").write_text(json.dumps({**told, "at": time.time()}))
-            if not told["ok"]:
-                sys.path.insert(0, str(LIVE / "backend"))
-                import growth
+            told = {**told, "at": time.time(), "exit": code}
+            receipt = json.dumps(told)
+            destinations = [STATE / "roll.json"]
+            if told["requested"]:
+                (STATE / "rolls").mkdir(exist_ok=True)
+                destinations.append(STATE / "rolls" / f"{told['requested']}.json")
+            for path in destinations:
+                pending = path.with_suffix(".tmp")  # one writer under roll.lock; readers never see half a receipt
+                pending.write_text(receipt)
+                pending.replace(path)
+        print(json.dumps(told))
+        if not asked.dry and not told["ok"]:
+            sys.path.insert(0, str(LIVE / "backend"))
+            import growth
 
-                growth.Repairs().propose(f"roll {told.get('to')}", "서버를 새 버전으로 바꾸지 못해서 쓰던 버전 그대로 두었어요. 원인을 찾아서 고쳐 볼까요?",
-                                         f"벨로디 서버를 새 버전으로 바꾸는 deploy/roll.py가 실패했어. 원인을 찾아서 고쳐 줘. 결과는 이 컴퓨터의 {STATE / 'roll.json'}에 있어.")
-    return 0 if told["ok"] else 1
+            growth.Repairs().propose(
+                f"roll {told.get('to')}",
+                "서버에 새 버전이 제대로 적용됐는지 확인하지 못했어요. 원인을 찾아서 고쳐 볼까요?",
+                f"벨로디 서버를 새 버전으로 바꾸는 deploy/roll.py가 실패했어. 원인을 찾아서 고쳐 줘. 결과는 이 컴퓨터의 {STATE / 'roll.json'}에 있어.",
+            )
+    return code
 
 
 if __name__ == "__main__":

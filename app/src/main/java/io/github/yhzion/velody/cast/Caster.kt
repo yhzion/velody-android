@@ -143,7 +143,7 @@ internal class Caster private constructor(private val owner: Context, private va
         main.postDelayed({
             if (!matched && projection === grant) {
                 Log.w("Cast", "window mismatch: visible=${gate.visible} view=${gate.window} capture=${gate.captured}")
-                Toast.makeText(owner, "공유할 앱으로 벨로디를 고르세요.", Toast.LENGTH_LONG).show()
+                Toast.makeText(owner, "Select Velody as the app to share.", Toast.LENGTH_LONG).show()
                 stop()
             }
         }, 3000)
@@ -233,7 +233,7 @@ internal class Caster private constructor(private val owner: Context, private va
 
     private fun fail(e: Exception) {
         Log.w("Cast", "capture stopped", e)
-        Toast.makeText(owner, "화면 송출을 시작할 수 없어요.", Toast.LENGTH_LONG).show()
+        Toast.makeText(owner, "Couldn't start casting the screen.", Toast.LENGTH_LONG).show()
         stop()
     }
 

@@ -3799,7 +3799,8 @@ class Actions:
         """Names whatever his yes does: the change that is applied, and those of the same wish that are closed with it."""
         same = [t for t in self._changes if t.id in task.twins and t.stage in ("awaiting_approval", "failed")]
         does = "적용하고, 같은 일을 한 " + ", ".join(f"'{phrases.spoken(t.request)[:30]}'" for t in same) + " 변경은 닫을까요?" if same else "적용할까요?"
-        settle = partial(self.settle_dev, task=task, closes=tuple(t.id for t in same))
+        proposal = tuple(getattr(task, key, None) for key in ("repo", "pr_number", "branch", "round", "approval_head"))
+        settle = partial(self.settle_dev, task=task, proposal=proposal, closes=tuple(t.id for t in same))
         said = ("검토하지 못한 변경이에요. " if getattr(task, "unchecked", False) else "") + coordinator.what_is_left(task)
         return Question(f"{said}'{phrases.spoken(task.request)[:40]}' 바꾼 것을 {does}", [APPLY, SEND_BACK], [partial(settle, approved=True), partial(settle, approved=False)],
                         waits="dev", kind="change", told=phrases.spoken(task.request)[:40], button=True)
@@ -3959,11 +3960,13 @@ class Actions:
         self.spawn(self._apply_dev(session.device, task, closes))
         self._queue(*self.phones)
 
-    async def settle_dev(self, session, task, approved: bool, closes: tuple[str, ...] = (), *, proof) -> None:
+    async def settle_dev(self, session, task, approved: bool, closes: tuple[str, ...] = (), *, proposal, proof) -> None:
         """A button of the question decided."""
         waiting = await self.waiting_change(task.id)
         if waiting is None:
             state = "이미 정리된 변경이라 바뀐 것이 없다"
+        elif proposal != tuple(getattr(waiting, key, None) for key in ("repo", "pr_number", "branch", "round", "approval_head")):
+            state = "질문 뒤에 변경 내용이 달라져서 적용하거나 돌려보내지 않았다. 새 내용을 확인하고 다시 결정해야 한다"
         else:
             await self.decide_dev(session, waiting, approved, closes, proof=proof)
             state = "보스가 적용하기로 했다. 마지막 확인이 끝나는 대로 적용되고 새 버전이 나온다" if approved else "보스가 돌려보내서 적용하지 않는다"

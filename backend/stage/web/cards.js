@@ -10,7 +10,8 @@ export function el(tag, cls, ...inside) {
   return e;
 }
 
-const KIND = { reply: '대답', answer: '답', term: '용어', person: '사람', thing: '정보', number: '숫자', point: '정한 것', song: '노래', scripture: '말씀', hymn: '찬송', summary: '요약' };
+const ACTIONS = { off: 'Turn off and continue', open: 'View history', repair: 'Fix', leave: 'Leave as is', dev_join: 'Combine', dev_apart: 'Keep separate', dev_drop: 'Discard', dev_ask: 'Decide', dev_list: 'View all' };
+const KIND = { reply: 'Reply', answer: 'Answer', term: 'Term', person: 'Person', thing: 'Information', number: 'Number', point: 'Decision', song: 'Song', scripture: 'Scripture', hymn: 'Hymn', summary: 'Summary' };
 const photo = (p) => el('figure', 'k-photo', Object.assign(new Image(), { src: `media/materials/${p.key}`, alt: p.of || '', decoding: 'async', draggable: false }));
 const facts = (list) => el('dl', 'k-facts', (list || []).map(([label, value]) => el('div', '', el('dt', '', label), el('dd', '', value))));
 const lines = (text) => String(text || '').split('\n').filter(Boolean).map((line) => el('p', line.startsWith('· ') ? 'k-text k-point' : 'k-text', line.replace(/^· /, '')));
@@ -33,7 +34,7 @@ const BODY = {
 export function draw({ kind, form, pending }) {
   const body = [BODY[form.form]?.(form) ?? lines(form.text)].flat();
   return el('article', `k-card k-is-${form.form}`,
-    el('header', '', el('div', '', KIND[kind] ? el('span', 'k-kind', KIND[kind]) : null, el('h2', '', form.title)), pending ? el('span', 'k-wait', '찾는 중') : null),
+    el('header', '', el('div', '', KIND[kind] ? el('span', 'k-kind', KIND[kind]) : null, el('h2', '', form.title)), pending ? el('span', 'k-wait', 'Searching') : null),
     el('div', 'k-body', body),
     form.source ? el('p', 'k-source', form.source) : null);
 }
@@ -58,12 +59,13 @@ export class Cards {
     const card = { m, kept: old?.kept || m.life == null, el: draw(m) };
     const cross = el('button', 'k-close', '×');
     cross.type = 'button';
-    cross.setAttribute('aria-label', '카드 닫기');
+    cross.setAttribute('aria-label', 'Close card');
     cross.addEventListener('click', () => this.close(card, 'away'));
     card.el.append(cross);
     if (m.form.buttons?.length) {
       card.el.append(el('div', m.form.rows ? 'k-rows' : 'k-buttons', m.form.buttons.map((b) => { // `rows`: a list, each line of it goes on to its own
-        const button = Object.assign(el('button', '', m.form.rows ? el('span', '', b.label) : b.label), { type: 'button' });
+        const label = b.do === 'situation' ? (b.value ? 'Yes' : 'No') : Object.hasOwn(ACTIONS, b.do) ? ACTIONS[b.do] : b.label;
+        const button = Object.assign(el('button', '', m.form.rows ? el('span', '', label) : label), { type: 'button' });
         button.addEventListener('click', () => this.answer(card, b));
         return button;
       })));

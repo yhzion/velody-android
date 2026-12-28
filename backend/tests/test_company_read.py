@@ -691,20 +691,20 @@ class ConversationTest(Played, ActionsCase):
         a = self.make(agent=FakeAgent())
         session = self.phone(a)
         card = self.told(session, a, type="connectors")
-        self.assertEqual((card["state"], card["status"], card["note"], card["read"], [(one["title"], one["on"]) for one in card["reads"]]), ("on", "사용 중", "", "아직 읽은 적이 없어요", [("메일", False), ("일정", True)]))
-        self.assertIn("언어 모델 회사", card["about"])
-        self.assertIn("Claude를 거쳐", card["about"])
+        self.assertEqual((card["state"], card["status"], card["note"], card["read"], [(one["title"], one["on"]) for one in card["reads"]]), ("on", "Active", "", "Not read yet", [("email", False), ("calendar", True)]))
+        self.assertIn("model provider", card["about"])
+        self.assertIn("through Claude", card["about"])
         cr.events(FROM, TO)
-        self.assertEqual(self.told(session, a, type="connectors")["read"], "방금 읽었어요")
+        self.assertEqual(self.told(session, a, type="connectors")["read"], "Just read")
         until = int(time.time()) + 90000
-        for mode, status, note in (("signed_out", "로그인 풀림", "다시 로그인"), ("gone", "연결 안 됨", "claude.ai")):
+        for mode, status, note in (("signed_out", "Signed out", "Sign in again"), ("gone", "Not connected", "claude.ai")):
             self.play(mode=mode)
             cr.STATE.write_text(json.dumps({"state": cr.AWAY, "at": 0, "until": 0}))
             with quiet():
                 card = self.told(session, a, type="connectors")
             self.assertEqual((card["state"], card["status"], note in card["note"]), ("off", status, True))
         cr.STATE.write_text(json.dumps({"state": cr.SPENT, "at": time.time(), "until": until}))
-        self.assertIn(f"{cr.moment(until)}에 다시", self.told(session, a, type="connectors")["note"])
+        self.assertIn(f"Try again at {cr.moment(until)}", self.told(session, a, type="connectors")["note"])
 
     def test_a_switch_is_for_the_company_alone_and_his_word_for_all_and_the_card_follows(self):
         a = self.make({"template": "allow", "action": {"means": "mail", "on": False}, "say": "네, 알겠어요."}, agent=FakeAgent())

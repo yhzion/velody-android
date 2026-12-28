@@ -130,7 +130,7 @@ class VoiceController(
                 },
                 onFailure = { message ->
                     if (powered && !message.isNullOrBlank()) {
-                        _ui.update { it.copy(error = "음성 서버 연결 오류: $message") }
+                        _ui.update { it.copy(error = "Voice server connection error: $message") }
                     }
                 },
             ),
@@ -376,7 +376,7 @@ class VoiceController(
             }
             _ui.update {
                 if (!it.models.loading) it
-                else it.copy(models = it.models.copy(pending = 0, error = "지금은 서버가 대답하지 않아요"))
+                else it.copy(models = it.models.copy(pending = 0, error = "The server isn't responding right now"))
             }
         }
     }

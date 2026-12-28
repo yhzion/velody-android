@@ -104,9 +104,9 @@ internal data class ModelChoice(
 internal fun ModelChoice.settle(models: ModelCatalog, online: Boolean): ModelChoice = when {
     !waiting -> this
     models.chosen(role) == item.id -> copy(accepted = true)
-    !online -> copy(refusal = "연결이 끊겨서 바꾸지 못했어요.")
+    !online -> copy(refusal = "Connection lost. Couldn't switch models.")
     models.loading || models.asked == before.asked -> this
-    else -> copy(refusal = models.error?.takeIf { it.isNotBlank() } ?: "바꾸지 못했어요.")
+    else -> copy(refusal = models.error?.takeIf { it.isNotBlank() } ?: "Couldn't switch models.")
 }
 
 // ---- Search ----
@@ -195,21 +195,21 @@ fun ModelSettings(
                 .clickable(
                     enabled = models.roles.isNotEmpty(),
                     role = Role.Button,
-                    onClickLabel = if (open) "접기" else "펼치기",
+                    onClickLabel = if (open) "Collapse" else "Expand",
                 ) { open = !open }
-                .semantics { stateDescription = if (open) "펼쳐짐" else "접힘" }
+                .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }
                 .heightIn(min = 68.dp)
                 .padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("언어 모델", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Text("Models", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                 Text(
                     when {
-                        models.roles.isNotEmpty() -> "${models.roles.size}가지 역할마다 고를 수 있어요"
-                        !online -> "연결되면 고를 수 있어요"
-                        models.loading -> "불러오는 중…"
-                        else -> "모델을 불러오지 못했어요"
+                        models.roles.isNotEmpty() -> "Choose models by role (${models.roles.size})"
+                        !online -> "You can choose a model once connected"
+                        models.loading -> "Loading…"
+                        else -> "Couldn't load models"
                     },
                     fontSize = 16.sp,
                     color = Quiet,
@@ -267,7 +267,7 @@ private fun ModelRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = enabled, role = Role.Button, onClickLabel = "모델 고르기", onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = "Choose a model", onClick = onClick)
             .heightIn(min = 68.dp)
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -277,8 +277,8 @@ private fun ModelRow(
             Text(if (choice?.waiting == true) choice.item.name else present, fontSize = 16.sp, color = Quiet)
             val (note, color) = when {
                 choice == null -> null to Quiet
-                choice.waiting -> "대답하는지 확인하고 있어요" to Quiet
-                choice.accepted -> "이제 이 모델을 써요" to Good
+                choice.waiting -> "Checking if the model responds" to Quiet
+                choice.accepted -> "Now using this model" to Good
                 else -> choice.refusal to Bad
             }
             if (note != null) {
@@ -360,7 +360,7 @@ internal fun ModelPickerContent(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f).semantics { heading() },
             )
-            IconButton(onClick = onClose, modifier = Modifier.size(52.dp).semantics { contentDescription = "닫기" }) {
+            IconButton(onClick = onClose, modifier = Modifier.size(52.dp).semantics { contentDescription = "Close" }) {
                 Glyph(CROSS, Quiet)
             }
         }
@@ -379,12 +379,12 @@ internal fun ModelPickerContent(
                     SearchField(query, onQuery = { query = it })
                     ModelList(models.items, models.chosen(role), query, onPick)
                 }
-                Contents.WAITING -> Notice("쓸 수 있는 모델을 알아보고 있어요") {
+                Contents.WAITING -> Notice("Checking for available models") {
                     CircularProgressIndicator(Modifier.size(34.dp), strokeWidth = 3.dp)
                 }
-                Contents.FAILED -> Notice(models.error?.takeIf { it.isNotBlank() } ?: "모델 목록을 불러오지 못했어요") {
+                Contents.FAILED -> Notice(models.error?.takeIf { it.isNotBlank() } ?: "Couldn't load the model list") {
                     OutlinedButton(onClick = onRetry, modifier = Modifier.heightIn(min = 52.dp)) {
-                        Text("다시 불러오기", fontSize = 18.sp)
+                        Text("Reload", fontSize = 18.sp)
                     }
                 }
             }
@@ -403,11 +403,11 @@ private fun SearchField(query: String, onQuery: (String) -> Unit) {
         // One height for the Korean hint and for Latin letters.
         modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp).height(60.dp),
         textStyle = TextStyle(fontSize = 20.sp),
-        placeholder = { Text("이름이나 회사로 찾기", fontSize = 20.sp) },
+        placeholder = { Text("Search by name or company", fontSize = 20.sp) },
         leadingIcon = { Glyph(LENS, Quiet) },
         trailingIcon = if (query.isEmpty()) null else {
             {
-                IconButton(onClick = { onQuery("") }, modifier = Modifier.semantics { contentDescription = "지우기" }) {
+                IconButton(onClick = { onQuery("") }, modifier = Modifier.semantics { contentDescription = "Clear search" }) {
                     Glyph(CROSS, Quiet)
                 }
             }
@@ -441,7 +441,7 @@ private fun ModelList(items: List<ModelItem>, chosen: String, query: String, onP
     LaunchedEffect(query) { if (query.isNotEmpty()) list.scrollToItem(0) }
 
     if (sections.isEmpty()) {
-        Notice("찾는 모델이 없어요")
+        Notice("No matching models")
         return
     }
     val underBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()

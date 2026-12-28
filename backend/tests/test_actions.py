@@ -4263,6 +4263,21 @@ class DecisionTest(ActionsCase):
         self.assertEqual(devloop.decisions, [])
         self.assertIn("이미 정리된 변경", a.roles.minds[-1], "and he is told so")
 
+    def test_an_old_button_does_not_decide_the_next_revision_of_the_same_task(self):
+        for button in (actions.APPLY, actions.SEND_BACK):
+            with self.subTest(button=button):
+                devloop = FakeDevLoop()
+                devloop.task.approval_head = "a" * 40
+                a, session = self.announced(devloop)
+
+                async def flow():
+                    await a.announce_dev("fold", devloop.task)
+                    devloop.task.approval_head = "b" * 40
+                    await self.press(session, button["answer"])
+
+                run(flow())
+                self.assertEqual(devloop.decisions, [])
+
     def test_what_is_decided_while_it_waits_in_line_is_not_asked(self):
         a = self.make(devloop=FakeDevLoop())
         session, done = self.phone(a), []
