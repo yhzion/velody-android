@@ -63,8 +63,8 @@ kind = "silent"
 guards = ["test:test_actions.DecisionTest.test_he_hears_whether_a_change_was_really_sent_back"]
 [incident.replant]
 file = "backend/actions.py"
-old = '''"보스가 반려")).stage == "closed"'''
-new = '''"보스가 반려")).stage != ""'''
+old = '''left is not None and left.stage == "closed"'''
+new = '''True'''
 
 [[incident]]
 fixed = "1.2.56"
@@ -76,3 +76,51 @@ guards = ["test:test_microsoft.SignInTest.test_a_second_phone_hears_that_its_sig
 file = "backend/microsoft.py"
 old = '''still works." if works else ""'''
 new = '''still works." if False else ""'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "이미 적용된 변경을 다시 만들게 하거나 발행을 빠뜨리지 않습니다"
+cause = "A merge seen while waiting for the checks was asked for again when the next look still showed the pull request as open."
+kind = "silent"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_a_merge_seen_during_the_checks_is_not_asked_for_again"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''if task.merge_requested:  # the wait for the checks has seen it merged; this look is behind'''
+new = '''if False:'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "이미 적용된 변경을 다시 만들게 하거나 발행을 빠뜨리지 않습니다"
+cause = "After a lost reply one look at the commit from before main was brought in counted as somebody else's push, and the merge behind it was missed."
+kind = "silent"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_the_commit_before_shown_for_a_moment_does_not_hide_the_merge"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''if pr.get("state") != "OPEN":
+                return pr
+            self.sleep(SETTLE_S)'''
+new = '''if pr.get("state") != "OPEN" or not self._matches(task, pr):
+                return pr
+            self.sleep(SETTLE_S)'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "다른 변경과 함께 닫기로 한 변경도 그사이 고쳤다면 닫지 않습니다"
+cause = "A twin that he had revised while the checks of the other change ran was closed with it."
+kind = "order"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_a_twin_that_was_revised_during_the_checks_stays_open"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''twin.updated_ts <= task.approved_at'''
+new = '''True'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "로그인하지 못한 이유도 브라우저에서 돌아온 뒤 사라지지 않습니다"
+cause = "The list that the app asks for as its browser closes wiped out the reason why the sign-in had failed."
+kind = "silent"
+guards = ["test:test_microsoft.SignInTest.test_why_a_sign_in_failed_stays_when_the_app_asks_again_as_its_browser_closes"]
+[incident.replant]
+file = "backend/connectors.py"
+old = '''if kind == "signed_in" and one is not None and trouble:'''
+new = '''if False:'''

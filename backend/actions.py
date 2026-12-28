@@ -3801,7 +3801,7 @@ class Actions:
         """Names whatever his yes does: the change that is applied, and those of the same wish that are closed with it."""
         same = [t for t in self._changes if t.id in task.twins and t.stage in ("awaiting_approval", "failed")]
         does = "적용하고, 같은 일을 한 " + ", ".join(f"'{phrases.spoken(t.request)[:30]}'" for t in same) + " 변경은 닫을까요?" if same else "적용할까요?"
-        proposal = tuple(getattr(task, key, None) for key in ("repo", "pr_number", "branch", "round", "approval_head"))
+        proposal = tuple(getattr(task, key, None) for key in ("repo", "pr_number", "branch", "round", "approval_head", "said"))
         settle = partial(self.settle_dev, task=task, proposal=proposal, closes=tuple(t.id for t in same))
         said = ("검토하지 못한 변경이에요. " if getattr(task, "unchecked", False) else "") + coordinator.what_is_left(task)
         return Question(f"{said}'{phrases.spoken(task.request)[:40]}' 바꾼 것을 {does}", [APPLY, SEND_BACK], [partial(settle, approved=True), partial(settle, approved=False)],
@@ -3956,7 +3956,8 @@ class Actions:
         self.live_offers(session).pop("dev", None)
         if not approved:
             assert self.devloop is not None  # the change came from it
-            closed = (await asyncio.to_thread(self.devloop.reject, task, "보스가 반려")).stage == "closed"
+            left = await asyncio.to_thread(self.devloop.reject, task, "보스가 반려")
+            closed = left is not None and left.stage == "closed"
             if closed:
                 self._prs.pop(task.pr_number, None)
             await self.refresh_changes()
@@ -3973,7 +3974,7 @@ class Actions:
         waiting = await self.waiting_change(task.id)
         if waiting is None:
             state = "이미 정리된 변경이라 바뀐 것이 없다"
-        elif proposal != tuple(getattr(waiting, key, None) for key in ("repo", "pr_number", "branch", "round", "approval_head")):
+        elif proposal != tuple(getattr(waiting, key, None) for key in ("repo", "pr_number", "branch", "round", "approval_head", "said")):
             state = "질문 뒤에 변경 내용이 달라져서 적용하거나 돌려보내지 않았다. 새 내용을 확인하고 다시 결정해야 한다"
         else:
             state = await self.decide_dev(session, waiting, approved, closes, proof=proof)

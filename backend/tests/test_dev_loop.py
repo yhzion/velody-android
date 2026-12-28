@@ -1025,6 +1025,44 @@ class CoordinatedTaskTest(unittest.TestCase):
                 self.assertEqual([self.loop.approve(self.loop.load(task.id)).stage for _ in range(3)], ["applying", "applying", "merged"])
                 self.assertEqual(self.merged(), [])
 
+    def test_a_merge_seen_during_the_checks_is_not_asked_for_again(self):
+        task = self.ready()
+        self.merging()
+        views = iter([pr_view(task), pr_view(task, "MERGED"), pr_view(task)])  # the look after the checks still shows it open
+        self.runner.on(["gh", "pr", "view"], lambda argv: next(views, pr_view(task, "MERGED")))
+        self.assertEqual([self.loop.approve(self.loop.load(task.id)).stage for _ in range(2)], ["applying", "merged"])
+        self.assertEqual((self.merged(), len(self.launches())), ([], 1))
+
+    def test_the_commit_before_shown_for_a_moment_does_not_hide_the_merge(self):
+        task = self.ready()
+        self.merging()
+        self.loop.merge_main = lambda checkout, branch: "new"
+        self.runner.on(["gh", "pr", "view"], lambda argv: pr_view(task, head="new" if self.loop.load(task.id).refreshed_head else "seen"))
+
+        def merge(argv):
+            views = iter([pr_view(task)])
+            self.runner.on(["gh", "pr", "view"], lambda argv: next(views, pr_view(task, "MERGED", "new")))
+            return 1, "", "timeout"
+
+        self.runner.on(["gh", "pr", "merge"], merge)
+        self.assertEqual((self.loop.approve(task).stage, len(self.merged())), ("merged", 1))
+
+    def test_a_twin_that_was_revised_during_the_checks_stays_open(self):
+        task, twin = self.ready(), self.ready("같은 일")
+        self.merging((0, "", ""))
+
+        def checks(argv):
+            self.clock.sleep(5)
+            later = self.loop.load(twin.id)
+            later.said.append("배지도 달아 줘")
+            later.round += 1
+            self.loop._save(later)
+            return 0, '[{"name":"test","bucket":"pass","workflow":"CI"}]', ""
+
+        self.runner.on(["gh", "pr", "checks"], checks)
+        self.assertEqual(self.loop.approve(task, (twin.id,)).stage, "merged")
+        self.assertEqual(self.loop.load(twin.id).stage, "awaiting_approval")
+
     def test_a_pull_request_closed_after_the_request_can_be_decided_again(self):
         for seen_at_once in (True, False):
             with self.subTest(seen_at_once=seen_at_once):
@@ -1049,7 +1087,7 @@ class CoordinatedTaskTest(unittest.TestCase):
                 shown = self.loop.load(self.ready().id)
                 self.tab(shown, {"last_exit": {"exit_code": 0}} if ended else {"child": {"name": "omp"}})
                 self.assertIsNotNone(self.loop.follow_up(shown.id, "배지도 달아 줘"))
-                self.assertEqual(self.loop.reject(shown, "보스가 반려").stage, "implementing")
+                self.assertIsNone(self.loop.reject(shown, "보스가 반려"))
                 self.assertFalse(any(argv[:3] == ["gh", "pr", "close"] for argv in self.runner.args()))
                 self.assertEqual(self.loop.reject(self.loop.load(shown.id), "보스가 반려").stage, "closed", "what stands now can be sent back")
 

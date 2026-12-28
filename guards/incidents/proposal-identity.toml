@@ -6,5 +6,5 @@ kind = "order"
 guards = ["test:test_actions.DecisionTest.test_an_old_button_does_not_decide_the_next_revision_of_the_same_task"]
 [incident.replant]
 file = "backend/actions.py"
-old = 'elif proposal != tuple(getattr(waiting, key, None) for key in ("repo", "pr_number", "branch", "round", "approval_head")):'
+old = 'elif proposal != tuple(getattr(waiting, key, None) for key in ("repo", "pr_number", "branch", "round", "approval_head", "said")):'
 new = 'elif proposal is None:'

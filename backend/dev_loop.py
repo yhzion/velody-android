@@ -674,7 +674,7 @@ class DevLoop:
         stays open was not merged."""
         for _ in range(SETTLE_LOOKS):
             pr = self._view(task)
-            if pr.get("state") != "OPEN" or not self._matches(task, pr):
+            if pr.get("state") != "OPEN":
                 return pr
             self.sleep(SETTLE_S)
         return self._view(task)
@@ -1040,7 +1040,7 @@ class DevLoop:
             return self._fail(task, f"발행하지 못했어요: {why}")
         for twin_id in task.closes:
             twin = self.load(twin_id)
-            if twin is not None and twin.stage in UNDECIDED:
+            if twin is not None and twin.stage in UNDECIDED and twin.updated_ts <= task.approved_at:  # one that has changed since is his to decide
                 self.reject(twin, f"같은 일을 한 #{task.issue_number} 를 적용했어요")
         return self.release_status(task, check_app=False)  # roll may begin before the app build
 
@@ -1094,6 +1094,8 @@ class DevLoop:
                 return
             if pr["state"] == "MERGED":
                 break
+            if task.merge_requested:  # the wait for the checks has seen it merged; this look is behind
+                return
             if self.merge_main is pr_refresh.refresh:
                 # The checks may have stood in line for hours. Do not take a stale number if main moved meanwhile.
                 status, detail = self.refresh(task)
@@ -1192,12 +1194,12 @@ class DevLoop:
             task.cleanup, task.cleanup_reason = "held", str(why)[:240]
         self._save(task, news=False)
 
-    def reject(self, task: DevTask, reason: str) -> DevTask:
-        """He sends back what ``task`` was when he was shown it. What has been revised since, or given more to do, stays as it is."""
+    def reject(self, task: DevTask, reason: str) -> DevTask | None:
+        """He sends back what ``task`` was when he was shown it. What has been revised since, or given more to do, stays as it is: then None."""
         with self._lock:
             shown, task = task, self.load(task.id) or task
             if any(getattr(shown, key) != getattr(task, key) for key in ("repo", "pr_number", "branch", "round", "approval_head", "said")):
-                return task
+                return None
             if task.stage in ("applying", "merged", "released") or task.merged_sha or task.merge_requested:
                 return task
             if task.pr_number:

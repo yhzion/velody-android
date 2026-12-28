@@ -4265,11 +4265,11 @@ class DecisionTest(ActionsCase):
 
     def test_he_hears_whether_a_change_was_really_sent_back(self):
         for name in ("dev_question", "unfit_question"):
-            for sent, told in ((True, "보스가 돌려보내서"), (False, "돌려보내지 못했다")):
-                with self.subTest(name, sent=sent):
+            for left, told in (("closed", "보스가 돌려보내서"), ("open", "돌려보내지 못했다"), ("revised", "돌려보내지 못했다")):
+                with self.subTest(name, left=left):
                     devloop = FakeDevLoop()
-                    if not sent:
-                        devloop.reject = lambda task, reason: task  # it was revised meanwhile, or its pull request did not close
+                    if left != "closed":
+                        devloop.reject = lambda task, reason, left=left: task if left == "open" else None
                     a, session = self.announced(devloop)
                     question = getattr(a, name)(devloop.task)
                     if question.waits:

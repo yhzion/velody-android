@@ -136,7 +136,8 @@ class Signed(Played, ActionsCase):
         self.there = Microsoft()
         self.addCleanup(self.there.server.server_close)
         self.addCleanup(self.there.server.shutdown)
-        for patch in (mock.patch.object(ms, "LOGIN", f"{self.there.url}/login"), mock.patch.object(ms, "GRAPH", f"{self.there.url}/graph"), mock.patch.object(ms, "_began", {})):
+        for patch in (mock.patch.object(ms, "LOGIN", f"{self.there.url}/login"), mock.patch.object(ms, "GRAPH", f"{self.there.url}/graph"), mock.patch.object(ms, "_began", {}),
+                      mock.patch.object(connectors, "_told", {})):
             patch.start()
             self.addCleanup(patch.stop)
         self.names_app()
@@ -273,6 +274,14 @@ class SignInTest(Signed):
             self.assertEqual(self.sign_in()["status"], "Active")
             card = self.official("velvet", **self.there.signs_in(second, code=None, error="access_denied", error_description="AADSTS90095: SECRET"))
         self.assertEqual((card["status"], card["trouble"]), ("Active", "This sign-in needs admin approval. The account that is already connected still works."))
+
+    def test_why_a_sign_in_failed_stays_when_the_app_asks_again_as_its_browser_closes(self):
+        with quiet_microsoft():
+            told = self.official(**self.there.signs_in(ms.begin("fold"), code=None, error="access_denied", error_description="AADSTS65004"))["trouble"]
+        self.assertTrue(told)
+        self.assertEqual((self.official()["trouble"], self.official("velvet")["trouble"]), (told, ""))
+        connectors.answer("fold", {"type": "connect", "id": "microsoft"})
+        self.assertEqual(self.official()["trouble"], "", "he tries again")
 
     def test_he_has_turned_back_on_the_page(self):
         with quiet_microsoft():
