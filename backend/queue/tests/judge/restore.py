@@ -1047,9 +1047,16 @@ def order_ok(trace, b):
     i = publication(cs, ".db.part", ".db")
     ok(i is not None, "no publication of a .part to its daily name")
     part = re.search(r'"([^"]+\.db\.part)"', cs[i][1])[1]
+    folder = os.path.join(b.home, "backups")
+    if held := re.fullmatch(r"/proc/self/fd/(\d+)/([^/]+)", part):
+        # The service names the folder by its open descriptor; strace shows which folder that is.
+        ok(any(re.search(rf"\b{held[1]}<{re.escape(folder)}>", a) for _, a, _ in cs), "the daily part is not in the held backup folder")
+        part = os.path.join(folder, held[2])
+    elif not os.path.isabs(part):
         part = os.path.join(b.home, part)
     writes = [j for j, (n, a, rc) in enumerate(cs[:i]) if n in WRITE and f"<{part}>" in a and rc and rc.isdecimal()]
     ok(writes and synced(cs[max(writes) + 1 : i], part), "daily part was published without a data fsync after its last write")
+    ok(synced(cs[i + 1 :], folder), "backup folder was not fsynced after publication")
 
 
 @row("K07")
