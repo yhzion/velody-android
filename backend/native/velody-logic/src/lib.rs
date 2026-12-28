@@ -37,6 +37,7 @@ pub mod editions;
 pub mod eyes;
 pub mod figures;
 pub mod foresight;
+pub mod formation;
 pub mod glyphs;
 pub mod google_read;
 pub mod growth;

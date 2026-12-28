@@ -745,7 +745,11 @@ async fn develop(stage: &Rc<RefCell<Stage>>, shared: &Shared, world: &World, can
         let key = found.group(1).unwrap_or_default();
         let file = materials.join(key);
         if let Some(mut job) = shared.outside().job(stage, &file) {
-            let painted = until(cancel, job.wait_for(Option::is_some)).await?.is_ok_and(|done| matches!(done.as_ref(), Some(Ok(()))));
+            let Ok(done) = until(cancel, job.wait_for(Option::is_some)).await.map(|done| done.map(|done| done.clone())) else {
+                painter::studio(stage).give_up(&job);
+                return Err(Stop::Cancelled);
+            };
+            let painted = done.is_ok_and(|done| matches!(done, Some(Ok(()))));
             // The painter may be busy or offline.
             if !painted {
                 sys::report(format_args!("foresight: world without {key} yet"));

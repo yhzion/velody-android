@@ -745,9 +745,8 @@ impl Answer {
     }
 
     /// A cue of the small part and of what he may say next; the name and place of the small part when it has one now.
-    pub fn more_cue(&mut self, p: &Patterns, cue: &str, now: f64) -> Result<Option<(String, String)>, Wrong> {
+    pub fn more_cue(&mut self, p: &Patterns, cue: &str, area: Option<Box>, now: f64) -> Result<Option<(String, String)>, Wrong> {
         let op = self.attr(p, cue, "op")?;
-        let area = self.taken.get(&"aside".to_owned()).copied();
         if op.as_deref() == Some("hand")
             && self.attr(p, cue, "id")?.as_deref() == Some("aside")
             && let Some(area) = area.filter(|_| !self.hands.contains(&"aside".to_owned()))
@@ -768,9 +767,8 @@ impl Answer {
     }
 
     /// A cue of the hand of `name`, put where that part belongs.
-    pub fn drawn_cue(&mut self, p: &Patterns, name: &str, cue: String, now: f64) -> Result<(), Wrong> {
+    pub fn drawn_cue(&mut self, p: &Patterns, name: &str, area: Option<Box>, cue: String, now: f64) -> Result<(), Wrong> {
         let place = self.hands.get(&name.to_owned()).ok_or(Wrong::Key)?.0.clone();
-        let area = cues::box_(p, Some(&place));
         let op = self.attr(p, &cue, "op")?.filter(|op| !op.is_empty()).unwrap_or_else(|| "add".to_owned());
         let mut id = self.attr(p, &cue, "id")?.filter(|id| !id.is_empty()).unwrap_or_else(|| name.to_owned());
         if (op == "velody") != (name == "velody") || !matches!(op.as_str(), "add" | "velody") {

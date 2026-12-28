@@ -399,7 +399,16 @@ async fn know(stage: &Rc<RefCell<Stage>>, answer: &Rc<RefCell<Answer>>, cancel: 
         // nobody will ever say: Python waits until it is told to stop
         Ok(Err(_)) => return until(cancel, future::pending()).await.map_err(Stop::from),
         Err(cancelled) => {
-            answer.borrow_mut().facts_lost = true;
+            let mut answer = answer.borrow_mut();
+            match facts.try_recv() {
+                // they came in the same moment: Python's future keeps them for whoever asks again
+                Ok(found) => {
+                    let (tell, told) = tokio::sync::oneshot::channel();
+                    drop(tell.send(found));
+                    answer.facts = Some(told);
+                }
+                Err(_) => answer.facts_lost = true,
+            }
             return Err(cancelled.into());
         }
     };

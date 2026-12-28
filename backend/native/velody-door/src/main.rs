@@ -45,6 +45,7 @@ mod editions;
 mod eyes;
 mod figures;
 mod foresight;
+mod formation;
 mod google_read;
 mod growth;
 mod handover;
@@ -167,6 +168,7 @@ fn answer(case: &Value) -> Answer {
         Some(("director", name)) => asked(director::call(name, &Args::from_line(case))),
         Some(("editions", name)) => asked(editions::call_line(name, case)),
         Some(("figures", name)) => figures::call(name, &Args::tagged(case)),
+        Some(("formation", name)) => asked(formation::call(name, &Args::from_line(case))),
         Some(("foresight", name)) => asked(foresight::call(name, &Args::from_line(case))),
         Some(("handover", name)) => asked(handover::call(name, &Args::from_line(case))),
         Some(("job_queue", name)) => asked(job_queue::call(name, &Args::from_line(case), &Args::tagged(case))),

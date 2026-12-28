@@ -97,7 +97,7 @@ file = "backend/stage/premium_scout.py"
 functions = ["_findings", "_shots", "_parts", "_line", "_without", "_stated", "_differ", "_search", "_asks", "_candidate", "discover"]
 
 [agent_acts]
-from = "b37d3f1"
+from = "884ebe6f"
 file = "backend/agent_acts.py"
 functions = ["_clean", "_place", "_paper", "_account", "_words", "_tab", "_size", "_is", "_texts", "_files", "_read", "_taken", "question", "_asks", "_ours", "_programs", "freeze_mail", "freeze_telegram", "freeze_command", "freeze_tab_new", "freeze_web", "freeze_choose"]
 outside = ["_attached", "_busy", "_copy", "_entry", "_freeze", "_frozen", "_frozen_copy", "_holds", "_left", "_login_env", "_open_in", "_rename_new", "_same_name", "_sha", "_state", "_sure", "_text", "_within", "do", "do_cal_add", "do_cal_change", "do_cal_delete", "do_command", "do_delete", "do_mac_place", "do_mail", "do_mail_move", "do_move", "do_phone_step", "do_phone_use", "do_place", "do_tab_close", "do_tab_new", "do_tab_say", "do_telegram", "do_web", "freeze", "freeze_cal_add", "freeze_cal_change", "freeze_cal_delete", "freeze_delete", "freeze_mac_place", "freeze_mail_move", "freeze_move", "freeze_phone_step", "freeze_phone_use", "freeze_place", "freeze_tab_close", "freeze_tab_say"]
@@ -498,3 +498,8 @@ from = "bd18a12"
 file = "backend/agent_secrets.py"
 functions = ["_read_out"]
 outside = ["_in_text", "_pdf_text", "_look_through", "_within", "has_secret"]
+
+[formation]
+from = "6f30b2c"
+file = "backend/stage/formation.py"
+functions = ["_runs", "_spans", "_between", "_share", "_project", "_rays", "_floor", "_views", "_held", "_homography", "_start", "_refined", "_fitted", "_checked", "_tall", "_placed", "_merged", "_motion", "_late", "_in_time", "_filled", "_bodies", "_absent", "_quarrels", "_camera", "recover", "_Clip.note", "_Clip._frame", "_Clip._middle", "_Clip._cut", "_Clip._suspect", "_Clip._sample", "_Clip.held", "_Clip._person", "_Clip.untangle", "_Clip.settle", "_Clip.see", "_Clip.forget", "_Clip.calibrate", "_Clip._marks", "_Clip.fit", "_Clip.place"]

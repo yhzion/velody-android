@@ -94,6 +94,9 @@ pub(crate) fn stamp(tiles: &Path, nas: Option<&Nas>, name: &str) -> io::Result<i
     let folder = textures(tiles, nas)?;
     let file = openat(&folder, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?;
     let stat = fstat(&file)?;
+    if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+        return Err(io::Error::from(io::ErrorKind::IsADirectory)); // no missing tile: it would be painted for every song anew
+    }
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
         return Err(io::Error::from(io::ErrorKind::NotFound));
     }

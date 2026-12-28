@@ -184,6 +184,8 @@ async fn more(stage: &Rc<RefCell<Stage>>, answer: &Rc<RefCell<Answer>>, cancel: 
     let clock = clock(stage);
     // `wait_for` of an event that is set goes on without letting anything else run; the words may still come
     drop(until(cancel, clock.timeout(rules::WORDS_S, told.cancelled())).await?);
+    // where it stands is settled now, also when a second light moves the rest
+    let aside = answer.borrow().rules.taken.get(&"aside".to_owned()).copied();
     let prompt = {
         let now = today(stage)?;
         let host = light_here(answer);
@@ -202,7 +204,7 @@ async fn more(stage: &Rc<RefCell<Stage>>, answer: &Rc<RefCell<Answer>>, cancel: 
     let mut reading = read(stage, answer, namer);
     while let Some(cue) = reading.next(cancel).await? {
         let now = clock.mono();
-        if let Some((place, words)) = ruled(answer, |rules| rules.more_cue(&p, &cue, now))? {
+        if let Some((place, words)) = ruled(answer, |rules| rules.more_cue(&p, &cue, aside, now))? {
             name(stage, answer, "aside", &place, &words)?;
         }
     }
@@ -322,10 +324,12 @@ async fn draw(
     cancel: &Cancel,
 ) -> Result<(), Stop> {
     let p = patterns(stage)?;
+    // its area is the one it was given when it began
+    let area = cues::box_(&p, answer.borrow().rules.hands.get(&part.to_owned()).map(|(place, _)| place.as_str()));
     let mut reading = read(stage, answer, hand);
     while let Some(cue) = reading.next(cancel).await? {
         let now = clock(stage).mono();
-        ruled(answer, |rules| rules.drawn_cue(&p, part, cue.as_ref().to_owned(), now))?;
+        ruled(answer, |rules| rules.drawn_cue(&p, part, area, cue.as_ref().to_owned(), now))?;
     }
     Ok(())
 }

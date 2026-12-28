@@ -28,7 +28,7 @@ use velody_logic::solids::node;
 use velody_logic::{sys, vectors};
 use velody_out::net::{Decode, Headers, HttpReq, HttpValue, Method, OutError, http};
 use velody_out::run::{CommandSpec, EnvSpec, HelperAsk, HelperSpec, JsonHelper, OnTimeout, ReplyFraming};
-use velody_serve::{Cancel, TaskSet, Turnstile, until};
+use velody_serve::{Cancel, Task, TaskSet, Turnstile, until};
 
 /// A picture, drawing or thing in 3D that is being made (`painter.painting` and its like): `None` until it is over, then
 /// why it was not made. It leaves the loop: the files' side waits on it.
@@ -245,6 +245,8 @@ pub(crate) struct Process {
     pub(crate) pending: Rc<RefCell<HashSet<String>>>,
     pub(crate) carriers: Arc<Semaphore>,
     pub(crate) tasks: Rc<TaskSet>,
+    /// The tasks of the jobs, for whoever gives one up before its turn ([`Studio::give_up`]).
+    begun: Rc<RefCell<Vec<(Painting, Task)>>>,
     /// Who reads and changes pixels; nobody, until somebody can ([`Process::bring`]).
     dark: Rc<OnceCell<Arc<dyn Darkroom>>>,
     places: Rc<OnceCell<Rc<Places>>>,
@@ -261,6 +263,7 @@ impl Default for Process {
             pending: Rc::default(),
             carriers: Arc::new(Semaphore::new(8)),
             tasks: Rc::new(TaskSet::new(&Cancel::new(), sys::report)),
+            begun: Rc::default(),
             dark: Rc::default(),
             places: Rc::default(),
         }
@@ -489,14 +492,25 @@ impl Studio {
         work: impl Future<Output = Result<(), Fault>> + 'static,
     ) -> Painting {
         let (done, job) = watch::channel(None);
-        self.process.tasks.spawn("painting", move |cancel| async move {
+        let task = self.process.tasks.spawn("painting", move |cancel| async move {
             // A job that waits for its turn can be given up, as a thread pool cancels what it has not begun.
             let _turn = until(&cancel, turn).await?;
             let made = work.await;
             done.send_replace(Some(made.map_err(|why| Arc::from(why.to_string()))));
             Ok(())
         });
+        let mut begun = self.process.begun.borrow_mut();
+        begun.retain(|(_, task)| !task.is_done());
+        begun.push((job.clone(), task));
         job
+    }
+
+    /// `Future.cancel()`, which `asyncio.wrap_future` calls when its waiter is cancelled: a job that has not had its turn is
+    /// not done any more; one that has goes on.
+    pub(crate) fn give_up(&self, job: &Painting) {
+        for (_, task) in self.process.begun.borrow().iter().filter(|(one, _)| one.same_channel(job)) {
+            task.cancel();
+        }
     }
 
     async fn ask_painter(&self, path: &str, body: Option<&Value>, patience: f64) -> Result<Option<Value>, Fault> {
@@ -817,6 +831,7 @@ impl Studio {
                 let value = text::html_unescape(found.group(2).unwrap_or_default());
                 said.insert(text::lower(found.group(1).unwrap_or_default()), text::strip(&value).to_owned());
             }
+            let moves = said.contains_key("motion");
             let said = |name: &str| said.get(name).map(String::as_str).unwrap_or_default();
             if !change || (!paint && !said("picture").is_empty()) {
                 return Ok(compiled(ALL.as_ref())?.sub("", tag)?);
@@ -835,7 +850,7 @@ impl Studio {
                 self.edit(said("material"), said("edit"))
             } else {
                 let motion = compiled(MOTION.as_ref())?;
-                return Ok(if motion.search(tag)?.is_some() { motion.sub("", tag)? } else { tag.to_owned() });
+                return Ok(if moves { motion.sub("", tag)? } else { tag.to_owned() });
             };
             let kept = compiled(DONE.as_ref())?.sub("", tag)?;
             let at = kept.char_indices().nth(7).map_or(kept.len(), |(at, _)| at);

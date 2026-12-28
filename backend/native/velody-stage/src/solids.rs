@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::Write as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
@@ -216,7 +217,9 @@ impl Maker {
 
     /// The tree and the rest of the model in `raw`, made light.
     async fn lightened(&self, raw: PathBuf) -> Result<(Value, Vec<u8>), Fault> {
-        let folder = aside(|| tempfile::Builder::new().prefix("velody-3d-").tempdir()).await??;
+        // the owner's alone, as Python's
+        let folder =
+            aside(|| tempfile::Builder::new().prefix("velody-3d-").permissions(fs::Permissions::from_mode(0o700)).tempdir()).await??;
         let light = folder.path().join("raw.glb");
         let to = light.clone();
         aside(move || fs::read(raw).and_then(|bytes| File::create(to)?.write_all(&bytes))).await??;

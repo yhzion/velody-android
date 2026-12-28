@@ -124,6 +124,8 @@ fn take(stage: &Rc<RefCell<Stage>>, message: ToLoop) {
             drop(answer.send(sleeve));
         }
         ToLoop::NotMade { name, job } => {
+            // One that has waited too long and has not had its turn is not painted any more.
+            painter::studio(stage).give_up(&job);
             let stage = stage.borrow();
             let mut painting = stage.painting.borrow_mut();
             if painting.get(&name).is_some_and(|had| had.same_channel(&job)) {
