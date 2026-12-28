@@ -4283,12 +4283,50 @@ class DecisionTest(ActionsCase):
                     run(flow())
                     self.assertIn(told, a.roles.minds[-1])
 
+    def test_what_may_have_been_merged_is_only_tried_again_or_cancelled(self):
+        """Nothing is made ready, repaired or offered for it, and what he hears is what came of his press."""
+        for button, way, left, told in ((actions.RETRY, "retry", "applying", "다시 적용하고 있다"), (actions.RETRY, "retry", "failed", "GitHub에 닿지"), (actions.RETRY, "retry", None, "이미 정리된"),
+                                        (actions.CANCEL, "cancel", "closed", "취소했다"), (actions.CANCEL, "cancel", "applying", "이미 병합"), (actions.CANCEL, "cancel", "failed", "확인하지 못했다")):
+            with self.subTest(way, left=left):
+                devloop, pressed = FakeDevLoop(stage="failed"), []
+                devloop.task.unsure, devloop.task.closes, devloop.task.waiting, devloop.task.error = True, {}, [], "적용됐는지 확인하지 못했어요."
+                devloop.broken = lambda pr: "main과 충돌해요"
+                devloop.open_tasks = lambda prs, devloop=devloop: [devloop.task]
+                devloop.open_prs, devloop.reconcile, devloop.tidy, devloop.set_twins = lambda: {51: {"mergeable": "CONFLICTING"}}, lambda prs: None, lambda: 0, lambda twins: None
+                devloop.refresh = devloop.repair = devloop.reopen = lambda *a: self.fail("nothing is done with it by itself")
+
+                def settled_by(task, way=way, left=left, devloop=devloop, pressed=pressed):
+                    pressed.append(way)
+                    if left is None:
+                        return None
+                    devloop.task.stage = left
+                    return devloop.task
+
+                setattr(devloop, way, settled_by)
+                a, session = self.announced(devloop)
+
+                async def flow():
+                    await a.look_over()
+                    await a.decide_waiting(session, "dev_ask", "t1")
+                    await self.question_is_up(session)
+                    a.show_decision(session.device, devloop.task)
+                    self.assertIn("확인하지 못했어요", str(a.stage.sent), "no conflict is named as the reason")
+                    self.assertEqual(session.question.buttons, [actions.RETRY, actions.CANCEL])
+                    self.assertFalse(actions.by_word(a.unsure_question(devloop.task)), "no word presses either")
+                    await self.press(session, button["answer"], settle=0)
+                    await until(lambda: any(told in text for text in a.roles.minds))
+                    await settled(0.05)
+
+                run(flow())
+                self.assertIn(told, "".join(a.roles.minds))
+                self.assertEqual((pressed, devloop.decisions), ([way], [("approve", "t1")] if left == "applying" else []), "only what goes on is applied")
+
     def test_an_old_button_does_not_decide_the_next_revision_of_the_same_task(self):
         for button, decision in ((actions.APPLY, "approve"), (actions.SEND_BACK, "reject")):
-            for changed in (True, False):
+            for changed in ("approval_head", "said", ""):
                 with self.subTest(button=button, changed=changed):
                     devloop = FakeDevLoop()
-                    devloop.task.approval_head = "a" * 40
+                    devloop.task.approval_head, devloop.task.said = "a" * 40, ["배지도 달아 줘"]
                     a, session = self.announced(devloop)
 
                     def refused():
@@ -4296,8 +4334,10 @@ class DecisionTest(ActionsCase):
 
                     async def flow():
                         await a.announce_dev("fold", devloop.task)
-                        if changed:
+                        if changed == "approval_head":
                             devloop.task.approval_head = "b" * 40
+                        elif changed:
+                            devloop.task.said.append("색도 바꿔 줘")
                         await self.press(session, button["answer"], settle=0)
                         loop = asyncio.get_running_loop()
                         deadline = loop.time() + 2

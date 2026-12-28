@@ -1,3 +1,4 @@
+import contextlib
 import json
 import stat
 import sys
@@ -9,6 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import coordinator
 import model_choice
 import dev_loop
 from dev_loop import DevLoop, DevTask
@@ -928,35 +930,113 @@ class CoordinatedTaskTest(unittest.TestCase):
         task = self.loop.approve(task)
         self.assertEqual((task.stage, task.merged_sha, task.tag, len(self.merged())), ("merged", MERGED, "v0.2.4", 1))
 
-    def test_only_a_failed_command_retries_when_the_pr_is_open_again(self):
+    def test_a_request_without_an_answer_is_never_made_again_by_itself(self):
+        for name, answer in (("reply lost", (1, "", "connection reset")), ("timed out", (124, "", "timeout after 180s")), ("accepted", (0, "", "")), ("stopped", None)):
+            with self.subTest(name):
+                self.setUp()
+                task = self.ready()
+                self.merging()
+
+                def merge(argv, answer=answer, task=task):
+                    self.assertTrue(self.loop.load(task.id).merge_requested, "on record before it is made")
+                    self.runner.on(["gh", "pr", "view"], pr_view(task))  # GitHub shows it open still
+                    if answer is None:
+                        raise SystemExit
+                    return answer
+
+                self.runner.on(["gh", "pr", "merge"], merge)
+                with contextlib.suppress(SystemExit):
+                    self.loop.approve(task)
+                for _ in range(4):
+                    self.clock.sleep(15)
+                    self.assertEqual(self.loop.approve(self.loop.load(task.id)).stage, "applying")
+                self.assertEqual((len(self.merged()), len(self.launches())), (1, 1))
+                self.runner.on(["gh", "pr", "view"], pr_view(task, "MERGED"))
+                self.assertEqual((self.loop.approve(self.loop.load(task.id)).stage, len(self.merged())), ("merged", 1))
+
+    def unsure(self):
+        """Nobody has heard what came of the merge, and the time to wait for it is over."""
         task = self.lost_merge_reply()
         self.runner.on(["gh", "pr", "view"], pr_view(task))
+        self.clock.sleep(dev_loop.UNSURE_S)
+        task = self.loop.approve(task)
+        self.assertEqual((task.stage, task.unsure, len(self.merged())), ("failed", True, 1))
+        self.assertIn("다시 시도할지 취소할지", task.error)
+        return task
+
+    def test_nothing_is_built_on_a_change_that_may_have_been_merged(self):
+        task = self.unsure()
+        self.assertEqual((self.loop.follow_up(task.id, "배지도 달아 줘"), self.loop.reopen(task.id), self.loop.repair(task, "conflict")), (None, None, None))
+        self.assertEqual(self.loop.reject(task, "보스가 반려").stage, "failed")
+        self.runner.on(["gh", "pr", "view"], pr_view(task, "MERGED", sha=None))
+        self.loop.reconcile({})
+        self.assertEqual([(t.id, t.stage) for t in self.loop.open_tasks({})], [(task.id, "failed")], "he can decide it as long as it is unsure, whatever list GitHub gives")
+        self.assertFalse(any(argv[:3] == ["gh", "pr", "close"] for argv in self.runner.args()))
+
+    def test_he_can_have_an_unsure_merge_tried_again(self):
+        task = self.unsure()
         self.merging((0, "", ""))
-        self.assertEqual(self.loop.approve(task).stage, "applying")
-        self.assertEqual(self.loop.approve(task).stage, "applying")  # successful command, stale OPEN
-        self.assertEqual([a[-2:] for a in self.merged()], [["--match-head-commit", "seen"]] * 2)
-        self.assertEqual(sum(a[:3] == ["gh", "pr", "checks"] for a in self.runner.args()), 2)
+        self.runner.on(["gh", "pr", "view"], lambda argv: pr_view(task, "MERGED" if len(self.merged()) == 2 else "OPEN"))
+        again = self.loop.retry(task)
+        self.assertEqual((again.stage, again.error, self.loop.retry(task)), ("applying", "", None))
+        self.assertEqual((self.loop.approve(again).stage, [argv[-1] for argv in self.merged()]), ("merged", ["seen", "seen"]))
 
-    def test_restart_between_saving_intent_and_dispatch_rechecks_the_approved_head(self):
-        task = self.ready()
-        self.merging()
+    def test_an_unsure_merge_that_shows_at_last_is_published(self):
+        ways = {"by itself": lambda task: self.loop.reconcile({}), "tried again": lambda task: self.loop.retry(task), "cancelled": lambda task: self.loop.cancel(task)}
+        for name, way in ways.items():
+            with self.subTest(name):
+                self.setUp()
+                task = self.unsure()
+                self.runner.on(["gh", "pr", "view"], pr_view(task, "MERGED"))
+                way(task)
+                self.assertIn(task.id, [t.id for t in self.loop.active()], "the watcher has it again")
+                self.assertEqual((self.loop.approve(self.loop.load(task.id)).stage, len(self.merged())), ("merged", 1))
+                self.assertFalse(any(argv[:3] == ["gh", "pr", "close"] for argv in self.runner.args()))
 
-        def interrupted(argv):
-            raise SystemExit
+    def test_a_merge_that_lands_while_it_is_cancelled_is_published(self):
+        task = self.unsure()
+        self.runner.on(["gh", "pr", "close"], lambda argv: (self.runner.on(["gh", "pr", "view"], pr_view(task, "MERGED")), (1, "", "already merged"))[1])
+        self.assertEqual((self.loop.cancel(task).stage, self.loop.approve(self.loop.load(task.id)).stage), ("applying", "merged"))
 
-        self.runner.on(["gh", "pr", "merge"], interrupted)
-        with self.assertRaises(SystemExit):
-            self.loop.approve(task)
-        saved = self.loop.load(task.id)
-        self.assertEqual((saved.stage, saved.merge_attempts), ("applying", 1))
+    def test_a_cancelled_merge_is_over_only_when_github_shows_it_closed(self):
+        task = self.unsure()
+        self.assertEqual((self.loop.cancel(task).stage, self.loop.load(task.id).unsure), ("failed", True), "it still shows it open")
+        self.runner.on(["gh", "pr", "view"], (1, "", "offline"))
+        for way in (self.loop.cancel, self.loop.retry):
+            self.assertEqual((way(task).stage, self.loop.load(task.id).unsure), ("failed", True))
+        self.assertEqual(len([argv for argv in self.runner.args() if argv[:3] == ["gh", "pr", "close"]]), 1)
         self.runner.on(["gh", "pr", "view"], pr_view(task))
-        self.merging((0, "", ""))
-        self.assertEqual(self.loop.approve(saved).stage, "applying")
-        self.assertEqual(self.loop.approve(saved).stage, "applying")  # successful command, stale OPEN
-        self.assertEqual([a[-2:] for a in self.merged()], [["--match-head-commit", "seen"]] * 2)
-        self.assertEqual(sum(a[:3] == ["gh", "pr", "checks"] for a in self.runner.args()), 2)
-        self.runner.on(["gh", "pr", "view"], pr_view(task, "MERGED"))
-        self.assertEqual((self.loop.approve(saved).stage, len(self.merged())), ("merged", 2))
+        self.runner.on(["gh", "pr", "close"], lambda argv: (self.runner.on(["gh", "pr", "view"], pr_view(task, "CLOSED")), (0, "", ""))[1])
+        self.assertEqual((self.loop.cancel(task).stage, self.loop.load(task.id).unsure, self.loop.cancel(task)), ("closed", False, None))
+
+    def test_new_commits_on_an_unsure_change_are_put_to_him(self):
+        for way in ("retry", "cancel"):
+            with self.subTest(way):
+                self.setUp()
+                task = self.unsure()
+                self.runner.on(["gh", "pr", "view"], pr_view(task, head="replacement"))
+                now = getattr(self.loop, way)(task)
+                self.assertEqual((now.stage, now.unsure, len(self.merged())), ("failed", False, 1))
+                self.assertIn("새로 올라온", now.error)
+                self.assertFalse(any(argv[:3] == ["gh", "pr", "close"] for argv in self.runner.args()))
+
+    def test_a_first_request_that_lands_after_main_was_brought_in_is_published(self):
+        task = self.unsure()
+        self.merging()
+        self.loop.merge_main = lambda checkout, branch: "new"
+        self.runner.on(["gh", "pr", "view"], lambda argv: pr_view(task, "MERGED" if self.loop.load(task.id).refreshed_head else "OPEN"))  # at the commit of the first request
+        task = self.loop.approve(self.loop.retry(task))
+        self.assertEqual((task.stage, task.refreshed_head or task.approval_head, len(self.merged())), ("merged", "seen", 1))
+
+    def test_a_refusal_is_no_reason_to_wait(self):
+        for said in ("GraphQL: Pull Request is not mergeable (mergePullRequest)", "GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)",
+                     "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)", "X Pull request #79 is not mergeable: the merge commit cannot be cleanly created."):
+            with self.subTest(said):
+                self.assertTrue(dev_loop.REFUSED.search(said))
+        for said in ("connection reset by peer", "timeout after 180s", "HTTP 502: Bad Gateway (https://api.github.com/graphql)", "GraphQL: Something went wrong while executing your query.",
+                     "GraphQL: Pull request is not open", "X Pull request #79 is closed"):  # the last two may well be because it is merged
+            with self.subTest(said):
+                self.assertFalse(dev_loop.REFUSED.search(said))
 
     def test_rejected_merge_on_a_replaced_open_head_allows_a_new_decision(self):
         task = self.ready()
@@ -981,57 +1061,18 @@ class CoordinatedTaskTest(unittest.TestCase):
         self.assertEqual(self.loop.load(task.id).stage, "awaiting_approval")
         self.assertEqual(len(self.merged()), 1)
 
-    def shows_late(self, task, looks):
-        """GitHub has merged it, and still shows it open for so many looks."""
-        views = iter([pr_view(task)] * looks)
-        self.runner.on(["gh", "pr", "view"], lambda argv: next(views, pr_view(task, "MERGED")))
-
-    def test_a_merge_that_shows_late_after_a_lost_reply_is_not_built_again(self):
-        task = self.ready()
-        self.merging()
-
-        def merge(argv):
-            self.shows_late(task, 3)
-            return 1, "", "timeout"
-
-        self.runner.on(["gh", "pr", "merge"], merge)
-        self.assertEqual((self.loop.approve(task).stage, len(self.merged()), len(self.launches())), ("merged", 1, 1))
-
-    def test_a_stop_right_after_the_last_attempt_does_not_lose_the_merge(self):
-        task = self.lost_merge_reply()
-        for _ in range(2):
-            self.runner.on(["gh", "pr", "view"], pr_view(task))
-            task = self.loop.approve(task)
-        self.runner.on(["gh", "pr", "view"], pr_view(task))
-
-        def stopped(argv):
-            raise SystemExit
-
-        self.runner.on(["gh", "pr", "merge"], stopped)
-        with self.assertRaises(SystemExit):
-            self.loop.approve(task)
-        self.shows_late(task, 3)
-        self.assertEqual((self.loop.approve(self.loop.load(task.id)).stage, len(self.merged())), ("merged", 4))
-
-    def test_a_merge_seen_during_the_checks_is_kept_while_github_is_away(self):
-        for name, gap in (("no answer", (1, "", "offline")), ("no commit yet", None)):
+    def test_a_merge_seen_during_the_checks_is_never_asked_for_or_taken_back(self):
+        """After GitHub has once shown it merged come: no answer, no commit yet, an open one, and the commit from before main was brought in."""
+        for name, later in (("offline", lambda task: (1, "", "offline")), ("no commit", lambda task: pr_view(task, "MERGED", "new", sha=None)), ("open", lambda task: pr_view(task, head="new")), ("before", pr_view)):
             with self.subTest(name):
                 self.setUp()
                 task = self.ready()
                 self.merging()
-                gap = gap or pr_view(task, "MERGED", sha=None)
-                views = iter([pr_view(task), pr_view(task, "MERGED"), gap, gap])
-                self.runner.on(["gh", "pr", "view"], lambda argv, views=views, task=task: next(views, pr_view(task, "MERGED")))
-                self.assertEqual([self.loop.approve(self.loop.load(task.id)).stage for _ in range(3)], ["applying", "applying", "merged"])
-                self.assertEqual(self.merged(), [])
-
-    def test_a_merge_seen_during_the_checks_is_not_asked_for_again(self):
-        task = self.ready()
-        self.merging()
-        views = iter([pr_view(task), pr_view(task, "MERGED"), pr_view(task)])  # the look after the checks still shows it open
-        self.runner.on(["gh", "pr", "view"], lambda argv: next(views, pr_view(task, "MERGED")))
-        self.assertEqual([self.loop.approve(self.loop.load(task.id)).stage for _ in range(2)], ["applying", "merged"])
-        self.assertEqual((self.merged(), len(self.launches())), ([], 1))
+                self.loop.merge_main = lambda checkout, branch: "new"
+                shown = [pr_view(task), pr_view(task, "MERGED", "new", sha=None), *[later(task)] * 3]
+                self.runner.on(["gh", "pr", "view"], lambda argv, shown=shown, task=task: shown.pop(0) if shown else pr_view(task, "MERGED", "new"))
+                stages = [self.loop.approve(self.loop.load(task.id)).stage for _ in range(4)]
+                self.assertEqual((stages, self.merged(), len(self.launches())), (["applying"] * 3 + ["merged"], [], 1))
 
     def test_the_commit_before_shown_for_a_moment_does_not_hide_the_merge(self):
         task = self.ready()
@@ -1045,23 +1086,26 @@ class CoordinatedTaskTest(unittest.TestCase):
             return 1, "", "timeout"
 
         self.runner.on(["gh", "pr", "merge"], merge)
-        self.assertEqual((self.loop.approve(task).stage, len(self.merged())), ("merged", 1))
+        self.assertEqual([self.loop.approve(self.loop.load(task.id)).stage for _ in range(2)], ["applying", "merged"])
+        self.assertEqual(len(self.merged()), 1)
 
-    def test_a_twin_that_was_revised_during_the_checks_stays_open(self):
-        task, twin = self.ready(), self.ready("같은 일")
-        self.merging((0, "", ""))
+    def test_a_twin_that_was_revised_after_the_question_stays_open(self):
+        for when in ("before he says yes", "during the checks"):
+            with self.subTest(when):
+                self.setUp()
+                task, twin = self.ready(), self.ready("같은 일")
+                named = {twin.id: coordinator.proposal(twin)}
 
-        def checks(argv):
-            self.clock.sleep(5)
-            later = self.loop.load(twin.id)
-            later.said.append("배지도 달아 줘")
-            later.round += 1
-            self.loop._save(later)
-            return 0, '[{"name":"test","bucket":"pass","workflow":"CI"}]', ""
+                def revised(argv=None, twin=twin):
+                    later = self.loop.load(twin.id)
+                    later.said, later.round = ["배지도 달아 줘"], 1
+                    self.loop._save(later)
+                    return 0, '[{"name":"test","bucket":"pass","workflow":"CI"}]', ""
 
-        self.runner.on(["gh", "pr", "checks"], checks)
-        self.assertEqual(self.loop.approve(task, (twin.id,)).stage, "merged")
-        self.assertEqual(self.loop.load(twin.id).stage, "awaiting_approval")
+                self.merging((0, "", ""))
+                revised() if when == "before he says yes" else self.runner.on(["gh", "pr", "checks"], revised)
+                self.assertEqual(self.loop.approve(task, named).stage, "merged")
+                self.assertEqual(self.loop.load(twin.id).stage, "awaiting_approval")
 
     def test_a_pull_request_closed_after_the_request_can_be_decided_again(self):
         for seen_at_once in (True, False):
@@ -1091,24 +1135,16 @@ class CoordinatedTaskTest(unittest.TestCase):
                 self.assertFalse(any(argv[:3] == ["gh", "pr", "close"] for argv in self.runner.args()))
                 self.assertEqual(self.loop.reject(self.loop.load(shown.id), "보스가 반려").stage, "closed", "what stands now can be sent back")
 
-    def test_repeated_lost_replies_exhaust_the_same_retry_budget(self):
-        task = self.lost_merge_reply()
-        for _ in range(3):
-            self.runner.on(["gh", "pr", "view"], pr_view(task))
-            self.assertEqual(self.loop.approve(task).stage, "applying")
-        self.runner.on(["gh", "pr", "view"], pr_view(task))
-        self.assertEqual((self.loop.approve(task).stage, len(self.merged())), ("failed", 4))
-
     def test_only_the_twins_his_question_named_are_closed(self):
         task, named, found_later = self.ready(), self.ready("같은 일"), self.ready("또 같은 일")
         self.merging((0, "", ""))
         self.loop.set_twins({task.id: [named.id, found_later.id]})
-        self.loop.approve(task, [named.id])
+        self.loop.approve(task, {named.id: coordinator.proposal(named)})
         self.assertEqual([self.loop.load(t.id).stage for t in (task, named, found_later)], ["merged", "closed", "awaiting_approval"])
 
     def test_what_he_agreed_to_goes_on_after_a_restart_and_is_not_merged_twice(self):
         task = self.ready()
-        task.stage, task.closes = "applying", []
+        task.stage = "applying"
         self.loop._save(task)
         self.assertIn(task.id, [t.id for t in self.loop.active()])
         self.merging()

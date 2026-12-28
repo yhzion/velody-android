@@ -24,7 +24,6 @@ from company_read import AWAY, GONE, HERE, SIGNED_OUT, SPENT, Unread
 READS = "Read only. Velody cannot send email or edit events here. The content goes to your selected model provider to prepare replies."
 CHANGES = "Sending, deleting or moving email and creating, editing or deleting events require separate confirmation each time. Content passes through Claude to your selected model provider to prepare replies."
 AGAIN = "Check again"
-TOLD_S = 60.0  # so long the reason why a sign-in failed stays: the app asks for the list again as soon as its browser closes
 AGAIN_S = 5.0  # what does not work is looked at again when he opens the settings, but not at every touch there
 
 
@@ -80,9 +79,6 @@ CONNECTORS = (
 )
 
 
-_told: dict[str, tuple[Connector, str, float]] = {}  # by phone: what its last sign-in failed at, and until when that is shown
-
-
 def answer(device: str, data: dict) -> tuple[str, dict]:
     """What the phone is told when he has opened the list or touched something there: the kind of the message, and what is in it."""
     kind, trouble = data["type"], ""
@@ -95,7 +91,6 @@ def answer(device: str, data: dict) -> tuple[str, dict]:
             means.allow(means.COMPANY[data["name"]], data["on"])
         elif one is not None and one.signs_in is not None:
             if kind == "connect":
-                _told.pop(device, None)
                 return "sign_in", {"id": one.id, "url": one.signs_in.begin(device)}
             if kind == "disconnect":
                 one.signs_in.forget()
@@ -106,12 +101,6 @@ def answer(device: str, data: dict) -> tuple[str, dict]:
         trouble = exc.label
     except Unread:
         trouble = "Could not update the connection. Try again."
-    if kind != "connectors":
-        _told.pop(device, None)
-        if kind == "signed_in" and one is not None and trouble:
-            _told[device] = one, trouble, time.monotonic() + TOLD_S
-    elif not trouble and (last := _told.get(device)) and time.monotonic() < last[2]:
-        one, trouble, _ = last
     return "connectors", {"items": cards(device, one, trouble)}
 
 

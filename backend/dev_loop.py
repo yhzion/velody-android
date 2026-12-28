@@ -29,6 +29,7 @@ from contextlib import suppress
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
+import coordinator
 import dev_delivery
 import model_choice
 import pr_refresh
@@ -44,7 +45,9 @@ TERMINAL_STAGES = ("released", "failed", "closed")  # "closed": he sent it back,
 UNDECIDED = ("awaiting_approval", "failed")
 REVIEWERS = Path(__file__).with_name("dev_review.py")
 WORDS, FAULTS = ".velody-review.md", ".velody-faults.json"  # in the worktree of a review: what he asked for, and what was found
-SETTLE_LOOKS, SETTLE_S = 12, 5.0  # so often, and so far apart, an open pull request is looked at again before a merge request without an answer counts as refused
+UNSURE_S = 300.0  # so long GitHub is asked what has come of a merge before he is asked what to do
+REFUSED = re.compile(r"not mergeable|merge conflict|cannot be cleanly created|branch was modified|head changed|required status|protected branch|review is required|"
+                     r"is (?:still )?a draft|draft state|not (?:allowed|authorized|permitted)|resource not accessible", re.I)  # GitHub has answered: nothing was merged
 MOST_REPAIRS = 3  # so often an implementer is sent back to a pull request by itself, until he says something new about it
 
 
@@ -77,16 +80,19 @@ class DevTask:
     unchecked: bool = False  # nobody could review it, and the question to him says so
     after: str = ""  # the task this one waits for, when both change the same thing
     twins: list[str] = field(default_factory=list)  # other tasks that want the same: closed when this one is applied
-    closes: list[str] = field(default_factory=list)  # those of its twins that the question he said yes to has named
+    closes: dict[str, list] = field(default_factory=dict)  # those of its twins that the question he said yes to has named, each as it was then (``coordinator.proposal``)
     repaired_on: str = ""  # the main commit its pull request was last repaired against
     repairs: int = 0
     round: int = 0  # turns begun after the first
     approval_head: str = ""  # immutable proposal he was asked about, including any mending
     refreshed_head: str = ""  # only pr_refresh can advance the approved branch without another decision
+    heads: list[str] = field(default_factory=list)  # every commit that pr_refresh has made of it: GitHub may show an earlier one for a moment
     approved_at: float = 0.0
-    merge_requested: bool = False
+    merge_requested: bool = False  # GitHub was asked to merge it, and has neither refused nor been seen to have done it
+    merge_seen: bool = False  # GitHub has shown it merged. Nothing that it shows later takes that back
+    merge_since: float = 0.0  # since when it waits to hear what has come of the merge
     merge_attempts: int = 0
-    merge_error: str = ""  # A pending intent has a reason until GitHub accepts it. Retry only on a matching OPEN.
+    merge_error: str = ""
     merged_sha: str = ""  # PR mergeCommit, not the (possibly newer) tip of main
     tag: str = ""  # verified remote tag; version may later name a different app that includes this change
     tag_pushes: int = 0
@@ -105,6 +111,11 @@ class DevTask:
     issue_closed: bool = False
     worktree_removed: bool = False
     review_folder: str = ""  # only a disposable directory made by this task, never the implementation tree
+
+    @property
+    def unsure(self) -> bool:
+        """It may have been merged. Until that is known nobody builds on it, sends it back or offers it again."""
+        return (self.merge_requested or self.merge_seen) and not self.merged_sha
 
 
 def _subprocess_runner(argv, cwd=None, timeout=120):
@@ -331,6 +342,8 @@ class DevLoop:
             return None
         if data.get("stage") == "released":
             data.setdefault("cleanup", "not-recorded")  # never initiate cleanup for a historical release
+        if not isinstance(data.get("closes"), dict):
+            data["closes"] = {}  # from before 1.2.56: how they were then is not known, so they stay his to decide
         names = {f.name for f in fields(DevTask)}
         return DevTask(**{k: v for k, v in data.items() if k in names})
 
@@ -489,7 +502,7 @@ class DevLoop:
             return self._fail(task, f"구현 에이전트를 시작하지 못했어요: {_detail(code, out, err)}")
 
         task.stage = "implementing"
-        task.approval_head, task.refreshed_head, task.approved_at = "", "", 0.0
+        task.approval_head, task.refreshed_head, task.heads, task.approved_at = "", "", [], 0.0
         task.error = ""
         task.waiting, task.given, task.found, task.handed = [], task.waiting, [], task.found  # it stands in the brief
         self._save(task)
@@ -502,7 +515,7 @@ class DevLoop:
         None when nothing can be added to it any more, which is so from the moment he has agreed to it."""
         with self._lock:
             task = self.load(task_id)
-            if task is None or task.merge_requested or task.merged_sha or task.stage in ("asked", "applying", "merged", "released", "closed"):
+            if task is None or task.unsure or task.merged_sha or task.stage in ("asked", "applying", "merged", "released", "closed"):
                 return None
             task.waiting.append(words)
             task.said.append(words)
@@ -612,7 +625,7 @@ class DevLoop:
         """A change whose pull request is sound after all waits for his decision again."""
         with self._lock:
             task = self.load(task_id)
-            if task is None or task.stage != "failed" or not task.pr_number or task.merge_requested or task.merged_sha:
+            if task is None or task.stage != "failed" or not task.pr_number or task.unsure or task.merged_sha:
                 return None
             task.stage, task.error = "awaiting_approval", ""
             self._save(task)
@@ -650,9 +663,10 @@ class DevLoop:
         return f"CI 검사가 실패했어요: {', '.join(failed)}" if failed else ""
 
     def undecided(self, prs: dict[int, dict] | None) -> list[DevTask]:
-        """What waits for his decision, the oldest first: changes ready to apply, and those that gave up with their pull request still open."""
+        """What waits for his decision, the oldest first: changes ready to apply, those that gave up with their pull request
+        still open, and those that may have been merged."""
         found = [task for task in self.all()
-                 if task.stage in ("asked", "awaiting_approval") or task.stage == "failed" and task.pr_number in (prs or {})]
+                 if task.stage in ("asked", "awaiting_approval") or task.stage == "failed" and (task.unsure or task.pr_number in (prs or {}))]
         return sorted(found, key=lambda t: t.issue_number or 0)
 
     def _view(self, task: DevTask) -> dict:
@@ -669,22 +683,6 @@ class DevLoop:
         found = self._view(task)
         return str(found.get("state") or ""), str(found.get("headRefOid") or "")
 
-    def _settled(self, task: DevTask) -> dict:
-        """The pull request after a merge request without an answer. GitHub can show it open for a moment though it has merged it: only one that
-        stays open was not merged."""
-        for _ in range(SETTLE_LOOKS):
-            pr = self._view(task)
-            if pr.get("state") != "OPEN":
-                return pr
-            self.sleep(SETTLE_S)
-        return self._view(task)
-
-    @staticmethod
-    def _not_merged(task: DevTask, pr: dict) -> None:
-        """GitHub shows that nothing came of a merge request: then he can decide again."""
-        if pr.get("state") == "CLOSED" or pr.get("state") == "OPEN" and task.merge_error:
-            task.merge_requested = False
-
     def _matches(self, task: DevTask, pr: dict) -> bool:
         return (
             task.repo == self.repo
@@ -692,8 +690,94 @@ class DevLoop:
             and pr.get("headRefName") == task.branch
             and pr.get("baseRefName") == "main"
             and pr.get("isCrossRepository") is False
-            and pr.get("headRefOid") == (task.refreshed_head or task.approval_head)
+            and bool(pr.get("headRefOid"))
+            and pr.get("headRefOid") in (task.approval_head, task.refreshed_head, *task.heads)
         )
+
+    def _look(self, task: DevTask) -> tuple[str, str]:
+        """What GitHub shows of the pull request: its state ("" when it says nothing) and its commit, which is "" unless it is one of those that stand for
+        what he has agreed to. The only place that learns of a merge, and it is on record before anything else is done."""
+        pr = self._view(task)
+        state, head, ours = str(pr.get("state") or ""), str(pr.get("headRefOid") or ""), self._matches(task, pr)
+        if state == "MERGED" and ours:
+            task.merge_seen, task.merge_error = True, ""
+            if head != (task.refreshed_head or task.approval_head):
+                task.refreshed_head = head
+            commit = pr.get("mergeCommit")
+            sha = commit.get("oid") if isinstance(commit, dict) else None
+            if isinstance(sha, str) and dev_delivery.SHA.fullmatch(sha):
+                task.merged_sha = sha
+            self._save(task, news=False)
+        if task.merge_seen:
+            return "MERGED", task.refreshed_head or task.approval_head
+        return state, head if ours else ""
+
+    def _wait(self, task: DevTask) -> None:
+        """What has come of the merge is not known yet. The watcher looks again, and after ``UNSURE_S`` he decides."""
+        if not task.merge_since:
+            task.merge_since = self.now()
+            self._save(task, news=False)
+        if self.now() >= task.merge_since + UNSURE_S:
+            self._fail(task, "적용됐는지 GitHub에서 확인하지 못했어요. 다시 시도할지 취소할지 정해 주세요.")
+
+    def _rests(self, task: DevTask, state: str, head: str) -> bool:
+        """Whether there is nothing to ask of GitHub now: it is merged, what came of the merge is not known, or this is not what he has agreed to."""
+        if state == "MERGED" and head:
+            if not task.merged_sha:  # GitHub names the commit a moment later
+                self._wait(task)
+            return True
+        if state and (state != "OPEN" or not head):
+            task.merge_requested = False  # certain: nothing came of a request
+            self._fail(task, "그사이 PR이 닫혀서 적용하지 않았어요." if state == "CLOSED" else "새로 올라온 내용이 있어서 적용하지 않았어요. 다시 보고 정해 주세요.")
+            return True
+        if task.merge_requested:  # an open one proves nothing: GitHub may show the merge late
+            self._wait(task)
+        return task.merge_requested or not state
+
+    def _learn(self, task: DevTask, state: str, head: str) -> None:
+        """An unsure task goes on as soon as GitHub shows for certain what has come of it."""
+        if state == "MERGED" and head:
+            if not task.merged_sha:
+                return  # GitHub has not named the commit yet
+            task.stage, task.error, task.merge_since = "applying", "", 0.0  # ``approve`` publishes it
+        elif state and (state != "OPEN" or not head):
+            task.merge_requested = False
+            if state == "OPEN":
+                task.error = "새로 올라온 내용이 있어서 적용하지 않았어요. 다시 보고 정해 주세요."
+            else:
+                task.stage = "closed"
+        else:
+            return
+        self._save(task)
+
+    def retry(self, task: DevTask) -> DevTask | None:
+        """He has it tried again though nobody knows what came of the last request. It is still only what he has agreed to that may be merged.
+        None when it is no longer unsure."""
+        with self._lock:
+            now = self.load(task.id)
+            if now is None or now.stage != "failed" or not now.unsure:
+                return None
+            state, head = self._look(now)
+            if state == "OPEN" and head:
+                now.stage, now.error, now.merge_requested, now.merge_attempts, now.merge_since = "applying", "", False, 0, 0.0
+                self._save(now)
+            else:
+                self._learn(now, state, head)
+            return now
+
+    def cancel(self, task: DevTask) -> DevTask | None:
+        """He gives it up though nobody knows whether it was merged. It is over only when GitHub shows it closed: one that was merged after all is
+        published. None when it is no longer unsure."""
+        with self._lock:
+            now = self.load(task.id)
+            if now is None or now.stage != "failed" or not now.unsure:
+                return None
+            state, head = self._look(now)
+            if state == "OPEN" and head:
+                self.runner(["gh", "pr", "close", str(now.pr_number), "-R", self.repo, "--comment", "보스가 적용을 취소했어요."], cwd=str(self.checkout), timeout=60)
+                state, head = self._look(now)
+            self._learn(now, state, head)
+            return now
 
     def reconcile(self, prs: dict[int, dict] | None) -> None:
         """A pull request that somebody else has merged or closed leaves the list."""
@@ -705,7 +789,9 @@ class DevLoop:
             return
         with self._lock:
             for task in self.all():
-                if task.stage in UNDECIDED and not task.merged_sha and task.pr_number and task.pr_number not in prs and self._pr(task)[0] in ("MERGED", "CLOSED"):
+                if task.stage == "failed" and task.unsure and task.pr_number not in prs:
+                    self._learn(task, *self._look(task))
+                elif task.stage in UNDECIDED and not task.merged_sha and task.pr_number and task.pr_number not in prs and self._pr(task)[0] in ("MERGED", "CLOSED"):
                     task.stage = "closed"
                     self._save(task)
 
@@ -730,6 +816,7 @@ class DevLoop:
             if current is None or current.stage != task.stage or current.round != task.round or (current.refreshed_head or current.approval_head or current.reviewed) != expected:
                 return "unfit", "그사이 PR이 달라졌어요."
             task.refreshed_head = current.refreshed_head = head
+            task.heads = current.heads = [*current.heads, head]
             self._save(current, news=False)
         return "done", head
 
@@ -742,7 +829,7 @@ class DevLoop:
         with self._lock:
             now = self.load(task.id)
             if (code != 0 or not head or now is None or now.stage != task.stage or now.stage not in (*UNDECIDED, "applying")
-                    or now.repaired_on == head or now.repairs >= MOST_REPAIRS or not self._over(now)):
+                    or now.unsure or now.repaired_on == head or now.repairs >= MOST_REPAIRS or not self._over(now)):
                 return None
             now.repaired_on = head
             now.repairs += 1
@@ -956,12 +1043,9 @@ class DevLoop:
         long that takes, as one runner has many before it (GitHub itself ends what has waited for a day); only its silence about them has a limit."""
         deadline = self.now() + self.ci_timeout
         while True:
-            state, now = self._pr(task)
+            state, now = self._look(task)
             if state == "MERGED":
-                if now == head:
-                    task.merge_requested, task.merge_error = True, ""  # known from now on, though GitHub may not answer the next look
-                    self._save(task, news=False)
-                return None if now == head else "기다리는 동안 새로 올라온 내용이 있어서 적용하지 않았어요. 다시 보고 정해 주세요."
+                return None if now else "기다리는 동안 새로 올라온 내용이 있어서 적용하지 않았어요. 다시 보고 정해 주세요."
             if state == "CLOSED":
                 return "그사이 PR이 닫혀서 적용하지 않았어요."
             checks, detail = self._ci_checks(task) if now == head else (None, "")
@@ -973,7 +1057,7 @@ class DevLoop:
                 if all(str(c.get("bucket") or "").lower() in ("pass", "skipping") for c in checks):
                     return None
                 deadline = self.now() + self.ci_timeout
-            elif self.now() >= deadline and now not in ("", head):
+            elif self.now() >= deadline and state and now != head:
                 return "기다리는 동안 새로 올라온 내용이 있어서 적용하지 않았어요. 다시 보고 정해 주세요."
             elif self.now() >= deadline:
                 return f"CI 검사가 어떻게 됐는지 GitHub에서 {int(self.ci_timeout // 60)}분 동안 알 수 없었어요" + (f": {detail}" if detail else "")
@@ -984,8 +1068,8 @@ class DevLoop:
     def _send_back(self, task: DevTask, why: str) -> DevTask:
         return self.repair(task, why) or self._fail(task, why)
 
-    def approve(self, task: DevTask, closes: tuple[str, ...] | list[str] = ()) -> DevTask:
-        """He has agreed to it. ``closes``: the twins that his question named, which are closed with it. A task that is found in the stage
+    def approve(self, task: DevTask, closes: dict[str, list] | None = None) -> DevTask:
+        """He has agreed to it. ``closes``: the twins that his question named, which are closed with it unless they have changed since. A task that is found in the stage
         "applying" was agreed to before this gateway was restarted, and goes on."""
         book = self.delivery.publications
         # A decision is durable even while another publisher holds the long-running publication lock.
@@ -996,12 +1080,12 @@ class DevLoop:
                 return task
             task = saved
             if task.stage == "awaiting_approval":
-                if (offered.repo, offered.pr_number, offered.branch, offered.round, offered.approval_head) != (task.repo, task.pr_number, task.branch, task.round, task.approval_head):
+                if coordinator.proposal(offered) != coordinator.proposal(task):
                     return task  # a button for an earlier turn
                 if not task.pr_number:
                     return self._fail(task, "병합할 PR 번호가 없어요.")
-                task.stage, task.closes, task.approved_at = "applying", list(closes), self.now()
-                task.merge_attempts, task.merge_error = 0, ""
+                task.stage, task.closes, task.approved_at = "applying", dict(closes or {}), self.now()
+                task.merge_attempts, task.merge_error, task.merge_since = 0, "", 0.0
                 self._save(task)
             elif task.stage != "applying":
                 return task
@@ -1038,63 +1122,36 @@ class DevLoop:
             return self.load(task.id) or task  # another publisher; the watcher resumes this decision
         except (dev_delivery.Held, OSError, ValueError) as why:
             return self._fail(task, f"발행하지 못했어요: {why}")
-        for twin_id in task.closes:
+        for twin_id, shown in task.closes.items():
             twin = self.load(twin_id)
-            if twin is not None and twin.stage in UNDECIDED and twin.updated_ts <= task.approved_at:  # one that has changed since is his to decide
+            if twin is not None and twin.stage in UNDECIDED and coordinator.proposal(twin) == shown:  # one that has changed since is his to decide
                 self.reject(twin, f"같은 일을 한 #{task.issue_number} 를 적용했어요")
         return self.release_status(task, check_app=False)  # roll may begin before the app build
 
     def _merge(self, task: DevTask) -> None:
-        """The decision follows only mechanical refreshes. GitHub, not the checkout, identifies the squash."""
-        why = ""
-        limit = 4
-        for attempt in range(limit):
-            # After a final refresh go straight to the CI wait: GitHub may still show the previous head.
-            if attempt == 0 or why:
-                pr = self._settled(task) if task.merge_requested and task.merge_error and not why else self._view(task)
-                if not pr:
-                    if task.merge_requested:
-                        return  # no new merge attempt or failure claim on a lost reply
+        """The decision follows only mechanical refreshes. GitHub, not the checkout, identifies the squash. Another request is made only after GitHub
+        has refused the last one, or when he says so (``retry``)."""
+        why, fresh, limit = "", False, 4
+        for _ in range(limit):
+            if not fresh:  # after a final refresh it goes straight to the checks: GitHub may still show the previous commit
+                state, head = self._look(task)
+                if not state and not task.unsure:
                     self._fail(task, "GitHub에서 PR의 상태를 읽지 못했어요.")
                     return
-                if not self._matches(task, pr):
-                    self._not_merged(task, pr)
-                    self._fail(task, "새로 올라온 내용이 있어서 적용하지 않았어요. 다시 보고 정해 주세요.")
+                if self._rests(task, state, head):
                     return
-                if pr.get("state") == "MERGED":
-                    break
-                if pr.get("state") != "OPEN":
-                    self._not_merged(task, pr)
-                    self._fail(task, "그사이 PR이 닫혀서 적용하지 않았어요.")
-                    return
-                if task.merge_requested:
-                    if not task.merge_error:
-                        return  # accepted; OPEN can lag behind the merge
-                    task.merge_requested = False
-                    if task.merge_attempts >= limit:
-                        self._fail(task, task.merge_error)
-                        return
-                    self._save(task, news=False)  # confirmed open: refresh and check CI again before retrying
                 outcome, said = self.refresh(task)
                 if outcome == "unfit" or why and outcome == "current":
                     self._send_back(task, f"main과 충돌해요: {said}" if outcome == "unfit" else why)
                     return
-            head = task.refreshed_head or task.approval_head
-            if ci_error := self._wait_for_ci(task, head):
+            wanted = task.refreshed_head or task.approval_head
+            if ci_error := self._wait_for_ci(task, wanted):
                 if ci_error.startswith("CI 검사가 실패했어요"):
                     self._send_back(task, ci_error)
                 else:
                     self._fail(task, ci_error)
                 return
-            pr = self._view(task)
-            if not pr:
-                return  # nothing is known of it: the watcher looks again
-            if not self._matches(task, pr) or pr.get("state") not in ("OPEN", "MERGED"):
-                self._fail(task, "검사 후 PR이 달라져서 적용하지 않았어요.")
-                return
-            if pr["state"] == "MERGED":
-                break
-            if task.merge_requested:  # the wait for the checks has seen it merged; this look is behind
+            if self._rests(task, *self._look(task)):
                 return
             if self.merge_main is pr_refresh.refresh:
                 # The checks may have stood in line for hours. Do not take a stale number if main moved meanwhile.
@@ -1103,41 +1160,23 @@ class DevLoop:
                     self._send_back(task, f"main과 충돌해요: {detail}")
                     return
                 if status == "done":
-                    why = ""
+                    why, fresh = "", True
                     continue
-            task.merge_requested, task.merge_error = True, "병합 요청의 결과를 확인하지 못했어요."
+            if task.merge_attempts >= limit:
+                self._fail(task, task.merge_error)
+                return
+            task.merge_requested, task.merge_since, task.merge_error = True, self.now(), "병합 요청의 결과를 확인하지 못했어요."
             task.merge_attempts += 1
             self._save(task, news=False)
-            code, out, err = self.runner(["gh", "pr", "merge", str(task.pr_number), "--squash", "-R", self.repo, "--match-head-commit", head], cwd=str(self.checkout), timeout=180)
+            code, out, err = self.runner(["gh", "pr", "merge", str(task.pr_number), "--squash", "-R", self.repo, "--match-head-commit", wanted], cwd=str(self.checkout), timeout=180)
             task.merge_error = "" if code == 0 else f"PR을 병합하지 못했어요: {_detail(code, out, err)}"
+            if code != 0 and REFUSED.search(f"{out}\n{err}"):
+                task.merge_requested = False
             self._save(task, news=False)
-            pr = self._view(task) if code == 0 else self._settled(task)
-            if pr.get("state") == "MERGED":
-                break  # a lost gh reply is not evidence of failure
-            if not pr:
-                return  # leave the intent for the watcher, even on the last attempt
-            if not self._matches(task, pr) or pr.get("state") != "OPEN":
-                self._not_merged(task, pr)
-                self._fail(task, "검사 후 PR이 달라져서 적용하지 않았어요.")
+            if self._rests(task, *self._look(task)):
                 return
-            if code == 0:
-                return
-            why = task.merge_error
-        else:
-            task.merge_requested = False
-            self._fail(task, why or "검사 중 main이 계속 바뀌어 새 검사가 필요해요.")
-            return
-        commit = pr.get("mergeCommit")
-        sha = commit.get("oid") if isinstance(commit, dict) else None
-        if not self._matches(task, pr):
-            self._fail(task, "승인한 PR의 병합 커밋을 확인하지 못했어요.")
-            return
-        if not isinstance(sha, str) or not dev_delivery.SHA.fullmatch(sha):
-            task.merge_requested, task.merge_error = True, ""
-            self._save(task, news=False)
-            return  # merged; GitHub names the commit a moment later
-        task.merged_sha, task.merge_error = sha, ""
-        self._save(task, news=False)
+            why, fresh = task.merge_error, False
+        self._fail(task, why or "검사 중 main이 계속 바뀌어 새 검사가 필요해요.")
 
     def release_status(self, task: DevTask, *, check_app: bool = True) -> DevTask:
         """App publication, rollout, a requested trial and cleanup are independent outcomes."""
@@ -1195,12 +1234,12 @@ class DevLoop:
         self._save(task, news=False)
 
     def reject(self, task: DevTask, reason: str) -> DevTask | None:
-        """He sends back what ``task`` was when he was shown it. What has been revised since, or given more to do, stays as it is: then None."""
+        """He sends back what ``task`` was when he was shown it. None when it has been revised, given more to do or closed since: that stays as it is."""
         with self._lock:
             shown, task = task, self.load(task.id) or task
-            if any(getattr(shown, key) != getattr(task, key) for key in ("repo", "pr_number", "branch", "round", "approval_head", "said")):
+            if task.stage == "closed" or coordinator.proposal(shown) != coordinator.proposal(task):
                 return None
-            if task.stage in ("applying", "merged", "released") or task.merged_sha or task.merge_requested:
+            if task.stage in ("applying", "merged", "released") or task.merged_sha or task.unsure:
                 return task
             if task.pr_number:
                 comment = f"보스가 반려했어요: {reason}"

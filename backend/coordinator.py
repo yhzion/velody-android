@@ -68,6 +68,11 @@ def line(task) -> str:
     return said if len(said) <= 90 else said[:89].rstrip() + "…"
 
 
+def proposal(task) -> list:
+    """What he decides about. A change that differs in any of it is another one, and no older answer counts for it."""
+    return [getattr(task, key, None) for key in ("repo", "pr_number", "branch", "round", "approval_head")] + [list(getattr(task, "said", []))]
+
+
 def what_is_left(task) -> str:
     """What he has to know of the review before he decides; nothing when all that it has found is mended."""
     left = getattr(task, "left", [])

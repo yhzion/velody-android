@@ -386,6 +386,7 @@ class PlaceTest(ActionsCase):
         a, session = self.placed({}, Loop(stage="awaiting_approval"))
         self.assertTrue(actions.by_word(a.dev_question(a.devloop.task)))
         self.assertFalse(actions.by_word(a.unfit_question(a.devloop.task)))
+        self.assertFalse(actions.by_word(a.unsure_question(a.devloop.task)))
         three = actions.Question("'노래 카드 없애 줘' 작업에 더할까요?", [actions.JOIN, actions.APART, actions.DROP], [None, None, None], None, kind="build")
         self.assertFalse(actions.by_word(three), "he picks one of three")
 
