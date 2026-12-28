@@ -105,3 +105,33 @@ functions = ["wished"]
 from = "b37d3f1"
 file = "backend/stage/song_concept.py"
 functions = ["Evidence.report", "_evenly", "_named", "_official", "_published", "_sure", "_usable", "decent", "english", "read_sheet"]
+
+[music]
+from = "b37d3f1"
+file = "backend/music.py"
+functions = ["_agreed", "_agreement", "_apart", "_bare", "_build_queries", "_called", "_clean_artist", "_clean_title", "_english_mood", "_fits", "_is_lyrics_boilerplate", "_lrclib_get_url", "_lyric", "_lyric_candidates", "_lyrics_from_reference", "_lyrics_search_queries", "_lyrics_search_query", "_majority", "_named_alike", "_native", "_netscape", "_normalize_title", "_otherwise", "_overlap", "_plain_lyric_lines", "_rank_entry", "_romanised", "_run_of", "_scripts", "_sound", "_thumbnail", "_to_track", "_tokens", "_web_lyric_identity", "fitting", "is_single_song", "parse_lrc", "sung"]
+
+[cards]
+from = "b37d3f1"
+file = "backend/stage/cards.py"
+functions = ["Popup.form", "_json", "_kept", "_words", "formed", "life", "plain", "said_in", "with_photo", "with_room", "worked_out"]
+
+[access]
+from = "b37d3f1"
+file = "backend/access.py"
+functions = ["trusted"]
+
+[rex_observer]
+from = "b37d3f1"
+file = "backend/rex_observer.py"
+functions = ["_clean_title", "_clip", "_combine_state", "_drop_secret_lines", "_has_secret", "_message_text", "_one_line", "_parse_ms_ts", "_parse_ts", "_query_tokens", "_safe_name", "_safe_text"]
+
+[model_choice]
+from = "b37d3f1"
+file = "backend/model_choice.py"
+functions = ["_text", "shaped"]
+
+[speech]
+from = "b37d3f1"
+file = "backend/speech.py"
+functions = ["_plain", "faults", "likely", "part", "said_by_him"]

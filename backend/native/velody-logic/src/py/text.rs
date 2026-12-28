@@ -33,6 +33,30 @@ pub fn decimal_digit(c: char) -> Option<u32> {
     (c <= last).then(|| (c - first) % 10)
 }
 
+/// `isalnum` of one character: with `_`, what `\w` finds.
+pub fn is_alnum(c: char) -> bool {
+    within(chars::ALNUM, c)
+}
+
+/// The sound of a kana, as its name ends: か is ka.
+pub fn kana(c: char) -> Option<&'static str> {
+    let at = u32::from(c).checked_sub(0x3040)?;
+    chars::KANA.get(usize::try_from(at).ok()?).copied()
+}
+
+/// `urllib.parse.quote_plus`.
+pub fn quote_plus(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-' | b'~' => out.push(char::from(b)),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 /// `unicodedata.name(c).split(" ")[0]` of a letter: LATIN, HANGUL, CJK.
 pub fn script(c: char) -> Option<&'static str> {
     if !within(chars::ALPHA, c) {

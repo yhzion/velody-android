@@ -1,13 +1,10 @@
 //! Song identification, timed words, albums and dance views, without storage or file I/O.
 
-#[path = "song_library/music.rs"]
-pub mod music;
-
+use crate::music::names::{self as music, SAME_LENGTH_S, bare, called, clean_title, findall};
 use crate::py::{
     re::{Flags, Re, ReError},
     text,
 };
-use music::{SAME_LENGTH_S, bare, called, clean_title, findall};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;

@@ -84,6 +84,20 @@ impl<'t, T: Eq + Hash> Matcher<'t, T> {
         joined
     }
 
+    /// The places that `get_opcodes` calls "equal", or "replace" with as many on one side as on the other.
+    pub fn pairs(&self) -> Vec<(usize, usize)> {
+        let mut pairs = Vec::new();
+        let (mut a, mut b) = (0, 0);
+        for block in self.blocks().into_iter().chain([Block { a: self.a.len(), b: self.b.len(), size: 0 }]) {
+            if block.a - a == block.b - b {
+                pairs.extend((a..block.a).zip(b..block.b));
+            }
+            pairs.extend((block.a..block.a + block.size).zip(block.b..block.b + block.size));
+            (a, b) = (block.a + block.size, block.b + block.size);
+        }
+        pairs
+    }
+
     pub fn ratio(&self) -> f64 {
         let all = self.a.len() + self.b.len();
         if all == 0 {

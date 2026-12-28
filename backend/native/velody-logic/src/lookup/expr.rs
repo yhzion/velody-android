@@ -977,7 +977,8 @@ fn decimal_power(base: i128, exponent: u32) -> Result<String> {
     Ok(out)
 }
 
-fn grouped(n: &str) -> String {
+/// A number as it is printed, with a comma before every three digits.
+pub fn grouped(n: &str) -> String {
     if n.contains(['e', 'E']) {
         return n.to_owned();
     }

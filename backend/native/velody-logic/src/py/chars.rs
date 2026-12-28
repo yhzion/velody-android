@@ -682,3 +682,20 @@ pub(super) const SCRIPTS: &[(u32, &str)] = &[
     (0x1e290, "TOTO"), (0x1e2c0, "WANCHO"), (0x1e4d0, "NAG"), (0x1e5d0, "OL"), (0x1e7e0, "ETHIOPIC"), (0x1e800, "MENDE"),
     (0x1e900, "ADLAM"), (0x1ee00, "ARABIC"), (0x20000, "CJK"),
 ];
+
+/// The last word of the name of each character from U+3040 to U+30FF: the sound of a kana.
+#[rustfmt::skip]
+pub(super) const KANA: [&str; 192] = [
+    "", "a", "a", "i", "i", "u", "u", "e", "e", "o", "o", "ka", "ga", "ki", "gi", "ku",
+    "gu", "ke", "ge", "ko", "go", "sa", "za", "si", "zi", "su", "zu", "se", "ze", "so", "zo", "ta",
+    "da", "ti", "di", "tu", "tu", "du", "te", "de", "to", "do", "na", "ni", "nu", "ne", "no", "ha",
+    "ba", "pa", "hi", "bi", "pi", "hu", "bu", "pu", "he", "be", "pe", "ho", "bo", "po", "ma", "mi",
+    "mu", "me", "mo", "ya", "ya", "yu", "yu", "yo", "yo", "ra", "ri", "ru", "re", "ro", "wa", "wa",
+    "wi", "we", "wo", "n", "vu", "ka", "ke", "", "", "mark", "mark", "mark", "mark", "mark", "mark", "yori",
+    "hyphen", "a", "a", "i", "i", "u", "u", "e", "e", "o", "o", "ka", "ga", "ki", "gi", "ku",
+    "gu", "ke", "ge", "ko", "go", "sa", "za", "si", "zi", "su", "zu", "se", "ze", "so", "zo", "ta",
+    "da", "ti", "di", "tu", "tu", "du", "te", "de", "to", "do", "na", "ni", "nu", "ne", "no", "ha",
+    "ba", "pa", "hi", "bi", "pi", "hu", "bu", "pu", "he", "be", "pe", "ho", "bo", "po", "ma", "mi",
+    "mu", "me", "mo", "ya", "ya", "yu", "yu", "yo", "yo", "ra", "ri", "ru", "re", "ro", "wa", "wa",
+    "wi", "we", "wo", "n", "vu", "ka", "ke", "va", "vi", "ve", "vo", "dot", "mark", "mark", "mark", "koto",
+];

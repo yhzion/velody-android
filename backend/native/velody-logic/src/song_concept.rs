@@ -1,11 +1,11 @@
 //! The world a song already has for those who know it, from `backend/stage/song_concept.py`: which search results are the song,
 //! and what of the sheet that a model writes about it can be used. Looking up, pictures and models stay out.
 
+use crate::music::names as music;
 use crate::py::{
     re::{Flags, Re, ReError},
     text,
 };
-use crate::song_library::music;
 use crate::song_styles::GENRES;
 use serde::{Deserialize, Serialize, Serializer};
 use sha1::{Digest, Sha1};

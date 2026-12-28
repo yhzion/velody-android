@@ -1,4 +1,4 @@
-//! Shared title and artist vocabulary from `backend/music.py`.
+//! How titles and artists are written, and whether an upload is a song.
 
 use crate::py::{
     re::{Flags, Re, ReError},
@@ -123,7 +123,8 @@ pub fn run_of(tokens: &[String], names: &BTreeSet<String>) -> Option<Range<usize
     None
 }
 
-fn scripts(value: &str) -> BTreeSet<&'static str> {
+/// The scripts that letters are of: LATIN, HANGUL, CJK.
+pub fn scripts(value: &str) -> BTreeSet<&'static str> {
     value.chars().filter_map(text::script).collect()
 }
 

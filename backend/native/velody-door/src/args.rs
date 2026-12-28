@@ -56,13 +56,28 @@ pub(crate) struct Args {
     pub named: Map<String, Value>,
     /// What the clock shows, in the time of this computer: `2026-10-03T14:05:06.500000`. Python was asked with the same.
     pub now: String,
+    /// One of the dicts has a key that is no text: it stands here as a list of pairs.
+    odd_keys: bool,
+}
+
+/// Whether a dict of the case has a key that is no text.
+fn odd_keys(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(odd_keys),
+        Value::Object(fields) => {
+            let pairs = fields.get("$dict").and_then(Value::as_array);
+            let odd = |pair: &Value| pair.get(0).is_some_and(|key| key.is_object() && key.get("$str").is_none());
+            pairs.is_some_and(|pairs| pairs.iter().any(odd)) || fields.values().any(odd_keys)
+        }
+        _ => false,
+    }
 }
 
 impl Args {
     pub(crate) fn from_line(line: &Value) -> Args {
         let args = line.get("args").and_then(Value::as_array).into_iter().flatten().map(plain).collect();
         let named = line.get("kwargs").and_then(Value::as_object).into_iter().flatten().map(|(k, v)| (k.clone(), plain(v))).collect();
-        Args { positional: args, named, now: now(line) }
+        Args { positional: args, named, now: now(line), odd_keys: odd_keys(line) }
     }
 
     pub(crate) fn from_song_line(line: &Value) -> Args {
@@ -77,7 +92,12 @@ impl Args {
     pub(crate) fn tagged(line: &Value) -> Args {
         let args = line.get("args").and_then(Value::as_array).cloned().unwrap_or_default();
         let named = line.get("kwargs").and_then(Value::as_object).cloned().unwrap_or_default();
-        Args { positional: args, named, now: now(line) }
+        Args { positional: args, named, now: now(line), odd_keys: odd_keys(line) }
+    }
+
+    /// For what a model or the web has written as JSON, where every key is a text.
+    pub(crate) fn json_keys(&self) -> Result<&Self, NotAsked> {
+        if self.odd_keys { Err(NotAsked("a key that is no text".to_owned())) } else { Ok(self) }
     }
 
     /// The argument as the Rust type it has; `default` when the case omits it.

@@ -10,10 +10,12 @@
     clippy::match_wildcard_for_single_variants,
     reason = "translates JSON test cases into pure reckoning calls; no service state, IO or waits"
 )]
+mod access;
 mod agent_acts;
 mod args;
 mod atmosphere;
 mod booked;
+mod cards;
 mod charts;
 mod consent;
 mod cues;
@@ -22,18 +24,22 @@ mod figures;
 mod kept;
 mod lesson;
 mod lookup;
+mod model_choice;
+mod music;
 mod navigation;
 mod phrases;
 mod pil;
 mod premium_scout;
 mod prompts;
 mod py;
+mod rex_observer;
 mod roles;
 mod sing_along;
 mod song_concept;
 mod song_library;
 mod song_space;
 mod song_styles;
+mod speech;
 mod type_direction;
 mod weather;
 
@@ -53,6 +59,8 @@ fn answer(case: &Value) -> Answer {
         Some(("atmosphere", name)) => asked(atmosphere::call(name, &Args::from_line(case))),
         Some(("booked", name)) => asked(booked::call(name, &Args::from_line(case))),
         Some(("charts", name)) => asked(charts::call_line(name, case)),
+        Some(("access", name)) => asked(access::call(name, &Args::from_line(case))),
+        Some(("cards", name)) => asked(cards::call(name, &Args::from_line(case))),
         Some(("agent_acts", name)) => asked(agent_acts::call(name, &Args::from_line(case))),
         Some(("consent", name)) => consent::call(name, &Args::from_line(case)),
         Some(("cues", name)) => asked(cues::call(name, &Args::from_line(case))),
@@ -60,6 +68,10 @@ fn answer(case: &Value) -> Answer {
         Some(("figures", name)) => figures::call(name, &Args::tagged(case)),
         Some(("lookup", name)) => asked(lookup::call_line(name, case)),
         Some(("lesson", name)) => asked(lesson::call(name, case)),
+        Some(("model_choice", name)) => asked(model_choice::call(name, &Args::from_line(case))),
+        Some(("rex_observer", name)) => asked(rex_observer::call(name, &Args::from_line(case))),
+        Some(("speech", name)) => asked(speech::call(name, &Args::from_line(case))),
+        Some(("music", name)) => asked(music::call(name, &Args::from_line(case))),
         Some(("navigation", name)) => asked(navigation::call(name, &Args::from_line(case))),
         Some(("phrases", name)) => phrases::call(name, &Args::from_line(case)),
         Some(("prompts", name)) => asked(prompts::call_line(name, case)),

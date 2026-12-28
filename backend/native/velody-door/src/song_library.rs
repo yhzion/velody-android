@@ -271,7 +271,7 @@ pub(crate) fn call(name: &str, args: &Args) -> Asked {
     let title = || args.text(0, "title");
     let artist = || args.text(1, "artist");
     match name {
-        "_bare" => got(song::music::bare(&args.text(0, "text")?)?),
+        "_bare" => got(velody_logic::music::names::bare(&args.text(0, "text")?)?),
         "version" => got(song::version(&title()?)?),
         "_names" => got(song::names(&title()?, &artist()?)?),
         "alike" => got(song::alike(&title()?, &artist()?, &args.text(2, "other")?, &args.text(3, "by")?)?),

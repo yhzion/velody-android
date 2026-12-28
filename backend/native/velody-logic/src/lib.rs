@@ -5,9 +5,11 @@
     clippy::wildcard_enum_match_arm,
     reason = "pure reckoning over JSON, judged by its kept cases: what is no text or no number is one case, and an error has one kind for its caller"
 )]
+pub mod access;
 pub mod agent_acts;
 pub mod atmosphere;
 pub mod booked;
+pub mod cards;
 pub mod charts;
 pub mod consent;
 pub mod cues;
@@ -18,17 +20,21 @@ pub mod lesson;
 pub mod line;
 pub mod lookup;
 pub mod memory;
+pub mod model_choice;
+pub mod music;
 pub mod navigation;
 pub mod phrases;
 pub mod premium_scout;
 pub mod prompts;
 pub mod py;
+pub mod rex_observer;
 pub mod roles;
 pub mod sing_along;
 pub mod song_concept;
 pub mod song_library;
 pub mod song_space;
 pub mod song_styles;
+pub mod speech;
 #[cfg(feature = "line")]
 pub mod sys;
 pub mod type_direction;

@@ -15,7 +15,7 @@ use std::{collections::BTreeSet, sync::LazyLock};
 mod expr;
 mod money;
 mod sources;
-pub use expr::{Quantity, calculate, grounded};
+pub use expr::{Quantity, calculate, grounded, grouped};
 pub use money::{Amounts, Dimensions, Rates, adds_up, amounts, amounts_in, coin, count, rate};
 pub use sources::{LibraryModel, ModelEvent, Order, Page, Solid, made_of, named, page_queries, pages, said, solid, sources};
 

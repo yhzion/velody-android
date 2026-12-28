@@ -56,6 +56,12 @@ def scripts() -> str:
     return f"/// The first word of a letter's name, from here to the next entry. Asked for letters only.\n#[rustfmt::skip]\npub(super) const SCRIPTS: &[(u32, &str)] = &[\n{lines(parts, 6)}];\n"
 
 
+def kana() -> str:
+    """The last word of the names of U+3040 to U+30FF: the sound of the letter."""
+    parts = [f'"{unicodedata.name(chr(n), "").rpartition(" ")[2].lower()}"' for n in range(0x3040, 0x3100)]
+    return f"/// The last word of the name of each character from U+3040 to U+30FF: the sound of a kana.\n#[rustfmt::skip]\npub(super) const KANA: [&str; {len(parts)}] = [\n{lines(parts, 16)}];\n"
+
+
 def text() -> str:
     head = (
         f"//! What Python {sys.version_info.major}.{sys.version_info.minor} (Unicode {unicodedata.unidata_version}) says of a character.\n//! Made by `tools/native/chars.py`; not written by hand.\n\n"
@@ -73,6 +79,7 @@ def text() -> str:
             ranges("UPPER", "Only characters whose uppercase differs in this Python.", lambda c: c.upper() != c),
             folded(),
             scripts(),
+            kana(),
         ]
     )
 
