@@ -1,7 +1,8 @@
 //! Pruning and the sweep (design 9.4, 10): news goes after 24 hours, a told job no other
 //! `retry_of` names after 7 days, with its children and the gap in one transaction; the
 //! sweep removes ended work, lower revisions, expired asides, declined payloads and due
-//! strict text, following no link. A busy truncating checkpoint is retried next sweep.
+//! strict text, following no link, and gives the owner back the right to write where a job
+//! took it. A busy truncating checkpoint is retried next sweep.
 //! The maintenance thread checks the daily copy on the first pass and hourly, and runs
 //! the sweep one interval after start and every interval after that.
 
@@ -9,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -343,12 +344,64 @@ pub(crate) fn remove_tree(path: &Path) -> io::Result<()> {
 }
 
 fn remove_entry(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
-    if meta.is_dir() {
-        // Linux std uses descriptor-relative removal without following child links.
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
+    if !meta.is_dir() {
+        return fs::remove_file(path);
     }
+    // Linux std uses descriptor-relative removal without following child links.
+    match fs::remove_dir_all(path) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            open_up(path)?;
+            fs::remove_dir_all(path)
+        }
+        done => done,
+    }
+}
+
+/// `remove_tree` of an entry of a folder held open: a job may leave that one unwritable too.
+pub(crate) fn remove_child(parent: &Directory, name: &str) -> io::Result<()> {
+    let path = parent.path.join(name);
+    match remove_tree(&path) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            allow(&parent.file)?;
+            remove_tree(&path)
+        }
+        done => done,
+    }
+}
+
+/// Holds a folder through no link; unlike opening it, this needs no right on it.
+fn pin(path: &Path) -> io::Result<File> {
+    const O_PATH: i32 = 0o10_000_000; // Linux
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(O_PATH | O_DIRECTORY | crate::db::O_NOFOLLOW)
+        .open(path)
+}
+
+/// Gives the owner every right on a folder held by a descriptor, so no name is followed.
+fn allow(folder: &File) -> io::Result<()> {
+    let mode = folder.metadata()?.mode();
+    if mode & 0o700 == 0o700 {
+        return Ok(());
+    }
+    let path = format!("/proc/self/fd/{}", folder.as_raw_fd());
+    fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700))
+}
+
+/// `allow` for this folder and every folder below it, through no link.
+fn open_up(path: &Path) -> io::Result<()> {
+    let pinned = pin(path)?;
+    allow(&pinned)?;
+    let at = PathBuf::from(format!("/proc/self/fd/{}", pinned.as_raw_fd()));
+    // The names first: the listing's own descriptor is not held on the way down.
+    let mut below = Vec::new();
+    for entry in fs::read_dir(&at)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            below.push(entry.file_name());
+        }
+    }
+    below.iter().try_for_each(|name| open_up(&at.join(name)))
 }
 
 pub(crate) fn aside_stamp(name: &str) -> Option<u64> {
@@ -389,6 +442,35 @@ fn mark_lost(run: &Runner, ids: &[&str]) -> bool {
     }
 }
 
+/// 8.1: a reboot empties tmpfs. An untold strict result whose text is gone is stored as lost,
+/// not only shown so; false when that could not be done.
+pub(crate) fn record_gone_text(run: &Runner) -> bool {
+    let read = run.with_maintenance(|conn| {
+        let sql = "SELECT id FROM jobs WHERE state = 'succeeded' AND strict = 1
+                   AND result_state = 'strict' AND told_at IS NULL";
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    });
+    let ids = match read {
+        Ok(ids) => ids,
+        Err(Error::Refused("stopping") | Error::Degraded(_)) => return false,
+        Err(e) => {
+            error!("the start cannot look for lost strict results: {e}");
+            return false;
+        }
+    };
+    let gone = |id: &&str| {
+        let text = run.settings.runtime.join(id).join("result/result.txt");
+        fs::symlink_metadata(text).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    };
+    let lost: Vec<&str> = ids.iter().map(String::as_str).filter(gone).collect();
+    mark_lost(run, &lost)
+}
+
+// Linux, like db::O_NOFOLLOW.
+const O_DIRECTORY: i32 = 0o200_000;
+
 /// Pin a directory so traversing its children never reopens the ambient path.
 pub(crate) struct Directory {
     file: File,
@@ -397,13 +479,18 @@ pub(crate) struct Directory {
 
 impl Directory {
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        const O_DIRECTORY: i32 = 0o200_000; // Linux, like db::O_NOFOLLOW.
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(O_DIRECTORY | crate::db::O_NOFOLLOW | crate::db::O_NONBLOCK)
             .open(path)?;
         let path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
         Ok(Self { file, path })
+    }
+
+    /// `open` of a folder of the queue that is to be emptied, whatever rights a job left on it.
+    pub(crate) fn open_to_empty(path: &Path) -> io::Result<Self> {
+        allow(&pin(path)?)?;
+        Self::open(path)
     }
 
     pub(crate) fn file(&self) -> &File {
@@ -430,7 +517,12 @@ impl Listed {
     }
 
     fn open(&self, root: &Directory) -> io::Result<Directory> {
-        let dir = Directory::open(&root.path.join(&self.name))?;
+        let path = root.path.join(&self.name);
+        // The entry that was listed, before any change of its rights.
+        let pinned = pin(&path)?;
+        self.check(&pinned.metadata()?)?;
+        allow(&pinned)?;
+        let dir = Directory::open(&path)?;
         self.check(&dir.file.metadata()?)?;
         Ok(dir)
     }
@@ -658,12 +750,12 @@ fn sweep_listed(run: &Runner, folders: Folders) {
                     continue;
                 }
             };
-            if let Err(e) = remove_tree(&dir.path.join("payload")) {
+            if let Err(e) = remove_child(&dir, "payload") {
                 warn!("{name}: the strict payload stays: {e}");
             }
             if expired
                 && (marked || job.told_at.is_some() || job.result_state != "strict")
-                && let Err(e) = remove_tree(&dir.path.join("result"))
+                && let Err(e) = remove_child(&dir, "result")
             {
                 warn!("{name}: the strict result stays: {e}");
             }
@@ -714,7 +806,7 @@ fn sweep_listed(run: &Runner, folders: Folders) {
                 } else {
                     false
                 };
-                if remove && let Err(e) = remove_tree(&dir.path.join(child)) {
+                if remove && let Err(e) = remove_child(&dir, child) {
                     warn!("{name}/{child}: the old revision stays: {e}");
                 }
             }
@@ -1141,6 +1233,110 @@ mod guard_upkeep {
                 "prune commits at most 1000 expired news or 200 eligible jobs per writer batch"
             );
         }
+    }
+
+    #[test]
+    fn folders_a_job_made_unwritable_go_and_nothing_behind_a_link_changes() {
+        let (run, home) = test_runner("keep-unwritable");
+        let ended = test_job(&run, "ended", 0);
+        run.with(|conn| {
+            conn.execute(
+                "UPDATE jobs SET state='succeeded', strict=1, result_state='strict',
+                 ended_at=admitted_at, told_at=admitted_at",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let work = home.join("work").join(&ended);
+        let runtime = run.settings.runtime.join(&ended);
+        let sealed = home.join("work").join(format!("q-{}", "ef".repeat(16)));
+        let outside = home.join("outside");
+        for folder in [
+            &work.join("a1/ro"),
+            &runtime.join("result/ro"),
+            &sealed,
+            &outside,
+        ] {
+            fs::create_dir_all(folder).unwrap();
+            crate::sys::write_file(folder.join("text"), "made up").unwrap();
+        }
+        std::os::unix::fs::symlink(&outside, work.join("a1/ro/link")).unwrap();
+        let mode = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(&outside, 0o500);
+        mode(&work.join("a1/ro"), 0o500);
+        mode(&runtime.join("result/ro"), 0o500);
+        // The job's own folder on tmpfs, and one that cannot even be listed.
+        mode(&runtime, 0o500);
+        mode(&sealed, 0o000);
+        sweep(&run);
+        let left: Vec<_> = [work, runtime.join("result"), sealed]
+            .into_iter()
+            .filter(|path| path.exists())
+            .collect();
+        let outside_mode = fs::metadata(&outside).unwrap().mode() & 0o777;
+        mode(&outside, 0o700);
+        assert_eq!((left, outside_mode), (Vec::new(), 0o500));
+        assert!(outside.join("text").is_file());
+    }
+
+    #[test]
+    fn folders_that_may_not_be_read_are_emptied_too() {
+        let (run, home) = test_runner("keep-unreadable");
+        let mut jobs = Vec::new();
+        for (n, mode) in [0o300, 0o100, 0o000].into_iter().enumerate() {
+            let told = test_job(&run, &format!("told-{n}"), 0);
+            let live = test_job(&run, &format!("live-{n}"), 0);
+            run.with(|conn| {
+                conn.execute(
+                    "UPDATE jobs SET state='succeeded', strict=1, result_state='strict',
+                     ended_at=admitted_at, told_at=admitted_at WHERE id=?1",
+                    [&told],
+                )?;
+                conn.execute("UPDATE jobs SET revision=2 WHERE id=?1", [&live])?;
+                Ok(())
+            })
+            .unwrap();
+            let runtime = run.settings.runtime.join(told);
+            let work = home.join("work").join(live);
+            let result = runtime.join("result/result.txt");
+            let script = work.join("script-1.json");
+            fs::create_dir_all(runtime.join("result")).unwrap();
+            fs::create_dir_all(&work).unwrap();
+            for (folder, file) in [(&runtime, &result), (&work, &script)] {
+                crate::sys::write_file(file, "made up").unwrap();
+                fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+            }
+            jobs.push((mode, [(runtime, result), (work, script)]));
+        }
+        sweep(&run);
+        let mut left = Vec::new();
+        for (mode, both) in jobs {
+            for (folder, file) in both {
+                // What may not be searched hides its files from the question too.
+                fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+                if file.exists() {
+                    left.push((mode, file));
+                }
+            }
+        }
+        assert_eq!(left, []);
+    }
+
+    #[test]
+    fn a_link_where_a_folder_stood_gives_no_rights_behind_it() {
+        let home = crate::helpers::test_folder("keep-open-link");
+        let outside = home.join("outside");
+        let link = home.join("swapped");
+        fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o500)).unwrap();
+        let opened = open_up(&link).is_ok();
+        let mode = fs::metadata(&outside).unwrap().mode() & 0o777;
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!((opened, mode), (false, 0o500));
     }
 
     #[test]

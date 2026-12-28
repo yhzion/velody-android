@@ -189,7 +189,7 @@ impl Body for Song {
 }
 
 // One blocking thread owns the file from open through close, since any of those operations can wait.
-// It stays with the song through playback pauses, waiting for channel space instead of reading ahead.
+// It stays with the song through playback pauses, one chunk ahead of the channel while it waits for space.
 // Dropping the response wakes a blocked send; a stuck syscall keeps its slot until it returns.
 fn stream(mut file: Take<File>, send: mpsc::Sender<Chunk>) {
     while file.limit() > 0 && !send.is_closed() {

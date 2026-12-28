@@ -6,11 +6,14 @@ mod media;
 
 use std::fs::File;
 use std::io::{self, Write};
+use std::mem::ManuallyDrop;
 use std::os::fd::AsFd;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::ExitCode;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio::runtime::Runtime;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
@@ -20,17 +23,40 @@ use velody_logic::sys;
 type Log = mpsc::SyncSender<(bool, String)>;
 
 fn main() -> ExitCode {
-    let Ok((log, _logger)) = logger() else { return ExitCode::FAILURE };
+    let (log, written) = match logger() {
+        Ok(made) => made,
+        Err(error) => {
+            sys::report(format_args!("velody-bridge: no logger thread: {error}"));
+            return ExitCode::FAILURE;
+        }
+    };
     let panics = log.clone();
     std::panic::set_hook(Box::new(move |panic| log_line(&panics, true, panic.to_string())));
-    let Ok(runtime) = tokio::runtime::Runtime::new() else { return ExitCode::FAILURE };
-    let code = runtime.block_on(run(&log));
-    if let Err(error) = &code {
-        log_line(&log, true, error.to_string());
+    // Every way out ends below, so that why is in the journal.
+    let code = match catch_unwind(AssertUnwindSafe(|| serve(&log))) {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(error)) => {
+            log_line(&log, true, error.to_string());
+            ExitCode::FAILURE
+        }
+        // The hook has said why; 101 is the code of a panic.
+        Err(_) => ExitCode::from(101),
+    };
+    // With no sender left the logger writes what it holds and ends.
+    drop(std::panic::take_hook());
+    drop(log);
+    // A full pipe holds the logger, never the end.
+    match written.recv_timeout(Duration::from_millis(200)) {
+        Ok(()) | Err(_) => {}
     }
-    // A kernel I/O call that never returns must not hold up process exit.
-    runtime.shutdown_background();
-    if code.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    code
+}
+
+fn serve(log: &Log) -> io::Result<()> {
+    let runtime = Runtime::new().map_err(|error| io::Error::other(format!("velody-bridge: no runtime: {error}")))?;
+    // Never dropped: a kernel I/O call that never returns must not hold up process exit.
+    let runtime = ManuallyDrop::new(runtime);
+    runtime.block_on(run(log))
 }
 
 async fn run(log: &Log) -> io::Result<()> {
@@ -59,19 +85,22 @@ fn log_line(log: &Log, error: bool, line: String) {
     drop(log.try_send((error, line)));
 }
 
-fn logger() -> io::Result<(Log, std::thread::JoinHandle<()>)> {
+/// The second value hears the logger end.
+fn logger() -> io::Result<(Log, mpsc::Receiver<()>)> {
     let (send, recv) = mpsc::sync_channel::<(bool, String)>(8);
+    let (ended, written) = mpsc::sync_channel::<()>(0);
     // Use owned descriptors, not the stdio locks (including stdout's lock at process exit).
     let file = |fd: std::os::fd::BorrowedFd<'_>| fd.try_clone_to_owned().ok().map(File::from);
     let (mut out, mut err) = (file(io::stdout().as_fd()), file(io::stderr().as_fd()));
-    let handle = sys::thread_named("logger", move || {
+    sys::thread_named("logger", move || {
+        let _ended = ended;
         while let Ok((error, line)) = recv.recv() {
             if let Some(dest) = if error { &mut err } else { &mut out } {
                 drop(writeln!(dest, "{line}"));
             }
         }
     })?;
-    Ok((send, handle))
+    Ok((send, written))
 }
 
 // No queue of disk jobs: the slot belongs to the syscall, even if its caller goes away.

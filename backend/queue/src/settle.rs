@@ -22,7 +22,7 @@ use crate::store::reads::{self, Unsettled};
 use crate::store::rules::valid_proposal;
 use crate::store::table::{Exit, JsonText, Proposed, Receipt, ReceiptState, Report, Source};
 use crate::store::{self, Event, State};
-use crate::{degraded, helpers};
+use crate::{degraded, helpers, keep};
 
 const CGROUPS: &str = "/sys/fs/cgroup";
 /// No record of ours comes near this; a longer one says nothing.
@@ -635,6 +635,16 @@ fn tmp_folders(runtime: &Path) -> Vec<(String, i64, PathBuf)> {
     found
 }
 
+/// Removes an `a<n>` that was listed, from its job folder held as it is now: through no link,
+/// and also when the job took the right to write there.
+fn remove_tmp(folder: &Path) -> io::Result<()> {
+    let name = folder.file_name().and_then(|name| name.to_str());
+    let (Some(job), Some(name)) = (folder.parent(), name) else {
+        return Ok(());
+    };
+    keep::remove_child(&keep::Directory::open_to_empty(job)?, name)
+}
+
 /// Crash entry 71: the strict `tmp/` of a settled attempt goes, whoever committed it, at
 /// the pass that sees it. An attempt that may still run keeps its own.
 pub(crate) async fn sweep_tmp(run: &Arc<Runner>) {
@@ -652,7 +662,7 @@ pub(crate) async fn sweep_tmp(run: &Arc<Runner>) {
             if run.stopping() || run.degraded() {
                 return;
             }
-            if let Err(e) = fs::remove_dir_all(folder) {
+            if let Err(e) = remove_tmp(&folder) {
                 warn!("{job} a{n}: its tmp folder stays: {e}");
             }
         }
@@ -1123,6 +1133,25 @@ mod tests {
     fn records_beside_the_fence_say_nothing() {
         let records = ran(exit("success", "exited", "0"));
         assert_eq!(told(classify(WORK, true, records)).0, "never_ran");
+    }
+
+    #[test]
+    fn a_strict_tmp_goes_from_an_unwritable_job_folder_and_never_through_a_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = crate::helpers::test_folder("strict-tmp");
+        let (job, outside) = (home.join("job"), home.join("outside"));
+        for folder in [&job, &outside] {
+            fs::create_dir_all(folder.join("a1/tmp")).unwrap();
+            crate::sys::write_file(folder.join("a1/tmp/text"), "made up").unwrap();
+        }
+        fs::set_permissions(&job, fs::Permissions::from_mode(0o500)).unwrap();
+        let removed = remove_tmp(&job.join("a1")).map_err(|error| error.kind());
+        assert_eq!((removed, job.join("a1").exists()), (Ok(()), false));
+        // The job folder was listed, and is a link by the time of the removal.
+        fs::remove_dir(&job).unwrap();
+        std::os::unix::fs::symlink(&outside, &job).unwrap();
+        assert!(remove_tmp(&job.join("a1")).is_err());
+        assert!(outside.join("a1/tmp/text").is_file());
     }
 
     #[test]

@@ -140,7 +140,7 @@ pub(crate) fn full(body: &[u8]) -> Answer {
     Full::new(Bytes::copy_from_slice(body)).map_err(|never| match never {}).boxed()
 }
 
-/// The status, the type of the body, the line closed.
+/// The status and the type of the body; `line` closes the line after it.
 pub(crate) fn head(code: StatusCode, kind: &'static str, body: Answer) -> io::Result<Response<Answer>> {
     Response::builder().status(code).header(CONTENT_TYPE, kind).body(body).map_err(io::Error::other)
 }

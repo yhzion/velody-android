@@ -2840,7 +2840,8 @@ def the_contract_fits_the_live_answers():
     contract_examples("queue-worker", "order", {"order"})
     contract_examples("queue-worker", "records", {"exit", "failure", "proposal", "receipt", "result", "result-strict"})
     d = Door(b)
-    jid = admit(d, "a")
+    # the example of get-job-200 is a job whose order says when he asked (#335)
+    jid = admit(d, "a", request=order("a")["request"] | {"asked": 1798340400})
     awaiting = [build(d, "awaiting", f"w{i}") for i in range(2)]
     failed = build(d, "failed", "f")
     uncertain = build(d, "uncertain", "u")

@@ -965,7 +965,7 @@ Enqueue: section 1. Retry: 6.4. Approve and resolve: 7. Told: 9.4. Repeat cancel
 - **Told.** Require a terminal job (409 `not_terminal`), the matching state and, if supplied, that job’s completed episode and order number (409 `contradiction` on mismatch). An episode id or order number of another shape is 422 `invalid`. If already told, 200 `already:true`, no write, also when an episode is named only now; an older job’s `told` never replaces a newer adopted episode. Otherwise set `told_at`, flag its news and adopt the optional episode in one transaction. The gateway names an episode only if it is still its durable saved one; serialize until acknowledgement or close and reconcile before continuing. `replaced` is the unspoken exception in 1. Untold outcomes survive cursor expiry.
 - **Prune.** News goes after 24 h. Prune a job after 7 days ended, only if told and no other `retry_of` names it; delete news, effects, attempts and order keys before the job, with foreign keys on. `replaced_by` may name a pruned job. In each deletion transaction advance `gap_seq` to the max of its prior value and deleted sequences.
 
-The five-minute sweep repeats every due file deletion, regardless of which post-commit action ran.
+The five-minute sweep repeats every due file deletion, regardless of which post-commit action ran. Where a job took the right to write (or read) from a folder, the sweep gives it back to the owner before removing it, following no link. At its start the service stores `result_state=lost` for an untold strict result whose text is gone (a reboot).
 
 | What | Goes |
 |---|---|

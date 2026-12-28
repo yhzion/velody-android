@@ -120,6 +120,8 @@ pub struct Runner {
     /// it opens and ends with `: bye` when it has changed, also when the database came
     /// back before the reader looked.
     pub(crate) degrades: AtomicU64,
+    /// The strict results whose text a reboot took have been stored as lost since the start.
+    text_checked: AtomicBool,
     warn_no_workers: LazyLock<()>,
     /// The dispatches this process has taken up; true while the task runs. Such a number is
     /// not fenced, and it is never taken up twice.
@@ -179,6 +181,7 @@ impl Runner {
             stopping,
             snapshot_taken: AtomicBool::new(false),
             degrades: AtomicU64::new(0),
+            text_checked: AtomicBool::new(false),
             warn_no_workers: LazyLock::new(|| {
                 warn!("no worker folder configured; queued jobs will not be launched");
             }),
@@ -610,6 +613,11 @@ async fn pass(run: Arc<Runner>) {
     let shown = settle::settle(&run, &items).await;
     stop::carry_out(&run, &items, &shown).await;
     settle::sweep_tmp(&run).await;
+    // 8.1: after the settle, so that what the start itself ended is seen too.
+    if !run.text_checked.load(Ordering::Relaxed) {
+        let done = crate::keep::record_gone_text(&run);
+        run.text_checked.store(done, Ordering::Relaxed);
+    }
     // 4.5 step 6: what is due comes before the choice of the next start, and after the
     // settle: a number that never ran is due at once and keeps its place (6.2).
     raise_due(&run);
@@ -1027,6 +1035,33 @@ mod tests {
         assert_eq!(job["job"]["attempts"], serde_json::json!([]));
         assert_eq!(state(&run, &due), "expired");
         assert!(run.with(|conn| reads::taken(conn)).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_start_stores_a_strict_result_whose_text_is_gone_as_lost() {
+        let (run, _home) = runner_for_test("gone-text", false);
+        let gone = test_job(&run, "gone", 0);
+        let kept = test_job(&run, "kept", 1);
+        run.with(|conn| {
+            conn.execute(
+                "UPDATE jobs SET state='succeeded', strict=1, result_state='strict',
+                 ended_at=admitted_at",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let result = run.settings.runtime.join(&kept).join("result");
+        fs::create_dir_all(&result).unwrap();
+        crate::sys::write_file(result.join("result.txt"), "made up").unwrap();
+        pass(Arc::clone(&run)).await;
+        let stored = |id: &str| {
+            run.with(|conn| store::get(conn, id)).unwrap()["job"]["result_state"].clone()
+        };
+        assert_eq!(
+            (stored(&gone), stored(&kept)),
+            ("lost".into(), "strict".into())
+        );
     }
 
     #[tokio::test]
