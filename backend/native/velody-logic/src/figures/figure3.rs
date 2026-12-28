@@ -14,6 +14,8 @@
     reason = "pure reckoning over figure coordinates and canvas indices; bounds come from the parsed figure and the byte-for-byte parity tests"
 )]
 
+use crate::py::text;
+
 use super::figure::{Bind, Figure};
 use super::fmt;
 use super::shapes::*;
@@ -888,29 +890,45 @@ fn extent_of(s: &Shape) -> Vec<Pt> {
     extent(&(*s.get()).clone())
 }
 
+/// Python's `re.fullmatch(r"[\d,]*\d(?:\.\d+)?", t)`.
 fn is_number_text(t: &str) -> bool {
-    // Python re.fullmatch(r"[\d,]*\d(?:\.\d+)?", t) with Unicode \d.
-    let chars: Vec<char> = t.chars().collect();
-    let mut i = 0;
-    let mut saw_digit = false;
-    while i < chars.len() && (chars[i].is_numeric() || chars[i] == ',') {
-        if chars[i].is_numeric() {
-            saw_digit = true;
+    let digit = |c: char| text::decimal_digit(c).is_some();
+    let (whole, part) = t.split_once('.').map_or((t, None), |(whole, part)| (whole, Some(part)));
+    whole.ends_with(digit) && whole.chars().all(|c| c == ',' || digit(c)) && part.is_none_or(text::isdecimal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_number_text;
+
+    #[test]
+    fn number_text_matches_python_decimal_pattern() {
+        let cases = [
+            ("7", true),
+            ("3.5", true),
+            ("12,000.5", true),
+            (",5", true),
+            ("\u{0663}", true),
+            ("1,\u{0663}", true),
+            ("", false),
+            (",", false),
+            ("1,", false),
+            ("1.", false),
+            (".5", false),
+            ("\u{00b2}", false),
+            ("1\u{00b2}", false),
+            ("\u{00bd}", false),
+            ("\u{216b}", false),
+            ("1.\u{00b2}", false),
+            ("1.5.2", false),
+        ];
+        let mut wrong = Vec::new();
+        for (text, expected) in cases {
+            let actual = is_number_text(text);
+            if actual != expected {
+                wrong.push(format!("{text:?}: {actual}, expected {expected}"));
+            }
         }
-        i += 1;
+        assert_eq!(wrong, Vec::<String>::new(), "number text must match Python's decimal pattern");
     }
-    if !saw_digit || i == 0 || !chars[i - 1].is_numeric() {
-        return false;
-    }
-    if i == chars.len() {
-        return true;
-    }
-    if chars[i] == '.' && i + 1 < chars.len() && chars[i + 1].is_numeric() {
-        let mut j = i + 1;
-        while j < chars.len() && chars[j].is_numeric() {
-            j += 1;
-        }
-        return j == chars.len();
-    }
-    false
 }

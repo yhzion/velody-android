@@ -43,6 +43,8 @@ disallowed-methods = [
   { path = "std::thread::sleep", reason = "a blocking sleep on a worker held up the service; use sys::sleep (or tokio::time::sleep)", replacement = "sys::sleep" },
   # Process::exit skips cleanup and its code is easy to get wrong; one sys::exit does it.
   { path = "std::process::exit", reason = "process::exit skips cleanup and returns an easy-to-miss code; use sys::exit", replacement = "sys::exit" },
+  # `is_numeric` also takes ½, ² and Ⅻ; a spoken line was judged differently from Python's isdigit and \d.
+  { path = "char::is_numeric", reason = "it takes more than Python's isdigit and \\d; use py::text::is_digit or decimal_digit", replacement = "py::text::is_digit" },
 ]
 
 disallowed-types = [
