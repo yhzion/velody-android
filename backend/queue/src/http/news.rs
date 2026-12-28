@@ -305,6 +305,43 @@ mod guard_streams {
         );
     }
 
+    /// A scheduler that wakes the readers without a pause does not silence them (9.4): each
+    /// still beats, and gives its place back when its socket goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_storm_of_wakes_starves_no_beat() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (app, _home) = app("news-storm");
+        let mut bodies: Vec<Body> = (0..MAX_STREAMS)
+            .map(|_| get(&app, Some("after=0")).ok().unwrap().into_body())
+            .collect();
+        let calm = Arc::new(AtomicBool::new(false));
+        let storm = crate::sys::thread("test-storm", {
+            let (runner, calm) = (Arc::clone(&app.runner), Arc::clone(&calm));
+            move || {
+                while !calm.load(Ordering::Relaxed) {
+                    runner.wake();
+                }
+            }
+        })
+        .unwrap();
+        let by = Instant::now() + Duration::from_millis(4200);
+        let mut silent = Vec::new();
+        for (reader, body) in bodies.iter_mut().enumerate() {
+            let frame = timeout_at(by, next(body)).await.ok().flatten();
+            if frame.as_deref() != Some(BEAT_FRAME) {
+                silent.push(reader);
+            }
+        }
+        calm.store(true, Ordering::Relaxed);
+        storm.join().unwrap();
+        assert_eq!(
+            silent,
+            Vec::<usize>::new(),
+            "every reader beats while the wakes do not stop"
+        );
+    }
+
     /// A stream opened under one era ends with `: bye` when the database was degraded and
     /// came back before the reader looked, also when it never saw the database degraded
     /// (4.6).

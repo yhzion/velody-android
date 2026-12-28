@@ -861,13 +861,16 @@ fn user_retry(f: &Facts, others: &mut Others, now: Now) -> Result<Retried, &'sta
     Ok(Retried::New(Box::new(retry)))
 }
 
-/// A proposal is numbered from 1, with a SHA-256 and a named receiver for each (7).
+/// The receivers an effect may name (section 7): a proposal for any other is refused before he is asked.
+const RECEIVERS: [&str; 1] = ["file_task"];
+
+/// A proposal is numbered from 1, with a SHA-256 and a configured receiver for each (7).
 pub(crate) fn valid_proposal(rows: &[Proposed]) -> bool {
     let hash = |h: &str| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit());
     !rows.is_empty()
-        && (1..)
-            .zip(rows)
-            .all(|(n, e)| e.n == n && hash(&e.payload_hash) && !e.receiver.trim().is_empty())
+        && (1..).zip(rows).all(|(n, e)| {
+            e.n == n && hash(&e.payload_hash) && RECEIVERS.contains(&e.receiver.as_str())
+        })
 }
 
 /// The settle commit of 4.5 step 4(e): the guards, the attempt's outcome and records, the
@@ -1064,21 +1067,22 @@ mod guard_proposals {
             ("empty", vec![], false),
             (
                 "valid",
-                vec![row(1, "file_task", &hash), row(2, "other", &hash)],
+                vec![row(1, "file_task", &hash), row(2, "file_task", &hash)],
                 true,
             ),
             (
                 "gap",
-                vec![row(1, "file_task", &hash), row(3, "other", &hash)],
+                vec![row(1, "file_task", &hash), row(3, "file_task", &hash)],
                 false,
             ),
             (
                 "duplicate",
-                vec![row(1, "file_task", &hash), row(1, "other", &hash)],
+                vec![row(1, "file_task", &hash), row(1, "file_task", &hash)],
                 false,
             ),
             ("no receiver", vec![row(1, "", &hash)], false),
             ("blank receiver", vec![row(1, " \t", &hash)], false),
+            ("unconfigured receiver", vec![row(1, "other", &hash)], false),
             ("short hash", vec![row(1, "file_task", &short)], false),
             ("non-hex hash", vec![row(1, "file_task", &malformed)], false),
         ] {
@@ -1089,7 +1093,7 @@ mod guard_proposals {
         assert_eq!(
             wrong,
             Vec::<&str>::new(),
-            "each proposed effect needs its number, a receiver name and a hex payload hash"
+            "each proposed effect needs its number, a configured receiver and a hex payload hash"
         );
     }
 }

@@ -52,6 +52,8 @@ pub enum Unwell {
 
 /// How long health waits for a writer before it answers from its last reading.
 const HEALTH_WAIT: Duration = Duration::from_millis(200);
+/// Total stop budget (9.6), with margin before the service's 10 s limit.
+pub const SHUTDOWN_BOUND: Duration = Duration::from_millis(9500);
 /// How long the end waits for the upkeep thread (9.6); a hanging disk never holds it longer.
 const UPKEEP_BOUND: Duration = Duration::from_secs(1);
 
@@ -130,12 +132,12 @@ pub struct Runner {
     /// The upkeep thread and the channel that says it has ended.
     upkeep: Mutex<Option<(std::thread::JoinHandle<()>, Receiver<()>)>>,
     passes: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// The daily copy being made, if any: the interrupt handle of its own connection, so
-    /// `close` cuts it short. Set and cleared by the upkeep thread under this lock.
+    /// The daily copy's own connection, so stopping cuts it short. Set and cleared by
+    /// the upkeep thread under this lock.
     copy: Mutex<Option<InterruptHandle>>,
     /// Health's last reading of the file (9.2 operation 11), renewed under the database
-    /// lock after every committed change and at every degrading; health answers from it
-    /// while a write holds the database.
+    /// lock after every committed change, degradation and recovery; health answers from
+    /// it while a write holds the database.
     vital: Mutex<Result<Well, Unwell>>,
 }
 
@@ -239,24 +241,35 @@ impl Runner {
         self.flights().get(&(job.to_owned(), n)).copied()
     }
 
-    /// No write begins after this; one that is open ends first (9.6). The copy being made is
-    /// cut, and the upkeep thread is joined within `UPKEEP_BOUND`, after it removed its
-    /// `.part`: a hanging disk never holds up the end. A published copy is never removed.
-    pub fn close(&self) {
+    /// Stop admitting writes and interrupt the daily copy before draining connections.
+    pub fn begin_stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
+        self.cut_copy();
         self.wake();
         if let Some(watcher) = self.watcher.get() {
             watcher.unpark();
         }
-        self.cut_copy();
+    }
+
+    /// Stop without a connection drain, for callers that have no HTTP door.
+    pub fn close(&self) {
+        let now = Instant::now();
+        self.close_by(now.checked_add(SHUTDOWN_BOUND).unwrap_or(now));
+    }
+
+    /// Let an open transaction end and upkeep remove its part, but never wait past the
+    /// common deadline. SQLite will roll back an unfinished transaction on restart.
+    pub fn close_by(&self, deadline: Instant) {
+        self.begin_stop();
         let upkeep = self
             .upkeep
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        drop(self.database());
+        drop(self.database_until(deadline));
         if let Some((thread, ended)) = upkeep {
-            Self::join_within(thread, ended, UPKEEP_BOUND);
+            let left = deadline.saturating_duration_since(Instant::now());
+            Self::join_within(thread, ended, left.min(UPKEEP_BOUND));
         }
     }
 
@@ -271,7 +284,7 @@ impl Runner {
         }
     }
 
-    /// The daily copy being made, for `close` to cut; `None` once it is over.
+    /// The daily copy being made, for shutdown to cut; `None` once it is over.
     pub(crate) fn copying(&self, copy: Option<InterruptHandle>) {
         *self.copy.lock().unwrap_or_else(PoisonError::into_inner) = copy;
     }
@@ -289,43 +302,53 @@ impl Runner {
 
     /// What health says (9.2 operation 11). Stopping is said at once. A database that is
     /// free within `HEALTH_WAIT` is read as it stands and the reading is kept; one that a
-    /// write still holds answers from the kept reading, which every committed change and
-    /// every degrading renewed under the lock: never older than the last commit, and never
-    /// well while degraded.
+    /// write still holds answers from the kept reading, renewed under the lock after
+    /// committed changes and at every degradation and recovery.
     pub fn health(&self) -> Result<Well, Unwell> {
+        self.health_after_read(HEALTH_WAIT, || {})
+    }
+
+    fn health_after_read(&self, wait: Duration, after_read: impl FnOnce()) -> Result<Well, Unwell> {
         if self.stopping() {
             return Err(Unwell::Stopping);
         }
-        let read = self.database_within(HEALTH_WAIT).map(|mut db| {
-            self.using(&mut db, |conn| reads::counters(conn))
+        if let Some(mut db) = self.database_within(wait) {
+            let answer = self
+                .using(&mut db, |conn| reads::counters(conn))
                 .map(Well::of)
-                .map_err(|e| Unwell::of(&e))
-        });
-        let mut vital = self.vital.lock().unwrap_or_else(PoisonError::into_inner);
-        let answer = match read {
-            Some(answer) => {
-                *vital = answer;
-                answer
-            }
-            None => *vital,
-        };
-        drop(vital);
-        answer
+                .map_err(|e| Unwell::of(&e));
+            after_read();
+            self.keep_reading(answer);
+            drop(db);
+            answer
+        } else {
+            *self.vital.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+    }
+
+    /// Publish only under the database lock: a later health, write or degradation wins.
+    fn keep_reading(&self, answer: Result<Well, Unwell>) {
+        *self.vital.lock().unwrap_or_else(PoisonError::into_inner) = answer;
     }
 
     /// The database if a writer frees it within `bound`, else `None`.
     fn database_within(&self, bound: Duration) -> Option<MutexGuard<'_, Database>> {
-        let until = Instant::now()
-            .checked_add(bound)
-            .unwrap_or_else(Instant::now);
+        let now = Instant::now();
+        self.database_until(now.checked_add(bound).unwrap_or(now))
+    }
+
+    fn database_until(&self, until: Instant) -> Option<MutexGuard<'_, Database>> {
         loop {
             match self.db.try_lock() {
                 Ok(db) => return Some(db),
                 Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
-                Err(TryLockError::WouldBlock) if Instant::now() < until => {
-                    crate::sys::sleep(Duration::from_millis(1));
+                Err(TryLockError::WouldBlock) => {
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return None;
+                    }
+                    crate::sys::sleep(left.min(Duration::from_millis(1)));
                 }
-                Err(TryLockError::WouldBlock) => return None,
             }
         }
     }
@@ -377,7 +400,7 @@ impl Runner {
 
     fn give_up(&self, db: &mut Database, reason: DegradedReason, cause: &str) {
         if db.degrade(reason, cause) {
-            *self.vital.lock().unwrap_or_else(PoisonError::into_inner) = reading(db);
+            self.keep_reading(reading(db));
             self.snapshot_taken.store(false, Ordering::Relaxed);
             self.degrades.fetch_add(1, Ordering::Relaxed);
             warn!("degraded ({}): {cause}", reason.as_str());
@@ -441,7 +464,7 @@ impl Runner {
     /// by a later write, shows the last committed change and nothing older.
     fn refreshed(&self, db: &Database, before: u64) {
         if changes(db) != before {
-            *self.vital.lock().unwrap_or_else(PoisonError::into_inner) = reading(db);
+            self.keep_reading(reading(db));
         }
     }
 
@@ -515,14 +538,17 @@ pub fn serve(run: Arc<Runner>) {
             Ok(())
         }
     };
-    match degraded::watch(
+    let recovering = Arc::clone(&run);
+    match degraded::watch_with(
         Arc::clone(&run.db),
         run.db_path.clone(),
         run.backups_dir.clone(),
         run.settings.runtime.clone(),
         run.settings.times.disk_recheck,
         Arc::clone(&run.stopping),
-        back,
+        (back, move |db: &Database| {
+            recovering.keep_reading(reading(db))
+        }),
     ) {
         Ok(watcher) => {
             // `serve` is called once for a runner.
@@ -783,6 +809,97 @@ pub(crate) fn test_job(run: &Runner, key: &str, gpu: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_expired_stop_deadline_does_not_wait_for_upkeep() {
+        let (run, _home) = test_runner("stop-deadline");
+        let (finish, finishing) = mpsc::sync_channel::<()>(0);
+        let (done, ended) = mpsc::sync_channel::<()>(0);
+        let worker = crate::sys::thread("held-upkeep", move || {
+            finishing.recv().unwrap();
+            drop(done);
+        })
+        .unwrap();
+        *run.upkeep.lock().unwrap() = Some((worker, ended));
+        let now = Instant::now();
+        run.close_by(now);
+        let waited = now.elapsed();
+        finish.send(()).unwrap();
+        assert!(
+            waited < Duration::from_millis(500),
+            "an expired deadline must not start a new upkeep wait: {waited:?}"
+        );
+    }
+
+    #[test]
+    fn health_keeps_the_reading_before_releasing_the_database() {
+        let (run, _home) = test_runner("health-order");
+        // Give health something new to publish without going through the writes that
+        // already refresh it. A second caller forced to use the cache must see it.
+        let mut db = run.database();
+        db.ready()
+            .unwrap()
+            .execute(
+                "INSERT INTO sqlite_sequence (name, seq) VALUES ('news', 5)",
+                [],
+            )
+            .unwrap();
+        drop(db);
+        let answer = run.health_after_read(Duration::ZERO, || {
+            assert!(matches!(run.db.try_lock(), Err(TryLockError::WouldBlock)));
+        });
+        let db = run.database();
+        assert_eq!(
+            answer,
+            Ok(Well {
+                latest_seq: 5,
+                unfinished: 0
+            })
+        );
+        assert_eq!(
+            run.health_after_read(Duration::ZERO, || panic!("the database is held")),
+            answer
+        );
+        drop(db);
+    }
+
+    #[test]
+    fn the_watcher_renews_health_before_the_first_write_after_recovery() {
+        let (run, _home) = test_runner("health-recovery");
+        drop(test_job(&run, "recover", 0));
+        let before = run.health();
+        run.degrade(DegradedReason::DiskFull, "fixture");
+        let (published, observed) = mpsc::sync_channel(1);
+        let recovering = Arc::clone(&run);
+        let watcher = degraded::watch_with(
+            Arc::clone(&run.db),
+            run.db_path.clone(),
+            run.backups_dir.clone(),
+            run.settings.runtime.clone(),
+            Duration::ZERO,
+            Arc::clone(&run.stopping),
+            (
+                || Ok(()),
+                move |db: &Database| {
+                    recovering.keep_reading(reading(db));
+                    if matches!(db, Database::Ready(_)) {
+                        published.try_send(()).unwrap();
+                    }
+                },
+            ),
+        )
+        .unwrap();
+        let ready = observed.recv_timeout(Duration::from_secs(3));
+        let db = run.database();
+        let cached = run.health_after_read(Duration::ZERO, || panic!("the database is held"));
+        drop(db);
+        run.stopping.store(true, Ordering::SeqCst);
+        watcher.thread().unpark();
+        watcher.join().unwrap();
+        ready.unwrap();
+        assert!(before.is_ok());
+        assert_eq!(cached, before);
+    }
 
     fn state(run: &Runner, job: &str) -> serde_json::Value {
         run.with(|conn| store::get(conn, job)).unwrap()["job"]["state"].clone()

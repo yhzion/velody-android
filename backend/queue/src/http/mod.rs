@@ -18,7 +18,7 @@ use crate::sched::Unwell;
 use crate::server::AppState;
 use crate::store::{self, reads};
 
-const MAX_COUNTER: i64 = (1 << 53) - 1;
+pub(crate) const MAX_COUNTER: i64 = (1 << 53) - 1;
 const NOT_FOUND: Failure = Failure::new(404, "not_found", "no such job or operation");
 const STOPPING: Failure = Failure::new(503, "stopping", "service is stopping");
 const BUSY: Failure = Failure::new(503, "busy", "service is busy");

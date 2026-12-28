@@ -451,9 +451,16 @@ async fn only_the_origin_form_reaches_the_router() {
         ("own authority", local.as_str(), BAD_TOKEN),
     ]
     .into_iter()
+    .map(|(label, target, expected)| (label, target, target, expected))
+    .chain([(
+        "foreign authority signed as its path",
+        "http://other.invalid/v1/health",
+        HEALTH,
+        BAD_TOKEN,
+    )])
     .enumerate()
-    .map(|(n, (label, target, expected))| {
-        let request = format!("{}{CLOSE}", door.head(target, &time, n));
+    .map(|(n, (label, sent, signed, expected))| {
+        let request = format!("{}{CLOSE}", door.head_as(sent, signed, &time, n));
         Case::new(label, request, expected)
     })
     .collect();
@@ -494,7 +501,16 @@ async fn every_credential_failure_has_the_same_refusal() {
     let signed = door.head(HEALTH, &now.to_string(), 0);
     let (unsigned, _) = signed.split_once("Authorization:").unwrap();
     let forged = door.head_as(HEALTH, "/v1/healtx", &now.to_string(), 1);
+    // A forged signature learns nothing about the clock either when its body is malformed.
+    let malformed = |label, time: i64, number| {
+        let head = door.head_as(HEALTH, "/v1/healtx", &time.to_string(), number);
+        let request = format!("{head}Transfer-Encoding: chunked\r\n{CLOSE}zz\r\n");
+        Case::new(label, request, (400, "bad_request"))
+    };
     let cases = vec![
+        malformed("bad body in the window", now, 5),
+        malformed("bad body past the window", now.saturating_sub(120), 6),
+        malformed("bad body ahead of the window", now.saturating_add(120), 7),
         Case::new("unsigned", format!("{unsigned}{CLOSE}"), BAD_TOKEN),
         Case::new("wrong signature", format!("{forged}{CLOSE}"), BAD_TOKEN),
         Case::new(

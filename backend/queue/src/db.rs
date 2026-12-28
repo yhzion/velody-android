@@ -309,7 +309,18 @@ fn open_inner(
     let len = files.len;
     if len == 0 {
         // SQLite can discard these files when there is no main database to recover.
-        if let Some(sidecar) = files.recovery_sidecar {
+        // If the main name is absent, creating it ourselves would turn a lost file into
+        // SQLite's zero-page case and discard a journal whose origin is not established.
+        let sidecar = if files.wal {
+            Some("-wal")
+        } else if files.journal
+            && (!files.present || !initial_journal(&beside(db_path, "-journal"))?)
+        {
+            Some("-journal")
+        } else {
+            None
+        };
+        if let Some(sidecar) = sidecar {
             return Err(DbError::Corrupt(format!(
                 "{db_path:?} is missing or empty with a nonempty {sidecar} sidecar"
             )));
@@ -557,9 +568,33 @@ fn storage_entry(
     }
 }
 
+/// SQLite discards the rollback journal of a first transaction on a zero-page file.
+/// Inspect only the original page count, without changing the journal or its mode.
+fn initial_journal(path: &Path) -> Result<bool, DbError> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK | O_NOFOLLOW)
+        .open(path)
+        .at(path)?;
+    if !file.metadata().at(path)?.is_file() {
+        return Err(DbError::Io(
+            path.to_owned(),
+            std::io::Error::other("not a regular file"),
+        ));
+    }
+    let mut pages = [0u8; 4];
+    match file.read_exact_at(&mut pages, 16) {
+        Ok(()) => Ok(u32::from_be_bytes(pages) == 0),
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(e) => Err(DbError::Io(path.to_owned(), e)),
+    }
+}
+
 struct DatabaseFiles {
     len: u64,
-    recovery_sidecar: Option<&'static str>,
+    wal: bool,
+    present: bool,
+    journal: bool,
 }
 
 /// Recovery reopens the database without repeating storage preparation. Check all
@@ -570,14 +605,21 @@ fn check_database_files(db_path: &Path) -> Result<DatabaseFiles, DbError> {
     }
     let mut files = DatabaseFiles {
         len: 0,
-        recovery_sidecar: None,
+        wal: false,
+        present: false,
+        journal: false,
     };
     for suffix in DATABASE_FILES {
         let entry = storage_entry(&beside(db_path, suffix), fs::Metadata::is_file)?;
         if suffix.is_empty() {
+            files.present = entry.is_some();
             files.len = entry.map_or(0, |md| md.len());
         } else if matches!(suffix, "-wal" | "-journal") && entry.is_some_and(|md| md.len() > 0) {
-            files.recovery_sidecar = Some(suffix);
+            if suffix == "-wal" {
+                files.wal = true;
+            } else {
+                files.journal = true;
+            }
         }
     }
     Ok(files)

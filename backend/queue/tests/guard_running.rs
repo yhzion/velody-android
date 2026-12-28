@@ -6,7 +6,7 @@ use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -18,7 +18,7 @@ use velody_queue::auth::{
 use velody_queue::config::{Settings, Times, UnitPrefix};
 use velody_queue::db::{self, open_database, prepare_storage};
 use velody_queue::sched::{self, Runner};
-use velody_queue::server::{AppState, serve};
+use velody_queue::server::{AppState, serve, serve_until};
 
 mod support;
 use support::TestDir;
@@ -226,6 +226,58 @@ async fn health_answers_while_a_write_holds_the_database() {
         (Some((200, ok(1, 1), true)), Some((200, ok(2, 1), true)),),
         "health answers within two seconds while a write is open"
     );
+}
+
+#[tokio::test]
+async fn the_http_drain_uses_the_signal_deadline_not_a_fresh_budget() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let dir = TestDir::new("velody-queue-drain-deadline");
+    let stopping = Arc::new(AtomicBool::new(false));
+    let (runner, _storage) = runner(&dir, "drain-deadline", &stopping);
+    let key = derive_key(TOKEN);
+    let state = AppState {
+        key,
+        port,
+        nonces: Arc::new(Mutex::new(NonceCache::new(NONCE_CAPACITY))),
+        runner,
+    };
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let serving = velody_queue::sys::task(serve_until(
+        listener,
+        state,
+        async { stopped.await.unwrap() },
+        ANSWER_BOUND,
+        Duration::from_secs(30),
+    ));
+    let time = now_secs().to_string();
+    let signature = hex_encode(&compute_signature(
+        &key,
+        &signed_text("GET", HEALTH, &time, NONCE, b""),
+    ));
+    let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let request = format!(
+        "GET {HEALTH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Velody-Time: {time}\r\n\
+         X-Velody-Nonce: {NONCE}\r\nAuthorization: Velody-Queue {signature}\r\n\r\n"
+    );
+    client.write_all(request.as_bytes()).await.unwrap();
+    let mut status = [0; 12];
+    tokio::time::timeout(ANSWER_BOUND, client.read_exact(&mut status))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&status, b"HTTP/1.1 200", "a live keep-alive connection");
+
+    let deadline = Instant::now();
+    stop.send(deadline).unwrap();
+    let ended = tokio::time::timeout(ANSWER_BOUND, serving).await;
+    assert_eq!(
+        ended.ok().map(Result::unwrap),
+        Some(deadline),
+        "an already spent budget must not start a fresh drain"
+    );
+    assert!(stopping.load(Ordering::SeqCst));
+    drop(client);
 }
 
 #[tokio::test]

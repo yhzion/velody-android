@@ -19,20 +19,26 @@ use crate::store::{Event, State};
 /// How long an answer of `systemctl` is waited for; the loop waits with it, nothing else.
 const CALL_LIMIT: Duration = Duration::from_secs(20);
 
-/// `systemctl --user`, its standard output. `None` is no answer: it failed, it could not be
-/// started, or it said nothing in time; nothing follows from that.
+/// Space for several thousand `list-units` rows; the requested fields may still be long.
+const SYSTEMCTL_OUTPUT_LIMIT: u64 = 4 * 1024 * 1024;
+
+/// `systemctl --user`, its standard output. `None` is no answer: it failed, could not be
+/// started, exceeded the output bound, or did not finish in time.
 pub(crate) async fn systemctl(args: &[&str]) -> Option<Vec<u8>> {
     let mut call = Command::new("systemctl");
     call.arg("--user").args(args);
-    call.stdin(Stdio::null()).kill_on_drop(true);
+    call.stdin(Stdio::null());
     // For the log: what was asked, without the unit names.
     let verb = args.iter().find(|a| !a.starts_with('-')).copied();
     let verb = verb.unwrap_or_default();
-    match tokio::time::timeout(CALL_LIMIT, crate::sys::tokio_output(&mut call)).await {
-        Ok(Ok(answer)) if answer.status.success() => return Some(answer.stdout),
-        Ok(Ok(answer)) => warn!("systemctl {verb}: {}", answer.status),
-        Ok(Err(e)) => warn!("systemctl {verb}: {e}"),
-        Err(_) => warn!("systemctl {verb}: no answer in {CALL_LIMIT:?}"),
+    systemctl_answer(call, verb).await
+}
+
+async fn systemctl_answer(mut call: Command, verb: &str) -> Option<Vec<u8>> {
+    match crate::sys::tokio_bounded_output(&mut call, CALL_LIMIT, SYSTEMCTL_OUTPUT_LIMIT).await {
+        Ok((status, stdout)) if status.success() => return Some(stdout),
+        Ok((status, _)) => warn!("systemctl {verb}: {status}"),
+        Err(e) => warn!("systemctl {verb}: {e}"),
     }
     None
 }
@@ -144,5 +150,25 @@ mod tests {
     #[tokio::test]
     async fn a_call_that_failed_is_no_answer() {
         assert_eq!(systemctl(&["vqt-no-such-verb"]).await, None);
+    }
+
+    #[tokio::test]
+    async fn systemctl_rejects_stdout_past_the_four_mib_bound() {
+        let at_limit = 4 * 1024 * 1024;
+        let answer = |bytes: usize| {
+            let mut command = Command::new("head");
+            command.args(["-c", &bytes.to_string(), "/dev/zero"]);
+            command
+        };
+        let exact = systemctl_answer(answer(at_limit), "fixture").await;
+        let over = systemctl_answer(answer(at_limit + 1), "fixture").await;
+        assert_eq!(
+            (
+                exact.map(|bytes| bytes.len()),
+                over.map(|bytes| bytes.len())
+            ),
+            (Some(at_limit), None),
+            "systemctl rejects stdout exceeding four MiB"
+        );
     }
 }

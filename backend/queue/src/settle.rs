@@ -497,7 +497,7 @@ async fn commit(run: &Arc<Runner>, item: &Unsettled, revoked: bool) {
             degraded::probe_both(
                 &probing.settings.home,
                 &probing.settings.runtime,
-                "probe-settle",
+                degraded::SETTLE_PROBE,
             )
             .inspect_err(|e| {
                 let cause = format!("disk_full: a write does not take: {e}");
@@ -1019,7 +1019,7 @@ mod tests {
             let blocked = if on_runtime {
                 run.settings.runtime.clone()
             } else {
-                home.join("probe-settle")
+                home.join(degraded::SETTLE_PROBE)
             };
             if on_runtime {
                 crate::sys::write_file(&blocked, "not a folder").unwrap();
@@ -1666,10 +1666,77 @@ mod tests {
             if job["state"] != "running" || !job["attempts"][0]["outcome"].is_null() {
                 wrong.push(format!("after never_ran: {job}"));
             }
+
+            // Recover a running, unkeyed effect whose work was removed. An earlier boot
+            // proves the unit stopped without consulting this host's systemd.
+            let (effect, _) = started(&run, "effect", 1);
+            let hash = "ab".repeat(32);
+            let proposal = Event::ExitProposal(Report {
+                attempt: effect.n,
+                effects: Some(vec![crate::store::table::Proposed {
+                    n: 1,
+                    payload_hash: hash.clone(),
+                    receiver: "file_task".to_owned(),
+                    keyed: false,
+                }]),
+                ..Report::default()
+            });
+            run.raise(&effect.job, proposal).unwrap();
+            run.raise(
+                &effect.job,
+                Event::Approve {
+                    effect: 1,
+                    payload_hash: hash,
+                    payload: true,
+                },
+            )
+            .unwrap();
+            let start = || Event::Start {
+                resource: "cpu1".to_owned(),
+            };
+            let dispatched = run.raise(&effect.job, start()).unwrap().attempt.unwrap();
+            run.raise(
+                &effect.job,
+                Event::LaunchOk {
+                    attempt: dispatched,
+                    claim: Some("inv-effect".to_owned()),
+                    answered: true,
+                },
+            )
+            .unwrap();
+            fs::remove_dir_all(run.settings.home.join("work").join(&effect.job)).unwrap();
+            let mut item = run
+                .with(|conn| reads::unsettled(conn))
+                .unwrap()
+                .into_iter()
+                .find(|item| item.job == effect.job)
+                .unwrap();
+            item.boot_id.push_str("-earlier");
+            settle(&run, &[item]).await;
+            let job = job_of(&run, &effect.job);
+            let claim =
+                claim_of(&attempt_folder(&run.settings.home, &effect.job, dispatched)).unwrap();
+            if job["state"] == "retry_wait" {
+                run.raise(&effect.job, Event::RetryDue {}).unwrap();
+            }
+            let next = run
+                .raise(&effect.job, start())
+                .map(|answer| answer.attempt)
+                .map_err(|error| error.code());
+            if claim.is_some()
+                || job["state"] != "uncertain"
+                || job["attempts"][1]["outcome"] != "unknown"
+                || job["effects"][0]["state"] != "unknown"
+                || next != Err("not_applicable")
+            {
+                wrong.push(format!(
+                    "missing work for running unkeyed effect: claim={claim:?}, next={next:?}, {job}"
+                ));
+            }
             assert_eq!(
                 wrong,
                 Vec::<String>::new(),
-                "a claim in the database says the attempt has run"
+                "a running effect cannot be fenced as never run and dispatched again"
             );
         }
     }

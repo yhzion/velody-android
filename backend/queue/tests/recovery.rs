@@ -313,6 +313,58 @@ fn a_database_read_error_does_not_restart_as_disk_full() {
     assert!(matches!(failure(ffi::SQLITE_IOERR_WRITE), Error::DiskFull));
 }
 
+#[test]
+fn a_first_start_retries_with_its_empty_database_and_initial_journal() {
+    let dir = fresh_dir("initial-journal");
+    let source = dir.join("first.db");
+    let conn = db::connect_default(&source).unwrap();
+    conn.execute_batch("PRAGMA journal_mode = DELETE; BEGIN; CREATE TABLE first (n INT);")
+        .unwrap();
+    let journal = std::fs::read(dir.join("first.db-journal")).unwrap();
+    assert!(journal.len() >= 20 && journal[16..20] == [0; 4]);
+    let path = dir.join("queue.db");
+    let sidecar = dir.join("queue.db-journal");
+    std::fs::copy(&source, &path).unwrap();
+    assert_eq!(path.metadata().unwrap().len(), 0);
+    conn.execute_batch("ROLLBACK").unwrap();
+    drop(conn);
+
+    let backups = dir.join("backups");
+    let wal = dir.join("queue.db-wal");
+    let refused = || {
+        assert!(matches!(
+            open_database(&path, &backups).unwrap(),
+            Database::Degraded {
+                reason: DegradedReason::DatabaseCorrupt,
+                ..
+            }
+        ));
+    };
+    let mut later = journal.clone();
+    later[16..20].copy_from_slice(&1u32.to_be_bytes());
+    velody_queue::sys::write_file(&sidecar, &later).unwrap();
+    refused();
+    assert_eq!(std::fs::read(&sidecar).unwrap(), later);
+    velody_queue::sys::write_file(&sidecar, &journal).unwrap();
+    velody_queue::sys::write_file(&wal, b"committed WAL bytes").unwrap();
+    refused();
+    assert_eq!(std::fs::read(&wal).unwrap(), b"committed WAL bytes");
+    assert_eq!(std::fs::read(&sidecar).unwrap(), journal);
+    std::fs::remove_file(wal).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    refused();
+    assert!(!path.exists());
+    assert_eq!(std::fs::read(&sidecar).unwrap(), journal);
+
+    velody_queue::sys::write_file(&path, b"").unwrap();
+    let Database::Ready(ready) = open_database(&path, &backups).unwrap() else {
+        panic!("an interrupted first transaction must not brick startup");
+    };
+    assert_eq!(version(&ready), db::SCHEMA_VERSION);
+    assert!(!sidecar.exists());
+    assert!(backups.read_dir().unwrap().next().is_none());
+}
+
 /// A rollback journal left by a sudden end in the middle of a write is played back by the
 /// opening itself: the next start is healthy and the half-written pages are gone.
 #[test]

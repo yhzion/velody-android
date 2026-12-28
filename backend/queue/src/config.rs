@@ -403,8 +403,13 @@ mod tests {
         // `<xdg>/velody-queue/disk-full.sock` is 28 bytes longer than `<xdg>`.
         let long = |bytes: usize| PathBuf::from(format!("/{}", "x".repeat(bytes - 29)));
         assert!(runtime_folder(&long(107), false, &live).is_ok());
-        let refused = runtime_folder(&long(108), false, &live);
-        assert!(matches!(refused, Err(ConfigError::SocketTooLong(_))));
+        let long_prefix = UnitPrefix::parse(&"a".repeat(60)).unwrap();
+        for refused in [
+            runtime_folder(xdg, true, &long_prefix),
+            runtime_folder(&long(108), false, &live),
+        ] {
+            assert!(matches!(refused, Err(ConfigError::SocketTooLong(_))));
+        }
     }
 
     #[test]

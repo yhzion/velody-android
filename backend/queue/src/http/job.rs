@@ -360,6 +360,8 @@ mod guard_records {
         let folder = dir.join("folder");
         let pipe = dir.join("pipe");
         let oversized = dir.join("oversized");
+        let bytes = dir.join("bytes");
+        crate::sys::write_file(&bytes, b"\xff").unwrap();
         crate::sys::write_file(&payload, "{}").unwrap();
         std::os::unix::fs::symlink(&payload, &link).unwrap();
         fs::create_dir(&folder).unwrap();
@@ -377,6 +379,7 @@ mod guard_records {
             ("directory", folder, None),
             ("FIFO", pipe, None),
             ("oversized", oversized, None),
+            ("not UTF-8", bytes, None),
         ] {
             match read_text(&path) {
                 Ok(text) if text.as_deref() == expected => {}

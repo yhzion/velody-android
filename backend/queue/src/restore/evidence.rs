@@ -2,6 +2,7 @@
 //! originals: even a read-only connection can rebuild their shared-memory index.
 
 use super::{Fail, R, metadata, regular};
+use crate::http::MAX_COUNTER;
 use crate::{db, helpers};
 use rusqlite::{Connection, ErrorCode, OpenFlags, PrepFlags, Row};
 use std::collections::HashMap;
@@ -20,11 +21,11 @@ pub(super) struct Floors {
     pub(super) unread: Vec<String>,
 }
 
-/// A floor the service could pass on: from 0 to one below `i64::MAX` (4.6).
+/// A floor the service could pass on, leaving room for the next increment.
 /// Anything else is named and left out.
-fn keep(n: i64) -> Result<i64, String> {
+fn keep(n: i64, end: i64) -> Result<i64, String> {
     match n {
-        i64::MAX => Err("is at its end".into()),
+        n if n >= end => Err("is at its end".into()),
         n if n < 0 => Err("is below zero".into()),
         n => Ok(n),
     }
@@ -33,7 +34,7 @@ fn keep(n: i64) -> Result<i64, String> {
 /// The higher of `high` and `n`; a value outside what the service accepts is
 /// named and left out.
 fn top(unread: &mut Vec<String>, from: &str, what: &str, high: i64, n: i64) -> i64 {
-    match keep(n) {
+    match keep(n, MAX_COUNTER) {
         Ok(n) => high.max(n),
         Err(why) => {
             unread.push(format!("not taken from {from}: {what}: {n} {why}"));
@@ -182,7 +183,7 @@ impl Floors {
                 let taken = digits
                     .parse::<i64>()
                     .map_err(|e| format!("is no number that fits: {e}"))
-                    .and_then(keep);
+                    .and_then(|n| keep(n, i64::MAX));
                 match taken {
                     Ok(n) => high = high.max(n),
                     Err(why) => self.unread.push(format!(
@@ -246,7 +247,7 @@ fn read_copy(path: &Path, aside: &str) -> R<Floors> {
                     let taken = text
                         .parse::<i64>()
                         .map_err(|e| format!("is no number: {e}"))
-                        .and_then(keep);
+                        .and_then(|n| keep(n, MAX_COUNTER));
                     match taken {
                         Ok(n) => *slot = (*slot).max(n),
                         Err(why) => {
@@ -301,7 +302,7 @@ fn read_copy(path: &Path, aside: &str) -> R<Floors> {
         );
         if let Some(rows) = apart(&mut unread, &from, what, read)? {
             for (id, n) in rows {
-                match keep(n) {
+                match keep(n, i64::MAX) {
                     Ok(n) => found.attempt(id, n),
                     Err(why) => {
                         unread.push(format!(
@@ -319,13 +320,13 @@ fn read_copy(path: &Path, aside: &str) -> R<Floors> {
             &mut unread,
             &from,
             what,
-            "SELECT job, max(n) FROM attempts GROUP BY job",
+            "SELECT job, n FROM attempts",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         );
         if let Some(rows) = apart(&mut unread, &from, what, read)? {
             for (id, n) in rows {
-                match keep(n) {
+                match keep(n, i64::MAX) {
                     Ok(n) => found.attempt(id, n),
                     Err(why) => {
                         unread.push(format!(
@@ -393,4 +394,80 @@ pub(super) fn collect(home: &Path, scratch: &Path) -> R<Floors> {
         }
     }
     Ok(floors)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_counters_below_the_wire_end_are_kept_as_floors() {
+        let home = helpers::test_folder("evidence-wire-end");
+        let path = home.join("queue.db");
+        let conn = db::connect_default(&path).unwrap();
+        let below = MAX_COUNTER.checked_sub(1).unwrap();
+        let above = MAX_COUNTER.checked_add(1).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE meta (key TEXT, value TEXT);
+             INSERT INTO meta VALUES ('order_no', '7'), ('order_no', '{MAX_COUNTER}'),
+                 ('gap_seq', '{below}'), ('gap_seq', '{above}');
+             CREATE TABLE jobs (id TEXT, order_no INTEGER, current_attempt INTEGER);
+             INSERT INTO jobs VALUES ('q', {above}, 1);
+             CREATE TABLE news (seq INTEGER PRIMARY KEY AUTOINCREMENT);
+             INSERT INTO news VALUES (8), ({MAX_COUNTER});
+             UPDATE sqlite_sequence SET seq = {above} WHERE name = 'news';"
+        ))
+        .unwrap();
+        drop(conn);
+        let found = read_copy(&path, "aside-fixture").unwrap();
+        assert_eq!(
+            (found.order_no, found.gap_seq, found.news_seq),
+            (7, below, 8)
+        );
+        assert_eq!(found.unread.len(), 5);
+        for name in [
+            "meta.order_no",
+            "meta.gap_seq",
+            "jobs.order_no",
+            "news.seq",
+            "sqlite_sequence.news",
+        ] {
+            assert!(
+                found.unread.iter().any(|line| line.contains(name)),
+                "{name}: {:?}",
+                found.unread
+            );
+        }
+    }
+
+    #[test]
+    fn a_bad_attempt_number_does_not_hide_the_readable_rows_of_that_job() {
+        let home = helpers::test_folder("evidence-attempts");
+        let path = home.join("queue.db");
+        let conn = db::connect_default(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE jobs (id TEXT, order_no INTEGER, current_attempt INTEGER);
+             INSERT INTO jobs VALUES ('bad-text', 1, 'abc'), ('at-end', 2, 'abc');
+             CREATE TABLE attempts (job TEXT, n INTEGER);
+             INSERT INTO attempts VALUES ('bad-text', 8), ('bad-text', 'abc'), ('bad-text', 5),
+                 ('at-end', 9), ('at-end', 9223372036854775807);",
+        )
+        .unwrap();
+        drop(conn);
+        let found = read_copy(&path, "aside-fixture").unwrap();
+        assert_eq!(
+            found.attempts,
+            HashMap::from([("bad-text".into(), 8), ("at-end".into(), 9)])
+        );
+        for job in ["bad-text", "at-end"] {
+            assert!(
+                found
+                    .unread
+                    .iter()
+                    .any(|line| line.contains("attempts.n") && line.contains(job)),
+                "{job}: {:?}",
+                found.unread
+            );
+        }
+    }
 }

@@ -168,46 +168,134 @@ fn only_the_attempts_effect_can_become_unknown() {
 }
 
 #[test]
+fn an_applied_receipt_never_allows_another_send() {
+    let mut wrong = Vec::new();
+    for (during_settle, next, args) in [
+        (true, "start", json!({"resource": "cpu1"})),
+        (false, "retry_due", json!({})),
+        (false, "age_deadline", json!({})),
+        (false, "cancel", json!({})),
+        (false, "start", json!({"resource": "cpu1"})),
+    ] {
+        let mut f = sending(1);
+        let with_receipt = json!({"attempt": 2, "receipt": receipt(1)});
+        if during_settle {
+            step(&mut f, "exit_retryable", with_receipt);
+            if (f.job.state, f.effects[0].state) != (State::Succeeded, EffectState::Applied) {
+                wrong.push(format!(
+                    "receipt at settlement: {:?}, {:?}",
+                    f.job, f.effects
+                ));
+            }
+            if f.job.state == State::RetryWait {
+                step(&mut f, "retry_due", json!({}));
+            }
+        } else {
+            step(&mut f, "exit_retryable", json!({"attempt": 2}));
+            if next == "start" {
+                step(&mut f, "retry_due", json!({}));
+            }
+            step(&mut f, "exit_ok", with_receipt);
+        }
+        let result = event(&mut f, next, args);
+        if (f.job.state, f.effects[0].state, f.attempts.len())
+            != (State::Succeeded, EffectState::Applied, 2)
+            || f.slot.is_some()
+            || (during_settle && !matches!(result, Err("not_applicable")))
+            || (!during_settle && result.is_err())
+        {
+            wrong.push(format!(
+                "during_settle={during_settle}/{next}: {result:?}, {:?}, {:?}",
+                f.job, f.effects
+            ));
+        }
+    }
+    assert_eq!(
+        wrong,
+        Vec::<String>::new(),
+        "an applied receipt settles the effect before any retry"
+    );
+}
+
+#[test]
 fn an_effect_exit_can_report_just_its_receipt() {
     let mut wrong = Vec::new();
     for state in [State::Starting, State::Running, State::Cancelling] {
-        for applied in [false, true] {
+        for (applied, work_result) in [(true, false), (false, false), (false, true)] {
             let mut f = sending(1);
             phase(&mut f, state);
-            let args = if applied {
-                json!({"attempt": 2, "receipt": receipt(1)})
-            } else {
-                json!({"attempt": 2})
-            };
+            let mut args = json!({"attempt": 2});
+            if applied {
+                args["receipt"] = receipt(1);
+            }
+            // A supplied result lets this row reach the unanswered-effect rule even
+            // when the separate missing-result fault is replanted.
+            if work_result {
+                args["result"] = json!({});
+            }
             let result = event(&mut f, "exit_ok", args);
-            // Receipt precedence is covered by the outcome tests; here the exit must be
-            // recordable even without the work result an ordinary successful exit needs.
-            let expected_receipt = applied.then_some(1);
+            let (job_state, effect_state, expected_receipt) = if applied {
+                (State::Succeeded, EffectState::Applied, Some(1))
+            } else {
+                (State::Uncertain, EffectState::Unknown, None)
+            };
             let a = &f.attempts[1];
             if result.is_err()
                 || a.outcome != Some(Outcome::Success)
                 || a.receipt.map(|r| r.n) != expected_receipt
                 || f.slot.is_some()
+                || (f.job.state, f.effects[0].state) != (job_state, effect_state)
             {
-                wrong.push(format!("{state:?}/receipt={applied}: {result:?}, {a:?}"));
+                wrong.push(format!(
+                    "{state:?}/receipt={applied}/result={work_result}: {result:?}, {a:?}, {:?}/{:?}",
+                    f.job.state, f.effects[0].state
+                ));
             }
         }
     }
     assert_eq!(
         wrong,
         Vec::<String>::new(),
-        "an effect exit needs no work result to record its receipt"
+        "an effect exit records its receipt or leaves an unknown effect to resolve"
+    );
+}
+
+#[test]
+fn an_unconfigured_receiver_is_refused_before_recording_effects() {
+    let mut f = work("file_task");
+    let before = f.clone();
+    let mut effects = proposal(2);
+    effects[1]["receiver"] = json!("other");
+    let result = event(
+        &mut f,
+        "exit_proposal",
+        json!({"attempt": 1, "effects": effects}),
+    );
+    assert!(
+        matches!(result, Err("bad_proposal"))
+            && f.job == before.job
+            && f.attempts == before.attempts
+            && f.effects == before.effects
+            && f.slot == before.slot,
+        "each proposed effect needs its number, a configured receiver and a hex payload hash"
     );
 }
 
 #[test]
 fn only_work_on_a_defined_slot_can_make_a_proposal() {
     let mut wrong = Vec::new();
-    for resource in ["gpu0", "gpu1", "cpu1", "cpu2"] {
-        let mut f = job("podcast", Some(2));
+    for (gpu, resource) in [
+        (Some(2), "gpu0"),
+        (Some(2), "gpu1"),
+        (Some(2), "gpu2"),
+        (Some(2), "cpu1"),
+        (Some(2), "cpu2"),
+        (None, "cpu99"),
+    ] {
+        let mut f = job("podcast", gpu);
         let code = event(&mut f, "start", json!({"resource": resource})).err();
         if code != Some("wrong_resource") || f.slot.is_some() || !f.attempts.is_empty() {
-            wrong.push(format!("undefined GPU/{resource}: {code:?}"));
+            wrong.push(format!("gpu={gpu:?}/{resource}: {code:?}"));
         }
     }
     for state in [State::Starting, State::Running, State::Cancelling] {
@@ -276,6 +364,7 @@ fn settlement_keeps_exit_evidence_and_retires_the_age_clock_on_counted_work() {
         if report.is_err()
             || a.outcome != Some(outcome)
             || f.job.age_deadline != expected_deadline
+            || (name == "attempt_lost" && f.job.last_code.as_deref() != Some("lost"))
             || (
                 a.exit_result.as_deref(),
                 a.exit_code.as_deref(),
@@ -283,15 +372,15 @@ fn settlement_keeps_exit_evidence_and_retires_the_age_clock_on_counted_work() {
             ) != (Some("exit-code"), Some("exited"), Some("7"))
         {
             wrong.push(format!(
-                "{name}: {report:?}, deadline={:?}, {a:?}",
-                f.job.age_deadline
+                "{name}: {report:?}, deadline={:?}, last_code={:?}, {a:?}",
+                f.job.age_deadline, f.job.last_code
             ));
         }
     }
     assert_eq!(
         wrong,
         Vec::<String>::new(),
-        "settlement preserves exit evidence and clears age only after a counted attempt"
+        "settlement keeps exit evidence and the lost code, and clears age after counted work"
     );
 }
 
@@ -301,8 +390,27 @@ fn late_evidence_is_fenced_to_its_attempt_and_effect() {
     step(&mut f, "exit_retryable", json!({"attempt": 2}));
     step(&mut f, "retry_due", json!({}));
     step(&mut f, "start", json!({"resource": "cpu1"}));
-    step(&mut f, "exit_retryable", json!({"attempt": 3}));
     let mut wrong = Vec::new();
+    // Attempt 2 can gain its receipt, but the still-open attempt 3 cannot be settled by it.
+    let mut found = f.clone();
+    let report = event(
+        &mut found,
+        "exit_ok",
+        json!({"attempt": 2, "receipt": receipt(1)}),
+    );
+    let mut previous = f.attempts[1].clone();
+    previous.receipt = Some(serde_json::from_value(receipt(1)).unwrap());
+    if report.is_err()
+        || found.job != f.job
+        || found.effects != f.effects
+        || found.slot != f.slot
+        || found.attempts != [f.attempts[0].clone(), previous, f.attempts[2].clone()]
+    {
+        wrong.push(format!(
+            "attempt 2 report while attempt 3 is open: {report:?}, {found:?}"
+        ));
+    }
+    step(&mut f, "exit_retryable", json!({"attempt": 3}));
     for (attempt, effect, expected) in [(99, 1, None), (3, 2, None), (3, 1, Some(1))] {
         let mut found = f.clone();
         let args = json!({"attempt": attempt, "receipt": receipt(effect)});

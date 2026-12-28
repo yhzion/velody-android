@@ -82,6 +82,10 @@ pub(crate) fn probe(folder: &Path, name: &str) -> io::Result<()> {
     helpers::sync_dir(folder)
 }
 
+/// Settling and recovery probe at the same time: each has a file of its own.
+pub(crate) const SETTLE_PROBE: &str = "probe-settle";
+const RECOVERY_PROBE: &str = "probe-recovery";
+
 /// Both filesystems, the persistent and the runtime one (4.6).
 pub(crate) fn probe_both(home: &Path, runtime: &Path, name: &str) -> io::Result<()> {
     probe(home, name)?;
@@ -99,7 +103,33 @@ pub fn watch(
     runtime: PathBuf,
     interval: Duration,
     stopping: Arc<AtomicBool>,
-    mut back: impl FnMut() -> io::Result<()> + Send + 'static,
+    back: impl FnMut() -> io::Result<()> + Send + 'static,
+) -> io::Result<std::thread::JoinHandle<()>> {
+    watch_with(
+        database,
+        db_path,
+        backups_dir,
+        runtime,
+        interval,
+        stopping,
+        (back, ignore_reading),
+    )
+}
+
+fn ignore_reading(_db: &Database) {}
+
+/// Like `watch`, with a reading published under the database lock at the same time.
+pub(crate) fn watch_with(
+    database: Arc<Mutex<Database>>,
+    db_path: PathBuf,
+    backups_dir: PathBuf,
+    runtime: PathBuf,
+    interval: Duration,
+    stopping: Arc<AtomicBool>,
+    (mut back, mut keep_reading): (
+        impl FnMut() -> io::Result<()> + Send + 'static,
+        impl FnMut(&Database) + Send + 'static,
+    ),
 ) -> io::Result<std::thread::JoinHandle<()>> {
     let run = move || {
         let lock = || database.lock().unwrap_or_else(PoisonError::into_inner);
@@ -126,7 +156,7 @@ pub fn watch(
             let Some(recheck) = reason.recheck() else {
                 continue;
             };
-            if let Err(e) = probe_both(home, &runtime, "probe-recovery") {
+            if let Err(e) = probe_both(home, &runtime, RECOVERY_PROBE) {
                 error!("still degraded (disk_full): a write does not take: {e}");
                 continue;
             }
@@ -153,6 +183,7 @@ pub fn watch(
                         return;
                     }
                     *db = found;
+                    keep_reading(&db);
                     drop(db);
                     if ready {
                         info!("database {path} is open again; serving");
@@ -287,7 +318,7 @@ mod guard_storage {
         drop(crate::db::open_database(&storage.db_path, &storage.backups_dir).unwrap());
         // Both names of the settle's probe, held as if it paused between its write
         // and its sync.
-        let names = [home.join("probe-settle"), runtime.join("probe-settle")];
+        let names = [home.join(SETTLE_PROBE), runtime.join(SETTLE_PROBE)];
         let outcome = {
             let files = names.each_ref().map(|path| {
                 let mut file = helpers::create_private(path).unwrap();

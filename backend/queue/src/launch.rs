@@ -419,6 +419,37 @@ mod tests {
         }
     }
 
+    /// Section 8: what a worker makes is private, whatever mask the user manager hands on.
+    #[test]
+    fn every_unit_starts_with_the_private_mask() {
+        let (run, home) = crate::sched::test_runner("unit-mask");
+        for effect_n in [None, Some(1)] {
+            let prepared = Prepared {
+                folder: home.to_path_buf(),
+                tmp: home.to_path_buf(),
+                worker: home.join("made_up.py"),
+                order: Dispatch {
+                    kind: "made_up".into(),
+                    strict: true,
+                    request: json!({}),
+                    title: String::new(),
+                    revision: 1,
+                    gpu: None,
+                    unit: "vqt-made-up".into(),
+                    effect_n,
+                    receiver_key: None,
+                    payload_hash: None,
+                },
+            };
+            let call = unit_command(&run.settings, &prepared);
+            let args: Vec<_> = call.as_std().get_args().collect();
+            assert!(
+                args.windows(2).any(|pair| pair == ["-p", "UMask=0077"]),
+                "a unit makes its files under the mask 0077"
+            );
+        }
+    }
+
     #[test]
     fn preparation_refuses_links_at_every_job_directory_and_repairs_modes() {
         use std::os::unix::fs::{PermissionsExt, symlink};
@@ -534,8 +565,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn every_attempt_directory_refuses_links_without_changing_the_target() {
+    #[tokio::test]
+    async fn every_attempt_directory_refuses_links_without_changing_the_target() {
         use std::os::unix::fs::{PermissionsExt, symlink};
 
         let mut wrong = Vec::new();
@@ -554,6 +585,16 @@ mod tests {
                     "{name}: refused={refused}, mode={mode:o}, empty={empty}"
                 ));
             }
+        }
+        let (run, _home) = crate::sched::test_runner("linked-runtime");
+        let outside = helpers::test_folder("outside-runtime");
+        let attempt = outside.join("a1");
+        fs::create_dir(&attempt).unwrap();
+        fs::create_dir_all(&run.settings.runtime).unwrap();
+        symlink(&outside, run.settings.runtime.join("q")).unwrap();
+        crate::settle::sweep_tmp(&run).await;
+        if !attempt.is_dir() {
+            wrong.push("runtime/q: sweep removed a1 from the target".to_owned());
         }
         assert_eq!(
             wrong,

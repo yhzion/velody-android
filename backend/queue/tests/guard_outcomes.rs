@@ -22,8 +22,12 @@ fn opened(tag: &str) -> (TestDir, rusqlite::Connection) {
 }
 
 fn order(match_key: &str) -> Submission {
+    order_of_kind("podcast", match_key)
+}
+
+fn order_of_kind(kind: &str, match_key: &str) -> Submission {
     Submission::read(&json!({
-        "kind": "podcast", "request": {"about": "gardening"}, "title": "Garden podcast",
+        "kind": kind, "request": {"about": "gardening"}, "title": "Garden podcast",
         "device": "demo-phone", "gpu": 0, "match_key": match_key,
     }))
 }
@@ -88,34 +92,36 @@ fn held(match_key: &str, replaces: &[&str], active: &str) -> bool {
     let start = Event::Start {
         resource: "gpu0".to_owned(),
     };
-    matches!(
-        decide(
-            &mut job(match_key, replaces),
-            &mut others,
-            start,
-            Now(1_000)
-        ),
-        Err("held")
-    )
+    match decide(
+        &mut job(match_key, replaces),
+        &mut others,
+        start,
+        Now(1_000),
+    ) {
+        Ok(answer) if answer.attempt == Some(1) => false,
+        Err("held") => true,
+        other => panic!("fixture did not start or report held: {other:?}"),
+    }
 }
 
-/// Section 1 step 1 and 6.2: a match key is matched as a whole. A part of it is another
-/// job, and holds nobody.
+/// Section 1 step 1 and 6.2: admission matches within a kind, and a start checks exact keys,
+/// including replacement keys that are escaped when stored as JSON.
 #[test]
 fn a_match_is_the_whole_match_key() {
     let mut wrong = Vec::new();
-    for (first, second, merged) in [
-        ("garden", "garden", true),
-        ("garden", "garden-week", false),
-        ("garden-week", "garden", false),
+    for (first, second, second_kind, merged) in [
+        ("garden", "garden", "podcast", true),
+        ("garden", "garden", "file_task", false),
+        ("garden", "garden-week", "podcast", false),
+        ("garden-week", "garden", "podcast", false),
     ] {
         let (_dir, mut conn) = opened("merge");
         let one = store::admit(&mut conn, "k1", order(first)).unwrap();
-        let two = store::admit(&mut conn, "k2", order(second)).unwrap();
+        let two = store::admit(&mut conn, "k2", order_of_kind(second_kind, second)).unwrap();
         let found = (two.merged, two.id == one.id);
         if found != (merged, merged) {
             wrong.push(format!(
-                "{first:?} then {second:?}: merged, the same job: {found:?}"
+                "podcast {first:?} then {second_kind} {second:?}: merged, the same job: {found:?}"
             ));
         }
     }
@@ -126,6 +132,8 @@ fn a_match_is_the_whole_match_key() {
         ("bed", vec!["garden-week"], "garden-week", true),
         ("bed", vec!["garden-week"], "garden", false),
         ("bed", Vec::new(), "garden-week", false),
+        ("bed", vec!["a\"b"], "a\"b", true),
+        ("bed", vec!["x", "y"], ",", false),
     ] {
         let found = held(key, &replaces, active);
         if found != expected {
@@ -137,12 +145,12 @@ fn a_match_is_the_whole_match_key() {
     assert_eq!(
         wrong,
         Vec::<String>::new(),
-        "a match key is matched as a whole, by admission and by the start"
+        "admission matches within a kind and start checks each replacement key whole"
     );
 }
 
 /// Section 1: an order reads as the contract names it and nothing else; what does not
-/// read is refused, never taken loosely. 4.6: a counter at its end is corruption.
+/// read is refused, never taken loosely.
 #[test]
 fn an_order_is_refused_for_what_the_contract_does_not_name() {
     let mut wrong = Vec::new();
@@ -189,20 +197,23 @@ fn an_order_is_refused_for_what_the_contract_does_not_name() {
             wrong.push(format!("{fault}: {found}"));
         }
     }
+    assert_eq!(
+        wrong,
+        Vec::<String>::new(),
+        "an order that is not the contract's is refused"
+    );
+}
+
+/// Section 4.6: an exhausted counter is corruption.
+#[test]
+fn an_exhausted_order_counter_is_corruption() {
     let (_dir, mut conn) = opened("counter");
     conn.execute_batch("UPDATE meta SET value = '9223372036854775807' WHERE key = 'order_no'")
         .unwrap();
     let found = store::admit(&mut conn, "k1", order("m"))
         .map(|_| "accepted".to_owned())
         .unwrap_or_else(|e| e.code().to_owned());
-    if found != "degraded" {
-        wrong.push(format!("order_no at its end: {found}"));
-    }
-    assert_eq!(
-        wrong,
-        Vec::<String>::new(),
-        "an order that is not the contract's is refused, and a counter at its end is corruption"
-    );
+    assert_eq!(found, "degraded", "a counter at its end is corruption");
 }
 
 /// 4.6: the queue runs fixed SQL, so a table that is not there is a corrupt database,

@@ -9,7 +9,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant as StopInstant};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
@@ -183,10 +183,6 @@ fn with_proof(mut response: Response, proof: &str) -> Response {
 /// `MAX_CONNECTIONS` sockets are held; each connection is a task of the set, and finished
 /// tasks are taken out here. After the signal connections are still accepted, so that an
 /// authenticated call gets `503 stopping`, until the set is empty or `drain_bound` passed.
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "the accept permit is reused each turn and moved into the connection task"
-)]
 pub async fn serve(
     listener: TcpListener,
     state: AppState,
@@ -194,29 +190,53 @@ pub async fn serve(
     pre_auth_wait: Duration,
     drain_bound: Duration,
 ) {
+    let stopped = async {
+        shutdown.notified().await;
+        let now = StopInstant::now();
+        now.checked_add(crate::sched::SHUTDOWN_BOUND).unwrap_or(now)
+    };
+    serve_until(listener, state, stopped, pre_auth_wait, drain_bound).await;
+}
+
+/// Drain after the stop signal, returning its original deadline to the caller.
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "the accept permit is reused each turn and moved into the connection task"
+)]
+pub async fn serve_until(
+    listener: TcpListener,
+    state: AppState,
+    stopped: impl Future<Output = StopInstant>,
+    pre_auth_wait: Duration,
+    drain_bound: Duration,
+) -> StopInstant {
+    tokio::pin!(stopped);
     let permits = Arc::new(Semaphore::new(limits::MAX_CONNECTIONS));
     let mut set: JoinSet<()> = JoinSet::new();
     let mut permit = None::<OwnedSemaphorePermit>;
     let (mut deadline, mut next_log) = (None, None);
+    let end;
+    let mut retry_at = None;
     loop {
-        if deadline.is_some_and(|at| set.is_empty() || Instant::now() >= at) {
+        if let Some((at, stop_at)) = deadline
+            && (set.is_empty() || Instant::now() >= at)
+        {
+            end = stop_at;
             break;
         }
         tokio::select! {
             biased;
-            _ = shutdown.notified(), if deadline.is_none() => {
-                deadline = Some(
-                    Instant::now()
-                        .checked_add(drain_bound)
-                        .unwrap_or_else(Instant::now),
-                );
-                // The streams look, see that the service stops, and end with `: bye` (9.6).
-                state.wake();
+            stop_at = &mut stopped, if deadline.is_none() => {
+                state.runner.begin_stop();
+                let now = Instant::now();
+                let drain = now.checked_add(drain_bound).unwrap_or(now);
+                deadline = Some((drain.min(Instant::from_std(stop_at)), stop_at));
             }
             _ = set.join_next(), if !set.is_empty() => {}
-            _ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {}
+            _ = tokio::time::sleep_until(deadline.map_or_else(Instant::now, |(at, _)| at)), if deadline.is_some() => {}
+            _ = tokio::time::sleep_until(retry_at.unwrap_or_else(Instant::now)), if retry_at.is_some() => retry_at = None,
             acquired = permits.clone().acquire_owned(), if permit.is_none() => permit = acquired.ok(),
-            accepted = listener.accept(), if permit.is_some() => match accepted {
+            accepted = listener.accept(), if permit.is_some() && retry_at.is_none() => match accepted {
                 Ok((stream, _)) => {
                     let Some(taken) = permit.take() else { continue };
                     let permit = Arc::new(taken);
@@ -264,10 +284,11 @@ pub async fn serve(
                                 .unwrap_or_else(Instant::now),
                         );
                     }
-                    tokio::time::sleep(ACCEPT_RETRY).await;
+                    retry_at = Instant::now().checked_add(ACCEPT_RETRY);
                 }
             },
         }
     }
     set.abort_all();
+    end
 }

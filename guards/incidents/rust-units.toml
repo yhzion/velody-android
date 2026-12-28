@@ -1,0 +1,159 @@
+[[incident]]
+id = "faults-queue-45"
+fixed = "Q4"
+cause = "Creating an attempt through a symlink could change permissions and write outside the queue's tree; sweeping through a symlink could remove external attempt folders."
+kind = "outside"
+[incident.rust]
+guards = ["cargo:velody-queue::launch::tests::every_attempt_directory_refuses_links_without_changing_the_target"]
+marker = "attempt directories do not follow links"
+[[incident.rust.replant]]
+file = "backend/queue/src/helpers.rs"
+old = '''    if !fs::symlink_metadata(path)?.is_dir() {
+        let why = "a link stands where a folder of ours belongs";
+        return Err(io::Error::new(io::ErrorKind::NotADirectory, why));
+    }
+    fs::set_permissions(path, Permissions::from_mode(0o700))'''
+new = '''    fs::set_permissions(path, Permissions::from_mode(0o700))'''
+[[incident.rust.replant]]
+file = "backend/queue/src/settle.rs"
+old = 'e.file_type().is_ok_and(|t| t.is_dir())'
+new = 'e.path().is_dir()'
+
+[[incident]]
+id = "faults-queue-50"
+fixed = "Q4"
+cause = "The queue collected systemctl output without a size limit, so a large answer could grow its memory without bound even when the query requested only specific properties."
+kind = "unbounded"
+[incident.rust]
+guards = ["cargo:velody-queue::stop::tests::systemctl_rejects_stdout_past_the_four_mib_bound"]
+marker = "systemctl rejects stdout exceeding four MiB"
+[incident.rust.replant]
+file = "backend/queue/src/sys.rs"
+old = 'let mut stdout = stdout.take(max_bytes.saturating_add(1));'
+new = 'let mut stdout = stdout.take(u64::MAX);'
+
+[[incident]]
+id = "faults-queue-51"
+fixed = "Q4"
+cause = "The attempt directory builder left work/ at the default mode instead of making it private, letting other users list private payload paths."
+kind = "leak"
+[incident.rust]
+guards = ["cargo:velody-queue::launch::tests::every_existing_attempt_directory_is_made_private"]
+marker = "attempt directories must be private"
+[incident.rust.replant]
+file = "backend/queue/src/launch.rs"
+old = '[&work, &job_folder, &folder]'
+new = '[&job_folder, &folder]'
+
+[[incident]]
+id = "faults-queue-52"
+fixed = "Q4"
+cause = "Stray cleanup trusted the previously listed invocation when sending a name-based stop or kill."
+kind = "outside"
+[incident.rust]
+guards = ["cargo:velody-queue::strays::tests::guard_manager::a_replaced_invocation_gets_no_stop"]
+marker = "a replaced invocation must be left alone"
+[incident.rust.replant]
+file = "backend/queue/src/strays.rs"
+old = '''    let shown = settle::show(&[(unit, stray.folder.clone())]).await;
+    let state = shown.get(unit);
+    if stray.invocation.is_empty()
+        || state.and_then(Unit::invocation) != Some(stray.invocation.as_str())
+        || unit_stopped(state, false)
+    {
+        return;
+    }'''
+new = '''    // Trust the invocation from the scan.'''
+
+[[incident]]
+id = "faults-queue-54"
+fixed = "Q4"
+cause = "The scheduler reused the time captured before the stray scan when it selected a resource for a queued job."
+kind = "slow"
+[incident.rust]
+unguarded = "pass calls raise_due before the stray scan and not after it. If the deadline passes during the scan, the fresh clock makes free skip the job; with the stale clock, the store reads its own clock and refuses Start before writing. In both cases the job is still queued after one pass and is expired by raise_due on the next pass."
+
+[[incident]]
+id = "faults-queue-56"
+fixed = "Q4"
+cause = "Socket creation errors were logged without putting the queue into degraded mode on ENOSPC."
+kind = "lost-state"
+[incident.rust]
+guards = ["cargo:velody-queue::running_jobs::runtime_socket_full_at_start_and_unlinked_during_degrade_is_rebound"]
+marker = "runtime socket bind ENOSPC must degrade the queue"
+[incident.rust.replant]
+file = "backend/queue/src/sched.rs"
+old = '''            degraded::on_write_error(&run, e);
+            error!("no socket in the runtime folder, records are found by the tick: {e}");'''
+new = '''            error!("no socket in the runtime folder, records are found by the tick: {e}");'''
+
+[[incident]]
+id = "faults-queue-57"
+fixed = "Q4"
+cause = "Stray cleanup reused the send time for a unit name without checking that it belonged to the current invocation."
+kind = "order"
+[incident.rust]
+guards = ["cargo:velody-queue::strays::tests::guard_manager::each_invocation_gets_its_own_first_stop"]
+marker = "a new invocation starts with its own stop"
+[incident.rust.replant]
+file = "backend/queue/src/strays.rs"
+old = '''        .and_then(|(invocation, at)| (invocation == &stray.invocation).then(|| at.elapsed()));'''
+new = '''        .map(|(_, at)| at.elapsed());'''
+
+[[incident]]
+id = "faults-queue-58"
+fixed = "Q4"
+cause = "Stray cleanup recorded the send before systemctl accepted it, allowing a failed stop to authorize a subsequent kill."
+kind = "order"
+[incident.rust]
+guards = ["cargo:velody-queue::strays::tests::guard_manager::a_rejected_stop_does_not_authorize_escalation"]
+marker = "only an accepted stop authorizes escalation"
+[incident.rust.replant]
+file = "backend/queue/src/strays.rs"
+old = '''    if stop::systemctl(args).await.is_some() {
+        run.strays()
+            .sent
+            .insert(unit.to_owned(), (stray.invocation.clone(), Instant::now()));
+    }'''
+new = '''    run.strays()
+        .sent
+        .insert(unit.to_owned(), (stray.invocation.clone(), Instant::now()));
+    drop(stop::systemctl(args).await);'''
+
+[[incident]]
+id = "faults-queue-59"
+fixed = "Q4"
+cause = "The stray watch recorded its last scan before the listing had succeeded, allowing a failed scan to postpone the next one."
+kind = "slow"
+[incident.rust]
+guards = ["cargo:velody-queue::strays::tests::guard_manager::a_failed_listing_is_retried_on_the_next_pass"]
+marker = "a failed listing does not postpone the next scan"
+[incident.rust.replant]
+file = "backend/queue/src/strays.rs"
+old = '''    let strays = look(run).await?;'''
+new = '''    run.strays().looked = Some(Instant::now());
+    let strays = look(run).await?;'''
+
+[[incident]]
+id = "faults-queue-77"
+fixed = "Q5"
+cause = "A later deadline transaction failure returned before readers heard about earlier deadline transactions that had committed."
+kind = "slow"
+[incident.rust]
+guards = ["cargo:velody-queue::sched::tests::committed_deadlines_are_news_even_when_a_later_write_fails"]
+marker = "a committed deadline remains news after a later failure"
+[incident.rust.replant]
+file = "backend/queue/src/sched.rs"
+old = '''        Ok(())
+    });
+    if moved {
+        run.tell();
+    }
+}'''
+new = '''        if moved {
+            run.tell();
+        }
+        Ok(())
+    });
+}'''
+

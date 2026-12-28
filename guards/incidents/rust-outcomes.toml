@@ -1,0 +1,221 @@
+[[incident]]
+id = "faults-queue-29"
+fixed = "Q3"
+cause = "Admission ignored the kind when merging by match key, and start tested replacement keys by a quoted substring in their serialized JSON rather than by exact membership."
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_outcomes::a_match_is_the_whole_match_key"]
+marker = "admission matches within a kind and start checks each replacement key whole"
+[[incident.rust.replant]]
+file = "backend/queue/src/store/admission.rs"
+old = '''        let matches = |j: &&Job| j.kind == order.kind && j.match_key == order.match_key;'''
+new = '''        let matches = |j: &&Job| j.match_key == order.match_key;'''
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = '''    if active.any(|key| *key == job.match_key || job.replaces.contains(key)) {'''
+new = '''    let listed = serde_json::json!(job.replaces).to_string();
+    if active.any(|key| *key == job.match_key || listed.contains(&format!("\"{key}\""))) {'''
+
+[[incident]]
+id = "faults-queue-32"
+fixed = "Q3"
+cause = "Loose order parsing treated a non-integer GPU as no GPU. Unchecked order-number arithmetic, the other reported symptom, is forbidden by clippy::arithmetic_side_effects."
+kind = "stuck"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_outcomes::an_order_is_refused_for_what_the_contract_does_not_name"]
+marker = "an order that is not the contract's is refused"
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = '''    #[serde(default)]
+    pub device: String,
+    pub gpu: Option<i64>,'''
+new = '''    #[serde(default)]
+    pub device: String,
+    #[serde(default, deserialize_with = "loose")]
+    pub gpu: Option<i64>,'''
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = 'fn no_parameters() -> JsonText {'
+new = '''fn loose<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+    Value::deserialize(d).map(|v| v.as_i64())
+}
+
+fn no_parameters() -> JsonText {'''
+
+[[incident]]
+id = "faults-queue-34"
+fixed = "Q3"
+cause = "apply answered stale from the version fence before it read the attempt, so late evidence sent at an older version was dropped"
+kind = "lost-state"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_outcomes::late_evidence_is_kept_on_its_own_attempt_and_nothing_else_moves"]
+marker = "late evidence is kept on its own attempt, and nothing else moves"
+[incident.rust.replant]
+file = "backend/queue/src/store/mod.rs"
+old = '''        Err(Error::Refused("stale")) => {
+            tx.rollback()?;
+            late(conn, id, event)?;
+            Err(Error::Refused("stale"))
+        }'''
+new = '''        Err(Error::Refused("stale")) => Err(Error::Refused("stale")),'''
+
+[[incident]]
+id = "faults-queue-42"
+fixed = "Q4"
+cause = "record() answered Ok(None) for any record over 1 MiB, so a settled job looked never-run and nothing was logged"
+kind = "silent"
+[incident.rust]
+guards = ["cargo:velody-queue::settle::tests::guard_records::every_record_size_is_read_or_logged_and_never_absent"]
+marker = "a record over 1 MiB is logged and reads as empty, never as absent"
+[incident.rust.replant]
+file = "backend/queue/src/settle.rs"
+old = '''    if content.len() as u64 > MAX_RECORD {
+        // 8.2: the job's id and the attempt's number, no path.
+        let job = folder
+            .parent()
+            .and_then(Path::file_name)
+            .unwrap_or_default();
+        let attempt = folder.file_name().unwrap_or_default();
+        warn!("{job:?} {attempt:?}: {name} is over 1 MiB and is not read");
+        content.clear();
+    }'''
+new = '''    if content.len() as u64 > MAX_RECORD {
+        return Ok(None);
+    }'''
+
+[[incident]]
+id = "faults-queue-43"
+fixed = "Q4"
+cause = "read_shown took a unit by its name alone without its working folder, so a foreign unit of the same name was taken as ours and stopped"
+kind = "outside"
+[incident.rust]
+guards = ["cargo:velody-queue::settle::tests::guard_shown::a_unit_is_ours_by_folder_and_an_answer_counts_only_whole"]
+marker = "a unit is known by its folder, and a cut answer is no answer"
+[incident.rust.replant]
+file = "backend/queue/src/settle.rs"
+old = '''        let directory = line("WorkingDirectory")?;
+        let cgroup = line("ControlGroup")?;
+        let invocation = line("InvocationID")?;
+        let unit = match (line("LoadState")?, line("ActiveState")?) {
+            ("not-found", _) => Unit::Absent,
+            _ if Path::new(directory) != folder => {
+                warn!("{name} works in another folder: it is not ours and is left alone");
+                Unit::Absent
+            }
+            (_, "inactive" | "failed") => Unit::Down {'''
+new = '''        let cgroup = line("ControlGroup")?;
+        let invocation = line("InvocationID")?;
+        let unit = match (line("LoadState")?, line("ActiveState")?) {
+            ("not-found", _) => Unit::Absent,
+            (_, "inactive" | "failed") => Unit::Down {'''
+
+[[incident]]
+id = "faults-queue-44"
+fixed = "Q4"
+cause = "close() fenced an attempt whose claim the database held once its folder was gone, and the settle rule took never_ran for a claimed attempt, so the attempt was recorded revoked and an effect ran twice"
+kind = "order"
+[incident.rust]
+guards = ["cargo:velody-queue::settle::tests::guard_closed::an_attempt_with_a_claim_has_run_whatever_became_of_its_folder"]
+marker = "a running effect cannot be fenced as never run and dispatched again"
+[[incident.rust.replant]]
+file = "backend/queue/src/settle.rs"
+old = '''    // An attempt that has run is never fenced, whatever became of its folder.
+    if held.is_some() {
+        return Ok(Some(Closed::Ran(held)));
+    }
+    let folder = attempt_folder(home, job, n);
+    if ran {
+        // A claim that cannot be read stays unknown; the launch has said so in the log.
+        return Ok(Some(Closed::Ran(claim_of(&folder).unwrap_or_default())));
+    }'''
+new = '''    drop((held, ran));
+    let folder = attempt_folder(home, job, n);'''
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = '''    // 4.5 step 4: a claim in the database says the attempt has run.
+    if outcome == Outcome::NeverRan && claimed {
+        return Err("not_applicable");
+    }'''
+new = ''
+
+[[incident]]
+id = "faults-queue-48"
+fixed = "Q4"
+cause = "claim_of took any claim file it could not read for an empty claim, so a malformed claim made a live job look claimed by nobody and it never launched"
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:velody-queue::settle::tests::guard_records::every_claim_is_a_holder_an_absence_or_an_error_never_empty"]
+marker = "a claim that cannot be read is an error, never a claim of nobody's"
+[incident.rust.replant]
+file = "backend/queue/src/settle.rs"
+old = '''pub(crate) fn claim_of(folder: &Path) -> io::Result<Option<String>> {
+    let Some(held) = record(folder, "claim")? else {
+        return Ok(None);
+    };
+    let claim = std::str::from_utf8(&held)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
+        .trim();
+    if claim.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "empty or invalid claim",
+        ));
+    }
+    Ok(Some(claim.to_owned()))
+}'''
+new = '''pub(crate) fn claim_of(folder: &Path) -> io::Result<Option<String>> {
+    let Some(held) = record(folder, "claim").unwrap_or_else(|_| Some(Vec::new())) else {
+        return Ok(None);
+    };
+    let claim = String::from_utf8_lossy(&held);
+    Ok(Some(claim.trim().to_owned()))
+}'''
+
+[[incident]]
+id = "faults-queue-49"
+fixed = "Q4"
+cause = "commit classed the outcome from the job's state as the pass had read it, not as it stood at the commit, so a job cancelled in between was never settled as cancelled"
+kind = "order"
+[incident.rust]
+guards = ["cargo:velody-queue::settle::tests::guard_commit::a_cancelling_attempt_without_a_record_is_settled"]
+marker = "a cancelling attempt without a record settles as cancelled"
+[incident.rust.replant]
+file = "backend/queue/src/settle.rs"
+old = '''        store::apply_recovery(conn, &run.settings.prefix, &item.job, |state| {'''
+new = '''        store::apply_recovery(conn, &run.settings.prefix, &item.job, |_state| {
+            let state = item.state;'''
+
+[[incident]]
+id = "faults-queue-53"
+fixed = "Q4"
+cause = "read_shown took a cut systemctl show output for an answer, without its last newline, ControlGroup or InvocationID, so a live job was settled lost"
+kind = "lost-state"
+[incident.rust]
+guards = ["cargo:velody-queue::settle::tests::guard_shown::a_unit_is_ours_by_folder_and_an_answer_counts_only_whole"]
+marker = "a unit is known by its folder, and a cut answer is no answer"
+[[incident.rust.replant]]
+file = "backend/queue/src/settle.rs"
+old = '''    if !text.ends_with('\n') {
+        return HashMap::new();
+    }'''
+new = ''
+[[incident.rust.replant]]
+file = "backend/queue/src/settle.rs"
+old = '''        let cgroup = line("ControlGroup")?;
+        let invocation = line("InvocationID")?;'''
+new = '''        let cgroup = line("ControlGroup").unwrap_or("");
+        let invocation = line("InvocationID").unwrap_or("");'''
+
+[[incident]]
+id = "faults-queue-69"
+fixed = "Q5"
+cause = "apply mapped a missing table or column to a generic sqlite error, which the door answers as a 500 to retry, instead of database_corrupt"
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_outcomes::a_missing_table_is_a_corrupt_database_not_a_generic_error"]
+marker = "a missing table is a corrupt database, never a generic error"
+[incident.rust.replant]
+file = "backend/queue/src/db.rs"
+old = '''            ffi::SQLITE_ERROR
+            | ffi::SQLITE_IOERR_READ'''
+new = '''            ffi::SQLITE_IOERR_READ'''

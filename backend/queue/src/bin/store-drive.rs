@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Barrier, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use serde::Serialize;
@@ -19,7 +19,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
 use velody_queue::config::{ConfigError, Settings, UnitPrefix};
 use velody_queue::db::{self, Database, Storage};
-use velody_queue::sched::{self, Runner};
+use velody_queue::sched::{self, Runner, SHUTDOWN_BOUND};
 use velody_queue::store::{self, Event, Submission, table::Report};
 use velody_queue::sys;
 
@@ -95,17 +95,22 @@ fn serve(
     // The main thread may sit in a read of stdin for ever: a thread of its own holds the
     // runtime and ends it on a signal or once the door is closed.
     let shutdown = sys::thread("runtime", move || {
-        let signalled = runtime.block_on(async {
+        let (signalled, deadline) = runtime.block_on(async {
             sched::serve(Arc::clone(&closing));
-            tokio::select! {
+            let signalled = tokio::select! {
                 _ = terminate.recv() => true,
                 _ = interrupt.recv() => true,
                 _ = closed => false,
-            }
+            };
+            let now = Instant::now();
+            let deadline = now.checked_add(SHUTDOWN_BOUND).unwrap_or(now);
+            closing.begin_stop();
+            (signalled, deadline)
         });
-        closing.close();
+        closing.close_by(deadline);
         // Drop launcher clients, not the units they may have started.
-        runtime.shutdown_timeout(Duration::from_millis(500));
+        let left = deadline.saturating_duration_since(Instant::now());
+        runtime.shutdown_timeout(left.min(Duration::from_millis(500)));
         if signalled {
             sys::exit(0);
         }

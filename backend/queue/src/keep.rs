@@ -989,7 +989,13 @@ mod tests {
         let db_before = fs::read(&db).unwrap();
         run.with(|_| Err::<(), _>(Error::DiskFull)).unwrap_err();
         assert!(run.degraded());
-        assert!(checkpoint(&run).is_err());
+        let refused = checkpoint(&run);
+        assert_eq!(
+            fs::read(&wal).unwrap(),
+            before,
+            "a refused checkpoint leaves the WAL alone"
+        );
+        assert!(refused.is_err());
         assert!(passive_checkpoint(&run).is_err());
         assert_eq!(fs::read(db).unwrap(), db_before);
         assert_eq!(fs::read(&wal).unwrap(), before);
@@ -1001,14 +1007,20 @@ mod tests {
         let db2 = home2.join("queue.db");
         let db_before2 = fs::read(&db2).unwrap();
         run2.close();
-        assert!(checkpoint(&run2).is_err());
+        let refused = checkpoint(&run2);
+        assert_eq!(
+            fs::read(&wal2).unwrap(),
+            before2,
+            "a refused checkpoint leaves the WAL alone"
+        );
+        assert!(refused.is_err());
         assert!(passive_checkpoint(&run2).is_err());
         assert_eq!(fs::read(db2).unwrap(), db_before2);
         assert_eq!(fs::read(&wal2).unwrap(), before2);
     }
 
     #[test]
-    fn upkeep_is_paused_while_restore_reconciliation_stands() {
+    fn the_restore_gate_also_stops_backups() {
         let (run, _home) = crate::sched::test_runner("keep-paused");
         assert!(!paused(&run));
         run.with(|conn| {
@@ -1025,6 +1037,40 @@ mod tests {
         .unwrap();
         assert!(!paused(&run));
         assert!(backup_allowed(&run, run.degrades()));
+    }
+
+    #[test]
+    fn upkeep_is_paused_while_restore_reconciliation_stands() {
+        let (mut run, _home) = crate::sched::test_runner("keep-restore-gate");
+        Arc::get_mut(&mut run).unwrap().settings.times.sweep_every = Duration::from_millis(5);
+        let job = crate::sched::test_job(&run, "restore-gate", 0);
+        run.with(|conn| {
+            conn.execute(
+                "INSERT INTO news (job,state,at,applied) VALUES (?1,'queued','2020-01-01T00:00:00Z','[]')",
+                [&job],
+            )?;
+            conn.execute_batch("INSERT INTO meta VALUES ('restore_pending', '1');")?;
+            Ok(())
+        })
+        .unwrap();
+
+        let worker = Arc::clone(&run);
+        let thread = crate::sys::thread("test-upkeep", move || upkeep(worker)).unwrap();
+        crate::sys::sleep(Duration::from_millis(100));
+        run.close();
+        thread.join().unwrap();
+
+        let conn =
+            crate::db::connect(run.db_path(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let remains = conn
+            .prepare("SELECT 1 FROM news WHERE job = ?1 AND at = '2020-01-01T00:00:00Z'")
+            .unwrap()
+            .exists([&job])
+            .unwrap();
+        assert!(
+            remains,
+            "upkeep leaves expired news alone during restore reconciliation"
+        );
     }
 }
 
