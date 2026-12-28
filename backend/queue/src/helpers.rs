@@ -41,8 +41,11 @@ pub(crate) fn open_record(path: &Path) -> io::Result<Option<File>> {
         return Ok(None);
     }
     let mut options = OpenOptions::new();
-    options.read(true).custom_flags(O_NOFOLLOW);
-    options.open(path).map(Some)
+    options
+        .read(true)
+        .custom_flags(O_NOFOLLOW | crate::db::O_NONBLOCK);
+    let file = options.open(path)?;
+    Ok(file.metadata()?.is_file().then_some(file))
 }
 
 /// A new, empty file, 0600; fails when the name is taken.

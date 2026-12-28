@@ -420,6 +420,93 @@ mod tests {
     }
 
     #[test]
+    fn preparation_refuses_links_at_every_job_directory_and_repairs_modes() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let (run, home) = crate::sched::test_runner("prepare-paths");
+        let workers = home.join("workers");
+        fs::create_dir(&workers).unwrap();
+        crate::sys::write_file(workers.join("example.py"), "").unwrap();
+        let outside = helpers::test_folder("unrelated");
+        let marker = outside.join("keep");
+        crate::sys::write_file(&marker, "unrelated").unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o750)).unwrap();
+        let dispatch = |strict| Dispatch {
+            kind: "example".into(),
+            strict,
+            request: json!({}),
+            title: String::new(),
+            revision: 1,
+            gpu: None,
+            unit: "vqt-unit-q-a1".into(),
+            effect_n: None,
+            receiver_key: None,
+            payload_hash: None,
+        };
+        let mut paths = vec![
+            home.join("work"),
+            home.join("work/q"),
+            home.join("work/q/a1"),
+        ];
+        for suffix in ["", "q", "q/a1", "q/a1/tmp", "q/payload", "q/result"] {
+            paths.push(if suffix.is_empty() {
+                run.settings.runtime.clone()
+            } else {
+                run.settings.runtime.join(suffix)
+            });
+        }
+        for path in &paths {
+            if path.exists() {
+                fs::remove_dir(path).unwrap();
+            }
+            symlink(&outside, path).unwrap();
+            assert!(
+                prepare(&run.settings, "q", 1, dispatch(true)).is_err(),
+                "{path:?}"
+            );
+            assert_eq!(
+                fs::metadata(&outside).unwrap().permissions().mode() & 0o777,
+                0o750
+            );
+            assert_eq!(fs::read(&marker).unwrap(), b"unrelated");
+            assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+            fs::remove_file(path).unwrap();
+            fs::create_dir(path).unwrap();
+        }
+        for path in &paths {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let prepared = prepare(&run.settings, "q", 1, dispatch(true)).unwrap();
+        assert_eq!(prepared.tmp, run.settings.runtime.join("q/a1/tmp"));
+        for path in &paths {
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o700,
+                "{path:?}"
+            );
+        }
+        for path in [
+            home.join("work/q/revoked"),
+            prepared.folder.join("order.json"),
+        ] {
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600,
+                "{path:?}"
+            );
+        }
+        let payload = home.join("work/q/payload");
+        symlink(&outside, &payload).unwrap();
+        assert!(prepare(&run.settings, "q", 2, dispatch(false)).is_err());
+        fs::remove_file(&payload).unwrap();
+        let ordinary = prepare(&run.settings, "q", 2, dispatch(false)).unwrap();
+        assert_eq!(ordinary.tmp, ordinary.folder);
+        assert_eq!(
+            fs::metadata(&payload).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+
+    #[test]
     fn a_kind_that_is_no_plain_word_names_no_worker() {
         let (run, home) = crate::sched::test_runner("kind");
         let workers = home.join("workers");

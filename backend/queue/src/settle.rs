@@ -156,11 +156,16 @@ pub(crate) fn claim_of(folder: &Path) -> io::Result<Option<String>> {
     let Some(held) = record(folder, "claim")? else {
         return Ok(None);
     };
-    // No claim of ours is empty: what reads so is no regular file of a sane size.
-    if held.is_empty() {
-        return Err(io::Error::other("claim is no regular file with a content"));
+    let claim = std::str::from_utf8(&held)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
+        .trim();
+    if claim.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "empty or invalid claim",
+        ));
     }
-    Ok(Some(String::from_utf8_lossy(&held).trim().to_owned()))
+    Ok(Some(claim.to_owned()))
 }
 
 /// 4.2: the job folder's `revoked`, linked to `claim` without replacement. It only keeps a
@@ -813,16 +818,72 @@ mod tests {
     }
 
     #[test]
+    fn an_invalid_claim_is_neither_absent_nor_a_holder() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = helpers::test_folder("claim-input");
+        let claim = folder.join("claim");
+        assert_eq!(claim_of(&folder).unwrap(), None);
+        for bytes in [b"".as_slice(), b" \n\t", b"\xff"] {
+            crate::sys::write_file(&claim, bytes).unwrap();
+            assert!(claim_of(&folder).is_err(), "invalid claim: {bytes:?}");
+        }
+        fs::File::create(&claim)
+            .unwrap()
+            .set_len(MAX_RECORD + 1)
+            .unwrap();
+        assert!(claim_of(&folder).is_err());
+        fs::remove_file(&claim).unwrap();
+        assert!(
+            crate::sys::status(std::process::Command::new("mkfifo").arg(&claim))
+                .unwrap()
+                .success()
+        );
+        assert!(claim_of(&folder).is_err());
+        fs::remove_file(&claim).unwrap();
+        crate::sys::write_file(&claim, "held\n").unwrap();
+        fs::set_permissions(&claim, fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(
+            claim_of(&folder).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        fs::set_permissions(&claim, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(claim_of(&folder).unwrap().as_deref(), Some("held"));
+    }
+
+    #[test]
     fn a_record_of_the_greatest_size_is_read_and_a_longer_one_says_nothing() {
-        let folder = helpers::test_folder("size");
-        let read = |length: u64| {
-            let size = usize::try_from(length).unwrap_or(usize::MAX);
-            crate::sys::write_file(folder.join("r"), vec![b'x'; size]).unwrap();
-            record(&folder, "r").unwrap().map(|r| r.len() as u64)
-        };
-        assert_eq!(read(MAX_RECORD), Some(MAX_RECORD));
-        assert_eq!(read(MAX_RECORD + 1), Some(0));
-        assert_eq!(read(MAX_RECORD + 2), Some(0));
+        const LIMIT: usize = 1 << 20;
+        let home = helpers::test_folder("size");
+        let folder = home.join("q-example/a7");
+        helpers::make_dir(&folder).unwrap();
+        let log = home.join("warnings");
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(
+                helpers::create_private(&log).unwrap(),
+            ))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let read = |length| {
+                let mut data = b"private-marker".to_vec();
+                data.resize(length, b'x');
+                crate::sys::write_file(folder.join("result.json"), data).unwrap();
+                record(&folder, "result.json").unwrap().map(|r| r.len())
+            };
+            assert_eq!(read(LIMIT), Some(LIMIT));
+            assert_eq!(fs::metadata(&log).unwrap().len(), 0);
+            assert_eq!(read(LIMIT + 1), Some(0));
+            assert_eq!(read(LIMIT + 2), Some(0));
+        });
+        let warnings = fs::read_to_string(&log).unwrap();
+        assert_eq!(warnings.lines().count(), 2);
+        for line in warnings.lines() {
+            for field in ["q-example", "a7", "result.json", "1 MiB"] {
+                assert!(line.contains(field), "missing {field}");
+            }
+            assert!(!line.contains("private-marker") && !line.contains(&*home.to_string_lossy()));
+        }
     }
 
     #[test]

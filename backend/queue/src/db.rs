@@ -31,17 +31,9 @@ pub fn connect_default(path: impl AsRef<Path>) -> rusqlite::Result<Connection> {
 }
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 pub(crate) const O_NOFOLLOW: i32 = 0o400_000;
+pub(crate) const O_NONBLOCK: i32 = 0o4000;
 pub(crate) const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
-/// The entries of the data dir that must not be symbolic links.
-const ENTRIES: [&str; 6] = [
-    "backups",
-    "work",
-    "queue.lock",
-    "queue.db",
-    "queue.db-wal",
-    "queue.db-shm",
-];
-const DATABASE_FILES: [&str; 3] = ["", "-wal", "-shm"];
+const DATABASE_FILES: [&str; 4] = ["", "-wal", "-shm", "-journal"];
 
 /// An error of the start. `Corrupt`, and a disk-full error of SQLite or of the system,
 /// keep the service up degraded; every other kind ends it with `exit_code`.
@@ -243,18 +235,7 @@ fn open_database_inner(
 /// end left is rolled back by SQLite. Good: checkpoint back, backup, pragmas, then
 /// migration and `boot_id` on this connection.
 fn open_inner(db_path: &Path, backups_dir: &Path, create: bool) -> Result<Connection, DbError> {
-    reject_symlinks(DATABASE_FILES.map(|suffix| beside(db_path, suffix)))?;
-    let len = match fs::metadata(db_path) {
-        Ok(meta) if meta.is_file() => meta.len(),
-        Ok(_) => {
-            return Err(DbError::Io(
-                db_path.to_owned(),
-                std::io::Error::other("not a file"),
-            ));
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(e) => return Err(DbError::Io(db_path.to_owned(), e)),
-    };
+    let len = check_database_files(db_path)?;
     if len == 0 && !create {
         return Err(DbError::Corrupt(format!(
             "{db_path:?} is missing or empty on recovery"
@@ -320,8 +301,13 @@ fn open_inner(db_path: &Path, backups_dir: &Path, create: bool) -> Result<Connec
 pub fn prepare_storage(data_dir: &Path) -> Result<Storage, DbError> {
     let (backups_dir, work_dir) = (data_dir.join("backups"), data_dir.join("work"));
     let db_path = data_dir.join("queue.db");
-    reject_symlinks(ENTRIES.map(|entry| data_dir.join(entry)))?;
-    if !data_dir.exists() {
+    let missing = storage_entry(data_dir, fs::Metadata::is_dir)?.is_none();
+    for folder in [&backups_dir, &work_dir] {
+        storage_entry(folder, fs::Metadata::is_dir)?;
+    }
+    storage_entry(&data_dir.join("queue.lock"), fs::Metadata::is_file)?;
+    check_database_files(&db_path)?;
+    if missing {
         ensure_dir(data_dir)?;
     }
     let lock = take_lock(data_dir)?;
@@ -464,14 +450,37 @@ impl Database {
     }
 }
 
-/// One of `paths` being a symbolic link ends the start, naming it.
-fn reject_symlinks(paths: impl IntoIterator<Item = PathBuf>) -> Result<(), DbError> {
-    for path in paths {
-        if fs::symlink_metadata(&path).is_ok_and(|md| md.file_type().is_symlink()) {
-            return Err(DbError::Symlink(path));
+/// Missing entries may be created. Inspect the name itself, including dangling links.
+fn storage_entry(
+    path: &Path,
+    valid: fn(&fs::Metadata) -> bool,
+) -> Result<Option<fs::Metadata>, DbError> {
+    match fs::symlink_metadata(path) {
+        Ok(md) if md.is_symlink() => Err(DbError::Symlink(path.to_owned())),
+        Ok(md) if valid(&md) => Ok(Some(md)),
+        Ok(_) => Err(DbError::Io(
+            path.to_owned(),
+            std::io::Error::other("wrong storage entry type"),
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(DbError::Io(path.to_owned(), e)),
+    }
+}
+
+/// Recovery reopens the database without repeating storage preparation. Check all
+/// sidecars before changing any mode or letting SQLite recover a hot journal.
+fn check_database_files(db_path: &Path) -> Result<u64, DbError> {
+    if let Some(parent) = db_path.parent() {
+        storage_entry(parent, fs::Metadata::is_dir)?;
+    }
+    let mut len = 0;
+    for suffix in DATABASE_FILES {
+        let entry = storage_entry(&beside(db_path, suffix), fs::Metadata::is_file)?;
+        if suffix.is_empty() {
+            len = entry.map_or(0, |md| md.len());
         }
     }
-    Ok(())
+    Ok(len)
 }
 
 /// Make the folder, 0700 whether it is new or was broader.
@@ -479,7 +488,19 @@ fn ensure_dir(path: &Path) -> Result<(), DbError> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true).mode(0o700);
     builder.create(path).at(path)?;
-    fs::set_permissions(path, Permissions::from_mode(0o700)).at(path)?;
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(path)
+        .at(path)?;
+    if !dir.metadata().at(path)?.is_dir() {
+        return Err(DbError::Io(
+            path.to_owned(),
+            std::io::Error::other("not a directory"),
+        ));
+    }
+    dir.set_permissions(Permissions::from_mode(0o700))
+        .at(path)?;
     Ok(())
 }
 
@@ -488,8 +509,14 @@ fn ensure_dir(path: &Path) -> Result<(), DbError> {
 pub(crate) fn open_private(path: &Path, create: bool) -> Result<File, DbError> {
     let mut options = OpenOptions::new();
     options.read(true).write(create).create(create);
-    options.mode(0o600).custom_flags(O_NOFOLLOW);
+    options.mode(0o600).custom_flags(O_NOFOLLOW | O_NONBLOCK);
     let file = options.open(path).at(path)?;
+    if !file.metadata().at(path)?.is_file() {
+        return Err(DbError::Io(
+            path.to_owned(),
+            std::io::Error::other("not a regular file"),
+        ));
+    }
     file.set_permissions(Permissions::from_mode(0o600))
         .at(path)?;
     Ok(file)

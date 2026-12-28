@@ -62,6 +62,12 @@ pub(crate) fn probe(folder: &Path, name: &str) -> io::Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(folder)?;
+    if !fs::symlink_metadata(folder)?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            "invalid probe directory",
+        ));
+    }
     // A settle may already be probing when the recovery thread wakes.
     let path = folder.join(name);
     match fs::remove_file(&path) {
@@ -182,6 +188,24 @@ mod tests {
         listener.abort();
         match listener.await {
             Ok(()) | Err(_) => {}
+        }
+    }
+
+    #[test]
+    fn recovery_never_removes_a_probe_through_a_replaced_directory() {
+        let top = helpers::test_folder("probe-link");
+        let outside = helpers::test_folder("probe-target");
+        let marker = outside.join("probe-test");
+        crate::sys::write_file(&marker, "unrelated").unwrap();
+        let linked = top.join("replacement");
+        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+        for (home, runtime) in [
+            (linked.as_path(), top.as_ref()),
+            (top.as_ref(), linked.as_path()),
+        ] {
+            assert!(probe_both(home, runtime, "probe-test").is_err());
+            assert_eq!(fs::read(&marker).unwrap(), b"unrelated");
+            assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
         }
     }
 

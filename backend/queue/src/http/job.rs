@@ -7,7 +7,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::sha256_hex;
-use crate::db::O_NOFOLLOW;
+use crate::db::{O_NOFOLLOW, O_NONBLOCK};
 use crate::store::table::{ResolveAnswer, SavedEpisode};
 use crate::store::{self, Answer, Event, State, reads};
 
@@ -66,7 +66,6 @@ fn payload(app: &AppState, id: &str, strict: bool, n: i64) -> PathBuf {
 /// then check the actual file again and bound the read in case it grows.
 fn read_text(path: &Path) -> Reply<Option<String>> {
     const MAX_RECORD: u64 = 1 << 20;
-    const O_NONBLOCK: i32 = 0o4000;
     const ELOOP: i32 = 40;
     let absent = |e: &io::Error| {
         matches!(
