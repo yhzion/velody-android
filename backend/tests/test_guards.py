@@ -13,6 +13,7 @@ import ledger
 import prove
 import release
 import rules
+import rust
 import updates
 
 BAD_AND_GOOD = {
@@ -35,6 +36,41 @@ class RulesTest(unittest.TestCase):
                 self.assertEqual(len(rule), 1)
                 self.assertTrue(list(rules.broken(bad, rule, "backend/x.py")))
                 self.assertEqual(list(rules.broken(good, rule, "backend/x.py")), [])
+
+
+class UnportedTest(unittest.TestCase):
+    def test_nothing_may_start_or_release_a_program_with_a_part_that_is_not_ported(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+
+            def put(path: str, text: str) -> None:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+
+            # the gateway is built of a library that has a part to come; its own unit still runs the Python file of the same name
+            put("backend/native/velody-half/Cargo.toml", "[package]\n")
+            put("backend/native/velody-half/src/lib.rs", 'fn ask() {\n    not_yet("G7", "ask")\n}\n')
+            put("backend/native/velody-gateway/Cargo.toml", '[package]\n[dependencies]\nvelody-half = { path = "../velody-half" }\n')
+            put("backend/native/velody-gateway/src/main.rs", "fn main() {}\n")
+            put("tools/systemd/velody-gateway.service", "Wants=velody-gateway.service\nExecStart=/usr/bin/python3 %h/backend/voice_gateway.py\n")
+            put("deploy/roll.py", 'ORDER = ("velody-gateway",)\n')
+            put("tools/native/build.sh", "# target/release/velody-gateway comes later\n")
+            self.assertEqual(rust.unported(root), [])
+            for path, text in (
+                ("tools/systemd/velody-gateway.service", "ExecStart=%h/tools/native/run.sh velody-gateway 8121\n"),
+                ("deploy/systemd/other.service", "ExecStartPre=%h/backend/native/target/release/velody-gateway\n"),
+                ("tools/native/run.sh", "exec target/release/velody-gateway\n"),
+                ("tools/native/build.sh", 'install -m 0755 -- target/release/velody-gateway "$bin"\n'),
+                ("deploy/roll.py", 'crates = path_crates(root, f"{RUST}velody-gateway")\n'),
+            ):
+                with self.subTest(path=path):
+                    before = (root / path).read_text() if (root / path).is_file() else None
+                    put(path, text)
+                    found = rust.unported(root)
+                    self.assertEqual(len(found), 1, found)
+                    self.assertIn("backend/native/velody-half: 1 parts are not ported", found[0])
+                    self.assertIn(path, found[0])
+                    (root / path).unlink() if before is None else put(path, before)
 
 
 class LedgerTest(unittest.TestCase):

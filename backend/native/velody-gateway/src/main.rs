@@ -33,7 +33,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     // All state lives on this thread (`velody_serve`).
     LocalSet::new().block_on(&runtime, async {
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))).await?;
-        tracing::warn!(target: log::GATEWAY, "a frame of the gateway: it greets a phone and answers hello, location and ping, and does nothing else yet");
+        tracing::warn!(target: log::GATEWAY, "a frame of the gateway: it greets a phone and answers ping; what else is asked of it may end it, as not yet ported");
         server::serve(gateway, listener).await;
         Ok::<(), std::io::Error>(())
     })?;

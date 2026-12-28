@@ -13,7 +13,7 @@ use std::ops::Range;
 const ORDERS: [&str; 8] = ["agent", "job", "allow", "dev", "memory", "approve", "reject", "later"];
 const JOBS_IN_VIEW: usize = 5;
 /// So long after news from his mail, his calendar or his files nothing she says is kept.
-const PRIVATE_S: f64 = 3600.0;
+pub const PRIVATE_S: f64 = 3600.0;
 /// What goes on from a change of his mail or calendar (`agent_acts.PRIVATE_ACTS`).
 const PRIVATE_ACTS: [&str; 5] = ["cal_add", "cal_change", "cal_delete", "mail", "mail_move"];
 

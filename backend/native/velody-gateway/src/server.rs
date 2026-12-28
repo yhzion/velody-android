@@ -24,8 +24,10 @@ use velody_logic::access::trusted;
 use velody_logic::line as transport;
 use velody_logic::py::num::json_dumps;
 use velody_serve::socket::{self, Limits, Sender};
-use velody_serve::{Cancel, Stop, handshake};
+use velody_serve::{Cancel, Stop, handshake, not_yet};
 
+use crate::config::Config;
+use crate::deps::Deps;
 use crate::gateway::Gateway;
 use crate::line;
 use crate::log;
@@ -42,6 +44,12 @@ const LIMITS: Limits = Limits { max_message: 1 << 22, ping_every: 20.0, ping_tim
 
 type Answered = io::Result<Response<Full<Bytes>>>;
 
+/// `make_deps`: recognition, the voice and the rest that the gateway asks of others.
+#[must_use]
+pub fn make_deps(_config: &Config) -> Deps {
+    not_yet("G1", "make_deps")
+}
+
 /// Serves the phones until the process ends: SIGTERM ends it at once, as it ends the Python, and the system closes
 /// the sockets without a word.
 pub async fn serve(gateway: Rc<Gateway>, listener: TcpListener) {
@@ -50,7 +58,7 @@ pub async fn serve(gateway: Rc<Gateway>, listener: TcpListener) {
         tracing::info!(target: log::GATEWAY, "velody gateway on {address}");
     }
     if let Some(start) = &gateway.core.deps.on_start {
-        start();
+        start(&gateway.core);
     }
     let lines = Tasks::new(&Cancel::new());
     transport::accept_each(

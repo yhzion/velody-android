@@ -11,8 +11,11 @@ use std::rc::Rc;
 
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
+use velody_serve::{Cancel, Stop};
 
 use crate::agent_jobs::Job;
+use crate::answer::QuestionRef;
+use crate::deps::Later;
 use crate::dev::{DevLoop, DevTask};
 use crate::gateway::Core;
 use crate::job_queue::JobQueue;
@@ -35,6 +38,18 @@ pub mod queue;
 pub mod songs;
 pub mod turn;
 
+pub type ActionsRef = Rc<RefCell<Actions>>;
+/// Tells a late result to a phone.
+pub type Tell = Rc<dyn Fn(PhoneRef) -> Later<Result<(), Stop>>>;
+/// A command for a phone; `false` when the line took it no more and it is to be tried again.
+pub type Command = Rc<dyn Fn(PhoneRef) -> Later<Result<bool, Stop>>>;
+/// What settles something with him, when it is its turn: told the phone, and what to set once it is on the screen.
+/// `true`: he has stopped or left, and is not asked the rest.
+pub type Settle = Box<dyn FnOnce(PhoneRef, Cancel) -> Later<Result<bool, Stop>>>;
+/// What waits to be settled: the question it is about, if it is about one, and what does it.
+pub type InLine = (Option<QuestionRef>, Settle);
+/// The words of a song as they are being looked for.
+pub type Lyrics = Rc<Promise<Option<Value>>>;
 /// A song with its recording and lyrics, or why it has none.
 pub type SongReady = Rc<Promise<Result<Map<String, Value>, String>>>;
 /// The weather of a place, or why nobody knows it.

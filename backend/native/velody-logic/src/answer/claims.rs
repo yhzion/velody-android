@@ -44,7 +44,7 @@ pub(super) fn does(template: &str) -> Result<bool, Wrong> {
 /// What is never spoken or done on the word of a quick answer.
 const WEIGHTY: [&str; 4] = ["dev", "approve", "reject", "unable"];
 /// What somebody else does later: the answer can say that it was handed over, not that it is done.
-const DELEGATED: [&str; 3] = ["dev", "agent", "research"];
+pub const DELEGATED: [&str; 3] = ["dev", "agent", "research"];
 
 /// Which deeds an action of a template can have been.
 fn deeds_of(template: &str) -> Option<&'static [&'static str]> {

@@ -4,9 +4,14 @@
 //! `mute_under_question`, `_speak_locked`, `play_clip`, `_stopped`, `was_noise`, `show_said` and the captions. Needs
 //! `haru` (G2) and `speech` (G22), which call into it.
 
-use velody_serve::Task;
+use std::rc::Rc;
 
+use velody_serve::{Stop, Task, not_yet};
+
+use crate::handover::Handed;
+use crate::phone::PhoneRef;
 use crate::spawn::TaskRef;
+use crate::speech::Speech;
 
 /// Of `Phone`, what only this slice reads and writes.
 #[derive(Debug)]
@@ -38,4 +43,75 @@ impl Default for State {
             video_ends: None,
         }
     }
+}
+
+/// `talk` has her voice until it is over.
+///
+/// # Errors
+/// What speaking raises.
+pub async fn address(_phone: &PhoneRef, _talk: &Rc<Speech>) -> Result<(), Stop> {
+    not_yet("G3", "address")
+}
+
+/// Makes her say `speech` exactly, then keeps the conversation going; false when the phone went away before all of it
+/// was said.
+///
+/// # Errors
+/// What speaking raises.
+pub async fn report(_phone: &PhoneRef, _speech: &str, _again: bool, _passing: bool) -> Result<bool, Stop> {
+    not_yet("G3", "report")
+}
+
+/// Whether Haru has begun to answer his last words.
+///
+/// # Errors
+/// When the wait cannot go on.
+pub async fn haru_answers(_phone: &PhoneRef) -> Result<bool, Stop> {
+    not_yet("G3", "haru_answers")
+}
+
+/// False when the phone went away before all of `text` was said.
+///
+/// # Errors
+/// What speaking raises.
+pub async fn speak(_phone: &PhoneRef, _text: &str, _then_idle: bool, _reopen: bool) -> Result<bool, Stop> {
+    not_yet("G3", "speak")
+}
+
+/// A song was just sent to the phone: the conversation closes before it starts.
+///
+/// # Errors
+/// What muting raises.
+pub async fn music_requested(_phone: &PhoneRef) -> Result<(), Stop> {
+    not_yet("G3", "music_requested")
+}
+
+/// What the phone says of playback.
+///
+/// # Errors
+/// What muting raises.
+pub async fn music_reported(_phone: &PhoneRef, _playing: bool) -> Result<(), Stop> {
+    not_yet("G3", "music_reported")
+}
+
+/// # Errors
+/// What muting raises.
+pub async fn video_reported(_phone: &PhoneRef, _playing: bool) -> Result<(), Stop> {
+    not_yet("G3", "video_reported")
+}
+
+/// Shows his words at once, then the corrected sentence when it is ready.
+///
+/// # Errors
+/// What sending raises.
+pub async fn show_said(_phone: &PhoneRef, _text: &str, _handed: Option<Rc<Handed>>) -> Result<(), Stop> {
+    not_yet("G3", "show_said")
+}
+
+/// Takes the caption down again: the words were not for her.
+///
+/// # Errors
+/// What sending raises.
+pub async fn unshow_said(_phone: &PhoneRef, _handed: Option<Rc<Handed>>) -> Result<(), Stop> {
+    not_yet("G3", "unshow_said")
 }

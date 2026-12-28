@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 use velody_logic::side_talk::Sing;
 use velody_serve::Stop;
 
+use crate::gateway::Core;
 use crate::phone::{PhoneRef, Role};
 use crate::support::Support;
 
@@ -35,6 +36,8 @@ pub type OnUserText = Rc<dyn Fn(PhoneRef, String) -> Later<Result<(), Stop>>>;
 pub type OnControl = Rc<dyn Fn(PhoneRef, Map<String, Value>) -> Later<Result<(), Stop>>>;
 /// A caption put right by a model, with the lines before it.
 pub type Polish = Rc<dyn Fn(String, Vec<(Role, String)>) -> Later<Result<String, Stop>>>;
+/// What is begun once the loop runs.
+pub type OnStart = Box<dyn Fn(&Rc<Core>)>;
 /// A waiting question goes to the stage server through this.
 pub type ToStage = Rc<dyn Fn(Value)>;
 
@@ -53,6 +56,6 @@ pub struct Deps {
     pub on_control: Option<OnControl>,
     pub polish: Option<Polish>,
     /// Called once, on the running loop, when the gateway listens.
-    pub on_start: Option<Box<dyn Fn()>>,
+    pub on_start: Option<OnStart>,
     pub to_stage: Option<ToStage>,
 }

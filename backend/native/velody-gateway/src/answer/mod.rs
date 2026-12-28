@@ -7,6 +7,7 @@ use std::rc::Rc;
 use serde_json::{Map, Value};
 use velody_serve::{Stop, Task};
 
+use crate::actions::ActionsRef;
 use crate::agent_jobs::Job;
 use crate::deps::Later;
 use crate::handover::Handed;
@@ -23,7 +24,70 @@ pub mod voice;
 use voice::Voice;
 
 /// What a button does, for the phone it is pressed on; `false` when it could not be done and may be agreed to again.
-pub type Deed = Rc<dyn Fn(PhoneRef) -> Later<Result<bool, Stop>>>;
+pub type Deed = Rc<dyn Fn(PhoneRef) -> Later<Result<bool, Refused>>>;
+pub type TurnRef = Rc<RefCell<Turn>>;
+pub type QuestionRef = Rc<RefCell<Question>>;
+pub type AnswerRef = Rc<RefCell<Answer>>;
+
+/// `answer.Refused`: why an action did not pass its checks, as the mind is told; or what else ended the check.
+#[derive(Debug)]
+pub enum Refused {
+    No(String),
+    Stop(Stop),
+}
+
+impl From<Stop> for Refused {
+    fn from(stop: Stop) -> Self {
+        Self::Stop(stop)
+    }
+}
+
+/// What a check gives: done with it, or he has to settle it first.
+pub enum Checked {
+    Ready(Ready),
+    Ask(Question),
+}
+
+/// Why an utterance has no answer (`RoleError`, `ValueError`): no model gave one.
+#[derive(Debug)]
+pub enum Unanswered {
+    Mind(String),
+    Stop(Stop),
+}
+
+impl From<Stop> for Unanswered {
+    fn from(stop: Stop) -> Self {
+        Self::Stop(stop)
+    }
+}
+
+/// `answer.Answer`: carries one utterance from his words to the end of its answer. `mind` (G6) writes it, `act` (G7)
+/// does and says it.
+pub struct Answer {
+    pub actions: ActionsRef,
+    pub session: PhoneRef,
+    pub turn: TurnRef,
+    /// The request being written.
+    pub step: Option<TurnRef>,
+    pub refusals: Vec<String>,
+    pub questions: Vec<(TurnRef, QuestionRef)>,
+    /// As the model is sent them.
+    pub messages: Vec<Value>,
+    /// What was done, but said in words that do not fit it.
+    pub reworded: Vec<(TurnRef, String)>,
+    /// From here on the mind takes its time.
+    pub careful: bool,
+    /// The last call was answered by a model that does not think.
+    pub unsure: bool,
+    /// The mind has been asked for what it left open.
+    pub rested: bool,
+    /// What the mind has written in the last call (`_raw`).
+    pub raw: String,
+    /// Bridges a long wait, once (`_word`),
+    pub word: Option<Task>,
+    /// and what it says, from its first sound on (`_bridge`).
+    pub bridge: String,
+}
 /// The same question about another order.
 pub type Remake = Rc<dyn Fn(&str) -> Question>;
 /// Who has to hear of a no in his words.

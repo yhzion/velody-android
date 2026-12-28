@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Value};
+use velody_logic::phrases::Patterns;
 use velody_logic::side_talk::SideTalk;
 use velody_logic::voice_gateway::segments::VadSegmenter;
 use velody_logic::voice_gateway::sound::FRAME_SECONDS;
@@ -21,7 +22,7 @@ use crate::gateway::Core;
 use crate::handover::{Frame, Handed, SaidRef, SentenceRef};
 use crate::promise::Promise;
 use crate::spawn::Tasks;
-use crate::{haru, hearing, line, speak, speech, support};
+use crate::{haru, hearing, line, side_talk, speak, speech, support};
 
 /// What ``self.on_clip`` is told: a piece of what she says, its sound, and in how many seconds it begins to sound.
 pub type OnClip = Rc<dyn Fn(&str, &[f32], f64)>;
@@ -116,6 +117,19 @@ impl Line {
     pub fn new(role: Role, words: Words) -> Rc<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Rc::new(Self { id: NEXT.fetch_add(1, Ordering::Relaxed), role, words })
+    }
+
+    /// The line as the rules of `answer` read it: who said it, all of it, and how far he has heard it.
+    #[must_use]
+    pub fn for_mind(&self, phrases: &Patterns) -> (String, velody_logic::answer::Line) {
+        let line = match &self.words {
+            Words::Plain(text) => velody_logic::answer::Line { text: text.clone(), heard: None, told: None, given: true },
+            Words::Spoken(said) => {
+                let said = said.borrow();
+                velody_logic::answer::Line { text: said.text.clone(), heard: Some(said.heard(phrases)), told: None, given: said.given() }
+            }
+        };
+        (self.role.as_str().to_owned(), line)
     }
 
     /// `line[1]` as a `str`: all of it, heard or not.
@@ -253,6 +267,8 @@ pub struct Phone {
     pub side: SideTalk,
     /// What Haru is saying answers side talk.
     pub said_aside: bool,
+    /// A conversation of Haru's is open (`haru is not None`).
+    pub haru_open: bool,
     /// She speaks to people who are there: what is heard meanwhile is the room.
     pub speech: Option<Rc<speech::Speech>>,
     /// Made when the phone has said who it is.
@@ -261,6 +277,7 @@ pub struct Phone {
     pub modes: haru::State,
     pub speaking: speak::State,
     pub hearing: hearing::State,
+    pub asides: side_talk::State,
 }
 
 impl Phone {
@@ -314,12 +331,14 @@ impl Phone {
             in_car: false,
             side: SideTalk::default(),
             said_aside: false,
+            haru_open: false,
             speech: None,
             support: None,
             line,
             modes: haru::State::default(),
             speaking: speak::State::default(),
             hearing: hearing::State::default(),
+            asides: side_talk::State::default(),
             core,
         }
     }

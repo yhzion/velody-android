@@ -5,7 +5,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use velody_logic::access::Network;
-use velody_logic::phrases;
+use velody_logic::{actions, handover, phrases, side_talk, speech, support};
 use velody_out::net::SecretString;
 use velody_serve::{Cancel, Chance, Clock, Ids};
 
@@ -24,6 +24,7 @@ pub struct Core {
     pub deps: Deps,
     /// The patterns of `phrases.py`.
     pub phrases: phrases::Patterns,
+    pub patterns: Patterns,
     /// `agent_jobs._jobs`: his agent's jobs.
     pub jobs: RefCell<Jobs>,
     /// `_learning`: work that goes on when the phone hangs up.
@@ -48,9 +49,32 @@ impl Core {
             chance,
             deps,
             phrases: phrases::Patterns::load()?,
+            patterns: Patterns::load()?,
             jobs: RefCell::default(),
             learning: Tasks::new(&Cancel::new()),
         }))
+    }
+}
+
+/// What the rules of the slices read their words with, translated once.
+pub struct Patterns {
+    /// With `answer` and `consent` inside.
+    pub actions: actions::Patterns,
+    pub side_talk: side_talk::Rules,
+    pub support: support::Rules,
+    pub speech: speech::Patterns,
+    pub handover: handover::Patterns,
+}
+
+impl Patterns {
+    fn load() -> Result<Self, String> {
+        Ok(Self {
+            actions: actions::Patterns::load()?,
+            side_talk: side_talk::Rules::load()?,
+            support: support::Rules::load()?,
+            speech: speech::Patterns::load()?,
+            handover: handover::Patterns::load()?,
+        })
     }
 }
 

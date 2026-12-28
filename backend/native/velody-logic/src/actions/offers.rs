@@ -6,17 +6,17 @@ use crate::consent::{self, button_only, names_object, points, says_all, several}
 use crate::py::{re::ReError, text};
 use serde::Deserialize;
 
-pub(super) const ALLOW: &str = "네, 읽어도 돼";
-pub(super) const APPLY: &str = "이 변경을 적용하기";
-pub(super) const UPDATE: &str = "새 버전을 지금 받기";
+pub const ALLOW: &str = "네, 읽어도 돼";
+pub const APPLY: &str = "이 변경을 적용하기";
+pub const UPDATE: &str = "새 버전을 지금 받기";
 /// What the two buttons of an order say.
 pub const YES_NO: [(&str, &str); 2] = [("네", "네, 이대로 하기"), ("아니요", "아니요, 하지 않기")];
 /// After his yes to an order she has just read to the letter.
 pub const AGREED: &str = "네, 그렇게 할게요.";
 
-const PRESS: &str = "화면의 버튼을 누르거나, 제 이름을 부르고 승인이라고 해 주세요.";
-const TOUCH_ONLY: &str = "화면의 버튼을 눌러 주세요."; // where the word does not count: over a song, or when the first button is no yes
-const PICK: &str = "번호로 말씀하시거나 화면의 버튼을 눌러 주세요.";
+pub const PRESS: &str = "화면의 버튼을 누르거나, 제 이름을 부르고 승인이라고 해 주세요.";
+pub const TOUCH_ONLY: &str = "화면의 버튼을 눌러 주세요."; // where the word does not count: over a song, or when the first button is no yes
+pub const PICK: &str = "번호로 말씀하시거나 화면의 버튼을 눌러 주세요.";
 const READINGS: i64 = 2; // so often she begins to read an order, whatever cuts her
 const SCRAP_S: f64 = 180.0; // a scrap of an order belongs to the last one for this long
 const ORDER_CHARS: usize = 120; // an order longer than this is no short question

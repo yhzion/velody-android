@@ -32,7 +32,7 @@ SCRIPTS = {"gateway": "voice_gateway.py", "stage": "stage/director.py"}  # the b
 BRIDGE = ["/bin/bash", str(BACKEND.parent / "tools" / "native" / "run.sh"), "velody-bridge"]
 # the gateway being ported, as tools/native/build.sh leaves it; it is installed nowhere, and plays what it can so far
 GATEWAY_BIN = BACKEND / "native" / "target" / "release" / "velody-gateway"
-NATIVE_GATEWAY_PLAYS = ("junk", "ping", "refused")
+NATIVE_GATEWAY_PLAYS = ("ping", "refused")
 # what each says in its log once it listens: a port that answers may be another process's
 LISTENS = {"gateway": "velody gateway on ", "native-gateway": "velody gateway on ", "stage": "stage on :", "bridge": "velody bridge listening on "}
 THIS_MACHINE = (None, "", "0.0.0.0", "::", "127.0.0.1", "::1", "localhost")
