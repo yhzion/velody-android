@@ -26,7 +26,7 @@ from typing import Any
 import means
 import phrases
 import speech
-from handover import sentence_over
+from handover import held_back, sentence_over
 from roles import RoleError
 from consent import TIME_RE, TURNS_READ, about_tabs, requests_in, wonders
 from spared import spared
@@ -225,6 +225,7 @@ class Question:
     button: bool = False  # only its button does it (``Actions.by_button``); then ``does`` is None: no words lead there
     counted: bool = False  # ... but for these the number or the words of a button said aloud press it, too: that changes nothing by itself
     shown_as: str | None = None  # the id under which it is on the screen
+    shown: Any = field(default=None, init=False)  # the question on the phone that puts it now; a copy of this one is not on the screen yet
     quiet: Callable[[], bool] | None = None  # whether it may not be put or read any more (``Actions._ask``)
     hushed: bool = False  # ... and that is why it was not
     kind: str = ""  # what is at stake (``consent.button_only``), when the code itself asks; "" for the mind's own questions
@@ -239,6 +240,11 @@ class Question:
     told: str = ""  # the order in it, to the letter
     remake: Callable[[str], Question] | None = None  # the same question about another order
     refused: Callable[[], Awaitable[Any]] | None = None  # who has to hear of a no in his words
+
+    def unread(self) -> bool:
+        """Whether words of his have answered it that ``Actions._ask`` has not taken yet."""
+        future = getattr(self.shown, "future", None)
+        return future is not None and future.done() and not future.cancelled() and type(future.result()) is str
 
 
 @dataclass
@@ -519,6 +525,7 @@ class Voice:
         self.passing = passing  # no news to a boss who comes back later
         self.keep = keep  # tell the rest when a lost phone is back
         self.quiet = quiet  # looked at when a sound would begin, as she may have waited long for that: True, and it does not
+        self.holds: Callable[[], bool] | None = None  # while True, no sound of it begins (``PhoneSession.let_boss_finish``)
         self.said = 0  # characters taken on
         self.last = ""  # the last sentence taken on
         self._ready: list[str] = []
@@ -608,6 +615,8 @@ class Voice:
         await self.actions.phone(self.session).let_boss_finish()
 
     async def _speak(self) -> bool:
+        if self.holds is not None:
+            held_back.set((asyncio.current_task(), self.holds))
         async with self.actions.floor(self.session):
             while words := await self._more():
                 if not self.go.is_set():

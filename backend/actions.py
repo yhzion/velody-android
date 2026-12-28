@@ -2201,7 +2201,8 @@ class Actions:
                 asking = asyncio.ensure_future(phone.ask(question.text, question.buttons, left, by_word=by_word(question)))
                 await asyncio.sleep(0)  # now the question waits, and has its id
                 shown.set()
-                question.shown_as, appeared = getattr(phone.question, "id", None), appeared or time.monotonic()
+                question.shown, appeared = phone.question, appeared or time.monotonic()
+                question.shown_as = getattr(question.shown, "id", None)
                 if self.to_read(question) and (reading is None or reading.done()):
                     reading = self.spawn(self._read_out(phone, question, offer))
                 if reading is not None and not reading.done():
@@ -2244,11 +2245,13 @@ class Actions:
                 question.read = question.read or question.voice is not None and question.voice.whole
                 if question.kind and not isinstance(reply, protocol.Pressed):
                     if self.echoes(reply, question) and not (question.read and self.picked(question, reply) is not None) and (phone.velody_spoke_around(phone.utterance_began) or phone.velody_spoke_around(phone.words_at - RECOGNISED_S)):
+                        question.shown = None  # taken: what she reads goes on
                         continue  # it is her own voice
                     if not question.read and consent.agrees(reply):  # a yes to something else: she reads on, and his yes after it counts
                         if question.readings >= READINGS and not phone.clip_playing and not pointed:  # she does not read it a third time, and what he has not heard he can only press
                             pointed = True
                             self.spawn(self.tell(phone, PRESS if by_word(question) else TOUCH_ONLY, passing=True))
+                        question.shown = None
                         continue
                 if reading is not None:
                     reading.cancel()
@@ -2279,6 +2282,8 @@ class Actions:
 
     def reader(self, phone, question: Question) -> answer.Voice:
         voice = answer.Voice(self, phone, passing=True, keep=False, waits=True, quiet=question.quiet)
+        # Once it is on the screen she does not read it into what may answer it; what he began to say before that cannot.
+        voice.holds = lambda: question.shown is not None and (self.phone(phone).words_on_their_way() or question.unread())
         for sentence in phrases.sentences(question.hint or question.text):
             voice.add(sentence)
         voice.close()

@@ -75,6 +75,7 @@ pub(crate) fn question(given: Map<String, Value>) -> Map<String, Value> {
         ("button", json!(false)),
         ("counted", json!(false)),
         ("shown_as", Value::Null),
+        ("shown", Value::Null),
         ("quiet", Value::Null),
         ("hushed", json!(false)),
         ("kind", json!("")),

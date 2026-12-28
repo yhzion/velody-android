@@ -14,6 +14,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 - Podcasts are now made in the queue. You can see on the screen that one is being made, and it carries on after a restart or an interruption without writing the script or recording finished lines again. If the queue can't be reached, Velody says it will make the podcast once it's connected.
 - If a podcast has been finished for more than 30 minutes by the time Velody can tell you, it only says the podcast is ready and doesn't start it by itself.
 
+## [1.2.59] - 2026-12-29
+
+### Fixed
+
+- When talk in the room cuts short an order that Velody reads for your approval, that same talk no longer breaks off her second reading too, so your spoken yes counts once she has read it.
+
 ## [1.2.58] - 2026-12-28
 
 ### Fixed
