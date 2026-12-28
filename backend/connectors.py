@@ -139,7 +139,8 @@ def _title(name: str) -> str:
 
 def _moment(at: float) -> str:
     when = datetime.fromtimestamp(at, HERE)
-    return f"{when:%b} {when.day}, {when.hour % 12 or 12}:{when:%M %p}"
+    year = "" if when.year == datetime.now(HERE).year else f" {when.year},"
+    return f"{when:%b} {when.day},{year} {when.hour % 12 or 12}:{when:%M %p}"
 
 
 def _ago(at: float) -> str:

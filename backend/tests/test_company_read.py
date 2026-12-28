@@ -698,7 +698,7 @@ class ConversationTest(Played, ActionsCase):
         self.assertEqual(self.told(session, a, type="connectors")["read"], "Just read")
         read = datetime(2020, 12, 8, 12, 5, tzinfo=cr.HERE).timestamp()
         cr.STATE.write_text(json.dumps({**cr.state(), "read": read}))
-        self.assertEqual(self.told(session, a, type="connectors")["read"], "Last read Dec 8, 12:05 PM")
+        self.assertEqual(self.told(session, a, type="connectors")["read"], "Last read Dec 8, 2020, 12:05 PM")
         for mode, status, note in (("signed_out", "Signed out", "Sign in again"), ("gone", "Not connected", "claude.ai")):
             self.play(mode=mode)
             cr.STATE.write_text(json.dumps({"state": cr.AWAY, "at": 0, "until": 0}))
@@ -710,7 +710,7 @@ class ConversationTest(Played, ActionsCase):
             cr.STATE.write_text(json.dumps({"state": cr.SPENT, "at": time.time(), "until": until}))
             note = self.told(session, a, type="connectors")["note"]
             self.assertNotRegex(note, "[가-힣]")
-            self.assertEqual(note, f"Claude usage limit reached. Try again at Dec 28, {expected}.")
+            self.assertEqual(note, f"Claude usage limit reached. Try again at Dec 28, 2099, {expected}.")
 
     def test_a_switch_is_for_the_company_alone_and_his_word_for_all_and_the_card_follows(self):
         a = self.make({"template": "allow", "action": {"means": "mail", "on": False}, "say": "네, 알겠어요."}, agent=FakeAgent())

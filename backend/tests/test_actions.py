@@ -4636,7 +4636,7 @@ class QuietNightTest(ActionsCase):
         [card] = self.cards(a)
         self.assertEqual((card["id"], [b["do"] for b in card["buttons"]]), ("dev-inbox", ["dev_ask"]))
         self.assertIn("아직 적용하지 못했어요: 막혔다", card["text"])
-        self.assertEqual((a.change_pills()[0]["t"], "t1" in a.state.get("dev_kept", {})), ("결정해야 할 것 1건", False))
+        self.assertEqual((a.change_pills()[0]["t"], "t1" in a.state.get("dev_kept", {})), ("Decisions: 1", False))
 
     def test_a_card_by_night_stays_until_he_puts_it_away(self):
         with mock.patch.object(sys, "path", [*sys.path, str(Path(actions.__file__).parent / "stage")]):

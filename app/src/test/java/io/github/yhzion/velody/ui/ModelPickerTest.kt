@@ -13,8 +13,8 @@ class ModelPickerTest {
     private val gpt = ModelItem("gpt-6.3-astra", "GPT-6.3 Astra", "OpenAI")
     private val gemini = ModelItem("opencode-go/gemini-4-argon", "Gemini 4 Argon", "OpenCode Go")
     private val deepseek = ModelItem("opencode-go/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "OpenCode Go")
-    private val bunker = ModelItem("datamaker/bunker-flash", "Bunker Flash", "데이터메이커")
-    private val glimmer = ModelItem("local/dmvm-flash", "Glimmer", "Local")
+    private val bunker = ModelItem("datamaker/bunker-flash", "Bunker Flash", "Datamaker")
+    private val glimmer = ModelItem("local/dmvm-flash", "Glimmer", "This workstation")
     private val free = ModelItem("openrouter/qwen4-35b-free", "Qwen4 35B Free", "OpenRouter")
     private val uncensored = ModelItem("openrouter/qwen4-35b-abliterated", "Qwen4 35B Uncensored", "OpenRouter")
     private val all = listOf(opus, sonnet, gpt, gemini, deepseek, bunker, glimmer, free, uncensored)
@@ -60,6 +60,8 @@ class ModelPickerTest {
         assertEquals(listOf(free), find("무료"))
         assertEquals(listOf(free), find("프리"))
         assertEquals(listOf(uncensored), find("무검열"))
+        assertEquals(listOf(glimmer), find("이 워크스테이션"))
+        assertEquals(listOf(bunker), find("데이터메이커"))
     }
 
     @Test

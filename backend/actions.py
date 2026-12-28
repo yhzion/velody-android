@@ -174,6 +174,7 @@ JOIN = {"label": "더하기", "answer": "하던 작업에 더하기"}
 APART = {"label": "따로 하기", "answer": "따로 새로 하기"}
 DROP = {"label": "하지 않기", "answer": "이 일은 하지 않기"}
 CHANGE_STATES = {"asked": "어디에 넣을지 물어 둔 말", "queued": "앞 작업을 기다리는 중", "implementing": "만드는 중", "reviewing": "검토하는 중", "applying": "적용하는 중", "awaiting_approval": "보스의 결정을 기다림", "failed": "막혔고 보스가 정할 일"}
+_WORK_STATES = {"implementing": "In progress", "reviewing": "In review", "queued": "Waiting", "applying": "Applying"}
 
 TAB_STATES = {"working": "하는 중", "waiting_user": "보스를 기다리는 중", "waiting_external": "다른 일을 기다리는 중", "blocked": "막힘",
               "idle": "쉬는 중", "done": "끝남", "failed": "실패"}
@@ -3609,9 +3610,9 @@ class Actions:
         heads, work = self.decisions(), self._work()
         pills = []
         if heads:
-            pills.append({"id": "dev-inbox", "t": f"결정해야 할 것 {len(heads)}건", "s": "ask", "p": False, "do": "dev_list"})
+            pills.append({"id": "dev-inbox", "t": f"Decisions: {len(heads)}", "s": "ask", "p": False, "do": "dev_list"})
         if work:
-            pills.append({"id": "dev-work", "t": f"앱 작업 {len(work)}건", "s": "run", "p": False, "do": "dev_work"})
+            pills.append({"id": "dev-work", "t": f"App tasks: {len(work)}", "s": "run", "p": False, "do": "dev_work"})
         return pills
 
     def _work(self) -> list:
@@ -3626,8 +3627,8 @@ class Actions:
             return
         if self.phones[device].closed:
             return
-        lines = [f'{CHANGE_STATES[t.stage]} · {" ".join(coordinator.line(t).split())}' for t in work]
-        self.stage.card(device, {"id": "dev-work", "at": time.time(), "kind": "repair", "title": f"앱 작업 {len(work)}건",
+        lines = [f"{_WORK_STATES[t.stage]} · {' '.join(coordinator.line(t).split())}" for t in work]
+        self.stage.card(device, {"id": "dev-work", "at": time.time(), "kind": "repair", "title": f"App tasks: {len(work)}",
                                  "text": "\n".join(lines), "asked": True})
 
     def show_decisions(self, device: str) -> None:
@@ -3638,7 +3639,7 @@ class Actions:
                 self.show_decision(device, task)
             return
         rows = [{"label": coordinator.line(task), "do": "dev_next" if task.stage == "asked" else "dev_ask", "value": task.id} for task in heads]
-        self.stage.card(device, {"id": "dev-inbox", "at": time.time(), "kind": "repair", "title": f"결정해야 할 것 {len(heads)}건", "text": "", "asked": True, "rows": True, "buttons": rows})
+        self.stage.card(device, {"id": "dev-inbox", "at": time.time(), "kind": "repair", "title": f"Decisions: {len(heads)}", "text": "", "asked": True, "rows": True, "buttons": rows})
 
     def show_decision(self, device: str, task) -> None:
         """One of them, whole."""
@@ -3651,7 +3652,7 @@ class Actions:
             buttons = [{"label": "결정하기", "do": "dev_ask", "value": task.id}]
         if len(heads) > 1:
             buttons.append({"label": "전체 보기", "do": "dev_list", "value": "0"})
-        self.stage.card(device, {"id": "dev-inbox", "at": time.time(), "kind": "repair", "title": "결정해야 할 것",
+        self.stage.card(device, {"id": "dev-inbox", "at": time.time(), "kind": "repair", "title": "Decisions",
                                  "text": coordinator.card_text(task, self._changes, why), "asked": True, "buttons": buttons})
 
     async def _unfit(self, task) -> str:

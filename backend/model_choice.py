@@ -181,16 +181,16 @@ MIN_CONTEXT = 32_000  # Velody's own instructions and memory have to fit
 
 # Best standing first; a provider not named here follows them.
 PROVIDERS = {
-    "local": "이 워크스테이션",
+    "local": "This workstation",
     "anthropic": "Anthropic",
     "openai": "OpenAI",
-    "datamaker": "데이터메이커",
+    "datamaker": "Datamaker",
     "zai": "Z.AI",
     "opencode-go": "OpenCode Go",
     "coralbricks": "Coral Bricks",
     "hydra-gw": "Hydra",
     "opencode-console": "OpenCode Console",
-    "fold8-npu": "폴드8",
+    "fold8-npu": "Fold8",
 }
 # Makers name their sizes; the words order a provider's models without a table of models to keep up to date.
 SIZES = (
