@@ -101,29 +101,38 @@ fn credited<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 /// What a list holds. A model may write a text in its place: that is its letters, or the names in an object.
-fn each(list: Option<&Value>) -> Vec<Cow<'_, Value>> {
-    match list {
+fn each(list: Option<&Value>) -> Result<Vec<Cow<'_, Value>>, NoList> {
+    Ok(match list {
         Some(Value::Array(items)) => items.iter().map(Cow::Borrowed).collect(),
         Some(Value::String(letters)) => letters.chars().map(|c| Cow::Owned(Value::String(c.into()))).collect(),
         Some(Value::Object(named)) => named.keys().map(|name| Cow::Owned(Value::String(name.clone()))).collect(),
+        Some(other) if value::truthy(other) => return Err(NoList),
         _ => Vec::new(),
-    }
+    })
 }
+
+/// A number or `true` where a list belongs, or no number where one does: nothing of the answer counts then (`TypeError`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoList;
 
 /// What the model has filled in, as far as it can be shown; `None` when nothing of it can. `known`: the facts, in which a source
 /// has to stand.
-pub fn formed(raw: &Object, photos: &[Photo], known: &str) -> Option<Value> {
+pub fn formed(raw: &Object, photos: &[Photo], known: &str) -> Result<Option<Value>, NoList> {
     #[derive(Serialize)]
     struct Side {
         name: String,
         points: Vec<String>,
     }
-    let asked = raw.get("form").and_then(Value::as_str).filter(|form| FORMS.contains(form))?;
-    let lines =
-        |list, most: usize| each(list).iter().map(|line| words(Some(line), 60)).filter(|line| !line.is_empty()).take(most).collect();
+    let Some(asked) = raw.get("form").and_then(Value::as_str).filter(|form| FORMS.contains(form)) else { return Ok(None) };
+    let lines = |list, most: usize| -> Result<Vec<String>, NoList> {
+        Ok(each(list)?.iter().map(|line| words(Some(line), 60)).filter(|line| !line.is_empty()).take(most).collect())
+    };
     let mut numbers: Vec<f64> = Vec::new();
     let mut pictures: Vec<&Photo> = Vec::new();
-    for item in each(raw.get("photos")) {
+    for item in each(raw.get("photos"))? {
+        if matches!(*item, Value::Array(_) | Value::Object(_)) {
+            return Err(NoList);
+        }
         let Some(n) = value::number(&item).filter(|n| !numbers.contains(n)) else {
             continue;
         };
@@ -133,19 +142,19 @@ pub fn formed(raw: &Object, photos: &[Photo], known: &str) -> Option<Value> {
     }
     pictures.truncate(3);
     let mut facts: Vec<[String; 2]> = Vec::new();
-    for pair in each(raw.get("facts")) {
+    for pair in each(raw.get("facts"))? {
         if let Some([label, said]) = pair.as_array().map(Vec::as_slice) {
             facts.push([words(Some(label), 12), words(Some(said), 40)]);
         }
     }
     facts.retain(|[_, said]| !said.is_empty());
     facts.truncate(5);
-    let items: Vec<String> = lines(raw.get("items"), 5);
-    let sides: Vec<Side> = each(raw.get("sides"))
+    let items: Vec<String> = lines(raw.get("items"), 5)?;
+    let sides: Vec<Side> = each(raw.get("sides"))?
         .iter()
         .filter_map(|side| side.as_object())
-        .map(|side| Side { name: words(side.get("name"), 20), points: lines(side.get("points"), 4) })
-        .collect();
+        .map(|side| Ok(Side { name: words(side.get("name"), 20), points: lines(side.get("points"), 4)? }))
+        .collect::<Result<_, NoList>>()?;
     let (title, text, number) = (words(raw.get("title"), 40), words(raw.get("text"), 160), words(raw.get("number"), 16));
 
     let mut form = asked;
@@ -169,7 +178,7 @@ pub fn formed(raw: &Object, photos: &[Photo], known: &str) -> Option<Value> {
         form = "word";
     }
     if title.is_empty() || form == "word" && text.is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut card = json!({"form": form, "title": title, "text": text});
     let mut put = |name: &str, what: Value| card.as_object_mut().map(|card| card.insert(name.to_owned(), what));
@@ -194,7 +203,7 @@ pub fn formed(raw: &Object, photos: &[Photo], known: &str) -> Option<Value> {
     let source = raw.get("source").filter(|source| value::truthy(source)).map(value::str).unwrap_or_default();
     let named = source.split(',').map(text::strip).filter(|name| !name.is_empty() && known.contains(name)).take(2);
     put("source", json!(credited(named.chain(pictures.first().filter(|_| pictured).and_then(|p| p.source.as_deref())))));
-    Some(card)
+    Ok(Some(card))
 }
 
 /// What an answer has put in words: what it said first, then what was added to it. A line of signs alone is not words.

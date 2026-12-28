@@ -65,7 +65,10 @@ pub(crate) fn call(name: &str, args: &Args) -> Asked {
         }
         "formed" => {
             let photos: Vec<Photo> = args.read(1, "photos", None)?;
-            got(cards::formed(&args.read(0, "raw", None)?, &photos, &args.read(2, "known", Some(String::new()))?))
+            match cards::formed(&args.read(0, "raw", None)?, &photos, &args.read(2, "known", Some(String::new()))?) {
+                Ok(form) => got(form),
+                Err(cards::NoList) => Ok(Answer::Raises("TypeError")),
+            }
         }
         "said_in" => got(said(args.arg(0, "now", None).unwrap_or(&Value::Null))?),
         "Popup.form" => {

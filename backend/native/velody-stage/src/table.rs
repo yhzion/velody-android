@@ -116,6 +116,11 @@ fn fell(why: impl fmt::Debug) -> Stop {
     Stop::Failed(format!("cards: {why:?}").into())
 }
 
+/// A card or a picture of another shape: what serde says of it quotes his words, which no log may hold.
+fn misshapen(_quotes_him: serde_json::Error) -> Stop {
+    fell("a card of another shape")
+}
+
 fn why_of(stop: &Stop) -> String {
     match stop {
         Stop::Cancelled => "cancelled".to_owned(),
@@ -390,7 +395,7 @@ pub(crate) async fn put(
         return Err(fell("the card is no dict"));
     }
     if said(&card, "sum") {
-        let reckoning = Reckoning::deserialize(&card).map_err(fell)?;
+        let reckoning = Reckoning::deserialize(&card).map_err(misshapen)?;
         let zone = company_read::seoul().map_err(fell)?;
         let now = DateTime::from_timestamp_in(stage.borrow().clock.wall(), &zone).map_err(fell)?;
         if let Some(Value::Object(mut form)) = cards::worked_out(&reckoning, now).map_err(|why| fell(why.name()))? {
@@ -404,7 +409,7 @@ pub(crate) async fn put(
             card.insert("search".to_owned(), true.into());
         }
     }
-    let Value::Object(form) = cards::plain(&Card::deserialize(&card).map_err(fell)?) else {
+    let Value::Object(form) = cards::plain(&Card::deserialize(&card).map_err(misshapen)?) else {
         return Err(fell("a form is a dict"));
     };
     let see = card.get("see").filter(|see| value::truthy(see));
@@ -474,7 +479,7 @@ pub(crate) async fn put(
         gone_without(&card, pictures.borrow().as_ref().and_then(|here| here.as_ref().err().map(AsRef::as_ref)))?;
     }
     if let Some(picture) = brought.as_ref().and_then(|brought| brought.first()) {
-        let picture = Photo::deserialize(picture).map_err(fell)?;
+        let picture = Photo::deserialize(picture).map_err(misshapen)?;
         lay_final(stage, session, &card, cards::with_photo(last, &picture), false, cancel).await?;
     }
     Ok(())
@@ -741,7 +746,7 @@ async fn in_form(
     for (n, picture) in (1usize..).zip(here.iter()) {
         let name = |name| picture.get(name).map_or_else(|| "None".to_owned(), value::str);
         listed.push(format!("{n}. {} ({})", name("of"), name("source")));
-        photos.push(Photo::deserialize(picture).map_err(fell)?);
+        photos.push(Photo::deserialize(picture).map_err(misshapen)?);
     }
     let listed = if listed.is_empty() { "none".to_owned() } else { listed.join("\n") };
     let user = format!("{}\n\nFacts:\n{known}\n\nPictures:\n{listed}", dumps(&about));
@@ -749,7 +754,7 @@ async fn in_form(
     let model = model.to_owned();
     let drawn = aside(stage, async move {
         let answer = models.complete(&model, DRAW, &user, 900, None, &Cancel::new()).await.map_err(fell)?;
-        Ok(cards::formed(&cards::json_in(&answer), &photos, &known))
+        cards::formed(&cards::json_in(&answer), &photos, &known).map_err(fell)
     });
     let Some(made) = within(stage, DRAW_S, drawn, cancel).await? else { return Ok((None, answered)) };
     let Value::Object(made) = made else { return Err(fell("a form is a dict")) };
@@ -783,7 +788,7 @@ fn readable(answer: &streams::Answer) -> Result<Option<Value>, Stop> {
     for material in materials.map(|all| all.as_array().ok_or_else(|| fell("no list of materials"))).transpose()?.into_iter().flatten() {
         let material = material.as_object().ok_or_else(|| fell("a material is a dict"))?;
         if material.get("kind").is_some_and(|kind| kind == "photo") && material.get("key").is_some_and(value::truthy) {
-            photo = Some(Photo::deserialize(&Value::Object(material.clone())).map_err(fell)?);
+            photo = Some(Photo::deserialize(&Value::Object(material.clone())).map_err(misshapen)?);
             break;
         }
     }
