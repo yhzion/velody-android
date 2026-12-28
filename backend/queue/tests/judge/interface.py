@@ -18,6 +18,7 @@ import json
 import os
 import re
 import secrets
+import select
 import shlex
 import shutil
 import signal
@@ -40,9 +41,8 @@ TERMINAL = tuple(MATRIX["states"]["terminal"])
 SERVICE = shlex.split(os.environ["QUEUE_BIN"]) if os.environ.get("QUEUE_BIN") else []
 DRIVE = shlex.split(os.environ["STORE_DRIVE"]) if os.environ.get("STORE_DRIVE") else []
 ROW_LIMIT = 150  # seconds a row may take; beyond that it is a failure of the row
-_ROOM = tempfile.mkdtemp(prefix="interface-run-")  # every folder of this run; gone when it ends
-atexit.register(shutil.rmtree, _ROOM, ignore_errors=True)
-_DIRS = threading.local()  # dirs a row made, so run_row can end and remove only its own
+CURRENT = threading.local()
+_INTERRUPTED = 0
 PILL = {"queued": "wait", "retry_wait": "wait", "starting": "run", "running": "run", "cancelling": "run", "awaiting_user": "ask", "uncertain": "ask"}
 ID = re.compile(r"^q-[0-9a-f]{32}$")
 HASH = hashlib.sha256(b'{"made": "up"}\n').hexdigest()
@@ -77,7 +77,6 @@ INSPECT = {
 }
 SUMMARY = {"id", "seq", "order_no", "kind", "state", "title", "device", "strict", "s"}
 ROWS = {}
-COUNT = threading.local()
 PORTS, PORT_LOCK = set(), threading.Lock()  # do not reuse a reserved port in a concurrent row
 LIVE_PORTS = {8100, 8101, 8103, 8120, 8121, 8122, 8130, 8131, 8189}
 
@@ -87,7 +86,7 @@ class Fail(Exception):
 
 
 def ok(cond, msg):
-    COUNT.n = getattr(COUNT, "n", 0) + 1
+    CURRENT.n = getattr(CURRENT, "n", 0) + 1
     if not cond:
         raise Fail(msg)
 
@@ -102,31 +101,57 @@ def free_port():
                 return port
 
 
-def carries_room(pid, under=None):
-    """A process of this run: its working folder or an argument is under `under` (default the run's folder).
+class _RowRun:
+    """Owned outside the row thread so even an unfinished constructor can be cleaned up."""
 
-    Never a name: other workers run the same programs."""
-    under = under or _ROOM
-    try:
-        cmd = open(f"/proc/{pid}/cmdline", "rb").read()
-        cwd = os.readlink(f"/proc/{pid}/cwd")
-    except OSError:
-        return False
-    ub = under.encode()
-    return any(a.startswith(ub) for a in cmd.split(b"\0")) or cwd == under or cwd.startswith(under + "/")
+    def __init__(self, name):
+        self.name = name
+        self.lock = threading.Lock()
+        self.closed = False
+        self.benches = []
+        self.room = None
+        self.worker = None
 
+    def require_open(self):
+        if self.closed or _INTERRUPTED:
+            raise Fail("row stopped")
 
-def sweep(under=None):
-    """Kills every process of the run under `under`; returns what it found."""
-    found = []
-    for pid in os.listdir("/proc"):
-        if pid.isdigit() and int(pid) != os.getpid() and carries_room(pid, under):
+    def cleanup(self):
+        # Close the launch gate before taking stock. Kill before joining: the row may be
+        # blocked reading a door's pipe or waiting for a checker that never returned.
+        with self.lock:
+            self.closed = True
+        problems = []
+        for b in self.benches:
+            for proc in b.children:
+                try:
+                    b.reap(proc)
+                except (OSError, subprocess.TimeoutExpired) as e:
+                    problems.append(f"{b.row}: cannot reap child {proc.pid}: {e}")
+        if self.worker is not None and self.worker.is_alive():
+            self.worker.join(5)
+            if self.worker.is_alive():
+                problems.append(f"{self.name}: row thread still running")
+        if not problems:
+            for b in self.benches:
+                for proc in b.children:
+                    for pipe in (proc.stdin, proc.stdout):
+                        if pipe is not None and not pipe.closed:
+                            try:
+                                pipe.close()
+                            except OSError as e:
+                                problems.append(f"{b.row}: closing pipe: {e}")
+            self.benches.clear()
+        if self.room is not None:
             try:
-                os.kill(int(pid), signal.SIGKILL)
-                found.append(pid)
-            except OSError:
-                pass
-    return found
+                shutil.rmtree(self.room)
+            except FileNotFoundError:
+                self.room = None
+            except OSError as e:
+                problems.append(f"{self.room}: {e}")
+            else:
+                self.room = None
+        return problems
 
 
 def wrappers(bin, logpath):
@@ -134,7 +159,7 @@ def wrappers(bin, logpath):
     for name in ("systemctl", "systemd-run"):
         p = os.path.join(bin, name)
         with open(p, "w") as f:
-            f.write(f'#!/bin/sh\necho "{name} $*" >> {logpath}\necho "{name} is refused in this judge: no job is started here" >&2\nexit 1\n')
+            f.write(f'#!/bin/sh\necho "{name} $*" >> {shlex.quote(logpath)}\necho "{name} is refused in this judge: no job is started here" >&2\nexit 1\n')
         os.chmod(p, 0o755)
 
 
@@ -176,10 +201,12 @@ class Reader:
 class Bench:
     def __init__(self, row):
         self.row = row
-        self.dir = os.path.join(_ROOM, row)
-        if not hasattr(_DIRS, "dirs"):
-            _DIRS.dirs = []
-        _DIRS.dirs.append(self.dir)
+        self.run = CURRENT.run
+        self.children = []
+        with self.run.lock:
+            self.run.require_open()
+            self.dir = os.path.join(self.run.room, row)
+            self.run.benches.append(self)
         self.home, self.hm, self.xdg, self.bin = (os.path.join(self.dir, n) for n in ("queue", "home", "run", "bin"))
         for p in (self.home, self.hm, self.xdg, self.bin, os.path.join(self.hm, ".config", "velody")):
             os.makedirs(p, mode=0o700, exist_ok=True)
@@ -194,16 +221,49 @@ class Bench:
         self.sdlog = os.path.join(self.dir, "systemd.log")
         wrappers(self.bin, self.sdlog)
 
-    def env(self):
-        return {
-            "VELODY_QUEUE_HOME": self.home,
-            "VELODY_QUEUE_PORT": str(self.port),
-            "VELODY_GATEWAY_TOKEN_FILE": self.tokf,
-            "VELODY_QUEUE_UNIT_PREFIX": self.prefix,
-            "HOME": self.hm,
-            "XDG_RUNTIME_DIR": self.xdg,
-            "PATH": self.bin + ":/usr/bin:/bin",
-        }
+    def env(self, *, service=False):
+        # run.py supplies an allowlist, not the host's tool search path. Never add
+        # a fallback (or an empty component, which would put the cwd on PATH).
+        path = os.environ.get("PATH", "").split(os.pathsep)
+        env = {"HOME": self.hm, "XDG_RUNTIME_DIR": self.xdg, "PATH": os.pathsep.join([self.bin, *filter(None, path)])}
+        if service:
+            env.update(
+                {
+                    "VELODY_QUEUE_HOME": self.home,
+                    "VELODY_QUEUE_PORT": str(self.port),
+                    "VELODY_GATEWAY_TOKEN_FILE": self.tokf,
+                    "VELODY_QUEUE_UNIT_PREFIX": self.prefix,
+                }
+            )
+        return env
+
+    def spawn(self, args, *, service=False, cwd=None, **io):
+        with self.run.lock:
+            self.run.require_open()
+            proc = subprocess.Popen(args, cwd=cwd or self.dir, env=self.env(service=service), start_new_session=True, **io)
+            self.children.append(proc)
+            return proc
+
+    def reap(self, proc):
+        # Serialize every poll/wait with every signal. A concurrent wait must not
+        # release the child's PID between Popen's liveness check and its signal.
+        with self.run.lock:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=5)
+
+    def wait(self, proc, timeout):
+        # Do not hold the lock while waiting for a voluntary exit: the watchdog
+        # must be able to stop the child even during a long contract check.
+        end = time.monotonic() + timeout
+        while True:
+            with self.run.lock:
+                if (rc := proc.poll()) is not None:
+                    return rc
+            left = end - time.monotonic()
+            if left <= 0:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            time.sleep(min(left, 0.01))
 
     def log(self):
         try:
@@ -510,49 +570,50 @@ class Stream:
 
 
 class Service:
-    """The service under judgement: started, waited for, killed by its number."""
+    """The service under judgement, owned by its bench from launch through reap."""
 
     def __init__(self, b):
         self.b = b
-        self.log = open(os.path.join(b.dir, "service.log"), "ab")
-        self.proc = subprocess.Popen(SERVICE, stdout=self.log, stderr=subprocess.STDOUT, env=b.env(), cwd=b.dir, start_new_session=True)
+        with open(os.path.join(b.dir, "service.log"), "ab") as log:
+            self.proc = b.spawn(SERVICE, service=True, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         self.client = Client(b.port, b.token)
         end = time.monotonic() + 10
         while True:
-            if self.proc.poll() is not None:
+            if not self.alive():
                 raise Fail(f"the service ended at start with code {self.proc.returncode}; log: {b.log()[-400:]}")
             status, _, _ = self.client.call("GET", "/v1/health", timeout=2)
             # An auth refusal cannot come from this fixture's ready service. Recheck its process
             # rather than letting another listener's refusal count as startup.
-            if status is not None and status != 401 and self.proc.poll() is None:
+            if status is not None and status != 401 and self.alive():
                 break
             if time.monotonic() > end:
                 raise Fail(f"no answer to health within 10 s; log: {b.log()[-400:]}")
             time.sleep(0.05)
 
     def alive(self):
-        return self.proc.poll() is None
+        with self.b.run.lock:
+            return self.proc.poll() is None
 
     def kill(self):
-        if self.alive():
-            os.kill(self.proc.pid, signal.SIGKILL)
-        self.proc.wait()
-        self.log.flush()
+        self.b.reap(self.proc)
+
+    def terminate(self):
+        with self.b.run.lock:
+            if self.proc.poll() is None:
+                self.proc.terminate()
 
     def sigterm(self, bound=10):
-        self.proc.send_signal(signal.SIGTERM)
+        self.terminate()
         t0 = time.monotonic()
         try:
-            rc = self.proc.wait(timeout=bound + 5)
+            rc = self.b.wait(self.proc, bound + 5)
         except subprocess.TimeoutExpired:
             self.kill()
             rc = None
         return rc, time.monotonic() - t0
 
     def close(self):
-        if self.alive():
-            self.kill()
-        self.log.close()
+        self.kill()
 
 
 class Door:
@@ -560,27 +621,37 @@ class Door:
 
     def __init__(self, b):
         self.b = b
-        self.log = open(os.path.join(b.dir, "door.log"), "ab")
-        self.proc = subprocess.Popen(DRIVE + [b.home], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, bufsize=1, env={"HOME": b.hm, "PATH": "/usr/bin:/bin"}, cwd=b.dir)
+        with open(os.path.join(b.dir, "door.log"), "ab") as log:
+            self.proc = b.spawn(DRIVE + [b.home], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
+        self.pending = bytearray()
         self.opened = self.next(30)
         ok(isinstance(self.opened, dict) and self.opened.get("opened") == "ready", f"the door did not open: {self.opened}")
 
     def next(self, timeout):
-        line = self.proc.stdout.readline()
+        end = time.monotonic() + timeout
+        while b"\n" not in self.pending:
+            left = end - time.monotonic()
+            if left <= 0 or not select.select([self.proc.stdout], [], [], left)[0]:
+                raise Fail(f"no whole door reply within {timeout} s")
+            block = self.proc.stdout.read1(65536)
+            if not block:
+                break
+            self.pending.extend(block)
+        line, _, self.pending = self.pending.partition(b"\n")
         return json.loads(line) if line.strip() else None
 
     def cmd(self, **obj):
-        self.proc.stdin.write(json.dumps(obj) + "\n")
+        self.proc.stdin.write((json.dumps(obj) + "\n").encode())
         self.proc.stdin.flush()
         return self.next(30)
 
     def close(self):
         try:
             self.proc.stdin.close()
-            self.proc.wait(timeout=10)
-        except Exception:
-            self.proc.kill()
-        self.log.close()
+            self.b.wait(self.proc, 10)
+        finally:
+            self.b.reap(self.proc)
+            self.proc.stdout.close()
 
 
 def order(tag, match=None, title="Garden podcast", kind="podcast", about="gardening", **more):
@@ -874,6 +945,7 @@ def the_same_job_handed_in_twice_gives_one_job():
     ok(st == 200 and again["id"] == lost["id"], f"the third send is a repeat: {st} {again}")
     s.close()
     r.close()
+    no_systemd(b)
     # kill -9 between the commit and the answer, ten times: the answer is never read, and the service is killed
     # as soon as the file shows the commit
     b = Bench("same-job-kills")
@@ -907,6 +979,7 @@ def the_same_job_handed_in_twice_gives_one_job():
         ok(third["id"] == again["id"], "the third send names the same job")
         s.close()
     r.close()
+    no_systemd(b)
     return "10 kills between commit and answer, one job each; a lost answer; two and eight at once"
 
 
@@ -1324,7 +1397,7 @@ def the_snapshot_lists_every_unfinished_and_untold_job():
 
     def snapper():
         rr = Reader(b.home)  # a connection of its own: one connection, one thread
-        while not stops[0]:
+        while not stops[0] and not b.run.closed:
             st, snap, _ = snapshot(b, c, order_no=0, after=0)
             if st != 200:
                 bad.append(f"snapshot {st}")
@@ -1699,12 +1772,10 @@ def mutating_calls_killed_between_commit_and_answer():
                 shown = True
                 break
             time.sleep(0.001)
-        if s.alive():
-            os.kill(s.proc.pid, signal.SIGKILL)
+        s.kill()
         t.join(10)
         ok(shown or (box and box[0][0] is not None), f"{name}: neither the commit nor an answer was seen")
         killed_first += 1 if shown and not box else 0
-        s.kill()
         s = Service(b)
         snapshot(b, s.client, after=0)
         st, again, proof = call(name, i)
@@ -1755,7 +1826,6 @@ def nothing_private_stands_in_the_log_or_an_unsigned_answer():
     c.call("POST", "/v1/jobs", b"\xff" + p.encode(), extra={"Idempotency-Key": "k"}, sign=False)
     c.call("GET", "/v1/jobs", host=p)
     c.call("GET", f"/v1/jobs/{j}/told", p.encode(), sign=False)
-    s.log.flush()
     text = b.log()
     cmdline = open(f"/proc/{s.proc.pid}/cmdline", "rb").read().decode("latin1", "replace")
     markers = [b.token.decode(), p, "payload " + p, "about " + p, RESULT["id"]]
@@ -1901,7 +1971,7 @@ def the_line_cut_seventy_times_misses_nothing():
 
     def writer():
         i, live = 0, []
-        while not stop[0]:
+        while not stop[0] and not b.run.closed:
             i += 1
             st, ans, _ = admitted(c, f"w{i}")
             if st == 201:
@@ -1914,19 +1984,21 @@ def the_line_cut_seventy_times_misses_nothing():
     w = threading.Thread(target=writer)
     w.start()
     cuts, frames = 0, 0
-    while cuts < 70:
-        stream = Stream(c, cursor)
-        ok(stream.status == 200 and stream.proof_ok(), f"stream after a cut: {stream.status}")
-        for f in stream.drain(lambda f: False, timeout=(cuts * 37 % 130 + 20) / 1000.0):
-            collected.add(f["seq"])
-            knowledge[f["id"]] = f["state"]
-            cursor = max(cursor, f["seq"])
-            frames += 1
-        stream.cut()
-        cuts += 1
-        handshake()
-    stop[0] = True
-    w.join()
+    try:
+        while cuts < 70:
+            stream = Stream(c, cursor)
+            ok(stream.status == 200 and stream.proof_ok(), f"stream after a cut: {stream.status}")
+            for f in stream.drain(lambda f: False, timeout=(cuts * 37 % 130 + 20) / 1000.0):
+                collected.add(f["seq"])
+                knowledge[f["id"]] = f["state"]
+                cursor = max(cursor, f["seq"])
+                frames += 1
+            stream.cut()
+            cuts += 1
+            handshake()
+    finally:
+        stop[0] = True
+        w.join()
     handshake()
     stream = Stream(c, cursor)
     for f in stream.drain(lambda f: False, timeout=1.0):
@@ -2081,7 +2153,7 @@ def four_streams_a_laggard_closed_bye_on_sigterm():
     ok(last.status == 503 and json.loads(last.body).get("error") == "too_many_streams", f"a fifth after that: {last.status}")
     # SIGTERM: every stream gets `: bye`, then the end of the line, and the exit is in time
     sent = time.monotonic()
-    s.proc.send_signal(signal.SIGTERM)
+    s.terminate()
 
     def ending(x):
         kinds, end = [], sent + 3.5
@@ -2096,7 +2168,7 @@ def four_streams_a_laggard_closed_bye_on_sigterm():
         byes = list(pool.map(ending, four))
     ok(all(k[-2:] == ["bye", "eof"] for k in byes), f"every stream gets `: bye` then the end of the line within 3.5 s: {byes}")
     try:
-        rc = s.proc.wait(timeout=max(0, sent + 10 - time.monotonic()))
+        rc = b.wait(s.proc, max(0, sent + 10 - time.monotonic()))
     except subprocess.TimeoutExpired:
         rc = None
     secs = time.monotonic() - sent
@@ -2260,7 +2332,7 @@ def the_queue_conversations_pass_against_the_service():
             raise Fail(f"conversation {name}: {type(e).__name__}: {e} at {known.get('at')}") from e
         ok(True, "")
         s.close()
-        shutil.rmtree(b.dir, ignore_errors=True)
+        no_systemd(b)
     return f"{len(names)} conversations PASS"
 
 
@@ -2283,6 +2355,21 @@ def norm(x):
     return x
 
 
+def check_contracts(b, copy, mode):
+    # Use the judge's isolated interpreter, not a PATH lookup or imports from the
+    # copy. File capture keeps the wait cancellable without a second pipe reader.
+    args = [sys.executable, "-I", "-B", str(Path(copy) / "check.py"), mode]
+    with tempfile.TemporaryFile("w+", encoding="utf-8", dir=b.dir) as out, tempfile.TemporaryFile("w+", encoding="utf-8", dir=b.dir) as err:
+        proc = b.spawn(args, cwd=copy, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+        try:
+            status = b.wait(proc, 240)
+        finally:
+            b.reap(proc)
+        out.seek(0)
+        err.seek(0)
+        return subprocess.CompletedProcess(args, status, out.read(), err.read())
+
+
 @row("the contract fits the live answers")
 def the_contract_fits_the_live_answers():
     """The contract: queue/exchange and the worker's files pass the repo's check.py (lint, examples) on a copy;
@@ -2292,10 +2379,9 @@ def the_contract_fits_the_live_answers():
     RUNNER = RUNNER or runner()
     import jsonschema
 
-    copy = tempfile.mkdtemp(prefix="interface-contracts-")
-    try:
-        shutil.rmtree(copy)
-        shutil.copytree(CONTRACTS, copy, ignore=shutil.ignore_patterns("__pycache__", "target"))
+    b = Bench("contract")
+    with tempfile.TemporaryDirectory(prefix="contracts-", dir=b.dir) as copy:
+        shutil.copytree(CONTRACTS, copy, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "target"))
         lines = json.load(open(Path(copy) / "lines.json"))
         ok(
             lines["queue"]["directions"]["exchange"]["kind"] == "exchange"
@@ -2304,19 +2390,20 @@ def the_contract_fits_the_live_answers():
             f"lines.json: {lines.get('queue')} {lines.get('queue-worker')}",
         )
         for mode in ("lint", "examples"):
-            p = subprocess.run([sys.executable, str(Path(copy) / "check.py"), mode], capture_output=True, text=True, timeout=240, cwd=copy)
+            p = check_contracts(b, copy, mode)
             bad = [l for l in p.stdout.splitlines() if l.startswith("FAIL")]
             ok(p.returncode == 0 and not bad, f"check.py {mode}: {bad[:3]} {p.stderr[-300:]}")
             good = [l for l in p.stdout.splitlines() if l.startswith("ok ")]
             refused = [l for l in p.stdout.splitlines() if l.startswith("refused ")]
-            COUNT.n = getattr(COUNT, "n", 0) + len(good) + len(refused)
+            tally = f"{len(good)} ok, {len(refused)} refused, 0 failed"
+            ok(good and (mode != "examples" or refused) and p.stdout.splitlines()[-1] == tally, f"check.py {mode}: missing decisions or inconsistent tally: {p.stdout[-300:]}")
+            CURRENT.n += len(good) + len(refused)
             print(f"check.py {mode}: {len(good)} ok, {len(refused)} refused, {len(bad)} FAIL", flush=True)
         lines["impossible-line"] = {"older": "gateway", "directions": {"never": {"kind": "cannot-come-to-be", "from": "gateway", "to": "queue"}}}
-        json.dump(lines, open(Path(copy) / "lines.json", "w"), indent=1)
-        p = subprocess.run([sys.executable, str(Path(copy) / "check.py"), "lint"], capture_output=True, text=True, timeout=240, cwd=copy)
-        ok(p.returncode != 0 and "kind must be" in p.stdout, f"check.py lint accepted a kind that cannot come to be: {p.stdout[:300]} {p.stderr[-300:]}")
-    finally:
-        shutil.rmtree(copy, ignore_errors=True)
+        with open(Path(copy) / "lines.json", "w") as altered:
+            json.dump(lines, altered, indent=1)
+        p = check_contracts(b, copy, "lint")
+        ok(p.returncode == 1 and "impossible-line/never kind must be" in p.stdout, f"check.py lint accepted a kind that cannot come to be: {p.stdout[:300]} {p.stderr[-300:]}")
     schema = json.load(open(CONTRACTS / "queue" / "exchange.schema.json"))
     validator = jsonschema.Draft202012Validator(schema)
 
@@ -2340,7 +2427,6 @@ def the_contract_fits_the_live_answers():
         for fn in invalids:
             i = json.load(open(exdir / fn))
             ok(list(validator.iter_errors(i)) and any(len(paths(vv, i)) == 1 for vv in all_valids), f"{fn}: refused and one JSON path from a valid example")
-    b = Bench("contract")
     d = Door(b)
     jid = admit(d, "a")
     awaiting = [build(d, "awaiting", f"w{i}") for i in range(2)]
@@ -2434,6 +2520,7 @@ def the_contract_fits_the_live_answers():
     fits("error-401", "GET", "/v1/health", sign=False)
     fits("error-403", "GET", "/v1/health", extra={"Origin": "https://example.invalid"})
     s.close()
+    no_systemd(b)
     return f"{len(schema['$defs'])} $defs with examples, check.py lint and examples ok, {live + 2} live answers fit their $def"
 
 
@@ -2450,28 +2537,37 @@ RUNNER = None
 # ---- running ----
 
 
-def run_row(name):
+def run_row(run):
     t0 = time.monotonic()
     box = {}
 
     def go():
-        COUNT.n = 0
-        _DIRS.dirs = []
+        CURRENT.n = 0
+        CURRENT.run = run
         try:
-            box["note"] = ROWS[name]()
+            box["note"] = ROWS[run.name]()
         except Fail as e:
             box["fail"] = str(e)
         except Exception as e:  # a crash of a row is a failure of the row, never of the run
             box["error"] = f"{type(e).__name__}: {e} @ {traceback.format_exc().splitlines()[-3][:160]}"
-        box["n"] = COUNT.n
-        box["dirs"] = list(_DIRS.dirs)
+        box["n"] = CURRENT.n
 
-    t = threading.Thread(target=go, daemon=True)
-    t.start()
-    t.join(ROW_LIMIT)
-    if t.is_alive():
+    try:
+        run.room = tempfile.mkdtemp(prefix="interface-run-")
+        run.worker = threading.Thread(target=go, daemon=True)
+        run.worker.start()
+        while run.worker.is_alive() and not _INTERRUPTED:
+            left = t0 + ROW_LIMIT - time.monotonic()
+            if left <= 0:
+                break
+            run.worker.join(min(left, 0.2))
+        timed_out = run.worker.is_alive()
+    finally:
+        problems = run.cleanup()
+    if _INTERRUPTED:
+        status, note = "FAIL", f"interrupted by signal {_INTERRUPTED}"
+    elif timed_out:
         status, note = "FAIL", f"the row did not end within {ROW_LIMIT} s"
-        box["dirs"] = []
     elif "fail" in box:
         status, note = "FAIL", box["fail"]
     elif "error" in box:
@@ -2481,14 +2577,9 @@ def run_row(name):
     n = box.get("n", 0)
     if n == 0 and status == "PASS":
         status, note = "FAIL", "nothing was checked"
-    for d in box.get("dirs", []):  # what a FAIL left running is ended here
-        sweep(d)
-    time.sleep(0.05)
-    left = [pid for d in box.get("dirs", []) for pid in sweep(d)]
-    if left:
-        status, note = "FAIL", f"left behind: process {', '.join(left)}; {note}"
-    for d in box.get("dirs", []):
-        shutil.rmtree(d, ignore_errors=True)
+    if problems:
+        status, note = "FAIL", f"cleanup: {'; '.join(problems)}; {note}"
+    note = "".join(c if c.isprintable() else " " for c in note)
     return status, f"{note} ({n} checks, {time.monotonic() - t0:.1f} s)"
 
 
@@ -2501,17 +2592,33 @@ def main(argv):
     if unknown:
         print(f"unknown rows: {unknown}; rows: {sorted(ROWS)}")
         return 2
-    lines = {}
-    with concurrent.futures.ThreadPoolExecutor(min(8, len(wanted))) as pool:
-        for name, result in zip(wanted, pool.map(run_row, wanted)):
-            lines[name] = result
-    for name in wanted:
-        print(f"{lines[name][0]} {name}: {lines[name][1]}")
-    problems = sweep()
-    failed = sum(1 for s, _ in lines.values() if s != "PASS")
-    print(f"{failed} failed, {sum(1 for s, _ in lines.values() if s == 'PASS')} passed" + ("; LEFT BEHIND: " + ", ".join(problems) if problems else "; nothing left behind"))
-    return 1 if failed or problems else 0
+    runs = [_RowRun(name) for name in wanted]
+
+    def cleanup():
+        return [problem for run in runs for problem in run.cleanup()]
+
+    atexit.register(cleanup)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(min(8, len(wanted))) as pool:
+            lines = list(pool.map(run_row, runs))
+    finally:
+        problems = cleanup()
+        if not problems:
+            atexit.unregister(cleanup)
+    for name, (status, note) in zip(wanted, lines):
+        print(f"{status} {name}: {note}")
+    failed = sum(1 for s, _ in lines if s != "PASS")
+    print(f"{failed} failed, {len(lines) - failed} passed" + ("; LEFT BEHIND: " + ", ".join(problems) if problems else "; nothing left behind"))
+    return 128 + _INTERRUPTED if _INTERRUPTED else int(bool(failed or problems))
+
+
+def _interrupt(signum, _frame):
+    # Keep the signal handler out of locks. Each row's watchdog performs teardown.
+    global _INTERRUPTED
+    _INTERRUPTED = signum
 
 
 if __name__ == "__main__":
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, _interrupt)
     sys.exit(main(sys.argv[1:]))

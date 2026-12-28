@@ -1159,12 +1159,22 @@ def kill_many(script):
 @row("sudden ends under admit and cancel")
 def kill_admit_cancel():
     results = kill_many("admit_cancel")
-    total = sum(check_kill_admissions(res) for res in results)
+    total = check_restarts(results, check_kill_admissions)
     return f"200 sudden ends under four writers: {total} accepted jobs all present, none half accepted, every file intact"
 
 
-def check_kill_admissions(res):
-    r = Reader(res["folder"])
+def check_restarts(results, check):
+    total = 0
+    for res in results:
+        reader = Reader(res["folder"])
+        try:
+            total += check(res, reader)
+        finally:
+            reader.close()
+    return total
+
+
+def check_kill_admissions(res, r):
     ok(r.value("PRAGMA quick_check") == "ok", "the file is not intact after the sudden end")
     ok(r.value("PRAGMA journal_mode") == "wal", "the file is not in WAL mode")
     states = {x["state"] for x in r.rows("SELECT DISTINCT state FROM jobs")}
@@ -1189,12 +1199,11 @@ def check_kill_admissions(res):
 @row("sudden ends under admit, start and exit_ok")
 def kill_admit_start_exit_ok():
     results = kill_many("admit_start_exit_ok")
-    total = sum(check_kill_starts(res) for res in results)
+    total = check_restarts(results, check_kill_starts)
     return f"200 sudden ends under admit, start and exit_ok: {total} accepted jobs, every starting job with attempt and slot together, the start finds them"
 
 
-def check_kill_starts(res):
-    r = Reader(res["folder"])
+def check_kill_starts(res, r):
     ok(r.value("PRAGMA quick_check") == "ok", "the file is not intact after the sudden end")
     jobs = {j["id"]: j["state"] for j in r.rows("SELECT id, state FROM jobs")}
     for a in res["announced"]:

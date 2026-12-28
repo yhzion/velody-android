@@ -11,6 +11,8 @@ import atexit
 import calendar
 import concurrent.futures
 import contextlib
+import ctypes
+import fcntl
 import glob
 import hashlib
 import hmac
@@ -20,6 +22,7 @@ import math
 import os
 import random
 import re
+import runpy
 import secrets
 import shlex
 import shutil
@@ -35,22 +38,21 @@ import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+MANAGER = HERE / "helpers" / "manager.py"
+Manager = runpy.run_path(str(MANAGER))["Manager"]  # The runner uses -I: no imports from the working directory.
 SERVICE = shlex.split(os.environ["QUEUE_BIN"])
-XDG = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+XDG = Manager.XDG
 BOOT = open("/proc/sys/kernel/random/boot_id").read().strip()
-REAL_SYSTEMCTL = "/usr/bin/systemctl"
-REAL_SYSTEMD_RUN = "/usr/bin/systemd-run"
 PAYLOAD = b'{"made": "up"}\n'
 HASH = hashlib.sha256(PAYLOAD).hexdigest()
 RESULT = {"id": "velody-pod-" + "0" * 32, "title": "Made up", "artist": "made up", "duration_ms": 12345, "topics": ["made up"]}
 EXIT_OK = {"result": "success", "code": "exited", "status": "0"}
 TIMES = {"settle_every": 0.25, "launch_limit": 4.0, "stop_escalate": 2.0, "runtime_max": 60, "timeout_stop": 1, "stray_every": 1.0, "disk_recheck": 1.0}
-ROOM = tempfile.mkdtemp(prefix="running-run-")
-PREFIXES, RAN_ENTRIES = [], set()
+ROOM = WATCHER = None
+BENCHES = []
 _Count = [0]
 _Drives = [0]  # every Drive keeps its own log: nothing is overwritten
 PRIV = "zk" + secrets.token_hex(4)  # private text of the run: a title and a request
-_Prefix_lock = threading.Lock()
 RESTARTS = {
     "cancel stops only its own unit",
     "a restart finds the running worker",
@@ -80,7 +82,7 @@ def stamp(t=None):
 def text_time(s):
     try:
         return calendar.timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as _:
         return None
 
 
@@ -96,20 +98,13 @@ def wait_until(cond, timeout, what, step=0.05):
         time.sleep(step)
 
 
-def alive(pid):
+def worker_alive(event):
+    """Observation only. A reused PID is not evidence of a surviving worker."""
     try:
-        os.kill(int(pid), 0)
-        return True
-    except (OSError, ValueError):
+        with open(f"/proc/{int(event['pid'])}/stat") as stat:
+            return stat.read().rsplit(")", 1)[1].split()[19] == event["born"]
+    except (FileNotFoundError, ProcessLookupError) as _:
         return False
-
-
-def proc_cmdline(pid):
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as f:
-            return f.read().replace(b"\0", b" ").decode(errors="replace")
-    except OSError:
-        return ""
 
 
 def free_port():
@@ -120,7 +115,7 @@ def free_port():
     return port
 
 
-# ---- the test worker and the two wrappers, written into every row's folder ----
+# ---- the test worker, written into every row's folder ----
 
 WORKER = r'''#!/usr/bin/python3
 """Test worker of the running judge. Its only argument is the attempt folder; its parameters are
@@ -139,10 +134,11 @@ inv = os.environ.get("INVOCATION_ID")
 LOG = w.get("ran")
 def log(ev, **more):
     if not LOG: return
-    line = json.dumps(dict(ev=ev, job=order["job"], n=order["attempt"], inv=inv, t=time.time(), pid=os.getpid(), sid=os.getsid(0), **more))
+    with open("/proc/self/stat") as stat: born = stat.read().rsplit(")", 1)[1].split()[19]
+    line = json.dumps(dict(ev=ev, job=order["job"], n=order["attempt"], inv=inv, t=time.time(), pid=os.getpid(), born=born, sid=os.getsid(0), **more))
     fd = os.open(LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600); os.write(fd, (line + "\n").encode()); os.close(fd)
 def term(signum, frame):
-    log("term"); signal.signal(signal.SIGTERM, signal.SIG_DFL); os.kill(os.getpid(), signal.SIGTERM)
+    log("term"); signal.signal(signal.SIGTERM, signal.SIG_DFL); signal.raise_signal(signal.SIGTERM)
 def strict_text(j): return "res-" + hashlib.sha256(("running-strict-" + j).encode()).hexdigest()[:12]
 signal.signal(signal.SIGTERM, signal.SIG_IGN if w.get("ignore_term") else term)
 try:
@@ -150,6 +146,7 @@ try:
 except OSError:
     claim = None
 more = {"claim_at_start": claim, "argv": sys.argv[1:], "cwd": os.getcwd(), "tmpdir": os.environ.get("TMPDIR"),
+        "home": os.environ.get("HOME"), "path": os.environ.get("PATH"),
         "cuda": os.environ.get("CUDA_VISIBLE_DEVICES"), "payload_dir": order.get("payload_dir"), "result_dir": order.get("result_dir")}
 if w.get("priv"): more["env_leak"] = any(w["priv"] in v for v in os.environ.values())
 if order.get("effect"):
@@ -169,7 +166,12 @@ if w.get("eat_mb"):
     try:
         while len(a) < int(w["eat_mb"]) << 20: a += b"x" * (1 << 20)
     except MemoryError: pass
-time.sleep(float(w.get("sleep", 0.05)))
+if w.get("release_lock"):
+    # The judge releases the lock after its observations; the unit's RuntimeMaxSec bounds the wait.
+    import fcntl
+    with open(w["release_lock"]) as gate: fcntl.flock(gate, fcntl.LOCK_SH)
+else:
+    time.sleep(float(w.get("sleep", 0.05)))
 if w.get("abort"): log("abort"); os.abort()
 def publish(name, obj):
     part = os.path.join(folder, name + ".part")
@@ -196,100 +198,20 @@ log("end", exit=code)
 sys.exit(code)
 '''
 
-WRAPPER = r'''#!/usr/bin/python3 -S
-"""Stands between the service and systemd. Refuses, and passes nothing on, what is not the run's: a
-stop, kill, start or the like that names no unit or a unit not of RUNNING_UNIT_PREFIX, and a systemd-run
-without --unit or with another name; a read (show, is-active, status, list-*) goes through. Calls
-the real program, logs the call (RUNNING_SD_LOG) and follows one rule of RUNNING_SD_FAULTS whose count is not
-used up. has: every string must be part of some argument ("show" also matches is-active; a pattern
-matches the unit it covers); before/after: seconds to wait; exit: answer with this code and no
-output; silent: answer nothing (exit 0); hang: never call, never answer; detach: a child of its own
-makes the call; nocall: the real program is not called."""
-import fcntl
-import fnmatch
-import json
-import os
-import re
-import subprocess
-import sys
-import time
-name = os.path.basename(sys.argv[0]); args = sys.argv[1:]
-here = os.path.dirname(os.path.abspath(__file__))
-prefix = os.environ.get("RUNNING_UNIT_PREFIX", "")
-MUTATING = ("start", "stop", "restart", "try-restart", "reload-or-restart", "reload", "kill", "reset-failed", "isolate", "daemon-reload",
-            "daemon-reexec", "enable", "disable", "mask", "unmask", "link", "revert", "set-default", "set-property", "edit", "clean",
-            "exit", "suspend", "hibernate", "hybrid-sleep", "suspend-then-hibernate", "halt", "poweroff", "reboot", "kexec", "rescue", "emergency", "default")
-VALUE_OF = {"-p", "--property", "-s", "--signal", "--kill-whom", "--kill-who", "--job-mode", "-t", "--type", "--state", "--timestamp"}
-def value_of(args, key):
-    for i, a in enumerate(args):
-        if a == key and i + 1 < len(args): return args[i + 1]
-        if a.startswith(key + "="): return a[len(key) + 1:]
-    return None
-def unit_like(a): return bool(re.fullmatch(r"[A-Za-z0-9_@:.\\*?\[\]-]+", a)) and not a.startswith("-")
-def ours(u): return bool(prefix) and (u == prefix or u.startswith(prefix + "-"))
-def refusal():
-    if name == "systemd-run":
-        u = value_of(args, "--unit")
-        if not u: return "systemd-run without --unit"
-        return "" if ours(u) else "systemd-run for " + u
-    verb = next((a for a in args if not a.startswith("-")), "")
-    if verb not in MUTATING: return ""
-    units, skip = [], False
-    for a in args[args.index(verb) + 1:]:
-        if skip: skip = False; continue
-        if a in VALUE_OF: skip = True; continue
-        if a.startswith("-"): continue
-        if unit_like(a): units.append(a)
-    if not units: return verb + " names no unit"
-    bad = [u for u in units if not ours(u)]
-    return verb + " names " + bad[0] if bad else ""
-def has(item):
-    return any(item in x or (item == "show" and x == "is-active") or ("*" in x and fnmatch.fnmatch(item,
-        x)) or (item == "list-units" and "show" in args and "*" in x and not x.startswith("-")) for x in args)
-why = refusal()
-fp = os.environ.get("RUNNING_SD_FAULTS"); rule = {}
-if fp and os.path.exists(fp):
-    try:
-        with open(fp) as f: rules = json.load(f).get("rules", [])
-    except ValueError: rules = []
-    lf = os.open(fp + ".lock", os.O_WRONLY | os.O_CREAT, 0o600); fcntl.flock(lf, fcntl.LOCK_EX)
-    try:
-        try:
-            with open(fp + ".used") as f: used = json.load(f)
-        except (OSError, ValueError): used = {}
-        for i, r in enumerate(rules):
-            if r.get("prog", name) != name or not all(has(a) for a in r.get("has", [])): continue
-            if r.get("count", "all") != "all" and used.get(str(i), 0) >= int(r["count"]): continue
-            used[str(i)] = used.get(str(i), 0) + 1; rule = dict(r, _i=i)
-            with open(fp + ".used", "w") as f: json.dump(used, f)
-            break
-    finally: os.close(lf)
-p = os.environ.get("RUNNING_SD_LOG")
-if p:
-    extra = {"refused": bool(why), "why": why}
-    if name == "systemd-run":
-        wd = value_of(args, "--working-directory")
-        extra["mark"] = os.path.exists(os.path.join(wd, "launching")) if wd else None
-    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    os.write(fd, (json.dumps(dict(t=time.time(), pid=os.getpid(), prog=name, args=args, rule=rule.get("_i", -1), **extra)) + "\n").encode()); os.close(fd)
-if why:
-    sys.stderr.write("refused by the judge's wrapper: " + why + "\n"); sys.exit(1)
-if rule.get("hang"): time.sleep(3600); sys.exit(1)
-if rule.get("nocall"): sys.exit(int(rule.get("exit", 1)))       # fail to start: the real program is not called
-if rule.get("detach"):
-    if os.fork() > 0: time.sleep(3600); sys.exit(1)      # the parent never answers; the service gives it up at its limit
-    os.close(1); os.close(2)                               # a process of its own makes the call, late
-if rule.get("before"): time.sleep(float(rule["before"]))
-def real():
-    for d in os.environ.get("PATH", "").split(":"):
-        if d and os.path.abspath(d) != here and os.path.isfile(os.path.join(d, name)): return os.path.join(d, name)
-    return "/usr/bin/" + name
-r = subprocess.run([real()] + args, capture_output=True, text=True)
-if rule.get("exit") is not None: sys.exit(int(rule["exit"]))
-if rule.get("silent"): sys.exit(0)
-if rule.get("after"): time.sleep(float(rule["after"]))
-sys.stdout.write(r.stdout); sys.stderr.write(r.stderr); sys.exit(r.returncode)
-'''
+# Arm the direct child itself, before exec. Do not use preexec_fn from threads.
+# PR_SET_PDEATHSIG closes the crash window even for the HTTP service (no stdin
+# to close); check for death before prctl too. No saved PID is ever signalled.
+CHILD = r"""
+import ctypes, os, signal, sys
+if ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0) or os.getppid() != int(sys.argv[1]):
+    sys.exit(1)
+os.execv(sys.argv[2], sys.argv[2:])
+"""
+
+
+def child_argv(args):
+    ok(os.path.isabs(args[0]), "expected an absolute path to a built queue program")
+    return [sys.executable, "-I", "-B", "-S", "-c", CHILD, str(os.getpid()), *args]
 
 
 def drive_argv(folder, run=False):
@@ -298,19 +220,11 @@ def drive_argv(folder, run=False):
 
 def helper_argv():
     """The helpers of a unit: the velody-queue beside the running one (9.1)."""
-    return [os.path.join(os.path.dirname(os.path.abspath(SERVICE[0])), "velody-queue")]
+    return [str(Path(SERVICE[0]).resolve().with_name("velody-queue"))]
 
 
 def service_argv():
     return SERVICE
-
-
-def systemd(*args, timeout=30):
-    """The judge's own call to the real systemctl."""
-    try:
-        return subprocess.run([REAL_SYSTEMCTL, "--user", *args], capture_output=True, text=True, timeout=timeout)
-    except (subprocess.TimeoutExpired, OSError) as e:
-        raise Fail(f"systemctl {' '.join(args[:2])} failed: {e}") from e
 
 
 class Reader:
@@ -373,7 +287,7 @@ class Drive:
         self.lock, self.changed = threading.Lock(), threading.Event()
         _Drives[0] += 1
         self.log = open(os.path.join(bench.dir, tag + str(_Drives[0]) + ".log"), "wb")
-        self.proc = subprocess.Popen(
+        self.proc = bench.spawn(
             drive_argv(bench.home, run), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, bufsize=1, env=dict(bench.env(), **(extra or {})), cwd=bench.dir
         )
         threading.Thread(target=self._read, daemon=True).start()
@@ -415,7 +329,7 @@ class Drive:
         return self.next_line(timeout)
 
     def kill(self):
-        os.kill(self.proc.pid, signal.SIGKILL)
+        self.proc.kill()
         self.proc.wait()
 
     def sigterm(self, bound=10):
@@ -448,7 +362,7 @@ class Service:
     def __init__(self, bench, tag="service", extra=None):
         self.bench, self.port = bench, free_port()
         self.log = open(os.path.join(bench.dir, tag + ".log"), "wb")
-        self.proc = subprocess.Popen(service_argv(), stdout=self.log, stderr=subprocess.STDOUT, env=bench.env(port=self.port, extra=extra), cwd=bench.dir)
+        self.proc = bench.spawn(service_argv(), stdout=self.log, stderr=subprocess.STDOUT, env=bench.env(port=self.port, extra=extra), cwd=bench.dir)
 
     def tail(self, n=500):
         self.log.flush()
@@ -486,49 +400,56 @@ def write_file(path, data, mode=0o600):
     os.chmod(path, mode)
 
 
-class Bench:
+class Bench(Manager):
     """One row's world: a fresh folder under /tmp, a home, workers and wrappers of its own, a unit
     prefix of its own, the file the workers append to, the log of every call to systemd."""
 
     def __init__(self, row, times=None, helper_faults=None, test=True, memory_max="200M", extra_times=None):
         _Count[0] += 1
         self.row, self.test = row, test
-        slug = re.sub(r"[^a-z0-9]+", "-", row.lower()).strip("-")
-        short = "-".join(slug.split("-")[:2])[:14].rstrip("-")  # the socket path under the prefix must stay under 108 bytes
-        self.dir = tempfile.mkdtemp(prefix=f"running-{slug}-", dir=ROOM)
-        self.home = os.path.join(self.dir, "home")
-        self.fakehome = os.path.join(self.dir, "home-of-nobody")  # HOME of the service: a folder of the run, never his
-        self.bin = os.path.join(self.dir, "bin")
-        self.workers = os.path.join(self.dir, "workers")
-        for d in (self.home, self.bin, self.workers, self.fakehome):
-            os.makedirs(d)
-        self.prefix = f"{short}-{secrets.token_hex(2)}"
-        PREFIXES.append((self.prefix, self.dir))
-        self.xdg = os.path.join(XDG, "velody-queue-test-" + self.prefix)  # the run's XDG_RUNTIME_DIR, a folder under the real one
-        os.makedirs(self.xdg, mode=0o700)
-        for link in ("bus", "systemd"):  # systemctl --user reaches the bus and the manager of the real folder
-            os.symlink(os.path.join(XDG, link), os.path.join(self.xdg, link))
-        self.runtime = os.path.join(self.xdg, "velody-queue-test-" + self.prefix)  # what the service makes under it
+        directory = os.path.join(ROOM, "vqr-" + secrets.token_hex(6))
+        os.mkdir(directory, 0o700)
+        super().__init__(directory)
+        self.children, self.monitors = [], []
+        BENCHES.append(self)
         self.sockpath = os.path.join(self.runtime, "disk-full.sock")
-        with _Prefix_lock:
-            write_file(os.path.join(ROOM, "prefixes.json"), json.dumps(PREFIXES).encode())  # for the watcher
+        ok(len(os.fsencode(self.sockpath)) < 108, "runtime socket path too long")
+        cfg = {"worker_dir": self.workers, "python": self.PYTHON, "memory_max": memory_max, "times": dict(TIMES, **(extra_times or {})), "helper_faults": helper_faults or {}}
+        if times:
+            cfg["times"].update(times)
+        self.install(MANAGER.read_bytes(), helper_argv()[0], test, cfg)
         self.ran = os.path.join(self.dir, "ran.log")
-        self.sdlog = os.path.join(self.dir, "sd.log")
-        self.faults = os.path.join(self.dir, "faults.json")
-        self.config = os.path.join(self.dir, "test.json")
         self.kinds = set()
         write_file(os.path.join(self.workers, "qworker.py"), WORKER.encode())
-        write_file(os.path.join(self.bin, "sdwrap.py"), WRAPPER.encode(), 0o700)
-        for name in ("systemd-run", "systemctl"):
-            os.symlink("sdwrap.py", os.path.join(self.bin, name))
         for f in (self.ran, self.sdlog):
             open(f, "wb").close()
         self.set_faults([])
-        cfg = {"worker_dir": self.workers, "python": sys.executable, "memory_max": memory_max, "times": dict(TIMES, **(extra_times or {})), "helper_faults": helper_faults or {}}
-        if times:
-            cfg["times"].update(times)
         write_file(self.config, cfg)
         self._match = 0
+
+    def spawn(self, args, **kwargs):
+        child = subprocess.Popen(child_argv(args), **kwargs)
+        self.children.append(child)  # Before any readiness check that could fail.
+        return child
+
+    def monitor(self, target, stop):
+        thread = threading.Thread(target=target, daemon=True)
+        thread.start()
+        self.monitors.append((thread, stop))
+        return thread
+
+    def reap(self):
+        for _, stop in self.monitors:
+            stop.set()
+        for child in self.children:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
+        self.children.clear()
+        for thread, _ in self.monitors:
+            thread.join(timeout=31)  # One last bounded manager read may still be in flight.
+            ok(not thread.is_alive(), "row monitor still running")
+        self.monitors.clear()
 
     def kind(self, name):
         """A worker file per kind: every kind runs the same test worker."""
@@ -538,17 +459,13 @@ class Bench:
         return name
 
     def env(self, port=None, extra=None):
-        e = {k: v for k, v in os.environ.items() if not k.startswith("VELODY_")}  # nothing of his VELODY_* reaches a wrong service
-        e.update(
+        e = dict(
+            LC_ALL="C.UTF-8",
             HOME=self.fakehome,
             XDG_RUNTIME_DIR=self.xdg,
-            DBUS_SESSION_BUS_ADDRESS=os.environ.get("DBUS_SESSION_BUS_ADDRESS") or f"unix:path={XDG}/bus",
             VELODY_QUEUE_HOME=self.home,
             VELODY_QUEUE_UNIT_PREFIX=self.prefix,
-            RUNNING_UNIT_PREFIX=self.prefix,
-            RUNNING_SD_FAULTS=self.faults,
-            RUNNING_SD_LOG=self.sdlog,
-            PATH=self.bin + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
+            PATH=self.bin,
             VELODY_QUEUE_WORKER_DIR=self.workers,
         )
         if self.test:
@@ -648,18 +565,12 @@ class Bench:
         return self.stop_calls(unit) + self.kill_calls(unit)
 
     def units(self):
-        r = systemd("list-units", "--all", "--no-legend", "--output=json", self.prefix + "-*")
-        try:
-            return [u["unit"] for u in json.loads(r.stdout)]
-        except ValueError:
-            return ["?" + r.stdout.strip()[:80]]
+        return self.names()
 
     def show(self, *units):
-        r = systemd(
-            "show",
-            *units,
-            "-p",
-            "Id,LoadState,ActiveState,SubState,ControlGroup,WorkingDirectory,InvocationID,MainPID,ExecStartPre,ExecStopPost,RuntimeMaxUSec,TimeoutStopUSec,MemoryMax,UMask,"
+        r = self.inspect_units(
+            units,
+            "Id,LoadState,ActiveState,SubState,ControlGroup,WorkingDirectory,InvocationID,MainPID,ExecStartPre,ExecStopPost,RuntimeMaxUSec,TimeoutStopUSec,MemoryMax,MemorySwapMax,PrivateNetwork,UMask,"
             "StandardOutput,KillMode,CollectMode",
         )
         out = {}
@@ -669,7 +580,7 @@ class Bench:
                 out[props["Id"].removesuffix(".service")] = props
         return out
 
-    def start_unit(self, jid, n, kind, props=(), helper=True, order=None, expect_rc=0):
+    def start_unit(self, jid, n, kind, timeout=None, order=None, expect_rc=0):
         """A unit started by hand with the shape the service gives: the real systemd-run, the helpers
         of the queue binary, the test worker. The folder and order.json are made unless given."""
         folder = self.folder(jid, n)
@@ -680,124 +591,26 @@ class Bench:
                 os.makedirs(order[key], 0o700, exist_ok=True)
         if not os.path.exists(os.path.join(folder, "order.json")):
             write_file(os.path.join(folder, "order.json"), order or {"job": jid, "attempt": n, "kind": kind, "request": {"w": {"ran": self.ran}}, "strict": False})
-        helper_cmd = shlex.join(helper_argv())
-        cmd = [
-            REAL_SYSTEMD_RUN,
-            "--user",
-            "--collect",
-            "--quiet",
-            "--unit",
-            self.unit(jid, n),
-            "--working-directory",
-            folder,
-            "-p",
-            "UMask=0077",
-            "-p",
-            f"RuntimeMaxSec={TIMES['runtime_max']}",
-            "-p",
-            f"TimeoutStopSec={TIMES['timeout_stop']}",
-            "-p",
-            "KillMode=control-group",
-            "-p",
-            "StandardOutput=null",
-            "-p",
-            "StandardError=null",
-            "-p",
-            "MemoryMax=200M",
-            "-p",
-            "MemorySwapMax=0",
-            "-p",
-            "LimitCORE=0",
-        ]
-        if helper:
-            cmd += ["-p", f"ExecStartPre={helper_cmd} claim {folder}", "-p", f"ExecStopPost={helper_cmd} exit-record {folder}"]
-        for p in props:
-            cmd += ["-p", p]
-        cmd += [
-            f"--setenv=TMPDIR={folder}",
-            f"--setenv=XDG_RUNTIME_DIR={self.xdg}",
-            f"--setenv=VELODY_QUEUE_RUNTIME_DIR={self.runtime}",
-            f"--setenv=VELODY_QUEUE_HOME={self.home}",
-            f"--setenv=VELODY_QUEUE_UNIT_PREFIX={self.prefix}",
-        ]
-        if self.test:
-            cmd.append(f"--setenv=VELODY_QUEUE_TEST_CONFIG={self.config}")
-        cmd += [sys.executable, os.path.join(self.workers, kind + ".py"), folder]
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        r = self.start_worker(self.unit(jid, n), folder, kind, timeout)
         ok(r.returncode == expect_rc, f"the unit {self.unit(jid, n)} started by hand should answer {expect_rc}, got {r.returncode}: {r.stderr.strip()[-200:]}")
         return self.unit(jid, n)
 
     def cleanup(self):
         """After the row: no unit of the prefix, no process, no folder left, here and in the runtime folder."""
+        self.reap()
+        self.drain()
+        self.calls()  # Even the last call, including any refusal, counts.
         problems = []
-        for c in self.calls(strict=False):
-            if c["prog"] == "systemctl" and set(c["args"]) & {"stop", "kill", "start", "restart", "reset-failed"} and any("*" in a for a in c["args"]):
-                problems.append(f"a {c['args'][0]} by a pattern, not by the owned unit's full name: {c['args']}")
-            if c["prog"] == "systemd-run" and not unit_arg(c["args"]):
-                problems.append(f"a unit started without a name: {c['args'][:6]}")
         if os.path.exists(os.path.join(self.fakehome, ".local")) or os.path.exists(os.path.join(self.fakehome, ".config")):
             problems.append("the service wrote under HOME instead of VELODY_QUEUE_HOME")
-        units = self.units()
-        if units and not units[0].startswith("?"):
-            systemd("stop", *units, timeout=60)
-            end = time.monotonic() + 15
-            while time.monotonic() < end and self.units():
-                time.sleep(0.1)
-            left = self.units()
-            if left and not left[0].startswith("?"):
-                systemd("kill", "-s", "KILL", "--kill-who=all", *left, timeout=60)
-                time.sleep(1)
-            if self.units():
-                problems.append(f"units left: {self.units()}")
-        elif units:
-            problems.append(f"the list of units did not answer: {units}")
-        pids = set()
-        for r in self.runs():
-            if r["ev"] in ("start", "grand_start"):
-                pids.add(r["pid"])
-        for c in self.calls(strict=False):
-            pids.add(c["pid"])
-        pids.add(os.getpid())
-        for pid in os.listdir("/proc"):
-            if not pid.isdigit() or int(pid) in pids or int(pid) == os.getpid():
-                continue
-            if self.dir in proc_cmdline(pid):  # this row's folder only: never another run's
-                pids.add(int(pid))
-        for pid in pids:
-            if int(pid) != os.getpid() and alive(pid):
-                try:
-                    os.kill(int(pid), signal.SIGKILL)
-                except OSError:
-                    pass
-        left = []
-        for _ in range(20):  # a killed process may need a moment under load
-            left = []
-            for p in os.listdir("/proc"):
-                if not p.isdigit() or int(p) == os.getpid():
-                    continue
-                try:
-                    mine = self.dir in proc_cmdline(p) or os.readlink(f"/proc/{p}/cwd").startswith(self.dir)
-                except OSError:
-                    mine = False
-                if mine:
-                    left.append(int(p))
-            if not left:
-                break
-            for pid in left:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
-            time.sleep(0.25)
-        for pid in left:
-            problems.append(f"process {pid} left: {proc_cmdline(pid)[:80]}")
+        for event in self.runs():
+            if event["ev"] in ("start", "grand_start") and worker_alive(event):
+                problems.append(f"worker {event['pid']} still alive")
         shutil.rmtree(self.xdg, ignore_errors=True)
         if not os.environ.get("RUNNING_KEEP"):
             shutil.rmtree(self.dir, ignore_errors=True)
         if os.path.exists(self.xdg) or (os.path.exists(self.dir) and not os.environ.get("RUNNING_KEEP")):
             problems.append(f"folder left: {self.dir} {self.runtime}")
-        if self.units():
-            problems.append(f"units of the prefix left at the end: {self.units()}")
         if problems:
             raise Fail("left behind: " + "; ".join(problems))
 
@@ -851,7 +664,7 @@ def read(path):
     try:
         with open(path) as f:
             return json.load(f)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as _:
         return None
 
 
@@ -939,6 +752,8 @@ def one_attempt_end_to_end():
             ("RuntimeMaxUSec", "30min"),
             ("TimeoutStopUSec", "10s"),
             ("MemoryMax", str(12 << 30)),
+            ("MemorySwapMax", "0"),
+            ("PrivateNetwork", "yes"),
             ("UMask", "0077"),
             ("StandardOutput", "null"),
             ("KillMode", "control-group"),
@@ -993,6 +808,7 @@ def one_attempt_end_to_end():
             ok(any(part in a for a in args), f"the call should carry {part}: {args}")
         start = wait_until(lambda: b.starts(jid, 1), 15, "the worker's start line")[0]
         ok(start["argv"] == [folder] and start["cwd"] == folder, f"the worker's arguments should be the attempt folder alone: {start['argv']}")
+        ok(start["home"] == b.fakehome and start["path"] == b.tools, "worker did not receive the isolated HOME and PATH")
         ok(start["claim_at_start"] and start["claim_at_start"] == start["inv"], f"the claim should hold the unit's invocation id before the worker starts: {start['claim_at_start']} vs {start['inv']}")
         ok(start.get("env_leak") is False and start.get("cuda") == "0", f"the worker's environment carries a GPU number and no private text: {start.get('env_leak')} {start.get('cuda')}")
         att = r.attempts(jid)[0]
@@ -1030,7 +846,7 @@ def one_attempt_end_to_end():
             {"VELODY_QUEUE_TEST_CONFIG": b.config, "VELODY_QUEUE_HOME": b.home, "VELODY_QUEUE_UNIT_PREFIX": "velody-q"},
             {"VELODY_QUEUE_TEST_CONFIG": b.config, "VELODY_QUEUE_HOME": b.home, "VELODY_QUEUE_UNIT_PREFIX": "velody-job-1"},
         ):
-            p = subprocess.run(helper_argv() + ["claim", f], env=dict(base, **env), capture_output=True, text=True, timeout=60)
+            p = subprocess.run(child_argv(helper_argv() + ["claim", f]), env=dict(base, **env), capture_output=True, text=True, timeout=60)
             ok(
                 p.returncode == 2 and not os.path.exists(os.path.join(f, "claim")),
                 f"a test configuration with prefix {env.get('VELODY_QUEUE_UNIT_PREFIX', 'none')} should be refused with exit 2, got {p.returncode}: {p.stderr.strip()[-120:]}",
@@ -1071,9 +887,9 @@ def every_kind_of_exit_record():
         add("abrt", {"abort": True, "sleep": 0.3}, 0)
         add("75n", {"exit": 75, "sleep": 0.2}, None)
         s = wait_until(lambda: b.starts(cases["kill"], 1), 20, "the worker to be killed from outside")[0]
-        os.kill(s["pid"], signal.SIGKILL)
-        wait_until(lambda: b.starts(cases["stop"], 1), 20, "the worker to be stopped from outside")
-        systemd("stop", b.unit(cases["stop"], 1))
+        b.interrupt_worker(b.unit(cases["kill"], 1), s, kill=True)
+        s = wait_until(lambda: b.starts(cases["stop"], 1), 20, "the worker to be stopped from outside")[0]
+        b.interrupt_worker(b.unit(cases["stop"], 1), s, kill=False)
         for jid in cases.values():
             wait_until(lambda: r.state(jid) in ("retry_wait", "failed"), 40, f"job {jid} to settle (it is {r.state(jid)})")
         want = {
@@ -1116,7 +932,7 @@ def the_claim_and_the_fence():
         os.makedirs(f, 0o700)
 
         def run(mode, inv, **env):
-            return subprocess.run(helper + [mode, f], env=dict(b.env(), INVOCATION_ID=inv, **env), capture_output=True).returncode
+            return subprocess.run(child_argv(helper + [mode, f]), env=dict(b.env(), INVOCATION_ID=inv, **env), capture_output=True, timeout=60).returncode
 
         ok(run("claim", "inv-a") == 0 and open(os.path.join(f, "claim")).read() == "inv-a", "the first claim should be written")
         ok(run("claim", "inv-b") == 1 and open(os.path.join(f, "claim")).read() == "inv-a", "a second claim must fail closed and change nothing")
@@ -1135,8 +951,7 @@ def the_claim_and_the_fence():
                     pass
                 time.sleep(0.0005)
 
-        thread = threading.Thread(target=poll, daemon=True)
-        thread.start()
+        thread = b.monitor(poll, stop)
         ok(run("exit-record", "inv-a", SERVICE_RESULT="success", EXIT_CODE="exited", EXIT_STATUS="0") == 0 and read(os.path.join(f, "exit.json")) == EXIT_OK, "the record of the run")
         stop.set()
         thread.join()
@@ -1244,7 +1059,7 @@ def cancel_stops_only_its_own_unit():
             state == "cancelled" and [s for s in r.slots() if s["job"] == jid] == [] and r.terminal_news(jid) == ["cancelled"],
             f"expected cancelled once with its slot freed, got {state} {r.terminal_news(jid)}",
         )
-        ok(not any(alive(x["pid"]) for x in b.runs(jid, 1) if x["ev"] in ("start", "grand_start")), "a process of the cancelled job is still alive")
+        ok(not any(worker_alive(x) for x in b.runs(jid, 1) if x["ev"] in ("start", "grand_start")), "a process of the cancelled job is still alive")
         settled_after_record(b, r, jid)
         ok(
             len(b.stop_calls(unit)) == 1
@@ -1314,7 +1129,7 @@ def a_job_that_ignores_term_escalates():
         wait_until(lambda: r.job(jid)["stop_sent_at"], 15, "the accepted stop")
         b.set_faults([{"prog": "systemctl", "has": ["kill", unit], "exit": 1, "nocall": True, "count": 1}])
         time.sleep(1.0)  # guard: fixed-wait: a failed kill must prove the slot stays, not that escalation has not come
-        ok(r.state(jid) == "cancelling" and any(s["job"] == jid for s in r.slots()) and alive(start["pid"]), "a sent stop frees nothing and proves nothing")
+        ok(r.state(jid) == "cancelling" and any(s["job"] == jid for s in r.slots()) and worker_alive(start), "a sent stop frees nothing and proves nothing")
         wait_until(lambda: r.job(jid)["stop_escalated_at"], 15, "the committed escalation")
         kills = wait_until(lambda: [k for k in b.kill_calls(unit) if k["rule"] < 0], 12, "a second kill -s KILL --kill-who=all after one that failed")
         ok(any(k["rule"] >= 0 for k in b.kill_calls(unit)), f"the first kill failed and was followed by another: {[k['rule'] for k in b.kill_calls(unit)]}")
@@ -1330,7 +1145,7 @@ def a_job_that_ignores_term_escalates():
         ok(text_time(r.job(jid)["stop_escalated_at"]) <= kills[0]["t"] + 1, "the escalation is committed before the kill")
         state = settled(r, jid, timeout=15)
         att = r.attempts(jid)[0]
-        ok(state == "cancelled" and r.slots() == [] and not alive(start["pid"]), f"expected cancelled with nothing running, got {state}")
+        ok(state == "cancelled" and r.slots() == [] and not worker_alive(start), f"expected cancelled with nothing running, got {state}")
         ok(
             att["outcome"] == "retryable" and r.job(jid)["last_code"] == "killed_KILL" and (att["exit_result"], att["exit_code"], att["exit_status"]) == ("signal", "killed", "KILL"),
             f"the attempt: {att}",
@@ -1885,7 +1700,7 @@ def many_jobs_and_cancels_keep_resources_exclusive():
                     with lock:
                         seen["slots"].append((time.time(), [(x["resource"], x["job"], x["attempt_n"]) for x in own.slots()]))
                     if tick % 5 == 0:
-                        units = json.loads(systemd("list-units", "--all", "--no-legend", "--output=json", b.prefix + "-*").stdout)
+                        units = b.listing()
                         live = {}
                         for u in units:
                             m = re.fullmatch(re.escape(b.prefix) + r"-(q-[0-9a-f]{32})-a\d+", u["unit"].removesuffix(".service"))
@@ -1900,8 +1715,7 @@ def many_jobs_and_cancels_keep_resources_exclusive():
                 tick += 1
                 time.sleep(0.05)
 
-        thread = threading.Thread(target=sampler, daemon=True)
-        thread.start()
+        thread = b.monitor(sampler, stop)
         t0 = time.time()
         cancelled = []
         unfinished = "SELECT count(*) FROM jobs WHERE state IN ('queued','starting','running','cancelling','retry_wait','awaiting_user','uncertain')"
@@ -2106,47 +1920,72 @@ def deadlines_come_from_the_stored_times():
     """Deadlines from the stored times: the age ends a waiting job as expired (also across a restart of the
     service), silence ends a question as unanswered, a week ends uncertainty as unknown; a deadline
     that is far lets the job start."""
-    with bench("deadlines come from the stored times") as b:
+    with bench("deadlines come from the stored times") as b, open(os.path.join(b.dir, "hold-x"), "x") as gate:
         d = Drive(b)
         r = Reader(b.home)
-        x = admit(b, d, b.order("t", {"sleep": 6, "result": {"text": "x"}}, gpu=0, match="m-x"))
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        x = admit(b, d, b.order("t", {"release_lock": gate.name, "result": {"text": "x"}}, gpu=0, match="m-x"))
         a = admit(b, d, b.order("t", {"sleep": 0.2, "result": {"text": "a"}}, gpu=0, match="m-a"))
-        r.run_sql("UPDATE jobs SET age_deadline=? WHERE id=?", (stamp(time.time() + 2.5), a))
         far = admit(b, d, b.order("t", {"sleep": 0.2, "result": {"text": "far"}}, gpu=0, match="m-far"))
         r.run_sql("UPDATE jobs SET age_deadline=? WHERE id=?", (stamp(time.time() + 3600), far))
         bb = admit(b, d, b.order("t", {"sleep": 0.2}, gpu=1, match="m-b"))
         must_apply(b, d, r, bb, "start", {"resource": "gpu1"})
         must_apply(b, d, r, bb, "exit_proposal", {"attempt": 1, "effects": [{"n": 1, "payload_hash": HASH, "receiver": "file_task", "keyed": True}]})
-        r.run_sql("UPDATE jobs SET approval_deadline=? WHERE id=?", (stamp(time.time() + 2.5), bb))
         c = admit(b, d, b.order("t", {"sleep": 0.2}, gpu=1, match="m-c"))
         must_apply(b, d, r, c, "start", {"resource": "gpu1"})
         must_apply(b, d, r, c, "exit_proposal", {"attempt": 1, "effects": [{"n": 1, "payload_hash": HASH, "receiver": "file_task", "keyed": True}]})
         must_apply(b, d, r, c, "approve", {"effect": 1, "payload_hash": HASH, "payload": True})
         must_apply(b, d, r, c, "start", {"resource": "cpu1"})
         must_apply(b, d, r, c, "effect_unknown", {"attempt": 2, "effect": 1})
-        r.run_sql("UPDATE jobs SET uncertain_deadline=? WHERE id=?", (stamp(time.time() + 2.5), c))
+        # Arm the short deadlines only once the real worker owns the GPU, not during setup.
         d.close()
         d = Drive(b, run=True)
-        time.sleep(0.5)
+        start = wait_until(lambda: r.state(x) == "running" and b.starts(x, 1), 20, "holder x attempt 1 to start and reach running")[0]
+
+        def check_gpu():
+            owners = [(s["job"], s["attempt_n"]) for s in r.slots() if s["resource"] == "gpu0"]
+            ok(owners == [(x, 1)] and r.state(x) == "running" and b.runs(x, 1) == [start], f"holder x attempt 1 must still own gpu0: {owners}")
+            ok(r.state(far) == "queued" and not r.attempts(far), f"far must wait for gpu0, got {r.state(far)}")
+
+        check_gpu()
+        due = int(time.time()) + 3
+        r.run_sql("UPDATE jobs SET age_deadline=? WHERE id=?", (stamp(due), a))
+        r.run_sql("UPDATE jobs SET approval_deadline=? WHERE id=?", (stamp(due), bb))
+        r.run_sql("UPDATE jobs SET uncertain_deadline=? WHERE id=?", (stamp(due), c))
         d.kill()
-        d = Drive(b, run=True)  # the restart before the deadlines pass
-        for jid, want in ((a, "expired"), (bb, "unanswered"), (c, "unknown")):
-            ok(settled(r, jid, timeout=20) == want, f"expected {want}, got {r.state(jid)}")
-        ok(r.attempts(a) == [] and r.effects(bb)[0]["state"] == "unanswered" and r.effects(c)[0]["state"] == "unknown", "nothing ran for the ended ones")
-        ok(settled(r, far, timeout=30) == "succeeded" and start_time(b, far, 1) >= [y for y in b.runs(x, 1) if y["ev"] == "end"][0]["t"], "a far deadline lets the job start when the GPU is free")
-        ok(settled(r, x, timeout=30) == "succeeded", "the holder ends")
+        pending = r.state(a), r.state(bb), r.state(c)
+        ok(pending == ("queued", "awaiting_user", "uncertain"), f"all three deadlines must still be pending at the crash: {pending}")
+        d = Drive(b, run=True)
+
+        def deadlines_reached():
+            check_gpu()
+            return all(r.state(jid) in TERMINAL for jid in (a, bb, c))
+
+        wait_until(deadlines_reached, 20, "the restarted service to handle the age, approval and uncertainty deadlines while x holds gpu0")
+        for jid, want, attempts in ((a, "expired", 0), (bb, "unanswered", 1), (c, "unknown", 2)):
+            job = r.job(jid)
+            ended = text_time(job["ended_at"])
+            ok(job["state"] == want and ended is not None and ended >= due, f"expected {want} at or after {stamp(due)}, got {job['state']} at {job['ended_at']}")
+            ok(len(r.attempts(jid)) == attempts and not b.runs(jid), f"the deadline must not launch another attempt for {jid}")
+        for jid, want in ((bb, "unanswered"), (c, "unknown")):
+            effects = [e["state"] for e in r.effects(jid)]
+            ok(effects == [want], f"expected one {want} effect, got {effects}")
+
+        fcntl.flock(gate, fcntl.LOCK_UN)
+        end = wait_until(lambda: next((e for e in b.runs(x, 1) if e["ev"] == "end"), None), 20, "holder x attempt 1 to log its end")
+        ok(end["inv"] == start["inv"] and end["pid"] == start["pid"], "the same holder must finish across the restart")
+        far_start = wait_until(lambda: start_time(b, far, 1), 30, "far attempt 1 to start after gpu0 is free")
+        ok(far_start >= end["t"], f"far started at {far_start}, holder x ended at {end['t']}")
+        for jid in (x, far):
+            state = settled(r, jid, timeout=30)
+            ok(state == "succeeded" and len(r.attempts(jid)) == 1 and len(b.starts(jid, 1)) == 1, f"expected {jid} to succeed on its only run, got {state}")
         d.close()
         return "age, approval and uncertainty deadlines from the stored times, across a restart; a far one lets the job run"
 
 
-def raw_unit(unit, folder, seconds=120):
+def raw_unit(b, unit, folder):
     """A unit of the prefix started by hand without the queue's helpers."""
-    r = subprocess.run(
-        [REAL_SYSTEMD_RUN, "--user", "--collect", "--quiet", "--unit", unit, "--working-directory", folder, "-p", f"RuntimeMaxSec={seconds}", "/bin/sleep", str(seconds)],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+    r = b.start_raw(unit, folder)
     ok(r.returncode == 0, f"the unit {unit} could not be started by hand: {r.stderr.strip()[-200:]}")
     return unit
 
@@ -2158,14 +1997,14 @@ def stray_units_get_a_limit_before_their_stop():
     are not owned are left alone; a failed listing blocks starts."""
     with bench("stray units get a limit before their stop") as b:
         stray = "q-" + "1" * 32
-        unit = b.start_unit(stray, 1, "t", props=["TimeoutStopSec=6"], order=hand_order(b, stray, 1, "t", {"sleep": 60, "ignore_term": True}))
+        unit = b.start_unit(stray, 1, "t", timeout=6, order=hand_order(b, stray, 1, "t", {"sleep": 60, "ignore_term": True}))
         d = Drive(b)
         r = Reader(b.home)
         r.run_sql("INSERT INTO stray_limits VALUES (?,?,?)", (unit, "an-earlier-invocation", stamp()))
         elsewhere = os.path.join(b.dir, "elsewhere")
         os.makedirs(elsewhere)
-        lookalike = raw_unit(f"{b.prefix}-q-{'2' * 32}-a3", elsewhere)  # the exact shape, a working directory elsewhere
-        misc = raw_unit(f"{b.prefix}-misc-1", b.dir)
+        lookalike = raw_unit(b, f"{b.prefix}-q-{'2' * 32}-a3", elsewhere)  # the exact shape, a working directory elsewhere
+        misc = raw_unit(b, f"{b.prefix}-misc-1", b.dir)
         d.close()
         d = Drive(b, run=True)
         row = wait_until(
@@ -2310,8 +2149,7 @@ def the_service_picks_up_a_job_admitted_before_its_start():
                     seen.update(s)
                 time.sleep(0.05)
 
-        thread = threading.Thread(target=watch, daemon=True)
-        thread.start()
+        b.monitor(watch, stop)
         token = os.path.join(b.dir, "token.key")
         write_file(token, TOKEN + b"\n")
         svc = Service(b, extra={"VELODY_GATEWAY_TOKEN_FILE": token})
@@ -2446,7 +2284,7 @@ def kills_at_random_moments_tell_every_job_once():
             ok(all(v <= (2 if k == "cpu" else 1) for k, v in busiest.items()), f"too many workers of one resource at once: {busiest}")
             for j in jobs:
                 settled_after_record(b, r, j["id"])
-            ok(not any(alive(x["pid"]) for x in b.runs() if x["ev"] in ("start", "grand_start")), "a worker is still alive")
+            ok(not any(worker_alive(x) for x in b.runs() if x["ev"] in ("start", "grand_start")), "a worker is still alive")
             results[tag] = f"{kills} kills, {len(jobs)} jobs, {len(atts)} attempts, at most {busiest} workers at once per resource"
 
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
@@ -2523,7 +2361,7 @@ def check_zombies(pid, samples=3):
                 try:
                     with open(f"/proc/{k}/stat") as f:
                         state = f.read().rsplit(")", 1)[1].split()[0]
-                except (OSError, IndexError):
+                except (OSError, IndexError) as _:
                     continue
                 if state == "Z":
                     z.add(int(k))
@@ -2534,68 +2372,72 @@ def check_zombies(pid, samples=3):
     ok(False, f"children of the service ended and were never collected: {sorted(seen)}")
 
 
-def carries_room(pid):
-    """A process of this run: the run's folder in its arguments or as its working folder."""
-    if ROOM in proc_cmdline(pid):
-        return True
-    try:
-        return os.readlink(f"/proc/{pid}/cwd").startswith(ROOM)
-    except OSError:
-        return False
-
-
 def start_watcher():
-    """A process in a session of its own: it cleans up when this process is gone without ending itself."""
-    if os.environ.get("RUNNING_WATCHER"):
-        return
-    subprocess.Popen(
-        [sys.executable, os.path.abspath(__file__), "--watch"],
-        env=dict(os.environ, RUNNING_WATCHER=ROOM, RUNNING_XDG=XDG),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-
-
-def watch():
-    """The watcher: when the parent is gone, it stops every unit of every prefix of the run, kills what
-    carries the run's folder, removes the folders and ends. When the run ended itself its folder is gone."""
-    room, xdg = os.environ["RUNNING_WATCHER"], os.environ["RUNNING_XDG"]
-    shutil.rmtree(ROOM, ignore_errors=True)  # the folder the import of this file made for the watcher itself
-    if os.environ.get("RUNNING_KEEP"):
-        return 0
-    with open(os.path.join(room, "parent.pid")) as f:
-        parent = int(f.read())
-    while os.path.isdir(room) and alive(parent):
-        time.sleep(0.5)
-    if not os.path.isdir(room):
-        return 0
+    """Fork before the thread pool. Only the judge owns the pipe's write end.
+    EOF works on a crash too, without a PID file, a process search or a timer.
+    """
+    global ROOM, WATCHER
+    # PR_SET_CHILD_SUBREAPER: after each deliberate service crash we own
+    # any orphaned clients. Reap them after the last Popen has been waited for.
+    ok(ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0, "could not become a child subreaper")
+    ROOM = tempfile.mkdtemp(prefix="vqr-run-", dir="/tmp")
+    runtime = os.path.join(XDG, os.path.basename(ROOM))
+    reader, writer = os.pipe()
     try:
-        with open(os.path.join(room, "prefixes.json")) as f:
-            prefixes = json.load(f)
-    except (OSError, ValueError):
-        prefixes = []
-    for prefix, _ in prefixes:
+        os.mkdir(runtime, 0o700)
         try:
-            units = [u["unit"] for u in json.loads(systemd("list-units", "--all", "--no-legend", "--output=json", prefix + "-*").stdout)]
-            if units:
-                systemd("kill", "-s", "KILL", "--kill-who=all", *units, timeout=30)
-                systemd("stop", *units, timeout=30)
-        except Exception:
-            pass
-        shutil.rmtree(os.path.join(xdg, "velody-queue-test-" + prefix), ignore_errors=True)
-    for _ in range(4):
-        left = [int(p) for p in os.listdir("/proc") if p.isdigit() and int(p) != os.getpid() and carries_room(p)]
-        for pid in left:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
-        if not left:
-            break
-        time.sleep(0.5)
-    shutil.rmtree(room, ignore_errors=True)
+            pid = os.fork()
+        except OSError:
+            os.rmdir(runtime)
+            raise
+    except OSError:
+        os.rmdir(ROOM)
+        os.close(reader)
+        os.close(writer)
+        raise
+    if pid:
+        os.close(reader)
+        WATCHER = pid, writer
+        return
+    status = 1
+    try:
+        os.close(writer)
+        os.setsid()
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in range(3):
+            os.dup2(null, fd)
+        os.close(null)
+        os.read(reader, 1)
+        status = watch(runtime)
+    finally:
+        os._exit(status)
+
+
+def watch(runtime):
+    """Drain interrupted rows using the same registrations as ordinary cleanup.
+    Derive paths only from our own fresh roots; never accept them from a log.
+    """
+
+    def finish(row):
+        try:
+            manager = Manager(row.path)
+            if os.path.exists(manager.gate) and os.path.isdir(manager.xdg):
+                manager.drain()
+        except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as _:
+            return False
+        return True
+
+    # An interruption may leave a slow launch in one row and a worker
+    # ignoring TERM in another. Drain in parallel within the outer time bound.
+    with os.scandir(ROOM) as entries:
+        rows = [row for row in entries if Manager.PREFIX.fullmatch(row.name) and row.is_dir(follow_symlinks=False)]
+    with concurrent.futures.ThreadPoolExecutor(12) as pool:
+        cleaned = list(pool.map(finish, rows))
+    if not all(cleaned):
+        return 1  # Retain the registrations if cleanup couldn't be proved.
+    shutil.rmtree(runtime)
+    if not os.environ.get("RUNNING_KEEP"):
+        shutil.rmtree(ROOM)
     return 0
 
 
@@ -2660,21 +2502,15 @@ def a_wake_is_answered_at_once():
 
 def leftover_check():
     """After every row: no unit of any prefix of this run, no process, no folder, here or in the runtime folder."""
-    problems = []
-    for prefix, d in PREFIXES:
+    problems = emergency()
+    for b in BENCHES:
         try:
-            units = json.loads(systemd("list-units", "--all", "--no-legend", "--output=json", prefix + "-*").stdout)
-        except Exception:
-            units = ["(no answer)"]
-        if units:
-            problems.append(f"units of {prefix}: {[u.get('unit', u) for u in units][:2]}")
-        if os.path.exists(os.path.join(XDG, "velody-queue-test-" + prefix)):
-            problems.append(f"runtime folder of {prefix}")
-    for pid in os.listdir("/proc"):
-        if pid.isdigit() and int(pid) != os.getpid() and carries_room(pid):
-            problems.append(f"process {pid}: {proc_cmdline(pid)[:80]}")
-    if not os.environ.get("RUNNING_KEEP"):
-        shutil.rmtree(ROOM, ignore_errors=True)
+            if left := b.units():
+                problems.append(f"units of {b.prefix}: {left[:2]}")
+        except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            problems.append(f"could not check units of {b.prefix}: {exc}")
+    if os.path.exists(os.path.join(XDG, os.path.basename(ROOM))):
+        problems.append("runtime folder")
     if os.path.exists(ROOM) and not os.environ.get("RUNNING_KEEP"):
         problems.append(ROOM)
     return problems
@@ -2682,38 +2518,43 @@ def leftover_check():
 
 @atexit.register
 def emergency():
-    """Whatever ended the run: stop every unit of every prefix, kill what carries our folders, remove them."""
-    for prefix, d in PREFIXES:
+    """Stop our own children before handing the last registrations to the watcher."""
+    global WATCHER
+    if WATCHER is None:
+        return []
+    for b in BENCHES:
+        b.reap()
+    pid, writer = WATCHER
+    WATCHER = None
+    os.close(writer)
+    _, status = os.waitpid(pid, 0)
+    problems = ["watcher cleanup failed"] if status else []
+    # Reap adopted wrappers and their children, including the intentional
+    # detached calls. A live descendant is a leak, not a target for a signal.
+    deadline = time.monotonic() + 5
+    while True:
         try:
-            units = [u["unit"] for u in json.loads(systemd("list-units", "--all", "--no-legend", "--output=json", prefix + "-*").stdout)]
-            if units:
-                systemd("stop", *units, timeout=30)
-        except Exception:
-            pass
-        shutil.rmtree(os.path.join(XDG, "velody-queue-test-" + prefix), ignore_errors=True)
-    for pid in os.listdir("/proc"):
-        if pid.isdigit() and int(pid) != os.getpid() and carries_room(pid):
-            try:
-                os.kill(int(pid), signal.SIGKILL)
-            except OSError:
-                pass
-    if not os.environ.get("RUNNING_KEEP"):
-        shutil.rmtree(ROOM, ignore_errors=True)
+            if os.waitpid(-1, os.WNOHANG)[0] == 0:
+                if time.monotonic() >= deadline:
+                    return problems + ["a descendant of the judge is still running"]
+                time.sleep(0.05)
+        except ChildProcessError:
+            return problems
 
 
 def main(argv):
-    if argv and argv[0] == "--watch":
-        return watch()
     if not os.environ.get("QUEUE_BIN") or not os.environ.get("STORE_DRIVE"):
         print("QUEUE_BIN and STORE_DRIVE are required", file=sys.stderr)
         return 2
-    write_file(os.path.join(ROOM, "parent.pid"), str(os.getpid()).encode())
-    start_watcher()
     wanted = argv or sorted(ROWS)
     unknown = [w for w in wanted if w not in ROWS]
     if unknown:
         print(f"unknown rows: {unknown}")
         return 2
+    start_watcher()
+    # Like TERM, a terminal interrupt must not wait for pending rows before
+    # waking the separate-session watcher.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     lines = {}
     with concurrent.futures.ThreadPoolExecutor(min(12, len(wanted))) as pool:
         for name, result in zip(wanted, pool.map(run_row, wanted)):
