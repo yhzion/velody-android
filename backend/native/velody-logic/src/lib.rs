@@ -6,12 +6,16 @@
     reason = "pure reckoning over JSON, judged by its kept cases: what is no text or no number is one case, and an error has one kind for its caller"
 )]
 pub mod access;
+pub mod actions;
 pub mod agent_acts;
 pub mod agent_box;
+pub mod answer;
 pub mod atmosphere;
 pub mod booked;
+pub mod calendars;
 pub mod cards;
 pub mod charts;
+pub mod company_calendar;
 pub mod consent;
 pub mod cues;
 pub mod editions;
@@ -32,6 +36,7 @@ pub mod prompts;
 pub mod py;
 pub mod rex_observer;
 pub mod roles;
+pub mod side_talk;
 pub mod sing_along;
 pub mod song_concept;
 pub mod song_library;
@@ -41,4 +46,5 @@ pub mod speech;
 #[cfg(feature = "line")]
 pub mod sys;
 pub mod type_direction;
+pub mod voice_gateway;
 pub mod weather;

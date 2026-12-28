@@ -38,6 +38,11 @@ pub(crate) fn trunc(x: f64) -> Result<i128, NumError> {
     Ok(x as i128)
 }
 
+/// `numpy`'s `astype(int16)` of a number that fits: the fraction is cut off.
+pub fn to_i16(x: f32) -> i16 {
+    x as i16
+}
+
 /// Python's `divmod` of whole numbers, which rounds down. `None`: divided by nothing, or too large.
 pub fn divmod(x: i128, y: i128) -> Option<(i128, i128)> {
     let (q, r) = (x.checked_div(y)?, x.checked_rem(y)?);

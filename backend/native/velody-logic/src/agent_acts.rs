@@ -57,7 +57,7 @@ pub fn words<'a>(value: &'a str, what: &str, limit: i64) -> Result<&'a str, Erro
     }
     Ok(s)
 }
-fn line(s: &str, limit: usize) -> String {
+pub(crate) fn line(s: &str, limit: usize) -> String {
     let clean: String = s
         .chars()
         .map(|c| {

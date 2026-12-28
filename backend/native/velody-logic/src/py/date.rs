@@ -195,7 +195,7 @@ impl Offset {
         Self::from_microseconds(i64::from(seconds) * 1_000_000)
     }
 
-    fn duration(self) -> SignedDuration {
+    pub fn duration(self) -> SignedDuration {
         SignedDuration::from_micros(self.0)
     }
 
@@ -227,6 +227,12 @@ pub struct DateTime {
 impl DateTime {
     pub const fn midnight(date: Date) -> Self {
         Self { civil: date.0.to_datetime(Time::MIN), offset: None, fold: false }
+    }
+
+    /// A time without a zone; Python's years begin at 1.
+    pub fn naive(civil: CivilDateTime) -> Result<Self, DateError> {
+        Date::checked(civil.date(), DateError::Overflow)?;
+        Ok(Self { civil, offset: None, fold: false })
     }
 
     pub fn fromisoformat(text: &str) -> Result<Self, DateError> {

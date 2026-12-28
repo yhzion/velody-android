@@ -27,6 +27,7 @@ JUSTIFIED = {
     "backend/native/velody-logic/src/lib.rs",
     "backend/native/velody-logic/src/py/",
     "backend/native/velody-logic/src/figures/",
+    "backend/native/velody-logic/src/company_calendar/repeat.rs",
     "backend/native/velody-pil/src/",
     "backend/native/velody-door/src/",
     "backend/stage/core/src/",

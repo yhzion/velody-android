@@ -11,13 +11,17 @@
     reason = "translates JSON test cases into pure reckoning calls; no service state, IO or waits"
 )]
 mod access;
+mod actions;
 mod agent_acts;
 mod agent_box;
+mod answer;
 mod args;
 mod atmosphere;
 mod booked;
+mod calendars;
 mod cards;
 mod charts;
+mod company_calendar;
 mod consent;
 mod cues;
 mod editions;
@@ -36,6 +40,7 @@ mod prompts;
 mod py;
 mod rex_observer;
 mod roles;
+mod side_talk;
 mod sing_along;
 mod song_concept;
 mod song_library;
@@ -43,6 +48,7 @@ mod song_space;
 mod song_styles;
 mod speech;
 mod type_direction;
+mod voice_gateway;
 mod weather;
 
 use args::{Answer, Args, Asked};
@@ -59,9 +65,13 @@ fn answer(case: &Value) -> Answer {
     let call = case.get("call").and_then(Value::as_str).unwrap_or("");
     match call.split_once('.') {
         Some(("atmosphere", name)) => asked(atmosphere::call(name, &Args::from_line(case))),
+        Some(("actions", name)) => asked(actions::call_line(name, case)),
         Some(("booked", name)) => asked(booked::call(name, &Args::from_line(case))),
         Some(("charts", name)) => asked(charts::call_line(name, case)),
         Some(("access", name)) => asked(access::call(name, &Args::from_line(case))),
+        Some(("calendars", name)) => asked(calendars::call(name, &Args::from_line(case))),
+        Some(("company_calendar", name)) => asked(company_calendar::call(name, &Args::from_line(case))),
+        Some(("answer", name)) => asked(answer::call_line(name, case)),
         Some(("cards", name)) => asked(cards::call(name, &Args::from_line(case))),
         Some(("agent_acts", name)) => asked(agent_acts::call(name, &Args::from_line(case))),
         Some(("agent_box", name)) => asked(agent_box::call(name, &Args::from_line(case))),
@@ -85,6 +95,8 @@ fn answer(case: &Value) -> Answer {
         Some(("roles", name)) => asked(roles::call(name, &Args::from_line(case))),
         Some(("song_library", name)) => asked(song_library::call(name, &Args::from_song_line(case))),
         Some(("sing_along", name)) => asked(sing_along::call(name, &Args::from_line(case))),
+        Some(("side_talk", name)) => asked(side_talk::call(name, &Args::from_line(case), &Args::tagged(case))),
+        Some(("voice_gateway", name)) => asked(voice_gateway::call(name, &Args::from_line(case))),
         Some(("song_concept", name)) => asked(song_concept::call(name, &Args::from_line(case))),
         Some(("song_styles", name)) => asked(song_styles::call(name, &Args::from_line(case))),
         Some(("song_space", name)) => asked(song_space::call(name, &Args::from_line(case))),
