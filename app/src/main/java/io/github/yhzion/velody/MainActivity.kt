@@ -26,12 +26,6 @@ class MainActivity : ComponentActivity() {
         private set
     private lateinit var controller: VoiceControllerApi
 
-    private val shareLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (Build.VERSION.SDK_INT >= 37) caster?.granted(this, it)
-    }
-
-    internal fun requestShare(intent: Intent) = shareLauncher.launch(intent)
-
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { granted ->
@@ -76,6 +70,16 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (::controller.isInitialized) applyIntentExtras(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (Build.VERSION.SDK_INT >= 37) caster?.visible(this, true)
+    }
+
+    override fun onStop() {
+        if (Build.VERSION.SDK_INT >= 37) caster?.visible(this, false)
+        super.onStop()
     }
 
     override fun onResume() {

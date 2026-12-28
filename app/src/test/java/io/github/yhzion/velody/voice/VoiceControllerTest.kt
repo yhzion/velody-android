@@ -63,7 +63,10 @@ private class FakeLink(private val hooks: VoiceLinkHooks) : VoiceLink {
     override var isOnline = false
 
     var connections = 0
-    override fun connect(host: String, token: String) { connections++ }
+    override fun connect(host: String, token: String) {
+        connections++
+        hooks.onConnection(Connection.CONNECTING)
+    }
     override fun disconnect() { isOnline = false }
 
     override fun sendText(text: String): Boolean {
@@ -301,6 +304,8 @@ class VoiceControllerTest {
         controller.stopFromService()
         idle()
         assertEquals("idle" to "service_stop", lastMode())
+        assertFalse(controller.ui.value.powered)
+        assertFalse(link.isOnline)
         assertEquals(Mode.IDLE, controller.ui.value.mode)
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
         hooks.onEvent(ServerEvent.ModeChanged(Mode.TAP, "orb_hold"))
@@ -608,6 +613,168 @@ class VoiceControllerTest {
         controller.music("previous")
         pass(200)
         assertEquals("t1", controller.ui.value.music.current?.id)
+    }
+
+    @Test
+    fun delayedResponsesFromTheOldSessionCannotEnterTheNewOne() {
+        goOnline()
+        val previous = hooks
+        controller.toggleMute()
+        controller.stopFromService()
+        controller.power(true)
+        goOnline()
+        controller.toggleMute()
+        idle()
+        val played = java.util.concurrent.CopyOnWriteArrayList<Short>()
+        DuplexAudio.debugPlaybackTap = { samples, count ->
+            samples.take(count).firstOrNull { it.toInt() != 0 }?.let { played.add(it) }
+        }
+        try {
+            previous.onOpen()
+            previous.onEvent(ServerEvent.UserText("stale", 1))
+            previous.onFailure("stale")
+            repeat(4) { previous.onAudio(ByteArray(6400) { 53 }) }
+            previous.onConnection(Connection.OFFLINE)
+            assertEquals(Connection.ONLINE, controller.ui.value.connection)
+            assertEquals(1, link.sent("hello").size)
+            assertEquals("", controller.ui.value.heard.text)
+            assertNull(controller.ui.value.error)
+            hooks.onEvent(ServerEvent.UserText("current", 1))
+            assertEquals("current", controller.ui.value.heard.text)
+            repeat(4) { hooks.onAudio(ByteArray(6400) { 20 }) }
+            waitFor("new session plays") { played.isNotEmpty() }
+            assertEquals(setOf(5140.toShort()), played.toSet())
+        } finally {
+            DuplexAudio.debugPlaybackTap = null
+        }
+    }
+
+    @Test
+    fun changingTheGatewayStopsATapAndDoesNotForwardPendingSignIn() {
+        goOnline()
+        controller.onHold()
+        val start = requireNotNull(app.nextStartedService)
+        val service = Robolectric.buildService(VelodyService::class.java, start).create().startCommand(0, 1)
+        link.isOnline = false
+        controller.signedIn(mapOf("code" to "old", "state" to "old"))
+        controller.updateSettings(controller.ui.value.settings.copy(serverHost = "other.example"))
+        idle()
+        assertEquals(Mode.IDLE, controller.ui.value.mode)
+        assertTrue(isService(app.nextStoppedService))
+        goOnline()
+        assertTrue(link.sent("signed_in").isEmpty())
+        service.destroy()
+    }
+
+    @Test
+    fun dismissingTheNoticeReleasesCaptureButIsNotPowerOff() {
+        app.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        goOnline()
+        controller.startResident()
+        val start = requireNotNull(app.nextStartedService)
+        val service = Robolectric.buildService(VelodyService::class.java, start).create().startCommand(0, 1)
+        idle()
+        io.github.yhzion.velody.VelodyRuntime.instance = controller
+        try {
+            assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
+            val swipe = shadowOf(service.get()).lastForegroundNotification.deleteIntent
+            playSong()
+            assertTrue(isService(app.nextStartedService))
+            swipe.send()
+            passOnMain(5)
+            idle()
+            assertTrue(controller.ui.value.powered && controller.ui.value.resident)
+            assertEquals(Mode.IDLE, controller.ui.value.mode)
+            assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+            assertTrue(controller.ui.value.music.playing)
+            controller.toggleMute()
+            swipe.send()
+            passOnMain(5)
+            assertEquals(Mode.CONTINUOUS, controller.ui.value.mode)
+        } finally {
+            io.github.yhzion.velody.VelodyRuntime.instance = null
+            service.destroy()
+        }
+    }
+
+    @Test
+    fun residentNeedsExplicitConsentAndPromotionBeforeItCanListen() {
+        goOnline()
+        app.denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        controller.startResident()
+        idle()
+        assertFalse(controller.ui.value.resident)
+        assertEquals(Mode.IDLE, controller.ui.value.mode)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+        app.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        controller.onPermissionsChanged()
+        assertFalse(controller.ui.value.resident)
+        controller.startResident()
+        idle()
+        val start = requireNotNull(app.nextStartedService)
+        assertTrue(isService(start))
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+        val service = Robolectric.buildService(VelodyService::class.java, start).create().startCommand(0, 1)
+        idle()
+        assertTrue(controller.ui.value.resident)
+        assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
+        controller.toggleMute()
+        idle()
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+        assertTrue(controller.ui.value.resident)
+        val nm = context.getSystemService(NotificationManager::class.java)
+        val notice = nm.activeNotifications.single { it.notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString().contains("꺼짐") }
+        val stop = notice.notification.actions.single().actionIntent
+        io.github.yhzion.velody.VelodyRuntime.instance = controller
+        try {
+            stop.send()
+            passOnMain(5)
+            assertFalse(controller.ui.value.powered)
+            assertFalse(controller.ui.value.resident)
+            assertFalse(link.isOnline)
+            controller.power(true)
+            goOnline()
+            stop.send()
+            passOnMain(5)
+            assertTrue(controller.ui.value.powered)
+            assertFalse(controller.ui.value.resident)
+        } finally {
+            io.github.yhzion.velody.VelodyRuntime.instance = null
+            service.destroy()
+        }
+    }
+
+    @Test
+    fun notificationAccessLostDuringStartupStopsTheSession() {
+        app.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        goOnline()
+        controller.startResident()
+        val start = requireNotNull(app.nextStartedService)
+        app.denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val service = Robolectric.buildService(VelodyService::class.java, start).create().startCommand(0, 1)
+        idle()
+        assertFalse(controller.ui.value.powered)
+        assertFalse(link.isOnline)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+        service.destroy()
+    }
+
+    @Test
+    fun coldNotificationStopPersistsWithoutOpeningTheVoiceLink() {
+        app.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        goOnline()
+        controller.startResident()
+        val start = requireNotNull(app.nextStartedService)
+        val service = Robolectric.buildService(VelodyService::class.java, start).create().startCommand(0, 1)
+        val stop = shadowOf(service.get()).lastForegroundNotification.actions.single().actionIntent
+        assertNull(io.github.yhzion.velody.VelodyRuntime.instance)
+        stop.send()
+        passOnMain(5)
+        assertNull(io.github.yhzion.velody.VelodyRuntime.instance)
+        val restarted = VoiceController(context) { FakeLink(it).also { next -> link = next } }
+        assertFalse(restarted.ui.value.powered)
+        assertEquals(0, link.connections)
+        service.destroy()
     }
 
     @Test

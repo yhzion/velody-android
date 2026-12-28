@@ -37,7 +37,14 @@ class LoopbackActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val extra = intent.extras
-        val controller = VelodyRuntime.controller(applicationContext)
+        val mode = extra?.getString("mode") ?: "tap"
+        val host = extra?.getString("host").orEmpty()
+        val token = extra?.getString("token").orEmpty()
+        if (mode == "resident") {
+            require(host.matches(Regex("127\\.0\\.0\\.1:[0-9]{4,5}")) && token.isNotBlank())
+            require(extra?.getString("mic_file") == "in.wav" && extra.getString("say_file") == null)
+            require(VelodyRuntime.instance == null)
+        }
         DuplexAudio.debugMute = extra?.getBoolean("mute", true) ?: true
         DuplexAudio.debugNoAec = extra?.getBoolean("no_aec", false) ?: false
         DuplexAudio.debugNeverCommunication = extra?.getBoolean("never_comm", false) ?: false
@@ -52,18 +59,26 @@ class LoopbackActivity : ComponentActivity() {
             }
         }
         extra?.getString("play_out")?.let { name -> DuplexAudio.debugPlaybackTap = PcmFileTap(File(filesDir, name)) }
-        val host = extra?.getString("host").orEmpty()
-        val token = extra?.getString("token").orEmpty()
+        if (mode == "resident") {
+            require(DuplexAudio.debugCapture != null)
+            getSharedPreferences(io.github.yhzion.velody.voice.VoiceController.PREFS, MODE_PRIVATE).edit()
+                .putString("server_host", host).putString("token", token).apply()
+        }
+        val controller = VelodyRuntime.controller(applicationContext)
         if (host.isNotBlank() && token.isNotBlank()) {
             controller.updateSettings(controller.ui.value.settings.copy(serverHost = host, token = token))
         }
-        val mode = extra?.getString("mode") ?: "tap"
         val runMs = extra?.getLong("run_ms", 30000L) ?: 30000L
         val otherAtMs = extra?.getLong("other_at_ms", -1L) ?: -1L
         val otherMs = extra?.getLong("other_ms", 5000L) ?: 5000L
         val sayFile = extra?.getString("say_file")
         val sayAtMs = extra?.getLong("say_at_ms", -1L) ?: -1L
         startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        if (mode == "resident") {
+            // Start explicitly from the visible settings UI; the fixture never toggles the microphone.
+            finish()
+            return
+        }
         thread(name = "loopback") {
             val deadline = SystemClock.elapsedRealtime() + 20_000
             while (controller.ui.value.connection != Connection.ONLINE && SystemClock.elapsedRealtime() < deadline) {
@@ -137,14 +152,20 @@ class LoopbackActivity : ComponentActivity() {
         require(data.size > 44 && String(data, 0, 4) == "RIFF" && String(data, 8, 4) == "WAVE") { "not a WAV file" }
         var pos = 12
         var samples: ShortArray? = null
+        var pcm = false
         while (pos + 8 <= data.size) {
             val id = String(data, pos, 4)
             val size = java.nio.ByteBuffer.wrap(data, pos + 4, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
+            require(size in 0..(data.size - pos - 8))
             if (id == "fmt ") {
+                require(size >= 16)
+                val format = java.nio.ByteBuffer.wrap(data).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                pcm = format.getShort(pos + 8).toInt() == 1 && format.getShort(pos + 22).toInt() == 16
                 val rate = java.nio.ByteBuffer.wrap(data, pos + 12, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
                 val channels = java.nio.ByteBuffer.wrap(data, pos + 10, 2).order(java.nio.ByteOrder.LITTLE_ENDIAN).short.toInt()
                 require(rate == 24_000 && channels == 1) { "need 24 kHz mono WAV, got $rate Hz / $channels ch" }
             } else if (id == "data") {
+                require(pcm && size > 0 && size % 2 == 0)
                 val buffer = java.nio.ByteBuffer.wrap(data, pos + 8, size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                 val out = ShortArray(size / 2)
                 for (i in out.indices) out[i] = buffer.short

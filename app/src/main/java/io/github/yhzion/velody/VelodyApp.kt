@@ -5,6 +5,7 @@ import android.app.Application
 class VelodyApp : Application() {
     override fun onCreate() {
         super.onCreate()
-        VelodyRuntime.controller(this)
+        // A tile or a notification Stop can create the process without a user launch.
+        runCatching { io.github.yhzion.velody.cast.PhoneVolume(this).restore() }
     }
 }

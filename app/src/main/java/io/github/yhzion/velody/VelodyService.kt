@@ -1,83 +1,137 @@
 package io.github.yhzion.velody
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.IntentFilter
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
+import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import io.github.yhzion.velody.voice.VoiceController
+import androidx.core.content.ContextCompat
 
-/**
- * Whether the service is to run. The system ends the app when a service it is still starting is stopped
- * before it has shown its notification, so one called off that early is let in and leaves by itself.
- */
-class ServiceGate {
-    private var wanted = false
+/** A foreground start may still be queued when the user mutes, stops or starts again. */
+internal class ServiceGate {
+    private var serial = 0L
+    private var wanted: Long? = null
     private var shown = false
+    private var listeningSince: Long? = null
 
     @Synchronized
-    fun open() {
-        wanted = true
+    fun open(listening: Boolean = false): Long {
+        val ticket = ++serial
+        wanted = ticket
+        listeningSince = if (listening) listeningSince ?: ticket else null
+        return ticket
     }
 
-    /** Returns whether the service can be stopped from outside now. */
+    /** A song can refresh the notice between a swipe and its delivery without closing the mic. */
+    @Synchronized
+    fun sameRecording(ticket: Long): Boolean = listeningSince?.let { ticket in it..serial } == true
+
     @Synchronized
     fun close(): Boolean {
-        wanted = false
+        wanted = null
+        listeningSince = null
         return shown.also { shown = false }
     }
 
-    /** The service shows its notification. Returns whether it is still wanted. */
     @Synchronized
-    fun enter(): Boolean {
-        shown = wanted
-        return wanted
+    fun pending(ticket: Long): Boolean = wanted == ticket
+
+    @Synchronized
+    fun enter(ticket: Long): Boolean {
+        if (wanted != ticket) return false
+        shown = true
+        return true
+    }
+}
+
+private const val ACTION_DISMISS = "io.github.yhzion.velody.RESIDENT_DISMISSED"
+
+/** Also works when the only notification is an ordinary one and the service is not running. */
+class StopReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val id = intent.identifier ?: return
+        val controller = VelodyRuntime.instance as? VoiceController
+        if (intent.action == ACTION_DISMISS) {
+            val ticket = intent.getLongExtra("ticket", -1)
+            controller?.notificationDismissed(id, ticket)
+        } else if (controller == null) VoiceController.stopIfDormant(context, id)
+        else controller.notificationStop(id)
     }
 }
 
 class VelodyService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
+    private var activeTicket: Long? = null
+    private val notificationAccess = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val current = owner ?: return
+            if (current.ui.value.resident && !notificationsAllowed(context)) current.stopFromService()
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
-        createChannel()
+        val filter = IntentFilter(NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED).apply {
+            addAction(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED)
+        }
+        ContextCompat.registerReceiver(this, notificationAccess, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            (VelodyRuntime.controller(applicationContext) as? VoiceController)?.stopFromService()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            releaseWakeLock()
-            stopSelf()
+        val ticket = intent?.getLongExtra(EXTRA_TICKET, -1L) ?: -1L
+        val id = intent?.identifier
+        val controller = synchronized(gate) {
+            if (id == null || !gate.pending(ticket) || ownerId != id) null else owner
+        }
+        if (controller == null || id == null) {
+            if (activeTicket == null) {
+                if (id != null && owner == null) {
+                    // A cancelled start must still meet Android's promotion deadline before leaving.
+                    val ended = notification(this, id, false, false, false, true)
+                    val type = if (intent.getBooleanExtra(EXTRA_LISTENING, false)) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                        else ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                    if (show(ended, type)) stopForeground(STOP_FOREGROUND_REMOVE)
+                }
+                stopSelf(startId)
+            }
             return START_NOT_STICKY
         }
-        val listening = intent?.getBooleanExtra(EXTRA_LISTENING, true) ?: true
-        val songOn = intent?.getBooleanExtra(EXTRA_SONG, false) ?: false
-        val navigating = intent?.getBooleanExtra(EXTRA_WAY, false) ?: false
-        val notification = buildNotification(listening, navigating)
-        val types = (if (listening) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
-            (if (songOn || navigating) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0) or
+        val listening = intent.getBooleanExtra(EXTRA_LISTENING, false)
+        val playing = intent.getBooleanExtra(EXTRA_SONG, false)
+        val navigating = intent.getBooleanExtra(EXTRA_WAY, false)
+        val resident = intent.getBooleanExtra(EXTRA_RESIDENT, false)
+        val microphone = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        val types = (if (listening) microphone else 0) or
+            (if (playing || navigating) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0) or
             (if (navigating) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
-        // Android lets no microphone be opened from the background. On a way the rest goes on without it: she still says the turns.
-        if (!show(notification, types) && !(navigating && listening && show(notification, types and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE.inv()))) {
+        val notice = notification(this, id, listening, navigating, playing, resident, ticket)
+        val promoted = show(notice, types)
+        val withoutMic = !promoted && !resident && navigating && listening && show(notice, types and microphone.inv())
+        if ((!promoted && !withoutMic) || (resident && !notificationsAllowed(this)) || !gate.enter(ticket)) {
+            if (gate.pending(ticket) && resident) controller.notificationStop(id)
+            if (promoted || withoutMic) stopForeground(STOP_FOREGROUND_REMOVE)
             releaseWakeLock()
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
-        if (!gate.enter()) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf(startId) // a newer start is already on its way otherwise
-            return START_NOT_STICKY
-        }
+        activeTicket = ticket
+        clearIdle(this)
         acquireWakeLock()
-        return START_STICKY
+        if (resident && listening) controller.promotion(id)
+        return START_NOT_STICKY
     }
 
     private fun show(notification: Notification, types: Int): Boolean = try {
@@ -89,7 +143,10 @@ class VelodyService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(notificationAccess)
         releaseWakeLock()
+        val controller = synchronized(gate) { if (activeTicket?.let(gate::pending) == true) owner else null }
+        if (controller?.ui?.value?.resident == true) controller.stopFromService()
         super.onDestroy()
     }
 
@@ -113,71 +170,105 @@ class VelodyService : Service() {
         wakeLock = null
         try {
             if (lock?.isHeld == true) lock.release()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "wake lock release failed", e)
         }
-    }
-
-    private fun createChannel() {
-        val nm = getSystemService(NotificationManager::class.java)
-        val channel = NotificationChannel(CHANNEL_ID, "벨로디 듣기", NotificationManager.IMPORTANCE_LOW)
-        channel.description = "벨로디와 대화하거나 노래를 듣는 동안 표시됩니다."
-        nm.createNotificationChannel(channel)
-    }
-
-    /** [listening]: a conversation is open; his microphone may be muted while she answers. */
-    private fun buildNotification(listening: Boolean, navigating: Boolean): Notification {
-        val openIntent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        val openPending = PendingIntent.getActivity(
-            this,
-            0,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val stopIntent = Intent(this, VelodyService::class.java).setAction(ACTION_STOP)
-        val stopPending = PendingIntent.getService(
-            this,
-            1,
-            stopIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val stopAction = Notification.Action.Builder(
-            Icon.createWithResource(this, R.drawable.ic_velody_notify),
-            "중지",
-            stopPending,
-        ).build()
-        return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_velody_notify)
-            .setContentTitle(if (navigating) "벨로디가 길을 안내하고 있어요" else if (listening) "벨로디와 대화 중이에요" else "벨로디가 노래를 들려주고 있어요")
-            .setContentText(if (navigating) "앱을 열면 지도가 보여요" else if (listening) "앱에서 마이크를 켜거나 음소거할 수 있어요" else "앱 화면을 누르고 있으면 말할 수 있어요")
-            .setContentIntent(openPending)
-            .setOngoing(true)
-            .addAction(stopAction)
-            .build()
     }
 
     companion object {
         private val gate = ServiceGate()
-
-        /** Again with another purpose, it changes to that one. */
-        fun start(context: Context, listening: Boolean, songOn: Boolean, navigating: Boolean) {
-            gate.open()
-            context.startForegroundService(
-                Intent(context, VelodyService::class.java).setAction(ACTION_START)
-                    .putExtra(EXTRA_LISTENING, listening).putExtra(EXTRA_SONG, songOn).putExtra(EXTRA_WAY, navigating),
-            )
-        }
-
-        fun stop(context: Context) {
-            if (gate.close()) context.stopService(Intent(context, VelodyService::class.java))
-        }
-
-        private const val ACTION_START = "io.github.yhzion.velody.START"
+        @Volatile private var owner: VoiceController? = null
+        @Volatile private var ownerId: String? = null
+        private const val EXTRA_TICKET = "ticket"
+        private const val EXTRA_RESIDENT = "resident"
         private const val EXTRA_LISTENING = "listening"
         private const val EXTRA_SONG = "song"
         private const val EXTRA_WAY = "way"
-        private const val ACTION_STOP = "io.github.yhzion.velody.STOP"
         private const val TAG = "VelodyService"
         private const val CHANNEL_ID = "velody_listening"
         private const val NOTIF_ID = 1001
+        private const val IDLE_ID = 1002
+
+        internal fun sameRecording(ticket: Long) = gate.sameRecording(ticket)
+
+        internal fun notificationsAllowed(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED) return false
+            val manager = context.getSystemService(NotificationManager::class.java)
+            return manager.areNotificationsEnabled() && manager.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
+        }
+
+        internal fun start(context: Context, controller: VoiceController, id: String, listening: Boolean,
+                           songOn: Boolean, navigating: Boolean, resident: Boolean) {
+            val ticket = synchronized(gate) {
+                owner = controller
+                ownerId = id
+                gate.open(listening)
+            }
+            val start = Intent(context, VelodyService::class.java).setIdentifier(id)
+                .putExtra(EXTRA_TICKET, ticket).putExtra(EXTRA_RESIDENT, resident)
+                .putExtra(EXTRA_LISTENING, listening).putExtra(EXTRA_SONG, songOn).putExtra(EXTRA_WAY, navigating)
+            checkNotNull(context.startForegroundService(start))
+        }
+
+        internal fun stop(context: Context) {
+            val running = synchronized(gate) {
+                owner = null
+                ownerId = null
+                gate.close()
+            }
+            if (running) context.stopService(Intent(context, VelodyService::class.java))
+        }
+
+        internal fun idle(context: Context, id: String) {
+            if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED) return
+            context.getSystemService(NotificationManager::class.java).notify(IDLE_ID,
+                notification(context, id, listening = false, navigating = false, playing = false, resident = true))
+        }
+
+        internal fun clearIdle(context: Context) {
+            context.getSystemService(NotificationManager::class.java).cancel(IDLE_ID)
+        }
+
+        private fun notification(context: Context, id: String, listening: Boolean, navigating: Boolean,
+                                 playing: Boolean, resident: Boolean, ticket: Long = -1): Notification {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            val channel = NotificationChannel(CHANNEL_ID, "벨로디 듣기", NotificationManager.IMPORTANCE_LOW)
+            channel.description = "벨로디와 대화하거나 노래를 듣는 동안 표시됩니다."
+            manager.createNotificationChannel(channel)
+            val open = PendingIntent.getActivity(context, 0,
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
+            val stop = PendingIntent.getBroadcast(context, 1,
+                Intent(context, StopReceiver::class.java).setIdentifier(id), PendingIntent.FLAG_IMMUTABLE)
+            val stopAction = Notification.Action.Builder(
+                Icon.createWithResource(context, R.drawable.ic_velody_notify), "중지", stop,
+            ).build()
+            val title = when {
+                navigating -> "벨로디가 길을 안내하고 있어요"
+                listening -> "벨로디와 대화 중이에요"
+                playing -> "벨로디가 노래를 들려주고 있어요"
+                else -> "벨로디 실행 중 · 마이크 꺼짐"
+            }
+            val detail = when {
+                resident -> "중지하면 벨로디의 모든 기능이 꺼집니다."
+                navigating -> "앱을 열면 지도가 보여요"
+                listening -> "앱에서 마이크를 켜거나 음소거할 수 있어요"
+                else -> "앱 화면을 누르고 있으면 말할 수 있어요"
+            }
+            return Notification.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_velody_notify)
+                .setContentTitle(title).setContentText(detail).setContentIntent(open)
+                .setOnlyAlertOnce(true).setOngoing(true).addAction(stopAction)
+                .apply {
+                    if (listening && resident) {
+                        val dismiss = Intent(context, StopReceiver::class.java).setIdentifier(id)
+                            .setAction(ACTION_DISMISS).putExtra("ticket", ticket)
+                        setDeleteIntent(PendingIntent.getBroadcast(context, ticket.toInt(), dismiss, PendingIntent.FLAG_IMMUTABLE))
+                    }
+                }
+                .apply { if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }
+                .build()
+        }
     }
 }

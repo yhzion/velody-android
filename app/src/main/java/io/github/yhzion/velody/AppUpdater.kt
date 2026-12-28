@@ -7,11 +7,14 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.ResponseBody
 import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 enum class UpdateState { IDLE, CHECKING, UP_TO_DATE, AVAILABLE, DOWNLOADING, READY, INSTALLING, ERROR }
 
@@ -49,7 +52,11 @@ object AppUpdater {
 
     fun hasUpdate(info: UpdateInfo, currentCode: Long): Boolean = info.versionCode > currentCode
 
-    fun fetchLatest(): UpdateInfo? {
+    private val client by lazy {
+        OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
+    }
+
+    suspend fun fetchLatest(): UpdateInfo? {
         val release = JSONObject(get(API, "application/vnd.github+json"))
         val assets = release.optJSONArray("assets")
         var manifestUrl: String? = null
@@ -99,20 +106,15 @@ object AppUpdater {
         return if (valid) info else null
     }
 
-    fun download(context: Context, info: UpdateInfo, onProgress: (Long, Long) -> Unit): File {
+    suspend fun download(context: Context, info: UpdateInfo, onProgress: (Long, Long) -> Unit): File {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         val target = File(dir, "velody-${info.versionName}.apk")
         val temp = File(dir, "velody-${info.versionName}.apk.part")
-        val conn = URL(info.apkUrl).openConnection() as HttpURLConnection
-        conn.instanceFollowRedirects = true
-        conn.connectTimeout = 15000
-        conn.readTimeout = 60000
-        conn.setRequestProperty("User-Agent", "Velody-Android")
         try {
-            if (conn.responseCode !in 200..299) throw RuntimeException("HTTP ${conn.responseCode}")
-            val total = conn.contentLengthLong
-            var read = 0L
-            conn.inputStream.use { input ->
+            transfer(info.apkUrl, "application/vnd.android.package-archive") { body ->
+                val total = body.contentLength()
+                var read = 0L
+                val input = body.byteStream()
                 temp.outputStream().use { output ->
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
@@ -126,7 +128,6 @@ object AppUpdater {
             }
             val actual = sha256(temp)
             if (!actual.equals(info.sha256, ignoreCase = true)) {
-                temp.delete()
                 throw SecurityException("SHA-256 mismatch")
             }
             if (target.exists()) target.delete()
@@ -136,7 +137,7 @@ object AppUpdater {
             }
             return target
         } finally {
-            conn.disconnect()
+            temp.delete()
         }
     }
 
@@ -177,18 +178,19 @@ object AppUpdater {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun get(url: String, accept: String): String {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        conn.instanceFollowRedirects = true
-        conn.connectTimeout = 15000
-        conn.readTimeout = 30000
-        conn.setRequestProperty("Accept", accept)
-        conn.setRequestProperty("User-Agent", "Velody-Android")
-        try {
-            if (conn.responseCode !in 200..299) throw RuntimeException("HTTP ${conn.responseCode}")
-            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        } finally {
-            conn.disconnect()
+    private suspend fun get(url: String, accept: String): String = transfer(url, accept) { it.string() }
+
+    /** The caller owns the IO thread and update lock until the response and partial file are closed. */
+    private suspend fun <T> transfer(url: String, accept: String, read: (ResponseBody) -> T): T =
+        suspendCancellableCoroutine { result ->
+            val request = Request.Builder().url(url).header("Accept", accept).header("User-Agent", "Velody-Android").build()
+            val call = client.newCall(request)
+            result.invokeOnCancellation { call.cancel() }
+            result.resumeWith(runCatching {
+                call.execute().use { response ->
+                    if (!response.isSuccessful) throw java.io.IOException("HTTP ${response.code}")
+                    read(checkNotNull(response.body))
+                }
+            })
         }
-    }
 }

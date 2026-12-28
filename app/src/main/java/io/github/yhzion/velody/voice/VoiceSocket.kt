@@ -11,8 +11,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 const val INVALID_ADDRESS_MESSAGE = "서버 주소가 올바르지 않아요"
@@ -98,164 +97,215 @@ interface VoiceLink {
     fun sendBinary(bytes: ByteArray): Boolean
 }
 
-/**
- * OkHttp WebSocket to the voice gateway. Owns reconnect with backoff 1 -> 2 -> 5 -> 10 s while
- * the app wants a connection. All callbacks run on background threads.
- */
-class VoiceSocket(
-    private val onEvent: (ServerEvent) -> Unit,
-    private val onAudio: (ByteArray) -> Unit,
-    private val onOpen: () -> Unit,
-    private val onConnection: (Connection) -> Unit,
-    private val onFailure: (String?) -> Unit,
-    private val client: OkHttpClient = defaultClient(),
+/** One wanted gateway attempt, including while dialing or waiting out its backoff. */
+class VoiceSocket internal constructor(
+    private val hooks: VoiceLinkHooks,
+    private val client: WebSocket.Factory,
+    private val schedule: (Long, () -> Unit) -> () -> Unit,
 ) : VoiceLink {
+    constructor(
+        onEvent: (ServerEvent) -> Unit,
+        onAudio: (ByteArray) -> Unit,
+        onOpen: () -> Unit,
+        onConnection: (Connection) -> Unit,
+        onFailure: (String?) -> Unit,
+        client: OkHttpClient = defaultClient(),
+    ) : this(VoiceLinkHooks(onEvent, onAudio, onOpen, onConnection, onFailure), client, ::scheduleRetry)
 
     private val lock = Any()
-    private val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
-        Thread(r, "velody-ws-scheduler").apply { isDaemon = true }
+    private var current = Attempt(null)
+    private var delivering = false
+    private val deferred = ArrayDeque<() -> Unit>()
+
+    // A writer failure can race the reader. Revoke immediately, but deliver OFFLINE after any
+    // in-flight hook. Never wait for a hook: its owner may hold its own lock and call us back.
+    private inline fun deliver(crossinline action: () -> Unit) {
+        synchronized(lock) {
+            if (delivering) {
+                deferred.addLast { action() }
+                return
+            }
+            delivering = true
+        }
+        try {
+            action()
+        } finally {
+            drain()
+        }
     }
-    private var wanted = false
-    private var url = ""
-    private var webSocket: WebSocket? = null
-    private var attempt = 0
-    private var generation = 0L
-    private var reconnectFuture: ScheduledFuture<*>? = null
+
+    private fun drain() {
+        while (true) {
+            val next = synchronized(lock) {
+                deferred.removeFirstOrNull().also { delivering = it != null }
+            } ?: return
+            var returned = false
+            try {
+                next()
+                returned = true
+            } finally {
+                // A throwing hook must not strand the ensuing OkHttp failure behind it.
+                if (!returned) drain()
+            }
+        }
+    }
 
     override val isOnline: Boolean
-        get() = synchronized(lock) { webSocket != null && wanted }
+        get() = synchronized(lock) { current.opened }
 
     override fun connect(host: String, token: String) {
-        val target = VoiceEndpoint.buildUrl(host, token)
-        if (target == null) {
+        val request = VoiceEndpoint.buildUrl(host, token)?.let { Request.Builder().url(it).build() }
+        replace(request, graceful = false)
+    }
+
+    override fun disconnect() = replace(null, graceful = true)
+
+    private fun replace(request: Request?, graceful: Boolean) {
+        val old: Attempt
+        val next: Attempt
+        synchronized(lock) {
+            if (request != null && current.request?.url == request.url) return
+            old = current
+            next = Attempt(request)
+            current = next
+        }
+        old.cancelRetry?.invoke()
+        old.socket?.let { if (graceful && old.opened) it.close(1000, "bye") else it.cancel() }
+        if (request != null) next.start() else deliver {
+            if (next.active()) hooks.onConnection(Connection.OFFLINE)
+            if (!graceful && next.active()) hooks.onFailure(INVALID_ADDRESS_MESSAGE)
+        }
+    }
+
+    // OkHttp send only enqueues. Keep selection and enqueue atomic with revocation. The owner's
+    // onOpen sends hello synchronously; neither another sender nor capture can get ahead of it.
+    override fun sendText(text: String): Boolean = synchronized(lock) {
+        val attempt = current
+        if (!attempt.ready && !attempt.helloQueued) {
+            if (attempt.greeting !== Thread.currentThread()) return false
+            // Only the first write in onOpen is hello. A later control cannot replace a failed one.
+            attempt.greeting = null
+            attempt.helloQueued = attempt.socket?.send(text) == true
+            return attempt.helloQueued
+        }
+        attempt.socket?.send(text) == true
+    }
+
+    override fun sendBinary(bytes: ByteArray): Boolean = synchronized(lock) {
+        current.ready && current.helloQueued && current.socket?.send(bytes.toByteString()) == true
+    }
+
+    private inner class Attempt(val request: Request?, val failures: Int = 0) : WebSocketListener() {
+        var cancelRetry: (() -> Unit)? = null
+        var socket: WebSocket? = null // includes a pending HTTP upgrade, not yet writable
+        var opened = false
+        var greeting: Thread? = null
+        var helloQueued = false
+        var ready = false
+
+        fun active() = synchronized(lock) { current === this }
+
+        fun start() = deliver {
+            val target = request ?: return@deliver
             synchronized(lock) {
-                wanted = false
-                url = ""
-                attempt = 0
-                generation++
-                reconnectFuture?.cancel(false)
-                reconnectFuture = null
-                webSocket?.cancel()
-                webSocket = null
+                if (current !== this || socket != null) return@deliver
+                cancelRetry = null
             }
-            onConnection(Connection.OFFLINE)
-            onFailure(INVALID_ADDRESS_MESSAGE)
-            return
-        }
-        synchronized(lock) {
-            if (wanted && target == url && (webSocket != null || reconnectFuture != null)) return
-            wanted = true
-            url = target
-            attempt = 0
-            generation++
-            reconnectFuture?.cancel(false)
-            reconnectFuture = null
-            webSocket?.cancel()
-            webSocket = null
-        }
-        openNow()
-    }
-
-    override fun disconnect() {
-        synchronized(lock) {
-            wanted = false
-            generation++
-            reconnectFuture?.cancel(false)
-            reconnectFuture = null
-            webSocket?.close(1000, "bye")
-            webSocket = null
-        }
-        onConnection(Connection.OFFLINE)
-    }
-
-    override fun sendText(text: String): Boolean {
-        val ws = synchronized(lock) { webSocket }
-        return ws?.send(text) ?: false
-    }
-
-    override fun sendBinary(bytes: ByteArray): Boolean {
-        val ws = synchronized(lock) { webSocket } ?: return false
-        return ws.send(bytes.toByteString())
-    }
-
-    private fun openNow() {
-        val target: String
-        val gen: Long
-        synchronized(lock) {
-            if (!wanted) return
-            generation++
-            gen = generation
-            target = url
-            webSocket = null
-        }
-        onConnection(Connection.CONNECTING)
-        val request = Request.Builder().url(target).build()
-        client.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                val accepted = synchronized(lock) {
-                    if (!wanted || generation != gen) false
-                    else {
-                        this@VoiceSocket.webSocket = webSocket
-                        attempt = 0
-                        true
-                    }
+            hooks.onConnection(Connection.CONNECTING)
+            if (!active()) return@deliver
+            val pending = client.newWebSocket(target, this)
+            synchronized(lock) {
+                if (current === this) {
+                    socket = pending
+                    return@deliver
                 }
-                if (!accepted) {
-                    webSocket.close(1000, null)
-                    return
-                }
-                Log.i(TAG, "socket open attempt=$attempt")
-                onConnection(Connection.ONLINE)
-                onOpen()
             }
-
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                if (!isCurrent(gen)) return
-                WireCodec.decodeServerEvent(text)?.let { onEvent(it) }
-            }
-
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                if (!isCurrent(gen)) return
-                onAudio(bytes.toByteArray())
-            }
-
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                Log.i(TAG, "socket closing from server: $code $reason")
-                webSocket.close(1000, null)
-            }
-
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                handleLost(gen, "closed ($code)")
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                Log.i(TAG, "socket failed: ${t.javaClass.simpleName}: ${t.message} http=${response?.code}")
-                handleLost(gen, t.message ?: t.javaClass.simpleName)
-            }
-        })
-    }
-
-    private fun isCurrent(gen: Long): Boolean = synchronized(lock) { wanted && generation == gen }
-
-    private fun handleLost(gen: Long, message: String?) {
-        synchronized(lock) {
-            if (!wanted || generation != gen) return
-            webSocket = null
-            val delayMs = VoiceEndpoint.backoffMs(attempt)
-            attempt++
-            reconnectFuture?.cancel(false)
-            reconnectFuture = scheduler.schedule(
-                { openNow() },
-                delayMs,
-                TimeUnit.MILLISECONDS,
-            )
+            pending.cancel() // disconnected while the factory was returning the handshake
         }
-        onConnection(Connection.OFFLINE)
-        onFailure(message)
+
+        override fun onOpen(webSocket: WebSocket, response: Response) = deliver {
+            val accepted = synchronized(lock) {
+                if (current !== this || socket !== webSocket) false else {
+                    if (opened) return@deliver
+                    opened = true
+                    true
+                }
+            }
+            if (!accepted) {
+                webSocket.cancel()
+                return@deliver
+            }
+            Log.i(TAG, "socket open")
+            if (!active()) return@deliver
+            hooks.onConnection(Connection.ONLINE)
+            synchronized(lock) {
+                if (current !== this) return@deliver
+                greeting = Thread.currentThread()
+            }
+            try {
+                hooks.onOpen()
+            } finally {
+                synchronized(lock) {
+                    greeting = null
+                    ready = true
+                }
+            }
+        }
+
+        private fun accepts(ws: WebSocket) = synchronized(lock) { current === this && opened && socket === ws }
+
+        override fun onMessage(webSocket: WebSocket, text: String) = deliver {
+            if (!accepts(webSocket)) return@deliver
+            val event = WireCodec.decodeServerEvent(text) ?: return@deliver
+            if (active()) hooks.onEvent(event)
+        }
+
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) = deliver {
+            if (!accepts(webSocket)) return@deliver
+            val audio = bytes.toByteArray()
+            if (active()) hooks.onAudio(audio)
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = lost("closed ($code)", webSocket)
+
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = lost("closed ($code)")
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
+            lost(t.message ?: t.javaClass.simpleName)
+
+        private fun lost(message: String, closing: WebSocket? = null) {
+            val retry: Attempt
+            val delay: Long
+            synchronized(lock) {
+                if (current !== this) return
+                val count = if (opened) 0 else failures
+                delay = VoiceEndpoint.backoffMs(count)
+                retry = Attempt(request, count + 1)
+                current = retry // retire this listener for the entire backoff, not just after redial
+            }
+            closing?.close(1000, null)
+            Log.i(TAG, "socket lost; reconnect in ${delay}ms")
+            deliver {
+                synchronized(lock) {
+                    if (current !== retry) return@deliver
+                    retry.cancelRetry = schedule(delay, retry::start)
+                }
+                hooks.onConnection(Connection.OFFLINE)
+                if (retry.active()) hooks.onFailure(message)
+            }
+        }
     }
 
     companion object {
         private const val TAG = "VoiceSocket"
+        private val scheduler = ScheduledThreadPoolExecutor(1) { r ->
+            Thread(r, "velody-ws-scheduler").apply { isDaemon = true }
+        }.apply { removeOnCancelPolicy = true }
+
+        private fun scheduleRetry(delay: Long, action: () -> Unit): () -> Unit {
+            val future = scheduler.schedule(Runnable { action() }, delay, TimeUnit.MILLISECONDS)
+            return { future.cancel(false) }
+        }
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .pingInterval(20, TimeUnit.SECONDS)

@@ -161,6 +161,7 @@ data class UiState(
     /** The question that waits; null when none does. */
     val question: Question? = null,
     val powered: Boolean = true,
+    val resident: Boolean = false,
     /** He is on a way: the screen stays on, and where the phone is, is reported as it moves. */
     val navigating: Boolean = false,
     val voiceMode: VoiceMode = VoiceMode.ALWAYS,
@@ -209,6 +210,7 @@ fun UiState.linked(connection: Connection): UiState = when (connection) {
 interface VoiceControllerApi {
     val ui: StateFlow<UiState>
     fun power(on: Boolean)
+    fun startResident()
 
     /** Short tap on Velody: ends the exchange that is open, or turns to her in a continuous conversation. */
     fun onOrbTap()
@@ -270,7 +272,8 @@ open class PreviewVoiceController(initial: UiState = UiState()) : VoiceControlle
         state.value = value
     }
 
-    override fun power(on: Boolean) { state.value = state.value.copy(powered = on) }
+    override fun power(on: Boolean) { state.value = state.value.copy(powered = on, resident = false) }
+    override fun startResident() { state.value = state.value.copy(resident = true, mode = Mode.CONTINUOUS) }
     override fun onOrbTap() {}
     override fun toggleMute() {}
     override fun nextVoiceMode() {

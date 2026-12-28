@@ -14,8 +14,12 @@ class CastService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val id = intent?.getLongExtra("grant", -1) ?: -1
-        val grant = pending?.takeIf { id == serial }
+        val grant = current
+        // An obsolete start must neither redeem the next grant nor stop its service.
+        if (grant != null && (grant.id != intent?.getStringExtra("grant") || grant.service != null)) {
+            return START_NOT_STICKY
+        }
+        grant?.service = this
         val projection = runCatching {
             val channel = "velody_projection"
             getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -26,31 +30,54 @@ class CastService : Service() {
                 .setContentTitle("벨로디 화면과 소리를 공유하고 있어요")
                 .setOngoing(true).build()
             startForeground(6823, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-            if (grant == null) null
-            else getSystemService(MediaProjectionManager::class.java)
-                .getMediaProjection(Activity.RESULT_OK, grant.first)
+            val data = grant?.data ?: return@runCatching null
+            grant.data = null
+            getSystemService(MediaProjectionManager::class.java).getMediaProjection(Activity.RESULT_OK, data)
         }.getOrNull()
-        if (grant != null) {
-            pending = null
-            grant.second(projection)
+        if (grant == null) {
+            // Stop beat onStartCommand. Android still requires the foreground handshake.
+            finish(startId)
+        } else {
+            grant.ready(projection)
+            if (projection == null) end(grant.id)
         }
-        if (projection == null) stopSelf(startId)
         return START_NOT_STICKY
     }
 
-    companion object {
-        private var serial = 0L
-        private var pending: Pair<Intent, (MediaProjection?) -> Unit>? = null
+    private fun finish(startId: Int? = null) {
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } finally {
+            if (startId == null) stopSelf() else stopSelf(startId)
+        }
+    }
 
-        internal fun begin(context: Context, data: Intent, ready: (MediaProjection?) -> Unit) {
-            pending = data to ready
-            context.startForegroundService(Intent(context, CastService::class.java).putExtra("grant", ++serial))
+    override fun onDestroy() {
+        val grant = current
+        if (grant?.service === this) {
+            current = null
+            grant.ready(null)
+        }
+        super.onDestroy()
+    }
+
+    private class Grant(val id: String, var data: Intent?, val ready: (MediaProjection?) -> Unit) {
+        var service: CastService? = null
+    }
+
+    companion object {
+        private var current: Grant? = null
+
+        internal fun begin(context: Context, id: String, data: Intent, ready: (MediaProjection?) -> Unit) {
+            check(current == null)
+            current = Grant(id, data, ready)
+            checkNotNull(context.startForegroundService(Intent(context, CastService::class.java).putExtra("grant", id)))
         }
 
-        internal fun end(context: Context) {
-            val started = pending == null
-            pending = null
-            if (started) context.stopService(Intent(context, CastService::class.java))
+        internal fun end(id: String) {
+            val grant = current?.takeIf { it.id == id } ?: return
+            current = null
+            grant.service?.finish()
         }
     }
 }

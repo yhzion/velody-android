@@ -1,5 +1,9 @@
 package io.github.yhzion.velody.ui
 
+import android.Manifest
+import android.app.NotificationManager
+import android.provider.Settings as AndroidSettings
+import androidx.activity.ComponentActivity
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -11,10 +15,12 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.lifecycle.Lifecycle
+import io.github.yhzion.velody.voice.Mode
 import io.github.yhzion.velody.voice.PreviewVoiceController
 import io.github.yhzion.velody.voice.Settings
 import io.github.yhzion.velody.voice.UiState
@@ -26,18 +32,34 @@ import org.junit.Test
 import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
-/** Showing the screen on the web page is asked for in the settings, which must not be seen there themselves. */
+/** Conversation, the optional cursor and screen sharing are independent choices in the settings. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w475dp-h900dp")
 class StandbySettingsTest {
-    private val compose = createComposeRule()
+    private val compose = createAndroidComposeRule<ComponentActivity>()
 
     @get:Rule
     val rules: RuleChain = RuleChain.outerRule(HostActivityRule()).around(compose)
 
-    private val controller = PreviewVoiceController(UiState(settings = Settings(token = "open-sesame")))
+    private var requests = 0
+    private var starts = 0
+    private val controller = object : PreviewVoiceController(UiState(settings = Settings(token = "open-sesame"))) {
+        override fun startResident() {
+            starts++ // The controller may refuse. Only its state can change the button to Stop.
+        }
+
+        override fun toggleMute() {
+            error("Starting a resident conversation is not a mute toggle")
+        }
+
+        override fun power(on: Boolean) {
+            assertFalse("Starting a resident conversation is not power on", on)
+            super.power(on)
+        }
+    }
     private var broadcast by mutableStateOf<Broadcast?>(null)
     private var open by mutableStateOf(true)
 
@@ -53,12 +75,79 @@ class StandbySettingsTest {
                 broadcast = broadcast,
                 onBroadcast = { asked += it to open },
                 onDismiss = { open = false },
-                onRequestPermissions = {},
+                onRequestPermissions = { requests++ },
             )
         }
     }
 
     private val cast get() = compose.onNodeWithContentDescription("화면 송출")
+    private val start get() = compose.onNodeWithText("연속 대화 시작")
+    private val app get() = shadowOf(compose.activity.application)
+
+    @Test
+    fun `only a resumed tap can start and only the resident state offers a full stop`() {
+        app.grantPermissions(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
+        controller.set(controller.ui.value.copy(mode = Mode.CONTINUOUS))
+        show()
+        compose.onNodeWithText("중지").assertDoesNotExist()
+        val tap = start.fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+        compose.runOnUiThread { tap() }
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.runOnIdle { assertEquals(0, starts) }
+
+        start.performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(1, starts) }
+        start.assertExists()
+        controller.set(controller.ui.value.copy(resident = true, mode = Mode.IDLE))
+        start.assertDoesNotExist()
+        compose.onNodeWithText("중지").performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle {
+            assertFalse(controller.ui.value.powered)
+            assertFalse(open)
+            assertEquals(0, requests)
+            assertEquals(1, starts)
+        }
+    }
+
+    @Test
+    fun `missing microphone or notification permission requires another tap after the grant`() {
+        app.denyPermissions(Manifest.permission.RECORD_AUDIO)
+        app.grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        show()
+        start.performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(1, requests) }
+        app.grantPermissions(Manifest.permission.RECORD_AUDIO)
+        app.denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        start.performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(2, requests) }
+        compose.onNodeWithText("알림 설정 열기").assertExists()
+        compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+        app.grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.runOnIdle { assertEquals(0, starts) }
+        start.performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(1, starts) }
+    }
+
+    @Test
+    fun `blocked notifications and the optional cursor lead to separate Android settings without starting`() {
+        app.grantPermissions(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(compose.activity.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(false)
+        show()
+        start.performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithText("알림 설정 열기").performSemanticsAction(SemanticsActions.OnClick)
+        val notifications = app.nextStartedActivity
+        assertEquals(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS, notifications.action)
+        assertEquals(compose.activity.packageName, notifications.getStringExtra(AndroidSettings.EXTRA_APP_PACKAGE))
+        compose.onNodeWithText("접근성 설정 열기").performSemanticsAction(SemanticsActions.OnClick)
+        assertEquals(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS, app.nextStartedActivity.action)
+        compose.runOnIdle {
+            assertEquals(0, requests)
+            assertEquals(0, starts)
+            assertTrue(asked.isEmpty())
+        }
+    }
 
     @Test
     fun `it can be switched on once the page is ready and the settings are gone before it starts`() {

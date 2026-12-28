@@ -1,5 +1,15 @@
 package io.github.yhzion.velody.ui
 
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,9 +56,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.Lifecycle
 import io.github.yhzion.velody.AppUpdater
 import io.github.yhzion.velody.UpdateInfo
 import io.github.yhzion.velody.UpdateState
+import io.github.yhzion.velody.VelodyService
 import io.github.yhzion.velody.voice.Connection
 import io.github.yhzion.velody.voice.UpdateLock
 import io.github.yhzion.velody.voice.UiState
@@ -195,6 +207,8 @@ internal fun SettingsSheet(
                 onCheckedChange = { controller.updateSettings(ui.settings.copy(showClock = it)) },
                 modifier = Modifier.semantics { contentDescription = "날짜와 시간 표시" },
             )
+
+            ResidentSettings(ui.resident, controller, onRequestPermissions, onDismiss)
 
             Text("발표", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
             SettingsToggle(
@@ -377,6 +391,88 @@ internal fun SettingsSheet(
         },
         dismissButton = { TextButton(onClick = { confirmOff = false }) { Text("취소") } },
     )
+}
+
+@Composable
+private fun ResidentSettings(
+    resident: Boolean,
+    controller: VoiceControllerApi,
+    onRequestPermissions: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("다른 앱에서도 대화하기", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).semantics { heading() })
+        if (resident) Badge("사용 중", Color(0xFF7BE3A1))
+    }
+    Text(
+        "시작하면 다른 앱을 쓸 때도 마이크로 들은 음성을 서버로 보내요. 여기나 알림에서 ‘중지’를 누르면 벨로디가 꺼져요.",
+        fontSize = 16.sp, color = Color(0xFFB7BED3),
+    )
+    if (resident) {
+        OutlinedButton(
+            onClick = {
+                controller.power(false)
+                onDismiss()
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("중지", fontSize = 20.sp, color = Color(0xFFFF9B9B))
+        }
+    } else {
+        val activity = LocalActivity.current as? ComponentActivity
+        var permissionHelp by remember { mutableStateOf(false) }
+        var notificationHelp by remember { mutableStateOf(false) }
+        Button(
+            onClick = {
+                // Check the host at the tap, not the sheet's lifecycle. A permission result is never a start.
+                if (activity?.lifecycle?.currentState != Lifecycle.State.RESUMED) return@Button
+                val needsPost = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                permissionHelp = needsPost || activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                notificationHelp = needsPost || (!permissionHelp && !VelodyService.notificationsAllowed(activity))
+                if (permissionHelp) onRequestPermissions() else if (!notificationHelp) controller.startResident()
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("연속 대화 시작", fontSize = 20.sp)
+        }
+        if (permissionHelp || notificationHelp) {
+            Text(
+                if (permissionHelp) "마이크와 알림 권한을 허용한 뒤 ‘연속 대화 시작’을 다시 눌러 주세요."
+                else "앱 알림과 ‘벨로디 듣기’ 알림을 모두 켠 뒤 ‘연속 대화 시작’을 다시 눌러 주세요.",
+                fontSize = 18.sp, color = Color(0xFFFFD166),
+            )
+        }
+        if (notificationHelp) {
+            OutlinedButton(
+                onClick = {
+                    context.openSystemSettings(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("알림 설정 열기", fontSize = 20.sp)
+            }
+        }
+    }
+    Text(
+        "커서가 필요할 때만 접근성 설정에서 벨로디를 켜세요. 화면을 읽거나 캡처·조작하지 않고 커서만 표시해요.",
+        fontSize = 16.sp, color = Color(0xFFB7BED3),
+    )
+    OutlinedButton(
+        onClick = { context.openSystemSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text("접근성 설정 열기", fontSize = 20.sp)
+    }
+}
+
+private fun Context.openSystemSettings(intent: Intent) {
+    try {
+        startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(this, "휴대전화 설정을 열지 못했어요.", Toast.LENGTH_LONG).show()
+    }
 }
 
 /** How something stands, in a word. */

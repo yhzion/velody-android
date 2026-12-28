@@ -2,6 +2,7 @@ package io.github.yhzion.velody.cast
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
@@ -12,31 +13,60 @@ import android.util.Log
 import android.widget.Toast
 import io.github.yhzion.velody.MainActivity
 import androidx.activity.result.ActivityResult
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.MainThread
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.yhzion.velody.ui.StageAddress
 import io.github.yhzion.velody.voice.VoiceController
+import java.util.UUID
 
 /** Only the native switch can start this. A fresh WebView inherits the switch, not vice versa. */
 @RequiresApi(37)
-internal class Caster private constructor(private val owner: Context, private val controller: VoiceController) {
+internal class Caster private constructor(
+    private val owner: Context,
+    private val controller: VoiceController,
+    private val connect: (CastLink) -> Unit,
+    private val captureIntent: (Context) -> Intent,
+) {
     companion object {
         private var shared: Caster? = null
-        fun attach(activity: MainActivity, controller: VoiceController): Caster {
-            val caster = shared ?: Caster(activity.applicationContext, controller).also { shared = it }
+        @MainThread
+        internal fun stopFor(controller: VoiceController) {
+            shared?.takeIf { it.controller === controller }?.stop()
+        }
+
+        fun attach(
+            activity: MainActivity,
+            controller: VoiceController,
+            connect: (CastLink) -> Unit = CastLink::connect,
+            captureIntent: (Context) -> Intent = ::screenCapture,
+        ): Caster {
+            val caster = shared ?: Caster(activity.applicationContext, controller, connect, captureIntent).also { shared = it }
             caster.windows.attach(activity)
             return caster
         }
+
+        private fun screenCapture(owner: Context): Intent {
+            val config = MediaProjectionConfig.Builder()
+                .setSourceEnabled(MediaProjectionConfig.PROJECTION_SOURCE_DISPLAY, false)
+                .setInitiallySelectedSource(MediaProjectionConfig.PROJECTION_SOURCE_APP)
+                .setAudioRequested(true).build()
+            return owner.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(config)
+        }
     }
     private val windows = CastWindows<MainActivity>()
+    private val visible = mutableSetOf<MainActivity>()
     private val focused get() = windows.focused { it.hasWindowFocus() }
     private val pages = mutableMapOf<MainActivity, (Boolean) -> Unit>()
     fun detach(activity: MainActivity) {
+        visible.remove(activity)
         pages.remove(activity)
         val last = windows.detach(activity)
-        if (last || asking === activity) stop()
+        if (last || asking?.activity === activity) stop()
         if (last) shared = null else focusChanged()
     }
 
@@ -48,10 +78,12 @@ internal class Caster private constructor(private val owner: Context, private va
 
     fun broadcast(ready: Boolean) = nativeBroadcast(link != null, wanted, ready)
 
-    private var asking: MainActivity? = null
-    private var service = false
+    private class Picker(val activity: MainActivity, val launcher: ActivityResultLauncher<Intent>)
+    private var asking: Picker? = null
+    private var service: String? = null
     private var address: String? = null
     private var projection: MediaProjection? = null
+    private var callback: MediaProjection.Callback? = null
     private var gate = Gate()
     private var screen: ScreenEncoder? = null
     @Volatile private var audio: SoundCapture? = null
@@ -60,18 +92,23 @@ internal class Caster private constructor(private val owner: Context, private va
     private var delay: Long? = null
     @Volatile private var sending = false
     private var generation = 0L
+    private val powered get() = controller.ui.value.powered
+    private fun live(version: Long) = version == generation && powered
 
-    fun granted(activity: MainActivity, result: ActivityResult) {
-        if (asking !== activity) return
+    private fun granted(id: String, result: ActivityResult) {
+        val picker = asking ?: return
         asking = null
+        Handler(Looper.getMainLooper()).post { picker.launcher.unregister() }
         val data = result.data
-        if (result.resultCode != Activity.RESULT_OK || data == null) {
-            stop()
-        } else guard {
-            service = true
-            CastService.begin(owner, data) { granted ->
-                guard {
-                    share(checkNotNull(granted))
+        if (!powered || result.resultCode != Activity.RESULT_OK || data == null) return stop()
+        guard {
+            service = id
+            CastService.begin(owner, id, data) { grant ->
+                if (service != id || !powered) {
+                    release { grant?.stop() }
+                    if (service == id) stop()
+                } else guard {
+                    share(checkNotNull(grant))
                 }
             }
         }
@@ -79,17 +116,29 @@ internal class Caster private constructor(private val owner: Context, private va
 
     fun toggle(on: Boolean, stage: StageAddress?) {
         if (!on) return stop()
-        if (link != null || stage == null) return
-        address = stage.cast
-        pages.values.forEach { it(true) }
-        link = CastLink(stage.cast, ::order).also { it.connect() }
-        main.post(heartbeat)
+        if (!powered || shared !== this || link != null || stage == null) return
+        guard {
+            val version = generation
+            val socket = CastLink(stage.cast) { if (live(version)) order(it) }
+            address = stage.cast
+            link = socket
+            pages.values.forEach { if (live(version)) it(true) }
+            if (live(version)) connect(socket)
+            if (live(version)) main.post(heartbeat)
+        }
     }
 
     fun pageOpened(activity: MainActivity, stage: StageAddress, page: (Boolean) -> Unit) {
         if (address != null && address != stage.cast) stop()
         pages[activity] = page
         if (link != null) page(true)
+    }
+
+    fun visible(activity: MainActivity, started: Boolean) {
+        if (started) visible.add(activity) else visible.remove(activity)
+        if (started || !matched || !controller.ui.value.resident || visible.isNotEmpty()) return
+        val version = generation
+        main.postDelayed({ if (live(version) && visible.isEmpty()) stop() }, 3_000)
     }
 
     fun front(activity: MainActivity, on: Boolean) {
@@ -109,15 +158,18 @@ internal class Caster private constructor(private val owner: Context, private va
     }
 
     private fun requestIfNeeded() {
-        if (!wanted || asking != null || service || projection != null) return
+        if (!powered || !wanted || asking != null || service != null) return
         val activity = focused ?: return
-        val config = MediaProjectionConfig.Builder()
-            .setSourceEnabled(MediaProjectionConfig.PROJECTION_SOURCE_DISPLAY, false)
-            .setInitiallySelectedSource(MediaProjectionConfig.PROJECTION_SOURCE_APP)
-            .setAudioRequested(true).build()
-        val ask = owner.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(config)
-        asking = activity
-        activity.requestShare(ask)
+        // One result key per launch, even if the same Activity opens a second picker after Stop.
+        val id = "cast:${UUID.randomUUID()}"
+        val version = generation
+        lateinit var launcher: ActivityResultLauncher<Intent>
+        launcher = activity.activityResultRegistry.register(id, ActivityResultContracts.StartActivityForResult()) {
+            if (version == generation && asking?.launcher === launcher) granted(id, it)
+            else Handler(Looper.getMainLooper()).post { launcher.unregister() }
+        }
+        asking = Picker(activity, launcher)
+        launcher.launch(captureIntent(owner))
     }
 
     private fun share(grant: MediaProjection) {
@@ -125,23 +177,27 @@ internal class Caster private constructor(private val owner: Context, private va
         val current = gate
         val version = generation
         val failed: (Exception) -> Unit = { error ->
-            main.post { if (version == generation) fail(error) }
+            main.post { if (live(version)) fail(error) }
         }
-        grant.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() { if (projection === grant) stop() }
+        val listener = object : MediaProjection.Callback() {
+            override fun onStop() { if (version == generation) stop() }
             override fun onCapturedContentResize(width: Int, height: Int) {
-                if (width > 0 && height > 0) current.captured = Shape(width, height)
+                if (live(version) && width > 0 && height > 0) current.captured = Shape(width, height)
             }
-            override fun onCapturedContentVisibilityChanged(isVisible: Boolean) { current.visible = isVisible }
-        }, main)
+            override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
+                if (live(version)) current.visible = isVisible
+            }
+        }
+        callback = listener
+        grant.registerCallback(listener, main)
         val socket = checkNotNull(link)
         val video = ScreenEncoder(grant, owner.resources.displayMetrics.densityDpi, current,
-            { socket.queued }, { kind, at, bytes -> if (sending && current.open) socket.send(kind, at, bytes) }, failed)
+            { socket.queued }, { kind, at, bytes -> if (sending && current.open && powered) socket.send(kind, at, bytes) }, failed)
         screen = video
         val bounds = windows.latest.windowManager.currentWindowMetrics.bounds
         video.start(Shape(bounds.width(), bounds.height()))
         main.postDelayed({
-            if (!matched && projection === grant) {
+            if (!matched && live(version)) {
                 Log.w("Cast", "window mismatch: visible=${gate.visible} view=${gate.window} capture=${gate.captured}")
                 Toast.makeText(owner, "공유할 앱으로 벨로디를 고르세요.", Toast.LENGTH_LONG).show()
                 stop()
@@ -168,8 +224,8 @@ internal class Caster private constructor(private val owner: Context, private va
             val current = gate
             lateinit var capture: SoundCapture
             capture = SoundCapture(checkNotNull(projection),
-                { k, at, bytes -> if (sending && current.open && audio === capture && socket.queued < 1_875_000) socket.send(k, at, bytes) },
-                { e -> main.post { if (version == generation && audio === capture) fail(e) } })
+                { k, at, bytes -> if (sending && current.open && powered && audio === capture && socket.queued < 1_875_000) socket.send(k, at, bytes) },
+                { e -> main.post { if (live(version) && audio === capture) fail(e) } })
             audio = capture
             capture.start()
         } else {
@@ -218,8 +274,11 @@ internal class Caster private constructor(private val owner: Context, private va
     private val heartbeat = object : Runnable {
         override fun run() = guard {
             if (link == null) return@guard
+            if (!powered) return@guard stop()
+            val version = generation
             updateWindow()
             requestIfNeeded()
+            if (!live(version)) return@guard
             sync()
             side.tick(SystemClock.elapsedRealtime())
             route()
@@ -233,39 +292,52 @@ internal class Caster private constructor(private val owner: Context, private va
 
     private fun fail(e: Exception) {
         Log.w("Cast", "capture stopped", e)
-        Toast.makeText(owner, "화면 송출을 시작할 수 없어요.", Toast.LENGTH_LONG).show()
         stop()
+        Toast.makeText(owner, "화면 송출을 시작할 수 없어요.", Toast.LENGTH_LONG).show()
+    }
+
+    private inline fun release(action: () -> Unit) {
+        try { action() } catch (e: Exception) { Log.w("Cast", "release failed", e) }
     }
 
     fun stop() {
         generation++
-        main.removeCallbacksAndMessages(null)
-        asking = null
-        wanted = false
         sending = false
+        gate.visible = false
+        main.removeCallbacksAndMessages(null)
+        // Keep an outstanding picker registered to discard its eventual result rather than save it.
+        asking = null
+        val id = service
+        service = null
+        val socket = link
+        link = null
+        address = null
+        wanted = false
         matched = false
-        screen?.close()
+        release { screen?.close() }
         screen = null
-        audio?.stop()
+        release { audio?.stop() }
         audio = null
         gate = Gate()
         val old = projection
         projection = null
-        runCatching { old?.stop() }
-        if (service) CastService.end(owner)
-        service = false
+        val listener = callback
+        callback = null
+        if (listener != null) release { old?.unregisterCallback(listener) }
+        release { old?.stop() }
+        if (id != null) release { CastService.end(id) }
         side.hear(false, 0)
         delay = null
         quiet = false
-        runCatching { volume.restore() }
-        controller.sharing(false, null)
-        link?.run {
-            tell(CastCodec.quiet(false, nowUs()))
-            tell(CastCodec.state(false))
-            close()
+        release { volume.restore() }
+        release { controller.sharing(false, null) }
+        if (socket != null) {
+            release {
+                socket.tell(CastCodec.quiet(false, nowUs()))
+                socket.tell(CastCodec.state(false))
+            }
+            release { socket.close() }
         }
-        link = null
-        address = null
-        pages.values.forEach { it(false) }
+        pages.values.forEach { page -> release { page(false) } }
     }
 }
