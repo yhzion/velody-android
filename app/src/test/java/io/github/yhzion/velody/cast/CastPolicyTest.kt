@@ -10,6 +10,73 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastPolicyTest {
+    @Test fun holdOnlyDuringBriefDisplayChanges() {
+        val h = Handoff()
+        assertTrue(h.hold(true, 0))
+        assertTrue(h.hold(true, 850))
+        assertFalse(h.hold(true, 1100))
+        assertFalse(h.hold(false, 1150))
+        assertTrue(h.hold(true, 5000))
+    }
+
+    @Test fun geometryPrecedesUnmodifiedAnnexB() {
+        val config = CastCodec.videoConfig(100, 200, byteArrayOf(0, 0, 1, 103), Geometry(3,true,8100,205,300))
+        assertEquals("VD1:3,1,8100,205,300;", String(config, 4, config.size - 8))
+        assertArrayEquals(byteArrayOf(0,0,1,103), config.takeLast(4).toByteArray())
+    }
+
+    @Test fun cameraHoleStaysWithinWhatTheReceiverTakes() {
+        val cover = Shape(1248, 1972)
+        assertEquals(Geometry(0, false, 5000, 202, 320), Geometry.of(0, false, cover, 604f, 20f, 644f, 60f))
+        // A receiver drops the turn too when one number is out of range, so what is no small hole in the window is left out.
+        val bare = Geometry(1, true)
+        assertEquals(bare, Geometry.of(1, true, cover, 0f, 0f, 1248f, 60f))
+        assertEquals(bare, Geometry.of(1, true, cover, 1300f, 20f, 1340f, 60f))
+        assertEquals(bare, Geometry.of(1, true, cover, 0f, 0f, 0f, 0f))
+        assertTrue(Geometry.of(0, false, cover, 0f, 0f, 155f, 155f).diameter in 1..1250)
+    }
+
+    @Test fun afterARefusedPictureTheyBeginAnewWithTheirSettings() {
+        var open = true
+        val out = mutableListOf<Kind>()
+        val pictures = Pictures { kind, _, _ -> open.also { if (it) out += kind } }
+        fun put(key: Boolean) = pictures.put(key, 0, { byteArrayOf(1) }) { byteArrayOf(2) }
+        put(false)
+        put(true)
+        put(false)
+        assertEquals(listOf(Kind.VIDEO_CONFIG, Kind.KEY, Kind.DELTA), out)
+        assertFalse(pictures.gap())
+
+        out.clear()
+        open = false
+        put(false)
+        open = true
+        put(false)
+        assertEquals("it would rest on one that never went out", emptyList<Kind>(), out)
+        assertTrue(pictures.gap())
+        assertFalse("a whole picture is asked for once", pictures.gap())
+
+        open = false
+        put(true)
+        open = true
+        assertTrue(pictures.gap())
+        put(true)
+        put(false)
+        assertEquals("the settings were refused, so they go out again", listOf(Kind.VIDEO_CONFIG, Kind.KEY, Kind.DELTA), out)
+    }
+
+    @Test fun aPictureWhoseSettingsWereRefusedDoesNotGoOutWithoutThem() {
+        var refuse = true  // the gate opens between the settings and the picture
+        val out = mutableListOf<Kind>()
+        val pictures = Pictures { kind, _, _ -> (kind != Kind.VIDEO_CONFIG || !refuse).also { if (it) out += kind } }
+        pictures.put(true, 0, { byteArrayOf(1) }) { byteArrayOf(2) }
+        assertEquals(emptyList<Kind>(), out)
+        assertTrue(pictures.gap())
+        refuse = false
+        pictures.put(true, 0, { byteArrayOf(1) }) { byteArrayOf(2) }
+        assertEquals(listOf(Kind.VIDEO_CONFIG, Kind.KEY), out)
+    }
+
     @Test fun closingViewerOrReloadingPageKeepsNativeShareStoppable() {
         assertEquals(Broadcast(true, true), nativeBroadcast(true, true, true))
         assertEquals(Broadcast(true, false), nativeBroadcast(true, false, true))

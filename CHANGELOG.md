@@ -13,6 +13,17 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 - **Stop** in the notification now turns Velody off instead of ending only the conversation. Velody doesn't start again until you turn it on in the app.
 
+## [1.2.57] - 2026-12-28
+
+### Changed
+
+- The screen cast now also says which way the phone is turned, which of its screens is in use and where the camera is. A presentation page that reads this can show a phone that folds and turns along with yours.
+
+### Fixed
+
+- Casting no longer stops and starts again when you fold, unfold or turn the phone. Viewers keep the last picture for a moment, and then it goes on.
+- If the picture or sound of a cast is held back for a moment, viewers get a fresh start right after it. Before, their picture could stay broken.
+
 ## [1.2.56] - 2026-12-28
 
 ### Changed

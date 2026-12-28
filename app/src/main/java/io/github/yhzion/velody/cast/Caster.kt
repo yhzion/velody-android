@@ -3,6 +3,7 @@ package io.github.yhzion.velody.cast
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.RectF
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
@@ -58,6 +59,7 @@ internal class Caster private constructor(
             return owner.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(config)
         }
     }
+    private val handoff = Handoff()
     private val windows = CastWindows<MainActivity>()
     private val visible = mutableSetOf<MainActivity>()
     private val focused get() = windows.focused { it.hasWindowFocus() }
@@ -153,8 +155,18 @@ internal class Caster private constructor(
 
     private fun updateWindow() {
         val decor = focused?.window?.decorView
-        gate.window = if (decor != null && decor.width > 0 && decor.height > 0)
-            Shape(decor.width, decor.height) else null
+        if (decor == null || decor.width <= 0 || decor.height <= 0) {
+            gate.window = null
+            return
+        }
+        val window = Shape(decor.width, decor.height)
+        val inner = decor.resources.configuration.smallestScreenWidthDp >= 600
+        val turn = decor.display?.rotation ?: 0
+        val cutout = decor.rootWindowInsets?.displayCutout
+        val hole = cutout?.cutoutPath?.takeIf { !it.isEmpty }?.let { path -> RectF().apply { path.computeBounds(this) } }
+            ?: cutout?.boundingRects?.firstOrNull()?.let { RectF(it) } ?: RectF()
+        gate.geometry = Geometry.of(turn, inner, window, hole.left, hole.top, hole.right, hole.bottom)
+        gate.window = window
     }
 
     private fun requestIfNeeded() {
@@ -192,7 +204,7 @@ internal class Caster private constructor(
         grant.registerCallback(listener, main)
         val socket = checkNotNull(link)
         val video = ScreenEncoder(grant, owner.resources.displayMetrics.densityDpi, current,
-            { socket.queued }, { kind, at, bytes -> if (sending && current.open && powered) socket.send(kind, at, bytes) }, failed)
+            { socket.queued }, { kind, at, bytes -> (sending && current.open && powered).also { if (it) socket.send(kind, at, bytes) } }, failed)
         screen = video
         val bounds = windows.latest.windowManager.currentWindowMetrics.bounds
         video.start(Shape(bounds.width(), bounds.height()))
@@ -211,6 +223,7 @@ internal class Caster private constructor(
             Log.i("Cast", "window matched ${gate.window}")
         }
         val active = wanted && matched && gate.open
+        if (handoff.hold(sending && wanted && !active, SystemClock.elapsedRealtime())) return
         if (active == sending) return
         sending = active
         screen?.active = active
@@ -224,7 +237,7 @@ internal class Caster private constructor(
             val current = gate
             lateinit var capture: SoundCapture
             capture = SoundCapture(checkNotNull(projection),
-                { k, at, bytes -> if (sending && current.open && powered && audio === capture && socket.queued < 1_875_000) socket.send(k, at, bytes) },
+                { k, at, bytes -> (sending && current.open && powered && audio === capture && socket.queued < 1_875_000).also { if (it) socket.send(k, at, bytes) } },
                 { e -> main.post { if (live(version) && audio === capture) fail(e) } })
             audio = capture
             capture.start()
@@ -301,6 +314,7 @@ internal class Caster private constructor(
     }
 
     fun stop() {
+        handoff.hold(false, 0)
         generation++
         sending = false
         gate.visible = false
