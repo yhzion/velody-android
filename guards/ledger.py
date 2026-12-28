@@ -547,9 +547,10 @@ def wrong(entries: list[dict], changelog: str) -> list[str]:
     counted = [(e, *coverage(e)) for e in entries]
     if entries and (share := sum(bool(old or rust) for _, old, rust in counted) / len(entries)) < FLOOR:
         said.append(f"only {share:.0%} of what has gone wrong has a guard; it must be {FLOOR:.0%}")
-    rust = [guards for e, _, guards in counted if is_rust(e)]
+    # Where the rule that broke has moved to Python, and the Rust half says so, the guard stands there.
+    rust = [guards or (old if e.get("rust", {}).get("unguarded") else []) for e, old, guards in counted if is_rust(e)]
     if len(rust) >= 10 and (share := sum(map(bool, rust)) / len(rust)) < FLOOR:
-        said.append(f"only {share:.0%} of the Rust failures have a Rust guard; it must be {FLOOR:.0%}")
+        said.append(f"only {share:.0%} of the Rust failures have a guard where their rule lives; it must be {FLOOR:.0%}")
     return said
 
 

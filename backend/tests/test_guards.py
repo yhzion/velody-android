@@ -53,6 +53,16 @@ class LedgerTest(unittest.TestCase):
         bare = {"at": "x#2", "fixed": "abc", "cause": "c", "kind": "stuck", "unguarded": "why"}
         self.assertTrue(any("must be 90%" in s for s in ledger.wrong([bare], "")))
 
+    def test_a_rust_failure_is_guarded_where_its_rule_lives(self):
+        def said(**half) -> bool:
+            entries = [{"at": f"x#{n}", "fixed": "abc", "cause": "c", "kind": "stuck", **half} for n in range(10)]
+            return any("where their rule lives" in s for s in ledger.wrong(entries, ""))
+
+        guards = ["test:test_guards.LedgerTest.test_too_many_without_a_guard_are_told"]
+        self.assertFalse(said(guards=guards, unproven="why", rust={"unguarded": "the rule moved to Python"}))
+        self.assertTrue(said(guards=guards, unproven="why", rust={}), "the Rust half is silent about it")
+        self.assertTrue(said(unguarded="why", rust={"unguarded": "nothing sees it"}))
+
     def test_a_retired_or_missing_check_does_not_shrink_the_historical_cohort(self):
         history = ledger.rust_history()
         entries = ledger.incidents()

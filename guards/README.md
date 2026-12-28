@@ -38,7 +38,7 @@ before it counts as the starting point, and it has to pass again right after eve
 The faults that were found while the backend moved to Rust stay a fixed list of 126 (`rust-faults.toml`), even when a guard goes away; at least 114 of them have to be stopped. Some broke a rule that lives in Python now
 (the contract checker): their entry says under `[incident.rust]` why no Rust guard can see them, and has Python guards and a replant for the place where the rule is. `prove.py --moved --report PYTHON.json` puts these back;
 there only a failed assertion of the named test counts. `prove.py --rust --report RUST.json` does the others, and `prove.py --judge RUST.json PYTHON.json` counts both for this revision and shows them apart.
-`ledger.py --table` counts the Rust half separately. Once there are ten Rust entries, nine out of ten must have a Rust guard too.
+`ledger.py --table` counts the Rust half separately. Nine out of ten Rust entries must have a guard where their rule lives: a Rust one, or a Python one when the Rust half says that the rule has moved.
 
 ## Where a rule has to be broken
 
