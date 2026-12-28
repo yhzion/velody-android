@@ -51,7 +51,7 @@ internal fun ConnectorSettings(
     }
     if (connectors.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("연결", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
+        Text("Connections", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
         connectors.forEach { ConnectorCard(it, online, onRequest, onSwitch, onConnect, onDisconnect) }
     }
 }
@@ -79,11 +79,11 @@ private fun ConnectorCard(
         if (connector.note.isNotEmpty()) Text(connector.note, fontSize = 18.sp, color = Warn)
         connector.reads.forEach { read ->
             SettingsToggle(
-                title = "${read.title} 읽기",
-                subtitle = if (read.on) "물어보시면 읽어요" else "읽지 않아요",
+                title = "Read ${read.title}",
+                subtitle = if (read.on) "Reads only when you ask" else "Reading disabled",
                 checked = read.on,
                 onCheckedChange = { onSwitch(connector.id, read.id, it) },
-                modifier = Modifier.semantics { contentDescription = "${connector.name}, ${read.title} 읽기" },
+                modifier = Modifier.semantics { contentDescription = "${connector.name}, Read ${read.title}" },
                 enabled = online,
             )
         }
@@ -94,7 +94,7 @@ private fun ConnectorCard(
                 Button(onClick = { onConnect(connector.id) }, enabled = online) { Text(connector.connect, fontSize = 18.sp) }
             }
             if (connector.share.isNotEmpty()) {
-                OutlinedButton(onClick = { context.share(connector.share) }) { Text("승인 링크 보내기", fontSize = 18.sp) }
+                OutlinedButton(onClick = { context.share(connector.share) }) { Text("Send approval link", fontSize = 18.sp) }
             }
             if (connector.again.isNotEmpty()) {
                 OutlinedButton(onClick = onRequest, enabled = online) { Text(connector.again, fontSize = 18.sp) }
@@ -116,6 +116,6 @@ internal fun Context.openInBrowser(page: String) {
     try {
         startActivity(Intent(Intent.ACTION_VIEW, page.toUri()).putExtras(tab))
     } catch (_: ActivityNotFoundException) {
-        Toast.makeText(this, "브라우저가 없어서 열지 못했어요", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "Couldn't open the link. No browser available.", Toast.LENGTH_LONG).show()
     }
 }

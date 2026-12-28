@@ -44,7 +44,7 @@ SCENE = ('<cue id="scene" op="scene" palette="#1b2833 #8ec5ff #ffd479 #ff9fb2 #9
          'bg="radial-gradient(130% 100% at 50% 30%,#22323f,#18232d 70%)"></cue>')
 BUTTONS = "".join(f'<button data-do="{do}" title="{name}"><svg viewBox="0 0 24 24" width="1.5em" height="1.5em" fill="none" stroke="currentColor" stroke-width="2.4" '
                   f'stroke-linecap="round" stroke-linejoin="round"><path d="{d}"/></svg><span>{name}</span></button>'
-                  for do, name, d in (("back", "이전", "M15 5l-7 7 7 7"), ("pause", "멈춤", "M9 5v14M15 5v14"), ("next", "다음", "M9 5l7 7-7 7")))
+                  for do, name, d in (("back", "Back", "M15 5l-7 7 7 7"), ("pause", "Pause", "M9 5v14M15 5v14"), ("next", "Next", "M9 5l7 7-7 7")))
 
 
 # ------------------------------------------------------------------ what a script says

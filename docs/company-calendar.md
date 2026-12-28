@@ -1,51 +1,51 @@
-# 회사 일정 연결하기
+# Connect your work calendar
 
-벨로디에게 "오늘 내 일정 알려 줘"라고 말하면 회사 Outlook 일정을 읽어 말하고 화면에 그립니다. 그러려면 Outlook이 만들어 주는 읽기 전용 주소(ICS)를 이 컴퓨터의 파일 하나에 넣어야 합니다.
+Say "오늘 내 일정 알려 줘" and Velody will read your work schedule from Outlook, tell you what's on it, and show it on screen. To set this up, save the read-only calendar URL (ICS) that Outlook generates in a file on this computer.
 
-회사 계정을 앱 설정에서 [연결](connectors.md)해 두었으면 이 주소는 필요 없습니다. 벨로디는 연결된 계정을 먼저 읽고, 연결이 없거나 읽지 못할 때만 이 주소를 씁니다.
+If you've already [connected your work account](connectors.md) in the app's Settings, you don't need this URL. Velody tries the connected account first and uses the URL only if no account is connected or it can't read the calendar from that account.
 
-이 주소는 비밀번호와 같습니다. 주소를 아는 사람은 누구나 그 일정을 볼 수 있습니다. 채팅, 이슈, 저장소, 메일에 붙여 넣지 마세요.
+Treat this URL like a password. Anyone who knows it can view your calendar. Don't paste it into chats, issues, repositories, or emails.
 
-## 1. Outlook에서 주소 만들기
+## 1. Get the URL from Outlook
 
-1. 웹용 Outlook(https://outlook.office.com)에 회사 계정으로 들어갑니다.
-2. 오른쪽 위 톱니바퀴(설정)를 누르고 **일정**, **공유 일정**(Shared calendars)을 차례로 엽니다.
-3. **일정 게시**(Publish a calendar)에서 회사 일정을 고릅니다.
-4. 권한은 **제목과 위치까지 볼 수 있음**(Can view titles and locations)을 고릅니다. 벨로디는 제목, 장소, 시간만 쓰므로 이것으로 충분합니다. "모든 세부 정보"는 필요 없습니다.
-5. **게시**(Publish)를 누르고, 나온 두 주소 가운데 **ICS** 주소를 복사합니다.
+1. Sign in to Outlook on the web (https://outlook.office.com) with your work account.
+2. Select the gear icon (Settings) in the upper right, then open **일정** (Calendar) and **공유 일정** (Shared calendars), in that order.
+3. Under **일정 게시** (Publish a calendar), select your work calendar.
+4. For permissions, select **제목과 위치까지 볼 수 있음** (Can view titles and locations). That's enough because Velody uses only event titles, locations, and times. You don't need "모든 세부 정보" (all details).
+5. Select **게시** (Publish) and copy the **ICS** URL from the two URLs that appear.
 
-한국어 메뉴 이름은 Outlook 버전에 따라 조금 다를 수 있습니다. 게시 항목이 없거나 눌리지 않으면 회사가 외부 게시를 막아 둔 것입니다. 이때는 회사 계정을 [연결](connectors.md)해야 합니다.
+The Korean menu labels may vary slightly by Outlook version. If the publishing option is missing or disabled, your organization has blocked external publishing. In that case, you need to [connect your work account](connectors.md).
 
-자세한 내용은 [Microsoft의 안내](https://support.microsoft.com/ko-KR/Outlook/share-your-calendar-in-outlook-on-the-web)에 있습니다.
+For more details, see [Microsoft's guide](https://support.microsoft.com/ko-KR/Outlook/share-your-calendar-in-outlook-on-the-web).
 
-## 2. 이 컴퓨터에 넣기
+## 2. Save the URL on this computer
 
-아래 명령을 실행하고, 주소를 붙여 넣고, Enter를 누른 다음 Ctrl+D를 누릅니다. 이렇게 하면 주소가 명령 기록에 남지 않습니다.
+Run the command below, paste the URL, press Enter, then press Ctrl+D. This keeps the URL out of your command history.
 
 ```bash
 mkdir -p ~/.config/velody && (umask 077; cat > ~/.config/velody/outlook-ics-url) && chmod 600 ~/.config/velody/outlook-ics-url
 ```
 
-잘 되는지 확인합니다. 일정의 개수만 나오고 내용과 주소는 나오지 않습니다.
+Check that it works. You'll see only the number of events, not the event details or the URL.
 
 ```bash
 python3 ~/yhzion/velody-android/backend/company_calendar.py
 ```
 
-벨로디를 다시 시작할 필요는 없습니다. 파일이 생기면 다음 말부터 씁니다.
+You don't need to restart Velody. Once the file exists, Velody will use it the next time you speak.
 
-## 3. 알아 둘 점
+## 3. Things to know
 
-- **이 주소로는 읽기만 됩니다.** 일정을 넣고 고치고 지우는 것은 Claude에 연결된 커넥터로 합니다([방법](connectors.md#8-바꾸는-일)).
-- **가져오는 것은 제목, 장소, 시간뿐입니다.** 초대 내용, 참석자, 접속 링크는 읽지 않습니다. 비공개로 표시한 일정은 시간만 말하고 제목은 "비공개 일정"이라고 합니다.
-- **화면에 그대로 보입니다.** 하루 일정은 전부, 시간 순서대로 나옵니다. 발표 전에 그날 일정에 남이 보면 안 되는 제목이 있는지 확인하고, 있으면 Outlook에서 비공개로 표시하세요.
-- **읽은 일정은 파일에 저장하지 않습니다.** 다만 답을 쓰고 화면을 그리려고 고른 언어 모델의 제공사로 전송됩니다.
-- **일정을 읽은 뒤 한 시간 동안은** 웹에서 찾을 때 보스가 직접 한 말만 쓰고, 벨로디가 한 말은 기억에 남기지 않습니다. 메일을 읽은 뒤와 달리 화면은 그대로 그립니다.
-- **방금 바꾼 일정은 늦게 보일 수 있습니다.** 벨로디는 5분마다 새로 받고, Outlook이 게시한 주소에 반영하는 데에도 시간이 걸립니다.
-- **메일과 구글 일정은** 에이전트가 허락을 받고 읽으며, 말로만 전하고 화면에는 그리지 않습니다.
+- **This URL is read-only.** Velody uses the connector linked to Claude to add, edit, and delete events ([how it works](connectors.md#9-making-changes)).
+- **Velody retrieves only event titles, locations, and times.** It doesn't read invitation text, attendee lists, or meeting links. For events marked private, Velody announces only the time and uses "비공개 일정" as the title.
+- **Your schedule appears on screen as is.** Velody shows every event for the day in chronological order. Before giving a presentation, check that day's schedule for titles others shouldn't see and mark those events as private in Outlook.
+- **Velody doesn't save the events it reads to a file.** It does send them to the provider of your chosen language model to generate the reply and the on-screen view.
+- **For one hour after reading your calendar,** Velody uses only your own words for web searches and doesn't save its replies to memory. Unlike after reading email, Velody continues to display information on screen as usual.
+- **Recent changes may take time to appear.** Velody refreshes your calendar every 5 minutes, and Outlook also takes time to update the calendar at the published URL.
+- **For email and Google Calendar,** the agent asks for permission to read them and reports back by voice only, not on screen.
 
-## 4. 끄기
+## 4. Turn off calendar access
 
-- "일정 읽지 마"라고 말하면 회사 일정과 구글 일정을 모두 읽지 않습니다. 앱 설정의 연결에서 스위치를 꺼도 회사 일정을 읽지 않습니다. "일정 읽어도 돼"라고 말하면 둘 다 읽습니다.
-- 완전히 없애려면 `~/.config/velody/outlook-ics-url`을 지웁니다.
-- 주소가 새어 나갔으면 Outlook의 같은 화면에서 게시를 취소하세요. 그 주소는 더 이상 열리지 않습니다. 다시 게시한 뒤 새 주소를 넣으면 됩니다.
+- Say "일정 읽지 마" to stop Velody from reading both your work and Google calendars. You can also turn off the switch under Settings > Connections in the app to stop Velody from reading your work calendar. Say "일정 읽어도 돼" to let Velody read both again.
+- To remove the URL entirely, delete `~/.config/velody/outlook-ics-url`.
+- If the URL leaks, unpublish the calendar from the same screen in Outlook. The old URL will stop working. Publish the calendar again and save the new URL.

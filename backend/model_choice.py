@@ -42,23 +42,23 @@ class Role:
 
 
 ROLES = {  # in the order in which he sees them
-    "mind": Role("대화와 판단", "말씀을 알아듣고, 무엇을 할지 정해서 대답해요."),
-    "fast": Role("빠른 판단", "옆 사람과 나누는 말을 가려내고, 찾은 자료를 간추려요. 2초 안에 답하는 모델만 쓸 수 있어요.", stand_ins=(SONNET, GLM), effort="none", within=2),
-    "screen": Role("화면 만들기", "대답에 맞는 화면을 그려요."),
-    "lesson": Role("선생님 설명", "단계별로 가르치는 수업을 쓰고, 틀린 곳이 없는지 확인해요.", OPUS, within=30),
-    "speech": Role("사람들 앞에서 하는 말", "앞에 있는 사람들에게 할 이야기를 써요. 바로 인사하는 동안 쓰니까 조금 느려도 돼요.", OPUS, within=30),
-    "eyes": Role("그림과 영상 보기", "사진과 무대 영상을 보고 알맞은 것을 골라요. 4초 안에 그림을 보고 답하는 모델만 쓸 수 있어요.", stand_ins=(GLIMMER, OPUS, GLM), effort="none", within=4, sees=True),
+    "mind": Role("Conversation and decisions", "Understands your requests, decides what to do and replies."),
+    "fast": Role("Quick decisions", "Distinguishes side conversations and summarizes results. Must respond within 2 seconds.", stand_ins=(SONNET, GLM), effort="none", within=2),
+    "screen": Role("Screen design", "Draws a screen for each reply."),
+    "lesson": Role("Lessons", "Writes and checks step-by-step lessons.", OPUS, within=30),
+    "speech": Role("Public speaking", "Prepares remarks while Velody greets the audience. Slower models can work here.", OPUS, within=30),
+    "eyes": Role("Image and video review", "Selects images and stage videos. Must interpret images within 4 seconds.", stand_ins=(GLIMMER, OPUS, GLM), effort="none", within=4, sees=True),
     # What others say around him: whoever he chooses, nobody outside this workstation stands in.
-    "support": Role("대화 지원", "곁에서 오가는 말을 듣고, 지금 도움이 될 카드를 골라요.", GLIMMER, stand_ins=(GLIMMER,), effort="none", within=7),
-    "cards": Role("대화 지원 카드", "찾은 자료를 읽고 카드를 써요. 카드의 질문과 직전에 오간 말 몇 줄을 봐요.", SONNET),
-    "notes": Role("대화 요약", "대화 지원으로 적어 둔 말을 회의록처럼 정리해요.", GLIMMER, stand_ins=(GLIMMER,), within=90),
-    "song": Role("노래 장면", "노래의 장면을 연출하고, 새 노래를 지어요. 다음에 트는 노래부터 바뀌어요."),
-    "dance": Role("안무", "노래에 맞는 춤을 짜요.", stand_ins=(GLIMMER, OPUS, GLM), effort="none"),
-    "lyrics": Role("가사 번역", "외국어 가사를 한국어로 옮겨요.", stand_ins=(GLIMMER, OPUS, SONNET, GLM), effort="none"),
-    "agent": Role("맡긴 일", "파일 정리나 조사처럼 맡기신 일을 해요.", stand_ins=(GLIMMER, OPUS, GLM), within=30),
-    "app": Role("앱 고치기", "벨로디 앱에 기능을 넣거나 고쳐요.", within=30),
+    "support": Role("Conversation support", "Listens to nearby conversations and selects helpful cards.", GLIMMER, stand_ins=(GLIMMER,), effort="none", within=7),
+    "cards": Role("Support cards", "Reads sources and writes cards using the question and recent conversation.", SONNET),
+    "notes": Role("Conversation summaries", "Turns transcripts into meeting notes.", GLIMMER, stand_ins=(GLIMMER,), within=90),
+    "song": Role("Song scenes", "Directs scenes and writes new songs. Changes take effect on the next track."),
+    "dance": Role("Choreography", "Plans dance movements for songs.", stand_ins=(GLIMMER, OPUS, GLM), effort="none"),
+    "lyrics": Role("Lyrics translation", "Translates lyrics into Korean.", stand_ins=(GLIMMER, OPUS, SONNET, GLM), effort="none"),
+    "agent": Role("Tasks", "Handles research, file organization and other requests.", stand_ins=(GLIMMER, OPUS, GLM), within=30),
+    "app": Role("App development", "Adds features and fixes Velody.", within=30),
     # It reads his words and the journal: nobody outside this workstation stands in. It should be of another family than the one that writes.
-    "review": Role("앱 검토", "고친 앱에서 결함을 둘이 따로 찾아요. 찾은 것은 한 번 고치고, 적용할지는 언제나 여쭤요.", GLIMMER, stand_ins=(GLIMMER,), within=30),
+    "review": Role("App review", "Two reviewers check changes independently. Velody tries one fix and always asks before applying changes.", GLIMMER, stand_ins=(GLIMMER,), within=30),
 }
 DEFAULTS = {id: role.default for id, role in ROLES.items()}
 
@@ -181,16 +181,16 @@ MIN_CONTEXT = 32_000  # Velody's own instructions and memory have to fit
 
 # Best standing first; a provider not named here follows them.
 PROVIDERS = {
-    "local": "이 워크스테이션",
+    "local": "This workstation",
     "anthropic": "Anthropic",
     "openai": "OpenAI",
-    "datamaker": "데이터메이커",
+    "datamaker": "Datamaker",
     "zai": "Z.AI",
     "opencode-go": "OpenCode Go",
     "coralbricks": "Coral Bricks",
     "hydra-gw": "Hydra",
     "opencode-console": "OpenCode Console",
-    "fold8-npu": "폴드8",
+    "fold8-npu": "Fold8",
 }
 # Makers name their sizes; the words order a provider's models without a table of models to keep up to date.
 SIZES = (
@@ -202,7 +202,7 @@ SIZES = (
 
 SPELLING = {
     "gpt": "GPT", "glm": "GLM", "deepseek": "DeepSeek", "minimax": "MiniMax", "mimo": "MiMo", "longcat": "LongCat",
-    "subq": "SubQ", "vl": "VL", "free": "무료", "abliterated": "무검열",
+    "subq": "SubQ", "vl": "VL", "abliterated": "Uncensored",
 }
 
 CATALOG_SECONDS = 600
@@ -274,7 +274,7 @@ def _standing(id: str) -> tuple:
 def readable(id: str) -> str:
     """`anthropic/claude-opus-5-6` is "Claude Opus 5.6"."""
     if id == GLIMMER:
-        return "글리머"
+        return "Glimmer"
     tail = re.sub(r"-(\d{8}|value)$", "", id.split("/")[-1])
     tail = re.sub(r"(?<=-\d)-(?=\d\b)", ".", tail)
     name = _spell(tail.split("-"))
@@ -348,13 +348,13 @@ def offered() -> list[dict]:
 
 
 def choose(slot: str, id: str) -> str | None:
-    """Use this model for a role from now on. If it cannot do that work, nothing changes and the reason comes back in Korean."""
+    """Use this model for a role from now on. On failure, return the reason without changing the selection."""
     if slot not in ROLES:
         raise ValueError(f"unknown role: {slot}")
     if not any(item["id"] == id for item in catalog()):
-        return "지금 목록에 없는 모델이에요."
+        return "This model isn't listed right now."
     if why := _unfit(id, ROLES[slot]):
-        return f"{readable(id)} 모델을 쓸 수 없어요. {why}"
+        return f"Couldn't switch to {readable(id)}. {why}"
     with _choice_lock:
         PATH.parent.mkdir(parents=True, exist_ok=True)
         fresh = PATH.with_suffix(".new")
@@ -375,9 +375,9 @@ def _unfit(id: str, role: Role) -> str | None:
     except Exception as exc:
         return _why(exc, role)
     if not said:
-        return "빈 대답만 돌아와요."
+        return "The reply was empty."
     if role.sees and [int(n) for n in re.findall(r"\d+", said)] != [n for n, tile in enumerate(TILES, 1) if tile == "R"]:
-        return "그림을 알아보지 못해요."
+        return "The model didn't recognize the image."
     return None
 
 
@@ -386,25 +386,24 @@ def _why(exc: Exception, role: Role) -> str:
         with exc:
             detail = exc.read().decode("utf-8", "replace")
         if exc.code == 402:
-            return "남은 크레딧이 없어요."
+            return "No credits left."
         if exc.code == 429:
             until = re.search(r"resets at (\d{4}-\d\d-\d\dT[\d:]+Z)", detail)
             if until:
-                return f"사용 한도를 다 썼고, {_moment(until.group(1))}에 풀려요."
-            return "요청이 한도를 넘었어요. 잠시 뒤에 다시 골라 주세요."
+                return f"Usage limit reached. It resets on {_moment(until.group(1))}."
+            return "Too many requests. Try again shortly."
         if exc.code in (401, 403):
-            return "로그인이 풀려 있어요."
+            return "You're signed out."
         if exc.code < 500:
-            return "그림을 보지 못해요." if role.sees else "대화 요청을 받아 주지 않아요."
-        return "지금 응답이 없어요. 잠시 뒤에 다시 골라 주세요."
+            return "The model can't see images." if role.sees else "The model doesn't accept chat requests."
+        return "No response. Try again shortly."
     if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
-        return f"{role.within:g}초 안에 대답하지 못해서 이 일을 맡기기에는 느려요."
+        return f"Too slow for this role. The model didn't reply within {role.within:g} seconds."
     if isinstance(exc, OSError):
-        return "모델 서버에 연결하지 못했어요."
-    return "알아들을 수 없는 대답이 돌아와요."
+        return "Couldn't connect to the model server."
+    return "The reply was unreadable."
 
 
 def _moment(utc: str) -> str:
     at = datetime.fromisoformat(utc).astimezone()
-    minute = f" {at.minute}분" if at.minute else ""
-    return f"{at.month}월 {at.day}일 {'오전' if at.hour < 12 else '오후'} {at.hour % 12 or 12}시{minute}"
+    return at.strftime(f"%b {at.day}, {at.hour % 12 or 12}:%M %p")

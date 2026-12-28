@@ -379,10 +379,10 @@ class VoiceControllerTest {
         controller.toggleMute()
         val service = Robolectric.buildService(VelodyService::class.java, app.nextStartedService).create().startCommand(0, 1)
         val shown = shadowOf(service.get()).lastForegroundNotification.extras
-        assertEquals("벨로디와 대화 중이에요", shown.getCharSequence(Notification.EXTRA_TITLE).toString())
-        assertEquals("앱에서 마이크를 켜거나 음소거할 수 있어요", shown.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals("Talking with Velody", shown.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("Turn on or mute the microphone in the app", shown.getCharSequence(Notification.EXTRA_TEXT).toString())
         val channel = context.getSystemService(NotificationManager::class.java).notificationChannels.single { it.id == "velody_listening" }
-        assertEquals("벨로디와 대화하거나 노래를 듣는 동안 표시됩니다.", channel.description)
+        assertEquals("Shown while you talk to Velody or listen to music.", channel.description)
         service.destroy()
     }
 
@@ -410,7 +410,7 @@ class VoiceControllerTest {
         assertTrue(controller.ui.value.navigating)
         val service = Robolectric.buildService(VelodyService::class.java, app.nextStartedService).create().startCommand(0, 1)
         val shown = shadowOf(service.get()).lastForegroundNotification.extras
-        assertEquals("벨로디가 길을 안내하고 있어요", shown.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("Velody is navigating", shown.getCharSequence(Notification.EXTRA_TITLE).toString())
 
         locations.simulateLocation(fix(37.5))
         passOnMain(10)
@@ -528,7 +528,7 @@ class VoiceControllerTest {
 
     @Test
     fun aSwitchOfAServiceIsShownAtOnceAndTheGatewayHasTheLastWord() {
-        fun company(mail: Boolean) = Connector("company", "회사", "", "", "on", "연결됨", "", "", listOf(ConnectorRead("mail", "메일", mail), ConnectorRead("calendar", "일정", true)))
+        fun company(mail: Boolean) = Connector("company", "회사", "", "", "on", "Connected", "", "", listOf(ConnectorRead("mail", "메일", mail), ConnectorRead("calendar", "일정", true)))
         fun shown() = controller.ui.value.connectors.single().reads.map { it.on }
         goOnline()
         hooks.onEvent(ServerEvent.Connectors(listOf(company(mail = false))))
@@ -1167,24 +1167,24 @@ class VoiceControllerTest {
         fun title() = notifications.activeNotifications.single().notification.extras.getCharSequence(Notification.EXTRA_TITLE)
             .toString()
         try {
-            assertEquals("벨로디와 대화 중이에요", title())
+            assertEquals("Talking with Velody", title())
             link.isOnline = false
             hooks.onConnection(Connection.OFFLINE)
             passOnMain(1)
             assertEquals("Reconnecting · no voice sent", title())
             goOnline()
             passOnMain(1)
-            assertEquals("벨로디와 대화 중이에요", title())
+            assertEquals("Talking with Velody", title())
 
             playSong()
             controller.mute()
             var n = 1
             while (true) service.get().onStartCommand(app.nextStartedService ?: break, 0, ++n)
-            assertEquals("벨로디가 노래를 들려주고 있어요", title())
+            assertEquals("Velody is playing music", title())
             link.isOnline = false
             hooks.onConnection(Connection.OFFLINE)
             passOnMain(1)
-            assertEquals("a song is no conversation", "벨로디가 노래를 들려주고 있어요", title())
+            assertEquals("a song is no conversation", "Velody is playing music", title())
         } finally {
             controller.stopFromService()
             idle()
@@ -1218,7 +1218,7 @@ class VoiceControllerTest {
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
         assertTrue(controller.ui.value.resident)
         val nm = context.getSystemService(NotificationManager::class.java)
-        val notice = nm.activeNotifications.single { it.notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString().contains("꺼짐") }
+        val notice = nm.activeNotifications.single { it.notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString() == "Velody is on · microphone off" }
         val stop = notice.notification.actions.single().actionIntent
         io.github.yhzion.velody.VelodyRuntime.instance = controller
         try {

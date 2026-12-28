@@ -355,9 +355,8 @@ class DroppedPhoneTest(FaultCase):
 
 class SpeakingTest(FaultCase):
     async def test_the_same_confirmation_for_another_request_is_said_in_full(self):
-        """"기억해 둘게요." answered the first thing to remember, "여전히 그대로예요." the second."""
-        self.actions.deps.memory = SimpleNamespace(record=lambda *a, **k: None, apply_corrections=lambda t: t, recent_transcript=lambda n: "",
-                                                   card_context=lambda *a, **k: "", distill=lambda: None)
+        """ "기억해 둘게요." answered the first thing to remember, "여전히 그대로예요." the second."""
+        self.actions.deps.memory = SimpleNamespace(record=lambda *a, **k: None, apply_corrections=lambda t: t, recent_transcript=lambda n: "", card_context=lambda *a, **k: "", distill=lambda: None)
         phone = await self.phone()
         for n, text in enumerate(("커피 좋아하는 거 기억해", "열쇠는 서랍에 있어 기억해"), 1):
             self.mind(template="memory", action={"remember": text}, say="기억해 둘게요.")
@@ -426,6 +425,7 @@ class SpeakingTest(FaultCase):
         self.assertFalse(session.quiet)
         self.assertEqual(Haru.open_now, 1, "the same conversation goes on after the clip")
         await phone.drop()
+
 
 class OrderQuestionTest(FaultCase):
     QUESTION = "'테스트 돌려' 이렇게 할까요?"
@@ -509,11 +509,16 @@ class OrderQuestionTest(FaultCase):
         for button, orders in ((actions.NO, 0), (actions.YES, 1)):
             with self.subTest(button["label"]):
                 phone, old = await self.ordered()
+                old_id = old.question.id
                 await phone.drop()
                 await self.until(lambda: old.closed)
                 back = await self.phone()
                 session = self.session()
                 await self.until(lambda: session.question is not None)
+                current = session.question
+                self.assertNotEqual(current.id, old_id)
+                await session.on_answer({"id": old_id, "answer": actions.YES["answer"]})
+                self.assertIs(session.question, current, "a late yes from the old line cannot decide the redisplayed question")
                 await settled(0.1)
                 self.assertEqual([q["text"] for q in back.questions()], [self.QUESTION], "it is on the screen again")
                 self.assertEqual(back.said(), [], "and is not asked a second time by voice")
@@ -1709,6 +1714,7 @@ class OneSessionTest(FaultCase):
                     await self.hears_haru_again(phone, session)
                     await self.hang_up(phone)
 
+
 class AnsweringHaru(Haru):
     """Says one answer to what she hears, ``begins`` frames after the last sound of it, and moves with the sound that comes in, as the real one does."""
 
@@ -2148,6 +2154,53 @@ class DecisionTest(FaultCase):
         await session.on_user_text(text, began=session.deps.clock())
         await self.until(lambda: session.busy_actions == 0)
         await asyncio.sleep(0.05)
+
+    async def test_approval_examples(self):
+        """The contract's table supplies the inputs and outcomes, not the wording of any prompt or hint."""
+        contract = Path(__file__).resolve().parents[2] / "docs" / "cuestream-contract.md"
+        table = contract.read_text().split("<!-- approval-cases -->", 1)[1].strip().partition("\n\n")[0]
+        rows = table.splitlines()[2:]  # skip the column names and separator
+        self.assertTrue(rows)
+        buttons = {"APPLY": actions.APPLY, "SEND_BACK": actions.SEND_BACK, "UPDATE": actions.UPDATE}
+        changes = {"change": self.actions.dev_question, "unfit": self.actions.unfit_question}
+        for row in rows:
+            with self.subTest(case=row):
+                action, allowed, ttl, link, target, reply, expected = (cell.strip() for cell in row.strip().strip("|").split("|"))
+                phone = await self.phone()
+                session = self.session()
+                question = self.actions.update_question(session, self.devloop.task.version) if action == "update" else changes[action](self.devloop.task)
+                by_word = actions.by_word(question)
+                self.assertEqual(allowed, "yes" if by_word else "no")
+                asking = asyncio.create_task(session.ask(question.text, question.buttons, float(ttl), by_word=by_word))
+                await self.until(lambda: session.question is not None or asking.done())
+                shown = session.question
+                if link == "idle":
+                    await session.set_mode("idle", "orb")
+                elif link == "dropped":
+                    await phone.drop()
+                elif link == "new line":
+                    back = await self.phone()
+                    await back.drop()
+                else:
+                    self.assertEqual(link, "active")
+                    if reply in buttons:
+                        await session.on_answer({"id": shown.id if target == "Q" else target, "answer": buttons[reply]["answer"]})
+                    elif reply != "—":
+                        await session.on_user_text(reply, began=shown.posted_at + 1.0)
+                if expected == "ignored":
+                    self.assertIs(session.question, shown)
+                    await session.end_question(None)
+                result = await asyncio.wait_for(asking, 2.0)
+                if expected in ("ignored", "end"):
+                    self.assertIsNone(result)
+                elif expected == "text":
+                    self.assertNotIsInstance(result, protocol.Pressed)  # a str subclass
+                    self.assertEqual(result, reply)
+                else:
+                    self.assertIsInstance(result, protocol.Pressed)
+                    self.assertEqual((result.question_id, result), (shown.id, buttons[expected]["answer"]))
+                if not session.closed:
+                    await phone.drop()
 
     async def test_only_the_button_decides(self):
         phone, session = await self.announced()

@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -103,6 +104,8 @@ class ModelChoiceTest(unittest.TestCase):
 
     def test_names_read_like_names(self):
         for id, name in {
+            "local/dmvm-flash": "Glimmer",
+            "openrouter/qwen4-35b-abliterated-free": "Qwen4 35B Uncensored Free",
             "anthropic/claude-opus-5-6": "Claude Opus 5.6",
             "anthropic/claude-haiku-4-5-20251001": "Claude Haiku 4.5",
             "gpt-6.3-astra": "GPT-6.3 Astra",
@@ -112,6 +115,7 @@ class ModelChoiceTest(unittest.TestCase):
             "opencode-go/kimi-k3.1-pro": "Kimi K3.1 Pro",
         }.items():
             self.assertEqual(model_choice.readable(id), name)
+        self.assertNotRegex(" ".join(model_choice.PROVIDERS.values()), "[가-힣]")
 
     def test_a_choice_is_kept_per_role(self):
         chosen = {"mind": "zai/glm-5.4", "screen": "zai/glm-5", "song": "anthropic/claude-opus-5-6", "dance": "zai/glm-5", "lyrics": "anthropic/claude-opus-5-6"}
@@ -149,36 +153,43 @@ class ModelChoiceTest(unittest.TestCase):
 
     def test_a_model_that_cannot_do_the_work_of_a_role_is_not_taken_for_it(self):
         for role, answer, reason in (
-            ("eyes", "잘 모르겠어요", "알아보지 못해요"),
-            ("eyes", '{"best": [4, 12, 15]}', "알아보지 못해요"),
-            ("eyes", TimeoutError("timed out"), "4초 안에"),
-            ("eyes", refusal(415), "그림을 보지 못해요"),
-            ("fast", TimeoutError("timed out"), "2초 안에"),
+            ("eyes", "잘 모르겠어요", "The model didn't recognize the image."),
+            ("eyes", '{"best": [4, 12, 15]}', "The model didn't recognize the image."),
+            ("eyes", TimeoutError("timed out"), "Too slow for this role. The model didn't reply within 4 seconds."),
+            ("eyes", refusal(415), "The model can't see images."),
+            ("fast", TimeoutError("timed out"), "Too slow for this role. The model didn't reply within 2 seconds."),
         ):
             self.answers["zai/glm-5.4"] = answer
             with self.subTest(reason):
-                self.assertIn(reason, model_choice.choose(role, "zai/glm-5.4"))
+                self.assertEqual(model_choice.choose(role, "zai/glm-5.4"), f"Couldn't switch to GLM-5.4. {reason}")
                 self.assertEqual(model_choice.current(), model_choice.DEFAULTS)
 
     def test_a_model_that_does_not_answer_changes_nothing_and_says_why(self):
+        def limited_until(local):
+            return refusal(429, f"weekly window, resets at {local.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}.")
+
         for answer, reason in (
-            (refusal(429, "weekly window, resets at 2026-12-26T22:17:33Z."), "에 풀려요"),
-            (refusal(429), "한도"),
-            (refusal(402), "크레딧"),
-            (refusal(503), "응답이 없어요"),
-            (TimeoutError("timed out"), "느려요"),
-            (urllib.error.URLError(ConnectionRefusedError()), "연결하지 못했어요"),
-            ("", "빈 대답"),
+            (limited_until(datetime(2026, 12, 28, 12, 5, 33)), "Usage limit reached. It resets on Dec 28, 12:05 PM."),
+            (limited_until(datetime(2026, 1, 3)), "Usage limit reached. It resets on Jan 3, 12:00 AM."),
+            (refusal(429), "Too many requests. Try again shortly."),
+            (refusal(402), "No credits left."),
+            (refusal(401), "You're signed out."),
+            (refusal(403), "You're signed out."),
+            (refusal(415), "The model doesn't accept chat requests."),
+            (refusal(503), "No response. Try again shortly."),
+            (TimeoutError("timed out"), "Too slow for this role. The model didn't reply within 8 seconds."),
+            (urllib.error.URLError(TimeoutError()), "Too slow for this role. The model didn't reply within 8 seconds."),
+            (urllib.error.URLError(ConnectionRefusedError()), "Couldn't connect to the model server."),
+            ({"text": "hello"}, "The reply was unreadable."),
+            ("", "The reply was empty."),
         ):
             self.answers["zai/glm-5.4"] = answer
             with self.subTest(reason):
-                said = model_choice.choose("mind", "zai/glm-5.4")
-                self.assertTrue(said.startswith("GLM-5.4 모델을 쓸 수 없어요. "), said)
-                self.assertIn(reason, said)
+                self.assertEqual(model_choice.choose("mind", "zai/glm-5.4"), f"Couldn't switch to GLM-5.4. {reason}")
                 self.assertEqual(model_choice.current(), model_choice.DEFAULTS)
 
     def test_a_model_outside_the_catalog_is_not_accepted(self):
-        self.assertIn("목록에 없는", model_choice.choose("mind", "local/dmvm-flash"))
+        self.assertEqual(model_choice.choose("mind", "local/dmvm-flash"), "This model isn't listed right now.")
         self.assertEqual(model_choice.current(), model_choice.DEFAULTS)
 
 

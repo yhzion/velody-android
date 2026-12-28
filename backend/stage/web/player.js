@@ -122,23 +122,23 @@ export class Player {
 
   render() {
     const { index, entries, songs } = this;
-    text(this.count, `${index + 1} / ${entries.length}곡`);
+    text(this.count, `Track ${index + 1} / ${entries.length}`);
     const focused = document.activeElement?.dataset.entry;
     const rows = entries.map((track, i) => {
       const b = document.createElement('button');
       b.dataset.entry = track.key;
       b.innerHTML = '<span class="art"><img alt="" loading="lazy" draggable="false"></span><span class="credits"><strong></strong><small></small></span><span class="time"></span>';
       art(b.firstElementChild, this.covers.get(track.id) || waiting(track), track.id);
-      const title = track.title || '제목 없음';
+      const title = track.title || 'Untitled';
       text(b.querySelector('strong'), title);
       text(b.querySelector('small'), track.artist);
-      const label = i === index ? '현재 곡' : i < index ? '이전 곡' : '다음 곡';
+      const label = i === index ? 'Current track' : i < index ? 'Previous track' : 'Next track';
       b.setAttribute('aria-label', `${label} ${title} ${track.artist}`);
       if (i === index) {
         b.setAttribute('aria-current', 'true');
         this.current = b;
         b.lastElementChild.before(this.sleeve.querySelector('.meters').cloneNode(true));
-        text(b.lastElementChild, this.playing ? '재생 중' : '일시정지');
+        text(b.lastElementChild, this.playing ? 'Playing' : 'Paused');
       } else if (track.duration > 0) {
         const seconds = Math.floor(track.duration / 1000);
         text(b.lastElementChild, `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`);
@@ -201,12 +201,12 @@ export class Player {
       this.entry = state.entry;
       this.root.hidden = false;
     }
-    const title = track.title || state.title || '노래 준비 중';
+    const title = track.title || state.title || 'Preparing track';
     const release = /^\d{4}(-\d{2}){0,2}$/.test(track.released) ? track.released.replaceAll('-', '. ') : '';
     const credit = [track.artist || state.artist, release].filter(Boolean).join(' · ');
     text(this.title, title);
     text(this.artist, credit);
-    const label = `${title} · 재생목록`;
+    const label = `${title} · Playlist`;
     if (this.sleeve.getAttribute('aria-label') !== label) this.sleeve.setAttribute('aria-label', label);
     const url = cover(track.cover) || this.covers.get(track.id);
     if (fresh || url !== this.art) {
@@ -219,10 +219,10 @@ export class Player {
     if (this.playing !== state.playing || fresh) {
       this.playing = state.playing;
       this.root.classList.toggle('paused', !state.playing);
-      this.toggle.setAttribute('aria-label', state.playing ? '일시정지' : '이어듣기');
-      if (this.current) text(this.current.lastElementChild, state.playing ? '재생 중' : '일시정지');
+      this.toggle.setAttribute('aria-label', state.playing ? 'Pause' : 'Play');
+      if (this.current) text(this.current.lastElementChild, state.playing ? 'Playing' : 'Paused');
     }
-    text(this.status, !state.playing ? '일시정지' : state.repeatOne ? '한 곡 반복' : state.shuffle ? '셔플 재생' : track.radio ? '추천 곡 재생 중' : '추천 이어듣기');
+    text(this.status, !state.playing ? 'Paused' : state.repeatOne ? 'Repeat one' : state.shuffle ? 'Shuffle play' : track.radio ? 'Playing recommendations' : 'Continue with recommendations');
     for (const b of this.buttons) {
       const action = b.dataset.play;
       if ((action === 'previous' || action === 'next') && b.disabled === !!state[action]) b.disabled = !state[action];

@@ -161,7 +161,7 @@
   body.asked.asked-side #question { padding: 12px; }
   body.asked.asked-side #question button { padding: 8px 14px; font-size: 14px; }
   /* The card has more below than it shows: a fade at its lower edge and a small word say so. */
-  #question.more::after { content: '더 보기'; position: sticky; bottom: 0; display: block; margin: 6px 0 -18px; padding-bottom: 18px; text-align: center;
+  #question.more::after { content: 'Show more'; position: sticky; bottom: 0; display: block; margin: 6px 0 -18px; padding-bottom: 18px; text-align: center;
     color: color-mix(in srgb, var(--ink) 82%, transparent); font: 600 12px/1 var(--ui); letter-spacing: .02em; pointer-events: none; }
   /* Only without the app. */
   #hud { position: fixed; left: 0; right: 0; top: 0; height: 44px; z-index: 20; pointer-events: none; font: 500 13px/44px var(--ui); color: #f3f5ff; transition: color 1.4s; }
@@ -191,40 +191,40 @@
   <canvas id="solids"></canvas>
 </div>
 <div id="players"></div>
-<section id="nav" hidden aria-label="길 안내">
+<section id="nav" hidden aria-label="Navigation">
   <div class="n-map"></div>
   <p class="n-credit">© OpenStreetMap · OpenFreeMap</p>
   <div class="n-panel n-turn" role="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg><strong class="n-dist"></strong><span class="n-what"></span><span class="n-then" hidden></span></div>
-  <figure class="n-eye" hidden><img alt="카메라가 보는 길"><figcaption>카메라</figcaption></figure>
-  <button class="n-follow" hidden>내 위치</button>
-  <div class="n-panel n-trip"><strong class="n-eta"></strong><span class="n-left"></span><span class="n-to"></span><button class="n-end">안내 종료</button>
+  <figure class="n-eye" hidden><img alt="Camera view of the road ahead"><figcaption>Camera</figcaption></figure>
+  <button class="n-follow" hidden>My location</button>
+  <div class="n-panel n-trip"><strong class="n-eta"></strong><span class="n-left"></span><span class="n-to"></span><button class="n-end">End navigation</button>
     <div class="n-ways"><button class="n-mode"></button><button class="n-view" hidden></button></div></div>
 </section>
 <div id="heard"></div>
 <div id="dock"></div>
-<section id="player" hidden aria-label="노래 재생">
-  <button class="curtain" aria-label="재생목록 닫기" tabindex="-1" hidden></button>
+<section id="player" hidden aria-label="Music player">
+  <button class="curtain" aria-label="Close Playlist" tabindex="-1" hidden></button>
   <div class="deck">
     <button class="sleeve" aria-controls="playlist" aria-expanded="false" disabled>
       <span class="art"><img hidden alt="" draggable="false"></span>
       <span class="credits"><strong></strong><small></small><span class="status" role="status"><span class="meters" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="mode"></span></span></span>
       <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></svg>
     </button>
-    <section id="playlist" aria-label="재생목록" inert>
-      <header><b>재생목록</b><span></span></header>
+    <section id="playlist" aria-label="Playlist" inert>
+      <header><b>Playlist</b><span></span></header>
       <div class="songs"></div>
-      <footer><span>위아래로 밀어 다른 곡 보기</span><button hidden>현재 곡으로</button></footer>
+      <footer><span>Swipe up or down to see other tracks</span><button hidden>Go to current track</button></footer>
     </section>
   </div>
-  <div class="release" hidden><button class="art" aria-label="큰 커버 접기"><img hidden alt="" draggable="false"></button><div><b></b><small></small></div></div>
-  <div class="transport" role="group" aria-label="재생 순서와 곡 이동">
-    <button data-play="shuffle" aria-label="셔플" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 6h2q3 0 5 3m4 6q2 3 5 3h2M3 18h2C11 18 13 6 19 6h2m-3-3 3 3-3 3m0 6 3 3-3 3"/></svg></button>
-    <button data-play="previous" aria-label="이전 곡"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="3" height="16" rx="1.5"/><path d="M20 5Q20 3 18 4L7 11V13L18 20Q20 21 20 19Z"/></svg></button>
-    <button data-play="toggle" aria-label="일시정지"><svg class="pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="5" height="18" rx="2"/><rect x="14" y="3" width="5" height="18" rx="2"/></svg><svg class="play" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4Q6 1 9 3L21 11Q22 12 21 13L9 21Q6 23 6 20Z"/></svg></button>
-    <button data-play="next" aria-label="다음 곡"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="17" y="4" width="3" height="16" rx="1.5"/><path d="M4 5Q4 3 6 4L17 11V13L6 20Q4 21 4 19Z"/></svg></button>
-    <button data-play="repeat_one" aria-label="한 곡 반복" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12V9a4 4 0 0 1 4-4h11m-3-3 3 3-3 3m6 4v3a4 4 0 0 1-4 4H6m3-3-3 3 3 3m1.5-11.7 2-1v5.5"/></svg></button>
+  <div class="release" hidden><button class="art" aria-label="Collapse cover art"><img hidden alt="" draggable="false"></button><div><b></b><small></small></div></div>
+  <div class="transport" role="group" aria-label="Play order and track navigation">
+    <button data-play="shuffle" aria-label="Shuffle" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 6h2q3 0 5 3m4 6q2 3 5 3h2M3 18h2C11 18 13 6 19 6h2m-3-3 3 3-3 3m0 6 3 3-3 3"/></svg></button>
+    <button data-play="previous" aria-label="Previous track"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="3" height="16" rx="1.5"/><path d="M20 5Q20 3 18 4L7 11V13L18 20Q20 21 20 19Z"/></svg></button>
+    <button data-play="toggle" aria-label="Pause"><svg class="pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="5" height="18" rx="2"/><rect x="14" y="3" width="5" height="18" rx="2"/></svg><svg class="play" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4Q6 1 9 3L21 11Q22 12 21 13L9 21Q6 23 6 20Z"/></svg></button>
+    <button data-play="next" aria-label="Next track"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="17" y="4" width="3" height="16" rx="1.5"/><path d="M4 5Q4 3 6 4L17 11V13L6 20Q4 21 4 19Z"/></svg></button>
+    <button data-play="repeat_one" aria-label="Repeat one" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12V9a4 4 0 0 1 4-4h11m-3-3 3 3-3 3m6 4v3a4 4 0 0 1-4 4H6m3-3-3 3 3 3m1.5-11.7 2-1v5.5"/></svg></button>
   </div>
-  <button data-play="stop" class="stop" aria-label="재생 정지"><svg viewBox="0 0 16 16" aria-hidden="true"><rect width="16" height="16" rx="2.5"/></svg></button>
+  <button data-play="stop" class="stop" aria-label="Stop playback"><svg viewBox="0 0 16 16" aria-hidden="true"><rect width="16" height="16" rx="2.5"/></svg></button>
 </section>
 <div id="question" hidden><p></p><div></div></div>
 <div id="cards"></div>
@@ -233,17 +233,17 @@
 <div id="queue"></div>
 <div id="touch"></div>
 <div id="support" hidden></div>
-<button id="kept" type="button" aria-label="보관함 열기"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M3.5 4.5h17V9h-17zM5 9v10.5h14V9M9.5 13h5"/></svg><b></b></button>
+<button id="kept" type="button" aria-label="Open Archive"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M3.5 4.5h17V9h-17zM5 9v10.5h14V9M9.5 13h5"/></svg><b></b></button>
 <div id="archive" hidden></div>
 <div id="hud"><span id="clock"></span>
-  <button id="gear" aria-label="설정"><svg viewBox="0 0 24 24" width="20" height="20"><path fill="none" stroke="currentColor" stroke-width="1.6" d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm8 3.5-.1-1.3 2-1.6-2-3.4-2.4.9a8 8 0 0 0-2.2-1.3L15 2.8h-4l-.4 2.5a8 8 0 0 0-2.2 1.3L6 5.7 4 9.1l2 1.6L6 12l.1 1.3-2 1.6 2 3.4 2.4-.9a8 8 0 0 0 2.2 1.3l.4 2.5h4l.4-2.5a8 8 0 0 0 2.2-1.3l2.4.9 2-3.4-2-1.6.1-1.3Z"/></svg></button>
+  <button id="gear" aria-label="Settings"><svg viewBox="0 0 24 24" width="20" height="20"><path fill="none" stroke="currentColor" stroke-width="1.6" d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm8 3.5-.1-1.3 2-1.6-2-3.4-2.4.9a8 8 0 0 0-2.2-1.3L15 2.8h-4l-.4 2.5a8 8 0 0 0-2.2 1.3L6 5.7 4 9.1l2 1.6L6 12l.1 1.3-2 1.6 2 3.4 2.4-.9a8 8 0 0 0 2.2 1.3l.4 2.5h4l.4-2.5a8 8 0 0 0 2.2-1.3l2.4.9 2-3.4-2-1.6.1-1.3Z"/></svg></button>
 </div>
 <div id="sheet"><div class="panel">
-  <form id="ask"><input name="q" autocomplete="off" enterkeyhint="go" placeholder="무엇이든 물어보세요"></form>
+  <form id="ask"><input name="q" autocomplete="off" enterkeyhint="go" placeholder="Ask anything"></form>
   <select id="model"></select>
-  <label>배경 생성 주기<select id="postcard-minutes">
-    <option value="15">15분</option><option value="30">30분</option><option value="40" selected>40분</option>
-    <option value="60">1시간</option><option value="120">2시간</option>
+  <label>Background generation interval<select id="postcard-minutes">
+    <option value="15">15 minutes</option><option value="30">30 minutes</option><option value="40" selected>40 minutes</option>
+    <option value="60">1 hour</option><option value="120">2 hours</option>
   </select></label>
 </div></div>
 <script type="module" src="stage.js"></script>

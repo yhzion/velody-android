@@ -102,8 +102,8 @@ class StandbySettingsTest {
 
     private fun drawn() = compose.mainClock.advanceTimeBy(200)
 
-    private val cast get() = compose.onNodeWithContentDescription("화면 송출")
-    private val start get() = compose.onNodeWithText("연속 대화 시작")
+    private val cast get() = compose.onNodeWithContentDescription("Cast screen")
+    private val start get() = compose.onNodeWithText("Start continuous conversation")
     private val app get() = shadowOf(compose.activity.application)
 
     @Test
@@ -111,7 +111,7 @@ class StandbySettingsTest {
         app.grantPermissions(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
         controller.set(controller.ui.value.copy(mode = Mode.CONTINUOUS))
         show()
-        compose.onNodeWithText("중지").assertDoesNotExist()
+        compose.onNodeWithText("Stop").assertDoesNotExist()
         val tap = start.fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
         compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
         compose.runOnUiThread { tap() }
@@ -123,7 +123,7 @@ class StandbySettingsTest {
         start.assertExists()
         controller.set(controller.ui.value.copy(resident = true, mode = Mode.IDLE))
         start.assertDoesNotExist()
-        compose.onNodeWithText("중지").performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithText("Stop").performSemanticsAction(SemanticsActions.OnClick)
         compose.runOnIdle {
             assertFalse(controller.ui.value.powered)
             assertFalse(open)
@@ -173,7 +173,7 @@ class StandbySettingsTest {
             assertEquals(listOf(listOf(mic), listOf(post)), residentRequests)
             assertEquals(0, requests)
         }
-        compose.onNodeWithText("알림 설정 열기").assertExists()
+        compose.onNodeWithText("Open notification settings").assertExists()
         compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
         app.grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
@@ -202,7 +202,7 @@ class StandbySettingsTest {
     fun `the microphone action follows what was drawn not the newer controller state`() {
         controller.set(controller.ui.value.copy(resident = true, wake = WakeState.WAITING))
         showScreen()
-        val microphone = compose.onNodeWithContentDescription("마이크").assertIsOn()
+        val microphone = compose.onNodeWithContentDescription("Microphone").assertIsOn()
         val mute = microphone.fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
         compose.runOnIdle {
             controller.set(controller.ui.value.copy(wake = WakeState.OFF, mode = Mode.IDLE))
@@ -232,7 +232,7 @@ class StandbySettingsTest {
     fun `the microphone describes wake detection unlock and reconnection separately`() {
         controller.set(controller.ui.value.copy(resident = true, wake = WakeState.WAITING))
         showScreen()
-        val microphone = compose.onNodeWithContentDescription("마이크")
+        val microphone = compose.onNodeWithContentDescription("Microphone")
         fun assertDescription(text: String) {
             drawn()
             assertEquals(text, microphone.assertIsOn().fetchSemanticsNode().config[SemanticsProperties.StateDescription])
@@ -243,7 +243,7 @@ class StandbySettingsTest {
         controller.set(controller.ui.value.copy(wake = WakeState.OFF, mode = Mode.CONTINUOUS, connection = Connection.CONNECTING))
         assertDescription("Reconnecting. No voice is sent.")
         controller.set(controller.ui.value.copy(connection = Connection.ONLINE))
-        assertDescription("켜짐. 계속 듣고 있어요")
+        assertDescription("On. Listening continuously")
     }
 
     @Test
@@ -270,11 +270,11 @@ class StandbySettingsTest {
         shadowOf(compose.activity.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(false)
         show()
         start.performSemanticsAction(SemanticsActions.OnClick)
-        compose.onNodeWithText("알림 설정 열기").performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithText("Open notification settings").performSemanticsAction(SemanticsActions.OnClick)
         val notifications = app.nextStartedActivity
         assertEquals(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS, notifications.action)
         assertEquals(compose.activity.packageName, notifications.getStringExtra(AndroidSettings.EXTRA_APP_PACKAGE))
-        compose.onNodeWithText("접근성 설정 열기").performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithText("Open accessibility settings").performSemanticsAction(SemanticsActions.OnClick)
         assertEquals(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS, app.nextStartedActivity.action)
         compose.runOnIdle {
             assertEquals(0, requests)
@@ -287,7 +287,7 @@ class StandbySettingsTest {
     fun `it can be switched on once the page is ready and the settings are gone before it starts`() {
         show()
         cast.assertIsNotEnabled().assertIsOff()
-        compose.onNodeWithText("화면이 준비되면 켤 수 있어요").assertExists()
+        compose.onNodeWithText("Available when the screen is ready").assertExists()
         broadcast = Broadcast(enabled = false, watching = false)
         cast.assertIsEnabled().assertIsOff().performSemanticsAction(SemanticsActions.OnClick)
         compose.runOnIdle { assertEquals(listOf(true to false), asked) }
@@ -298,9 +298,9 @@ class StandbySettingsTest {
     fun `the switch follows the page and not the touch`() {
         broadcast = Broadcast(enabled = true, watching = false)
         show()
-        compose.onNodeWithText("발표 화면 연결을 기다리고 있어요").assertExists()
+        compose.onNodeWithText("Waiting for the presentation display to connect").assertExists()
         broadcast = Broadcast(enabled = true, watching = true)
-        compose.onNodeWithText("발표 화면에 송출하고 있어요").assertExists()
+        compose.onNodeWithText("Casting to the presentation display").assertExists()
         cast.assertIsOn().performSemanticsAction(SemanticsActions.OnClick)
         compose.runOnIdle { assertEquals("turning it off leaves the settings open", listOf(false to true), asked) }
         cast.assertIsOn()
@@ -312,7 +312,7 @@ class StandbySettingsTest {
     fun `another setting starts nothing`() {
         broadcast = Broadcast(enabled = false, watching = false)
         show()
-        compose.onNodeWithContentDescription("날짜와 시간 표시").assertIsOn().performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithContentDescription("Show date and time").assertIsOn().performSemanticsAction(SemanticsActions.OnClick)
         compose.runOnIdle {
             assertFalse(controller.ui.value.settings.showClock)
             assertTrue(open)

@@ -23,11 +23,11 @@ class CastService : Service() {
         val projection = runCatching {
             val channel = "velody_projection"
             getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(channel, "벨로디 화면 송출", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(channel, "Velody screen casting", NotificationManager.IMPORTANCE_LOW)
             )
             val notice = Notification.Builder(this, channel)
                 .setSmallIcon(R.drawable.ic_velody_notify)
-                .setContentTitle("벨로디 화면과 소리를 공유하고 있어요")
+                .setContentTitle("Sharing Velody's screen and audio")
                 .setOngoing(true).build()
             startForeground(6823, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
             val data = grant?.data ?: return@runCatching null

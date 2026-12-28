@@ -107,7 +107,7 @@ class OrbDemoActivity : ComponentActivity() {
                             hearing = held,
                             heard = if (boss) sentence(t) else Heard(),
                             music = if (withMusic) song(t) else MusicState(),
-                            update = if (withUpdate) UpdateNotice("새 버전 받는 중", (t / 20f) % 1f) else null,
+                            update = if (withUpdate) UpdateNotice("Updating", (t / 20f) % 1f) else null,
                             settings = settings,
                             needsPermission = needsPermission,
                         ),

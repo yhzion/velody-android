@@ -12,7 +12,7 @@ import { Letters, ready as lettersReady } from './letters.js';
 import { shownAt, spell as readSpelling, sungAt } from './spell.js';
 import { Lesson } from './lesson.js';
 import { Take } from './take.js';
-import { Cards } from './cards.js';
+import { Cards, el } from './cards.js';
 import { Queue } from './queue.js';
 import { Records } from './records.js';
 import { Archive } from './archive.js';
@@ -2858,7 +2858,7 @@ function place() {
   }
   refold(); // what stands on the screen takes the safe area that is left
 }
-/** Whether the card has more below than it shows: a fade and a small "더 보기" say so until he has scrolled to the end. */
+/** Whether the card has more below than it shows: a fade and a small "Show more" say so until he has scrolled to the end. */
 function showMore() {
   const box = byId('question');
   const more = question && box.scrollHeight - box.scrollTop > box.clientHeight + 2;
@@ -2963,6 +2963,11 @@ const way = new Way({ send: WATCH ? null : send });
 // Whether the big screens at a talk may show this page. Only he turns it on; it is kept while the app lives, and said again to a server
 // that has started anew.
 const airEl = byId('onair');
+if (!WATCH) {
+  const signs = el('div', 'k-signs');
+  records.sign.before(signs);
+  signs.append(records.sign, airEl);
+}
 let onAir = sessionStorage.getItem('onair') === '1';
 let bigScreen = false; // whether one is there
 let nativeControls = false; // only an app with a switch in its settings hands the page this responsibility
@@ -2986,9 +2991,12 @@ function reportStandby() {
 
 function showOnAir() {
   airEl.className = onAir ? (bigScreen ? 'on' : 'on rests') : bigScreen ? 'there' : '';
-  const label = onAir ? (bigScreen ? '송출 중' : '송출 대기') : '송출';
+  const label = airEl.lastElementChild;
   airEl.hidden = nativeControls && !onAir;
-  airEl.lastElementChild.textContent = nativeControls && onAir ? `${label} · 종료` : label;
+  label.textContent = !onAir ? 'Cast' : bigScreen ? 'Casting' : 'Waiting';
+  if (onAir && !bigScreen) label.append(nativeControls ? el('span', 'k-detail', ' to cast') : ' to cast');
+  if (nativeControls && onAir) label.append(' · Stop');
+  airEl.setAttribute('aria-label', label.textContent);
   airEl.setAttribute('aria-pressed', onAir);
   tell({ type: 'onair', on: onAir && bigScreen }); // her voice comes out of the computer then, and the app listens otherwise
   if (nativeControls) tell({ type: 'broadcast', enabled: onAir, watching: bigScreen });

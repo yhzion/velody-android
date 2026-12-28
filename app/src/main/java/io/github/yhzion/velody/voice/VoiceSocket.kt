@@ -14,7 +14,7 @@ import okio.ByteString.Companion.toByteString
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
-const val INVALID_ADDRESS_MESSAGE = "서버 주소가 올바르지 않아요"
+const val INVALID_ADDRESS_MESSAGE = "Invalid server address"
 
 object VoiceEndpoint {
     fun buildUrl(host: String, token: String): String? {

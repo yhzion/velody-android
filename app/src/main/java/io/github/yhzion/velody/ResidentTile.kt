@@ -10,7 +10,7 @@ class ResidentTile : TileService() {
         super.onStartListening()
         val tile = qsTile ?: return
         tile.icon = Icon.createWithResource(this, R.drawable.ic_velody_notify)
-        tile.label = "벨로디 중지"
+        tile.label = "Stop Velody"
         tile.state = if (VelodyRuntime.instance?.ui?.value?.resident == true) Tile.STATE_ACTIVE else Tile.STATE_UNAVAILABLE
         tile.updateTile()
     }

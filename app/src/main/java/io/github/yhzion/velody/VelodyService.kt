@@ -269,31 +269,31 @@ class VelodyService : Service() {
         private fun notification(context: Context, id: String, listening: Boolean, navigating: Boolean,
                                  playing: Boolean, resident: Boolean, ticket: Long = -1, ui: UiState? = null): Notification {
             val manager = context.getSystemService(NotificationManager::class.java)
-            val channel = NotificationChannel(CHANNEL_ID, "벨로디 듣기", NotificationManager.IMPORTANCE_LOW)
-            channel.description = "벨로디와 대화하거나 노래를 듣는 동안 표시됩니다."
+            val channel = NotificationChannel(CHANNEL_ID, "Velody listening", NotificationManager.IMPORTANCE_LOW)
+            channel.description = "Shown while you talk to Velody or listen to music."
             manager.createNotificationChannel(channel)
             val open = PendingIntent.getActivity(context, 0,
                 Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
             val stop = PendingIntent.getBroadcast(context, 1,
                 Intent(context, StopReceiver::class.java).setIdentifier(id), PendingIntent.FLAG_IMMUTABLE)
             val stopAction = Notification.Action.Builder(
-                Icon.createWithResource(context, R.drawable.ic_velody_notify), "중지", stop,
+                Icon.createWithResource(context, R.drawable.ic_velody_notify), "Stop", stop,
             ).build()
             val title = when {
                 ui?.wake == WakeState.WAITING -> "Wake word · on this phone only"
                 ui?.wake == WakeState.UNLOCKING -> "Waiting for unlock · no voice sent"
                 ui?.wake == WakeState.TALKING -> "Conversation active · voice may be sent"
                 resident && ui?.mode == Mode.CONTINUOUS && ui.connection != Connection.ONLINE -> "Reconnecting · no voice sent"
-                navigating -> "벨로디가 길을 안내하고 있어요"
-                listening -> "벨로디와 대화 중이에요"
-                playing -> "벨로디가 노래를 들려주고 있어요"
-                else -> "벨로디 실행 중 · 마이크 꺼짐"
+                navigating -> "Velody is navigating"
+                listening -> "Talking with Velody"
+                playing -> "Velody is playing music"
+                else -> "Velody is on · microphone off"
             }
             val detail = when {
-                resident -> "중지하면 벨로디의 모든 기능이 꺼집니다."
-                navigating -> "앱을 열면 지도가 보여요"
-                listening -> "앱에서 마이크를 켜거나 음소거할 수 있어요"
-                else -> "앱 화면을 누르고 있으면 말할 수 있어요"
+                resident -> "Stop turns off all Velody features."
+                navigating -> "Open the app to see the map"
+                listening -> "Turn on or mute the microphone in the app"
+                else -> "Touch and hold the screen in the app to talk"
             }
             return Notification.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_velody_notify)

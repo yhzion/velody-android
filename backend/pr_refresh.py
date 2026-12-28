@@ -9,14 +9,25 @@ go on top; what it has added to ``guards/incidents`` goes to the end there, unde
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
 import tempfile
 from datetime import date
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
+# Script and package callers must load the coordinator's guard, never one from the PR or the working directory.
+ROOT = Path(__file__).resolve().parents[1]
+_spec = spec_from_file_location("updates", ROOT / "guards/updates.py")
+if _spec is None or _spec.loader is None:
+    raise ImportError("Cannot load the coordinator's release note guard")
+updates = module_from_spec(_spec)
+_spec.loader.exec_module(updates)
+
 LOG = "CHANGELOG.md"
+NOTES = "guards/updates.ko.json"
 VERSIONED = {"gradle.properties": ("VELODY_VERSION_NAME", "VELODY_VERSION_CODE"), "backend/protocol.py": ("SERVER_VERSION",)}
 _HUNK = re.compile(r"^<<<<<<< [^\n]*\n(.*?)^(?:\|\|\|\|\|\|\| [^\n]*\n.*?^)?=======\n(.*?)^>>>>>>> [^\n]*\n", re.M | re.S)
 _SECTION = re.compile(r"^(?=## \[)", re.M)
@@ -37,13 +48,17 @@ def _git(where, *args: str, check: bool = True) -> str:
 
 def _main_side(text: str, keys: tuple[str, ...]) -> str:
     """``text`` with main's side of every conflict, provided that nothing but version lines stands in them."""
+
     def take(hunk: re.Match) -> str:
         for line in (hunk[1] + hunk[2]).splitlines():
-            if line.strip() and not line.startswith(keys):
+            if line.strip() and not re.fullmatch(rf'(?:{"|".join(keys)})[ \t]*=[ \t]*(?:"[\d.]+"|[\d.]+)', line):
                 raise Unfit(f"more than the version collides: {line.strip()[:80]}")
         return hunk[2]
 
-    return _HUNK.sub(take, text)
+    resolved = _HUNK.sub(take, text)
+    if re.search(r"^(?:<{7}|>{7}|={7})", resolved, re.M):
+        raise Unfit("unresolved conflict in a version file")
+    return resolved
 
 
 def _sections(text: str) -> dict[str, str]:
@@ -85,54 +100,116 @@ def ledger(base: str, ours: str, main: str, merged: str | None, was: str, versio
     return merged
 
 
-def _next(main_properties: str) -> tuple[str, int]:
-    name = re.search(r"^VELODY_VERSION_NAME=(\d+)\.(\d+)\.(\d+)", main_properties, re.M)
-    code = re.search(r"^VELODY_VERSION_CODE=(\d+)", main_properties, re.M)
-    if not name or not code:
-        raise Unfit("main has no version")
-    return f"{name[1]}.{name[2]}.{int(name[3]) + 1}", int(code[1]) + 1
+def _version(properties: str) -> str:
+    names = re.findall(r"^VELODY_VERSION_NAME=(.*)$", properties, re.M)
+    if len(names) != 1 or not re.fullmatch(r"\d+\.\d+\.\d+", names[0]):
+        raise Unfit("expected one version in gradle.properties")
+    return names[0]
 
 
-def _resolve(tree: Path, branch_head: str, day: str) -> str:
+def _next(main_properties: str) -> tuple[str, str, int]:
+    current = _version(main_properties)
+    prefix, patch = current.rsplit(".", 1)
+    codes = re.findall(r"^VELODY_VERSION_CODE=(.*)$", main_properties, re.M)
+    if len(codes) != 1 or not codes[0].isdecimal():
+        raise Unfit("expected one version code on main")
+    return current, f"{prefix}.{int(patch) + 1}", int(codes[0]) + 1
+
+
+def _release(tree: Path, at: str, version: str) -> tuple[str, dict[str, str]]:
+    """Check the committed pair before renumbering or combining entries can hide bad input."""
+    try:
+        log = _git(tree, "show", f"{at}:{LOG}")
+        first = re.search(r"^## \[(\d[^\]\n]*)\]", log, re.M)
+        if not first or first[1] != version:
+            raise Unfit(f"expected {version} first in {LOG}")
+        notes, translated = updates.bind(log, _git(tree, "show", f"{at}:{NOTES}"))
+        updates.section(log, version)
+        updates.section(translated, version)
+        return log, notes
+    except (ValueError, RecursionError) as why:
+        raise Unfit(f"{at}: {LOG} and {NOTES}: {why}") from why
+
+
+def _check(tree: Path, main: str, head: str) -> None:
+    """Having main as a parent is not evidence that this PR still has the next release."""
+    _, version, code = _next(_git(tree, "show", f"{main}:gradle.properties"))
+    properties = _git(tree, "show", f"{head}:gradle.properties")
+    if (
+        re.findall(r"^VELODY_VERSION_NAME=(.*)$", properties, re.M) != [version]
+        or re.findall(r"^VELODY_VERSION_CODE=(.*)$", properties, re.M) != [str(code)]
+        or re.findall(r"^SERVER_VERSION[ \t]*=.*$", _git(tree, "show", f"{head}:backend/protocol.py"), re.M) != [f'SERVER_VERSION = "{version}"']
+    ):
+        raise Unfit(f"expected {version} (code {code}) in gradle.properties and backend/protocol.py")
+    _release(tree, head, version)
+
+
+def _resolve(tree: Path, branch_head: str, main_head: str, day: str) -> str:
     colliding = set(_git(tree, "diff", "--name-only", "--diff-filter=U").split())
-    base = _git(tree, "merge-base", branch_head, "origin/main").strip()
-    ledgers = _git(tree, "diff", "--name-only", "--diff-filter=AM", base, branch_head, "--", INCIDENTS).split()
-    if other := colliding - {LOG, *VERSIONED, *ledgers}:
+    base = _git(tree, "merge-base", branch_head, main_head).strip()
+    ledgers = [name for name in _git(tree, "diff", "--name-only", "--diff-filter=AM", base, branch_head, "--", INCIDENTS).split() if name.endswith(".toml")]
+    if other := colliding - {LOG, NOTES, *VERSIONED, *ledgers}:
         raise Unfit("code collides: " + ", ".join(sorted(other)))
-    version, code = _next(_git(tree, "show", "origin/main:gradle.properties"))
-    lines = {"VELODY_VERSION_NAME": f"VELODY_VERSION_NAME={version}", "VELODY_VERSION_CODE": f"VELODY_VERSION_CODE={code}",
-             "SERVER_VERSION": f'SERVER_VERSION = "{version}"'}
+    current, version, code = _next(_git(tree, "show", f"{main_head}:gradle.properties"))
+    lines = {"VELODY_VERSION_NAME": f"VELODY_VERSION_NAME={version}", "VELODY_VERSION_CODE": f"VELODY_VERSION_CODE={code}", "SERVER_VERSION": f'SERVER_VERSION = "{version}"'}
     for name, keys in VERSIONED.items():
         path = tree / name
-        text = _main_side(path.read_text(encoding="utf-8"), keys)
+        original = path.read_text(encoding="utf-8")
+        if name in colliding and not _HUNK.search(original):
+            raise Unfit(f"not a version-only conflict: {name}")
+        text = _main_side(original, keys)
         for key in keys:
-            text = re.sub(rf"^{key}\b.*$", lines[key], text, flags=re.M)
+            text = re.sub(rf'^{key}[ \t]*=[ \t]*(?:"[\d.]+"|[\d.]+)$', lines[key], text, flags=re.M)
         path.write_text(text, encoding="utf-8")
-    was = re.search(r"^VELODY_VERSION_NAME=(\S+)", _git(tree, "show", f"{branch_head}:gradle.properties"), re.M)
+    was = _version(_git(tree, "show", f"{branch_head}:gradle.properties"))
     for name in ledgers:
-        then, ours, main = (_git(tree, "show", f"{at}:{name}", check=False) for at in (base, branch_head, "origin/main"))
-        text = ledger(then, ours, main, None if name in colliding else (tree / name).read_text(encoding="utf-8"), was[1] if was else "", version)
+        then, ours, main = (_git(tree, "show", f"{at}:{name}", check=False) for at in (base, branch_head, main_head))
+        text = ledger(then, ours, main, None if name in colliding else (tree / name).read_text(encoding="utf-8"), was, version)
         (tree / name).write_text(text, encoding="utf-8")
-    log = change_log(_git(tree, "show", f"{base}:{LOG}"), _git(tree, "show", f"{branch_head}:{LOG}"), _git(tree, "show", f"origin/main:{LOG}"), version, day)
+    base_log, before = _release(tree, base, _version(_git(tree, "show", f"{base}:gradle.properties")))
+    branch_log, ours = _release(tree, branch_head, was)
+    main_log, main = _release(tree, main_head, current)
+    if any(key in main and key not in before for key in ours):
+        raise Unfit("the same update was added on both branches")
+    log = change_log(base_log, branch_log, main_log, version, day)
     (tree / LOG).write_text(log, encoding="utf-8")
+    if NOTES in colliding:
+        if any(ours.get(key) != value or main.get(key) != value for key, value in before.items()):
+            raise Unfit("Korean update text conflicts")
+        (tree / NOTES).write_text(json.dumps(main | ours, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        _git(tree, "add", NOTES)
     _git(tree, "add", LOG, *VERSIONED, *ledgers)
     return version
 
 
-def refresh(checkout, branch: str, day: str | None = None) -> str | None:
+def refresh(checkout, branch: str, day: str | None = None, *, expected_head: str | None = None) -> str | None:
     """Merges main into ``branch`` on the remote, in a worktree of its own that is thrown away; returns the commit that is its head now,
-    or None when main is in it already. ``Unfit`` when more collides: then nothing has changed."""
-    _git(checkout, "fetch", "-q", "origin", "main", branch)
-    if _git(checkout, "merge-base", f"origin/{branch}", "origin/main") == _git(checkout, "rev-parse", "origin/main"):
+    or None when main is in it already. ``Unfit`` on a changed head, stale version or code conflict; nothing is pushed."""
+
+    def tips() -> list[str]:
+        _git(checkout, "fetch", "-q", "origin", "main", branch)
+        return _git(checkout, "rev-parse", "origin/main", f"origin/{branch}").split()
+
+    main, head = tips()
+    if expected_head is not None and head != expected_head:
+        raise Unfit("the pull request head changed")
+    if _git(checkout, "merge-base", head, main).strip() == main:
+        _check(checkout, main, head)
+        if tips() != [main, head]:
+            raise Unfit("main or the pull request changed during refresh")
         return None
     with tempfile.TemporaryDirectory(prefix="velody-refresh-") as folder:
         tree = Path(folder) / "tree"
-        _git(checkout, "worktree", "add", "-q", "--detach", str(tree), f"origin/{branch}")
+        _git(checkout, "worktree", "add", "-q", "--detach", str(tree), head)
         try:
-            head = _git(tree, "rev-parse", "HEAD").strip()
-            _git(tree, "merge", "--no-commit", "--no-ff", "origin/main", check=False)
-            version = _resolve(tree, head, day or date.today().isoformat())
+            _git(tree, "-c", "rerere.enabled=false", "merge", "--no-commit", "--no-ff", main, check=False)
+            if _git(tree, "rev-parse", "--verify", "MERGE_HEAD").strip() != main:
+                raise Unfit("main was not merged")
+            version = _resolve(tree, head, main, day or date.today().isoformat())
             _git(tree, "commit", "-q", "-m", f"Merge main: Velody {version}")
+            _check(tree, main, "HEAD")
+            if tips() != [main, head]:
+                raise Unfit("main or the pull request changed during refresh")
             _git(tree, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
             return _git(tree, "rev-parse", "HEAD").strip()
         finally:
@@ -140,10 +217,10 @@ def refresh(checkout, branch: str, day: str | None = None) -> str | None:
 
 
 if __name__ == "__main__":
-    here, failed = Path(__file__).resolve().parents[1], False
+    failed = False
     for branch in sys.argv[1:]:
         try:
-            print(f"{branch}: {refresh(here, branch) or 'has main already'}", flush=True)
+            print(f"{branch}: {refresh(ROOT, branch) or 'has main already'}", flush=True)
         except Unfit as why:
             failed = True
             print(f"{branch}: LEFT, {why}", flush=True)

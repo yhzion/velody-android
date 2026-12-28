@@ -1,38 +1,38 @@
-**추천안: 1번 Her를 바탕으로 3번·4번의 변신 순간을 더합니다.**
+**Recommendation: Start with concept 1, Her, and add the transformations from concepts 3 and 4.**
 
-평가 기준은 각 컨셉의 장면 캡처와 구현 메모를 컨트롤러가 검토한 주관 점수입니다. 점수가 높다고 자동으로 선택되는 것이 아니라, 보스가 말한 조건에 얼마나 맞는지가 기준입니다.
+The scores reflect the controller's subjective assessment of the screenshots and implementation notes for each concept. A high score doesn't automatically win. What matters is how well the concept meets the Boss's requirements.
 
-### 기본형: 1번 Her (목소리의 결)
+### Base design: Concept 1, Her (The Texture of Voice)
 
-보스가 말한 조건을 가장 많이 충족합니다.
+This concept meets the most requirements the Boss set out.
 
-- **마법 구슬**: 실로 짠 구슬 하나가 화면의 전부입니다. 구석에는 톱니바퀴만 있습니다.
-- **두 목소리의 구분**: 보스의 목소리는 청록 실, 벨로디의 목소리는 호밍 실로 색이 바뀌고 실이 소리에 맞춰 출렁입니다.
-- **운전 중 가독성**: 크림색 카드에 큰 숫자와 굵은 제목을 씁니다. 어두운 배경이라 한눈에 읽힙니다.
-- **설명을 돕는 자아**: 오브가 작은 얼굴로 카드 옆에 떠 있다가 실이 펜이 되어 차트 선을 직접 그립니다.
-- **음악**: 가사가 화면 가득 크게 뜨고 다음 줄을 미리 보여 줍니다.
-- **구현 비용**: 중간입니다. 실 72가닥을 베지어 곡선으로 그리고 블러는 축소 화면 한 장에만 걸므로 셰이더 없이도 가능합니다.
+- **Magic orb**: A single orb woven from threads fills the screen. The only other element is a gear icon in the corner.
+- **Distinguishing the two voices**: The orb switches between teal threads for the Boss's voice and Homing threads for Velody's. The threads ripple with the sound.
+- **Readability while driving**: Cream-colored cards with large numbers and bold headings stand out against the dark background, making them easy to read at a glance.
+- **A persona that helps explain things**: The orb takes on a little face and floats beside the card. Its threads then form a pen that draws the line on the chart.
+- **Music**: Lyrics appear in large type across the screen, with a preview of the next line.
+- **Implementation cost**: Moderate. Drawing 72 threads as Bézier curves and applying blur to just one downscaled image makes this possible without shaders.
 
-Her의 약점은 형태가 늘 구슬이라는 점입니다. 보스가 말한 "자유자재로 자기 형태를 변경하는 자아"가 부족합니다.
+Her's weakness is that the orb always stays round. It falls short of what the Boss described as "a persona that can change shape at will."
 
-### 더할 것
+### What to add
 
-- **3번 Morph의 자아**: 장면이 바뀔 때 실 구슬이 몇 초 동안 다른 실루엣으로 다시 짜졌다가 구슬로 돌아옵니다. 크리스마스에는 산타 모자를 쓴 눈사람, 음악 재생 때는 헤드폰, 비 오는 날에는 우산, 조사 중에는 돋보기입니다. 표정도 상태별로 둡니다. 듣기 때는 눈을 크게, 생각할 때는 눈을 동그랗게, 실수했을 때는 민망한 표정입니다.
-- **4번 Swarm의 군집 순간**: 강조할 때는 실이 잠깐 입자로 흩어졌다가 다시 모입니다. 폭풍이 시작되거나 축하 문구를 보일 때 씁니다.
-- **5번 Ink의 질감**: 카드 테두리와 작은 아이콘에 손그림 질감을 살짝 얹을 수 있습니다. 선택 사항입니다.
+- **The persona from concept 3, Morph**: When the scene changes, the threads weave themselves into a different silhouette for a few seconds, then return to the orb. At Christmas, it's a snowman in a Santa hat; during music playback, headphones; on a rainy day, an umbrella; and while researching, a magnifying glass. Give each state its own expression, too: wide eyes when listening, round eyes when thinking, and a sheepish look after a mistake.
+- **The swarm effect from concept 4, Swarm**: For emphasis, the threads briefly scatter into particles and then regroup. Use this when a storm starts or a congratulatory message appears.
+- **The texture from concept 5, Ink**: Card borders and small icons can have a subtle hand-drawn texture. This is optional.
 
-### 다른 선택지
+### Alternatives
 
-| 원하는 방향 | 고를 컨셉 |
+| Desired direction | Concept to choose |
 |---|---|
-| 캐릭터 중심, 더 귀엽게 | 3번 Morph 또는 5번 Ink |
-| 더 미니멀하고 세련되게 | 2번 Living Glass |
-| 기술적인 임팩트, 가장 화려하게 | 4번 Nebula Swarm |
+| More character-focused and cuter | Concept 3, Morph, or concept 5, Ink |
+| More minimalist and refined | Concept 2, Living Glass |
+| The most visually spectacular showcase of the technology | Concept 4, Nebula Swarm |
 
-### 구현 순서
+### Implementation order
 
-1. 실 구슬과 두 목소리 색, 작은 얼굴과 상태별 표정.
-2. 변신 실루엣(눈사람, 헤드폰, 우산, 돋보기)과 차트를 그리는 순간.
-3. 입자로 흩어졌다 모이는 순간.
+1. The woven orb, the colors for the two voices, the little face, and the expressions for each state.
+2. The shapes the orb takes on (snowman, headphones, umbrella, magnifying glass) and the chart-drawing sequence.
+3. The sequence in which particles scatter and regroup.
 
-1번은 지금 앱의 오브를 바로 갱신하는 작업이고, 2번과 3번은 대화로 계속 다듬을 수 있습니다.
+Step 1 directly updates the orb in the current app. We can keep refining steps 2 and 3 through conversation.

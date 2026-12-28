@@ -4263,6 +4263,34 @@ class DecisionTest(ActionsCase):
         self.assertEqual(devloop.decisions, [])
         self.assertIn("이미 정리된 변경", a.roles.minds[-1], "and he is told so")
 
+    def test_an_old_button_does_not_decide_the_next_revision_of_the_same_task(self):
+        for button, decision in ((actions.APPLY, "approve"), (actions.SEND_BACK, "reject")):
+            for changed in (True, False):
+                with self.subTest(button=button, changed=changed):
+                    devloop = FakeDevLoop()
+                    devloop.task.approval_head = "a" * 40
+                    a, session = self.announced(devloop)
+
+                    def refused():
+                        return any("달라져서" in text for text in a.roles.minds)
+
+                    async def flow():
+                        await a.announce_dev("fold", devloop.task)
+                        if changed:
+                            devloop.task.approval_head = "b" * 40
+                        await self.press(session, button["answer"], settle=0)
+                        loop = asyncio.get_running_loop()
+                        deadline = loop.time() + 2
+                        while not devloop.decisions and not refused() and loop.time() < deadline:
+                            await settled(0)
+
+                    run(flow())
+                    if changed:
+                        self.assertTrue(refused(), "he is told the change differs from the one he was asked about")
+                        self.assertEqual(devloop.decisions, [])
+                    else:
+                        self.assertEqual(devloop.decisions, [(decision, "t1")])
+
     def test_what_is_decided_while_it_waits_in_line_is_not_asked(self):
         a = self.make(devloop=FakeDevLoop())
         session, done = self.phone(a), []
@@ -4608,7 +4636,7 @@ class QuietNightTest(ActionsCase):
         [card] = self.cards(a)
         self.assertEqual((card["id"], [b["do"] for b in card["buttons"]]), ("dev-inbox", ["dev_ask"]))
         self.assertIn("아직 적용하지 못했어요: 막혔다", card["text"])
-        self.assertEqual((a.change_pills()[0]["t"], "t1" in a.state.get("dev_kept", {})), ("결정해야 할 것 1건", False))
+        self.assertEqual((a.change_pills()[0]["t"], "t1" in a.state.get("dev_kept", {})), ("Decisions: 1", False))
 
     def test_a_card_by_night_stays_until_he_puts_it_away(self):
         with mock.patch.object(sys, "path", [*sys.path, str(Path(actions.__file__).parent / "stage")]):

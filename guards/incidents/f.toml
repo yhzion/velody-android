@@ -230,8 +230,8 @@ kind = "layout"
 guards = ["test:test_stage_start.StartTest.test_standby_keeps_active_controls_reachable_without_starting_a_broadcast"]
 [incident.replant]
 file = "backend/stage/web/cards.css"
-old = '''#sign { left: 6px; }'''
-new = '''#sign { left: 66px; top: 0; }'''
+old = '''.k-signs { position: absolute; left: 6px; right: 54px; top: 44px;'''
+new = '''.k-signs { position: absolute; left: 66px; right: 54px; top: 0;'''
 
 [[incident]]
 fixed = "1.2.1"

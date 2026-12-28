@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">벨로디 (시험)</string>
+    <string name="app_name">Velody (Debug)</string>
     <string name="trial_explanation">Choose a layout to open, filter, scroll and select Grid.</string>
     <string name="trial_collection">Collection</string>
     <string name="trial_grid_label">Grid</string>

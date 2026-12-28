@@ -233,7 +233,7 @@ class VoiceController(
                 } else syncService()
             } },
             onFailure = { message -> current(id) {
-                if (!message.isNullOrBlank()) _ui.update { it.copy(error = "음성 서버 연결 오류: $message") }
+                if (!message.isNullOrBlank()) _ui.update { it.copy(error = "Voice server connection error: $message") }
             } },
         ),
     )
@@ -459,7 +459,7 @@ class VoiceController(
             }
             _ui.update {
                 if (!it.models.loading) it
-                else it.copy(models = it.models.copy(pending = 0, error = "지금은 서버가 대답하지 않아요"))
+                else it.copy(models = it.models.copy(pending = 0, error = "The server isn't responding right now"))
             }
         }
     }
@@ -635,7 +635,7 @@ class VoiceController(
     override fun startResident() {
         if (!powered || _ui.value.resident) return
         if (!hasMicPermission() || !VelodyService.notificationsAllowed(appContext)) {
-            _ui.update { it.copy(error = "마이크와 알림을 허용한 뒤 다시 시작해 주세요.") }
+            _ui.update { it.copy(error = "Allow the microphone and notifications before starting.") }
             return
         }
         _ui.update { it.copy(resident = true, error = null) }
@@ -838,7 +838,7 @@ class VoiceController(
         val id = generation
         updateJob = scope.launch(Dispatchers.IO) {
             val outcome = if (!UpdateLock.tryAcquire()) {
-                "이미 새 버전을 받고 있어요"
+                "Already updating"
             } else {
                 try {
                     downloadAndInstall(id) ?: return@launch
@@ -846,7 +846,7 @@ class VoiceController(
                     throw e
                 } catch (e: Exception) {
                     Log.w(TAG, "update failed", e)
-                    "업데이트하지 못했어요"
+                    "Update failed"
                 } finally {
                     UpdateLock.release()
                 }
@@ -861,26 +861,26 @@ class VoiceController(
     /** Fetches the release manifest, verifies the APK, opens the installer. Returns how it ended. */
     private suspend fun downloadAndInstall(id: String): String? {
         fun show(text: String, progress: Float) = current(id) { _ui.update { it.copy(update = UpdateNotice(text, progress)) } }
-        show("새 버전 확인 중", 0f)
+        show("Checking", 0f)
         val info = AppUpdater.fetchLatest()
         if (!synchronized(this) { powered && id == generation }) return null
         if (info == null || !AppUpdater.hasUpdate(info, AppUpdater.versionCode(appContext))) {
-            return "이미 최신 버전이에요"
+            return "Up to date"
         }
         var shown = -1L
         val file = AppUpdater.download(appContext, info) { read, total ->
             val percent = if (total > 0) read * 100 / total else 0
             if (percent != shown) {
                 shown = percent
-                show("새 버전 받는 중", percent / 100f)
+                show("Updating", percent / 100f)
             }
         }
         if (!AppUpdater.canInstall(appContext)) {
             current(id) { AppUpdater.openInstallSettings(appContext) }
-            return "설치 권한을 켜 주세요"
+            return "Allow installs"
         }
         current(id) { AppUpdater.install(appContext, file) }
-        return "설치 화면을 열었어요"
+        return "Installer opened"
     }
 
     // ---- Location ----

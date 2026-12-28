@@ -10,32 +10,72 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Only a newer run of the same PR supersedes a run. Every main push gets its own checks.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_BUILD_JOBS: 6
   VELODY_TESTS_AT_ONCE: 6
+  CI_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
 
 jobs:
   guards:
     runs-on: [self-hosted, linux, x64, velody]
     timeout-minutes: 10
+    outputs:
+      general: ${{ steps.general.outcome }}
+      selection: ${{ steps.scope.outputs.selection }}
+      prove: ${{ steps.scope.outputs.prove }}
+      app: ${{ steps.scope.outputs.app }}
     steps:
       - name: Checkout
+        id: checkout
         uses: actions/checkout@v4
         with:
           fetch-tags: true
           fetch-depth: 0
 
       - name: What can be seen without running her (guards/README.md)
-        run: python3 guards/run.py
+        id: general
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 guards/run.py 2>&1 | tee "$RUNNER_TEMP/guards.log"
+
+      - name: Select replants against the event base
+        id: scope
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        run: python3 guards/ci_scope.py plan > "$RUNNER_TEMP/scope.json"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guard-scope-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/guards.log
+            ${{ runner.temp }}/scope.json
 
   test:
     runs-on: [self-hosted, linux, x64, velody]
     timeout-minutes: 30
+    outputs:
+      native: ${{ steps.native.outcome }}
+      backend: ${{ steps.backend.outcome }}
+      syntax: ${{ steps.syntax.outcome }}
+      checker: ${{ steps.checker.outcome }}
+      examples: ${{ steps.examples.outcome }}
+      android: ${{ steps.android.outcome }}
+      fields: ${{ steps.fields.outcome }}
+      compat: ${{ steps.compat.outcome }}
+      tag: ${{ steps.compat.outputs.tag }}
+      revision: ${{ steps.compat.outputs.revision }}
+      release: ${{ steps.compat.outputs.baseline == 'release' && steps.compat.outcome || 'skipped' }}
+      fixture: ${{ steps.compat.outputs.baseline == 'fixture' && steps.compat.outcome || 'skipped' }}
     steps:
       - name: Checkout
+        id: checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0  # tools/native/same.py reads the Python a port replaces from the history, by revision
@@ -47,9 +87,11 @@ jobs:
           java-version: "17"
 
       - name: Add Cargo to PATH
+        id: cargo
         run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Rust module of the backend
+        id: native
         timeout-minutes: 15
         shell: bash
         run: |
@@ -64,6 +106,7 @@ jobs:
           tools/native/build.sh
 
       - name: Backend unit tests
+        id: backend
         shell: bash
         run: |
           set -euo pipefail
@@ -72,6 +115,7 @@ jobs:
           python3 tests/run.py
 
       - name: Web and tool scripts, syntax
+        id: syntax
         shell: bash
         run: |
           set -euo pipefail
@@ -82,6 +126,9 @@ jobs:
           bash -n tools/stage/install.sh
 
       - name: Contracts, the checker in Rust
+        id: checker
+        # A Python example can already have failed in the backend tests. Keep both decisions.
+        if: ${{ !cancelled() && steps.cargo.outcome == 'success' }}
         timeout-minutes: 15
         shell: bash
         run: |
@@ -91,17 +138,57 @@ jobs:
           cargo clippy --locked -- -D warnings
           cargo test --locked
           rm -rf target
-          cargo run --locked --quiet -- examples > /tmp/examples-rust.txt
-          python3 ../../contracts/check.py examples > /tmp/examples-python.txt
-          diff /tmp/examples-python.txt /tmp/examples-rust.txt
+
+      - name: Compare the Rust and Python decisions on the same examples
+        id: examples
+        if: ${{ !cancelled() && steps.checker.outcome == 'success' }}
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd backend/contracts/checker
+          out="$RUNNER_TEMP/contracts"
+          mkdir -p "$out"
+          rust=0 python=0 comparison=0
+          cargo run --locked --quiet -- examples > "$out/examples-rust.txt" || rust=$?
+          python3 ../../contracts/check.py examples > "$out/examples-python.txt" || python=$?
+          diff "$out/examples-python.txt" "$out/examples-rust.txt" | tee "$out/examples.diff" || comparison=$?
+          printf 'Rust=%s\nPython=%s\ndiff=%s\n' "$rust" "$python" "$comparison" | tee "$out/examples-exits.txt"
+          [[ $rust == 0 && $python == 0 && $comparison == 0 && -s "$out/examples-python.txt" ]]
 
       - name: Android unit tests, Lint and debug build
+        id: android
         shell: bash
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon --console=plain
 
-  # Every past failure is put back and has to be stopped again: only where the guards themselves have changed, and on request.
+      - name: Generate the contract field lists
+        id: fields
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/contracts"
+          python3 guards/ci_scope.py fields > "$RUNNER_TEMP/contracts/fields.md"
+
+      - name: Contract compatibility with the previous release
+        id: compat
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/contracts"
+          python3 guards/ci_scope.py compat 2>&1 | tee "$RUNNER_TEMP/contracts/compat.txt"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: contracts-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/contracts/
+          if-no-files-found: error
+
   prove:
     needs: guards
+    if: needs.guards.outputs.prove == 'true'
+    outputs:
+      replay: ${{ steps.replay.outcome }}
     runs-on: [self-hosted, linux, x64, velody]
     timeout-minutes: 30
     steps:
@@ -113,15 +200,99 @@ jobs:
       - name: Add Cargo to PATH
         run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
-      - name: Put the past failures back
+      - name: Build for non-app replants
+        run: tools/native/build.sh
+
+      - name: Replant incidents with non-app guards
+        id: replay
         shell: bash
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && git cat-file -e "$BASE^{commit}" 2>/dev/null && git diff --quiet "$BASE" HEAD -- guards backend/tests ruff.toml pyrightconfig.json; then
-            echo "No guard has changed."
-            exit 0
-          fi
-          tools/native/build.sh
-          python3 guards/prove.py
+          python3 guards/prove.py 2>&1 | tee "$RUNNER_TEMP/prove.log"
+          python3 guards/ci_scope.py require prove "$RUNNER_TEMP/prove.log"
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.replay.outcome != 'skipped'
+        with:
+          name: prove-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/prove.log
+          if-no-files-found: error
+
+  prove_app:
+    # A failing Gradle run proves nothing unless the unchanged app passed first.
+    needs: [guards, test]
+    if: needs.guards.outputs.app == 'true' && needs.test.outputs.android == 'success'
+    outputs:
+      replay: ${{ steps.replay.outcome }}
+    runs-on: [self-hosted, linux, x64, velody]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Replant incidents guarded only by Android tests or lint
+        id: replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 guards/prove.py --app 2>&1 | tee "$RUNNER_TEMP/prove-app.log"
+          python3 guards/ci_scope.py require app "$RUNNER_TEMP/prove-app.log"
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.replay.outcome != 'skipped'
+        with:
+          name: prove-app-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/prove-app.log
+          if-no-files-found: error
+
+  evidence:
+    needs: [guards, test, prove, prove_app]
+    if: always()
+    runs-on: [self-hosted, linux, x64, velody]
+    timeout-minutes: 5
+    steps:
+      - name: Record the scope decision and actual results, including omissions
+        shell: bash
+        env:
+          JOBS: ${{ toJSON(needs) }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          jq -n --argjson jobs "$JOBS" '{event: env.GITHUB_EVENT_NAME, base: env.CI_BASE, head: env.GITHUB_SHA,
+            pr_head: env.PR_HEAD, run: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT, jobs: $jobs}' > "$RUNNER_TEMP/results.json"
+          jq -r '
+            .jobs as $j | $j.guards.outputs as $g | $j.test.outputs as $t |
+            "### CI: \(.event) at `\(.head)`",
+            "Base: `\(if .base == "" then "none" else .base end)` (\($g.selection)); general guards: **\($g.general)**; tests: **\($j.test.result)**",
+            "- Native: **\($t.native)**; backend: **\($t.backend)**; syntax: **\($t.syntax)**; contract checker: **\($t.checker)**",
+            "- Non-app proof (selected: \($g.prove)): **\($j.prove.result)**",
+            "- Android tests, lint and build: **\($t.android)**; app proof (selected: \($g.app)): **\($j.prove_app.result)**",
+            "- Examples: **\($t.examples)**; fields: **\($t.fields)**",
+            "- Compatibility check: **\($t.compat)**; release \($t.tag) `\($t.revision)`: **\($t.release)**; fixture: **\($t.fixture)**"
+          ' "$RUNNER_TEMP/results.json" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-results-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/results.json
+          if-no-files-found: error
+
+      - name: Require the general checks and every selected proof
+        shell: bash
+        run: |
+          jq -e '
+            def proof($selected; $job):
+              ($selected == "true" and $job.result == "success" and $job.outputs.replay == "success") or
+              ($selected == "false" and $job.result == "skipped");
+            .jobs as $j | $j.guards.outputs as $g | $j.test.outputs as $t |
+            $j.guards.result == "success" and $g.general == "success" and
+            $t.native == "success" and $t.backend == "success" and $t.syntax == "success" and $t.checker == "success" and
+            $j.test.result == "success" and $t.android == "success" and $t.examples == "success" and $t.fields == "success" and
+            $t.compat == "success" and ($t.tag | length) > 0 and ($t.revision | length) > 0 and
+            (($t.release == "success" and $t.fixture == "skipped") or ($t.release == "skipped" and $t.fixture == "success")) and
+            proof($g.prove; $j.prove) and proof($g.app; $j.prove_app)
+          ' "$RUNNER_TEMP/results.json"

@@ -39,26 +39,110 @@ native orb until the page has said `ready` (then a cross-fade; back to the nativ
 
 The messages of this line are in `backend/contracts/page-app` (schemas, examples and README). No message is listed here.
 
-A cue may contain `<button data-say="words">...</button>`: touching it says these words for the boss. The model that writes them has read web pages, so such
-words only ask and show. What approves, changes or orders something is asked with `session.ask` (below), and only the buttons of that question or, for what is harmless, the boss's
-own words decide it. It waits 180 s at most, and its buttons are gone when it ends. When the phone line drops, the question is shown again, without a word, once
-the phone is back in time, also when a new line comes before the old one is known to be dead; an app that was restarted comes back idle, and then the question
-has ended. One question waits at a time and none replaces another: the next one, and the news of a finished change, wait until it is settled. What cannot be undone is
-done by a button only: applying or sending back a change of the app, a new version, and whatever an agent would do that is not known to be harmless. What a job of the boss's own agent wants done outside its box is frozen when it is
-proposed, and the question is written from what is frozen (`backend/agent_acts.py`), never by the agent. Its one way is `Actions.by_button`,
-which wants the `Pressed` answer of the very question that was shown for it, once; `PhoneSession.on_answer` alone makes a `Pressed`. No words lead there, not "적용해 줘" and not a clear
-first order: they bring the question up, or take a waiting order or version back ("아니", "취소"); a change goes on waiting. After words she says once that the button on the screen decides.
-Approval by voice is planned for later. When the agent's report ends with an offer
-("... 고칠까요?"), that question gets its own buttons and a yes to it goes to the agent, whatever else waits. A change left from an earlier day is asked about again only when he names it.
-News about a change of the app is shown without the words of the request: they are no subject to draw. An order of which every act is harmless (look, review, report, find out, run tests or a build, go on; `backend/consent.py`, which knows what is
-allowed and not what is dangerous) leaves at once when it is a finished imperative with a tab by a name that exists now. Otherwise it is put to him in his own words, and a plain complete yes
-or the button sends it; with anything added to the yes the question stays. When the fallback model answers, which does not think, only buttons decide. An order to look something up needs no tab. While a song plays, a wish about its
-screen goes to `StageLink.wish(device, wish, limit)` at once and is no change of the app: the mind chooses among the deeds that the stage has (`wish` below), and what the stage cannot do is said to him. For remembering and playing the mind's reading is enough. A button is
-always enough for the thing it was shown for. A finished change (6 h) or a new version (15 min) that he speaks of after its question has ended is put on the screen again.
+A cue may contain `<button data-say="words">...</button>`. Its words may come from a web page. A tap sends `say`, limited to
+`TOUCHABLE` in `actions.py`; it is **not** an `answer` to a pending question. The gateway supplies the question and its buttons separately.
+
+### Questions and approvals
+
+`PhoneSession.ask(text, buttons, ttl_s=180.0, by_word=False)` in [`voice_gateway.py`](../backend/voice_gateway.py) displays one question
+with a fresh ID. Haru stays open and muted. There are two ways to return a `protocol.Pressed` for that ID:
+
+- **Touch:** `on_answer` requires the current ID and an `answer` from that question's buttons, not a label or an index. A wrong ID,
+  an unknown answer or a late duplicate is ignored. A button can also mean **no**.
+- **Voice:** `on_user_text` can press **only the first button** of a live question with `by_word` enabled and buttons present.
+  The whole microphone reply must pass [`consent.approves_aloud`](../backend/consent.py): a recognized call of her name and only
+  `승인`, `승인해` or `승인해줘` after removing the call and normalizing, with no trailing `?`. The usual phrase is “벨로디, 승인”.
+  The start of the utterance must be known and at least **1 s after this posting** (`APPROVES_AFTER_S`). Page taps, typed input,
+  speech marked `over_sound` and guest mode do not count. If the question or her own words quote the phrase and her voice was
+  heard around that start, `approved_aloud` rejects the possible echo. This is not speaker identification.
+
+[`actions.by_word`](../backend/actions.py) opts in only when `question.button` or `question.kind` is set, there are exactly two buttons,
+and the first **answer** starts with `"네, "` or equals the answer of `ALLOW`, `APPLY` or `UPDATE`. For example, `메일 보내기` has the
+answer `네, 메일 보내기`. A model's own choices, `choose` even with two options, and `돌려보내기` / `그대로 두기` do not qualify.
+The gateway adds the phrase and first label to the displayed text when eligible and neither playback nor guests are present at posting.
+It checks the reply again; the hint is not permission.
+
+`consent.button_only` and `by_word` answer different questions. Applying or sending back a change, requesting an update and orders not
+known to be harmless require proof, not an interpretation of “네”, “적용해 줘” or even the button's answer spoken verbatim.
+`Actions.by_button` checks the `Pressed` ID against `shown_as` and its value against the chosen answer, then consumes it **once**.
+“벨로디, 승인” can thus select `바로 적용`, never `돌려보내기`. `지금 업데이트` requests the update, not Android's installation confirmation.
+
+### Approval examples
+
+[`DecisionTest.test_approval_examples`](../backend/tests/test_gateway_faults.py) runs the following rows as data. `change`, `unfit` and
+`update` use the corresponding `Actions` questions. `Q` stands for the current display ID; speech carries no ID of its own. Korean inputs
+are microphone replies starting 1 s after posting, without other sound, guests or echo. Uppercase inputs are button **answers**.
+The result is for the individual `PhoneSession.ask`: a named `Pressed`, ordinary `text` (no proof), `ignored` (still waiting) or
+`end` (`None`). A zero TTL forces expiry. `new line` is the old session's result when another connection takes over the same device.
+
+<!-- approval-cases -->
+| Action | `by_word` | TTL (s) | Link | ID | Input | Result |
+|---|---|---|---|---|---|---|
+| change | yes | 180 | active | Q | 벨로디, 승인 | APPLY |
+| change | yes | 180 | active | Q | 네 | text |
+| change | yes | 180 | active | Q | 승인 | text |
+| change | yes | 180 | active | Q | “벨로디, 승인”이라고 적혀 있어요 | text |
+| change | yes | 180 | active | Q | 전했어요 | text |
+| change | yes | 180 | active | Q | SEND_BACK | SEND_BACK |
+| unfit | no | 180 | active | Q | 벨로디, 승인 | text |
+| unfit | no | 180 | active | Q | SEND_BACK | SEND_BACK |
+| update | yes | 180 | active | Q | 벨로디, 승인 | UPDATE |
+| update | yes | 180 | active | old | UPDATE | ignored |
+| update | yes | 180 | active | Q | APPLY | ignored |
+| update | yes | 0 | active | Q | — | end |
+| change | yes | 180 | idle | Q | — | end |
+| change | yes | 180 | dropped | Q | — | end |
+| change | yes | 180 | new line | Q | — | end |
+
+### The display and the pending action
+
+- **One display per session.** A direct second `PhoneSession.ask` replaces the first, ending the old ID without an answer.
+  Stop, idle, expiry and loss of the connection also end that display. A closed or idle session cannot post a question.
+- **One queue per device.** `Actions.put` / `in_line` serialize questions and news of finished changes. A new queued question does
+  **not** replace the one being asked. Follow-ups to its reply go before the rest. A lesson can ask directly; the displaced action
+  waits for the floor and can be shown again. A stop or going idle drops the remaining queued questions, not the news.
+- **Time to answer.** `Actions._ask` passes the time left, not a new 180 s on every display. For an unread question it initially
+  allows an extra 60 s for reading; `_read_out` gives 180 s once read or after two attempts. An explicit spoken re-ask can start a
+  fresh window. A press less than 0.7 s after first appearance in `_ask` is treated as meant for the preceding screen and discarded.
+- **Reconnection.** If still undecided and in time, `_ask` can post the same action on the device's new active session with a **new ID**,
+  even before the old link is known to be dead. The wait for reconnection is capped at the remaining time or 180 s, whichever is less.
+  A question already heard is shown silently. An expired display does not return, and an idle return cannot answer it. A later queued
+  question has its own turn. `OFFER_TTL_S` (action 180 s, change 6 h, update 15 min) is for remembering offers, not extending a button's
+  life. Mentioning a pending change or update after its question ends can bring up a new question, not approve the old one.
+
+Compare `QuestionTest` in `test_voice_gateway.py` (replacement, stale ID), `OrderQuestionTest` in `test_gateway_faults.py` (queue,
+drop, return and expiry), and `ButtonsFirstTest`, `LineTest` and `ButtonOnlyTest` in `test_actions.py` (timing, ordering and proof).
+
+### What the decision covers
+
+An order to a tab can leave immediately in the boss's own words when `consent.weigh` recognizes a complete imperative to a named live tab,
+every act is known to be harmless and the model's version agrees (e.g. “빌드 탭에 테스트 돌리라고 해”). A lookup needs no tab.
+A plain complete yes can answer a harmless order once heard
+when `Actions.decide` allows it; it is **not** a `Pressed` and cannot authorize a protected action. If `turn.unsure` is set,
+`Actions.own` requires a button for an order or build even when harmless. The same `by_word` test still applies. A request to start
+work on the app (`build`) is not approval to apply the result (`change`). A refusal can withdraw an order or an update; it does not
+send a change back. A change left from an earlier day is asked about again only when he refers to it. News of a change is shown
+without the words of the request.
+
+The [boxed agent](../backend/agent_system_prompt.md) proposes each necessary change once. `agent_acts.freeze` fixes its contents;
+`agent_acts.question` and `Actions._outside` decide whether it needs approval. A new ordinary `~/Documents/벨로디/표.xlsx` can be placed
+without asking. Placing it in `~/Downloads/`, replacing a document or reusing a path marked for removal requires approval. The agent uses
+a new name instead of overwriting unless asked to edit that file. It stops on refusal or no answer, without retrying by another route.
+If the outcome is unknown **after** execution was requested, the agent reports that uncertainty. See `ActsTest` in `test_agent_box.py`
+and `AgentJobsTest` and `HandOverTest` in `test_agent_jobs.py`.
+
+Mail and calendar changes require approval of the frozen proposal. A `choose` answer (button, number or option as read) only identifies
+the choice. An offer at the end of a report (“… 고칠까요?”) has its own question; accepting it goes back to the agent, not to a waiting change.
+One matching relay to the named tab (“테스트 돌려 줘”) can satisfy the order. Delivery does not prove consent, execution or success. Product
+approval is for the displayed action only: it does not grant a development agent permission to run commands, nor does that permission approve
+anything in the app. See `GeneratedAnswers` in `test_consent.py`, `EntrustedTest` in `test_agent_jobs.py` and `PlaceTest` in `test_coordinator.py`.
+
+While a song plays, a wish about its screen goes to `StageLink.wish(device, wish, limit)` at once and is no change of the app: the mind chooses
+among the deeds that the stage has (`wish` below), and what the stage cannot do is said to him. For remembering and playing the mind's reading is enough.
 
 ## Phone <-> gateway (additions to `backend/protocol.py`; `card`, `card_patch`, `scene`, `card_action` are removed)
 
-- phone -> gateway: `{"type":"say","text"}` is handled as if the boss had said it; `{"type":"video","playing":bool}` is
+- phone -> gateway: `{"type":"say","text"}` passes on a page tap, not a microphone reply or approval; `{"type":"video","playing":bool}` is
   treated like music playing (the Haru session stays open and muted meanwhile); `{"type":"models"}`; `{"type":"set_model","slot":role id,"id":str}`
 - gateway -> phone: `{"type":"models","items":[{"id","name","provider"}],"roles":[{"id","title","about"}],"current":{role id: model id},"error":str|null}` as the answer to both; the phone shows the roles as they come, and `error` is the Korean reason why a choice was refused
 - phone -> gateway: `{"type":"connectors"}` asks how the services stand that she reads for him (#182), also when he comes back to the settings; `{"type":"set_connector","id":str,"name":str,"on":bool}`
@@ -103,13 +187,11 @@ always enough for the thing it was shown for. A finished change (6 h) or a new v
   While he holds the screen in a car she is silent, as on a phone without the playback reference, and all that is heard is his
   While a song plays there, the phone sends silence for everything that does not stand out from the song: his sentence has an end only then
 - gateway -> phone `{"type":"question","id":str,"text":str,"buttons":[{"label":str,"answer":str}]}` and `{"type":"question","id":str,"done":true}`;
-  phone -> gateway `{"type":"answer","id":str,"answer":str}` (#86). One question waits at a time; it ends by an answer, by expiry (180 s), by a stop
-  phrase, by idle, by a phone drop or by a newer question. An answer that names an ended question, or is not one of its buttons, is dropped.
-  Gateway code asks with `await session.ask(text, buttons, ttl_s=180.0) -> str | None`: Haru stays open on the same session, muted; the result is the
-  pressed button's `answer`, or what the boss himself said in reply, or `None`. His reply counts once his sentence is over (below), with all of it, and only if he began the sentence, its first piece, after the question was
-  posted, it is not a bare call of her name, and no music was playing and no video covered a second of any piece of it or half of his words (then only a button answers:
-  the microphone carries the song, not him; the mind reads it as ordinary words, and it decides nothing). Words a page wrote for him never count. A bare
-  "그만" drops the question
+  phone -> gateway `{"type":"answer","id":str,"answer":str}` (#86). Clear only the ID named by `done`. See [questions and approvals](#questions-and-approvals)
+  for the two sources of `Pressed` and [the display and the pending action](#the-display-and-the-pending-action) for expiry and reconnection.
+  An ordinary reply returns text for the caller to interpret. The gateway waits for the whole sentence (below), excludes a bare call of her name,
+  a known start before posting and words marked `over_sound` (music or video still playing at capture, or covering at least 1 s or half the voiced
+  frames of a piece). Such playback cannot approve; a refusal can still withdraw an order. A bare “그만” drops the question without answering.
 - When a sentence of his is over (#88). In push-to-talk and an open conversation without music his words are handed over as soon as they are recognised, and a pause may turn out to
   be the middle of the sentence. Until 0.8 s have passed after a recognition without another word (1.07 s where the end of his words is found after 0.40 s: with `aecho`, no music and no video) nothing is
   done for them: no action, no screen (so no look-up by the stage), no answer to a question, no goodbye. What only reads (the weather, his tabs, the search for songs) and her spoken answer may begin, the

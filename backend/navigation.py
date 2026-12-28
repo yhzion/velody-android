@@ -63,6 +63,7 @@ class Step:
     at: float  # metres along the way
     icon: str
     label: str
+    sign: str  # the screen's wording
     road: str  # the road that is taken there
     lat: float
     lon: float
@@ -86,26 +87,30 @@ def between(a: tuple[float, float], b: tuple[float, float]) -> float:
     return math.hypot((b[0] - a[0]) * METRES, (b[1] - a[1]) * METRES * math.cos(math.radians(a[0])))
 
 
-def _turn(kind: str, modifier: str, exit: int | None) -> tuple[str, str] | None:
-    """(icon, label) of what he has to do there; None when there is nothing to do."""
-    side = "왼쪽" if "left" in modifier else "오른쪽"
-    slight = "slight-left" if "left" in modifier else "slight-right"
+def _turn(kind: str, modifier: str, exit: int | None) -> tuple[str, str, str] | None:
+    """(icon, label, sign) of what he has to do there; None when there is nothing to do."""
+    direction, side = ("left", "왼쪽") if "left" in modifier else ("right", "오른쪽")
+    slight = f"slight-{direction}"
     if kind == "arrive":
-        return "arrive", "도착"
+        return "arrive", "도착", "Arrive"
     if kind in ("roundabout", "rotary"):
-        return "roundabout", f"{exit}번째 출구" if exit else "회전교차로"
-    if kind in ("off ramp", "on ramp", "fork"):
-        return slight, f"{side} {({'off ramp': '출구', 'on ramp': '진입로', 'fork': '길'})[kind]}"
+        return ("roundabout", f"{exit}번째 출구", f"Exit {exit}") if exit else ("roundabout", "회전교차로", "Roundabout")
+    if kind == "off ramp":
+        return slight, f"{side} 출구", f"Exit {direction}"
+    if kind == "on ramp":
+        return slight, f"{side} 진입로", f"Ramp {direction}"
+    if kind == "fork":
+        return slight, f"{side} 길", f"Keep {direction}"
     if kind == "merge":
-        return "merge", "합류"
+        return "merge", "합류", "Merge"
     if kind not in ("turn", "end of road", "continue", "roundabout turn") or modifier in ("", "straight"):
         return None
     if modifier == "uturn":
-        return "uturn", "유턴"
+        return "uturn", "유턴", "U-turn"
     if modifier.startswith("slight"):
-        return slight, f"{side} 방향"
+        return slight, f"{side} 방향", f"Bear {direction}"
     icon = "sharp-" if modifier.startswith("sharp") else ""
-    return icon + ("left" if "left" in modifier else "right"), "좌회전" if "left" in modifier else "우회전"
+    return icon + direction, "좌회전" if direction == "left" else "우회전", f"Turn {direction}"
 
 
 def parse_route(data: dict) -> Route:
@@ -116,8 +121,9 @@ def parse_route(data: dict) -> Route:
     for step in found["legs"][0]["steps"]:
         do = step["maneuver"]
         if turn := _turn(do.get("type", ""), do.get("modifier") or "", do.get("exit")):
+            icon, label, sign = turn
             lon, lat = do["location"]
-            route.steps.append(Step(route.length if turn[0] == "arrive" else gone / whole * route.length, *turn, step.get("name") or "", lat, lon))
+            route.steps.append(Step(route.length if icon == "arrive" else gone / whole * route.length, icon, label, sign, step.get("name") or "", lat, lon))
         gone += step["distance"]
     return route
 
@@ -520,7 +526,7 @@ class Navigator:
         self.actions.stage.navigation(trip.device, {"route": {
             "line": [[round(lon, 6), round(lat, 6)] for lat, lon in route.line], "to": trip.goal, "walk": trip.walk,
             "length": round(route.length), "seconds": round(route.seconds),
-            "steps": [{"at": round(s.at), "icon": s.icon, "label": s.label, "road": s.road, "point": [s.lon, s.lat]} for s in route.steps]}})
+            "steps": [{"at": round(s.at), "icon": s.icon, "label": s.sign, "road": s.road, "point": [s.lon, s.lat]} for s in route.steps]}})
 
     def _follow(self, device: str, on: bool) -> None:
         if session := self.actions.phones.get(device):

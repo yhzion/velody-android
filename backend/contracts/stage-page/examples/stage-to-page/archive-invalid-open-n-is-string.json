@@ -3,6 +3,6 @@
   "do": "open",
   "fresh": 1,
   "n": "3",
-  "note": "파일이 그 자리에 없어요. 옮기거나 지운 것 같아요.",
+  "note": "This file is no longer there. It may have been moved or deleted.",
   "value": "made-up-value"
 }

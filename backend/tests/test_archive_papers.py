@@ -71,6 +71,13 @@ class ShownTest(StageTest):
     def test_a_workbook_is_shown_as_tables_with_its_cells_in_their_columns(self) -> None:
         got = paper.shown(packed("표.xlsx", SHEET))
         self.assertEqual(got["blocks"], [{"table": [["항목", "", "값"], ["무게", "", "36"]]}])
+        both = paper.shown(packed("두표.xlsx", {**SHEET, "xl/worksheets/sheet2.xml": SHEET["xl/worksheets/sheet1.xml"]}))
+        self.assertEqual([block["h"] for block in both["blocks"] if "h" in block], ["Sheet 1", "Sheet 2"])
+
+    def test_a_presentation_is_shown_slide_by_slide(self) -> None:
+        slide = '<p:sld xmlns:p="urn:p" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:p><a:r><a:t>계획</a:t></a:r></a:p></p:sld>'
+        got = paper.shown(packed("발표.pptx", {"ppt/slides/slide1.xml": slide, "ppt/slides/slide2.xml": slide}))
+        self.assertEqual(got["blocks"], [{"h": "Slide 1"}, {"p": "계획"}, {"h": "Slide 2"}, {"p": "계획"}])
 
     def test_the_pages_of_a_pdf_are_pictures_the_server_gives_out(self) -> None:
         def pdftoppm(command, **_):
@@ -119,8 +126,8 @@ class ShownTest(StageTest):
                 self.assertEqual(served(url, False).status_code, 403)
 
     def test_what_cannot_be_shown_is_said_and_a_link_is_not_followed(self) -> None:
-        self.assertIn("note", paper.shown(document("모음.zip", b"PK")))
-        self.assertIn("note", paper.shown(DOCS / "없는.md"))
+        self.assertEqual(paper.shown(document("모음.zip", b"PK"))["note"], "This file can't be opened here. It is still on your computer.")
+        self.assertEqual(paper.shown(DOCS / "없는.md")["note"], "This file is no longer there. It may have been moved or deleted.")
         self.assertIn("note", paper.shown(document("깨진.docx", b"not a zip")))
         self.assertIn("note", paper.shown(packed("본문없음.docx", {"word/document.xml": "<document/>"})))
         (HOME / "secret.txt").write_text("secret")

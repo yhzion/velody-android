@@ -183,6 +183,8 @@ if __name__ == "__main__":
     if "--table" in sys.argv:
         print(table(incidents()))
         sys.exit()
-    found = wrong(incidents(), (ROOT / "CHANGELOG.md").read_text())
+    from updates import localized
+
+    found = wrong(incidents(), localized())
     print(*found, sep="\n", end="\n" if found else "")
     sys.exit(bool(found))
