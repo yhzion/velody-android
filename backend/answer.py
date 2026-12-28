@@ -225,7 +225,7 @@ class Question:
     button: bool = False  # only its button does it (``Actions.by_button``); then ``does`` is None: no words lead there
     counted: bool = False  # ... but for these the number or the words of a button said aloud press it, too: that changes nothing by itself
     shown_as: str | None = None  # the id under which it is on the screen
-    shown: Any = None  # the question on the phone that puts it now
+    shown: Any = field(default=None, init=False)  # the question on the phone that puts it now; a copy of this one is not on the screen yet
     quiet: Callable[[], bool] | None = None  # whether it may not be put or read any more (``Actions._ask``)
     hushed: bool = False  # ... and that is why it was not
     kind: str = ""  # what is at stake (``consent.button_only``), when the code itself asks; "" for the mind's own questions
