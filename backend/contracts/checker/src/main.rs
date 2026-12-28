@@ -427,3 +427,187 @@ fn main() -> std::process::ExitCode {
         std::process::ExitCode::SUCCESS
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::io::{self, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> io::Result<Self> {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let base = std::env::temp_dir();
+            loop {
+                let n = NEXT.fetch_add(1, Ordering::Relaxed);
+                let path = base.join(format!("checker-test-{}-{n}", std::process::id()));
+                match std::fs::create_dir(&path) {
+                    Ok(()) => return Ok(Self(path)),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+
+        fn put(&self, name: &str, contents: &str) -> io::Result<PathBuf> {
+            let path = self.0.join(name);
+            std::fs::File::create(&path)?.write_all(contents.as_bytes())?;
+            Ok(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            drop(std::fs::remove_dir_all(&self.0));
+        }
+    }
+
+    #[test]
+    fn malformed_manifest_has_one_failure_row() -> io::Result<()> {
+        let root = Scratch::new()?;
+        root.put("lines.json", "{")?;
+        let rows = example_mode(&root.0);
+        let verdicts: Vec<_> = rows.iter().map(|(status, path, _)| (*status, path.as_str())).collect();
+        assert_eq!(verdicts, [("FAIL", "lines.json")], "malformed lines.json gets one failure row");
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_example_definition_gets_a_failure_row() -> io::Result<()> {
+        let examples = Scratch::new()?;
+        examples.put("bridge-request-valid.json", "{}")?;
+        let schema = json!({
+            "$schema": URI,
+            "$defs": {"sessions": {"type": "object"}},
+            "$ref": "#/$defs/sessions"
+        });
+        let validator = validator_for(&schema).expect("compile sessions-only schema");
+
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut rows = Vec::new();
+            check_examples(&mut rows, "examples", &examples.0, &schema, &validator);
+            rows
+        }));
+        std::panic::set_hook(hook);
+
+        let path = "examples/bridge-request-valid.json";
+        let row = result.ok().and_then(|rows| rows.into_iter().find(|(_, name, _)| name == path));
+        assert_eq!(
+            row,
+            Some(("FAIL", path.into(), vec!["no $def for bridge-request".into()])),
+            "an unknown example definition must be reported without panicking"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn contracts_without_directions_cannot_pass() -> io::Result<()> {
+        let root = Scratch::new()?;
+        let cases = ["{}", r#"{"voice":{"older":"app","directions":{}}}"#, r#"{"voice":{"older":"app","directions":[]}}"#];
+        let mut wrong = Vec::new();
+        for contents in cases {
+            root.put("lines.json", contents)?;
+            let rows = example_mode(&root.0);
+            if !matches!(rows.as_slice(), [("FAIL", path, _)] if path == "lines.json") {
+                wrong.push(format!("{contents}: {rows:?}"));
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new(), "a contract with no directions must report a manifest failure");
+        Ok(())
+    }
+
+    #[test]
+    fn a_matching_definition_cannot_override_one_of() {
+        let schema = json!({
+            "$schema": URI,
+            "$defs": {"one": {"type": "integer"}, "two": {"minimum": 0}},
+            "oneOf": [{"$ref": "#/$defs/one"}, {"$ref": "#/$defs/two"}]
+        });
+        let validator = validator_for(&schema).expect("compile overlapping definitions");
+        let (accepted, _) = explained(&schema, &validator, &json!(1), "one");
+        assert!(!accepted);
+    }
+
+    #[test]
+    fn non_object_schemas_get_the_shape_diagnostic() -> io::Result<()> {
+        let root = Scratch::new()?;
+        let mut wrong = Vec::new();
+        for contents in ["[]", "true", "42", "null"] {
+            let path = root.put("direction.schema.json", contents)?;
+            match load_schema(&path) {
+                Err(reason) if reason == "not an object" => (),
+                Err(reason) => wrong.push(format!("{contents}: {reason}")),
+                Ok(_) => wrong.push(format!("{contents}: accepted")),
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new(), "non-object schema documents must be diagnosed as not an object");
+        Ok(())
+    }
+
+    #[test]
+    fn example_names_follow_the_shared_grammar() {
+        let cases = [
+            ("hello-valid.json", Some(("valid", "hello", "json"))),
+            ("hello-valid-alternate.json", Some(("valid", "hello", "json"))),
+            ("audio-valid.pcm", Some(("valid", "audio", "pcm"))),
+            ("audio-invalid-short.pcm", Some(("invalid", "audio", "pcm"))),
+            ("hello-invalid-extra.json", Some(("invalid", "hello", "json"))),
+            ("hello-valid-name-invalid-extra.json", Some(("invalid", "hello-valid-name", "json"))),
+            ("hello-invalid.json", None),
+            ("hello-invalid-.json", None),
+            ("hello-invalid-not-valid.json", Some(("invalid", "hello", "json"))),
+            ("hello-valid-note-valid.json", Some(("valid", "hello", "json"))),
+            ("hello-valid-.json", None),
+            ("-valid.json", None),
+            ("-invalid-x.pcm", None),
+            ("hello-valid.txt", None),
+        ];
+        let mut wrong = Vec::new();
+        for (name, expected) in cases {
+            let actual = classify(name);
+            if actual != expected {
+                wrong.push(format!("{name}: {actual:?}, expected {expected:?}"));
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new(), "example filenames must follow the shared grammar");
+    }
+
+    #[test]
+    fn nested_unevaluated_properties_are_rejected() -> io::Result<()> {
+        let root = Scratch::new()?;
+        let schema = json!({
+            "$schema": URI,
+            "$defs": {"payload": {"type": "object", "properties": {
+                "body": {"type": "object", "properties": {"x": {"type": "integer"}}, "unevaluatedProperties": false}
+            }, "required": ["body"]}},
+            "$ref": "#/$defs/payload"
+        });
+        let path = root.put("direction.schema.json", &schema.to_string())?;
+        let (_, validator) = load_schema(&path).expect("compile nested closed object");
+        let good = validator.validate(&json!({"body": {"x": 1}})).is_ok();
+        let extra = validator.validate(&json!({"body": {"x": 1, "extra": true}})).is_ok();
+        assert_eq!((good, extra), (true, false), "an unevaluated property in a nested object must be refused");
+        Ok(())
+    }
+
+    #[test]
+    fn integer_to_float_changes_count_as_edits() {
+        let mut wrong = Vec::new();
+        for (before, after, expected) in [
+            (json!({"binary": {"rate": 24000}}), json!({"binary": {"rate": 24000.0}}), "/binary/rate"),
+            (json!({"response": {"status": 200.0}}), json!({"response": {"status": 200}}), "/response/status"),
+        ] {
+            let mut actual = Vec::new();
+            diff(&before, &after, "", &mut actual);
+            if actual != [expected] {
+                wrong.push(format!("{before} -> {after}: {actual:?}, expected {expected}"));
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new(), "equal-valued integers and floats still differ by one edit");
+    }
+}

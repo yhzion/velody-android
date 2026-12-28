@@ -119,12 +119,22 @@ def _exchange_check(schema):
             bad.append(f"bridge/exchange {name}: no /media/ site in the bridge's Rust sources")
     return bad
 
+def _errors_of(d):
+    """The error names a $def answers with: of every branch its response or its body has."""
+    names = []
+    response = d.get("properties", {}).get("response", {})
+    for answer in response.get("oneOf") or [response]:
+        body = answer.get("properties", {}).get("body", {})
+        for branch in body.get("oneOf") or [body]:
+            err = branch.get("properties", {}).get("error")
+            names += [err["const"]] if isinstance(err, dict) and "const" in err else err.get("enum", []) if isinstance(err, dict) else []
+    return names
+
 def _queue_error_names(schema):
     """error name -> the $defs whose body answers with it, of every error body in the schema."""
     names = {}
     for def_name, d in sorted(check.defs_of(schema).items()):
-        err = d.get("properties", {}).get("response", {}).get("properties", {}).get("body", {}).get("properties", {}).get("error")
-        for name in ([err["const"]] if isinstance(err, dict) and "const" in err else err.get("enum", []) if isinstance(err, dict) else []):
+        for name in dict.fromkeys(_errors_of(d)):
             names.setdefault(name, []).append(def_name)
     return names
 
@@ -136,10 +146,7 @@ def _queue_check(schema):
     failures = set((int(m[1]), m[2]) for m in re.finditer(r'Failure::new\(\s*(\d{3}),\s*"([a-z_]+)"', sources))
     bad = []
     for status, name in sorted(failures):
-        d = check.defs_of(schema).get(f"error-{status}") or {}
-        err = d.get("properties", {}).get("response", {}).get("properties", {}).get("body", {}).get("properties", {}).get("error")
-        allowed = [err["const"]] if isinstance(err, dict) and "const" in err else err.get("enum", []) if isinstance(err, dict) else []
-        if name not in allowed:
+        if name not in _errors_of(check.defs_of(schema).get(f"error-{status}") or {}):
             bad.append(f"queue/exchange error-{status}: the service answers {name} (Failure::new in the Rust sources) but the $def does not name it")
     for name, defs in sorted(_queue_error_names(schema).items()):
         if f'"{name}"' not in sources:

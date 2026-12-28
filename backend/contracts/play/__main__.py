@@ -372,8 +372,8 @@ def queue(document, address, known, token):
     """A conversation of the signed line `queue` (docs/job-queue.md 9.1): every `send` carries the time, a fresh
     nonce and the signature over method, path with query, time, nonce and body hash; every answer to a signed
     call its `X-Velody-Proof`, and every answer is held to `queue/exchange.schema.json` as a bridge's is (of an
-    open stream, each line of it). `stream: true` keeps the answer open and `frames` asks for its `data:` frames
-    in order; `drop` cuts the stream; `restart` goes on when a line comes in on stdin."""
+    open stream: its head with its first frame, then each line of it). `stream: true` keeps the answer open and `frames` asks
+    for its `data:` frames in order; `drop` cuts the stream; `restart` goes on when a line comes in on stdin."""
     key = hmac.new(token.strip().encode(), b"velody-queue-key-v1", hashlib.sha256).digest()
     schema = validator("queue/exchange")
 
@@ -476,7 +476,8 @@ class QueueStream:
     """The answer to a signed `stream: true` send. `getresponse()` returns when the head is there, the
     socket's timeout bounds every read and `readline()` gives the lines of the chunked body as they come.
     Kept here is only the reading of `data:`, `: beat` and `: bye` lines. `check(answer, text)`, if given,
-    holds a refused stream's whole body and every line of an open one to the contract."""
+    holds to the contract a refused stream's whole body, and an open one's head with its first frame as
+    that is read here, then every line of it: a stream dropped unread has been held too."""
 
     def __init__(self, address, request, check=None):
         host, port = address.rsplit(":", 1)
@@ -491,7 +492,14 @@ class QueueStream:
         self.headers = {k.lower(): v.lower() for k, v in response.getheaders()}
         self.head = {"-".join(p.capitalize() for p in k.split("-")): v for k, v in response.getheaders()}
         self.check = check
+        self.first = None
         if self.status == 200:
+            # The head is held with the first frame: a beat comes within 3 s (9.4), and the socket's own patience
+            # bounds the wait. `next()` gives that frame back first.
+            self.first = self.read(self.conn.timeout)
+            if self.first[0] in ("eof", "timeout"):
+                self.cut()
+                raise Failed(f"the open stream gave no frame in {self.conn.timeout:g} s: {self.first[0]}")
             self.body = b""
         else:  # a refused stream is an ordinary answer: read it whole, give the line back
             raw = response.read()
@@ -503,8 +511,9 @@ class QueueStream:
             if self.check:
                 self.check(self, self.body)
 
-    def next(self, timeout):
-        """('data', obj) | ('beat', None) | ('bye', None) | ('eof' | 'timeout' | 'bad', None)."""
+    def read(self, timeout):
+        """('data', obj) | ('beat', None) | ('bye', None) | ('eof' | 'timeout' | 'bad', None): the next frame. Every line
+        that says something is held to the contract first; a line of another kind is passed over."""
         end = time.monotonic() + timeout
         while True:
             self.sock.settimeout(max(0.01, end - time.monotonic()))
@@ -516,7 +525,9 @@ class QueueStream:
                 return "eof", None
             if not line:
                 return "eof", None
-            if line.strip() and self.check:
+            if not line.strip():
+                continue
+            if self.check:
                 self.check(self, line.decode("latin-1").rstrip("\r\n"))
             if line.startswith(b"data:"):
                 try:
@@ -525,6 +536,13 @@ class QueueStream:
                     return "bad", line[:100]
             if line.startswith(b":"):
                 return ("bye" if b"bye" in line else "beat"), None
+
+    def next(self, timeout):
+        """The next frame (`read` says the kinds), the one read with the head first."""
+        if self.first is not None:
+            first, self.first = self.first, None
+            return first
+        return self.read(timeout)
 
     def cut(self):
         """The end of the line as the other side sees it: the response goes, and under it the socket.
