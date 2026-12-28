@@ -1748,7 +1748,7 @@ export class Velody {
     body.solve(expression);
     const frame = turned(this.frameM, lean, size);
     const steps = this.dances > 0.5 ? this.dancer : null;
-    body.project(frame, x, y, this.act, dt, this.color, steps?.hands, steps?.fingers, this.rim);
+    body.project(frame, x, y, this.act, dt, this.color, steps?.hands, steps?.fingers, this.rim, steps?.learnedAt);
     body.matrices(frame, this.roundM, this.headM);
     const { head } = body.at;
     const own = head.r / SKIN;

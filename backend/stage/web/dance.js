@@ -145,7 +145,7 @@ function joints(text, rows) {
 function learnt({ table, counts, keys, fingers, bends }) {
   const data = bytes(table), tips = fingers ? bytes(fingers, Uint8Array) : null;
   const rows = counts * keys + 1;
-  return data.length === rows * SIZE ? { data, counts, keys, even: true, fingers: tips?.length === rows * 2 * TIPS ? tips : null, bends: joints(bends, rows) } : null;
+  return data.length === rows * SIZE ? { data, counts, keys, learned: true, even: true, fingers: tips?.length === rows * 2 * TIPS ? tips : null, bends: joints(bends, rows) } : null;
 }
 
 export class Repertoire {
@@ -476,6 +476,7 @@ export class Dancer {
 
   /** Nothing of the last move stays in her joints. */
   quiet() {
+    this.learnedAt = null;
     this.fine.set(NONE);
     this.fineB.set(NONE);
   }
@@ -544,6 +545,7 @@ export class Dancer {
     const wished = wish && count >= wish.from - 0.5;
     const over = !wished && next ? clamp((count - next.from) * 2 + 1, 0, 1) : 0;
     const shown = over > 0 && next.move ? next : slot; // its hands are already those of a point on the way there
+    this.learnedAt = !wished && (slot.move?.learned || (over > 0 && next.move?.learned)) ? t : null;
     this.hands = wished ? null : shown.hands ?? null;
     this.fingers = !wished && shown.move?.fingers ? fold(shown.move, count - shown.from + (shown.skip ?? 0), this.tips) : null;
     if (wished) {

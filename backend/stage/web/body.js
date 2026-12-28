@@ -11,6 +11,8 @@
 // A pose is a flat Float32Array of SIZE numbers: where she is, and a direction for every bone. Directions and not angles,
 // because they can be mixed; lengths are the dancer's, so a pose never stretches her. pose() makes one from hands and feet, for
 // whoever writes poses by hand; the tables of the dances hold nothing else.
+import { Clearance } from './clearance.js';
+
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 const smooth = (a, b, v) => {
@@ -558,7 +560,7 @@ export class Body {
   }
 
   /** The solid silhouette in stage pixels, after the liquid ripple, tilt and squash. */
-  project(m, x, y, act, dt, colors, hands, tips, rim) {
+  project(m, x, y, act, dt, colors, hands, tips, rim, learnedAt) {
     const { at, box, legs, grown, near, spot, limb: p } = this;
     const size = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) * near;
     this.count = 0;
@@ -584,6 +586,9 @@ export class Body {
       this.skin(COS[i] * scale, SIN[i] * scale);
       this.cover(x + (m[0] * spot[0] + m[2] * spot[1]) * near, y + (m[1] * spot[0] + m[3] * spot[1]) * near, 0);
     }
+    const clear = learnedAt != null && size > 0.001 ? (this.clearance ??= new Clearance(CURVE)) : null;
+    if (clear) clear.project(this, m, x, y, size, learnedAt);
+    else if (this.clearance?.time != null) this.clearance.reset();
     const ease = 1 - Math.exp(-dt * 26);
     const g = smooth(0, 1, grown[2]);
     for (let i = 0; i < 2; i++) {
@@ -603,6 +608,7 @@ export class Body {
 
       const reach = smooth(0, 1, grown[i]);
       if (!reach) {
+        if (clear) clear.arms[i] = null;
         for (const joint of joints) at[joint].r = 0;
         continue;
       }
@@ -621,6 +627,7 @@ export class Body {
         to.a = Math.atan2(to.y - from.y, to.x - from.x);
       }
       shoulder.a = elbow.a;
+      const first = this.count, part = this.parts;
       this.curve(shoulder, elbow, wrist, colors[1], colors[0]);
       const d = arm[2], length = reach * 9.5 / Math.max(0.35, Math.hypot(p[d], p[d + 1]));
       const { shape, stick: around, scale: swell } = SIDES[i], held = act?.[shape], stick = act?.[around];
@@ -635,7 +642,10 @@ export class Body {
         side = this.held;
         palm.a = stick + side * Math.PI / 2;
       }
+      const hand = this.count;
       this.hand(i, side, wrist, palm, colors[0], scale * size, ease, held || hands?.[i], held ? null : tips);
+      if (clear && stick == null) clear.arm(this, i, shoulder, elbow, wrist, palm, first, hand, part, dt);
+      else if (clear) clear.arms[i] = null;
     }
   }
 

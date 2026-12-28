@@ -99,14 +99,14 @@ const detail = () => ({ spine: new Float32Array(4), limbs: new Float32Array(14),
 /** A detail in which all moves at once. */
 const wild = () => ({ spine: Float32Array.of(1, -0.6, 0.8, -1), limbs: Float32Array.from({ length: 14 }, (_, k) => (k % 2 ? 0.4 : -0.3)), bends: Float32Array.from({ length: 30 }, (_, k) => (k % 4) / 3) });
 /** Holds a pose for as long as it takes her to come to rest in it. */
-function hold(body, fine, { act = null, stand = REST, limbs = WHOLE, frames = 90 } = {}) {
+function hold(body, fine, { act = null, stand = REST, limbs = WHOLE, frames = 90, learned = false } = {}) {
   body.grow(limbs, 1);
   for (let i = 0; i < frames; i++) {
     body.aim(stand, act, fine);
     body.move(1 / 120);
     body.move(1 / 120);
     body.solve();
-    body.project([1, 0, 0, 1], 0, 0, act, 1 / 60, PLAIN);
+    body.project([1, 0, 0, 1], 0, 0, act, 1 / 60, PLAIN, null, null, null, learned ? i / 60 : null);
   }
   return body;
 }
@@ -323,6 +323,14 @@ const TESTS = {
     assert(most < 1.4, `a jump of ${most}`);
     const later = dancer.score.slots.filter((s) => s.name === 'point real').map((s) => s.from);
     assert.deepEqual(later, [128]);
+    const saved = new Dancer(known);
+    saved.learn(music, { styles: ['kpop'], point });
+    for (const d of [saved, dancer]) {
+      d.at(b[132], under);
+      assert.equal(d.learnedAt, b[132], 'the learned point is not cleared on playback');
+      d.at(b[20], under);
+      assert.equal(d.learnedAt, null, 'a composed move inherits the learned pose correction');
+    }
   },
   'a whole dance: on its own counts wherever it was seen, composed moves in the gaps, and joined in the middle without a jump': () => {
     const music = song(), b = music.beats.beats;
@@ -628,6 +636,21 @@ const TESTS = {
     const act = { pose: stand(0.5, -0.95), armR: 1, shapeR: 'grip', stickR: -2 };
     const { at } = hold(new Body(), null, { act });
     assert(at.tipR.z < at.handR.z - 5, 'the hand on the microphone is lifted off it');
+  },
+  'learned dance clears an intersecting wrist without stretching the arm': () => {
+    const stand = pose({ handR: [-0.8, -0.85, 0] });
+    const native = hold(new Body(), null, { stand }), cleared = hold(new Body(), null, { stand, learned: true });
+    const deepest = (b) => Math.max(...strokesOf(b, 'R').flatMap((s) => [0, 4].map((k) => cleared.clearance.depth(s[k], s[k + 1], s[k + 2], s[k + 3]))));
+    assert(deepest(native) > 15 && deepest(cleared) < deepest(native) * 0.75, `the learned hand is still inside her head: ${deepest(native)} to ${deepest(cleared)}`);
+    assert.deepEqual(cleared.at.shoulderR, { ...native.at.shoulderR, a: cleared.at.shoulderR.a });
+    const span = (b, a, z) => Math.hypot(...['x', 'y', 'z'].map((k) => b.at[a + 'R'][k] - b.at[z + 'R'][k]));
+    for (const [a, z] of [['shoulder', 'elbow'], ['elbow', 'hand'], ['hand', 'tip']]) assert(Math.abs(span(native, a, z) - span(cleared, a, z)) < 1e-5);
+    const rear = pose({ handR: [-0.4, -0.1, -3], palmR: [0, -0.6, -0.9] });
+    const b = hold(new Body(), null, { stand: rear }), c = hold(new Body(), null, { stand: rear, learned: true });
+    assert(c.at.tipR.z < -60, 'the control hand does not pass behind the head');
+    assert.deepEqual(strokesOf(c, 'R'), strokesOf(b, 'R'), 'a rear hand is moved');
+    const mic = { pose: stand, armR: 1, stickR: -2 };
+    assert.deepEqual(strokesOf(hold(new Body(), null, { act: mic, learned: true }), 'R'), strokesOf(hold(new Body(), null, { act: mic }), 'R'), 'the hand leaves the microphone');
   },
 };
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
