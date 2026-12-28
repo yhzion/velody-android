@@ -2,15 +2,14 @@
 
 use super::{Patterns, Wrong, refused};
 use crate::answer::{Turn, claims::Button, claims::claims_done, reader::Json, reader::raw_decode};
+use crate::handover::alike;
 use crate::music::{names::called, names::without_noise, search::named_alike};
-use crate::py::{diff, re::ReError, text};
+use crate::py::{re::ReError, text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-/// Of their single sounds: 홍영주 and 송영주 have 0.88 in common, 서울 and 수원 0.4 (`handover.ALIKE`).
-const ALIKE: f64 = 0.7;
 const WISH_WORDS: usize = 16; // more than these name no song without a doubt
 const WISH_CHARS: usize = 120;
 /// So long after its last note "다시 틀어 줘" still means the song that has ended.
@@ -65,13 +64,6 @@ pub fn title_in(patterns: &Patterns, words: &str, title: &str) -> Result<(String
     Ok((String::new(), others(0, 0)))
 }
 
-/// Whether one word may have been heard for the other (`handover.alike`).
-fn heard_for(one: &str, other: &str) -> bool {
-    let sounds =
-        |word: &str| -> Vec<char> { text::normalize("NFD", word).map_or_else(|_| word.chars().collect(), |nfd| nfd.chars().collect()) };
-    diff::Matcher::new(&sounds(one), &sounds(other), false).ratio() >= ALIKE
-}
-
 /// The name of the singer of `track` that recognition may have written as `word`: 리센느 for 리션르. What the video calls
 /// itself has it in Korean, too.
 ///
@@ -89,7 +81,7 @@ pub fn heard_as(patterns: &Patterns, word: &str, track: &Track) -> Result<String
     names.sort_by_key(|(foreign, _)| *foreign);
     let lower = text::lower(&word);
     for (_, name) in names {
-        if !name.is_empty() && (heard_for(&lower, &text::lower(&name)) || named_alike(&name, &word)? != 0.0) {
+        if !name.is_empty() && (alike(&lower, &text::lower(&name)) || named_alike(&name, &word)? != 0.0) {
             return Ok(name);
         }
     }

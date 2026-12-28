@@ -2,7 +2,7 @@
 
 use crate::atmosphere;
 use crate::py::{
-    num,
+    num::{self, sum},
     re::{Flags, Re, ReError},
     text,
 };
@@ -728,16 +728,6 @@ pub fn light_of(color: &str) -> Result<f64> {
         return Err(Fault::ComplexLuminance([real, imag]));
     }
     Ok(sum([0.2126 * r.powf(2.2), 0.7152 * g.powf(2.2), 0.0722 * b.powf(2.2)]))
-}
-
-fn sum(values: impl IntoIterator<Item = f64>) -> f64 {
-    let (mut high, mut low) = (0.0_f64, 0.0_f64);
-    for value in values {
-        let next = high + value;
-        low += if high.abs() >= value.abs() { (high - next) + value } else { (value - next) + high };
-        high = next;
-    }
-    if low != 0.0 && low.is_finite() { high + low } else { high }
 }
 
 pub fn _hls(color: &str) -> Result<(f64, f64, f64)> {
