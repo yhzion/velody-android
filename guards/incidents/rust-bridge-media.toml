@@ -1,0 +1,51 @@
+[[incident]]
+id = "faults-rest-21"
+fixed = "W3"
+cause = "the song was opened by the name the lookup had found and served without looking at what had opened, so a folder swapped in between answered 200 with the folder's size and an empty body"
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:velody-bridge::media::guard_cache_entry::a_directory_swapped_in_after_the_lookup_is_never_a_song"]
+marker = "a directory swapped in after the lookup is never a song"
+[incident.rust.replant]
+file = "backend/native/velody-bridge/src/media.rs"
+old = '''    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::other("the opened cache entry is not a file"));
+    }
+    let size = meta.len();'''
+new = '''    let meta = file.metadata()?;
+    let size = meta.len();'''
+
+[[incident]]
+id = "faults-rest-26"
+fixed = "W3"
+cause = "the content type was audio/mpeg for an mp3 and audio/mp4 for everything else, where the Python server's mimetypes table names wav, webm, opus, ogg, flac, aac and mp4 differently"
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:velody-bridge::media::guard_cache_entry::every_cached_song_type_is_sent_under_its_reference_type"]
+marker = "every cached song type is sent under its reference type"
+[incident.rust.replant]
+file = "backend/native/velody-bridge/src/media.rs"
+old = '''fn kind(path: &Path) -> &'static str {
+    let Some(name) = path.file_name() else { return "audio/mp4" };
+    let extension = name.as_encoded_bytes().rsplit(|byte| *byte == b'.').next().unwrap_or_default();
+    CONTENT_TYPES.iter().find(|(suffix, _)| suffix.as_bytes().eq_ignore_ascii_case(extension)).map_or("audio/mp4", |(_, kind)| *kind)
+}'''
+new = '''fn kind(path: &Path) -> &'static str {
+    let mp3 = path.file_name().is_some_and(|name| name.as_encoded_bytes().to_ascii_lowercase().ends_with(b".mp3"));
+    if mp3 { "audio/mpeg" } else { "audio/mp4" }
+}'''
+
+[[incident]]
+id = "faults-rest-32"
+fixed = "W3"
+cause = "answer routed on the parsed URI's path and query, which drops the fragment, so /health#frag and /media/<id>#frag answered 200 where the Python server compares the whole target and answers 404"
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:velody-bridge::http::guard_target::a_target_is_routed_as_the_whole_target_says"]
+marker = "a target is routed as the whole target says"
+[incident.rust.replant]
+file = "backend/native/velody-bridge/src/http.rs"
+old = '        let path = request_line.target();'
+new = '''        let path = request_line.target();
+        let path = parts.uri.path_and_query().map_or(path.as_str(), |target| target.as_str());'''

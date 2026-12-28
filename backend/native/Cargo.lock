@@ -1752,11 +1752,10 @@ version = "0.1.0"
 dependencies = [
  "http-body-util",
  "hyper",
- "hyper-util",
  "nix",
- "serde_json",
  "tokio",
  "velody-logic",
+ "velody-out",
 ]
 
 [[package]]

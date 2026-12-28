@@ -953,6 +953,7 @@ CRATE = (
 )
 LOCK = 'version = 4\n\n[[package]]\nname = "velody-bridge"\nversion = "0.1.0"\n'
 MAIN = "#![forbid(unsafe_code)]\nfn main() {}\n"
+TESTS = "#[cfg(test)]\nmod tests {\n" + "    // a past failure\n" * 700 + "}\n"
 
 
 def make_tree(base: Path, name: str | None) -> None:
@@ -973,9 +974,9 @@ def make_tree(base: Path, name: str | None) -> None:
     elif name == "R16-forbid-commented":
         main = "// #![forbid(unsafe_code)]\nfn main() {}\n"
     elif name == "R16-crate-over-500":
-        main = MAIN + "// padding\n" * 639  # 641 lines including the crate root
+        main = MAIN + TESTS + "// padding\n" * 639  # 641 lines with the crate root; those after the tests count too
     elif name == "R16-at-500":
-        main = MAIN + "// padding\n" * 638
+        main = MAIN + "// padding\n" * 638 + TESTS
     elif name == "R16-axum-present":
         crate = CRATE + 'web = { package = "axum", version = "=0.8.9" }\n'
     elif name == "R16-hyper-unpinned":

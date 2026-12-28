@@ -7,7 +7,7 @@ use hyper::http::{Response, StatusCode};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, Take};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::sync::{Semaphore, mpsc, oneshot};
@@ -54,17 +54,26 @@ pub(crate) async fn send(rest: &str, range: Option<&[u8]>, music: &Path) -> Resu
 
 type Opened = (&'static str, Take<File>, u64, u64, i128);
 
-/// Take the first regular file named `<id>.<anything>` in directory iteration order, as today's `glob` lists it.
-/// If the directory cannot be read, there is no match. Once opened, use the handle for size, seek, and reads.
+/// Find the song, then open what was found: whether to serve is decided on the opened entry, not on the looked-up name.
 fn open(music: &Path, prefix: &str, range: &str) -> io::Result<Option<Opened>> {
-    let Ok(entries) = std::fs::read_dir(music) else { return Ok(None) };
-    let target = entries
+    find(music, prefix).map_or(Ok(None), |target| open_found(&target, range).map(Some))
+}
+
+/// The first regular file named `<id>.<anything>` in directory iteration order, as today's `glob` lists it.
+/// If the directory cannot be read, there is no match.
+fn find(music: &Path, prefix: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(music).ok()?;
+    entries
         .flatten()
         .map(|entry| entry.path())
-        .find(|path| path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(prefix.as_bytes())) && path.is_file());
-    let Some(target) = target else { return Ok(None) };
-    // The name may have changed since lookup: do not wait for a FIFO writer or serve a directory.
-    let mut file = OpenOptions::new().read(true).custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOCTTY).open(&target)?;
+        .find(|path| path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(prefix.as_bytes())) && path.is_file())
+}
+
+/// Open the found name without waiting for a FIFO writer, and serve it only if what opened is still a regular file: the name may have
+/// changed since the lookup, and a directory or a pipe there is today's exception, so the line closes.
+/// Once opened, use the handle for size, seek, and reads.
+fn open_found(target: &Path, range: &str) -> io::Result<Opened> {
+    let mut file = OpenOptions::new().read(true).custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOCTTY).open(target)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(io::Error::other("the opened cache entry is not a file"));
@@ -74,7 +83,7 @@ fn open(music: &Path, prefix: &str, range: &str) -> io::Result<Option<Opened>> {
     if start > 0 && (start as i128) <= end {
         file.seek(io::SeekFrom::Start(start))?;
     }
-    Ok(Some((kind(&target), file.take(length(start, end)), size, start, end)))
+    Ok((kind(target), file.take(length(start, end)), size, start, end))
 }
 
 /// The id ends at the first `?` or `.` after `/media/`: 6 to 20 of `[A-Za-z0-9_-]`, never a `velody-pod-` id.
@@ -90,11 +99,48 @@ fn missing() -> io::Result<Response<Answer>> {
     http::head(StatusCode::NOT_FOUND, "application/json", http::full(NOT_FOUND))
 }
 
-/// Keep the cache's content types: `audio/mpeg` for an mp3, `audio/mp4` otherwise.
+/// The content type of today's `mimetypes` table for the found file's extension, whatever its case; `audio/mp4` where it knows none.
 fn kind(path: &Path) -> &'static str {
-    let mp3 = path.file_name().is_some_and(|name| name.as_encoded_bytes().to_ascii_lowercase().ends_with(b".mp3"));
-    if mp3 { "audio/mpeg" } else { "audio/mp4" }
+    let Some(name) = path.file_name() else { return "audio/mp4" };
+    let extension = name.as_encoded_bytes().rsplit(|byte| *byte == b'.').next().unwrap_or_default();
+    CONTENT_TYPES.iter().find(|(suffix, _)| suffix.as_bytes().eq_ignore_ascii_case(extension)).map_or("audio/mp4", |(_, kind)| *kind)
 }
+
+/// The audio and video entries of CPython's `mimetypes` table, which the Python bridge answered from.
+const CONTENT_TYPES: [(&str, &str); 32] = [
+    ("3g2", "audio/3gpp2"),
+    ("3gp", "audio/3gpp"),
+    ("aac", "audio/aac"),
+    ("aif", "audio/x-aiff"),
+    ("aifc", "audio/x-aiff"),
+    ("aiff", "audio/x-aiff"),
+    ("au", "audio/basic"),
+    ("avi", "video/x-msvideo"),
+    ("flac", "audio/flac"),
+    ("m1v", "video/mpeg"),
+    ("m4a", "audio/mp4"),
+    ("mid", "audio/midi"),
+    ("midi", "audio/midi"),
+    ("mov", "video/quicktime"),
+    ("movie", "video/x-sgi-movie"),
+    ("mp2", "audio/mpeg"),
+    ("mp3", "audio/mpeg"),
+    ("mp4", "video/mp4"),
+    ("mpa", "video/mpeg"),
+    ("mpe", "video/mpeg"),
+    ("mpeg", "video/mpeg"),
+    ("mpg", "video/mpeg"),
+    ("oga", "audio/ogg"),
+    ("ogg", "audio/ogg"),
+    ("ogv", "video/ogg"),
+    ("opus", "audio/ogg"),
+    ("qt", "video/quicktime"),
+    ("snd", "audio/basic"),
+    ("ts", "video/mp2t"),
+    ("wav", "audio/x-wav"),
+    ("weba", "audio/webm"),
+    ("webm", "video/webm"),
+];
 
 /// Match today's `bytes=(\d*)-(\d*)` at the start of the value. Without an immediate dash, or with both sides empty,
 /// send the whole file. Huge numbers saturate, and an empty file ends at -1.
@@ -198,5 +244,122 @@ mod tests {
         for rest in ["velody-pod-abc123", "short", "aaaaaaaaaaaaaaaaaaaaa", "Ab%43dEfGh1234", "AbCdEfGh12\u{ff}"] {
             assert_eq!(id(rest), None, "{rest}");
         }
+    }
+}
+
+#[cfg(test)]
+mod guard_cache_entry {
+    use super::disk_fixture::Cache;
+    use super::*;
+
+    /// Every type today's `mimetypes` table gives a cached song: by the found file's extension, `audio/mp4` where it knows none.
+    #[test]
+    fn every_cached_song_type_is_sent_under_its_reference_type() {
+        let reference = [
+            ("m4a", "audio/mp4"),
+            ("mp3", "audio/mpeg"),
+            ("MP3", "audio/mpeg"),
+            ("webm", "video/webm"),
+            ("opus", "audio/ogg"),
+            ("ogg", "audio/ogg"),
+            ("oga", "audio/ogg"),
+            ("ogv", "video/ogg"),
+            ("wav", "audio/x-wav"),
+            ("flac", "audio/flac"),
+            ("aac", "audio/aac"),
+            ("mp4", "video/mp4"),
+            ("weba", "audio/webm"),
+            ("mid", "audio/midi"),
+            ("midi", "audio/midi"),
+            ("avi", "video/x-msvideo"),
+            ("mov", "video/quicktime"),
+            ("qt", "video/quicktime"),
+            ("mpg", "video/mpeg"),
+            ("mpeg", "video/mpeg"),
+            ("mpe", "video/mpeg"),
+            ("m1v", "video/mpeg"),
+            ("mpa", "video/mpeg"),
+            ("mp2", "audio/mpeg"),
+            ("au", "audio/basic"),
+            ("snd", "audio/basic"),
+            ("aif", "audio/x-aiff"),
+            ("aiff", "audio/x-aiff"),
+            ("aifc", "audio/x-aiff"),
+            ("ts", "video/mp2t"),
+            ("3gp", "audio/3gpp"),
+            ("3g2", "audio/3gpp2"),
+            ("movie", "video/x-sgi-movie"),
+            ("x.m4a", "audio/mp4"),
+            ("part", "audio/mp4"),
+            ("nope", "audio/mp4"),
+            ("", "audio/mp4"),
+        ];
+        let names: Vec<String> = reference.iter().enumerate().map(|(at, (extension, _))| format!("Type{at:04}.{extension}")).collect();
+        let entries: Vec<(&str, &[u8])> = names.iter().map(|name| (name.as_str(), b"0123456789".as_slice())).collect();
+        let cache = Cache::new(&entries);
+        let mut wrong = Vec::new();
+        for (at, (extension, want)) in reference.iter().enumerate() {
+            let prefix = format!("Type{at:04}.");
+            let sent = open(cache.path(), &prefix, "").expect("the entry opens").expect("the entry is found").0;
+            if sent != *want {
+                wrong.push(format!("{extension:?}: {sent}"));
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new(), "every cached song type is sent under its reference type");
+    }
+
+    /// The lookup found a song; a folder in its place when it is opened is today's exception, never a 200 of the folder's size.
+    #[test]
+    fn a_directory_swapped_in_after_the_lookup_is_never_a_song() {
+        let cache = Cache::new(&[("AbCdEfGh1234.m4a", b"0123456789")]);
+        let found = find(cache.path(), "AbCdEfGh1234.").expect("the lookup finds the song");
+        std::fs::remove_file(&found).expect("take the song away");
+        std::fs::create_dir(&found).expect("put a folder in its place");
+        let opened = open_found(&found, "");
+        assert_eq!(opened.as_ref().map_or("closed", |_| "served"), "closed", "a directory swapped in after the lookup is never a song");
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod disk_fixture {
+    use super::*;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A cache folder in the temporary directory with the given entries, removed when dropped.
+    pub(crate) struct Cache(PathBuf);
+
+    impl Cache {
+        pub(crate) fn new(entries: &[(&str, &[u8])]) -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+            let folder = std::env::temp_dir().join(format!("velody-bridge-cache-{}-{unique}", std::process::id()));
+            std::fs::create_dir_all(&folder).expect("make the cache folder");
+            for (name, bytes) in entries {
+                let mut entry = std::fs::File::create_new(folder.join(name)).expect("create the cache entry");
+                entry.write_all(bytes).expect("write the cache entry");
+            }
+            Self(folder)
+        }
+
+        pub(crate) fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Cache {
+        fn drop(&mut self) {
+            drop(std::fs::remove_dir_all(&self.0));
+        }
+    }
+
+    pub(crate) async fn missing_media_with_free_and_saturated_slots() -> (Option<StatusCode>, Option<StatusCode>) {
+        let request = || send("absent123", None, Path::new(""));
+        let slots = u32::try_from(MEDIA_IO.available_permits()).expect("disk slot count fits in u32");
+        let occupied = MEDIA_IO.try_acquire_many(slots).expect("take all media disk slots");
+        let saturated = request().await.ok().map(|response| response.status());
+        drop(occupied);
+        let free = request().await.ok().map(|response| response.status());
+        (free, saturated)
     }
 }

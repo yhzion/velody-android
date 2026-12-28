@@ -1,0 +1,66 @@
+[[incident]]
+id = "faults-rest-18"
+fixed = "W3"
+cause = "An accept error logged through eprintln could panic on a closed stderr, leaving the detached listener dead while main waited for SIGINT."
+kind = "stuck"
+[incident.rust]
+guards = ["clippy:disallowed_macros"]
+[[incident.rust.replant]]
+file = "backend/native/velody-bridge/src/http.rs"
+old = '            log_line(&log, true, format!("velody-bridge: accept failed: {error}; going on"));'
+new = '            eprintln!("velody-bridge: accept failed: {error}; going on");'
+[[incident.rust.replant]]
+file = "backend/native/velody-bridge/src/main.rs"
+old = '''    tokio::select! {
+        biased;
+        _ = http::serve(listener, Arc::new(config), log.clone()) => Err(io::Error::other("listener task ended")),
+        _ = stop.recv() => Ok(()),
+    }'''
+new = '''    let _server = sys::task(http::serve(listener, Arc::new(config), log.clone()));
+    stop.recv().await;
+    Ok(())'''
+
+[[incident]]
+id = "faults-rest-20"
+fixed = "W3"
+cause = "Reading the model file and opening cached media synchronously on Tokio workers let one stalled filesystem freeze unrelated connections."
+kind = "stuck"
+[incident.rust]
+guards = ["cargo:velody-bridge::health::guard_disk::saturated_disk_io_does_not_fall_back_to_the_request_worker"]
+marker = "health and media must close the request when no disk slot is available"
+[[incident.rust.replant]]
+file = "backend/native/velody-bridge/src/health.rs"
+old = '''    let models = config.models.clone();
+    let model = blocking(&MODEL_IO, move || model(&models)).ok()?.await.ok()??;'''
+new = '    let model = model(&config.models)?;'
+[[incident.rust.replant]]
+file = "backend/native/velody-bridge/src/media.rs"
+old = '    blocking(&MEDIA_IO, move || match open(&music, &prefix, &range) {'
+new = '''    let Some(opened) = open(&music, &prefix, &range)? else { return missing() };
+    blocking(&MEDIA_IO, move || match Ok::<_, io::Error>(Some(opened)) {'''
+
+[[incident]]
+id = "faults-rest-28"
+fixed = "W3"
+cause = "Without the 64 KiB request-head limit, an oversized request reached routing and returned 404 instead of 431."
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:velody-bridge::http::guard_request_head::oversized_headers_are_refused_before_routing"]
+marker = "oversized request headers must be refused before routing"
+[incident.rust.replant]
+file = "backend/native/velody-bridge/src/http.rs"
+old = '    drop(transport::builder(IDLE, 64 * 1024).serve_connection(transport::io(seen), service).await);'
+new = '    drop(transport::builder(IDLE, 128 * 1024).serve_connection(transport::io(seen), service).await);'
+
+[[incident]]
+id = "faults-rest-29"
+fixed = "W3"
+cause = "The bridge passed an empty host string to the listener bind instead of treating it as the wildcard address."
+kind = "outside"
+[incident.rust]
+guards = ["cargo:velody-bridge::guard_startup::an_empty_host_can_start_the_listener"]
+marker = "an empty host must start a listening bridge"
+[incident.rust.replant]
+file = "backend/native/velody-bridge/src/main.rs"
+old = '    let address = if host.is_empty() { "0.0.0.0" } else { &host };'
+new = '    let address = host.as_str();'

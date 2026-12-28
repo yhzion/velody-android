@@ -41,7 +41,16 @@ mod tests {
     #[test]
     fn secret_patterns_keep_python_case_and_word_boundaries() {
         let patterns = Patterns::load().expect("compile secret patterns");
-        let cases = [("api_key:", true), ("apİ_key:", true), ("apı_key:", true), ("\u{0345}xoxo-", true), ("ιxoxo-", false)];
+        let cases = [
+            ("api_key:", true),
+            ("apİ_key:", true),
+            ("apı_key:", true),
+            ("xoxı-", true),
+            ("\u{0345}xoxo-", true),
+            ("ιxoxo-", false),
+            ("\u{0345}password:", true),
+            ("ιpassword:", false),
+        ];
         let mut wrong = Vec::new();
         for (text, expected) in cases {
             let actual = patterns.is_secret(text);

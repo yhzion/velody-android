@@ -96,8 +96,8 @@ def _found(direction):
 
 BRIDGE = tuple(f"backend/native/velody-bridge/src/{name}.rs" for name in ("http", "media", "health"))  # the bridge is the Rust program
 
-# How the bridge spells what it answers with: hyper's names for the methods and the statuses, its paths without the leading slash.
-BRIDGE_ANSWERS = {"Method::GET": "GET", "Method::POST": "POST", '"health"': "/health", '"media/"': "/media/",
+# How the bridge spells what it answers with: hyper's names for the methods and the statuses, and its paths.
+BRIDGE_ANSWERS = {"Method::GET": "GET", "Method::POST": "POST", '"/health"': "/health", '"/media/"': "/media/",
                   "StatusCode::OK": "200", "StatusCode::PARTIAL_CONTENT": "206", "StatusCode::NOT_FOUND": "404",
                   "StatusCode::NOT_IMPLEMENTED": "501"}
 

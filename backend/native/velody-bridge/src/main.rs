@@ -82,3 +82,48 @@ fn blocking<T: Send + 'static>(slots: &'static Semaphore, job: impl FnOnce() -> 
         job()
     }))
 }
+
+#[cfg(test)]
+mod guard_startup {
+    use super::*;
+    use std::process::Stdio;
+    use tokio::process::Command;
+
+    const CHILD: &str = "VELODY_BRIDGE_TEST_EMPTY_HOST_CHILD";
+    const TEST: &str = "guard_startup::an_empty_host_can_start_the_listener";
+
+    async fn listener_started() -> bool {
+        let (log, records) = mpsc::sync_channel(8);
+        let startup = sys::blocking(move || records.recv_timeout(Duration::from_secs(2)).is_ok());
+        tokio::select! {
+            _ = run(&log) => false,
+            started = startup => started.unwrap_or(false),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_empty_host_can_start_the_listener() {
+        if std::env::var_os(CHILD).is_some() && std::env::args().nth(1).as_deref() == Some("") {
+            let started = listener_started().await;
+            // Libtest can leave its status prefix on the current output line.
+            writeln!(io::stdout(), "\nbridge listening: {started}").expect("write listener result to parent");
+            return;
+        }
+        // The first two exact libtest filters also supply bridge's HOST and PORT.
+        // Only the third filter selects a test; port zero lets the OS allocate a socket.
+        let mut command = Command::new(std::env::current_exe().expect("test executable path"));
+        command
+            .args(["", "0", "--exact", TEST])
+            .env(CHILD, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let child = sys::tokio_spawn(&mut command).expect("start isolated bridge test");
+        let output = timeout(Duration::from_secs(3), child.wait_with_output()).await;
+        let started = output.ok().and_then(Result::ok).map(|output| {
+            output.status.success() && String::from_utf8_lossy(&output.stdout).lines().any(|line| line == "bridge listening: true")
+        });
+        assert_eq!(started, Some(true), "an empty host must start a listening bridge");
+    }
+}

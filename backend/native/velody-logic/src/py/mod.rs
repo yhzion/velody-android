@@ -16,6 +16,7 @@
 mod chars;
 pub mod date;
 pub mod diff;
+pub mod json;
 pub mod num;
 pub mod re;
 pub mod text;

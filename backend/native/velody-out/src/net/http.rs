@@ -95,6 +95,8 @@ pub enum ReadMode {
     #[default]
     All,
     Bounded,
+    /// Follow redirects normally, then leave the final body unread. A success holds empty raw bytes.
+    Head,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -282,8 +284,10 @@ pub async fn http(mut req: HttpReq) -> Result<HttpResp, OutError> {
         let (_, mut reply) =
             wire::exchange_with_budget(&mut call, Guard::Off, req.redirects, req.use_proxy, budget, req.redact_url).await?;
         let partial = req.read_mode == ReadMode::Bounded;
+        let head = req.read_mode == ReadMode::Head;
         if (200..=299).contains(&reply.status) {
-            let value = decode(req.decode, reply.collect(req.max_bytes, false, partial).await?)?;
+            let value =
+                if head { HttpValue::Raw(Vec::new()) } else { decode(req.decode, reply.collect(req.max_bytes, false, partial).await?)? };
             return Ok(HttpResp { status: reply.status, headers: reply.headers, value });
         }
         if req.effort_retry && matches!(reply.status, 400 | 422) {
@@ -305,7 +309,7 @@ pub async fn http(mut req: HttpReq) -> Result<HttpResp, OutError> {
                 continue;
             }
         }
-        let body = if req.redact_url || req.headers.has_credentials() || !url.username().is_empty() || url.password().is_some() {
+        let body = if head || req.redact_url || req.headers.has_credentials() || !url.username().is_empty() || url.password().is_some() {
             String::new()
         } else {
             String::from_utf8_lossy(&reply.collect(Some(4000), true, true).await?).into_owned()

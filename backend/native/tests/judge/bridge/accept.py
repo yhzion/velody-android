@@ -1621,6 +1621,9 @@ def row_r15(envs, ref_dir: Path, cand_argv: list[str]) -> None:
     report("R15", not bad, "; ".join(bad[:3]))
 
 
+TEST_MODULE = re.compile(r"^\n?#\[cfg\(test\)\]\n(?:pub\(crate\) )?mod \w+ \{\n.*?^\}\n", re.MULTILINE | re.DOTALL)
+
+
 def row_r16() -> None:
     tree = TREE
     if sys.argv[1:] == ["--calibrate"]:
@@ -1679,10 +1682,11 @@ def row_r16() -> None:
             bad.append("Cargo.lock does not know the crate")
     except KeyError, tomllib.TOMLDecodeError:
         bad.append("invalid Cargo.lock")
-    sources = [p for p in crate.rglob("*.rs") if "target" not in p.parts]
-    total = sum(len(p.read_text(errors="replace").splitlines()) for p in sources)
+    # What ships stays small. The tests beside it do not count: every past failure adds one.
+    sources = [p for p in crate.rglob("*.rs") if p.relative_to(crate).parts[0] not in ("target", "tests")]
+    total = sum(len(TEST_MODULE.sub("", p.read_text(errors="replace")).splitlines()) for p in sources)
     if total > 640:
-        bad.append(f"{total} lines of Rust with its tests (bound 640)")
+        bad.append(f"{total} lines of Rust without its tests (bound 640)")
     root = text(crate / "src/main.rs")
     if not any(line.strip() == "#![forbid(unsafe_code)]" for line in root.splitlines()):
         bad.append("the crate root does not forbid unsafe code")
