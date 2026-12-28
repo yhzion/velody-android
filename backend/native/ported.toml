@@ -234,7 +234,8 @@ functions = ["_extract_terms", "is_secret", "_clean_term", "_detect_correction",
 [recall]
 from = "b37d3f1"
 file = "backend/recall.py"
-functions = ["talks", "heard", "_pairs", "_plain"]
+functions = ["talks", "heard", "_pairs", "_plain", "by_letters", "Recall.__init__", "Recall._rows", "Recall._vectors", "Recall.find"]
+outside = ["Recall.pieces"]
 
 [point_dance]
 from = "b37d3f1"
@@ -309,7 +310,7 @@ outside = ["route", "twins"]
 [means]
 from = "6f30b2c"
 file = "backend/means.py"
-functions = ["switched", "private", "for_mind", "missing", "for_agent"]
+functions = ["switched", "private", "for_mind", "missing", "for_agent", "_settings", "allowed", "allow", "switch", "reads_company", "asked_before"]
 
 [teaching]
 from = "6f30b2c"
@@ -369,7 +370,8 @@ functions = ["render_card", "f32_to_pcm16", "wav_data_uri", "_error_message", "_
 [growth]
 from = "6f30b2c"
 file = "backend/growth.py"
-functions = ["habits", "told", "errors"]
+functions = ["habits", "told", "errors", "Repairs.__init__", "Repairs._open", "Repairs.propose", "Repairs.next", "Repairs.decided", "look"]
+outside = ["journal"]
 
 [support_store]
 from = "6f30b2c"

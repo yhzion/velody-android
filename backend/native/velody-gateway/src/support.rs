@@ -1049,7 +1049,7 @@ impl Support {
         if !asked.is_empty()
             && let Some(recall) = &self.core.deps.recall
         {
-            let before = spawn::wait(recall(asked.to_owned(), 4)).await?;
+            let before = recall(asked.to_owned(), 4).await?;
             if !before.is_empty() {
                 let before = Value::Array(before.into_iter().map(Value::Object).collect());
                 view = format!("earlier: {}\n{view}", head(&num::json_dumps(&before, false, false, false), 3000));

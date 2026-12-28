@@ -7,11 +7,13 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 use velody_out::places::PlacesError;
 use velody_serve::{Cancel, Stop};
+use velody_store::growth::Repairs;
 
 use crate::agent_jobs::Job;
 use crate::answer::QuestionRef;
@@ -63,6 +65,8 @@ pub struct Actions {
     pub observer: Option<Rc<RexObserver>>,
     pub devloop: Option<Rc<DevLoop>>,
     pub navigator: Rc<Navigator>,
+    /// `growth.Repairs()`: mistakes of hers that wait for his word.
+    pub repairs: Arc<Repairs>,
     pub queue: Option<Rc<JobQueue>>,
     pub diary: Option<Rc<Diary>>,
     /// `state.json`.

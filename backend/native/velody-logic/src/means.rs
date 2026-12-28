@@ -81,6 +81,9 @@ pub const MEANS: [Means; 10] = [
     },
 ];
 
+/// The same of his company: what he says of one goes for the other.
+pub const COMPANY: [(&str, &str); 2] = [("mail", "company_mail"), ("calendar", "company")];
+
 /// What neither Velody nor the agent has any means for.
 pub const MISSING: [&str; 6] = [
     "휴대폰의 알람과 타이머",

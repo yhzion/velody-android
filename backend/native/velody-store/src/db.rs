@@ -1,6 +1,6 @@
 //! What every store does the same: open its database as Python's `sqlite3` does, lay its file, and fail.
 
-use rusqlite::{Connection, ErrorCode, Params, Row};
+use rusqlite::{Connection, ErrorCode, OpenFlags, Params, Row};
 use rustix::fs::{AtFlags, CWD, Timespec, Timestamps, UTIME_NOW, utimensat};
 use std::fmt;
 use std::fs::{self, OpenOptions, Permissions};
@@ -21,6 +21,15 @@ pub fn connect(path: &Path) -> rusqlite::Result<Connection> {
     db.pragma_update(None, "secure_delete", true)?;
     // The bundled one is built with foreign keys on, Python's with them off.
     db.pragma_update(None, "foreign_keys", false)?;
+    Ok(db)
+}
+
+/// `sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)`: another's database, only to be read.
+pub(crate) fn read_only(path: &Path) -> rusqlite::Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    #[expect(clippy::disallowed_methods, reason = "the one open for reading alone; the stores use this function")]
+    let db = Connection::open_with_flags(format!("file:{}?mode=ro", path.display()), flags)?;
+    db.busy_timeout(Duration::from_secs(5))?;
     Ok(db)
 }
 
@@ -90,6 +99,10 @@ pub enum Error {
     Raised(Raised),
     /// A rule of `velody-logic` whose patterns do not compile.
     Rules(String),
+    /// Whoever was asked for something could not give it, in its words.
+    Asked(String),
+    /// A kept JSON file in which something else stands than the store puts there: the class Python fails with, and what is wrong.
+    Kept(&'static str, &'static str),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -117,6 +130,8 @@ impl Error {
             Self::Raised(Raised::Ours(name, words)) => (name, words.clone()),
             Self::Raised(Raised::Pattern(error)) => ("error", error.to_string()),
             Self::Rules(error) => ("ImportError", error.clone()),
+            Self::Asked(words) => ("RuntimeError", words.clone()),
+            Self::Kept(class, what) => (class, format!("not as the store writes it: {what}")),
         }
     }
 }

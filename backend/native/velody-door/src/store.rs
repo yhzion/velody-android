@@ -8,15 +8,22 @@ use crate::args::{Answer, NotAsked, value};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use sha1::{Digest, Sha1};
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
+use std::path::PathBuf;
 use velody_logic::context_monitor::Session;
+use velody_logic::means::MEANS;
 use velody_logic::memory::{Role, SuggestionStatus};
 use velody_logic::py::text::repr_str;
+use velody_logic::recall::by_letters;
 use velody_logic::support_store::Kind;
 use velody_store::context_monitor::ContextMonitor;
+use velody_store::growth::{self, Repairs};
+use velody_store::means::Settings;
 use velody_store::memory::Memory;
+use velody_store::recall::{NoMeaning, Recall};
 use velody_store::support_store::{Card, Search, Store};
 use velody_store::{Error, Result};
 
@@ -30,6 +37,9 @@ pub(crate) fn script(line: &Value) -> Answer {
             "context_monitor" => each(calls, &folder.join("context.db"), |path| ContextMonitor::new(path), context),
             "memory" => each(calls, &folder.join("memory.db"), |path| Memory::new(path), memory),
             "rex_observer" => each(calls, &folder.join("context.db"), rex_observer::Watch::new, rex_observer::watch),
+            "recall" => each(calls, &folder.join("recall.db"), Searched::new, searched),
+            "growth" => each(calls, &folder.join("growth.json"), |path| Ok(Proposed::new(path)), proposed),
+            "means" => each(calls, &folder.join("means.json"), |path| Ok(path.to_path_buf()), consented),
             other => crate::store_stage::script(other, &folder, calls).unwrap_or_else(|| Err(NotAsked(format!("unknown store: {other}")))),
         }
     };
@@ -496,5 +506,207 @@ fn memory(store: &mut Memory, call: Remember) -> Said {
         R::Look { device, now } => store.look(&device, now).into(),
         R::Export => store.export().into(),
         R::Forget { key } => store.forget(&key).into(),
+    }
+}
+
+// ------------------------------------------------- recall, growth and means
+
+/// The index with the two stores it is made from, which are made when something is first put into them.
+struct Searched {
+    folder: PathBuf,
+    index: Recall,
+    memory: Option<Memory>,
+    support: Option<Store>,
+}
+
+impl Searched {
+    fn new(path: &Path) -> Result<Self> {
+        let folder = path.parent().unwrap_or(path).to_path_buf();
+        let index = Recall::new(folder.join("memory.db"), folder.join("support.db"), path)?;
+        Ok(Self { folder, index, memory: None, support: None })
+    }
+
+    fn memory(&mut self) -> Result<&Memory> {
+        let made = self.memory.take().map_or_else(|| Memory::new(self.folder.join("memory.db")), Ok)?;
+        Ok(self.memory.insert(made))
+    }
+
+    fn support(&mut self) -> Result<&Store> {
+        let made = self.support.take().map_or_else(|| Store::new(self.folder.join("support.db")), Ok)?;
+        Ok(self.support.insert(made))
+    }
+}
+
+/// What the senses of a script do: fail at the pieces or at the question, answer for one sentence too few, or in another width.
+#[derive(Deserialize)]
+struct Senses {
+    #[serde(default = "eight")]
+    width: usize,
+    fails: Option<Failing>,
+    #[serde(default)]
+    short: bool,
+}
+
+#[derive(Deserialize)]
+struct Failing {
+    question: bool,
+    how: String,
+}
+
+fn eight() -> usize {
+    8
+}
+
+/// Numbers that stand for a sentence, the same on both sides: from the hash of its words, so that every sum of products is exact.
+fn numbers(words: &str, question: bool, width: usize) -> Vec<f32> {
+    let digest = Sha1::digest(format!("{}{words}", if question { "q:" } else { "" }));
+    digest.iter().take(width).map(|byte| (f32::from(*byte) - 128.0) / 128.0).collect()
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "call", rename_all = "snake_case")]
+enum Seek {
+    Record { role: String, text: String, now: f64 },
+    Fact { key: String, value: String, evidence: String, now: f64 },
+    Begin { device: String, at: f64, name: String },
+    Line { record: String, at: f64, text: String, kind: String },
+    Summarise { record: String, title: String, summary: Value, upto: i64 },
+    Forget { record: String },
+    Find { question: String, most: usize, before: Option<f64>, senses: Senses },
+    ByLetters { question: String, texts: Vec<String> },
+}
+
+/// `find`, with what the senses were asked beside what was found.
+fn find(store: &Searched, question: &str, most: usize, before: Option<f64>, senses: &Senses) -> Said {
+    let mut asked = Vec::new();
+    let done = store.index.find(question, most, before, |texts, is_question, within| {
+        asked.push(json!([texts, is_question, within]));
+        if let Some(failing) = senses.fails.as_ref().filter(|failing| failing.question == is_question) {
+            let words = "no senses".to_owned();
+            return Err(if failing.how == "RuntimeError" { NoMeaning::Failed(words) } else { NoMeaning::Letters(words) });
+        }
+        let mut rows: Vec<Vec<f32>> = texts.iter().map(|words| numbers(words, is_question, senses.width)).collect();
+        if senses.short && !is_question {
+            rows.pop();
+        }
+        Ok(rows)
+    });
+    done.map(|found| json!({"found": found, "asked": asked})).into()
+}
+
+fn searched(store: &mut Searched, call: Seek) -> Said {
+    use Seek as S;
+    match call {
+        S::Record { role, text, now } => match Role::of(&role) {
+            None => Said::Refused("ValueError", format!("invalid role: {}", repr_str(&role))),
+            Some(role) => store.memory().and_then(|memory| memory.record(role, &text, "s", "", now)).into(),
+        },
+        S::Fact { key, value, evidence, now } => {
+            let written = json!({"facts": [{"key": key, "value": value, "evidence": evidence, "confidence": 1.0}]});
+            let done = store.memory().and_then(|memory| {
+                memory.record(Role::User, &value, "s", "", now)?;
+                memory.distill(1, || now, Some(&mut |_: &[Value]| Ok(written.clone())))
+            });
+            done.map(drop).into()
+        }
+        S::Begin { device, at, name } => store.support().and_then(|support| support.begin(&name, &device, at)).map(|()| name).into(),
+        S::Line { record, at, text, kind } => match Kind::of(&kind) {
+            Ok(kind) => store.support().and_then(|support| support.line(&record, at, &text, kind)).into(),
+            Err(words) => Said::Refused("ValueError", words),
+        },
+        S::Summarise { record, title, summary, upto } => {
+            store.support().and_then(|support| support.summarise(&record, &title, &summary, upto)).into()
+        }
+        S::Forget { record } => store.support().and_then(|support| support.forget(&record)).into(),
+        S::Find { question, most, before, senses } => find(store, &question, most, before, &senses),
+        S::ByLetters { question, texts } => {
+            Said::Got(value(by_letters(&question, texts.iter().map(String::as_str)).into_iter().map(f64::from).collect::<Vec<_>>()))
+        }
+    }
+}
+
+struct Proposed {
+    path: PathBuf,
+    repairs: Repairs,
+}
+
+impl Proposed {
+    fn new(path: &Path) -> Self {
+        Self { path: path.to_path_buf(), repairs: Repairs::new(path) }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "call", rename_all = "snake_case")]
+enum Repair {
+    Propose {
+        what: String,
+        text: String,
+        order: String,
+        now: f64,
+    },
+    Next {
+        now: f64,
+    },
+    Decided {
+        key: String,
+    },
+    /// A service without its lines has no journal.
+    Look {
+        services: Vec<String>,
+        logs: HashMap<String, Vec<String>>,
+        now: f64,
+    },
+    /// What stands in the file, however it came there.
+    Written {
+        text: String,
+    },
+}
+
+/// `path.write_text(text)`, the folder made.
+fn written(path: &Path, text: &str) -> Said {
+    let done = velody_store::db::make_parent(path).and_then(|()| velody_logic::sys::replace_file(path, 0o666, text.as_bytes()));
+    done.map_err(Error::Files).into()
+}
+
+fn proposed(store: &mut Proposed, call: Repair) -> Said {
+    use Repair as R;
+    match call {
+        R::Propose { what, text, order, now } => store.repairs.propose(&what, &text, &order, now).into(),
+        R::Next { now } => store.repairs.next(now).into(),
+        R::Decided { key } => store.repairs.decided(&key).into(),
+        R::Look { services, logs, now } => {
+            let services: Vec<&str> = services.iter().map(String::as_str).collect();
+            let journal = |service: &str| logs.get(service).cloned().ok_or_else(|| "no journalctl".to_owned());
+            growth::look(&store.repairs, &services, journal, now).into()
+        }
+        R::Written { text } => written(&store.path, &text),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "call", rename_all = "snake_case")]
+enum Consent {
+    Allowed { name: String },
+    Allow { name: String, on: bool },
+    Switch { name: String, on: bool },
+    ReadsCompany { name: String },
+    AskedBefore { name: String },
+    Written { text: String },
+}
+
+fn consented(path: &mut PathBuf, call: Consent) -> Said {
+    use Consent as C;
+    let settings = Settings { path };
+    match call {
+        C::Allowed { name } => Said::Got(match MEANS.iter().find(|means| means.name == name) {
+            Some(means) => value(settings.allowed(means)),
+            None => Err(NotAsked(format!("no means: {name}"))),
+        }),
+        C::Allow { name, on } => settings.allow(&name, on).into(),
+        C::Switch { name, on } => settings.switch(&name, on).into(),
+        C::ReadsCompany { name } => Said::Got(value(settings.reads_company(&name))),
+        C::AskedBefore { name } => Said::Got(value(settings.asked_before(&name))),
+        C::Written { text } => written(path, &text),
     }
 }

@@ -1,22 +1,16 @@
 //! What he lets her read (`backend/means.py`, the file of it): `means.json`, the same file for every program, which each
 //! reads anew. The list of the means itself is `velody_logic::means`.
 
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Map, Value};
-use velody_logic::{means::Means, py::num::json_dumps, sys};
+use velody_logic::means::{COMPANY, Means};
+use velody_logic::{py::num::json_dumps, sys};
 
-/// `means.COMPANY`: the same of his company.
-fn company(name: &str) -> Option<&'static str> {
-    match name {
-        "mail" => Some("company_mail"),
-        "calendar" => Some("company"),
-        _ => None,
-    }
-}
+use crate::{Error, Result};
 
-/// The settings in the file at `path`. A file that cannot be read says nothing.
+/// The settings in the file at `path`. A file that cannot be read says nothing. No lock, as in Python: of two that write at the
+/// same moment one is lost.
 #[derive(Clone, Copy, Debug)]
 pub struct Settings<'a> {
     pub path: &'a Path,
@@ -57,21 +51,22 @@ impl Settings<'_> {
 
     /// # Errors
     /// When the file cannot be written.
-    pub fn allow(self, name: &str, on: bool) -> io::Result<()> {
+    pub fn allow(self, name: &str, on: bool) -> Result<()> {
         let mut said = self.read();
         said.insert(name.to_owned(), on.into());
         let text = json_dumps(&Value::Object(said), false, false, false);
         // `write_text`: who may read it is left to the umask
-        sys::replace_file(&PathBuf::from(self.path), 0o666, text.as_bytes())
+        Ok(sys::replace_file(self.path, 0o666, text.as_bytes())?)
     }
 
     /// His own word. What he says of his mail and his calendars goes for those of his company, too.
     ///
     /// # Errors
     /// When the file cannot be written, or `name` is neither of the two.
-    pub fn switch(self, name: &str, on: bool) -> io::Result<()> {
+    pub fn switch(self, name: &str, on: bool) -> Result<()> {
         self.allow(name, on)?;
-        let company = company(name).ok_or(io::ErrorKind::InvalidInput)?;
+        let (_, company) =
+            COMPANY.iter().find(|(one, _)| *one == name).ok_or(Error::Kept("KeyError", "a means that the company has too"))?;
         self.allow(company, on)
     }
 }

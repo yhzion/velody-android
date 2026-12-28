@@ -29,7 +29,7 @@ pub type ForHer = Rc<dyn Fn(Rc<Core>, String, Vec<(Role, String)>, bool) -> Late
 /// Whether he sings along where she has asked him to (`side_talk.ask_singing`).
 pub type Singing = Rc<dyn Fn(Rc<Core>, String, Sing) -> Later<Result<bool, Stop>>>;
 /// What was said before that may answer a question, at most so many (`recall.py`).
-pub type Recall = Rc<dyn Fn(String, usize) -> Later<Vec<Map<String, Value>>>>;
+pub type Recall = Rc<dyn Fn(String, usize) -> Later<Result<Vec<Map<String, Value>>, Stop>>>;
 /// Conversation support for a phone that has said who it is.
 pub type MakeSupport = Rc<dyn Fn(&PhoneRef) -> Result<Rc<Support>, Stop>>;
 /// The words of his that are for her, done as the boss's request.

@@ -4,10 +4,12 @@
 pub mod context_monitor;
 pub mod db;
 pub mod editions;
+pub mod growth;
 pub mod means;
 pub mod memory;
 pub mod memory_views;
 mod npz;
+pub mod recall;
 pub mod rex_observer;
 pub mod songs;
 pub mod support_store;

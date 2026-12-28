@@ -248,7 +248,7 @@ fn recall(rig: &Rig, scene: &Value) -> Option<Recall> {
         let (rig, found) = (rig.clone(), Rc::clone(&found));
         Box::pin(async move {
             let found = later(rig, found, (0.1, json!([]))).await.unwrap();
-            found.as_array().unwrap().iter().map(object).collect()
+            Ok(found.as_array().unwrap().iter().map(object).collect())
         })
     }))
 }

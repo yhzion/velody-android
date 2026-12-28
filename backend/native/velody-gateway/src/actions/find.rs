@@ -396,7 +396,7 @@ pub async fn find_memories(
     let mut known = fact("memory", context);
     if let Some(recall) = core.deps.recall.clone() {
         let about = value::str_or(args.get("about"), &turn.borrow().rule.ask);
-        let found = recall(about, 8).await;
+        let found = recall(about, 8).await?;
         if !found.is_empty() {
             known.insert("said_then".to_owned(), found.into_iter().map(Value::Object).collect::<Vec<_>>().into());
         }

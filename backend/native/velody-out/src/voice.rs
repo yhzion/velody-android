@@ -184,7 +184,11 @@ pub struct Senses {
 impl Senses {
     /// At `VELODY_SENSES`, or where the service of this machine listens.
     pub fn from_env() -> Self {
-        Self { url: sys::env_var("VELODY_SENSES").unwrap_or_else(|_absent| SENSES.into()), behind: Behind::default() }
+        Self::at(sys::env_var("VELODY_SENSES").unwrap_or_else(|_absent| SENSES.into()))
+    }
+
+    pub fn at(url: String) -> Self {
+        Self { url, behind: Behind::default() }
     }
 
     async fn post<T: Send + 'static>(

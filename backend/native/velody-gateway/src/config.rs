@@ -27,6 +27,10 @@ pub struct Config {
     pub means_file: PathBuf,
     /// `VELODY_MEMORY_DB`; the stage opens the same file.
     pub memory_db: PathBuf,
+    /// `VELODY_RECALL_DB`: the meaning of what was said, to be searched.
+    pub recall_db: PathBuf,
+    /// Mistakes of hers that he may have repaired (`growth.FOUND`); the night's look writes the same file.
+    pub repairs_file: PathBuf,
     /// `VELODY_SUPPORT_DB`: what was said around him; the stage opens the same file.
     pub support_db: PathBuf,
     /// `VELODY_BIBLE`: the words of the passages (`tools/senses/bible.py` puts it there).
@@ -137,6 +141,8 @@ impl Config {
             state_file: share.join("state.json"),
             means_file: set("VELODY_MEANS_FILE")?.map_or_else(|| home.join(".config/velody/means.json"), PathBuf::from),
             memory_db: filled("VELODY_MEMORY_DB")?.map_or_else(|| share.join("memory.db"), PathBuf::from),
+            recall_db: set("VELODY_RECALL_DB")?.map_or_else(|| share.join("recall.db"), PathBuf::from),
+            repairs_file: home.join(".local/state/velody/growth.json"),
             support_db: set("VELODY_SUPPORT_DB")?.map_or_else(|| share.join("support.db"), PathBuf::from),
             bible_file: set("VELODY_BIBLE")?.map_or_else(|| share.join("bible-krv.json"), PathBuf::from),
             token_file: filled("VELODY_GATEWAY_TOKEN_FILE")?.map_or_else(|| home.join(".config/velody/gateway.token"), PathBuf::from),

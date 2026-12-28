@@ -6,14 +6,14 @@ license.workspace = true
 description = "What the gateway and the stage keep in SQLite, as Python keeps it, so that both can read and write the same files."
 
 [dependencies]
-velody-logic = { path = "../velody-logic" }
+velody-logic = { path = "../velody-logic", features = ["line"] } # `sys`: the one durable write of a file
 velody-pil = { path = "../velody-pil" }
 flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
-tracing = { version = "=0.1.45", default-features = false, features = ["std"] }
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 rustix = { version = "=1.1.7", features = ["fs"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order", "float_roundtrip"] } # stored JSON keeps the order of its keys, as Python's does
+tracing = { version = "=0.1.45", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

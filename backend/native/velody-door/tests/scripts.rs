@@ -101,10 +101,19 @@ fn guard_every_kept_script_is_answered_and_left_as_before() -> Result<(), Box<dy
                 Some("memory") => "velody/memory.db",
                 Some("song_library") => "velody/library.db",
                 Some("editions") => "velody/editions.db",
+                Some("recall") => "velody/recall.db",
+                Some("growth") => "velody/growth.json",
+                Some("means") => "velody/means.json",
                 _ => return Err(format!("{here}: unknown store").into()),
             };
-            let left = tables(&folder.0.join(database))?.to_string().replace(own, "$F");
-            assert_eq!(left, kept["tables"].to_string(), "{here}");
+            let file = folder.0.join(database);
+            // a store that is one JSON file is left as its words
+            let left = if database.ends_with(".json") {
+                json!({"file": [if file.is_file() { fs::read_to_string(&file)? } else { String::new() }]})
+            } else {
+                tables(&file)?
+            };
+            assert_eq!(left.to_string().replace(own, "$F"), kept["tables"].to_string(), "{here}");
         }
     }
     assert!(nth > 0, "no script is kept");

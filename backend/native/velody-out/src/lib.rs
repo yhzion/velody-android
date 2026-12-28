@@ -3,6 +3,7 @@
 mod behind;
 pub mod calendar;
 pub mod eyes;
+pub mod journal;
 pub mod microsoft;
 pub mod model_choice;
 pub mod music;

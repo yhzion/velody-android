@@ -2,6 +2,7 @@
 //! takes the name of the Python logger from the target of an event.
 
 use std::fmt;
+use std::panic::Location;
 
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Metadata, Subscriber, span};
@@ -58,7 +59,12 @@ impl Subscriber for Journal {
             Level::INFO => "INFO",
             Level::DEBUG | Level::TRACE => "DEBUG",
         };
-        sys::report(format_args!("{} {} {level} {}", stamp(), about.target(), message.0));
+        // An error says where it was written, on a line of its own, as a traceback does in Python: the night's look at her own
+        // mistakes counts by it (`velody_logic::growth::errors`). What this file says itself names no place of a fault.
+        match about.file().filter(|file| *about.level() == Level::ERROR && *file != file!()) {
+            Some(file) => sys::report(format_args!("{} {} {level} {}\n  at {file}", stamp(), about.target(), message.0)),
+            None => sys::report(format_args!("{} {} {level} {}", stamp(), about.target(), message.0)),
+        }
     }
 
     fn enter(&self, _span: &span::Id) {}
@@ -77,6 +83,7 @@ pub fn init(debug: bool) -> Result<(), tracing::subscriber::SetGlobalDefaultErro
 
 /// `spared`: goes on without `what` when it fails, but never in silence; the night's look at her own mistakes finds
 /// it. `often`: that it fails is nothing unusual, like a picture somewhere in the web.
+#[track_caller]
 pub fn spared<T, E: fmt::Display>(what: &str, often: bool, done: Result<T, E>) -> Option<T> {
     match done {
         Ok(value) => Some(value),
@@ -84,7 +91,8 @@ pub fn spared<T, E: fmt::Display>(what: &str, often: bool, done: Result<T, E>) -
             if often {
                 tracing::info!(target: "velody.spared", "went on without {what}: {why}");
             } else {
-                tracing::warn!(target: "velody.spared", "went on without {what}: {why}");
+                let file = Location::caller().file();
+                tracing::warn!(target: "velody.spared", "went on without {what}: {why}\n  at {file}");
             }
             None
         }

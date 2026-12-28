@@ -27,6 +27,10 @@ pub(crate) fn call(name: &str, args: &Args) -> Asked {
             let minutes = MINUTES.as_ref().map_err(|wrong| NotAsked(wrong.clone()))?;
             got(minutes.plain(&args.read::<String>(0, "summary", None)?)?)
         }
+        "by_letters" => {
+            let texts = args.texts(1, "texts")?;
+            got(recall::by_letters(&args.text(0, "question")?, texts.iter().map(String::as_str)))
+        }
         _ => Err(NotAsked(format!("not ported: {name}"))),
     }
 }

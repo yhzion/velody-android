@@ -522,7 +522,7 @@ pub fn may_read(actions: &ActionsRef, needs: &str, then: Option<Deed>) -> Result
             "보스가 {title} 읽기를 허용하지 않아서 하지 않았다. '{title} 읽어도 돼'라고 말하면 할 수 있다고 알려 준다"
         )));
     }
-    let written = |why: std::io::Error| failed(format!("the means were not written: {why}"));
+    let written = |why: velody_store::Error| failed(format!("the means were not written: {why}"));
     let allow = {
         let core = Rc::clone(&core);
         deed(move |phone, _| {

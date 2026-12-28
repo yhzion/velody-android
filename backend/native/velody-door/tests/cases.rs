@@ -92,12 +92,17 @@ impl Coverage {
             "context_monitor" => "context_monitor.ContextMonitor",
             "memory" => "memory.Memory",
             "rex_observer" => "rex_observer.RexObserver",
-            "song_library" | "editions" => store,
+            "recall" => "recall.Recall",
+            "growth" => "growth.Repairs",
+            // modules of functions, which no class holds
+            "song_library" | "editions" | "means" => store,
             _ => return Err(io::Error::other(format!("unknown store {store:?}"))),
         };
         for call in script.get("calls").and_then(Value::as_array).ok_or_else(|| io::Error::other("missing calls"))? {
             let name = call.get("call").and_then(Value::as_str).ok_or_else(|| io::Error::other("missing call"))?;
             self.missing.remove(&format!("{asked}.{name}"));
+            // and a function of the module beside its class
+            self.missing.remove(&format!("{store}.{name}"));
         }
         Ok(())
     }

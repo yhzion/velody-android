@@ -22,7 +22,8 @@ pub(crate) fn call(name: &str, args: &Args) -> Asked {
         }
         "errors" => {
             let lines = args.texts(1, "lines")?;
-            answer(growth::errors(&args.text(0, "service")?, lines.iter().map(String::as_str)))
+            let found = growth::errors(&args.text(0, "service")?, lines.iter().map(String::as_str));
+            answer(found.map(|found| found.0.into_iter().map(|(mistake, times)| (mistake, times.into())).collect::<Map<_, _>>()))
         }
         _ => Err(NotAsked(format!("not ported: {name}"))),
     }

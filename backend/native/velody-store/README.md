@@ -3,7 +3,8 @@
 What the gateway and the stage keep in SQLite, as the Python keeps it. Until a whole service is replaced, Python and Rust open the
 same files, and each reads what the other has written. Here now: `support_store.rs`, `context_monitor.rs`, `memory.rs` with
 `memory_views.rs` (what is distilled and the archive), `songs.rs` (`stage/song_library.py`, with `npz.rs` for the points beside a
-dance), `editions.rs` (`stage/editions.py`), and `db.rs` for all.
+dance), `editions.rs` (`stage/editions.py`), `recall.rs`, `growth.rs` and `means.rs` (the last two keep a JSON file each, written as
+a whole), and `db.rs` for all.
 
 ## How a store is written
 

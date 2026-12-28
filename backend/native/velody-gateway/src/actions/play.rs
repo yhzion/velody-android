@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -16,7 +17,8 @@ use velody_logic::protocol::msg;
 use velody_logic::py::date::DateTime;
 use velody_logic::py::{text, value};
 use velody_logic::sys;
-use velody_serve::{Cancel, Stop, not_yet};
+use velody_serve::{Cancel, Stop};
+use velody_store::growth::{Proposal, Repairs};
 
 use crate::actions::songs::{self, Readying, has_id, id_of};
 use crate::actions::{ActionsRef, Command, Tell, dev, phones, queue};
@@ -524,14 +526,14 @@ pub fn stage_is_back(actions: &ActionsRef) {
     queue::queue(actions, &devices);
 }
 
-/// `growth.Repairs.next` (B4, not written yet): the mistake of hers to ask him about now, with its `key` and `text`.
-fn next_repair() -> Option<Map<String, Value>> {
-    not_yet("B4", "growth.Repairs.next")
-}
-
-/// `growth.Repairs.decided` (B4, not written yet): he has decided about `key`; it is returned once, with its `order`.
-fn decided_repair(_key: &str) -> Option<Map<String, Value>> {
-    not_yet("B4", "growth.Repairs.decided")
+/// One question to her own mistakes, off the loop: their file is locked against the night's look.
+async fn of_repairs<T: Send + 'static>(
+    actions: &ActionsRef,
+    ask: impl FnOnce(&Repairs) -> velody_store::Result<T> + Send + 'static,
+) -> Result<T, Stop> {
+    let repairs = Arc::clone(&actions.borrow().repairs);
+    let answer = spawn::wait(sys::blocking(move || ask(&repairs))).await??;
+    answer.map_err(|why| Stop::Failed(format!("her own mistakes cannot be read: {}", why.as_python().0).into()))
 }
 
 /// In a quiet moment of the day he is asked about a mistake of hers that comes again and again (`growth.py`). It is a
@@ -553,11 +555,10 @@ pub async fn offer_repairs(actions: &ActionsRef) -> Result<(), Stop> {
         };
         let phone = actions.borrow().phones.values().find(quiet).cloned();
         let Some(phone) = phone else { continue };
-        let Some(one) = next_repair() else { continue };
-        let field = |key: &str| one.get(key).map(value::str).ok_or_else(|| missing(key));
-        let (key, asked) = (field("key")?, field("text")?);
+        let now = core.clock.wall();
+        let Some(Proposal { key, text, .. }) = of_repairs(actions, move |repairs| repairs.next(now)).await? else { continue };
         let card = json!({
-            "id": format!("repair-{key}"), "at": core.clock.wall(), "kind": "repair", "title": "고쳐도 될까요?", "text": asked, "asked": false,
+            "id": format!("repair-{key}"), "at": core.clock.wall(), "kind": "repair", "title": "고쳐도 될까요?", "text": text, "asked": false,
             "buttons": [{"label": "고쳐 줘", "do": "repair", "value": key}, {"label": "괜찮아요", "do": "leave", "value": key}],
         });
         let stage = Rc::clone(&actions.borrow().stage);
@@ -568,11 +569,11 @@ pub async fn offer_repairs(actions: &ActionsRef) -> Result<(), Stop> {
 /// He has pressed one of the two buttons. A repair is made ready like every wish of his, and he is asked again before
 /// it is applied.
 async fn decide_repair(actions: &ActionsRef, phone: &PhoneRef, chosen: &str, key: &str) -> Result<(), Stop> {
-    if let Some(one) = decided_repair(key)
+    let about = key.to_owned();
+    if let Some(one) = of_repairs(actions, move |repairs| repairs.decided(&about)).await?
         && chosen == "repair"
     {
-        let order = one.get("order").map(value::str).ok_or_else(|| missing("order"))?;
-        dev::start_dev(actions, phone, &order).await?;
+        dev::start_dev(actions, phone, &one.order).await?;
     }
     Ok(())
 }

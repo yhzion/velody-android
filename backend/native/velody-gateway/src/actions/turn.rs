@@ -1185,9 +1185,13 @@ async fn find_weather(
 /// Whether there is a company calendar of his that she reads herself. Every other calendar is the agent's (`means`).
 #[must_use]
 pub fn reads_diary(actions: &ActionsRef) -> bool {
-    let diary = actions.borrow().diary.clone();
-    diary
-        .is_some_and(|diary| log::spared("whether his calendar is there", false, diary.there()).unwrap_or(false) && phones::reads_company())
+    let (diary, core) = {
+        let actions = actions.borrow();
+        (actions.diary.clone(), Rc::clone(&actions.core))
+    };
+    diary.is_some_and(|diary| {
+        log::spared("whether his calendar is there", false, diary.there()).unwrap_or(false) && phones::reads_company(&core)
+    })
 }
 
 /// What stands in his company calendar. He has allowed all of it to be told and drawn. It goes no further than what

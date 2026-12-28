@@ -25,11 +25,16 @@ use velody_logic::py::{num, text, value};
 use velody_logic::{model_choice, sys};
 use velody_out::calendar::{Connector, Error as CalendarError};
 use velody_out::microsoft::{Mail, Mails};
-use velody_serve::{Cancel, Stop, Task, Turnstile, not_yet};
+use velody_out::voice::Senses;
+use velody_serve::{Cancel, Clock, Stop, Task, Turnstile, not_yet};
+use velody_store::growth::Repairs;
+use velody_store::means::Settings;
+use velody_store::recall::{Found, NoMeaning, Recall};
 
 use crate::actions::{Actions, ActionsRef, Command, Diary, Tell, dev, find, jobs, play, queue, songs, turn};
 use crate::answer::TurnRef;
 use crate::answer::voice::Voice;
+use crate::config::Config;
 use crate::deps::Deps;
 use crate::dev::DevLoop;
 use crate::device::PlaylistRef;
@@ -175,9 +180,9 @@ impl Connector for Connectors {
     }
 }
 
-/// `means.reads_company`, for the calendar. The file of his permissions is `means.py`'s (slice B4).
-pub(super) fn reads_company() -> bool {
-    not_yet("B4", "means.reads_company")
+/// `means.reads_company`, for the calendar.
+pub(super) fn reads_company(core: &Core) -> bool {
+    Settings { path: &core.config.means_file }.reads_company("calendar")
 }
 
 /// `company_calendar.Diary()`: of his account, through Velody's own sign-in or the connectors of Claude.
@@ -239,8 +244,10 @@ impl Actions {
     #[must_use]
     pub fn new(core: Rc<Core>, stage: Rc<StageLink>) -> Self {
         let state = load_state(&core.config.state_file);
+        let repairs = Arc::new(Repairs::new(&core.config.repairs_file));
         Self {
             core,
+            repairs,
             stage,
             observer: None,
             devloop: None,
@@ -434,7 +441,7 @@ fn phone_arrived(actions: &ActionsRef, phone: &PhoneRef) {
     };
     core.songs.warm(); // he may ask for a song
     if let Some(diary) = diary
-        && reads_company()
+        && reads_company(&core)
     {
         // or for his day, and that takes seconds
         spawn(actions, "diary warmed", move |_| async move {
@@ -935,7 +942,10 @@ fn start(actions: &ActionsRef) {
 
 /// Fills `deps` with what the actions do (`install`). `Actions` needs the gateway, so it is built when `on_start` is
 /// called, before any line is taken, or by whatever of these a phone calls first.
-pub fn install(deps: &mut Deps) {
+///
+/// # Errors
+/// When what was said before cannot be opened to be searched.
+pub fn install(deps: &mut Deps, config: &Config, clock: &Clock) -> velody_store::Result<()> {
     fn built(slot: &OnceCell<ActionsRef>, core: &Rc<Core>) -> ActionsRef {
         Rc::clone(slot.get_or_init(|| build(core)))
     }
@@ -975,13 +985,56 @@ pub fn install(deps: &mut Deps) {
     }));
     if deps.memory.is_some() {
         // what was said before; the present talk, which everybody has at hand, is no memory yet
-        deps.recall = Some(Rc::new(|_, _| not_yet("B4", "recall.Recall.find")));
+        let earlier = Arc::new(Recall::new(&config.memory_db, &config.support_db, &config.recall_db)?);
+        let (senses, clock) = (Arc::new(Senses::from_env()), clock.clone());
+        deps.recall = Some(Rc::new(move |question, most| {
+            let (earlier, senses, before) = (Arc::clone(&earlier), Arc::clone(&senses), clock.wall() - 120.0);
+            Box::pin(async move { recalled(earlier, senses, question, most, before).await })
+        }));
     }
+    Ok(())
+}
+
+/// What was said before `before` that may answer `question`; nothing when it cannot be searched. The search goes on in its
+/// thread when the asker has left, as Python's does.
+async fn recalled(
+    earlier: Arc<Recall>,
+    senses: Arc<Senses>,
+    question: String,
+    most: usize,
+    before: f64,
+) -> Result<Vec<Map<String, Value>>, Stop> {
+    let on_loop = tokio::runtime::Handle::current();
+    let search = sys::blocking(move || {
+        earlier.find(&question, most, Some(before), |texts, question, within| {
+            on_loop.block_on(senses.mean(texts, question, within)).map_err(|why| {
+                let words = why.to_string();
+                if why.letters_must_do() { NoMeaning::Letters(words) } else { NoMeaning::Failed(words) }
+            })
+        })
+    });
+    let found = match spawn::wait(search).await? {
+        Ok(Ok(found)) => found,
+        Ok(Err(why)) => {
+            tracing::error!(target: LOG, "nothing recalled: {}", why.as_python().0);
+            Vec::new()
+        }
+        Err(why) => {
+            tracing::error!(target: LOG, "nothing recalled: {why}");
+            Vec::new()
+        }
+    };
+    let object = |Found { when, what, words }| {
+        Map::from_iter([("when", when), ("what", what.to_owned()), ("words", words)].map(|(key, said)| (key.to_owned(), said.into())))
+    };
+    Ok(found.into_iter().map(object).collect())
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+
+    use velody_store::memory::Memory;
 
     use super::*;
 
@@ -995,6 +1048,35 @@ mod tests {
 
     fn keys(state: &State) -> Vec<&str> {
         state.commands.get("phone").into_iter().flat_map(IndexMap::keys).map(String::as_str).collect()
+    }
+
+    /// The search runs in a thread and asks the senses on the loop. When they hang up, the letters find what was said, and
+    /// what stands in the present talk is not told again.
+    #[tokio::test(flavor = "current_thread")]
+    async fn what_was_said_before_is_found_by_its_letters_when_the_senses_hang_up() {
+        let folder = std::env::temp_dir().join(format!("velody-recall-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let memory = Memory::new(folder.join("memory.db")).expect("a memory");
+        for (said, at) in [("부산 출장은 다음 주 화요일로 옮겼어", 1000.0), ("부산 출장 가방을 챙겨야 해", 5000.0)]
+        {
+            memory.record(velody_logic::memory::Role::User, said, "s", "", at).expect("written");
+        }
+        let earlier = Recall::new(folder.join("memory.db"), folder.join("support.db"), folder.join("recall.db")).expect("opened");
+        let away = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let url = format!("http://{}", away.local_addr().expect("an address"));
+        let asked = Cell::new(0);
+        let hang_up = async {
+            while let Ok((line, _)) = away.accept().await {
+                asked.set(asked.get() + 1);
+                drop(line);
+            }
+        };
+        let search = recalled(Arc::new(earlier), Arc::new(Senses::at(url)), "부산 출장 언제야".to_owned(), 8, 3000.0);
+        let found = tokio::select! { found = search => found, () = hang_up => Err(Stop::Cancelled) }.expect("not cancelled");
+        std::fs::remove_dir_all(&folder).expect("removed");
+        assert!(asked.get() > 0, "the senses were asked");
+        let words: Vec<_> = found.iter().map(|one| one["words"].as_str().unwrap_or_default()).collect();
+        assert!(words.len() == 1 && words[0].contains("화요일로 옮겼어"), "{words:?}");
     }
 
     #[test]
