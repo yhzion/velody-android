@@ -1,0 +1,144 @@
+[[incident]]
+fixed = "1.2.56"
+says = "이미 적용된 변경을 다시 만들게 하거나 발행을 빠뜨리지 않습니다"
+cause = "A merge that GitHub had made but still showed as open was taken for a refusal, and the finished change was built again."
+kind = "silent"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_a_request_without_an_answer_is_never_made_again_by_itself"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''if code != 0 and REFUSED.search(f"{out}\n{err}"):'''
+new = '''if code != 0:'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "이미 적용된 변경을 다시 만들게 하거나 발행을 빠뜨리지 않습니다"
+cause = "An open pull request was proof enough that a merge had not happened, so a late one was asked for again or lost."
+kind = "silent"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_a_request_without_an_answer_is_never_made_again_by_itself"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''return task.merge_requested or not state'''
+new = '''return not state'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "이미 적용된 변경을 다시 만들게 하거나 발행을 빠뜨리지 않습니다"
+cause = "A merge that GitHub had shown once was forgotten when the next look brought no answer, no commit or an older state."
+kind = "silent"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_a_merge_seen_during_the_checks_is_never_asked_for_or_taken_back"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''if task.merge_seen:
+            return "MERGED"'''
+new = '''if False:
+            return "MERGED"'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "이미 적용된 변경을 다시 만들게 하거나 발행을 빠뜨리지 않습니다"
+cause = "The commit from before main was brought in, shown for a moment, counted as somebody else's push and hid the merge."
+kind = "silent"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_the_commit_before_shown_for_a_moment_does_not_hide_the_merge"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''in (task.approval_head, task.refreshed_head, *task.heads)'''
+new = '''== (task.refreshed_head or task.approval_head)'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "적용됐는지 확인하지 못하면 다시 시도할지 취소할지 여쭙니다"
+cause = "A pull request closed after the merge request kept the mark of the request, so its change could not be decided again."
+kind = "stuck"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_a_pull_request_closed_after_the_request_can_be_decided_again"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''task.merge_requested = False  # certain: nothing came of a request'''
+new = '''pass'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "적용됐는지 확인하지 못하면 다시 시도할지 취소할지 여쭙니다"
+cause = "A merge request whose outcome GitHub never showed was waited for without an end, and he could neither repeat nor cancel it."
+kind = "stuck"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_he_can_have_an_unsure_merge_tried_again"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''if self.now() >= task.merge_since + UNSURE_S:'''
+new = '''if False:'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "새로 고친 변경은 닫히지 않습니다"
+cause = "The question whether to send back a change that could not be applied acted on whatever the task had become since."
+kind = "order"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_sending_back_what_he_was_shown_leaves_a_revised_change_open"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''if task.stage == "closed" or coordinator.proposal(shown) != coordinator.proposal(task):'''
+new = '''if task.stage == "closed":'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "돌려보내지 못하면 그렇다고 알려 드립니다"
+cause = "He was told that a change had been sent back without a look at what came of it."
+kind = "silent"
+guards = ["test:test_actions.DecisionTest.test_he_hears_whether_a_change_was_really_sent_back"]
+[incident.replant]
+file = "backend/actions.py"
+old = '''left is not None and left.stage == "closed"'''
+new = '''True'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "다른 변경과 함께 닫기로 한 변경도 그사이 고쳤다면 닫지 않습니다"
+cause = "A twin that he had revised after the question about the other change was closed with it."
+kind = "order"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_a_twin_that_was_revised_after_the_question_stays_open"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''coordinator.proposal(twin) == shown'''
+new = '''True'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "회사 계정이 이미 연결되어 있어도 설정에 그렇게 표시합니다"
+cause = "A refused sign-in left its reason to the card, which says nothing of it while the account of the first phone works."
+kind = "silent"
+guards = ["test:test_microsoft.SignInTest.test_a_second_phone_hears_that_its_sign_in_was_refused_while_the_first_works"]
+[incident.replant]
+file = "backend/microsoft.py"
+old = '''still works." if works else ""'''
+new = '''still works." if False else ""'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "이미 적용된 변경을 다시 만들게 하거나 발행을 빠뜨리지 않습니다"
+cause = "A stop between learning of a late merge and handing it on left a merged change that nobody published or could settle."
+kind = "silent"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_a_stop_as_soon_as_an_unsure_merge_is_seen_does_not_lose_it"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''if task.stage == "failed":  # it was unsure:'''
+new = '''if False:  # it was unsure:'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "적용됐는지 확인하지 못하면 다시 시도할지 취소할지 여쭙니다"
+cause = "A change that waited for another one was begun while nobody knew whether that one had been merged."
+kind = "order"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_what_comes_after_an_unsure_change_waits_until_it_is_settled"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''(other.stage not in TERMINAL_STAGES or other.unsure)'''
+new = '''other.stage not in TERMINAL_STAGES'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "적용됐는지 확인하지 못하면 다시 시도할지 취소할지 여쭙니다"
+cause = "A newer change of the same wish hid the one that may have been merged, so he could neither repeat nor cancel it."
+kind = "stuck"
+guards = ["test:test_coordinator.PlaceTest.test_an_unsure_change_is_neither_hidden_by_a_newer_one_nor_closed_with_it"]
+[incident.replant]
+file = "backend/actions.py"
+old = '''if getattr(t, "unsure", False) or not any(o.id in t.twins'''
+new = '''if not any(o.id in t.twins'''

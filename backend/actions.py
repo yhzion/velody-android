@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import dataclasses
 import hashlib
 import json
@@ -168,6 +169,8 @@ OTHERS = {"label": "다른 곡으로", "answer": "다른 곡으로 골라 줘"}
 APPLY = {"label": "바로 적용", "answer": "이 변경을 적용하기"}
 SEND_BACK = {"label": "돌려보내기", "answer": "이 변경을 돌려보내기"}
 KEEP = {"label": "그대로 두기", "answer": "이 변경을 그대로 두기"}
+RETRY = {"label": "다시 시도", "answer": "이 변경의 적용을 다시 시도하기"}
+CANCEL = {"label": "적용 취소", "answer": "이 변경의 적용을 취소하기"}
 UPDATE = {"label": "지금 업데이트", "answer": "새 버전을 지금 받기"}
 LATER = {"label": "나중에", "answer": "업데이트를 나중에 하기"}
 JOIN = {"label": "더하기", "answer": "하던 작업에 더하기"}
@@ -3600,10 +3603,12 @@ class Actions:
         self._changes = await asyncio.to_thread(self.devloop.open_tasks, self._prs)
 
     def decisions(self) -> list:
-        """What he is to decide, the oldest first; of changes that are the same only the newest, and none that is closed with one he has agreed to."""
-        going = set(self._dev_applying).union(*self._dev_applying.values())
-        waiting = [t for t in self._changes if t.stage in ("asked", "awaiting_approval", "failed") and t.id not in going]
-        return [t for t in waiting if not any(o.id in t.twins and o.issue_number > t.issue_number for o in waiting)]
+        """What he is to decide, the oldest first; of changes that are the same only the newest, and none that is closed with one he has agreed to. One that may
+        have been merged is always there: nothing else settles it."""
+        closing = set().union(*self._dev_applying.values())
+        waiting = [t for t in self._changes if t.stage in ("asked", "awaiting_approval", "failed") and t.id not in self._dev_applying
+                   and (getattr(t, "unsure", False) or t.id not in closing)]
+        return [t for t in waiting if getattr(t, "unsure", False) or not any(o.id in t.twins and o.issue_number > t.issue_number for o in waiting)]
 
     def change_pills(self) -> list[dict]:
         """How many changes of the app wait for his decision and how many are worked on. Not their words: somebody may look at the screen with him."""
@@ -3643,8 +3648,9 @@ class Actions:
 
     def show_decision(self, device: str, task) -> None:
         """One of them, whole."""
+        assert self.devloop is not None  # the change came from it
         heads = self.decisions()
-        why = self.devloop.broken(self._prs.get(task.pr_number, {}))
+        why = "" if getattr(task, "unsure", False) else self.devloop.broken(self._prs.get(task.pr_number, {}))
         if task.stage == "asked":
             buttons = [{"label": JOIN["label"], "do": "dev_join", "value": task.id}, {"label": APART["label"], "do": "dev_apart", "value": task.id},
                        {"label": DROP["label"], "do": "dev_drop", "value": task.id}]
@@ -3682,7 +3688,8 @@ class Actions:
             return
         # Bringing main into it takes seconds, and so does waiting for her turn to speak: he sees meanwhile that his press has been taken.
         self.stage.card(device, {"id": "dev-asking", "at": time.time(), "kind": "note", "title": "적용할지 여쭐 준비를 하고 있어요", "text": coordinator.line(task), "asked": True})
-        if why := await self._unfit(task):
+        unsure = getattr(task, "unsure", False)  # nothing is done with it that would touch its pull request
+        if why := "" if unsure else await self._unfit(task):
             if (sent := await asyncio.to_thread(self.devloop.repair, task, why)) is not None:
                 self._forget_dev(task.id)
                 self.watch_dev()
@@ -3692,21 +3699,21 @@ class Actions:
                     self._tell_change(device, task.request, {"state": f"{why}. 다시 손보고 있고 끝나면 적용할지 묻는다"}, "다시 손보고 나서 여쭐게요.")
                 self.stage.card_away(device, "dev-asking")
                 return
-        elif task.stage == "failed":
+        elif task.stage == "failed" and not unsure:
             if (task := await asyncio.to_thread(self.devloop.reopen, task.id)) is None:
                 self.stage.card_away(device, "dev-asking")
                 return
             self._forget_dev(task.id)
         self._dev_announced.add((task.id, task.stage))
         self._record_told(device, task)  # the question below tells him
-        question = self.unfit_question(task) if why else self.dev_question(task)
+        question = self.unsure_question(task) if unsure else self.unfit_question(task) if why else self.dev_question(task)
 
         async def ask(phone, shown: asyncio.Event) -> bool:
             self.stage.card_away(phone.device, "dev-asking")
             await self.refresh_changes()
             if all(t.id != task.id for t in self.decisions()):
                 return False  # he has decided it in the meantime
-            if not why:
+            if not why and not unsure:
                 self.offer(phone, "dev", task_id=task.id, version=task.version, request=task.request, question=question.text, again=question)
             return await self._ask(phone, shown, None, question)
 
@@ -3734,7 +3741,7 @@ class Actions:
             await self.refresh_changes()
         busy = any(t.stage in ("implementing", "reviewing", "queued", "applying") for t in self._changes)
         for task in self.decisions() if prs is not None else ():  # only the first one is made ready: every other is stale again once it is applied
-            if task.stage == "asked":
+            if task.stage == "asked" or getattr(task, "unsure", False):
                 continue
             if not (why := await self._unfit(task)):
                 break
@@ -3772,6 +3779,7 @@ class Actions:
                 if task.id in self._dev_applying:
                     continue
                 if task.stage == "applying":  # he has agreed to it, and then this gateway was restarted
+                    self._forget_dev(task.id)  # what comes of it is news, though he may have heard before that it was not known
                     self._dev_applying[task.id] = tuple(task.closes)
                     self.spawn(self._apply_dev(self._his_phone(), task, task.closes))
                     continue
@@ -3798,25 +3806,66 @@ class Actions:
 
     def dev_question(self, task) -> Question:
         """Names whatever his yes does: the change that is applied, and those of the same wish that are closed with it."""
-        same = [t for t in self._changes if t.id in task.twins and t.stage in ("awaiting_approval", "failed")]
+        same = coordinator.twins_of(task, self._changes)
         does = "적용하고, 같은 일을 한 " + ", ".join(f"'{phrases.spoken(t.request)[:30]}'" for t in same) + " 변경은 닫을까요?" if same else "적용할까요?"
-        proposal = tuple(getattr(task, key, None) for key in ("repo", "pr_number", "branch", "round", "approval_head"))
-        settle = partial(self.settle_dev, task=task, proposal=proposal, closes=tuple(t.id for t in same))
+        settle = partial(self.settle_dev, task=task, proposal=coordinator.proposal(task), closes={t.id: coordinator.proposal(t) for t in same})
         said = ("검토하지 못한 변경이에요. " if getattr(task, "unchecked", False) else "") + coordinator.what_is_left(task)
         return Question(f"{said}'{phrases.spoken(task.request)[:40]}' 바꾼 것을 {does}", [APPLY, SEND_BACK], [partial(settle, approved=True), partial(settle, approved=False)],
                         waits="dev", kind="change", told=phrases.spoken(task.request)[:40], button=True)
 
     def unfit_question(self, task) -> Question:
         """For a change that nothing has made fit to be applied: that is not offered to him, only to be rid of it."""
+        shown = copy.copy(task)
+
         async def send_back(session, *, proof) -> None:
-            await self.decide_dev(session, task, False, proof=proof)
-            await tell_about(self, session, task.request, {"state": "보스가 돌려보내서 적용하지 않는다"}, "한 문장만.")
+            state = await self.decide_dev(session, shown, False, proof=proof)
+            await tell_about(self, session, task.request, {"state": state}, "한 문장만.")
 
         async def keep(session, *, proof) -> None:
             await tell_about(self, session, task.request, {"state": "그대로 두었다. 결정할 것에 남아 있다"}, "한 문장만.")
 
         name = phrases.spoken(task.request)[:40]
         return Question(f"'{name}' 바꾼 것은 지금은 적용할 수 없어요. 돌려보낼까요?", [SEND_BACK, KEEP], [send_back, keep], kind="change", told=name, button=True)
+
+    def unsure_question(self, task) -> Question:
+        """For a change that GitHub was asked to merge and nobody knows whether it has: only he has it tried again or gives it up."""
+        settle = partial(self.settle_unsure, task=copy.copy(task))
+        name = phrases.spoken(task.request)[:40]
+        return Question(f"'{name}' 바꾼 것이 적용됐는지 확인하지 못했어요. 다시 시도할까요, 취소할까요?", [RETRY, CANCEL], [partial(settle, again=True), partial(settle, again=False)],
+                        kind="change", told=name, button=True)
+
+    async def settle_unsure(self, session, task, again: bool, *, proof) -> None:
+        """A button of that question decided."""
+        pressed_for(proof)
+        assert self.devloop is not None  # the change came from it
+        left = None
+        if task.id not in self._dev_applying:
+            self._dev_applying[task.id] = ()  # the watcher keeps off meanwhile
+            try:
+                left = await asyncio.to_thread(self.devloop.retry if again else self.devloop.cancel, task)
+            finally:
+                self._dev_applying.pop(task.id, None)
+        if left is None:  # settled, revised, or another phone's press is being carried out
+            state, plain = "그사이 상태가 바뀌어서 이 버튼으로는 아무것도 하지 않았다. 지금 상태를 확인해야 한다", "그사이 상태가 바뀌어서 그대로 뒀어요. 지금 상태를 다시 확인해 주세요."
+        elif left.merged_sha:
+            state, plain = "이미 병합돼 있었다. 새 버전으로 나온다", "이미 적용돼 있었어요. 새 버전으로 나와요."
+        elif left.stage == "applying":
+            state, plain = "다시 적용하고 있다. 끝나면 새 버전이 나온다", "다시 적용해 볼게요."
+        elif left.unsure and again:
+            state, plain = "GitHub에서 아직 확인하지 못해서 다시 시도하지 않았다. 결정할 것에 남아 있다", "아직 확인하지 못해서 다시 시도하지 않았어요. 결정할 것에 남겨 둘게요."
+        elif left.unsure:
+            state, plain = "취소됐는지 확인하지 못했다. 결정할 것에 남아 있다", "취소됐는지 확인하지 못했어요. 결정할 것에 남겨 둘게요."
+        elif left.error:
+            state = plain = left.error
+        else:
+            state, plain = ("PR이 이미 닫혀 있어서 적용하지 않는다", "PR이 이미 닫혀 있어서 적용하지 않아요.") if again else ("적용을 취소했다", "적용을 취소했어요.")
+        if left is not None and left.stage == "applying":
+            self._forget_dev(left.id)
+            self._dev_applying[left.id] = tuple(left.closes)
+            self.spawn(self._apply_dev(session.device, left, left.closes))
+        await self.refresh_changes()
+        self._queue(*self.phones)
+        await tell_about(self, session, task.request, {"state": state}, "한 문장만.", plain)
 
     def _owe(self, *ids: str) -> None:
         """He is to hear what comes of these changes. It is on record before their next step is taken, so that no restart loses the news."""
@@ -3914,14 +3963,14 @@ class Actions:
             facts = {"request": task.request, "done": phrases.spoken(task.summary), "problem": phrases.spoken(task.error)}
             question = None
             if task.stage == "failed":
-                facts["state"], note = "끝내지 못함", "왜 안 됐는지 쉬운 말로 한 문장."
+                facts["state"], note = ("적용됐는지 모름", "무엇을 확인하지 못했고 무엇을 정해야 하는지 쉬운 말로 한 문장.") if getattr(task, "unsure", False) else ("끝내지 못함", "왜 안 됐는지 쉬운 말로 한 문장.")
             elif task.stage == "awaiting_approval":
                 question = self.dev_question(task)
                 note = "무엇이 달라졌는지만 한 문장으로 말한다. 묻지 않는다. 적용할지는 이어서 따로 묻는다."
             else:
                 question = self.update_question(session, task.version)
                 note = "부탁한 변경이 든 새 버전이 나왔다고만 한 문장으로 말한다. 묻지 않는다. 지금 받을지는 이어서 따로 묻는다."
-            self.show(session, APP_NEWS, data={"state": {"failed": "끝내지 못함", "awaiting_approval": "적용할지 보스의 결정을 기다림"}.get(task.stage, "새 버전이 나옴")}, optional=session.music_playing)
+            self.show(session, APP_NEWS, data={"state": {"failed": facts.get("state"), "awaiting_approval": "적용할지 보스의 결정을 기다림"}.get(task.stage, "새 버전이 나옴")}, optional=session.music_playing)
             plain = phrases.brief(facts["problem"] if task.stage == "failed" else facts["done"])
             if quiet() or not await tell_about(self, session, task.request, facts, note, plain or ("부탁하신 일이 다 됐어요." if question else NO_MODEL),
                                                keep=False, asks=question is None, quiet=quiet):
@@ -3947,33 +3996,37 @@ class Actions:
         task = next((t for t in await asyncio.to_thread(self.devloop.active) if t.id == task_id), None)
         return task if task is not None and task.stage == "awaiting_approval" and task.id not in self._dev_applying else None
 
-    async def decide_dev(self, session, task, approved: bool, closes: tuple[str, ...] = (), *, proof) -> None:
+    async def decide_dev(self, session, task, approved: bool, closes: dict[str, list] | None = None, *, proof) -> str:
+        """Does what he has decided about ``task`` as he was shown it. Returns what came of it, for him."""
         pressed_for(proof)
         self.live_offers(session).pop("dev", None)
         if not approved:
-            await asyncio.to_thread(self.devloop.reject, task, "보스가 반려")
-            self._prs.pop(getattr(task, "pr_number", None), None)
+            assert self.devloop is not None  # the change came from it
+            left = await asyncio.to_thread(self.devloop.reject, task, "보스가 반려")
+            closed = left is not None and left.stage == "closed"
+            if closed:
+                self._prs.pop(task.pr_number, None)
             await self.refresh_changes()
             self._queue(*self.phones)
-            return
+            return "보스가 돌려보내서 적용하지 않는다" if closed else "돌려보내지 못했다. 그사이 정리됐거나 내용이 달라졌거나 PR이 닫히지 않았다. 지금 상태를 확인해야 한다"
         self._forget_dev(task.id)  # when it cannot be applied he hears so, also the second time
-        self._dev_applying[task.id] = tuple(closes)  # it takes minutes; a second approval meanwhile would fail on the merged change
+        self._dev_applying[task.id] = tuple(closes or ())  # it takes minutes; a second approval meanwhile would fail on the merged change
         self.spawn(self._apply_dev(session.device, task, closes))
         self._queue(*self.phones)
+        return "보스가 적용하기로 했다. 마지막 확인이 끝나는 대로 적용되고 새 버전이 나온다"
 
-    async def settle_dev(self, session, task, approved: bool, closes: tuple[str, ...] = (), *, proposal, proof) -> None:
+    async def settle_dev(self, session, task, approved: bool, closes: dict[str, list] | None = None, *, proposal, proof) -> None:
         """A button of the question decided."""
         waiting = await self.waiting_change(task.id)
         if waiting is None:
             state = "이미 정리된 변경이라 바뀐 것이 없다"
-        elif proposal != tuple(getattr(waiting, key, None) for key in ("repo", "pr_number", "branch", "round", "approval_head")):
+        elif proposal != coordinator.proposal(waiting):
             state = "질문 뒤에 변경 내용이 달라져서 적용하거나 돌려보내지 않았다. 새 내용을 확인하고 다시 결정해야 한다"
         else:
-            await self.decide_dev(session, waiting, approved, closes, proof=proof)
-            state = "보스가 적용하기로 했다. 마지막 확인이 끝나는 대로 적용되고 새 버전이 나온다" if approved else "보스가 돌려보내서 적용하지 않는다"
+            state = await self.decide_dev(session, waiting, approved, closes, proof=proof)
         await tell_about(self, session, task.request, {"state": state}, "한 문장만.")
 
-    async def _apply_dev(self, device: str, task, closes=()) -> None:
+    async def _apply_dev(self, device: str, task, closes=None) -> None:
         try:
             task = await asyncio.to_thread(self.devloop.approve, task, closes)
         finally:
