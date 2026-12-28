@@ -208,9 +208,9 @@ cause = "a merged change was held for released only when the Release run of its 
 kind = "stuck"
 guards = ["test:test_dev_loop.HappyPathTest.test_a_change_whose_own_build_failed_is_released_with_the_next_that_holds_it"]
 [incident.replant]
-file = "backend/dev_loop.py"
-old = """if own and version >= own]"""
-new = """if own and version == own]"""
+file = "backend/dev_delivery.py"
+old = '''else (own, *newer):'''
+new = '''else (own,):'''
 
 [[incident]]
 fixed = "1.2.52"

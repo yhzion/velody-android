@@ -6,7 +6,7 @@
 import { el } from './cards.js';
 import { GIVES, plans } from './fit.js';
 
-const WORDS = { ask: '누르기', askShort: '눌러', run: '하는 중', wait: '대기' };
+const WORDS = { ask: 'Tap here', askShort: 'Tap', run: 'Running', wait: 'Waiting' };
 const GIVEN = [...new Set(GIVES.flat())];
 
 /** A small lock: the job reads his mail or calendar. */
@@ -62,7 +62,7 @@ export class Queue {
     this.place();
   }
 
-  /** Give the signs their room when they share a row: the one of conversation support at the left, "송출" and the archive at the right. */
+  /** Give the signs their room when they share a row: the one of Conversation support at the left, "Cast" and the Archive at the right. */
   place() {
     const row = this.row;
     if (!this.pills.length) return;
@@ -78,7 +78,7 @@ export class Queue {
   }
 
   /** Everything is laid out as it is tried and measured; the first layout that fits is left (``fit.js`` says which are tried, the most wanted first). What does
-   *  not fit from the first goes, and one pill stands for it: how many, and what they are when they are all of one kind ("대기 3개"), dressed as that kind. */
+   *  not fit from the first goes, and one pill stands for it: how many, and what they are when they are all of one kind ("Waiting: 3"), dressed as that kind. */
   fit() {
     if (!this.pills.length) return;
     const row = this.row;
@@ -103,6 +103,6 @@ export class Queue {
     this.pills.forEach((p, at) => { p.hidden = at >= n; });
     this.more.hidden = !hidden.length;
     this.more.className = `q-pill q-more${state ? ` q-${state}` : ''}`;
-    this.moreText.textContent = state ? `${WORDS[state]} ${hidden.length}개` : `+${hidden.length}`;
+    this.moreText.textContent = state ? `${WORDS[state]}: ${hidden.length}` : `+${hidden.length}`;
   }
 }

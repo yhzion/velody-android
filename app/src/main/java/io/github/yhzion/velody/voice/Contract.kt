@@ -192,7 +192,7 @@ fun UiState.after(event: ServerEvent): UiState = when (event) {
     is ServerEvent.Models -> copy(models = models.answer(event.catalog))
     is ServerEvent.Connectors -> copy(connectors = event.items)
     is ServerEvent.SignIn -> copy(signIn = event.url)
-    is ServerEvent.Error -> copy(error = event.message.ifBlank { "오류 (${event.code})" })
+    is ServerEvent.Error -> copy(error = event.message.ifBlank { "Error (${event.code})" })
     is ServerEvent.Question ->
         if (event.done) (if (question?.id == event.id) copy(question = null) else this)
         else copy(question = Question(event.id, event.text, event.buttons))

@@ -24,7 +24,7 @@ const ARROWS = {
 const distance = (m) => (m >= 995 ? `${(m / 1000).toFixed(m < 9950 ? 1 : 0)}km` : `${m < 100 ? Math.max(0, Math.round(m / 10) * 10) : Math.round(m / 50) * 50}m`);
 const duration = (s) => {
   const minutes = Math.max(1, Math.round(s / 60));
-  return minutes < 60 ? `${minutes}분` : `${Math.floor(minutes / 60)}시간 ${minutes % 60}분`;
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} hr ${minutes % 60} min`;
 };
 
 function arrow(svg, icon) {
@@ -98,7 +98,7 @@ export class Way {
     document.body.classList.add('navigating');
     this.root.classList.remove('arrived');
     this.to.textContent = route.to.name;
-    this.mode.textContent = route.walk ? '차로 가기' : '걸어가기';
+    this.mode.textContent = route.walk ? 'Drive' : 'Walk';
     this.hud({ step: 0, to_step: route.steps[0]?.at ?? route.length, left_m: route.length, left_s: route.seconds });
     this.open(fresh);
   }
@@ -218,7 +218,7 @@ export class Way {
   realise(on) {
     const changed = on !== this.real;
     this.real = on;
-    this.view.textContent = this.flat ? '리얼리티' : '지도';
+    this.view.textContent = this.flat ? 'Reality' : 'Map';
     this.root.classList.toggle('real', on);
     if (!this.dressed) return;
     this.reality.show(on);
@@ -264,19 +264,19 @@ export class Way {
     const there = !next || next.icon === 'arrive';
     arrow(this.turnArrow, next?.icon ?? 'straight');
     this.dist.textContent = distance(to_step);
-    this.what.textContent = there ? `목적지 ${this.route.to.name}` : [next.label, next.road].filter(Boolean).join(' · ');
+    this.what.textContent = there ? `Destination: ${this.route.to.name}` : [next.label, next.road].filter(Boolean).join(' · ');
     const after = !there && steps[step + 1];
     const soon = after && after.icon !== 'arrive' && after.at - next.at < 200;
     this.then.hidden = !soon;
-    if (soon) this.then.textContent = `이어서 ${after.label}`;
-    this.eta.textContent = `${new Date(Date.now() + left_s * 1000).toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' })} 도착`;
+    if (soon) this.then.textContent = `Then ${after.label}`;
+    this.eta.textContent = `Arrive at ${new Date(Date.now() + left_s * 1000).toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' })}`;
     this.left.textContent = `${duration(left_s)} · ${distance(left_m)}`;
   }
 
   arrive({ name }) {
     this.root.classList.add('arrived');
     arrow(this.turnArrow, 'arrive');
-    this.dist.textContent = '도착';
+    this.dist.textContent = 'Arrived';
     this.what.textContent = name;
     this.then.hidden = true;
     clearTimeout(this.eyes);

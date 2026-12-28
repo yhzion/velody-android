@@ -1,138 +1,144 @@
-# 메일과 일정 연결하기
+# Connect your email and calendar
 
-앱 설정의 **연결**에서 회사 Microsoft 365 계정의 메일과 일정을 벨로디에게 읽게 할 수 있습니다. 연결해 두면 "오늘 내 일정 알려 줘", "새 메일 왔어?"라고 물었을 때 회사 계정에서 찾아 답합니다.
+In the app, go to Settings > **Connections** to let Velody read email and calendar events from your Microsoft 365 work account. Once connected, Velody checks your work account when you ask "오늘 내 일정 알려 줘" or "새 메일 왔어?".
 
-벨로디는 읽는 것과 함께 일정 넣기·고치기·지우기, 메일 보내기와 옮기기를 합니다. 바꾸는 일은 **할 때마다 휴대폰의 버튼을 누르거나 “벨로디, 승인”이라고 말해야** 합니다([8번](#8-바꾸는-일)). 바꾸기는 Claude에 연결된 커넥터로만 합니다.
+In addition to reading email and calendar events, Velody can add, edit, and delete events and send and move email. Admin approval and sign-in grant read access only. **You review and approve each change separately** ([section 9](#9-making-changes)). Velody makes changes only through the connector linked to Claude.
 
-## 1. 연결하는 두 가지 길
+## 1. Two ways to connect
 
-| 길 | 무엇이 필요한가 | 빠르기와 비용 |
+| Connection | What you need | Speed and cost |
 |---|---|---|
-| **Microsoft 365** (직접 로그인) | 회사 관리자의 승인 한 번, 보스의 로그인 한 번 | 빠르고, 드는 비용이 없습니다 |
-| **Microsoft 365, Claude를 통해** | 보스의 Claude 계정에 연결해 둔 Microsoft 365, 이 컴퓨터의 Claude 로그인 | 한 번 읽는 데 4~10초 걸리고 Claude 사용량을 조금 씁니다 |
+| **Microsoft 365** (direct sign-in) | Your organization's admin approves once, and you sign in once | Fast and free |
+| **Microsoft 365, via Claude** | Microsoft 365 connected to your Claude account and Claude signed in on this computer | Each read takes 4–10 seconds and uses a small amount of your Claude allowance |
 
-둘 다 되면 직접 로그인한 쪽만 읽고 Claude에는 묻지 않습니다. 직접 로그인이 풀리면 Claude를 통하는 쪽이 이어서 읽습니다. 메일과 일정은 따로 정해집니다. 관리자가 일정만 승인했으면 일정은 직접 읽고 메일은 Claude를 통해 읽습니다.
+When both connections are available, Velody reads directly and doesn't ask Claude. If your direct sign-in expires, Velody switches to Claude. It chooses a connection separately for email and calendar. If your admin approved only calendar access, Velody reads your calendar directly and your email through Claude.
 
-카드의 스위치는 지금 그것을 읽고 있는 쪽에 있습니다.
+Each switch appears on the card for the connection Velody currently uses to read that data.
 
-## 2. 직접 로그인하기
+## 2. Sign in directly
 
-1. 앱에서 톱니바퀴를 누르고 **연결**의 "Microsoft 365" 카드에서 **연결**을 누릅니다.
-2. 브라우저에 마이크로소프트의 로그인 화면이 열립니다. 회사 계정으로 로그인합니다. 비밀번호는 마이크로소프트에만 입력하고, 벨로디에게는 오지 않습니다.
-3. 로그인이 끝나면 앱으로 돌아오고 카드에 계정과 "사용 중"이 나옵니다.
+1. In the app, select the gear icon to open Settings. Under **Connections**, select **Connect** on the "Microsoft 365" card.
+2. The Microsoft sign-in page opens in your browser. Sign in with your work account. You enter your password only on Microsoft's page. Velody never receives it.
+3. Once you sign in, you return to the app. The card shows your account and "Active".
 
-로그인하면 회사 메일과 일정을 읽도록 허락한 것이 됩니다. 원하지 않는 것은 카드의 스위치로 끕니다. 전에 읽지 말라고 하신 것은 로그인해도 꺼진 채로 있습니다.
+Signing in lets Velody read your work email and calendar. Use the switches on the card to turn off anything you don't want Velody to read. Anything you've previously told Velody not to read stays off even after you sign in.
 
-### "승인 필요"라는 화면이 나오면
+### If you see the "승인 필요" (Approval required) screen
 
-회사 관리자가 이 앱을 아직 승인하지 않은 것입니다. 다음 가운데 하나를 합니다.
+Your organization's admin hasn't approved this app yet. Do one of the following:
 
-- 그 화면에서 사유를 적고 승인 요청을 보냅니다.
-- 앱으로 돌아와 카드의 **승인 링크 보내기**를 눌러 관리자에게 링크를 보냅니다.
+- On that screen, enter a reason and submit an approval request.
+- Return to the app and select **Send approval link** on the card to send your admin a link.
 
-승인이 끝나면 카드에서 **연결**을 다시 누릅니다. 이미 로그인되어 있고 메일이나 일정 하나만 기다리는 중이었다면 다시 로그인할 필요가 없습니다. 카드의 **승인됐는지 확인**을 누르거나 설정을 다시 열면 켜집니다.
+Once your admin approves the request, select **Connect** on the card again. If you're already signed in and were waiting for approval for just email or just the calendar, you don't need to sign in again. Select **Check approval** on the card or reopen Settings to enable access.
 
-## 3. 관리자가 승인하는 것
+## 3. What your admin approves
 
-관리자는 받은 링크를 회사 관리자 계정으로 열고 **수락**을 한 번 누릅니다. 누른 뒤에 페이지를 열 수 없다고 나와도 승인은 끝난 것입니다.
+Your admin opens the link with your organization's admin account and selects **Accept** (수락) once. Approval is complete even if a message then says the page can't be opened.
 
-| 권한 | 뜻 |
+| Permission | What it allows |
 |---|---|
-| Mail.Read | 로그인한 사람 본인의 메일 읽기 |
-| Calendars.Read | 로그인한 사람 본인의 일정 읽기 |
-| openid, profile, offline_access | 누가 로그인했는지 알기, 로그인을 유지하기 |
+| Mail.Read | Read the signed-in user's own email |
+| Calendars.Read | Read the signed-in user's own calendar |
+| openid, profile, offline_access | Identify the signed-in user and keep them signed in |
 
-모두 **위임된 권한**입니다. 앱 스스로는 아무것도 읽을 수 없고, 로그인한 사람이 볼 수 있는 것만 그 사람 대신 읽습니다. 관리자가 승인해도 다른 직원의 메일함이 열리지 않습니다. 벨로디에 로그인하는 사람은 보스 한 명입니다.
+These are all **delegated permissions**. The app can't read anything on its own. It reads on behalf of the signed-in user and can read only what that user can see. Admin approval doesn't grant access to other employees' mailboxes. You're the only person who signs in to Velody.
 
-더 좁히고 싶으면 관리자가 Microsoft Entra 관리 센터의 **엔터프라이즈 애플리케이션**에서 이 앱을 열어, 속성의 **할당이 필요합니까?**를 "예"로 바꾸고 보스만 사용자로 할당하면 됩니다. 그러면 다른 직원은 이 앱으로 로그인할 수 없습니다.
+To restrict access further, your admin can open this app under **Enterprise applications** in the Microsoft Entra admin center, set **Assignment required?** to "Yes" under Properties, and assign only you as a user. Other employees then can't sign in to this app.
 
-## 4. 회사 앱 등록 (한 번만)
+## 4. Register the app with your organization (once)
 
-직접 로그인하려면 회사 디렉터리에 앱이 하나 등록되어 있어야 합니다. [entra.microsoft.com](https://entra.microsoft.com)의 **앱 등록**에서 만듭니다.
+Direct sign-in requires an app registered in your organization's directory. Create it under **App registrations** at [entra.microsoft.com](https://entra.microsoft.com).
 
-| 칸 | 넣을 값 |
+| Field | Value |
 |---|---|
-| 이름 | Velody |
-| 지원되는 계정 유형 | 이 조직 디렉터리의 계정만 (단일 테넌트) |
-| 인증, 플랫폼 추가 | Android |
-| 패키지 이름 | `io.github.yhzion.velody` |
-| 서명 해시 | `kV2GU8xT7ZPyjzpLzuv8/+9mDoA=` |
-| 만들어지는 리디렉션 URI | `msauth://io.github.yhzion.velody/kV2GU8xT7ZPyjzpLzuv8%2F%2B9mDoA%3D` |
-| API 권한 | Microsoft Graph, 위임된 권한: `Mail.Read`, `Calendars.Read` |
+| Name | Velody |
+| Supported account types | Accounts in this organizational directory only (single tenant) |
+| Authentication, Add a platform | Android |
+| Package name | `io.github.yhzion.velody` |
+| Signature hash | `kV2GU8xT7ZPyjzpLzuv8/+9mDoA=` |
+| Generated redirect URI | `msauth://io.github.yhzion.velody/kV2GU8xT7ZPyjzpLzuv8%2F%2B9mDoA%3D` |
+| API permissions | Microsoft Graph, delegated permissions: `Mail.Read`, `Calendars.Read` |
 
-클라이언트 암호는 만들지 않습니다. 휴대폰 앱은 암호 없이 로그인하는 공용 클라이언트입니다.
+Don't create a client secret. The mobile app is a public client and signs in without one.
 
-만든 앱의 번호를 이 컴퓨터의 `~/.config/velody/microsoft.json`에 넣습니다. 두 값은 앱의 개요 화면에 있습니다. 이 저장소는 공개되어 있으니 여기에는 적지 마세요.
+Save the IDs for the app you registered in `~/.config/velody/microsoft.json` on this computer. Both values are on the app's Overview page. This repository is public, so don't put the IDs here.
 
 ```json
-{"client_id": "애플리케이션(클라이언트) ID", "tenant": "디렉터리(테넌트) ID"}
+{"client_id": "Application (client) ID", "tenant": "Directory (tenant) ID"}
 ```
 
-벨로디를 다시 시작할 필요는 없습니다. 파일이 없으면 카드에 "준비 전"이라고 나옵니다.
+You don't need to restart Velody. If the file is missing, the card shows "Not set up".
 
-## 5. Claude를 통해 읽기
+## 5. Read email and calendar events through Claude
 
-보스의 Claude 계정에 Microsoft 365 커넥터가 연결되어 있고, 이 컴퓨터의 Claude Code가 그 계정으로 로그인되어 있으면 따로 할 일이 없습니다. 벨로디가 스스로 찾아 씁니다.
+If the Microsoft 365 connector is linked to your Claude account and Claude Code on this computer is signed in to that account, there's nothing else to set up. Velody finds and uses the connector automatically.
 
-커넥터에는 메일을 보내고 지우는 기능도 있습니다. 벨로디는 부를 때마다 도구 하나만 허용하고 나머지는 모두 막습니다. 그 도구도 벨로디가 만든 입력으로 한 번만 부를 수 있게 막아서, Claude가 내용을 바꾸거나 두 번 보낼 수 없습니다. 도구가 답하면 바로 끝내므로, Claude가 메일의 내용을 읽고 무언가를 할 기회가 없습니다. 대화 기록도 남기지 않습니다.
+The connector can also send and delete email. For each request, Velody allows just one tool and blocks all others. Claude can call that tool only once, with exactly the input Velody prepared, so it can't change the content or send anything twice. Velody ends the session as soon as the tool responds, so Claude has no opportunity to read an email and act on its contents. Velody doesn't keep a conversation history either.
 
-되는지 확인하려면 아래 명령을 실행합니다. 일정의 개수만 나옵니다. Claude 사용량을 조금 씁니다.
+To check that it works, run the command below. It shows only the number of events and uses a small amount of your Claude allowance.
 
 ```bash
 python3 ~/yhzion/velody-android/backend/company_read.py
 ```
 
-## 6. 끄기와 끊기
+## 6. Turn off access or disconnect
 
-- **잠깐 끄기**: 카드의 스위치를 끄거나 "메일 읽지 마", "일정 읽지 마"라고 말합니다. 말로 끄면 구글 메일과 일정도 함께 꺼집니다. 스위치는 회사 것만 바꿉니다.
-- **로그인 끊기**: 카드의 **연결 끊기**를 누르면 이 컴퓨터에 있던 로그인 정보가 지워집니다. 관리자의 승인은 회사에 남아 있어서, 다시 연결할 때 또 승인받지 않아도 됩니다. Claude를 통하는 길이 살아 있으면 그쪽으로 이어서 읽으니, 아예 읽지 않게 하려면 스위치도 끄세요.
-- **승인 거두기**: 관리자가 Entra 관리 센터의 **엔터프라이즈 애플리케이션**에서 앱을 지우거나 권한을 취소합니다.
-- **Claude 쪽 끊기**: claude.ai의 커넥터 설정에서 Microsoft 365를 끊습니다.
+- **Turn off access temporarily**: Turn off the switch on the card or say "메일 읽지 마" or "일정 읽지 마". Voice commands also turn off access to the corresponding Google service. The switches affect only your work account.
+- **Sign out**: Select **Disconnect** on the card to remove your sign-in information from this computer. Your organization's approval stays in place, so you won't need to request it again when you reconnect. If the Claude connection is still available, Velody will keep reading through Claude. To stop Velody from reading entirely, turn off the switches too.
+- **Revoke approval**: Your admin deletes the app or revokes its permissions under **Enterprise applications** in the Entra admin center.
+- **Disconnect from Claude**: Disconnect Microsoft 365 in the connector settings at claude.ai.
 
-## 7. 알아 둘 점
+## 7. Things to know
 
-- **읽은 내용은 언어 모델 회사로 보내집니다.** 대답을 만들려고 앱에서 고른 언어 모델의 제공사로 가고, Claude를 통해 읽을 때는 Anthropic도 거칩니다.
-- **일정은 제목, 장소, 시간만 씁니다.** 초대 글과 참석자, 접속 링크는 말하지도 그리지도 않습니다. 비공개로 표시한 일정은 시간만 말합니다.
-- **메일은 말로만 전합니다.** 기억과 디스크에 남기지 않습니다. 화면에는 버튼으로 확인할 때만 받는 사람, 보낸 사람, 제목, 보낼 본문이 잠시 보입니다. 첨부 파일은 이름만 봅니다.
-- **다른 사람들이 있을 때는 말하지 않습니다.**
-- **로그인 정보는 이 컴퓨터의 `~/.config/velody/microsoft-token.json`에만 있습니다.** 다른 사용자는 읽을 수 없고, 휴대폰과 기록에는 남지 않습니다.
-- **일정은 메모리에 잠시 둡니다.** 직접 로그인하면 1분, Claude를 통하면 10분이 지난 뒤에 새로 읽습니다. Claude를 통할 때는 방금 바꾼 일정이 한 번 늦게 나올 수 있습니다.
-- **90일 동안 한 번도 쓰지 않으면** 로그인이 풀립니다. 비밀번호를 바꾸거나 회사가 로그인을 취소해도 풀립니다.
+- **Velody sends what it reads to the language model provider.** To generate a reply, Velody sends the data to the provider of the model you selected in the app. When Velody reads through Claude, the data also passes through Anthropic.
+- **For calendar events, Velody uses only titles, locations, and times.** It doesn't read invitation text, attendee lists, or meeting links aloud or show them on screen. For events marked private, it announces only the time.
+- **Velody reports email by voice only.** It doesn't save email to memory or disk. Only when you review a proposed change does Velody briefly show the recipient, sender, subject, and outgoing message body on screen. For attachments, it reads only the file names.
+- **Velody doesn't speak when other people are present.**
+- **Your sign-in information is stored only in `~/.config/velody/microsoft-token.json` on this computer.** Other users can't read it, and it isn't stored on your phone or in logs.
+- **Velody keeps calendar events in memory briefly.** It refreshes them after 1 minute with direct sign-in or 10 minutes with Claude. With Claude, a recent change may take an extra refresh to appear.
+- **After 90 days of inactivity,** you're signed out. You're also signed out if you change your password or your organization revokes your session.
 
-## 8. 카드에 나오는 말
+## 8. Card status messages
 
-| 카드 | 뜻과 할 일 |
+| Status | What it means and what to do |
 |---|---|
-| 준비 전 | 회사 앱의 번호가 아직 없습니다. 4번을 봅니다 |
-| 연결 안 됨 | 로그인한 적이 없거나 Claude에 Microsoft 365가 없습니다 |
-| 승인 필요, 일부 사용 중 | 관리자의 승인을 기다립니다 |
-| 사용 중 | 지금 이 길로 읽습니다 |
-| 쉬는 중 | 직접 로그인한 쪽이 읽고 있어서 Claude를 쓰지 않습니다 |
-| 로그인 풀림 | 다시 로그인합니다. Claude 쪽이면 이 컴퓨터에서 Claude에 로그인합니다 |
-| 사용량 다 씀 | Claude 사용량이 다시 찰 때까지 기다립니다. 카드에 그 시각이 나옵니다 |
-| 닿지 않음 | 잠시 뒤에 다시 읽습니다 |
+| Not set up | The IDs for your organization's app are still missing. See section 4 |
+| Not connected | You haven't signed in before, or Microsoft 365 isn't connected to Claude |
+| Approval required, Partially active | Wait for your admin's approval |
+| Active | Velody is currently reading through this connection |
+| On standby | Velody is reading directly, so it isn't using Claude |
+| Signed out | Sign in again. For the Claude connection, sign in to Claude on this computer |
+| Usage limit reached | Wait for your Claude allowance to reset. The card shows the reset time |
+| Unreachable | Try reading again in a little while |
 
-읽지 못했을 때 벨로디는 "일정이 없다"고 하지 않고 왜 못 읽었는지 말합니다.
+If Velody can't read your calendar, it explains why instead of saying "일정이 없다".
 
-## 8. 바꾸는 일
+## 9. Making changes
 
-| 말하면 | 하는 일 | 어느 계정 |
+Choosing an email to send or an event to change doesn't send the email or change the event right away. For example, when you send a file through Gmail, even after you choose a contract in response to ‘어느 계약서를 보낼까요?’, you still review the recipient and contents and separately approve **‘메일 보내기’**. For calendar events, review the account, time, and proposed changes.
+
+To approve, press the corresponding button. If the prompt shows **“벨로디, 승인”**, you can also say that phrase once the prompt has been on screen for 1 second. This has the same effect as pressing the first button indicated. Saying just “네” or “승인” doesn't send anything or make a change. Use the button if audio from a song or video overlaps your voice, if Velody thinks a guest is present, or if you hear an echo of something Velody read aloud. [Approval applies only to the one question currently on screen](cuestream-contract.md#questions-and-approvals).
+
+If you decline or the prompt closes without your approval, Velody doesn't carry out the proposed action. If the connection drops and comes back in time for the prompt to reappear, review the details shown again.
+
+| What you say | What Velody does | Account |
 |---|---|---|
-| "내일 3시에 치과 일정 넣어 줘" | 일정 하나를 넣습니다. 그 시간에 다른 일정이 있으면 카드에 알려 줍니다 | 회사, 구글 |
-| "그 회의 4시로 옮겨 줘" | 제목, 시간, 장소를 고칩니다. 보스가 만든 일정만 고칩니다 | 회사, 구글 |
-| "내일 치과 일정 지워 줘" | 일정을 지웁니다. 참석자가 있으면 취소 알림이 간다고 카드에 알려 줍니다 | 회사, 구글 |
-| "김 대리에게 메일 보내 줘" | 메일을 보냅니다. 파일 첨부는 지메일에서만 됩니다 | 회사, 지메일 |
-| "광고 메일 지워 줘" | 휴지통으로 옮깁니다. 완전히 지우지 않습니다 | 회사, 지메일 |
-| "그 메일 보관해 줘" | 보관함으로 옮깁니다 | 회사, 지메일 |
-| "스팸으로 옮겨 줘" | 스팸함으로 옮깁니다 | **지메일만** |
+| "내일 3시에 치과 일정 넣어 줘" | Adds one event. If you already have an event at that time, the card flags the conflict | Work, Google |
+| "그 회의 4시로 옮겨 줘" | Edits the title, time, or location. Velody edits only events you created | Work, Google |
+| "내일 치과 일정 지워 줘" | Deletes the event. If it has attendees, the card tells you they'll receive a cancellation notice | Work, Google |
+| "김 대리에게 메일 보내 줘" | Sends an email. File attachments are available only in Gmail | Work, Gmail |
+| "광고 메일 지워 줘" | Moves the email to Trash without deleting it permanently | Work, Gmail |
+| "그 메일 보관해 줘" | Moves the email to Archive | Work, Gmail |
+| "스팸으로 옮겨 줘" | Moves the email to Spam | **Gmail only** |
 
-- "지메일", "구글", "개인"이라고 하면 구글 계정, 말하지 않으면 회사 계정입니다. 카드에 어느 계정인지 나옵니다.
-- **회사 메일은 스팸함으로 옮길 수 없습니다.** Microsoft 365 커넥터가 허락하지 않습니다. Outlook에서 직접 정크로 표시하세요.
-- 일정에 참석자를 넣지는 않습니다.
-- 답이 오지 않거나 실패했다는 답이 오면 됐다고 말하지 않고, 직접 확인해 달라고 합니다.
+- If you say "지메일", "구글", or "개인", Velody uses your Google account. Otherwise, it uses your work account. The card shows which account Velody will use.
+- **Velody can't move work email to Spam.** The Microsoft 365 connector doesn't allow it. Mark the email as junk yourself in Outlook.
+- Velody doesn't add attendees to events.
+- **If the connector doesn't respond after you approve an action**, that's different from not approving it. Velody can't tell whether the email was sent or the change was made, so it asks you to check for yourself instead of claiming success or sending it again. If the connector reports a failure, Velody tells you and asks you to check for yourself.
 
-## 9. 구글 계정
+## 10. Google accounts
 
-지메일과 구글 캘린더는 보스의 Claude 계정에 연결해 둔 **Gmail**, **Google Calendar** 커넥터로 읽고 바꿉니다. claude.ai의 커넥터 설정에서 연결해 두어야 하고, 이 컴퓨터의 Claude Code가 그 계정으로 로그인되어 있어야 합니다. 커넥터가 끊기면 벨로디는 "다시 연결해야 한다"고 말합니다.
+Velody reads and makes changes in Gmail and Google Calendar through the **Gmail** and **Google Calendar** connectors linked to your Claude account. You need to connect them in the connector settings at claude.ai and sign in to that account in Claude Code on this computer. If a connector is disconnected, Velody says "다시 연결해야 한다".
 
-처음 읽어 달라고 하면 한 번 허락을 묻습니다. "메일 읽지 마", "일정 읽지 마"라고 하면 회사 것과 함께 꺼집니다.
+The first time you ask Velody to read from your Google account, it asks for permission once. Saying "메일 읽지 마" or "일정 읽지 마" turns off access to the corresponding service for both your Google and work accounts.

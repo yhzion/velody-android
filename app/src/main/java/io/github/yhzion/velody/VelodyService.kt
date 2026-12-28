@@ -119,8 +119,8 @@ class VelodyService : Service() {
 
     private fun createChannel() {
         val nm = getSystemService(NotificationManager::class.java)
-        val channel = NotificationChannel(CHANNEL_ID, "벨로디 듣기", NotificationManager.IMPORTANCE_LOW)
-        channel.description = "벨로디와 대화하거나 노래를 듣는 동안 표시됩니다."
+        val channel = NotificationChannel(CHANNEL_ID, "Velody listening", NotificationManager.IMPORTANCE_LOW)
+        channel.description = "Shown while you talk to Velody or listen to music."
         nm.createNotificationChannel(channel)
     }
 
@@ -142,13 +142,13 @@ class VelodyService : Service() {
         )
         val stopAction = Notification.Action.Builder(
             Icon.createWithResource(this, R.drawable.ic_velody_notify),
-            "중지",
+            "Stop",
             stopPending,
         ).build()
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_velody_notify)
-            .setContentTitle(if (navigating) "벨로디가 길을 안내하고 있어요" else if (listening) "벨로디와 대화 중이에요" else "벨로디가 노래를 들려주고 있어요")
-            .setContentText(if (navigating) "앱을 열면 지도가 보여요" else if (listening) "앱에서 마이크를 켜거나 음소거할 수 있어요" else "앱 화면을 누르고 있으면 말할 수 있어요")
+            .setContentTitle(if (navigating) "Velody is navigating" else if (listening) "Talking with Velody" else "Velody is playing music")
+            .setContentText(if (navigating) "Open the app to see the map" else if (listening) "Turn on or mute the microphone in the app" else "Touch and hold the screen in the app to talk")
             .setContentIntent(openPending)
             .setOngoing(true)
             .addAction(stopAction)

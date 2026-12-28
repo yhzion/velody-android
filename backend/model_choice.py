@@ -42,23 +42,23 @@ class Role:
 
 
 ROLES = {  # in the order in which he sees them
-    "mind": Role("대화와 판단", "말씀을 알아듣고, 무엇을 할지 정해서 대답해요."),
-    "fast": Role("빠른 판단", "옆 사람과 나누는 말을 가려내고, 찾은 자료를 간추려요. 2초 안에 답하는 모델만 쓸 수 있어요.", stand_ins=(SONNET, GLM), effort="none", within=2),
-    "screen": Role("화면 만들기", "대답에 맞는 화면을 그려요."),
-    "lesson": Role("선생님 설명", "단계별로 가르치는 수업을 쓰고, 틀린 곳이 없는지 확인해요.", OPUS, within=30),
-    "speech": Role("사람들 앞에서 하는 말", "앞에 있는 사람들에게 할 이야기를 써요. 바로 인사하는 동안 쓰니까 조금 느려도 돼요.", OPUS, within=30),
-    "eyes": Role("그림과 영상 보기", "사진과 무대 영상을 보고 알맞은 것을 골라요. 4초 안에 그림을 보고 답하는 모델만 쓸 수 있어요.", stand_ins=(GLIMMER, OPUS, GLM), effort="none", within=4, sees=True),
+    "mind": Role("Conversation and decisions", "Understands your requests, decides what to do and replies."),
+    "fast": Role("Quick decisions", "Distinguishes side conversations and summarizes results. Must respond within 2 seconds.", stand_ins=(SONNET, GLM), effort="none", within=2),
+    "screen": Role("Screen design", "Draws a screen for each reply."),
+    "lesson": Role("Lessons", "Writes and checks step-by-step lessons.", OPUS, within=30),
+    "speech": Role("Public speaking", "Prepares remarks while Velody greets the audience. Slower models can work here.", OPUS, within=30),
+    "eyes": Role("Image and video review", "Selects images and stage videos. Must interpret images within 4 seconds.", stand_ins=(GLIMMER, OPUS, GLM), effort="none", within=4, sees=True),
     # What others say around him: whoever he chooses, nobody outside this workstation stands in.
-    "support": Role("대화 지원", "곁에서 오가는 말을 듣고, 지금 도움이 될 카드를 골라요.", GLIMMER, stand_ins=(GLIMMER,), effort="none", within=7),
-    "cards": Role("대화 지원 카드", "찾은 자료를 읽고 카드를 써요. 카드의 질문과 직전에 오간 말 몇 줄을 봐요.", SONNET),
-    "notes": Role("대화 요약", "대화 지원으로 적어 둔 말을 회의록처럼 정리해요.", GLIMMER, stand_ins=(GLIMMER,), within=90),
-    "song": Role("노래 장면", "노래의 장면을 연출하고, 새 노래를 지어요. 다음에 트는 노래부터 바뀌어요."),
-    "dance": Role("안무", "노래에 맞는 춤을 짜요.", stand_ins=(GLIMMER, OPUS, GLM), effort="none"),
-    "lyrics": Role("가사 번역", "외국어 가사를 한국어로 옮겨요.", stand_ins=(GLIMMER, OPUS, SONNET, GLM), effort="none"),
-    "agent": Role("맡긴 일", "파일 정리나 조사처럼 맡기신 일을 해요.", stand_ins=(GLIMMER, OPUS, GLM), within=30),
-    "app": Role("앱 고치기", "벨로디 앱에 기능을 넣거나 고쳐요.", within=30),
+    "support": Role("Conversation support", "Listens to nearby conversations and selects helpful cards.", GLIMMER, stand_ins=(GLIMMER,), effort="none", within=7),
+    "cards": Role("Support cards", "Reads sources and writes cards using the question and recent conversation.", SONNET),
+    "notes": Role("Conversation summaries", "Turns transcripts into meeting notes.", GLIMMER, stand_ins=(GLIMMER,), within=90),
+    "song": Role("Song scenes", "Directs scenes and writes new songs. Changes take effect on the next track."),
+    "dance": Role("Choreography", "Plans dance movements for songs.", stand_ins=(GLIMMER, OPUS, GLM), effort="none"),
+    "lyrics": Role("Lyrics translation", "Translates lyrics into Korean.", stand_ins=(GLIMMER, OPUS, SONNET, GLM), effort="none"),
+    "agent": Role("Tasks", "Handles research, file organization and other requests.", stand_ins=(GLIMMER, OPUS, GLM), within=30),
+    "app": Role("App development", "Adds features and fixes Velody.", within=30),
     # It reads his words and the journal: nobody outside this workstation stands in. It should be of another family than the one that writes.
-    "review": Role("앱 검토", "고친 앱에서 결함을 둘이 따로 찾아요. 찾은 것은 한 번 고치고, 적용할지는 언제나 여쭤요.", GLIMMER, stand_ins=(GLIMMER,), within=30),
+    "review": Role("App review", "Two reviewers check changes independently. Velody tries one fix and always asks before applying changes.", GLIMMER, stand_ins=(GLIMMER,), within=30),
 }
 DEFAULTS = {id: role.default for id, role in ROLES.items()}
 

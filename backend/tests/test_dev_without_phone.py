@@ -15,7 +15,7 @@ from unittest import mock
 import actions
 import dev_loop
 from test_actions import ActionsCase, FakeDevLoop, FakeSession, run
-from test_dev_loop import FakeRunner, added, make_loop, setUpModule  # noqa: F401  (the model he has chosen decides nothing here)
+from test_dev_loop import MERGED, FakeRunner, added, make_loop, released, remote, setUpModule  # noqa: F401  (the model he has chosen decides nothing here)
 from waits import settled
 
 
@@ -329,7 +329,8 @@ class RealLoopTest(ActionsCase):
         self.loop, checkout, *_ = make_loop(self.home, self.runner, self.rex)
         numbers = iter(range(9, 99))
         self.runner.on(["gh", "issue", "create"], lambda argv: (0, f"https://github.com/yhzion/velody-android/issues/{next(numbers)}\n", ""))
-        self.runner.on(["gh", "run", "list"], (0, json.dumps([{"headBranch": "v1.2.3", "status": "completed", "conclusion": "success"}]), ""))
+        self.runner.on(["gh", "run", "list"], (0, json.dumps([released("v1.2.3")]), ""))
+        self.runner.on(["git", "-C", str(checkout), "ls-remote"], remote("v1.2.3"))
 
         def worktree_add(argv):
             (added(argv) / ".git" / "info").mkdir(parents=True, exist_ok=True)
@@ -350,6 +351,8 @@ class RealLoopTest(ActionsCase):
         self.assertEqual(waits.stage, "queued")
         tagged = self.loop.start("알람 넣어 줘", title="Add alarm")
         tagged.stage, tagged.version, tagged.pr_number = "merged", "1.2.3", 80
+        tagged.merged_sha, tagged.tag = MERGED, "v1.2.3"
+        tagged.rollout, tagged.roll_started = "waiting", True
         self.loop._save(tagged)
         (Path(built.worktree) / ".velody-result.json").write_text(json.dumps({"ok": True, "pr_number": 79, "summary": "했어요."}))
         a = self.make({"template": "chat"}, devloop=self.loop)
@@ -373,6 +376,8 @@ class RealLoopTest(ActionsCase):
         self.assertEqual((a.phones, done.stage, done.reviewed, done.unchecked), ({}, "awaiting_approval", "seen", False))
         self.assertEqual(self.loop.load(waits.id).stage, "queued", "it follows the one that waits for him")
         self.assertEqual([argv for argv in self.runner.args() if argv[:3] == ["gh", "pr", "merge"]], [], "nothing is applied that he has not agreed to")
+        self.assertEqual((self.loop.load(tagged.id).rollout, self.loop.load(tagged.id).trial), ("waiting", "none"))
+        self.assertFalse(any(argv[0] == "systemd-run" for argv in self.runner.args()), "watching cannot request a duplicate deployment")
 
 
 if __name__ == "__main__":

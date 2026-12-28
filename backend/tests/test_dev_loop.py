@@ -44,6 +44,30 @@ class FakeRunner:
 
 
 GRADLE = "org.gradle.caching=true\nVELODY_VERSION_NAME=0.2.4\nVELODY_VERSION_CODE=6\n"
+MERGED = "a" * 40
+LATER = "b" * 40
+TAG_OBJECT = "c" * 40
+
+
+def pr_view(task, state="OPEN", head="seen", sha=MERGED):
+    return (
+        0,
+        json.dumps({"state": state, "headRefOid": head, "headRefName": task.branch, "baseRefName": "main", "isCrossRepository": False, "mergeCommit": {"oid": sha} if state == "MERGED" else None}),
+        "",
+    )
+
+
+def released(tag, sha=MERGED, conclusion="success"):
+    return {"headBranch": tag, "headSha": sha, "status": "completed" if conclusion else "in_progress", "conclusion": conclusion}
+
+
+def app_release(argv):
+    tag = argv[3]
+    return 0, json.dumps({"tagName": tag, "isDraft": False, "isPrerelease": False, "assets": [{"name": f"velody-{tag[1:]}.apk", "size": 1000}, {"name": "velody-update.json", "size": 200}]}), ""
+
+
+def remote(tag, sha=MERGED):
+    return 0, f"{TAG_OBJECT}\trefs/tags/{tag}\n{sha}\trefs/tags/{tag}^{{}}\n", ""
 
 
 class Clock:
@@ -86,7 +110,26 @@ def make_loop(tmp: Path, runner: FakeRunner, rex: FakeRunner, now=lambda: 1000.0
     state_dir = tmp / "state"
     wt_root = tmp / "wt"
     wt_root.mkdir(exist_ok=True)
-    runner.on(["gh", "pr", "view"], (0, '{"state": "OPEN", "headRefOid": "seen"}', ""))
+
+    def view(argv):
+        task = next((task for task in loop.all() if str(task.pr_number) == argv[3] and task.stage == "applying"), None)
+        if not task:
+            return 0, '{"state": "OPEN", "headRefOid": "seen"}', ""
+        merged = task.merge_requested and not task.merge_error
+        return pr_view(task, "MERGED" if merged else "OPEN", task.refreshed_head or "seen")
+
+    def push(argv):
+        runner.on([*git, "ls-remote"], remote("v0.2.4"))
+        return 0, "", ""
+
+    git = ["git", "-C", str(checkout)]
+    runner.on([*git, "show", f"{MERGED}:gradle.properties"], (0, GRADLE, ""))
+    runner.on([*git, "rev-parse", "--verify", "--quiet"], (1, "", ""))
+    runner.on([*git, "rev-parse", "--verify", "refs/tags/v0.2.4"], (0, TAG_OBJECT, ""))
+    runner.on([*git, "rev-parse", "--verify", TAG_OBJECT + "^{commit}"], (0, MERGED, ""))
+    runner.on([*git, "push"], push)
+    runner.on(["gh", "pr", "view"], view)
+    runner.on(["gh", "release", "view"], app_release)
     rex.on(["rex", "ls"], (0, '{"sessions": []}', ""))
     loop = DevLoop(
         merge_main=lambda checkout, branch: None,  # main is in every branch already
@@ -137,17 +180,23 @@ class HappyPathTest(unittest.TestCase):
         self.assertEqual(
             issue_call,
             [
-                "gh", "issue", "create", "-R", "yhzion/velody-android",
-                "--title", "Add alarm feature",
-                "--body", issue_call[issue_call.index("--body") + 1],
-                "--label", "enhancement",
+                "gh",
+                "issue",
+                "create",
+                "-R",
+                "yhzion/velody-android",
+                "--title",
+                "Add alarm feature",
+                "--body",
+                issue_call[issue_call.index("--body") + 1],
+                "--label",
+                "enhancement",
             ],
         )
         self.assertIn("알람 기능 넣어줘", issue_call[issue_call.index("--body") + 1])
         self.assertIn(["git", "-C", str(self.checkout), "fetch", "origin", "main"], args)
         self.assertIn(
-            ["git", "-C", str(self.checkout), "worktree", "add", "-b", "velody-dev/42-add-alarm-feature",
-             str(wt), "origin/main"],
+            ["git", "-C", str(self.checkout), "worktree", "add", "-b", "velody-dev/42-add-alarm-feature", str(wt), "origin/main"],
             args,
         )
 
@@ -155,20 +204,46 @@ class HappyPathTest(unittest.TestCase):
         self.assertEqual(
             rex_call,
             [
-                "rex", "session", "new", "벨로디 개발 #42", "--json", "--keep-open",
-                "--cwd", str(wt), "--",
-                "omp", "-p", "--no-title", "--auto-approve",
-                "--model", "opencodex/some/model", "--thinking", "high",
+                "rex",
+                "session",
+                "new",
+                "벨로디 개발 #42",
+                "--json",
+                "--keep-open",
+                "--cwd",
+                str(wt),
+                "--",
+                "omp",
+                "-p",
+                "--no-title",
+                "--auto-approve",
+                "--model",
+                "opencodex/some/model",
+                "--thinking",
+                "high",
                 "@.velody-brief.md",
             ],
         )
 
         brief = (wt / ".velody-brief.md").read_text()
         for needle in [
-            "issue #42", "test-first", "./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain",
-            "python3 backend/tests/run.py", "VELODY_VERSION_NAME",
-            "VELODY_VERSION_CODE", "CHANGELOG", "gh pr create --fill --base main",
-            ".velody-result.json", "No merging", "No tagging",
+            "issue #42",
+            "test-first",
+            "./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain",
+            "python3 backend/tests/run.py",
+            "VELODY_VERSION_NAME",
+            "VELODY_VERSION_CODE",
+            "CHANGELOG",
+            "gh pr create --fill --base main",
+            ".velody-result.json",
+            "No merging",
+            "No tagging",
+            "AGENTS.md",
+            "guards/README.md",
+            "backend/pr_refresh.py",
+            "provisional",
+            "No deployment",
+            "phone is not for tests",
         ]:
             self.assertIn(needle, brief)
 
@@ -178,8 +253,7 @@ class HappyPathTest(unittest.TestCase):
         self.assertEqual(len([l for l in exclude.splitlines() if l == ".velody-brief.md"]), 1)
 
         # No PR file yet; rex reports the block is still working -> stays implementing.
-        self.rex.on(["rex", "ls"], (0, json.dumps({"sessions": [
-            {"session_id": "session:abc", "label": "벨로디 개발 #42"}]}), ""))
+        self.rex.on(["rex", "ls"], (0, json.dumps({"sessions": [{"session_id": "session:abc", "label": "벨로디 개발 #42"}]}), ""))
         self.rex.on(["rex", "block", "ls"], (0, json.dumps({"blocks": [{"block_id": "block:1"}]}), ""))
         self.rex.on(["rex", "block", "call"], (0, json.dumps({"child": {"name": "omp"}}), ""))
         self.assertEqual(self.loop.poll(task).stage, "implementing")
@@ -225,20 +299,24 @@ class HappyPathTest(unittest.TestCase):
         self.assertIn(task.summary, speech)
         self.assertIn("병합하고 릴리즈할까요?", speech)
 
-
     def test_approve_merges_reads_version_tags_and_release_status(self):
         task = self._ready_task()
-        merge_call = ["gh", "pr", "merge", "77", "--squash", "--delete-branch", "-R", "yhzion/velody-android", "--match-head-commit", "seen"]
-        self.runner.on(["gh", "pr", "checks"], (0, json.dumps([
-            {"name": "Backend unit tests", "bucket": "pass", "workflow": "CI"},
-            {"name": "Android unit tests and debug build", "bucket": "pass", "workflow": "CI"},
-        ]), ""))
+        merge_call = ["gh", "pr", "merge", "77", "--squash", "-R", "yhzion/velody-android", "--match-head-commit", "seen"]
+        self.runner.on(
+            ["gh", "pr", "checks"],
+            (
+                0,
+                json.dumps(
+                    [
+                        {"name": "Backend unit tests", "bucket": "pass", "workflow": "CI"},
+                        {"name": "Android unit tests and debug build", "bucket": "pass", "workflow": "CI"},
+                    ]
+                ),
+                "",
+            ),
+        )
         self.runner.on(merge_call, (0, "", ""))
-        self.runner.on(["git", "-C", str(self.checkout), "fetch", "origin", "main", "--tags"], (0, "", ""))
-        self.runner.on(["git", "-C", str(self.checkout), "show", "origin/main:gradle.properties"], (0, GRADLE, ""))
         self.runner.on(["git", "-C", str(self.checkout), "rev-parse", "origin/main"], (0, "deadbeef1234\n", ""))
-        self.runner.on(["git", "-C", str(self.checkout), "tag"], (0, "", ""))
-        self.runner.on(["git", "-C", str(self.checkout), "push", "origin", "v0.2.4"], (0, "", ""))
 
         task = self.loop.approve(task)
         self.assertEqual(task.stage, "merged")
@@ -247,86 +325,98 @@ class HappyPathTest(unittest.TestCase):
 
         args = self.runner.args()
         self.assertIn(merge_call, args)
-        self.assertIn(["git", "-C", str(self.checkout), "fetch", "origin", "main", "--tags"], args)
-        self.assertIn(["git", "-C", str(self.checkout), "show", "origin/main:gradle.properties"], args)
-        self.assertIn(
-            ["git", "-C", str(self.checkout), "tag", "-a", "v0.2.4", "deadbeef1234", "-m", "Velody v0.2.4"],
-            args,
-        )
-        self.assertIn(["git", "-C", str(self.checkout), "push", "origin", "v0.2.4"], args)
+        git = ["git", "-C", str(self.checkout)]
+        self.assertIn([*git, "merge-base", "--is-ancestor", MERGED, "origin/main"], args)
+        self.assertIn([*git, "show", f"{MERGED}:gradle.properties"], args)
+        self.assertIn([*git, "tag", "-a", "v0.2.4", MERGED, "-m", "Velody v0.2.4"], args)
+        self.assertIn([*git, "push", "origin", f"{TAG_OBJECT}:refs/tags/v0.2.4"], args)
+        self.assertEqual((task.merged_sha, task.tag, task.rollout), (MERGED, "v0.2.4", "waiting"))
 
         self.assertIn("0.2.4", self.loop.speech(task))
         # The server part of what he has agreed to is applied by somebody who outlives the gateway, and does not wait for the app to be built.
         (roll,) = [argv for argv in self.runner.args() if argv[0] == "systemd-run"]
-        self.assertEqual(roll[-3:], [str(self.checkout / "deploy/roll.py"), "--to", "v0.2.4"])
+        self.assertEqual(roll[-3:], [str(self.checkout / "deploy/roll.py"), "--to", MERGED])
 
-        self.runner.on(["gh", "run", "list"], (0, json.dumps([
-            {"headBranch": "main", "status": "completed", "conclusion": "success"},
-            {"headBranch": "v0.2.4", "status": "completed", "conclusion": "success"},
-        ]), ""))
+        self.runner.on(
+            ["gh", "run", "list"],
+            (
+                0,
+                json.dumps(
+                    [
+                        {"headBranch": "main", "status": "completed", "conclusion": "success"},
+                        released("v0.2.4"),
+                    ]
+                ),
+                "",
+            ),
+        )
         task = self.loop.release_status(task)
         self.assertEqual(task.stage, "released")
-        self.assertIn(
-            ["gh", "run", "list", "--workflow", "Release", "--limit", "20",
-             "--json", "headBranch,status,conclusion"],
-            self.runner.args(),
-        )
+        self.assertEqual((task.app_sha, task.rollout, task.trial), (MERGED, "waiting", "none"))
         self.assertIn("업데이트할까요", self.loop.speech(task))
         self.assertEqual(self.loop.active(), [])
         self.assertEqual(len([argv for argv in self.runner.args() if argv[0] == "systemd-run"]), 1, "it is rolled once")
 
-    def test_release_cleans_up_merged_worktree_branch_and_closes_issue(self):
+    def test_release_keeps_implementation_evidence_and_still_closes_issue(self):
         task = self._ready_task()
-        self.runner.on(["gh", "pr", "checks"], (0, json.dumps([
-            {"name": "test", "bucket": "pass", "workflow": "CI"}]), ""))
-        self.runner.on(["gh", "pr", "merge"], (0, "", ""))
-        self.runner.on(["git", "-C", str(self.checkout), "fetch", "origin", "main", "--tags"], (0, "", ""))
-        self.runner.on(["git", "-C", str(self.checkout), "show", "origin/main:gradle.properties"], (0, GRADLE, ""))
-        self.runner.on(["git", "-C", str(self.checkout), "rev-parse", "origin/main"], (0, "abc\n", ""))
-        self.runner.on(["git", "-C", str(self.checkout), "tag"], (0, "", ""))
-        self.runner.on(["git", "-C", str(self.checkout), "push", "origin", "v0.2.4"], (0, "", ""))
+        self.runner.on(["gh", "pr", "checks"], (0, json.dumps([{"name": "test", "bucket": "pass", "workflow": "CI"}]), ""))
         task = self.loop.approve(task)
         self.assertEqual(task.stage, "merged")
-        self.runner.on(["gh", "run", "list"], (0, json.dumps([
-            {"headBranch": "v0.2.4", "status": "completed", "conclusion": "success"},
-        ]), ""))
+        self.runner.on(
+            ["gh", "run", "list"],
+            (
+                0,
+                json.dumps(
+                    [
+                        released("v0.2.4"),
+                    ]
+                ),
+                "",
+            ),
+        )
 
         task = self.loop.release_status(task)
 
         self.assertEqual(task.stage, "released")
         args = self.runner.args()
-        self.assertIn(
-            ["git", "-C", str(self.checkout), "worktree", "remove", "--force", task.worktree], args)
-        self.assertIn(["git", "-C", str(self.checkout), "branch", "-D", task.branch], args)
-        self.assertIn(
-            ["gh", "issue", "close", str(task.issue_number), "-R", "yhzion/velody-android"], args)
+        self.assertEqual(task.cleanup, "held")
+        self.assertTrue((Path(task.worktree) / ".velody-result.json").is_file())
+        self.assertFalse(any(a[3:5] == ["worktree", "remove"] and task.worktree in a or a[3:4] == ["branch"] for a in args))
+        self.assertIn(["gh", "issue", "close", str(task.issue_number), "-R", "yhzion/velody-android"], args)
 
     def test_release_status_waits_while_run_in_progress(self):
         task = self._ready_task()
-        self.runner.on(["gh", "pr", "checks"], (0, json.dumps([
-            {"name": "test", "bucket": "pass", "workflow": "CI"}]), ""))
-        self.runner.on(["gh", "pr", "merge"], (0, "", ""))
-        self.runner.on(["git", "-C", str(self.checkout), "fetch", "origin", "main", "--tags"], (0, "", ""))
-        self.runner.on(["git", "-C", str(self.checkout), "show", "origin/main:gradle.properties"], (0, GRADLE, ""))
-        self.runner.on(["git", "-C", str(self.checkout), "rev-parse"], (0, "abc\n", ""))
+        self.runner.on(["gh", "pr", "checks"], (0, json.dumps([{"name": "test", "bucket": "pass", "workflow": "CI"}]), ""))
         task = self.loop.approve(task)
-        self.runner.on(["gh", "run", "list"], (0, json.dumps([
-            {"headBranch": "v0.2.4", "status": "in_progress", "conclusion": ""},
-        ]), ""))
+        self.runner.on(
+            ["gh", "run", "list"],
+            (
+                0,
+                json.dumps(
+                    [
+                        {"headBranch": "v0.2.4", "status": "in_progress", "conclusion": ""},
+                    ]
+                ),
+                "",
+            ),
+        )
         self.assertEqual(self.loop.release_status(task).stage, "merged")
 
     def test_a_change_whose_own_build_failed_is_released_with_the_next_that_holds_it(self):
         def run(branch, conclusion):
-            return {"headBranch": branch, "status": "completed" if conclusion else "in_progress", "conclusion": conclusion}
+            return released(branch, MERGED if branch == "v0.2.4" else LATER, conclusion)
 
-        for name, runs, stage, version in (("only an older one is there", [run("v0.2.4", "failure"), run("v0.2.3", "success")], "merged", "0.2.4"),
-                                           ("the next is still being built", [run("v0.2.5", ""), run("v0.2.4", "failure")], "merged", "0.2.4"),
-                                           ("the next but one was built", [run("v0.2.10", "success"), run("v0.2.5", "failure"), run("v0.2.4", "failure")], "released", "0.2.10"),
-                                           ("its own was built, and a later one", [run("v0.2.5", "success"), run("v0.2.4", "success")], "released", "0.2.4"),
-                                           ("a run of something else", [run("main", "success"), run(None, "success")], "merged", "0.2.4")):
+        for name, runs, stage, version in (
+            ("only an older one is there", [run("v0.2.4", "failure"), run("v0.2.3", "success")], "merged", "0.2.4"),
+            ("the next is still being built", [run("v0.2.5", ""), run("v0.2.4", "failure")], "merged", "0.2.4"),
+            ("the next but one was built", [run("v0.2.10", "success"), run("v0.2.5", "failure"), run("v0.2.4", "failure")], "released", "0.2.10"),
+            ("its own was built, and a later one", [run("v0.2.5", "success"), run("v0.2.4", "success")], "released", "0.2.4"),
+            ("a run of something else", [run("main", "success"), run(None, "success")], "merged", "0.2.4"),
+        ):
             with self.subTest(name):
                 task = self._ready_task()
-                task.stage, task.version = "merged", "0.2.4"
+                task.stage, task.version, task.merged_sha, task.tag = "merged", "0.2.4", MERGED, "v0.2.4"
+                self.runner.on(["git", "-C", str(self.checkout), "ls-remote"], lambda argv: remote(argv[-2].split("/")[-1], MERGED if argv[-2].endswith("v0.2.4") else LATER))
                 self.loop._save(task)
                 self.runner.on(["gh", "run", "list"], (0, json.dumps(runs), ""))
                 task = dev_loop.DevLoop.load(self.loop, self.loop.release_status(task).id)
@@ -334,12 +424,16 @@ class HappyPathTest(unittest.TestCase):
 
     def test_approve_waits_for_pending_checks_then_merges(self):
         task = self._ready_task()
-        pending = [{"name": "Backend unit tests", "bucket": "pending", "workflow": "CI"},
-                   {"name": "Android unit tests and debug build", "bucket": "pass", "workflow": "CI"},
-                   {"name": "CodeRabbit", "bucket": "pending", "workflow": ""}]
-        passed = [{"name": "Backend unit tests", "bucket": "pass", "workflow": "CI"},
-                  {"name": "Android unit tests and debug build", "bucket": "pass", "workflow": "CI"},
-                  {"name": "CodeRabbit", "bucket": "fail", "workflow": ""}]
+        pending = [
+            {"name": "Backend unit tests", "bucket": "pending", "workflow": "CI"},
+            {"name": "Android unit tests and debug build", "bucket": "pass", "workflow": "CI"},
+            {"name": "CodeRabbit", "bucket": "pending", "workflow": ""},
+        ]
+        passed = [
+            {"name": "Backend unit tests", "bucket": "pass", "workflow": "CI"},
+            {"name": "Android unit tests and debug build", "bucket": "pass", "workflow": "CI"},
+            {"name": "CodeRabbit", "bucket": "fail", "workflow": ""},
+        ]
         responses = [(8, json.dumps(pending), ""), (0, json.dumps(passed), "")]
         calls = []
 
@@ -349,9 +443,7 @@ class HappyPathTest(unittest.TestCase):
 
         # Route every gh pr checks invocation through a sequential responder.
         loop = DevLoop(
-            runner=lambda argv, cwd=None, timeout=None: (
-                checks(argv) if argv[:3] == ["gh", "pr", "checks"] else self.runner(argv, cwd, timeout)
-            ),
+            runner=lambda argv, cwd=None, timeout=None: checks(argv) if argv[:3] == ["gh", "pr", "checks"] else self.runner(argv, cwd, timeout),
             rex=self.rex,
             now=self.clock,
             sleep=self.clock.sleep,
@@ -360,12 +452,6 @@ class HappyPathTest(unittest.TestCase):
             wt_root=self.wt_root,
             merge_main=lambda checkout, branch: None,
         )
-        self.runner.on(["gh", "pr", "merge"], (0, "", ""))
-        self.runner.on(["git", "-C", str(self.checkout), "fetch", "origin", "main", "--tags"], (0, "", ""))
-        self.runner.on(["git", "-C", str(self.checkout), "show", "origin/main:gradle.properties"], (0, GRADLE, ""))
-        self.runner.on(["git", "-C", str(self.checkout), "rev-parse", "origin/main"], (0, "deadbeef\n", ""))
-        self.runner.on(["git", "-C", str(self.checkout), "tag"], (0, "", ""))
-        self.runner.on(["git", "-C", str(self.checkout), "push", "origin", "v0.2.4"], (0, "", ""))
 
         task = loop.approve(task)
         self.assertEqual(task.stage, "merged")
@@ -426,20 +512,22 @@ class HappyPathTest(unittest.TestCase):
         self.assertEqual((self.loop.approve(self._ready_task()).stage, len(self.merges())), ("merged", 1))
 
     def test_a_wait_ends_when_somebody_else_has_settled_the_pull_request(self):
-        for state, stage in (("MERGED", "merged"), ("CLOSED", "failed")):
+        for state, stage in (("CLOSED", "failed"), ("MERGED", "merged")):
             with self.subTest(state):
                 self.clock.t = 1000.0
                 self.checks_are((99, "pending"))
                 self.runner.on(["gh", "pr", "merge"], (1, "", "not open"))
-                self.runner.on(["gh", "pr", "view"], lambda argv: (0, json.dumps({"state": state if self.clock() > 1100 else "OPEN", "headRefOid": "seen"}), ""))
-                task = self.loop.approve(self._ready_task())
+                task = self._ready_task()
+                self.runner.on(["gh", "pr", "view"], lambda argv: pr_view(task, state if self.clock() > 1100 else "OPEN"))
+                task = self.loop.approve(task)
                 self.assertEqual((task.stage, "닫" in task.error), (stage, state == "CLOSED"))
                 self.assertLess(self.clock() - 1000.0, 200)
 
     def test_he_is_told_the_truth_when_something_new_was_pushed_meanwhile(self):
         self.checks_are((99, "pending"))
-        self.runner.on(["gh", "pr", "view"], lambda argv: (0, json.dumps({"state": "OPEN", "headRefOid": "seen" if self.clock() < 1100 else "newer"}), ""))
-        task = self.loop.approve(self._ready_task())
+        task = self._ready_task()
+        self.runner.on(["gh", "pr", "view"], lambda argv: pr_view(task, head="seen" if self.clock() < 1100 else "newer"))
+        task = self.loop.approve(task)
         self.assertEqual((task.stage, self.merges()), ("failed", []))
         self.assertIn("새로 올라온", task.error)
 
@@ -455,17 +543,20 @@ class HappyPathTest(unittest.TestCase):
 
     def test_approve_ignores_non_github_actions_bot_checks(self):
         task = self._ready_task()
-        self.runner.on(["gh", "pr", "checks"], (1, json.dumps([
-            {"name": "CodeRabbit", "bucket": "pending", "workflow": ""},
-            {"name": "Backend unit tests", "bucket": "pass", "workflow": "CI"},
-            {"name": "Android unit tests and debug build", "bucket": "pass", "workflow": "CI"},
-        ]), ""))
-        self.runner.on(["gh", "pr", "merge"], (0, "", ""))
-        self.runner.on(["git", "-C", str(self.checkout), "fetch", "origin", "main", "--tags"], (0, "", ""))
-        self.runner.on(["git", "-C", str(self.checkout), "show", "origin/main:gradle.properties"], (0, GRADLE, ""))
-        self.runner.on(["git", "-C", str(self.checkout), "rev-parse", "origin/main"], (0, "abc\n", ""))
-        self.runner.on(["git", "-C", str(self.checkout), "tag"], (0, "", ""))
-        self.runner.on(["git", "-C", str(self.checkout), "push", "origin", "v0.2.4"], (0, "", ""))
+        self.runner.on(
+            ["gh", "pr", "checks"],
+            (
+                1,
+                json.dumps(
+                    [
+                        {"name": "CodeRabbit", "bucket": "pending", "workflow": ""},
+                        {"name": "Backend unit tests", "bucket": "pass", "workflow": "CI"},
+                        {"name": "Android unit tests and debug build", "bucket": "pass", "workflow": "CI"},
+                    ]
+                ),
+                "",
+            ),
+        )
 
         task = self.loop.approve(task)
         self.assertEqual(task.stage, "merged")
@@ -610,6 +701,7 @@ class FailureAndPersistenceTest(unittest.TestCase):
         self.assertIn(".velody-brief.md", exclude)
         self.assertIn(".velody-result.json", exclude)
         self.assertTrue((wt2 / ".velody-brief.md").is_file())
+
 
 class CoordinatedTaskTest(unittest.TestCase):
     def setUp(self):
@@ -760,7 +852,6 @@ class CoordinatedTaskTest(unittest.TestCase):
         results = iter(results)
         self.runner.on(["gh", "pr", "merge"], lambda argv: next(results))
         self.runner.on(["gh", "pr", "checks"], (0, checks, ""))
-        self.runner.on(["git", "-C", str(self.checkout), "show", "origin/main:gradle.properties"], (0, GRADLE, ""))
         self.runner.on(["git", "-C", str(self.checkout), "rev-parse", "origin/main"], (0, "abc\n", ""))
 
     def merged(self):
@@ -774,11 +865,31 @@ class CoordinatedTaskTest(unittest.TestCase):
         self.merging((1, "", "merge conflict"), (0, "", ""))
         heads = iter([None, "new"])
         self.loop.merge_main = lambda checkout, branch: next(heads)
-        views = iter(["seen"] * 5 + ["new"])  # GitHub shows the old commit for a moment
-        self.runner.on(["gh", "pr", "view"], lambda argv: (0, json.dumps({"state": "OPEN", "headRefOid": next(views, "new")}), ""))
+        views = iter(["seen"] * 6 + ["new"])  # GitHub shows the old commit for a moment
+        self.runner.on(["gh", "pr", "view"], lambda argv: pr_view(task, "MERGED" if len(self.merged()) == 2 else "OPEN", next(views, "new")))
         self.assertEqual(self.loop.approve(task).stage, "merged")
         self.assertEqual([argv[-1] for argv in self.merged()], ["seen", "new"], "only a commit whose checks were seen")
         self.assertEqual(len(self.clock.sleeps), 1, "the checks of the commit before did not count for the new one")
+
+    def after_final_refresh(self, final_head):
+        task = self.ready()
+        self.merging((0, "", ""))
+        views = iter(["seen"] * 4 + ["fresh"])  # the first poll after the second refresh still sees the old head
+        self.runner.on(["gh", "pr", "view"], lambda argv: pr_view(task, "MERGED" if self.merged() else "OPEN", next(views, final_head)))
+        with mock.patch.object(dev_loop.pr_refresh, "refresh", side_effect=[None, "fresh", None]) as refresh:
+            self.loop.merge_main = refresh
+            return self.loop.approve(task)
+
+    def test_final_refresh_waits_for_github_and_checks_the_new_head(self):
+        task = self.after_final_refresh("fresh")
+        self.assertEqual((task.stage, task.approval_head, task.refreshed_head), ("merged", "seen", "fresh"))
+        self.assertTrue(self.clock.sleeps)
+        self.assertEqual(sum(a[:3] == ["gh", "pr", "checks"] for a in self.runner.args()), 2)
+        self.assertEqual([a[-2:] for a in self.merged()], [["--match-head-commit", "fresh"]])
+
+    def test_final_refresh_still_rejects_a_replacement_after_the_new_checks(self):
+        task = self.after_final_refresh("unexpected")
+        self.assertEqual((task.stage, self.merged()), ("failed", []))
 
     def test_a_commit_without_any_check_yet_is_never_merged(self):
         task = self.ready()
@@ -792,11 +903,92 @@ class CoordinatedTaskTest(unittest.TestCase):
         self.runner.on(["git", "-C", str(self.checkout), "rev-parse"], (0, "abc\n", ""))
 
         def merge(argv):
-            self.runner.on(["gh", "pr", "view"], (0, '{"state": "MERGED", "headRefOid": "seen"}', ""))
+            self.runner.on(["gh", "pr", "view"], pr_view(task, "MERGED"))
             return (1, "", "connection reset")
 
         self.runner.on(["gh", "pr", "merge"], merge)
         self.assertEqual((self.loop.approve(task).stage, len(self.launches())), ("merged", 1))
+
+    def lost_merge_reply(self):
+        task = self.ready()
+        self.merging()
+
+        def merge(argv):
+            self.assertTrue(self.loop.load(task.id).merge_requested)
+            self.runner.on(["gh", "pr", "view"], (1, "", "offline"))
+            return 1, "", "connection reset"
+
+        self.runner.on(["gh", "pr", "merge"], merge)
+        return self.loop.approve(task)
+
+    def test_lost_merge_reply_waits_for_confirmation_without_merging_twice(self):
+        task = self.lost_merge_reply()
+        self.assertEqual((task.stage, task.merged_sha, task.tag), ("applying", "", ""))
+        self.assertEqual(self.loop.approve(task).stage, "applying")
+        self.runner.on(["gh", "pr", "view"], pr_view(task, "MERGED"))
+        task = self.loop.approve(task)
+        self.assertEqual((task.stage, task.merged_sha, task.tag, len(self.merged())), ("merged", MERGED, "v0.2.4", 1))
+
+    def test_only_a_failed_command_retries_when_the_pr_is_open_again(self):
+        task = self.lost_merge_reply()
+        self.runner.on(["gh", "pr", "view"], pr_view(task))
+        self.merging((0, "", ""))
+        self.assertEqual(self.loop.approve(task).stage, "applying")
+        self.assertEqual(self.loop.approve(task).stage, "applying")  # successful command, stale OPEN
+        self.assertEqual([a[-2:] for a in self.merged()], [["--match-head-commit", "seen"]] * 2)
+        self.assertEqual(sum(a[:3] == ["gh", "pr", "checks"] for a in self.runner.args()), 2)
+
+    def test_restart_between_saving_intent_and_dispatch_rechecks_the_approved_head(self):
+        task = self.ready()
+        self.merging()
+
+        def interrupted(argv):
+            raise SystemExit
+
+        self.runner.on(["gh", "pr", "merge"], interrupted)
+        with self.assertRaises(SystemExit):
+            self.loop.approve(task)
+        saved = self.loop.load(task.id)
+        self.assertEqual((saved.stage, saved.merge_attempts), ("applying", 1))
+        self.runner.on(["gh", "pr", "view"], pr_view(task))
+        self.merging((0, "", ""))
+        self.assertEqual(self.loop.approve(saved).stage, "applying")
+        self.assertEqual(self.loop.approve(saved).stage, "applying")  # successful command, stale OPEN
+        self.assertEqual([a[-2:] for a in self.merged()], [["--match-head-commit", "seen"]] * 2)
+        self.assertEqual(sum(a[:3] == ["gh", "pr", "checks"] for a in self.runner.args()), 2)
+        self.runner.on(["gh", "pr", "view"], pr_view(task, "MERGED"))
+        self.assertEqual((self.loop.approve(saved).stage, len(self.merged())), ("merged", 2))
+
+    def test_rejected_merge_on_a_replaced_open_head_allows_a_new_decision(self):
+        task = self.ready()
+        self.merging()
+
+        def rejected(argv):
+            self.runner.on(["gh", "pr", "view"], pr_view(task, head="replacement"))
+            return 1, "", "head changed"
+
+        self.runner.on(["gh", "pr", "merge"], rejected)
+        self.assertEqual(self.loop.approve(task).stage, "failed")
+        self.assertIsNotNone(self.loop.reopen(task.id))
+        self.assertEqual(self.loop.load(task.id).stage, "awaiting_approval")
+        self.assertEqual(self.loop.approve(task).stage, "failed")  # old approval still cannot authorize the new head
+        self.assertEqual(len(self.merged()), 1)
+
+    def test_rejection_seen_only_by_the_watcher_also_allows_reopening(self):
+        task = self.lost_merge_reply()
+        self.runner.on(["gh", "pr", "view"], pr_view(task, head="replacement"))
+        self.assertEqual(self.loop.approve(task).stage, "failed")
+        self.assertIsNotNone(self.loop.reopen(task.id))
+        self.assertEqual(self.loop.load(task.id).stage, "awaiting_approval")
+        self.assertEqual(len(self.merged()), 1)
+
+    def test_repeated_lost_replies_exhaust_the_same_retry_budget(self):
+        task = self.lost_merge_reply()
+        for _ in range(3):
+            self.runner.on(["gh", "pr", "view"], pr_view(task))
+            self.assertEqual(self.loop.approve(task).stage, "applying")
+        self.runner.on(["gh", "pr", "view"], pr_view(task))
+        self.assertEqual((self.loop.approve(task).stage, len(self.merged())), ("failed", 4))
 
     def test_only_the_twins_his_question_named_are_closed(self):
         task, named, found_later = self.ready(), self.ready("같은 일"), self.ready("또 같은 일")
@@ -811,7 +1003,7 @@ class CoordinatedTaskTest(unittest.TestCase):
         self.loop._save(task)
         self.assertIn(task.id, [t.id for t in self.loop.active()])
         self.merging()
-        self.runner.on(["gh", "pr", "view"], (0, '{"state": "MERGED", "headRefOid": "seen"}', ""))
+        self.runner.on(["gh", "pr", "view"], pr_view(task, "MERGED"))
         self.assertEqual((self.loop.approve(task).stage, self.merged()), ("merged", []))
 
     def test_nothing_is_added_to_a_change_he_has_agreed_to(self):
@@ -948,6 +1140,7 @@ class CoordinatedTaskTest(unittest.TestCase):
                 self.runner.on(["gh", "pr", "view"], (0, '{"state": "OPEN", "headRefOid": "mended"}', ""))
                 task = self.again(task, left=[])
                 self.assertEqual((task.stage, task.unchecked, task.left, task.unaccounted), ("awaiting_approval", False, [], False))
+                self.assertEqual(task.approval_head, "mended", "the offer identifies the result, not the commit that had faults")
                 self.assertEqual((len(self.launches()), len(self.reviews())), (before, looked), "no second review and no second mending")
                 self.runner.on(["gh", "pr", "view"], (0, '{"state": "OPEN", "headRefOid": "seen"}', ""))
 

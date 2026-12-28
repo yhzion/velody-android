@@ -33,6 +33,7 @@ from support_store import DAY_S, WORTH_CHARS
 
 log = logging.getLogger("velody.support")
 
+MENU = {"worship": "Worship", "meeting": "Meeting", "lecture": "Lecture", "singing": "Singing", "driving": "Driving", "talk": "Conversation"}
 SITUATIONS = {"worship": "예배", "meeting": "회의", "lecture": "강의", "singing": "노래하는 자리", "driving": "차 안", "talk": "대화"}
 # How he may call them himself. The first that occurs in his words counts.
 CALLED = (("worship", r"예배|교회|미사|성당|기도회|설교|수련회"), ("meeting", r"회의|미팅|면접|상담|협의"), ("lecture", r"강의|수업|강연|세미나|발표|컨퍼런스|학회"),
@@ -312,8 +313,8 @@ class Support:
 
     def tell_stage(self) -> None:
         listening = self.session.mode != "idle"
-        self.stage.support(self.session.device, {"on": self.on, "listening": listening, "situation": self.situation, "label": SITUATIONS.get(self.situation, ""),
-                                                 "hint": self.hint, "record": self.record or "", "situations": SITUATIONS})
+        self.stage.support(self.session.device, {"on": self.on, "listening": listening, "situation": self.situation, "label": MENU.get(self.situation, ""),
+                                                 "hint": self.hint, "record": self.record or "", "situations": MENU})
 
     # ---------------------------------------------------------------- hearing
 

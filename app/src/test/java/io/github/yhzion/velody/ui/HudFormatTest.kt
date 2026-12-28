@@ -17,7 +17,7 @@ class HudFormatTest {
     @Test
     fun `battery text clamps percent and marks charging`() {
         assertEquals("82%", formatBattery(82, false))
-        assertEquals("82% 충전 중", formatBattery(82, true))
+        assertEquals("82% charging", formatBattery(82, true))
         assertEquals("100%", formatBattery(150, false))
         assertEquals("0%", formatBattery(-5, false))
     }
