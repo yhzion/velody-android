@@ -1,8 +1,11 @@
 """The guards themselves: each rule sees what it is there for, and lets pass what is right."""
 
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "guards"))
 import ledger
@@ -70,6 +73,129 @@ class LedgerTest(unittest.TestCase):
 class ProveTest(unittest.TestCase):
     def test_a_stale_replant_is_no_proof(self):
         self.assertIn("stale", prove.plant(ledger.ROOT, {"replant": {"file": "gradle.properties", "old": "no such words", "new": ""}}))
+
+    def test_rust_replants_are_unique_real_changes_inside_the_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            file = root / "backend/demo/src/lib.rs"
+            file.parent.mkdir(parents=True)
+            original = b"fn a() {\r\n    save()?;\r\n}\r\nfn b() {}\r\n"
+            file.write_bytes(original)
+            alias = file.with_name("alias.rs")
+            alias.symlink_to(file)
+            item = dict(file=str(file.relative_to(root)), old="save()?;", new="save();")
+            for bad in (
+                [],
+                [dict(item, old="")],
+                [dict(item, old="missing")],
+                [dict(item, old="fn")],
+                [dict(item, new=item["old"])],
+                [dict(item, file=str(file))],
+                [dict(item, file="../file.rs")],
+                [dict(item, file="backend/demo/src/alias.rs")],
+                [item, dict(item, old=item["new"], new=item["old"])],
+                [item, item],
+            ):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    prove._rust_plant(root, bad)
+            change = prove._rust_plant(root, [item, dict(item, old="b()", new="c()")])
+            self.assertEqual(change.sites, {file: {2, 4}})
+            with self.assertRaisesRegex(RuntimeError, "failure"):
+                with change:
+                    self.assertEqual(file.read_bytes(), original.replace(b"save()?", b"save()").replace(b"b()", b"c()"))
+                    raise RuntimeError("failure")
+            self.assertEqual(file.read_bytes(), original)
+
+    def test_only_a_primary_error_at_the_changed_site_is_proof(self):
+        crate = ledger.crates(ledger.ROOT)["velody-queue"]
+        file = crate.directory / "src/db.rs"
+        span = dict(file_name="src/db.rs", is_primary=True, line_start=10, line_end=12)
+
+        def errors(**fields):
+            msg = dict(level="error", code={"code": "unused_must_use"}, spans=[{**span, **fields}])
+            line = json.dumps(dict(reason="compiler-message", message=msg, manifest_path=str(crate.directory / "Cargo.toml")))
+            return prove._errors(line, crate, ledger.ROOT, {file: {12}, file.with_name("other.rs"): {3}})
+
+        self.assertIn("unused_must_use", errors())
+        for altered in (dict(is_primary=False), dict(line_end=11), dict(line_start=14, line_end=14), dict(file_name="src/keep.rs")):
+            with self.subTest(altered=altered):
+                self.assertNotIn("unused_must_use", errors(**altered))
+
+    def test_a_named_failure_needs_the_completed_assertion_and_its_own_exit(self):
+        exact = "guard_store::copy"
+        marker = "must be rollback mode"
+        ok = f"running 1 test\ntest {exact} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.01s\n"
+        fail = (
+            f"running 1 test\ntest {exact} ... FAILED\n\nfailures:\n\n---- {exact} stdout ----\n\n"
+            f"thread '{exact}' (9) panicked at src/lib.rs:7:5:\nassertion `left == right` failed: {marker}\n  left: 2\n right: 1\n\n"
+            f"failures:\n    {exact}\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.01s\n"
+        )
+        self.assertEqual(prove._test_result(0, ok, exact, marker)[0], "green")
+        self.assertEqual(prove._test_result(101, fail, exact, marker)[0], "red")
+        for code, out in (
+            (0, ""),
+            (0, ok.replace("... ok", "... ignored")),
+            (0, ok.replace("1 test", "0 tests")),
+            (0, fail),
+            (None, f"test {exact} ... "),
+            (None, fail),
+            (-9, fail),
+            (1, fail),
+            (127, fail),
+            (137, fail),
+            (101, fail + ok),
+            (101, fail.replace(marker, "disk full")),
+            (101, fail.replace(marker, "unrelated: " + marker)),
+            (101, fail.replace("assertion `left == right` failed", "unwrap failed")),
+            (101, fail.replace(exact, "other")),
+            (101, fail.partition("test result:")[0]),
+            (101, fail + "fatal runtime error\n"),
+        ):
+            with self.subTest(code=code, output=out[:64]):
+                self.assertEqual(prove._test_result(code, out, exact, marker)[0], "error")
+
+    def test_a_dirty_baseline_never_runs_the_replant(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            file = root / "backend/queue/src/db.rs"
+            file.parent.mkdir(parents=True)
+            file.write_bytes(b"save()?;\n")
+            item = dict(file=str(file.relative_to(root)), old="save()?;", new="save();")
+            entry = dict(id="faults-queue-03", at="demo", rust=dict(guards=["rustc:unused_must_use"], replant=item))
+            with patch.object(prove, "_run_rust", return_value=(101, "already broken")) as run:
+                result = prove.RustCopy(root).replay(entry, False)
+            self.assertFalse(result.caught)
+            self.assertIn("baseline", result.detail)
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(file.read_bytes(), b"save()?;\n")
+
+    def test_cargo_must_produce_the_matching_fresh_executable(self):
+        test = ledger.RustTest("lib", "demo", "tests::check", False)
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp).resolve()
+            target = cwd / "target"
+            target.mkdir()
+            binary = target / "demo"
+            binary.touch(mode=0o700)
+            row = dict(reason="compiler-artifact", target=dict(kind=["lib"], name="demo"), profile=dict(test=True), manifest_path=str(cwd / "Cargo.toml"), executable=str(binary), fresh=False)
+            line = json.dumps(row)
+            self.assertEqual(prove._test_artifact(line, cwd, target, test, True), binary)
+            for out in ("", line + "\n" + line, json.dumps(dict(row, fresh=True)), json.dumps(dict(row, manifest_path="other/Cargo.toml")), json.dumps(dict(row, executable=str(cwd / "outside")))):
+                with self.subTest(out=out), self.assertRaises(ValueError):
+                    prove._test_artifact(out, cwd, target, test, True)
+            binary.unlink()
+            with self.assertRaises(ValueError):
+                prove._test_artifact(line, cwd, target, test, True)
+
+    def test_compiler_crash_or_truncated_stream_is_not_a_completed_build(self):
+        failed = json.dumps(dict(reason="build-finished", success=False))
+        self.assertTrue(prove._finished(failed, False))
+        for text in ("", failed[:-1], failed + "\n" + failed, failed + "\nerror: process (signal: 9, SIGKILL)", failed + "\nerror: internal compiler error"):
+            with self.subTest(text=text):
+                self.assertFalse(prove._finished(text, False))
+
+    def test_an_empty_selection_does_not_pass(self):
+        self.assertNotEqual(prove.rust_main(["--rust", "no-such-historical-id"]), 0)
 
 
 class ReleaseTest(unittest.TestCase):
