@@ -85,7 +85,7 @@ class DevTask:
     approved_at: float = 0.0
     merge_requested: bool = False
     merge_attempts: int = 0
-    merge_error: str = ""  # Only a known nonzero exit permits a retry, and only after a matching OPEN.
+    merge_error: str = ""  # A pending intent has a reason until GitHub accepts it. Retry only on a matching OPEN.
     merged_sha: str = ""  # PR mergeCommit, not the (possibly newer) tip of main
     tag: str = ""  # verified remote tag; version may later name a different app that includes this change
     tag_pushes: int = 0
@@ -1038,6 +1038,8 @@ class DevLoop:
                     self._fail(task, "GitHub에서 PR의 상태를 읽지 못했어요.")
                     return
                 if not self._matches(task, pr):
+                    if task.merge_error and pr.get("state") == "OPEN":
+                        task.merge_requested = False
                     self._fail(task, "새로 올라온 내용이 있어서 적용하지 않았어요. 다시 보고 정해 주세요.")
                     return
                 if pr.get("state") == "MERGED":
@@ -1047,7 +1049,7 @@ class DevLoop:
                     return
                 if task.merge_requested:
                     if not task.merge_error:
-                        return  # in flight or accepted; OPEN can lag behind the merge
+                        return  # accepted; OPEN can lag behind the merge
                     task.merge_requested = False
                     if task.merge_attempts >= limit:
                         self._fail(task, task.merge_error)
@@ -1079,19 +1081,20 @@ class DevLoop:
                 if status == "done":
                     why = ""
                     continue
-            task.merge_requested, task.merge_error = True, ""
+            task.merge_requested, task.merge_error = True, "병합 요청의 결과를 확인하지 못했어요."
             task.merge_attempts += 1
             self._save(task, news=False)
             code, out, err = self.runner(["gh", "pr", "merge", str(task.pr_number), "--squash", "-R", self.repo, "--match-head-commit", head], cwd=str(self.checkout), timeout=180)
-            if code != 0:
-                task.merge_error = f"PR을 병합하지 못했어요: {_detail(code, out, err)}"
-                self._save(task, news=False)
+            task.merge_error = "" if code == 0 else f"PR을 병합하지 못했어요: {_detail(code, out, err)}"
+            self._save(task, news=False)
             pr = self._view(task)
             if pr.get("state") == "MERGED":
                 break  # a lost gh reply is not evidence of failure
             if not pr:
                 return  # leave the intent for the watcher, even on the last attempt
             if not self._matches(task, pr) or pr.get("state") != "OPEN":
+                if code != 0 and pr.get("state") == "OPEN":
+                    task.merge_requested = False
                 self._fail(task, "검사 후 PR이 달라져서 적용하지 않았어요.")
                 return
             if code == 0:

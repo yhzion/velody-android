@@ -938,6 +938,50 @@ class CoordinatedTaskTest(unittest.TestCase):
         self.assertEqual([a[-2:] for a in self.merged()], [["--match-head-commit", "seen"]] * 2)
         self.assertEqual(sum(a[:3] == ["gh", "pr", "checks"] for a in self.runner.args()), 2)
 
+    def test_restart_between_saving_intent_and_dispatch_rechecks_the_approved_head(self):
+        task = self.ready()
+        self.merging()
+
+        def interrupted(argv):
+            raise SystemExit
+
+        self.runner.on(["gh", "pr", "merge"], interrupted)
+        with self.assertRaises(SystemExit):
+            self.loop.approve(task)
+        saved = self.loop.load(task.id)
+        self.assertEqual((saved.stage, saved.merge_attempts), ("applying", 1))
+        self.runner.on(["gh", "pr", "view"], pr_view(task))
+        self.merging((0, "", ""))
+        self.assertEqual(self.loop.approve(saved).stage, "applying")
+        self.assertEqual(self.loop.approve(saved).stage, "applying")  # successful command, stale OPEN
+        self.assertEqual([a[-2:] for a in self.merged()], [["--match-head-commit", "seen"]] * 2)
+        self.assertEqual(sum(a[:3] == ["gh", "pr", "checks"] for a in self.runner.args()), 2)
+        self.runner.on(["gh", "pr", "view"], pr_view(task, "MERGED"))
+        self.assertEqual((self.loop.approve(saved).stage, len(self.merged())), ("merged", 2))
+
+    def test_rejected_merge_on_a_replaced_open_head_allows_a_new_decision(self):
+        task = self.ready()
+        self.merging()
+
+        def rejected(argv):
+            self.runner.on(["gh", "pr", "view"], pr_view(task, head="replacement"))
+            return 1, "", "head changed"
+
+        self.runner.on(["gh", "pr", "merge"], rejected)
+        self.assertEqual(self.loop.approve(task).stage, "failed")
+        self.assertIsNotNone(self.loop.reopen(task.id))
+        self.assertEqual(self.loop.load(task.id).stage, "awaiting_approval")
+        self.assertEqual(self.loop.approve(task).stage, "failed")  # old approval still cannot authorize the new head
+        self.assertEqual(len(self.merged()), 1)
+
+    def test_rejection_seen_only_by_the_watcher_also_allows_reopening(self):
+        task = self.lost_merge_reply()
+        self.runner.on(["gh", "pr", "view"], pr_view(task, head="replacement"))
+        self.assertEqual(self.loop.approve(task).stage, "failed")
+        self.assertIsNotNone(self.loop.reopen(task.id))
+        self.assertEqual(self.loop.load(task.id).stage, "awaiting_approval")
+        self.assertEqual(len(self.merged()), 1)
+
     def test_repeated_lost_replies_exhaust_the_same_retry_budget(self):
         task = self.lost_merge_reply()
         for _ in range(3):
