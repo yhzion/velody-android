@@ -22,7 +22,9 @@
 mod cancel;
 mod chance;
 mod clock;
+pub mod handshake;
 mod queue;
+pub mod socket;
 mod tasks;
 mod turnstile;
 

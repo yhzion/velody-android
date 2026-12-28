@@ -1,11 +1,11 @@
-use crate::{Settings, gate};
+use crate::{config::Config, gate};
 use std::path::PathBuf;
 use subtle::ConstantTimeEq;
 use velody_logic::sys;
 
 pub(crate) const PREFIX: &[u8] = b"/podcasts/";
 
-pub(crate) fn authorized_file(settings: &Settings, url: &gate::Url<'_>) -> Option<PathBuf> {
+pub(crate) fn authorized_file(config: &Config, url: &gate::Url<'_>) -> Option<PathBuf> {
     let path = std::str::from_utf8(url.path).ok()?;
     let name = path.strip_prefix("/podcasts/")?;
     let id = name.strip_prefix("velody-pod-")?.strip_suffix(".m4a")?;
@@ -32,7 +32,7 @@ pub(crate) fn authorized_file(settings: &Settings, url: &gate::Url<'_>) -> Optio
     if until.parse::<u64>().ok()? <= now {
         return None;
     }
-    let key = std::fs::read(&settings.podcast_key).ok()?;
+    let key = std::fs::read(&config.podcast_key).ok()?;
     let key = gate::trim_key(&key);
     if key.is_empty() {
         return None;
@@ -41,7 +41,7 @@ pub(crate) fn authorized_file(settings: &Settings, url: &gate::Url<'_>) -> Optio
     if !bool::from(sig.as_bytes().ct_eq(right.as_bytes())) {
         return None;
     }
-    Some(settings.podcasts.join(name))
+    Some(config.podcasts.join(name))
 }
 
 fn hex(value: &str, len: usize) -> bool {

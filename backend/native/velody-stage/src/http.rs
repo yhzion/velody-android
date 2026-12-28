@@ -1,4 +1,4 @@
-use crate::{Settings, serve};
+use crate::{config::Config, loop_thread::ToLoop, serve};
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, TRANSFER_ENCODING};
@@ -13,6 +13,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, BufReader, ReadBuf};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 use tokio::time::{Sleep, sleep, timeout};
 use velody_logic::{line as transport, sys};
 
@@ -45,10 +46,10 @@ impl Call {
 
 pub(crate) struct Duplicate;
 
-pub(crate) async fn serve(listener: TcpListener, settings: Arc<Settings>) {
+pub(crate) async fn serve(listener: TcpListener, config: Arc<Config>, to_loop: mpsc::Sender<ToLoop>) {
     transport::accept(
         listener,
-        |stream, peer| line(stream, peer.ip(), Arc::clone(&settings)),
+        |stream, peer| line(stream, peer.ip(), Arc::clone(&config), to_loop.clone()),
         |error| {
             sys::report(format_args!("velody-stage: accept failed: {error}; going on"));
         },
@@ -56,7 +57,7 @@ pub(crate) async fn serve(listener: TcpListener, settings: Arc<Settings>) {
     .await;
 }
 
-async fn line(stream: TcpStream, peer: IpAddr, settings: Arc<Settings>) {
+async fn line(stream: TcpStream, peer: IpAddr, config: Arc<Config>, to_loop: mpsc::Sender<ToLoop>) {
     let mut stream = BufReader::new(stream);
     let Ok(Ok((target, head))) = timeout(HEAD_TIMEOUT, read_head(&mut stream)).await else {
         return;
@@ -74,8 +75,9 @@ async fn line(stream: TcpStream, peer: IpAddr, settings: Arc<Settings>) {
     let target = Arc::<[u8]>::from(target);
     let service = service_fn(move |request: Request<Incoming>| {
         let read = Arc::clone(&read);
-        let settings = Arc::clone(&settings);
+        let config = Arc::clone(&config);
         let target = Arc::clone(&target);
+        let to_loop = to_loop.clone();
         async move {
             if request.method() != Method::GET
                 || request.headers().contains_key(CONTENT_LENGTH)
@@ -88,7 +90,7 @@ async fn line(stream: TcpStream, peer: IpAddr, settings: Arc<Settings>) {
             tokio::select! {
                 biased;
                 _ = disconnected(&read) => Err(io::Error::other("request disconnected")),
-                answer = serve::answer(settings, call, parts.extensions) => answer,
+                answer = serve::answer(config, to_loop, call, parts.extensions) => answer,
             }
         }
     });

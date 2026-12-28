@@ -1,46 +1,47 @@
 use crate::{
-    Settings, blocking, files, gate,
+    blocking,
+    config::Config,
+    files, gate, hooks,
     http::{self, Answer, Call, Head},
     locate::{self, Found},
+    loop_thread::ToLoop,
     ofm, signed, tiles, websocket,
 };
 use hyper::header::{CACHE_CONTROL, CONTENT_LENGTH, LOCATION, UPGRADE};
 use hyper::http::{Extensions, StatusCode};
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::Semaphore;
-use tokio::time::sleep;
+use tokio::sync::{Semaphore, mpsc};
 
 static FILE_IO: Semaphore = Semaphore::const_new(48);
 
-pub(crate) async fn answer(settings: Arc<Settings>, call: Arc<Call>, extensions: Extensions) -> Answer {
+pub(crate) async fn answer(config: Arc<Config>, to_loop: mpsc::Sender<ToLoop>, call: Arc<Call>, extensions: Extensions) -> Answer {
     // Like the reference handshake hook, a failed operation doesn't leak the request or error.
-    match route(settings, call, extensions).await {
+    match route(config, to_loop, call, extensions).await {
         Ok(answer) => Ok(answer),
         Err(_) => http::internal(),
     }
 }
 
-async fn route(settings: Arc<Settings>, call: Arc<Call>, extensions: Extensions) -> Answer {
+async fn route(config: Arc<Config>, to_loop: mpsc::Sender<ToLoop>, call: Arc<Call>, extensions: Extensions) -> Answer {
     let url = gate::Url::split(&call.target);
     let path = url.path;
     if path.starts_with(signed::PREFIX) {
         if call.headers.contains_key(UPGRADE) {
             return http::forbidden();
         }
-        let Some(file) = podcast(&settings, &call).await? else {
+        let Some(file) = podcast(&config, &call).await? else {
             return http::forbidden();
         };
-        return send(settings, call, Found::file(file, "no-store"), true, None).await;
+        return send(config, call, Found::file(file, "no-store"), true, None).await;
     }
-    if !gate::welcome(&settings, &call, path).await.map_err(|()| io::Error::other("invalid access headers"))? {
+    if !gate::welcome(&config, &call, path).await.map_err(|()| io::Error::other("invalid access headers"))? {
         return http::forbidden();
     }
     if path == b"/"
-        && let Some(location) = beside_the_phone(url.query)
+        && let Some(location) = hooks::beside_the_phone(&to_loop, url.query).await
     {
         return redirect(&location);
     }
@@ -52,25 +53,25 @@ async fn route(settings: Arc<Settings>, call: Arc<Call>, extensions: Extensions)
         _ => None,
     };
     if let Some(socket) = socket {
-        return websocket::admit(&call, extensions, socket);
+        return websocket::admit(&call, extensions, socket, to_loop);
     }
     if path == b"/casting" {
-        return http::text(StatusCode::OK, if casting() { "{\"casting\": true}\n" } else { "{\"casting\": false}\n" });
+        return http::text(StatusCode::OK, if hooks::casting(&to_loop).await { "{\"casting\": true}\n" } else { "{\"casting\": false}\n" });
     }
     if let Some(map) = path.strip_prefix(b"/ofm/") {
         return ofm::answer(map, files::accepts_gzip(&call)?).await;
     }
     let found = if path == b"/cover" {
-        let Some(file) = cover(url.query) else {
+        let Some(file) = hooks::cover(&to_loop, url.query).await else {
             return http::missing();
         };
         Some(Found::file(file, "private, max-age=3600"))
-    } else if settings.nas.is_some() && path.starts_with(b"/media/tiles/") {
-        locate::nas_tile(&settings, path)
+    } else if config.nas.is_some() && path.starts_with(b"/media/tiles/") {
+        locate::nas_tile(&config, path)
     } else {
-        let settings = Arc::clone(&settings);
+        let config = Arc::clone(&config);
         let call = Arc::clone(&call);
-        blocking(&FILE_IO, move || locate::locate(&settings, gate::Url::split(&call.target).path))
+        blocking(&FILE_IO, move || locate::locate(&config, gate::Url::split(&call.target).path))
             .map_err(io::Error::other)?
             .await
             .map_err(io::Error::other)??
@@ -79,39 +80,46 @@ async fn route(settings: Arc<Settings>, call: Arc<Call>, extensions: Extensions)
         return http::forbidden();
     };
     let mounted = if found.tile {
-        let result = tiles::read(Arc::clone(&settings), found.path.clone()).await;
-        let (stat, body) = match result {
-            Ok(tile) => tile,
-            Err(tiles::Error::Missing) if painting(&found.path) => {
-                sleep(Duration::from_secs(8)).await;
+        let mut tile = tiles::read(Arc::clone(&config), found.path.clone()).await;
+        if matches!(tile, Err(tiles::Error::Missing))
+            && let Some(job) = hooks::painting(&to_loop, &found.path).await
+        {
+            if !hooks::being_made(&config, &to_loop, &found.path, job, true, 8.0).await {
                 return unavailable();
             }
+            tile = tiles::read(Arc::clone(&config), found.path.clone()).await;
+        }
+        let (stat, body) = match tile {
+            Ok(tile) => tile,
             Err(tiles::Error::Missing) => return http::missing(),
-            Err(tiles::Error::Storage) => return unavailable(),
-            Err(tiles::Error::Timeout) => return http::internal(),
+            // Python's `TimeoutError` is an `OSError`.
+            Err(tiles::Error::Storage | tiles::Error::Timeout) => return unavailable(),
         };
         Some(files::Source { stat, body })
     } else {
-        if found.may_be_made && painting(&found.path) {
-            sleep(Duration::from_secs(200)).await;
+        if found.may_be_made
+            && let Some(job) = hooks::painting(&to_loop, &found.path).await
+        {
+            // Only a shared tile is given up on, and this is none.
+            hooks::being_made(&config, &to_loop, &found.path, job, found.shared, 200.0).await;
         }
         None
     };
-    send(settings, call, found, false, mounted).await
+    send(config, call, found, false, mounted).await
 }
 
-async fn send(settings: Arc<Settings>, call: Arc<Call>, found: Found, episode: bool, mounted: Option<files::Source>) -> Answer {
-    blocking(&FILE_IO, move || files::response(&settings, &call, found, episode, mounted))
+async fn send(config: Arc<Config>, call: Arc<Call>, found: Found, episode: bool, mounted: Option<files::Source>) -> Answer {
+    blocking(&FILE_IO, move || files::response(&config, &call, found, episode, mounted))
         .map_err(io::Error::other)?
         .await
         .map_err(io::Error::other)?
 }
 
-async fn podcast(settings: &Arc<Settings>, call: &Arc<Call>) -> io::Result<Option<PathBuf>> {
-    let settings = Arc::clone(settings);
+async fn podcast(config: &Arc<Config>, call: &Arc<Call>) -> io::Result<Option<PathBuf>> {
+    let config = Arc::clone(config);
     let call = Arc::clone(call);
     gate::on_secrets(move || {
-        Ok(signed::authorized_file(&settings, &gate::Url::split(&call.target))
+        Ok(signed::authorized_file(&config, &gate::Url::split(&call.target))
             .filter(|file| !fs::symlink_metadata(file).is_ok_and(|stat| stat.is_symlink())))
     })
     .await
@@ -123,65 +131,6 @@ fn redirect(location: &str) -> Answer {
     head.static_field(CACHE_CONTROL, "no-store");
     head.static_field(CONTENT_LENGTH, "0");
     head.finish(http::full(hyper::body::Bytes::new()))
-}
-
-#[cfg_attr(not(feature = "test-hooks"), allow(unused_variables, reason = "which app is shown comes with the live half of the stage"))]
-fn beside_the_phone(query: &[u8]) -> Option<String> {
-    #[cfg(feature = "test-hooks")]
-    {
-        let device = gate::first(query, "device")?;
-        if !crate::test_hooks::apps(&device) || gate::first(query, "app").is_some() {
-            return None;
-        }
-        let mut seen = std::collections::HashSet::new();
-        let mut out = form_urlencoded::Serializer::new(String::new());
-        let mut watch = false;
-        for (key, value) in gate::query(query) {
-            if key == "device" || !seen.insert(key.clone()) {
-                continue;
-            }
-            if key == "watch" {
-                watch = true;
-                out.append_pair("watch", &device);
-            } else {
-                out.append_pair(&key, &value);
-            }
-        }
-        if !watch {
-            out.append_pair("watch", &device);
-        }
-        // urllib.quote_plus escapes '*' and preserves '~'.
-        Some(format!("/?{}", out.finish().replace('*', "%2A").replace("%7E", "~")))
-    }
-    #[cfg(not(feature = "test-hooks"))]
-    None
-}
-
-fn casting() -> bool {
-    #[cfg(feature = "test-hooks")]
-    {
-        crate::test_hooks::casting()
-    }
-    #[cfg(not(feature = "test-hooks"))]
-    false
-}
-
-fn cover(_query: &[u8]) -> Option<PathBuf> {
-    #[cfg(feature = "test-hooks")]
-    {
-        crate::test_hooks::cover(&gate::first(_query, "title")?, &gate::first(_query, "artist")?)
-    }
-    #[cfg(not(feature = "test-hooks"))]
-    None
-}
-
-fn painting(_path: &Path) -> bool {
-    #[cfg(feature = "test-hooks")]
-    {
-        _path.file_name().and_then(|name| name.to_str()).is_some_and(crate::test_hooks::painting)
-    }
-    #[cfg(not(feature = "test-hooks"))]
-    false
 }
 
 fn unavailable() -> Answer {

@@ -3,7 +3,7 @@ name = "velody-stage"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The stage's HTTP files and WebSocket admission."
+description = "The stage server: its files, its sockets and the thread where its state lives."
 
 [features]
 test-hooks = []
@@ -20,13 +20,19 @@ ipnet = "=2.12.3"
 percent-encoding = "=2.3.2"
 regex = "=1.13.2"
 rustix = { version = "=1.1.7", features = ["fs"] }
-sha1 = "=0.11.0"
 sha2 = "=0.11.3"
 subtle = "=2.6.1"
 tempfile = "3"
-tokio = { version = "=1.55.0", default-features = false, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "=1.55.0", default-features = false, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 ureq = { version = "=3.6.1", default-features = false, features = ["native-tls-no-default"] }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip", "preserve_order"] } # a dict keeps the order its keys came in
 velody-logic = { path = "../velody-logic", features = ["line"] }
+velody-out = { path = "../velody-out" }
+velody-serve = { path = "../velody-serve" }
+
+[dev-dependencies]
+futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
+tokio-tungstenite = { version = "=0.30.0", default-features = false }
 
 [lints]
 workspace = true

@@ -1845,10 +1845,13 @@ dependencies = [
 name = "velody-serve"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "futures-util",
  "getrandom 0.4.4",
  "rustix",
+ "sha1",
  "tokio",
+ "tokio-tungstenite",
  "tokio-util",
  "velody-logic",
 ]
@@ -1860,6 +1863,7 @@ dependencies = [
  "base64 0.22.1",
  "flate2",
  "form_urlencoded",
+ "futures-util",
  "hmac",
  "http-body-util",
  "hyper",
@@ -1868,13 +1872,16 @@ dependencies = [
  "percent-encoding",
  "regex",
  "rustix",
- "sha1",
+ "serde_json",
  "sha2",
  "subtle",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "ureq",
  "velody-logic",
+ "velody-out",
+ "velody-serve",
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-use crate::{Settings, blocking, files::Payload};
+use crate::{blocking, config::Config, files::Payload};
 use rustix::fs::{CWD, Mode, OFlags, openat};
 use std::fs::{self, File};
 use std::io;
@@ -25,9 +25,9 @@ pub(crate) enum Error {
     Timeout,
 }
 
-pub(crate) async fn read(settings: Arc<Settings>, path: PathBuf) -> Result<(fs::Metadata, Payload), Error> {
+pub(crate) async fn read(config: Arc<Config>, path: PathBuf) -> Result<(fs::Metadata, Payload), Error> {
     let task = blocking(&READERS, move || {
-        let mut file = open(settings.nas.as_ref().ok_or_else(storage)?, &path)?;
+        let mut file = open(config.nas.as_ref().ok_or_else(storage)?, &path)?;
         let stat = file.metadata()?;
         if !stat.is_file() {
             return Err(storage());

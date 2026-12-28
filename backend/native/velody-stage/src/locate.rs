@@ -1,4 +1,4 @@
-use crate::Settings;
+use crate::config::Config;
 use regex::Regex;
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
@@ -17,30 +17,32 @@ pub(crate) struct Found {
     pub keep: &'static str,
     pub tile: bool,
     pub may_be_made: bool,
+    /// Made for every scene that shows it: it outlives a viewer who leaves.
+    pub shared: bool,
 }
 
 impl Found {
     pub(crate) fn file(path: PathBuf, keep: &'static str) -> Self {
-        Self { path, keep, tile: false, may_be_made: false }
+        Self { path, keep, tile: false, may_be_made: false, shared: false }
     }
 }
 
-pub(crate) fn nas_tile(settings: &Settings, path: &[u8]) -> Option<Found> {
+pub(crate) fn nas_tile(config: &Config, path: &[u8]) -> Option<Found> {
     let name = std::str::from_utf8(path.strip_prefix(b"/media/tiles/")?).ok()?;
-    let mount = settings.nas.as_ref()?;
+    let mount = config.nas.as_ref()?;
     if !TILE.as_ref()?.is_match(name) {
         return None;
     }
-    Some(Found { path: mount.directory.join(name), keep: LASTING, tile: true, may_be_made: true })
+    Some(Found { path: mount.directory.join(name), keep: LASTING, tile: true, may_be_made: true, shared: true })
 }
 
-pub(crate) fn locate(settings: &Settings, path: &[u8]) -> io::Result<Option<Found>> {
-    let web = crate::nonempty_path("VELODY_STAGE_WEB").unwrap_or_else(|| settings.web.clone());
-    let fonts = settings.data.join("fonts");
+pub(crate) fn locate(config: &Config, path: &[u8]) -> io::Result<Option<Found>> {
+    let web = crate::config::nonempty_path("VELODY_STAGE_WEB").unwrap_or_else(|| config.web.clone());
+    let fonts = config.data.join("fonts");
     let path: &[u8] = if path == b"/" { b"/index.html" } else { path };
     for (prefix, root, keep) in [
-        (b"/songs/".as_slice(), &settings.songs, FRESH),
-        (b"/media/".as_slice(), &settings.data, LASTING),
+        (b"/songs/".as_slice(), &config.songs, FRESH),
+        (b"/media/".as_slice(), &config.data, LASTING),
         (b"/fonts/".as_slice(), &fonts, FRESH),
         (b"/".as_slice(), &web, FRESH),
     ] {
@@ -52,14 +54,14 @@ pub(crate) fn locate(settings: &Settings, path: &[u8]) -> io::Result<Option<Foun
         if !under(&file, &root) {
             return Ok(None);
         }
-        let tiles = resolve(&settings.data.join("tiles"))?;
-        let in_local_tiles = settings.nas.is_none() && file.parent() == Some(tiles.as_path());
+        let tiles = resolve(&config.data.join("tiles"))?;
+        let in_local_tiles = config.nas.is_none() && file.parent() == Some(tiles.as_path());
         if under(&file, &tiles) && (!in_local_tiles || !is_local_tile(&file)) {
             return Ok(None);
         }
         let keep = if path.starts_with(b"/fonts/files/") { LASTING } else { keep };
-        let may_be_made = in_local_tiles || under(&file, &resolve(&settings.data.join("materials"))?);
-        return Ok(Some(Found { path: file, keep, tile: false, may_be_made }));
+        let may_be_made = in_local_tiles || under(&file, &resolve(&config.data.join("materials"))?);
+        return Ok(Some(Found { path: file, keep, tile: false, may_be_made, shared: in_local_tiles }));
     }
     Ok(None)
 }

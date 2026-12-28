@@ -1,4 +1,4 @@
-use crate::{Settings, blocking, http::Call};
+use crate::{blocking, config::Config, http::Call};
 use hmac::{Hmac, KeyInit, Mac};
 use hyper::header::{COOKIE, HOST, ORIGIN};
 use regex::Regex;
@@ -96,7 +96,7 @@ fn hostname(netloc: &str) -> Result<Cow<'_, str>, ()> {
     if host.bytes().any(|b| b.is_ascii_uppercase()) { Ok(Cow::Owned(host.to_ascii_lowercase())) } else { Ok(Cow::Borrowed(host)) }
 }
 
-pub(crate) async fn welcome(settings: &Arc<Settings>, call: &Arc<Call>, path: &[u8]) -> Result<bool, ()> {
+pub(crate) async fn welcome(config: &Arc<Config>, call: &Arc<Call>, path: &[u8]) -> Result<bool, ()> {
     let host = call.one(HOST).map_err(|_refused| ())?.unwrap_or_default();
     let origin = call.one(ORIGIN).map_err(|_refused| ())?;
     let host_url = format!("//{host}");
@@ -116,13 +116,13 @@ pub(crate) async fn welcome(settings: &Arc<Settings>, call: &Arc<Call>, path: &[
     }
     let by_address = name.parse::<IpAddr>().is_ok()
         || name.split_once('%').is_some_and(|(ip, scope)| ip.parse::<Ipv6Addr>().is_ok() && !scope.is_empty() && !scope.contains('%'));
-    let named = settings.trusted.trusted(call.peer) && by_address;
+    let named = config.trusted.trusted(call.peer) && by_address;
     if named && matches!(path, b"/" | b"/ws" | b"/cast" | b"/eyes") {
         return Ok(true);
     }
-    let settings = Arc::clone(settings);
+    let config = Arc::clone(config);
     let call = Arc::clone(call);
-    on_secrets(move || Ok((named && has_pass(&settings.token, &call)?) || token_of(&settings.token, &call)?.is_some()))
+    on_secrets(move || Ok((named && has_pass(&config.token, &call)?) || token_of(&config.token, &call)?.is_some()))
         .await
         .map_err(|_refused| ())
 }

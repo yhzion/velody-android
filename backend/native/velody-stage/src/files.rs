@@ -1,5 +1,7 @@
 use crate::{
-    Settings, blocking, gate,
+    blocking,
+    config::Config,
+    gate,
     http::{self, Answer, Body, Call, Head},
     locate,
 };
@@ -110,7 +112,7 @@ pub(crate) struct Source {
     pub body: Payload,
 }
 
-pub(crate) fn response(settings: &Settings, call: &Call, found: locate::Found, episode: bool, mounted: Option<Source>) -> Answer {
+pub(crate) fn response(config: &Config, call: &Call, found: locate::Found, episode: bool, mounted: Option<Source>) -> Answer {
     let path = found.path;
     let mut source = match mounted {
         Some(source) => source,
@@ -123,13 +125,13 @@ pub(crate) fn response(settings: &Settings, call: &Call, found: locate::Found, e
     let size = source.stat.len();
     let clock = if nanos < 0 { format!("-{:x}", nanos.unsigned_abs()) } else { format!("{nanos:x}") };
     let tag = format!("\"{clock}-{size:x}\"");
-    let paper = locate::under(&path, &locate::resolve(&settings.data.join("papers"))?);
-    if paper && gate::token_of(&settings.token, call)?.is_none() {
+    let paper = locate::under(&path, &locate::resolve(&config.data.join("papers"))?);
+    if paper && gate::token_of(&config.token, call)?.is_none() {
         return http::forbidden();
     }
     let suffix = path.extension().and_then(OsStr::to_str).unwrap_or_default();
     let mut head = Head::new(StatusCode::OK);
-    head.field(CONTENT_TYPE, settings.files.kind(&path))?;
+    head.field(CONTENT_TYPE, config.files.kind(&path))?;
     head.static_field(CACHE_CONTROL, if paper { "no-store" } else { found.keep });
     head.field(ETAG, &tag)?;
     head.static_field(ACCEPT_RANGES, "bytes");
@@ -140,13 +142,13 @@ pub(crate) fn response(settings: &Settings, call: &Call, found: locate::Found, e
     } else if episode {
         head.static_field(REFERRER_POLICY, "no-referrer");
     } else if suffix == "html" {
-        head.field(CONTENT_SECURITY_POLICY, &policy(&settings.files, &stamp, &mut source.body)?)?;
+        head.field(CONTENT_SECURITY_POLICY, &policy(&config.files, &stamp, &mut source.body)?)?;
     }
     if gate::Url::split(&call.target).path == b"/" {
-        let kept = if let Some(token) = gate::token_of(&settings.token, call)? {
+        let kept = if let Some(token) = gate::token_of(&config.token, call)? {
             Some(format!("velody={token}"))
-        } else if settings.trusted.trusted(call.peer) {
-            Some(format!("velody-named={}", gate::named_pass(&settings.token)?))
+        } else if config.trusted.trusted(call.peer) {
+            Some(format!("velody-named={}", gate::named_pass(&config.token)?))
         } else {
             None
         };
@@ -159,11 +161,11 @@ pub(crate) fn response(settings: &Settings, call: &Call, found: locate::Found, e
         return head.finish(http::full(Bytes::new()));
     }
     if matches!(suffix, "js" | "mjs" | "css" | "html" | "json" | "svg") && accepts_gzip(call)? {
-        source.body = squeezed(&settings.files, stamp, source.body)?;
+        source.body = squeezed(&config.files, stamp, source.body)?;
         gzip_headers(&mut head);
     }
     if suffix == "m3u8"
-        && let Some(token) = gate::token_of(&settings.token, call)?
+        && let Some(token) = gate::token_of(&config.token, call)?
     {
         source.body = playlist(source.body, &token)?;
     }
