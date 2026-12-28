@@ -1,6 +1,5 @@
 //! Pure chart data, words and SVG from `backend/stage/charts.py`.
 
-use crate::figures::shapes::py_sum;
 use crate::py::date::{Date, DateTime};
 use crate::py::re::{Flags, Re, ReError};
 use crate::py::{num, text};
@@ -130,7 +129,7 @@ pub fn said(v: f64) -> String {
     num::comma_general(v, 10).replace('-', "−")
 }
 pub fn _wide(word: &str) -> f64 {
-    py_sum(word.chars().map(|c| if c > '\u{1100}' { 1.0 } else { 0.6 }))
+    num::sum(word.chars().map(|c| if c > '\u{1100}' { 1.0 } else { 0.6 }))
 }
 pub fn _text(x: f64, y: f64, content: &str, size: f64, anchor: &str, strength: f64, weight: i64) -> String {
     let opacity = if strength < 1.0 { format!(" opacity=\"{}\"", num::float_str(strength)) } else { String::new() };
@@ -1290,7 +1289,7 @@ pub fn typeset(cue: &Lead, place: &str, (w, h): (i64, i64), fonts: &BTreeMap<Str
         if width == 0. && !lines.is_empty() {
             return Err(ChartError::Division);
         }
-        let tall = py_sum(lines.iter().map(|(_, g, wide, _)| (wide * g * fs / width).ceil() * g * fs * 1.3));
+        let tall = num::sum(lines.iter().map(|(_, g, wide, _)| (wide * g * fs / width).ceil() * g * fs * 1.3));
         if tall <= h as f64 && !lines.iter().any(|(_, g, _, word)| word * g * fs > width) {
             break;
         }

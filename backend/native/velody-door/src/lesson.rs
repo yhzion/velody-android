@@ -4,10 +4,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::{cell::RefCell, collections::BTreeMap};
 use velody_logic::{
-    figures::{
-        figure::Figure,
-        shapes::{Fault, Value as FigureValue},
-    },
+    figures::{Fault, board::Figure, value::Value as FigureValue},
     lesson::{self as l, Error, Kept, Script, Worked},
     py::date::DateTime,
 };
@@ -46,57 +43,46 @@ fn tuple(node: &Value) -> Result<(Value, Value), NotAsked> {
 fn figure(node: &Value) -> Result<Figure, NotAsked> {
     let fields = get(node, "$figure")?;
     let f = |key| get(fields, key);
-    let names =
-        pairs(f("names")?, "$dict")?.into_iter().map(|(k, v)| Ok((decode_str(&k)?, decode(&v)?))).collect::<Result<_, NotAsked>>()?;
-    let parts = decode_list(f("parts")?)?
+    let mut figure = Figure::new();
+    let mut shapes = Vec::new();
+    let names = pairs(f("names")?, "$dict")?
         .into_iter()
-        .map(|mut p| {
-            for key in ["moves", "runs"] {
-                if let Some(items) = p
-                    .get_mut("fields")
-                    .and_then(|fields| fields.get_mut(key))
-                    .and_then(|v| v.get_mut("$list"))
-                    .and_then(Value::as_array_mut)
-                {
-                    for item in items {
-                        if let Some(pair) = item.get_mut("$tuple") {
-                            *item = pair.take();
-                        }
-                    }
-                }
-            }
-            decode_part(&p)
-        })
-        .collect::<Result<_, _>>()?;
-    let faults = decode_list(f("faults")?)?
+        .map(|(k, v)| Ok((decode_str(&k)?, decode(&v, &mut shapes)?)))
+        .collect::<Result<_, NotAsked>>()?;
+    figure.board.names = names;
+    figure.board.parts = decode_list(f("parts")?)?.iter().map(|p| decode_part(p, &mut shapes)).collect::<Result<_, _>>()?;
+    figure.faults = decode_list(f("faults")?)?
         .iter()
         .map(|pair| {
             let (k, v) = tuple(pair)?;
             Ok((decode_i64(&k)?, decode_str(&v)?))
         })
         .collect::<Result<_, NotAsked>>()?;
-    let made = decode_list(f("made")?)?
+    figure.made = decode_list(f("made")?)?
         .iter()
         .map(|pair| {
             let (k, v) = tuple(pair)?;
             Ok((decode_str(&k)?, decode_i64(&v)?))
         })
         .collect::<Result<_, NotAsked>>()?;
-    let scenes =
+    figure.board.scene = decode_i64(f("scene")?)?;
+    figure.board.scenes =
         pairs(f("scenes")?, "$dict")?.into_iter().map(|(k, v)| Ok((decode_i64(&k)?, decode_when(&v)?))).collect::<Result<_, NotAsked>>()?;
-    let riding = pairs(f("riding")?, "$dict")?
+    figure.now = decode_when(f("now")?)?;
+    figure.board.riding = pairs(f("riding")?, "$dict")?
         .into_iter()
         .map(|(k, v)| {
             let (s, v) = tuple(&v)?;
-            let FigureValue::Shape(s) = decode(&s)? else {
+            let FigureValue::Shape(id) = decode(&s, &mut shapes)? else {
                 return Err(NotAsked("riding requires a shape".into()));
             };
-            Ok((decode_str(&k)?, (s, decode(&v)?)))
+            Ok((decode_str(&k)?, id, decode(&v, &mut shapes)?))
         })
         .collect::<Result<_, _>>()?;
-    let moved =
+    figure.moved =
         pairs(f("moved")?, "$dict")?.into_iter().map(|(k, v)| Ok((decode_str(&k)?, decode_f64(&v)?))).collect::<Result<_, NotAsked>>()?;
-    Ok(Figure { names, parts, faults, made, scene: decode_i64(f("scene")?)?, scenes, now: decode_when(f("now")?)?, riding, moved })
+    figure.board.shapes = shapes;
+    Ok(figure)
 }
 fn plain(v: &Value) -> Value {
     if let Some(coordinates) = v.get("$complex").and_then(Value::as_array) {
@@ -153,21 +139,22 @@ fn restore(v: Value) -> Value {
         v @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)) => v,
     }
 }
-fn figure_value(v: &FigureValue) -> Value {
+fn figure_value(figure: &Figure, v: &FigureValue) -> Value {
     match v {
-        FigureValue::Complex(p) => json!([p.x, p.y]),
-        FigureValue::List(list) | FigureValue::Tuple(list) => Value::Array(list.iter().map(figure_value).collect()),
+        FigureValue::Point(p) => json!([p.x, p.y]),
+        FigureValue::List(list) => Value::Array(list.items.iter().map(|v| figure_value(figure, v)).collect()),
         FigureValue::None
+        | FigureValue::Bool(_)
         | FigureValue::Int(_)
+        | FigureValue::Huge(_)
         | FigureValue::Float(_)
         | FigureValue::Str(_)
-        | FigureValue::Bool(_)
-        | FigureValue::Shape(_) => plain(&enc_value(v)),
+        | FigureValue::Shape(_) => plain(&enc_value(figure, v)),
     }
 }
-fn worked(v: &Worked) -> Value {
+fn worked(figure: &Figure, v: &Worked) -> Value {
     match v {
-        Worked::Value(v) => figure_value(v),
+        Worked::Value(v) => figure_value(figure, v),
         Worked::Wrong(why) => json!(format!("Wrong({})", velody_logic::py::text::repr_str(why))),
     }
 }
@@ -184,10 +171,18 @@ fn script_out(s: &Script) -> Result<Map<String, Value>, NotAsked> {
     out.insert("truths".into(), value(s.truths.iter().collect::<Vec<_>>())?);
     out.insert(
         "worked".into(),
-        value(s.worked.iter().map(|(k, rows)| (k, rows.iter().map(|(s, v)| (s, worked(v))).collect::<Vec<_>>())).collect::<Vec<_>>())?,
+        value(
+            s.worked
+                .iter()
+                .map(|(k, rows)| (k, rows.iter().map(|(said, v)| (said, worked(&s.figure, v))).collect::<Vec<_>>()))
+                .collect::<Vec<_>>(),
+        )?,
     );
     out.insert("svg".into(), value(&s.svg)?);
-    out.insert("acts".into(), value(s.acts.iter().map(|(k, v)| (k, v.iter().map(figure_value).collect::<Vec<_>>())).collect::<Vec<_>>())?);
+    out.insert(
+        "acts".into(),
+        value(s.acts.iter().map(|(k, v)| (k, v.iter().map(|act| figure_value(&s.figure, act)).collect::<Vec<_>>())).collect::<Vec<_>>())?,
+    );
     Ok(out)
 }
 fn numeric_map<T: serde::de::DeserializeOwned>(v: &Value) -> Result<BTreeMap<i64, T>, NotAsked> {
@@ -202,17 +197,18 @@ fn numeric_map<T: serde::de::DeserializeOwned>(v: &Value) -> Result<BTreeMap<i64
 fn script_in(node: &Value) -> Result<Script, NotAsked> {
     let fields = get(node, "fields")?;
     let f = |k| get(fields, k);
+    let mut drawing = figure(f("figure")?)?;
     let mut worked = BTreeMap::new();
     for (k, rows) in pairs(f("worked")?, "$dict")? {
         let mut out = Vec::new();
         for row in decode_list(&rows)? {
-            let (s, v) = tuple(&row)?;
+            let (s, v) = tuple(row)?;
             let v = if let Some(repr) = v.get("$repr").and_then(Value::as_str) {
                 let why =
                     repr.strip_prefix("Wrong(").and_then(|s| s.strip_suffix(')')).map(|s| s.trim_matches(['\'', '"'])).unwrap_or(repr);
                 Worked::Wrong(why.into())
             } else {
-                Worked::Value(decode(&v)?)
+                Worked::Value(decode(&v, &mut drawing.board.shapes)?)
             };
             out.push((decode_str(&s)?, v));
         }
@@ -223,7 +219,7 @@ fn script_in(node: &Value) -> Result<Script, NotAsked> {
         facts: decode_str(f("facts")?)?,
         size: parse(&plain(f("size")?))?,
         steps: parse(&plain(f("steps")?))?,
-        figure: figure(f("figure")?)?,
+        figure: drawing,
         lines: numeric_map(f("lines")?)?,
         faults: parse(&plain(f("faults")?))?,
         known: parse(&plain(f("known")?))?,
@@ -270,9 +266,9 @@ pub(crate) fn call(name: &str, case: &Value) -> Asked {
                     let original = get(get(raw(0, "self")?, "fields")?, "figure")?;
                     let changed = enc_figure(&script.figure);
                     if &changed == original {
-                        got(worked(&v))
+                        got(worked(&script.figure, &v))
                     } else {
-                        Ok(Answer::After(worked(&v), Map::from_iter([("0".into(), json!({"figure":changed}))])))
+                        Ok(Answer::After(worked(&script.figure, &v), Map::from_iter([("0".into(), json!({"figure":changed}))])))
                     }
                 }
                 Err(err) => Ok(fault(err)),

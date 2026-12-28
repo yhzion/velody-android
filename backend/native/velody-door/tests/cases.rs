@@ -6,8 +6,7 @@ use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::{env, fs, io};
-use velody_logic::figures::figure::Figure;
-use velody_logic::figures::parse::{CallArg, Expr, Stmt, parse_expression, parse_statements};
+use velody_logic::figures::read::calls;
 
 fn files() -> io::Result<Vec<PathBuf>> {
     let mut all: Vec<_> = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("cases"))?
@@ -45,14 +44,14 @@ struct Part {
 
 struct Coverage {
     missing: BTreeSet<String>,
-    figure: Option<Figure>,
+    figure: bool,
 }
 
 impl Coverage {
     fn from_manifest(text: &str) -> io::Result<Self> {
         let parts: BTreeMap<String, Part> = toml::from_str(text).map_err(io::Error::other)?;
         let mut missing = BTreeSet::new();
-        let mut figure = None;
+        let mut figure = false;
         for (part, entry) in parts {
             if part.trim().is_empty() || entry.functions.is_empty() {
                 return Err(io::Error::other(format!("empty part or functions in ported.toml: {part:?}")));
@@ -61,7 +60,7 @@ impl Coverage {
                 if part != "figures" || through != "Figure.run" {
                     return Err(io::Error::other(format!("unknown case route {part}.{through}")));
                 }
-                figure = Some(Figure::new());
+                figure = true;
             }
             for name in entry.functions {
                 if name.split('.').any(|word| word.trim().is_empty()) {
@@ -76,7 +75,7 @@ impl Coverage {
         if missing.is_empty() {
             return Err(io::Error::other("ported.toml has no public functions"));
         }
-        if figure.is_some() {
+        if figure {
             missing.insert("figures.Figure.run".to_owned());
         }
         Ok(Self { missing, figure })
@@ -90,7 +89,7 @@ impl Coverage {
             return Err(io::Error::other(format!("invalid answer for {call}")));
         }
         self.missing.remove(call);
-        if self.figure.is_some() && call == "figures.Figure.run" {
+        if self.figure && call == "figures.Figure.run" {
             self.figure_run(args)?;
         }
         Ok(())
@@ -106,14 +105,7 @@ impl Coverage {
             let text = step.pointer("/$list/0/$str").and_then(Value::as_str).ok_or_else(bad)?;
             self.missing.remove("figures.Figure.add");
             // A syntax error is a legitimate case, but it does not ask any operation in the broken text.
-            if let Ok(statements) = parse_statements(text.trim()) {
-                for statement in statements {
-                    match statement {
-                        Stmt::Expr(expr) | Stmt::Assign(_, expr) => self.expression(&expr),
-                        Stmt::Other => {}
-                    }
-                }
-            }
+            self.asked(text, false);
         }
         let kind = query.first().and_then(Value::as_str).ok_or_else(bad)?;
         match kind {
@@ -126,9 +118,7 @@ impl Coverage {
                 self.missing.remove(&format!("figures.Figure.{method}"));
                 if method == "value" {
                     let text = if kind == "method" { query.get(2).and_then(|v| v.get("$str")) } else { query.get(1) };
-                    if let Ok(expr) = parse_expression(text.and_then(Value::as_str).ok_or_else(bad)?.trim()) {
-                        self.expression(&expr);
-                    }
+                    self.asked(text.and_then(Value::as_str).ok_or_else(bad)?, true);
                 }
             }
             _ => return Err(bad()),
@@ -136,53 +126,10 @@ impl Coverage {
         Ok(())
     }
 
-    // Use the figure language's parser: a quoted "point(...)" or a comment is not a call to do_point.
-    fn expression(&mut self, expr: &Expr) {
-        match expr {
-            Expr::Call(function, args, keywords) => {
-                let Expr::Name(name) = function.as_ref() else { return };
-                // An unknown operation is a valid negative case, but the evaluator never calls it or its arguments.
-                if self.figure.as_ref().and_then(|figure| figure.do_name(name)).is_none() {
-                    return;
-                }
-                self.missing.remove(&format!("figures.Figure.do_{name}"));
-                for arg in args {
-                    if let CallArg::Pos(inner) = arg {
-                        self.expression(inner);
-                    }
-                }
-                for keyword in keywords.iter().filter(|k| k.arg.is_some()) {
-                    self.expression(&keyword.value);
-                }
-            }
-            Expr::Bin(_, a, b) => {
-                self.expression(a);
-                self.expression(b);
-            }
-            Expr::Unary(_, inner) => self.expression(inner),
-            Expr::Compare(first, _, others) => {
-                self.expression(first);
-                for other in others {
-                    self.expression(other);
-                }
-            }
-            Expr::List(items) | Expr::Tuple(items) | Expr::BoolOp(_, items) => {
-                for item in items {
-                    self.expression(item);
-                }
-            }
-            Expr::Const(_)
-            | Expr::Name(_)
-            | Expr::Subscript(..)
-            | Expr::Attr(..)
-            | Expr::Starred(_)
-            | Expr::Dict(_)
-            | Expr::Set(_)
-            | Expr::If(..)
-            | Expr::Named(..)
-            | Expr::Lambda
-            | Expr::Comp
-            | Expr::Other => {}
+    // The figure language's own reader: a quoted "point(...)" or a comment is not a call to do_point.
+    fn asked(&mut self, text: &str, expression: bool) {
+        for name in calls(text, expression) {
+            self.missing.remove(&format!("figures.Figure.do_{name}"));
         }
     }
 }

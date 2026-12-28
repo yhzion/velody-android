@@ -1,8 +1,10 @@
 //! Lesson scripts, paper boards and their presentation.
 use crate::figures::{
+    Fault,
+    board::{Figure, Mark, Part},
     draw::draw,
-    figure::{Bind, Figure},
-    shapes::{Fault, LabelTarget, Part, PartShape, Value as FigureValue},
+    shapes::Shape,
+    value::Value as FigureValue,
 };
 use crate::py::{
     date::DateTime,
@@ -300,10 +302,10 @@ impl Script {
                     FigureValue::None
                     | FigureValue::Bool(false)
                     | FigureValue::Int(_)
+                    | FigureValue::Huge(_)
                     | FigureValue::Str(_)
-                    | FigureValue::Complex(_)
+                    | FigureValue::Point(_)
                     | FigureValue::List(_)
-                    | FigureValue::Tuple(_)
                     | FigureValue::Shape(_),
                 ) => fault(format!("claim {claim}: it is not so")),
             }
@@ -348,7 +350,7 @@ impl Script {
                 fault("it asks him for a number without \"ask\", so nobody waits for his answer".into());
             }
         }
-        for part in self.figure.parts.iter().filter(|p| p.first.0 == k) {
+        for part in self.figure.board.parts.iter().filter(|p| p.first.0 == k) {
             self.check_label(part, &mut fault, &here)?;
         }
         if let Some(ask) = ask {
@@ -364,10 +366,9 @@ impl Script {
         Ok(faults)
     }
     fn check_label(&self, part: &Part, fault: &mut impl FnMut(String), here: &[f64]) -> Result<()> {
-        let PartShape::Label(label) = &part.shape else {
+        let Mark::Label { target, text } = &part.mark else {
             return Ok(());
         };
-        let text = &label.text;
         let worths = sides(text)?.into_iter().flatten().collect::<Vec<_>>();
         if worths.len() > 1
             && worths.iter().copied().fold(f64::NEG_INFINITY, f64::max) - worths.iter().copied().fold(f64::INFINITY, f64::min)
@@ -375,26 +376,18 @@ impl Script {
         {
             fault(format!("the words \"{text}\" are a calculation that does not come out"));
         }
-        let target = match &label.target {
-            LabelTarget::Point(p) => FigureValue::Complex(*p),
-            LabelTarget::Shape(s) => FigureValue::Shape(s.clone()),
-        };
+        let target = target.value();
+        let shape = self.figure.shape_of(&target);
         let measures = self.figure.measures(&target);
-        let mut own: Vec<_> =
-            if target.as_shape().is_some() { measures.iter().filter_map(|(_, v)| v.as_float()).collect() } else { Vec::new() };
-        if target.as_shape().is_some_and(|s| s.is_polygon()) {
-            let area = self.figure.do_area(&Bind { pos: std::slice::from_ref(&target), kw: &[] }).ok().and_then(|v| v.as_float());
-            for p in &self.figure.parts {
-                if let PartShape::Shape(s) = &p.shape
-                    && s.is_tiles()
-                    && p.scene == part.scene
-                {
-                    let v = FigureValue::Shape(s.clone());
-                    let bind = Bind { pos: std::slice::from_ref(&v), kw: &[] };
-                    if self.figure.do_area(&bind).ok().and_then(|v| v.as_float()).zip(area).is_some_and(|(a, b)| (a - b).abs() < 1e-6)
-                        && let Some(count) = self.figure.do_count(&bind).ok().and_then(|v| v.as_float())
-                    {
-                        own.push(count);
+        let mut own: Vec<_> = if shape.is_some() { measures.iter().filter_map(|(_, v)| v.as_float()).collect() } else { Vec::new() };
+        if let Some(Shape::Polygon { .. }) = shape {
+            let measure = |of: &[(&str, FigureValue)], what: &str| of.iter().find(|(k, _)| *k == what).and_then(|(_, v)| v.as_float());
+            let area = measure(&measures, "area");
+            for p in self.figure.board.parts.iter().filter(|p| p.scene == part.scene) {
+                if let Some(id) = p.shape().filter(|&id| matches!(self.figure.shape(id), Some(Shape::Tiles { .. }))) {
+                    let tiles = self.figure.measures(&FigureValue::Shape(id));
+                    if measure(&tiles, "area").zip(area).is_some_and(|(a, b)| (a - b).abs() < 1e-6) {
+                        own.extend(measure(&tiles, "count"));
                     }
                 }
             }
@@ -404,11 +397,11 @@ impl Script {
         }
         let single = worths.len() == 1
             && full(pattern!(r"\D*[\d,.]+\D*"), text)
-            && (!text.contains('°') || measures.iter().any(|(k, _)| k == "degrees"));
+            && (!text.contains('°') || measures.iter().any(|(k, _)| *k == "degrees"));
         for (v, slack) in if single { worths.into_iter().map(|w| (w, 0.005 * w.abs() + 1e-6)).collect() } else { numbers(text)? } {
             let known = here.iter().any(|n| (v - n).abs() <= slack);
             if !own.is_empty() && !own.iter().any(|n| (v - n).abs() <= slack) {
-                if known && (!single || target.as_shape().is_some_and(|s| s.is_cell_mark() || s.is_bar() || s.is_arrow())) {
+                if known && (!single || matches!(shape, Some(Shape::CellMark { .. } | Shape::Bar { .. } | Shape::Arrow { .. }))) {
                     continue;
                 }
                 let measures = measures
@@ -445,14 +438,14 @@ impl Script {
         if usize::try_from(k).ok() == Some(self.steps.len()) {
             fault("nobody tells him the answer: the last step gives it and asks nothing".into());
         }
-        for p in &self.figure.parts {
+        for p in &self.figure.board.parts {
             if p.first.0 <= k
                 && k < p.last.0
-                && let PartShape::Label(label) = &p.shape
+                && let Mark::Label { text, .. } = &p.mark
             {
-                for w in sides(&label.text)?.into_iter().flatten() {
+                for w in sides(text)?.into_iter().flatten() {
                     if agrees(&num::general(w, 6), truth)? {
-                        fault(format!("the answer {shown} stands on the board already (\"{}\") while he is asked for it", label.text));
+                        fault(format!("the answer {shown} stands on the board already (\"{text}\") while he is asked for it"));
                         break;
                     }
                 }

@@ -415,8 +415,8 @@ impl<S> Store<S> {
 
     /// The model's chance, corrected by how its chances have turned out, and then by this very wish's own history.
     pub fn worth(&self, wish: &str, chance: f64) -> Result<f64> {
-        let used = crate::figures::shapes::py_sum(self.wishes.iter().map(|(_, w)| w.used));
-        let hoped = crate::figures::shapes::py_sum(self.wishes.iter().map(|(_, w)| w.hoped));
+        let used = num::sum(self.wishes.iter().map(|(_, w)| w.used));
+        let hoped = num::sum(self.wishes.iter().map(|(_, w)| w.hoped));
         if hoped + 3.0 == 0.0 {
             return Err(ZERO);
         }
