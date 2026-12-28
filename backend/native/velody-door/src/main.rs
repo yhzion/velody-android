@@ -10,21 +10,27 @@
     clippy::match_wildcard_for_single_variants,
     reason = "translates JSON test cases into pure reckoning calls; no service state, IO or waits"
 )]
+mod agent_acts;
 mod args;
 mod atmosphere;
 mod booked;
 mod charts;
 mod consent;
 mod cues;
+mod editions;
 mod figures;
 mod kept;
+mod lesson;
+mod lookup;
+mod navigation;
 mod phrases;
 mod pil;
+mod premium_scout;
 mod prompts;
 mod py;
 mod roles;
-mod song_library;
 mod sing_along;
+mod song_library;
 mod song_space;
 mod type_direction;
 mod weather;
@@ -45,12 +51,18 @@ fn answer(case: &Value) -> Answer {
         Some(("atmosphere", name)) => asked(atmosphere::call(name, &Args::from_line(case))),
         Some(("booked", name)) => asked(booked::call(name, &Args::from_line(case))),
         Some(("charts", name)) => asked(charts::call_line(name, case)),
+        Some(("agent_acts", name)) => asked(agent_acts::call(name, &Args::from_line(case))),
         Some(("consent", name)) => consent::call(name, &Args::from_line(case)),
         Some(("cues", name)) => asked(cues::call(name, &Args::from_line(case))),
+        Some(("editions", name)) => asked(editions::call_line(name, case)),
         Some(("figures", name)) => figures::call(name, &Args::tagged(case)),
+        Some(("lookup", name)) => asked(lookup::call_line(name, case)),
+        Some(("lesson", name)) => asked(lesson::call(name, case)),
+        Some(("navigation", name)) => asked(navigation::call(name, &Args::from_line(case))),
         Some(("phrases", name)) => phrases::call(name, &Args::from_line(case)),
         Some(("prompts", name)) => asked(prompts::call_line(name, case)),
         Some(("pil", name)) => pil::call(name, &Args::from_line(case)),
+        Some(("premium_scout", name)) => asked(premium_scout::call(name, &Args::from_line(case))),
         Some(("py", name)) => py::call(name, &Args::from_line(case)),
         Some(("roles", name)) => asked(roles::call(name, &Args::from_line(case))),
         Some(("song_library", name)) => asked(song_library::call(name, &Args::from_song_line(case))),

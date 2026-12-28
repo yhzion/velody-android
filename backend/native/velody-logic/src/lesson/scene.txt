@@ -1,0 +1,1 @@
+<cue id="scene" op="scene" palette="#1b2833 #8ec5ff #ffd479 #ff9fb2 #9be3b0" ink="#f4f1e8" bg="radial-gradient(130% 100% at 50% 30%,#22323f,#18232d 70%)"></cue>

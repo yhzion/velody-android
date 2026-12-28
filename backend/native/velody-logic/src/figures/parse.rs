@@ -173,57 +173,40 @@ fn lex_number(chars: &[char], i: &mut usize) -> Result<Tok, Fault> {
         }
         return Ok(Tok::Int(val));
     }
-    let mut is_float = false;
-    let mut seen_digit = false;
-    while *i < chars.len() && (chars[*i].is_ascii_digit() || chars[*i] == '_') {
-        if chars[*i] != '_' {
-            seen_digit = true;
-        }
-        *i += 1;
-    }
-    if *i < chars.len()
-        && chars[*i] == '.'
-        && (*i + 1 >= chars.len() || !matches!(chars[*i + 1], '.' | ' ' | '\t' | '\n' | ',' | ')' | ']' | '}' | ';'))
-    {
-        // `1.` or `1.5`; a following `.` would be an attribute, not a float.
-        if *i + 1 < chars.len() && chars[*i + 1] == '.' {
-            // handled by caller as attribute; do not consume
-        } else {
-            is_float = true;
+    // digits, with a single `_` between two of them
+    let digits = |i: &mut usize| {
+        while chars.get(*i).is_some_and(|c| {
+            c.is_ascii_digit()
+                || *c == '_' && *i > start && chars[*i - 1].is_ascii_digit() && chars.get(*i + 1).is_some_and(char::is_ascii_digit)
+        }) {
             *i += 1;
-            while *i < chars.len() && (chars[*i].is_ascii_digit() || chars[*i] == '_') {
-                *i += 1;
-            }
+        }
+    };
+    digits(i);
+    let whole = *i;
+    if chars.get(*i) == Some(&'.') {
+        *i += 1;
+        digits(i);
+        if *i - start == 1 {
+            return Err(syntax()); // a point alone
         }
     }
-    if *i < chars.len() && (chars[*i] == 'e' || chars[*i] == 'E') {
-        let mut j = *i + 1;
-        if j < chars.len() && (chars[j] == '+' || chars[j] == '-') {
-            j += 1;
-        }
-        if j < chars.len() && chars[j].is_ascii_digit() {
-            is_float = true;
-            *i = j;
-            while *i < chars.len() && (chars[*i].is_ascii_digit() || chars[*i] == '_') {
-                *i += 1;
-            }
+    if matches!(chars.get(*i), Some('e' | 'E')) {
+        let sign = usize::from(matches!(chars.get(*i + 1), Some('+' | '-')));
+        if chars.get(*i + 1 + sign).is_some_and(char::is_ascii_digit) {
+            *i += 1 + sign;
+            digits(i);
         }
     }
-    let text: String = chars[start..*i].iter().collect();
-    if !seen_digit && !is_float {
+    let text: String = chars[start..*i].iter().filter(|c| **c != '_').collect();
+    if *i > whole {
+        return text.parse().map(Tok::Float).map_err(|_| syntax());
+    }
+    // 00 is a number in Python, 012 is none.
+    if text.is_empty() || text.starts_with('0') && text.bytes().any(|c| c != b'0') {
         return Err(syntax());
     }
-    // Leading zeros in decimal integers are a syntax error in Python.
-    let cleaned: String = text.chars().filter(|c| *c != '_').collect();
-    if !is_float {
-        let digits = cleaned.strip_prefix('-').unwrap_or(&cleaned);
-        if digits.len() > 1 && digits.starts_with('0') {
-            return Err(syntax());
-        }
-        return Ok(Tok::Int(cleaned.parse::<i128>().unwrap_or(i128::MAX)));
-    }
-    let _ = seen_digit;
-    Ok(Tok::Float(cleaned.parse::<f64>().unwrap_or(0.0)))
+    Ok(Tok::Int(text.parse().unwrap_or(i128::MAX)))
 }
 
 fn lex_string(chars: &[char], i: &mut usize) -> Result<Tok, Fault> {

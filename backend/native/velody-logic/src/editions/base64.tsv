@@ -1,0 +1,1093 @@
+	[]
+A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+=	Leading padding not allowed
+-	Only base64 data is allowed
+AA	Incorrect padding
+A=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A-	Only base64 data is allowed
+=A	Leading padding not allowed
+==	Leading padding not allowed
+=-	Leading padding not allowed
+-A	Only base64 data is allowed
+-=	Only base64 data is allowed
+--	Only base64 data is allowed
+AAA	Incorrect padding
+AA=	Incorrect padding
+AA-	Only base64 data is allowed
+A=A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A-A	Only base64 data is allowed
+A-=	Only base64 data is allowed
+A--	Only base64 data is allowed
+=AA	Leading padding not allowed
+=A=	Leading padding not allowed
+=A-	Leading padding not allowed
+==A	Leading padding not allowed
+===	Leading padding not allowed
+==-	Leading padding not allowed
+=-A	Leading padding not allowed
+=-=	Leading padding not allowed
+=--	Leading padding not allowed
+-AA	Only base64 data is allowed
+-A=	Only base64 data is allowed
+-A-	Only base64 data is allowed
+-=A	Only base64 data is allowed
+-==	Only base64 data is allowed
+-=-	Only base64 data is allowed
+--A	Only base64 data is allowed
+--=	Only base64 data is allowed
+---	Only base64 data is allowed
+AAAA	[0, 0, 0]
+AAA=	[0, 0]
+AAA-	Only base64 data is allowed
+AA=A	Discontinuous padding not allowed
+AA==	[0]
+AA=-	Only base64 data is allowed
+AA-A	Only base64 data is allowed
+AA-=	Only base64 data is allowed
+AA--	Only base64 data is allowed
+A=AA	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A===	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=--	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A-AA	Only base64 data is allowed
+A-A=	Only base64 data is allowed
+A-A-	Only base64 data is allowed
+A-=A	Only base64 data is allowed
+A-==	Only base64 data is allowed
+A-=-	Only base64 data is allowed
+A--A	Only base64 data is allowed
+A--=	Only base64 data is allowed
+A---	Only base64 data is allowed
+=AAA	Leading padding not allowed
+=AA=	Leading padding not allowed
+=AA-	Leading padding not allowed
+=A=A	Leading padding not allowed
+=A==	Leading padding not allowed
+=A=-	Leading padding not allowed
+=A-A	Leading padding not allowed
+=A-=	Leading padding not allowed
+=A--	Leading padding not allowed
+==AA	Leading padding not allowed
+==A=	Leading padding not allowed
+==A-	Leading padding not allowed
+===A	Leading padding not allowed
+====	Leading padding not allowed
+===-	Leading padding not allowed
+==-A	Leading padding not allowed
+==-=	Leading padding not allowed
+==--	Leading padding not allowed
+=-AA	Leading padding not allowed
+=-A=	Leading padding not allowed
+=-A-	Leading padding not allowed
+=-=A	Leading padding not allowed
+=-==	Leading padding not allowed
+=-=-	Leading padding not allowed
+=--A	Leading padding not allowed
+=--=	Leading padding not allowed
+=---	Leading padding not allowed
+-AAA	Only base64 data is allowed
+-AA=	Only base64 data is allowed
+-AA-	Only base64 data is allowed
+-A=A	Only base64 data is allowed
+-A==	Only base64 data is allowed
+-A=-	Only base64 data is allowed
+-A-A	Only base64 data is allowed
+-A-=	Only base64 data is allowed
+-A--	Only base64 data is allowed
+-=AA	Only base64 data is allowed
+-=A=	Only base64 data is allowed
+-=A-	Only base64 data is allowed
+-==A	Only base64 data is allowed
+-===	Only base64 data is allowed
+-==-	Only base64 data is allowed
+-=-A	Only base64 data is allowed
+-=-=	Only base64 data is allowed
+-=--	Only base64 data is allowed
+--AA	Only base64 data is allowed
+--A=	Only base64 data is allowed
+--A-	Only base64 data is allowed
+--=A	Only base64 data is allowed
+--==	Only base64 data is allowed
+--=-	Only base64 data is allowed
+---A	Only base64 data is allowed
+---=	Only base64 data is allowed
+----	Only base64 data is allowed
+AAAAA	Invalid base64-encoded string: number of data characters (5) cannot be 1 more than a multiple of 4
+AAAA=	Excess padding not allowed
+AAAA-	Only base64 data is allowed
+AAA=A	Excess data after padding
+AAA==	Excess padding not allowed
+AAA=-	Only base64 data is allowed
+AAA-A	Only base64 data is allowed
+AAA-=	Only base64 data is allowed
+AAA--	Only base64 data is allowed
+AA=AA	Discontinuous padding not allowed
+AA=A=	Discontinuous padding not allowed
+AA=A-	Discontinuous padding not allowed
+AA==A	Excess data after padding
+AA===	Excess padding not allowed
+AA==-	Only base64 data is allowed
+AA=-A	Only base64 data is allowed
+AA=-=	Only base64 data is allowed
+AA=--	Only base64 data is allowed
+AA-AA	Only base64 data is allowed
+AA-A=	Only base64 data is allowed
+AA-A-	Only base64 data is allowed
+AA-=A	Only base64 data is allowed
+AA-==	Only base64 data is allowed
+AA-=-	Only base64 data is allowed
+AA--A	Only base64 data is allowed
+AA--=	Only base64 data is allowed
+AA---	Only base64 data is allowed
+A=AAA	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=AA=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=AA-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A=A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A==	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A=-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A-A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A-=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A--	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==AA	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==A=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==A-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A===A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A====	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A===-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==-A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==-=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==--	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-AA	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-A=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-A-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-=A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-==	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-=-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=--A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=--=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=---	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A-AAA	Only base64 data is allowed
+A-AA=	Only base64 data is allowed
+A-AA-	Only base64 data is allowed
+A-A=A	Only base64 data is allowed
+A-A==	Only base64 data is allowed
+A-A=-	Only base64 data is allowed
+A-A-A	Only base64 data is allowed
+A-A-=	Only base64 data is allowed
+A-A--	Only base64 data is allowed
+A-=AA	Only base64 data is allowed
+A-=A=	Only base64 data is allowed
+A-=A-	Only base64 data is allowed
+A-==A	Only base64 data is allowed
+A-===	Only base64 data is allowed
+A-==-	Only base64 data is allowed
+A-=-A	Only base64 data is allowed
+A-=-=	Only base64 data is allowed
+A-=--	Only base64 data is allowed
+A--AA	Only base64 data is allowed
+A--A=	Only base64 data is allowed
+A--A-	Only base64 data is allowed
+A--=A	Only base64 data is allowed
+A--==	Only base64 data is allowed
+A--=-	Only base64 data is allowed
+A---A	Only base64 data is allowed
+A---=	Only base64 data is allowed
+A----	Only base64 data is allowed
+=AAAA	Leading padding not allowed
+=AAA=	Leading padding not allowed
+=AAA-	Leading padding not allowed
+=AA=A	Leading padding not allowed
+=AA==	Leading padding not allowed
+=AA=-	Leading padding not allowed
+=AA-A	Leading padding not allowed
+=AA-=	Leading padding not allowed
+=AA--	Leading padding not allowed
+=A=AA	Leading padding not allowed
+=A=A=	Leading padding not allowed
+=A=A-	Leading padding not allowed
+=A==A	Leading padding not allowed
+=A===	Leading padding not allowed
+=A==-	Leading padding not allowed
+=A=-A	Leading padding not allowed
+=A=-=	Leading padding not allowed
+=A=--	Leading padding not allowed
+=A-AA	Leading padding not allowed
+=A-A=	Leading padding not allowed
+=A-A-	Leading padding not allowed
+=A-=A	Leading padding not allowed
+=A-==	Leading padding not allowed
+=A-=-	Leading padding not allowed
+=A--A	Leading padding not allowed
+=A--=	Leading padding not allowed
+=A---	Leading padding not allowed
+==AAA	Leading padding not allowed
+==AA=	Leading padding not allowed
+==AA-	Leading padding not allowed
+==A=A	Leading padding not allowed
+==A==	Leading padding not allowed
+==A=-	Leading padding not allowed
+==A-A	Leading padding not allowed
+==A-=	Leading padding not allowed
+==A--	Leading padding not allowed
+===AA	Leading padding not allowed
+===A=	Leading padding not allowed
+===A-	Leading padding not allowed
+====A	Leading padding not allowed
+=====	Leading padding not allowed
+====-	Leading padding not allowed
+===-A	Leading padding not allowed
+===-=	Leading padding not allowed
+===--	Leading padding not allowed
+==-AA	Leading padding not allowed
+==-A=	Leading padding not allowed
+==-A-	Leading padding not allowed
+==-=A	Leading padding not allowed
+==-==	Leading padding not allowed
+==-=-	Leading padding not allowed
+==--A	Leading padding not allowed
+==--=	Leading padding not allowed
+==---	Leading padding not allowed
+=-AAA	Leading padding not allowed
+=-AA=	Leading padding not allowed
+=-AA-	Leading padding not allowed
+=-A=A	Leading padding not allowed
+=-A==	Leading padding not allowed
+=-A=-	Leading padding not allowed
+=-A-A	Leading padding not allowed
+=-A-=	Leading padding not allowed
+=-A--	Leading padding not allowed
+=-=AA	Leading padding not allowed
+=-=A=	Leading padding not allowed
+=-=A-	Leading padding not allowed
+=-==A	Leading padding not allowed
+=-===	Leading padding not allowed
+=-==-	Leading padding not allowed
+=-=-A	Leading padding not allowed
+=-=-=	Leading padding not allowed
+=-=--	Leading padding not allowed
+=--AA	Leading padding not allowed
+=--A=	Leading padding not allowed
+=--A-	Leading padding not allowed
+=--=A	Leading padding not allowed
+=--==	Leading padding not allowed
+=--=-	Leading padding not allowed
+=---A	Leading padding not allowed
+=---=	Leading padding not allowed
+=----	Leading padding not allowed
+-AAAA	Only base64 data is allowed
+-AAA=	Only base64 data is allowed
+-AAA-	Only base64 data is allowed
+-AA=A	Only base64 data is allowed
+-AA==	Only base64 data is allowed
+-AA=-	Only base64 data is allowed
+-AA-A	Only base64 data is allowed
+-AA-=	Only base64 data is allowed
+-AA--	Only base64 data is allowed
+-A=AA	Only base64 data is allowed
+-A=A=	Only base64 data is allowed
+-A=A-	Only base64 data is allowed
+-A==A	Only base64 data is allowed
+-A===	Only base64 data is allowed
+-A==-	Only base64 data is allowed
+-A=-A	Only base64 data is allowed
+-A=-=	Only base64 data is allowed
+-A=--	Only base64 data is allowed
+-A-AA	Only base64 data is allowed
+-A-A=	Only base64 data is allowed
+-A-A-	Only base64 data is allowed
+-A-=A	Only base64 data is allowed
+-A-==	Only base64 data is allowed
+-A-=-	Only base64 data is allowed
+-A--A	Only base64 data is allowed
+-A--=	Only base64 data is allowed
+-A---	Only base64 data is allowed
+-=AAA	Only base64 data is allowed
+-=AA=	Only base64 data is allowed
+-=AA-	Only base64 data is allowed
+-=A=A	Only base64 data is allowed
+-=A==	Only base64 data is allowed
+-=A=-	Only base64 data is allowed
+-=A-A	Only base64 data is allowed
+-=A-=	Only base64 data is allowed
+-=A--	Only base64 data is allowed
+-==AA	Only base64 data is allowed
+-==A=	Only base64 data is allowed
+-==A-	Only base64 data is allowed
+-===A	Only base64 data is allowed
+-====	Only base64 data is allowed
+-===-	Only base64 data is allowed
+-==-A	Only base64 data is allowed
+-==-=	Only base64 data is allowed
+-==--	Only base64 data is allowed
+-=-AA	Only base64 data is allowed
+-=-A=	Only base64 data is allowed
+-=-A-	Only base64 data is allowed
+-=-=A	Only base64 data is allowed
+-=-==	Only base64 data is allowed
+-=-=-	Only base64 data is allowed
+-=--A	Only base64 data is allowed
+-=--=	Only base64 data is allowed
+-=---	Only base64 data is allowed
+--AAA	Only base64 data is allowed
+--AA=	Only base64 data is allowed
+--AA-	Only base64 data is allowed
+--A=A	Only base64 data is allowed
+--A==	Only base64 data is allowed
+--A=-	Only base64 data is allowed
+--A-A	Only base64 data is allowed
+--A-=	Only base64 data is allowed
+--A--	Only base64 data is allowed
+--=AA	Only base64 data is allowed
+--=A=	Only base64 data is allowed
+--=A-	Only base64 data is allowed
+--==A	Only base64 data is allowed
+--===	Only base64 data is allowed
+--==-	Only base64 data is allowed
+--=-A	Only base64 data is allowed
+--=-=	Only base64 data is allowed
+--=--	Only base64 data is allowed
+---AA	Only base64 data is allowed
+---A=	Only base64 data is allowed
+---A-	Only base64 data is allowed
+---=A	Only base64 data is allowed
+---==	Only base64 data is allowed
+---=-	Only base64 data is allowed
+----A	Only base64 data is allowed
+----=	Only base64 data is allowed
+-----	Only base64 data is allowed
+AAAAAA	Incorrect padding
+AAAAA=	Invalid base64-encoded string: number of data characters (5) cannot be 1 more than a multiple of 4
+AAAAA-	Only base64 data is allowed
+AAAA=A	Excess padding not allowed
+AAAA==	Excess padding not allowed
+AAAA=-	Excess padding not allowed
+AAAA-A	Only base64 data is allowed
+AAAA-=	Only base64 data is allowed
+AAAA--	Only base64 data is allowed
+AAA=AA	Excess data after padding
+AAA=A=	Excess data after padding
+AAA=A-	Excess data after padding
+AAA==A	Excess padding not allowed
+AAA===	Excess padding not allowed
+AAA==-	Excess padding not allowed
+AAA=-A	Only base64 data is allowed
+AAA=-=	Only base64 data is allowed
+AAA=--	Only base64 data is allowed
+AAA-AA	Only base64 data is allowed
+AAA-A=	Only base64 data is allowed
+AAA-A-	Only base64 data is allowed
+AAA-=A	Only base64 data is allowed
+AAA-==	Only base64 data is allowed
+AAA-=-	Only base64 data is allowed
+AAA--A	Only base64 data is allowed
+AAA--=	Only base64 data is allowed
+AAA---	Only base64 data is allowed
+AA=AAA	Discontinuous padding not allowed
+AA=AA=	Discontinuous padding not allowed
+AA=AA-	Discontinuous padding not allowed
+AA=A=A	Discontinuous padding not allowed
+AA=A==	Discontinuous padding not allowed
+AA=A=-	Discontinuous padding not allowed
+AA=A-A	Discontinuous padding not allowed
+AA=A-=	Discontinuous padding not allowed
+AA=A--	Discontinuous padding not allowed
+AA==AA	Excess data after padding
+AA==A=	Excess data after padding
+AA==A-	Excess data after padding
+AA===A	Excess padding not allowed
+AA====	Excess padding not allowed
+AA===-	Excess padding not allowed
+AA==-A	Only base64 data is allowed
+AA==-=	Only base64 data is allowed
+AA==--	Only base64 data is allowed
+AA=-AA	Only base64 data is allowed
+AA=-A=	Only base64 data is allowed
+AA=-A-	Only base64 data is allowed
+AA=-=A	Only base64 data is allowed
+AA=-==	Only base64 data is allowed
+AA=-=-	Only base64 data is allowed
+AA=--A	Only base64 data is allowed
+AA=--=	Only base64 data is allowed
+AA=---	Only base64 data is allowed
+AA-AAA	Only base64 data is allowed
+AA-AA=	Only base64 data is allowed
+AA-AA-	Only base64 data is allowed
+AA-A=A	Only base64 data is allowed
+AA-A==	Only base64 data is allowed
+AA-A=-	Only base64 data is allowed
+AA-A-A	Only base64 data is allowed
+AA-A-=	Only base64 data is allowed
+AA-A--	Only base64 data is allowed
+AA-=AA	Only base64 data is allowed
+AA-=A=	Only base64 data is allowed
+AA-=A-	Only base64 data is allowed
+AA-==A	Only base64 data is allowed
+AA-===	Only base64 data is allowed
+AA-==-	Only base64 data is allowed
+AA-=-A	Only base64 data is allowed
+AA-=-=	Only base64 data is allowed
+AA-=--	Only base64 data is allowed
+AA--AA	Only base64 data is allowed
+AA--A=	Only base64 data is allowed
+AA--A-	Only base64 data is allowed
+AA--=A	Only base64 data is allowed
+AA--==	Only base64 data is allowed
+AA--=-	Only base64 data is allowed
+AA---A	Only base64 data is allowed
+AA---=	Only base64 data is allowed
+AA----	Only base64 data is allowed
+A=AAAA	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=AAA=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=AAA-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=AA=A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=AA==	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=AA=-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=AA-A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=AA-=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=AA--	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A=AA	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A=A=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A=A-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A==A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A===	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A==-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A=-A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A=-=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A=--	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A-AA	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A-A=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A-A-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A-=A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A-==	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A-=-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A--A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A--=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=A---	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==AAA	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==AA=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==AA-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==A=A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==A==	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==A=-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==A-A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==A-=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==A--	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A===AA	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A===A=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A===A-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A====A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=====	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A====-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A===-A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A===-=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A===--	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==-AA	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==-A=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==-A-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==-=A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==-==	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==-=-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==--A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==--=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A==---	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-AAA	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-AA=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-AA-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-A=A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-A==	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-A=-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-A-A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-A-=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-A--	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-=AA	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-=A=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-=A-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-==A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-===	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-==-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-=-A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-=-=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=-=--	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=--AA	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=--A=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=--A-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=--=A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=--==	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=--=-	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=---A	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=---=	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A=----	Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4
+A-AAAA	Only base64 data is allowed
+A-AAA=	Only base64 data is allowed
+A-AAA-	Only base64 data is allowed
+A-AA=A	Only base64 data is allowed
+A-AA==	Only base64 data is allowed
+A-AA=-	Only base64 data is allowed
+A-AA-A	Only base64 data is allowed
+A-AA-=	Only base64 data is allowed
+A-AA--	Only base64 data is allowed
+A-A=AA	Only base64 data is allowed
+A-A=A=	Only base64 data is allowed
+A-A=A-	Only base64 data is allowed
+A-A==A	Only base64 data is allowed
+A-A===	Only base64 data is allowed
+A-A==-	Only base64 data is allowed
+A-A=-A	Only base64 data is allowed
+A-A=-=	Only base64 data is allowed
+A-A=--	Only base64 data is allowed
+A-A-AA	Only base64 data is allowed
+A-A-A=	Only base64 data is allowed
+A-A-A-	Only base64 data is allowed
+A-A-=A	Only base64 data is allowed
+A-A-==	Only base64 data is allowed
+A-A-=-	Only base64 data is allowed
+A-A--A	Only base64 data is allowed
+A-A--=	Only base64 data is allowed
+A-A---	Only base64 data is allowed
+A-=AAA	Only base64 data is allowed
+A-=AA=	Only base64 data is allowed
+A-=AA-	Only base64 data is allowed
+A-=A=A	Only base64 data is allowed
+A-=A==	Only base64 data is allowed
+A-=A=-	Only base64 data is allowed
+A-=A-A	Only base64 data is allowed
+A-=A-=	Only base64 data is allowed
+A-=A--	Only base64 data is allowed
+A-==AA	Only base64 data is allowed
+A-==A=	Only base64 data is allowed
+A-==A-	Only base64 data is allowed
+A-===A	Only base64 data is allowed
+A-====	Only base64 data is allowed
+A-===-	Only base64 data is allowed
+A-==-A	Only base64 data is allowed
+A-==-=	Only base64 data is allowed
+A-==--	Only base64 data is allowed
+A-=-AA	Only base64 data is allowed
+A-=-A=	Only base64 data is allowed
+A-=-A-	Only base64 data is allowed
+A-=-=A	Only base64 data is allowed
+A-=-==	Only base64 data is allowed
+A-=-=-	Only base64 data is allowed
+A-=--A	Only base64 data is allowed
+A-=--=	Only base64 data is allowed
+A-=---	Only base64 data is allowed
+A--AAA	Only base64 data is allowed
+A--AA=	Only base64 data is allowed
+A--AA-	Only base64 data is allowed
+A--A=A	Only base64 data is allowed
+A--A==	Only base64 data is allowed
+A--A=-	Only base64 data is allowed
+A--A-A	Only base64 data is allowed
+A--A-=	Only base64 data is allowed
+A--A--	Only base64 data is allowed
+A--=AA	Only base64 data is allowed
+A--=A=	Only base64 data is allowed
+A--=A-	Only base64 data is allowed
+A--==A	Only base64 data is allowed
+A--===	Only base64 data is allowed
+A--==-	Only base64 data is allowed
+A--=-A	Only base64 data is allowed
+A--=-=	Only base64 data is allowed
+A--=--	Only base64 data is allowed
+A---AA	Only base64 data is allowed
+A---A=	Only base64 data is allowed
+A---A-	Only base64 data is allowed
+A---=A	Only base64 data is allowed
+A---==	Only base64 data is allowed
+A---=-	Only base64 data is allowed
+A----A	Only base64 data is allowed
+A----=	Only base64 data is allowed
+A-----	Only base64 data is allowed
+=AAAAA	Leading padding not allowed
+=AAAA=	Leading padding not allowed
+=AAAA-	Leading padding not allowed
+=AAA=A	Leading padding not allowed
+=AAA==	Leading padding not allowed
+=AAA=-	Leading padding not allowed
+=AAA-A	Leading padding not allowed
+=AAA-=	Leading padding not allowed
+=AAA--	Leading padding not allowed
+=AA=AA	Leading padding not allowed
+=AA=A=	Leading padding not allowed
+=AA=A-	Leading padding not allowed
+=AA==A	Leading padding not allowed
+=AA===	Leading padding not allowed
+=AA==-	Leading padding not allowed
+=AA=-A	Leading padding not allowed
+=AA=-=	Leading padding not allowed
+=AA=--	Leading padding not allowed
+=AA-AA	Leading padding not allowed
+=AA-A=	Leading padding not allowed
+=AA-A-	Leading padding not allowed
+=AA-=A	Leading padding not allowed
+=AA-==	Leading padding not allowed
+=AA-=-	Leading padding not allowed
+=AA--A	Leading padding not allowed
+=AA--=	Leading padding not allowed
+=AA---	Leading padding not allowed
+=A=AAA	Leading padding not allowed
+=A=AA=	Leading padding not allowed
+=A=AA-	Leading padding not allowed
+=A=A=A	Leading padding not allowed
+=A=A==	Leading padding not allowed
+=A=A=-	Leading padding not allowed
+=A=A-A	Leading padding not allowed
+=A=A-=	Leading padding not allowed
+=A=A--	Leading padding not allowed
+=A==AA	Leading padding not allowed
+=A==A=	Leading padding not allowed
+=A==A-	Leading padding not allowed
+=A===A	Leading padding not allowed
+=A====	Leading padding not allowed
+=A===-	Leading padding not allowed
+=A==-A	Leading padding not allowed
+=A==-=	Leading padding not allowed
+=A==--	Leading padding not allowed
+=A=-AA	Leading padding not allowed
+=A=-A=	Leading padding not allowed
+=A=-A-	Leading padding not allowed
+=A=-=A	Leading padding not allowed
+=A=-==	Leading padding not allowed
+=A=-=-	Leading padding not allowed
+=A=--A	Leading padding not allowed
+=A=--=	Leading padding not allowed
+=A=---	Leading padding not allowed
+=A-AAA	Leading padding not allowed
+=A-AA=	Leading padding not allowed
+=A-AA-	Leading padding not allowed
+=A-A=A	Leading padding not allowed
+=A-A==	Leading padding not allowed
+=A-A=-	Leading padding not allowed
+=A-A-A	Leading padding not allowed
+=A-A-=	Leading padding not allowed
+=A-A--	Leading padding not allowed
+=A-=AA	Leading padding not allowed
+=A-=A=	Leading padding not allowed
+=A-=A-	Leading padding not allowed
+=A-==A	Leading padding not allowed
+=A-===	Leading padding not allowed
+=A-==-	Leading padding not allowed
+=A-=-A	Leading padding not allowed
+=A-=-=	Leading padding not allowed
+=A-=--	Leading padding not allowed
+=A--AA	Leading padding not allowed
+=A--A=	Leading padding not allowed
+=A--A-	Leading padding not allowed
+=A--=A	Leading padding not allowed
+=A--==	Leading padding not allowed
+=A--=-	Leading padding not allowed
+=A---A	Leading padding not allowed
+=A---=	Leading padding not allowed
+=A----	Leading padding not allowed
+==AAAA	Leading padding not allowed
+==AAA=	Leading padding not allowed
+==AAA-	Leading padding not allowed
+==AA=A	Leading padding not allowed
+==AA==	Leading padding not allowed
+==AA=-	Leading padding not allowed
+==AA-A	Leading padding not allowed
+==AA-=	Leading padding not allowed
+==AA--	Leading padding not allowed
+==A=AA	Leading padding not allowed
+==A=A=	Leading padding not allowed
+==A=A-	Leading padding not allowed
+==A==A	Leading padding not allowed
+==A===	Leading padding not allowed
+==A==-	Leading padding not allowed
+==A=-A	Leading padding not allowed
+==A=-=	Leading padding not allowed
+==A=--	Leading padding not allowed
+==A-AA	Leading padding not allowed
+==A-A=	Leading padding not allowed
+==A-A-	Leading padding not allowed
+==A-=A	Leading padding not allowed
+==A-==	Leading padding not allowed
+==A-=-	Leading padding not allowed
+==A--A	Leading padding not allowed
+==A--=	Leading padding not allowed
+==A---	Leading padding not allowed
+===AAA	Leading padding not allowed
+===AA=	Leading padding not allowed
+===AA-	Leading padding not allowed
+===A=A	Leading padding not allowed
+===A==	Leading padding not allowed
+===A=-	Leading padding not allowed
+===A-A	Leading padding not allowed
+===A-=	Leading padding not allowed
+===A--	Leading padding not allowed
+====AA	Leading padding not allowed
+====A=	Leading padding not allowed
+====A-	Leading padding not allowed
+=====A	Leading padding not allowed
+======	Leading padding not allowed
+=====-	Leading padding not allowed
+====-A	Leading padding not allowed
+====-=	Leading padding not allowed
+====--	Leading padding not allowed
+===-AA	Leading padding not allowed
+===-A=	Leading padding not allowed
+===-A-	Leading padding not allowed
+===-=A	Leading padding not allowed
+===-==	Leading padding not allowed
+===-=-	Leading padding not allowed
+===--A	Leading padding not allowed
+===--=	Leading padding not allowed
+===---	Leading padding not allowed
+==-AAA	Leading padding not allowed
+==-AA=	Leading padding not allowed
+==-AA-	Leading padding not allowed
+==-A=A	Leading padding not allowed
+==-A==	Leading padding not allowed
+==-A=-	Leading padding not allowed
+==-A-A	Leading padding not allowed
+==-A-=	Leading padding not allowed
+==-A--	Leading padding not allowed
+==-=AA	Leading padding not allowed
+==-=A=	Leading padding not allowed
+==-=A-	Leading padding not allowed
+==-==A	Leading padding not allowed
+==-===	Leading padding not allowed
+==-==-	Leading padding not allowed
+==-=-A	Leading padding not allowed
+==-=-=	Leading padding not allowed
+==-=--	Leading padding not allowed
+==--AA	Leading padding not allowed
+==--A=	Leading padding not allowed
+==--A-	Leading padding not allowed
+==--=A	Leading padding not allowed
+==--==	Leading padding not allowed
+==--=-	Leading padding not allowed
+==---A	Leading padding not allowed
+==---=	Leading padding not allowed
+==----	Leading padding not allowed
+=-AAAA	Leading padding not allowed
+=-AAA=	Leading padding not allowed
+=-AAA-	Leading padding not allowed
+=-AA=A	Leading padding not allowed
+=-AA==	Leading padding not allowed
+=-AA=-	Leading padding not allowed
+=-AA-A	Leading padding not allowed
+=-AA-=	Leading padding not allowed
+=-AA--	Leading padding not allowed
+=-A=AA	Leading padding not allowed
+=-A=A=	Leading padding not allowed
+=-A=A-	Leading padding not allowed
+=-A==A	Leading padding not allowed
+=-A===	Leading padding not allowed
+=-A==-	Leading padding not allowed
+=-A=-A	Leading padding not allowed
+=-A=-=	Leading padding not allowed
+=-A=--	Leading padding not allowed
+=-A-AA	Leading padding not allowed
+=-A-A=	Leading padding not allowed
+=-A-A-	Leading padding not allowed
+=-A-=A	Leading padding not allowed
+=-A-==	Leading padding not allowed
+=-A-=-	Leading padding not allowed
+=-A--A	Leading padding not allowed
+=-A--=	Leading padding not allowed
+=-A---	Leading padding not allowed
+=-=AAA	Leading padding not allowed
+=-=AA=	Leading padding not allowed
+=-=AA-	Leading padding not allowed
+=-=A=A	Leading padding not allowed
+=-=A==	Leading padding not allowed
+=-=A=-	Leading padding not allowed
+=-=A-A	Leading padding not allowed
+=-=A-=	Leading padding not allowed
+=-=A--	Leading padding not allowed
+=-==AA	Leading padding not allowed
+=-==A=	Leading padding not allowed
+=-==A-	Leading padding not allowed
+=-===A	Leading padding not allowed
+=-====	Leading padding not allowed
+=-===-	Leading padding not allowed
+=-==-A	Leading padding not allowed
+=-==-=	Leading padding not allowed
+=-==--	Leading padding not allowed
+=-=-AA	Leading padding not allowed
+=-=-A=	Leading padding not allowed
+=-=-A-	Leading padding not allowed
+=-=-=A	Leading padding not allowed
+=-=-==	Leading padding not allowed
+=-=-=-	Leading padding not allowed
+=-=--A	Leading padding not allowed
+=-=--=	Leading padding not allowed
+=-=---	Leading padding not allowed
+=--AAA	Leading padding not allowed
+=--AA=	Leading padding not allowed
+=--AA-	Leading padding not allowed
+=--A=A	Leading padding not allowed
+=--A==	Leading padding not allowed
+=--A=-	Leading padding not allowed
+=--A-A	Leading padding not allowed
+=--A-=	Leading padding not allowed
+=--A--	Leading padding not allowed
+=--=AA	Leading padding not allowed
+=--=A=	Leading padding not allowed
+=--=A-	Leading padding not allowed
+=--==A	Leading padding not allowed
+=--===	Leading padding not allowed
+=--==-	Leading padding not allowed
+=--=-A	Leading padding not allowed
+=--=-=	Leading padding not allowed
+=--=--	Leading padding not allowed
+=---AA	Leading padding not allowed
+=---A=	Leading padding not allowed
+=---A-	Leading padding not allowed
+=---=A	Leading padding not allowed
+=---==	Leading padding not allowed
+=---=-	Leading padding not allowed
+=----A	Leading padding not allowed
+=----=	Leading padding not allowed
+=-----	Leading padding not allowed
+-AAAAA	Only base64 data is allowed
+-AAAA=	Only base64 data is allowed
+-AAAA-	Only base64 data is allowed
+-AAA=A	Only base64 data is allowed
+-AAA==	Only base64 data is allowed
+-AAA=-	Only base64 data is allowed
+-AAA-A	Only base64 data is allowed
+-AAA-=	Only base64 data is allowed
+-AAA--	Only base64 data is allowed
+-AA=AA	Only base64 data is allowed
+-AA=A=	Only base64 data is allowed
+-AA=A-	Only base64 data is allowed
+-AA==A	Only base64 data is allowed
+-AA===	Only base64 data is allowed
+-AA==-	Only base64 data is allowed
+-AA=-A	Only base64 data is allowed
+-AA=-=	Only base64 data is allowed
+-AA=--	Only base64 data is allowed
+-AA-AA	Only base64 data is allowed
+-AA-A=	Only base64 data is allowed
+-AA-A-	Only base64 data is allowed
+-AA-=A	Only base64 data is allowed
+-AA-==	Only base64 data is allowed
+-AA-=-	Only base64 data is allowed
+-AA--A	Only base64 data is allowed
+-AA--=	Only base64 data is allowed
+-AA---	Only base64 data is allowed
+-A=AAA	Only base64 data is allowed
+-A=AA=	Only base64 data is allowed
+-A=AA-	Only base64 data is allowed
+-A=A=A	Only base64 data is allowed
+-A=A==	Only base64 data is allowed
+-A=A=-	Only base64 data is allowed
+-A=A-A	Only base64 data is allowed
+-A=A-=	Only base64 data is allowed
+-A=A--	Only base64 data is allowed
+-A==AA	Only base64 data is allowed
+-A==A=	Only base64 data is allowed
+-A==A-	Only base64 data is allowed
+-A===A	Only base64 data is allowed
+-A====	Only base64 data is allowed
+-A===-	Only base64 data is allowed
+-A==-A	Only base64 data is allowed
+-A==-=	Only base64 data is allowed
+-A==--	Only base64 data is allowed
+-A=-AA	Only base64 data is allowed
+-A=-A=	Only base64 data is allowed
+-A=-A-	Only base64 data is allowed
+-A=-=A	Only base64 data is allowed
+-A=-==	Only base64 data is allowed
+-A=-=-	Only base64 data is allowed
+-A=--A	Only base64 data is allowed
+-A=--=	Only base64 data is allowed
+-A=---	Only base64 data is allowed
+-A-AAA	Only base64 data is allowed
+-A-AA=	Only base64 data is allowed
+-A-AA-	Only base64 data is allowed
+-A-A=A	Only base64 data is allowed
+-A-A==	Only base64 data is allowed
+-A-A=-	Only base64 data is allowed
+-A-A-A	Only base64 data is allowed
+-A-A-=	Only base64 data is allowed
+-A-A--	Only base64 data is allowed
+-A-=AA	Only base64 data is allowed
+-A-=A=	Only base64 data is allowed
+-A-=A-	Only base64 data is allowed
+-A-==A	Only base64 data is allowed
+-A-===	Only base64 data is allowed
+-A-==-	Only base64 data is allowed
+-A-=-A	Only base64 data is allowed
+-A-=-=	Only base64 data is allowed
+-A-=--	Only base64 data is allowed
+-A--AA	Only base64 data is allowed
+-A--A=	Only base64 data is allowed
+-A--A-	Only base64 data is allowed
+-A--=A	Only base64 data is allowed
+-A--==	Only base64 data is allowed
+-A--=-	Only base64 data is allowed
+-A---A	Only base64 data is allowed
+-A---=	Only base64 data is allowed
+-A----	Only base64 data is allowed
+-=AAAA	Only base64 data is allowed
+-=AAA=	Only base64 data is allowed
+-=AAA-	Only base64 data is allowed
+-=AA=A	Only base64 data is allowed
+-=AA==	Only base64 data is allowed
+-=AA=-	Only base64 data is allowed
+-=AA-A	Only base64 data is allowed
+-=AA-=	Only base64 data is allowed
+-=AA--	Only base64 data is allowed
+-=A=AA	Only base64 data is allowed
+-=A=A=	Only base64 data is allowed
+-=A=A-	Only base64 data is allowed
+-=A==A	Only base64 data is allowed
+-=A===	Only base64 data is allowed
+-=A==-	Only base64 data is allowed
+-=A=-A	Only base64 data is allowed
+-=A=-=	Only base64 data is allowed
+-=A=--	Only base64 data is allowed
+-=A-AA	Only base64 data is allowed
+-=A-A=	Only base64 data is allowed
+-=A-A-	Only base64 data is allowed
+-=A-=A	Only base64 data is allowed
+-=A-==	Only base64 data is allowed
+-=A-=-	Only base64 data is allowed
+-=A--A	Only base64 data is allowed
+-=A--=	Only base64 data is allowed
+-=A---	Only base64 data is allowed
+-==AAA	Only base64 data is allowed
+-==AA=	Only base64 data is allowed
+-==AA-	Only base64 data is allowed
+-==A=A	Only base64 data is allowed
+-==A==	Only base64 data is allowed
+-==A=-	Only base64 data is allowed
+-==A-A	Only base64 data is allowed
+-==A-=	Only base64 data is allowed
+-==A--	Only base64 data is allowed
+-===AA	Only base64 data is allowed
+-===A=	Only base64 data is allowed
+-===A-	Only base64 data is allowed
+-====A	Only base64 data is allowed
+-=====	Only base64 data is allowed
+-====-	Only base64 data is allowed
+-===-A	Only base64 data is allowed
+-===-=	Only base64 data is allowed
+-===--	Only base64 data is allowed
+-==-AA	Only base64 data is allowed
+-==-A=	Only base64 data is allowed
+-==-A-	Only base64 data is allowed
+-==-=A	Only base64 data is allowed
+-==-==	Only base64 data is allowed
+-==-=-	Only base64 data is allowed
+-==--A	Only base64 data is allowed
+-==--=	Only base64 data is allowed
+-==---	Only base64 data is allowed
+-=-AAA	Only base64 data is allowed
+-=-AA=	Only base64 data is allowed
+-=-AA-	Only base64 data is allowed
+-=-A=A	Only base64 data is allowed
+-=-A==	Only base64 data is allowed
+-=-A=-	Only base64 data is allowed
+-=-A-A	Only base64 data is allowed
+-=-A-=	Only base64 data is allowed
+-=-A--	Only base64 data is allowed
+-=-=AA	Only base64 data is allowed
+-=-=A=	Only base64 data is allowed
+-=-=A-	Only base64 data is allowed
+-=-==A	Only base64 data is allowed
+-=-===	Only base64 data is allowed
+-=-==-	Only base64 data is allowed
+-=-=-A	Only base64 data is allowed
+-=-=-=	Only base64 data is allowed
+-=-=--	Only base64 data is allowed
+-=--AA	Only base64 data is allowed
+-=--A=	Only base64 data is allowed
+-=--A-	Only base64 data is allowed
+-=--=A	Only base64 data is allowed
+-=--==	Only base64 data is allowed
+-=--=-	Only base64 data is allowed
+-=---A	Only base64 data is allowed
+-=---=	Only base64 data is allowed
+-=----	Only base64 data is allowed
+--AAAA	Only base64 data is allowed
+--AAA=	Only base64 data is allowed
+--AAA-	Only base64 data is allowed
+--AA=A	Only base64 data is allowed
+--AA==	Only base64 data is allowed
+--AA=-	Only base64 data is allowed
+--AA-A	Only base64 data is allowed
+--AA-=	Only base64 data is allowed
+--AA--	Only base64 data is allowed
+--A=AA	Only base64 data is allowed
+--A=A=	Only base64 data is allowed
+--A=A-	Only base64 data is allowed
+--A==A	Only base64 data is allowed
+--A===	Only base64 data is allowed
+--A==-	Only base64 data is allowed
+--A=-A	Only base64 data is allowed
+--A=-=	Only base64 data is allowed
+--A=--	Only base64 data is allowed
+--A-AA	Only base64 data is allowed
+--A-A=	Only base64 data is allowed
+--A-A-	Only base64 data is allowed
+--A-=A	Only base64 data is allowed
+--A-==	Only base64 data is allowed
+--A-=-	Only base64 data is allowed
+--A--A	Only base64 data is allowed
+--A--=	Only base64 data is allowed
+--A---	Only base64 data is allowed
+--=AAA	Only base64 data is allowed
+--=AA=	Only base64 data is allowed
+--=AA-	Only base64 data is allowed
+--=A=A	Only base64 data is allowed
+--=A==	Only base64 data is allowed
+--=A=-	Only base64 data is allowed
+--=A-A	Only base64 data is allowed
+--=A-=	Only base64 data is allowed
+--=A--	Only base64 data is allowed
+--==AA	Only base64 data is allowed
+--==A=	Only base64 data is allowed
+--==A-	Only base64 data is allowed
+--===A	Only base64 data is allowed
+--====	Only base64 data is allowed
+--===-	Only base64 data is allowed
+--==-A	Only base64 data is allowed
+--==-=	Only base64 data is allowed
+--==--	Only base64 data is allowed
+--=-AA	Only base64 data is allowed
+--=-A=	Only base64 data is allowed
+--=-A-	Only base64 data is allowed
+--=-=A	Only base64 data is allowed
+--=-==	Only base64 data is allowed
+--=-=-	Only base64 data is allowed
+--=--A	Only base64 data is allowed
+--=--=	Only base64 data is allowed
+--=---	Only base64 data is allowed
+---AAA	Only base64 data is allowed
+---AA=	Only base64 data is allowed
+---AA-	Only base64 data is allowed
+---A=A	Only base64 data is allowed
+---A==	Only base64 data is allowed
+---A=-	Only base64 data is allowed
+---A-A	Only base64 data is allowed
+---A-=	Only base64 data is allowed
+---A--	Only base64 data is allowed
+---=AA	Only base64 data is allowed
+---=A=	Only base64 data is allowed
+---=A-	Only base64 data is allowed
+---==A	Only base64 data is allowed
+---===	Only base64 data is allowed
+---==-	Only base64 data is allowed
+---=-A	Only base64 data is allowed
+---=-=	Only base64 data is allowed
+---=--	Only base64 data is allowed
+----AA	Only base64 data is allowed
+----A=	Only base64 data is allowed
+----A-	Only base64 data is allowed
+----=A	Only base64 data is allowed
+----==	Only base64 data is allowed
+----=-	Only base64 data is allowed
+-----A	Only base64 data is allowed
+-----=	Only base64 data is allowed
+------	Only base64 data is allowed

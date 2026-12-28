@@ -30,7 +30,7 @@ fn not_asked(msg: impl Into<String>) -> Answer {
 
 // ---------------------------------------------------------------- decoding
 
-fn decode(value: &J) -> Result<Value, NotAsked> {
+pub(crate) fn decode(value: &J) -> Result<Value, NotAsked> {
     if let J::Object(map) = value {
         if map.len() == 1 {
             let Some((k, v)) = map.iter().next() else {
@@ -167,7 +167,7 @@ fn decode_shape(value: &J) -> Result<Value, NotAsked> {
     Ok(Value::Shape(Rc::new(ShapeCell::new(data))))
 }
 
-fn decode_list(value: &J) -> Result<Vec<J>, NotAsked> {
+pub(crate) fn decode_list(value: &J) -> Result<Vec<J>, NotAsked> {
     if let J::Object(map) = value {
         if let Some(J::Array(items)) = map.get("$list").or_else(|| map.get("$tuple")) {
             return Ok(items.clone());
@@ -192,14 +192,14 @@ fn decode_num(value: &J) -> Result<Num, NotAsked> {
     }
 }
 
-fn decode_f64(value: &J) -> Result<f64, NotAsked> {
+pub(crate) fn decode_f64(value: &J) -> Result<f64, NotAsked> {
     match decode(value)? {
         Value::Int(i) => Ok(i as f64),
         Value::Float(f) => Ok(f),
         _ => Err(NotAsked(format!("not a number: {value}"))),
     }
 }
-fn decode_i64(value: &J) -> Result<i64, NotAsked> {
+pub(crate) fn decode_i64(value: &J) -> Result<i64, NotAsked> {
     match decode(value)? {
         Value::Int(i) => i64::try_from(i).map_err(|_error| NotAsked("integer out of range".into())),
         _ => Err(NotAsked(format!("not an integer: {value}"))),
@@ -211,7 +211,7 @@ fn decode_bool(value: &J) -> Result<bool, NotAsked> {
         _ => Err(NotAsked(format!("not a boolean: {value}"))),
     }
 }
-fn decode_str(value: &J) -> Result<String, NotAsked> {
+pub(crate) fn decode_str(value: &J) -> Result<String, NotAsked> {
     match decode(value)? {
         Value::Str(s) => Ok(s),
         _ => Err(NotAsked(format!("not a string: {value}"))),
@@ -254,7 +254,7 @@ fn decode_part_shape(value: &J) -> Result<PartShape, NotAsked> {
     }
 }
 
-fn decode_part(value: &J) -> Result<Part, NotAsked> {
+pub(crate) fn decode_part(value: &J) -> Result<Part, NotAsked> {
     let map = value.as_object().ok_or_else(|| NotAsked("bad part".into()))?;
     let fields = map.get("fields").and_then(J::as_object).ok_or_else(|| NotAsked("bad part fields".into()))?;
     let get = |k: &str| fields.get(k).cloned().ok_or_else(|| NotAsked(format!("missing part field {k}")));
@@ -295,7 +295,7 @@ fn decode_part(value: &J) -> Result<Part, NotAsked> {
     })
 }
 
-fn decode_when(value: &J) -> Result<When, NotAsked> {
+pub(crate) fn decode_when(value: &J) -> Result<When, NotAsked> {
     let items = decode_list(value)?;
     if items.len() == 2 {
         return Ok((decode_i64(&items[0])?, decode_i64(&items[1])?));
@@ -319,7 +319,7 @@ fn repr_f(f: f64) -> String {
     velody_logic::figures::fmt::repr_float(f)
 }
 
-fn enc_value(v: &Value) -> J {
+pub(crate) fn enc_value(v: &Value) -> J {
     match v {
         Value::None => json!({"$none": true}),
         Value::Bool(b) => json!({"$bool": b}),
@@ -412,7 +412,7 @@ fn enc_dict(pairs: Vec<(J, J)>) -> J {
     json!({"$dict": pairs})
 }
 
-fn enc_figure(fig: &Figure) -> J {
+pub(crate) fn enc_figure(fig: &Figure) -> J {
     json!({"$figure": {
         "names": enc_dict(fig.names.iter().map(|(k, v)| (enc_value(&Value::Str(k.clone())), enc_value(v))).collect()),
         "parts": json!({"$list": fig.parts.iter().map(enc_part).collect::<Vec<_>>() }),

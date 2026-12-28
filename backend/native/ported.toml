@@ -65,3 +65,33 @@ functions = ["read", "theme", "light"]
 from = "b37d3f1"
 file = "backend/stage/sing_along.py"
 functions = ["bare", "_letters", "_voices", "_mean", "Ground.__init__", "Ground.loud", "Ground.voiced", "Ground.before", "Ground.after", "Ground.on", "need", "question", "_with_rests", "_roomy", "read", "_part", "_turn", "_between", "_moment", "fit", "cues", "asked", "told"]
+
+[lookup]
+from = "b37d3f1"
+file = "backend/stage/lookup.py"
+functions = ["_adds_up", "_age", "_ahead", "_amounts", "_coin", "_count", "_credit", "_discreet", "_figures", "_full", "_gist", "_grounded", "_kakao_grid", "_km", "_kst", "_number", "_pages", "_passages", "_plain", "_plan", "_rate", "_said", "_shaped", "_speaks_of", "_still_meant", "_videos_in", "_year_named", "calculate", "lunar", "made_of", "named", "solid", "sources", "whereabouts"]
+
+[editions]
+from = "b37d3f1"
+file = "backend/stage/editions.py"
+functions = ["_alike", "_blockers", "_check", "_fields", "_gaps", "_inside", "_json", "_lacking", "_listed", "_one_of", "_rows", "_sha", "_strict", "_text", "_unpacked", "_window", "approve", "digest", "playable", "roles", "save"]
+
+[lesson]
+from = "b37d3f1"
+file = "backend/stage/lesson.py"
+functions = ["Lecture.__init__", "Lecture._question", "Script.__init__", "Script._check", "Script._work_out", "Script.agrees", "Script.branches", "Script.mistakes", "Script.told", "Script.without", "_words", "_worth", "author", "beside", "board_size", "cues", "keep", "kept", "line", "numbers", "opening", "place_of", "sides", "sums_wrong"]
+
+[navigation]
+from = "b37d3f1"
+file = "backend/navigation.py"
+functions = ["between", "_turn", "parse_route", "spoken_distance", "spoken_duration", "_by", "_order", "Guide.__init__", "Guide.update", "Guide._snap", "Guide._window", "Guide._closest", "Guide._point", "Guide._bearing", "Trip.other_way", "Navigator._in_car", "Navigator._drives", "Navigator.about", "Navigator.stop", "Navigator.phone_arrived"]
+
+[premium_scout]
+from = "b37d3f1"
+file = "backend/stage/premium_scout.py"
+functions = ["_findings", "_shots", "_parts", "_line", "_without", "_stated", "_differ", "_search", "_asks", "_candidate", "discover"]
+
+[agent_acts]
+from = "b37d3f1"
+file = "backend/agent_acts.py"
+functions = ["_clean", "_place", "_paper", "_account", "_words", "_tab", "_size", "_is", "_texts", "_files", "_read", "_taken", "question", "_asks"]

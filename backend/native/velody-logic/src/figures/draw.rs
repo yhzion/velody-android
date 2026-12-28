@@ -82,12 +82,13 @@ impl Paper {
     }
 
     /// `write`: at the first spot that is free.
-    pub fn write(&mut self, part: &Part, spots: &dyn Fn(f64, f64) -> Vec<Pt>, name: &str) -> Option<Pt> {
-        let PartShape::Label(label) = &part.shape else { return None };
+    pub fn write(&mut self, part: &Part, spots: &dyn Fn(f64, f64) -> Spots, name: &str) -> Result<Option<Pt>, Fault> {
+        let PartShape::Label(label) = &part.shape else { return Ok(None) };
         let text = label.text.clone();
         let w = width_of(&text, self.size);
         let h = self.size * 1.12;
         for at in spots(w, h) {
+            let at = at?;
             let r = (at.x - w / 2.0 - 4.0, at.y - h / 2.0 - 2.0, at.x + w / 2.0 + 4.0, at.y + h / 2.0 + 2.0);
             if self.free(r, part.first, part.last) {
                 self.taken.push((r, part.first, part.last));
@@ -98,12 +99,23 @@ impl Paper {
                 s.push_str(&format!(">{}</g>", words(&text, at, self.size, &part.color)));
                 self.texts.push(s);
                 self.comes(part);
-                return Some(at);
+                return Ok(Some(at));
             }
         }
         self.lost.push(part.clone());
-        None
+        Ok(None)
     }
+}
+
+/// Where a name may stand, the best place first. A fault counts when its place is reached, not before.
+type Spots = Vec<Result<Pt, Fault>>;
+
+fn free_of_fault(spots: Vec<Pt>) -> Spots {
+    spots.into_iter().map(Ok).collect()
+}
+
+fn along(a: Pt, b: Pt, w: f64, h: f64) -> Spots {
+    beside(a, b, w, h).map_or_else(|fault| vec![Err(fault)], free_of_fault)
 }
 
 /// HTML-escape as Python `html.escape` does (quotes included).
@@ -311,7 +323,7 @@ pub fn plane(parts: &[Part], labels: &[Part], room: Rect, size: f64, shrink: f64
             nth = *marks.get(o).unwrap_or(&-1) + 1;
             marks.insert(*o, nth);
             if let ShapeData::Corner { a, o: oo, b } = &drawn_data {
-                right = alike(angle(*a, *oo, *b).unwrap_or(0.0), 90.0);
+                right = alike(angle(*a, *oo, *b)?, 90.0);
             }
         }
         let points = outline(&drawn_data, nth, right, &at)?;
@@ -372,7 +384,7 @@ pub fn plane(parts: &[Part], labels: &[Part], room: Rect, size: f64, shrink: f64
         }
         for (when, frames) in &part.runs {
             let seen_paths: Vec<String> =
-                frames.iter().map(|f| path(&outline(&(*f.get()).clone(), nth, right, &at).unwrap_or_default(), 1)).collect();
+                frames.iter().map(|f| Ok(path(&outline(&(*f.get()).clone(), nth, right, &at)?, 1))).collect::<Result<_, Fault>>()?;
             let distinct: Vec<&String> = {
                 let mut v: Vec<&String> = Vec::new();
                 for s in &seen_paths {
@@ -382,11 +394,17 @@ pub fn plane(parts: &[Part], labels: &[Part], room: Rect, size: f64, shrink: f64
                 }
                 v
             };
-            let ok_runs = distinct.len() > 1
-                && (!right
-                    || frames.iter().all(|f| {
-                        if let ShapeData::Corner { a, o, b } = &*f.get() { alike(angle(*a, *o, *b).unwrap_or(0.0), 90.0) } else { true }
-                    }));
+            let mut ok_runs = distinct.len() > 1;
+            if ok_runs && right {
+                for f in frames {
+                    if let ShapeData::Corner { a, o, b } = &*f.get()
+                        && !alike(angle(*a, *o, *b)?, 90.0)
+                    {
+                        ok_runs = false;
+                        break;
+                    }
+                }
+            }
             if ok_runs {
                 paper.acts.push((
                     *when,
@@ -470,9 +488,9 @@ pub fn plane(parts: &[Part], labels: &[Part], room: Rect, size: f64, shrink: f64
     for &li in &indexed {
         let label = &labels[li];
         let strokes = paper.strokes.clone();
-        let spots = spots_for(label, parts, &places, strokes, &at, &outline, &mut marks);
+        let spots = spots_for(label, parts, &places, strokes, &at, &outline, &mut marks)?;
         let name_for = label_name_for(label, parts);
-        let written = paper.write(label, &spots, &name_for);
+        let written = paper.write(label, &spots, &name_for)?;
         if let Some(w) = written {
             follow(label, w, parts, &mut paper, &at, &outline);
         }
@@ -535,11 +553,11 @@ fn spots_for<'a>(
     at: &'a dyn Fn(Pt) -> Pt,
     outline: &'a dyn Fn(&ShapeData, i32, bool, &dyn Fn(Pt) -> Pt) -> Result<Vec<Pt>, Fault>,
     _marks: &'a mut HashMap<Pt, i32>,
-) -> Box<dyn Fn(f64, f64) -> Vec<Pt> + 'a> {
+) -> Result<Box<dyn Fn(f64, f64) -> Spots + 'a>, Fault> {
     let PartShape::Label(ll) = &label.shape else {
-        return Box::new(|_, _| Vec::new());
+        return Ok(Box::new(|_, _| Vec::new()));
     };
-    match &ll.target {
+    Ok(match &ll.target {
         LabelTarget::Point(p) => {
             let p2 = at(*p);
             let mut lines: Vec<Pt> = Vec::new();
@@ -559,15 +577,13 @@ fn spots_for<'a>(
                 let mut sum = Pt::zero();
                 for d in &lines {
                     if d.abs() > 1e-6 {
-                        if let Ok(dir) = direction(*d) {
-                            sum = sum.add(dir);
-                        }
+                        sum = sum.add(direction(*d)?);
                     }
                 }
                 sum.neg()
             };
             let first = if away.abs() > 0.05 { away.mul_f(1.0 / away.abs()) } else { Pt::new(0.0, -1.0) };
-            Box::new(move |w, h| around(p2, w, h, &[10.0, 15.0, 22.0, 32.0], first))
+            Box::new(move |w, h| free_of_fault(around(p2, w, h, &[10.0, 15.0, 22.0, 32.0], first)))
         }
         LabelTarget::Shape(t) => {
             let own_idx = parts.iter().position(|p| matches!(&p.shape, PartShape::Shape(s) if Rc::ptr_eq(s, t)));
@@ -582,26 +598,19 @@ fn spots_for<'a>(
                             })
                         });
                     if let Some(stage) = chosen {
-                        if let Ok(p) = outline(&stage, 0, false, at) {
-                            points = p;
-                        }
+                        points = outline(&stage, 0, false, at)?;
                     }
                 }
             }
             match &*t.get() {
                 ShapeData::Dot { .. } => {
                     let p0 = *points.first().unwrap_or(&Pt::zero());
-                    Box::new(move |w, h| around(p0, w, h, &[10.0, 15.0, 22.0, 32.0], Pt::new(0.0, -1.0)))
+                    Box::new(move |w, h| free_of_fault(around(p0, w, h, &[10.0, 15.0, 22.0, 32.0], Pt::new(0.0, -1.0))))
                 }
                 ShapeData::Corner { a, o, b } => {
                     let o2 = at(*o);
-                    let half = if angle(*a, *o, *b).unwrap_or(0.0) < 179.0 {
-                        direction(
-                            direction(at(*a).sub(o2))
-                                .unwrap_or(Pt::new(1.0, 0.0))
-                                .add(direction(at(*b).sub(o2)).unwrap_or(Pt::new(1.0, 0.0))),
-                        )
-                        .unwrap_or(Pt::new(0.0, -1.0))
+                    let half = if angle(*a, *o, *b)? < 179.0 {
+                        direction(direction(at(*a).sub(o2))?.add(direction(at(*b).sub(o2))?))?
                     } else {
                         Pt::new(0.0, -1.0)
                     };
@@ -612,7 +621,7 @@ fn spots_for<'a>(
                         for reach in (3..93).step_by(6) {
                             for side in [0.0f64, 0.25, -0.25, 0.5, -0.5] {
                                 let d = half.mul(rect(1.0, side));
-                                out.push(o2.add(d.mul_f(r + 5.0 + reach as f64 + d.x.abs() * w / 2.0 + d.y.abs() * h / 2.0)));
+                                out.push(Ok(o2.add(d.mul_f(r + 5.0 + reach as f64 + d.x.abs() * w / 2.0 + d.y.abs() * h / 2.0))));
                             }
                         }
                         out
@@ -620,7 +629,7 @@ fn spots_for<'a>(
                 }
                 ShapeData::Line { .. } | ShapeData::Arrow { .. } => {
                     let (p0, p1) = (points.first().copied().unwrap_or(Pt::zero()), points.get(1).copied().unwrap_or(Pt::zero()));
-                    Box::new(move |w, h| beside(p0, p1, w, h).unwrap_or_default())
+                    Box::new(move |w, h| along(p0, p1, w, h))
                 }
                 ShapeData::Arc { sector: false, .. } => {
                     let pts = points.clone();
@@ -628,7 +637,7 @@ fn spots_for<'a>(
                         let mut out = Vec::new();
                         for j in [30usize, 15, 45] {
                             if let (Some(x), Some(y)) = (pts.get(j), pts.get(j + 1)) {
-                                out.extend(beside(*x, *y, w, h).unwrap_or_default());
+                                out.extend(along(*x, *y, w, h));
                             }
                         }
                         out
@@ -638,7 +647,7 @@ fn spots_for<'a>(
                     let pts = points.clone();
                     let o2 = *pts.first().unwrap_or(&Pt::zero());
                     let d = if *turn < std::f64::consts::TAU - 0.01 {
-                        direction(pts.get(31).copied().unwrap_or(o2).sub(o2)).unwrap_or(Pt::new(0.0, -1.0))
+                        direction(pts.get(31).copied().unwrap_or(o2).sub(o2))?
                     } else {
                         Pt::new(0.0, -1.0)
                     };
@@ -653,7 +662,7 @@ fn spots_for<'a>(
                             }
                         }
                         out.extend(within(&inner, w, h));
-                        out
+                        free_of_fault(out)
                     })
                 }
                 _ => {
@@ -661,12 +670,12 @@ fn spots_for<'a>(
                     let others = others(label, &pts, parts, at, outline);
                     Box::new(move |w, h| {
                         let inner: Vec<Pt> = pts.get(..pts.len().saturating_sub(1)).map(|v| v.to_vec()).unwrap_or_default();
-                        own(within(&inner, w, h), &others)
+                        free_of_fault(own(within(&inner, w, h), &others))
                     })
                 }
             }
         }
-    }
+    })
 }
 
 fn follow(
@@ -852,7 +861,7 @@ pub fn boxes(parts: &[Part], labels: &[Part], room: Rect, size: f64, shrink: f64
                     if let PartShape::Shape(cell) = &part.shape {
                         if Rc::ptr_eq(cell, t) {
                             let ends2 = ends.clone();
-                            paper.write(label, &|w, h| beside(ends2[0], ends2[1], w, h).unwrap_or_default(), &part.name);
+                            paper.write(label, &|w, h| along(ends2[0], ends2[1], w, h), &part.name)?;
                         }
                     }
                 }
@@ -862,10 +871,10 @@ pub fn boxes(parts: &[Part], labels: &[Part], room: Rect, size: f64, shrink: f64
     Ok(paper)
 }
 
-pub fn row(part: &Part, marks: &[Part], labels: &[Part], room: Rect, size: f64) -> Paper {
+pub fn row(part: &Part, marks: &[Part], labels: &[Part], room: Rect, size: f64) -> Result<Paper, Fault> {
     let mut paper = Paper::new(room, size);
-    let PartShape::Shape(cell) = &part.shape else { return paper };
-    let ShapeData::Cells { texts } = &*cell.get() else { return paper };
+    let PartShape::Shape(cell) = &part.shape else { return Ok(paper) };
+    let ShapeData::Cells { texts } = &*cell.get() else { return Ok(paper) };
     let texts = texts.clone();
     let (x0, y0, x1, y1) = room;
     let side = ((x1 - x0 - 6.0) / texts.len() as f64).min(y1 - y0 - 2.0 * size * 1.5).min(96.0);
@@ -932,21 +941,21 @@ pub fn row(part: &Part, marks: &[Part], labels: &[Part], room: Rect, size: f64) 
                             &|w, h| {
                                 let mut out = Vec::new();
                                 if let (Some(a), Some(b)) = (f2.first().copied(), f2.get(1).copied()) {
-                                    out.extend(beside(a, b, w, h).unwrap_or_default());
+                                    out.extend(along(a, b, w, h));
                                 }
                                 if let (Some(a), Some(b)) = (f2.get(2).copied(), f2.get(3).copied()) {
-                                    out.extend(beside(a, b, w, h).unwrap_or_default());
+                                    out.extend(along(a, b, w, h));
                                 }
                                 out
                             },
                             &mark.name,
-                        );
+                        )?;
                     }
                 }
             }
         }
     }
-    paper
+    Ok(paper)
 }
 
 pub fn bars(bars_list: &[Part], labels: &[Part], room: Rect, size: f64) -> Result<Paper, Fault> {
@@ -1006,7 +1015,7 @@ pub fn bars(bars_list: &[Part], labels: &[Part], room: Rect, size: f64) -> Resul
                         let saved = paper.size;
                         paper.size = size.min((each - 4.0) / w1);
                         let spot = Pt::new(x, ground - h - size * 0.8);
-                        paper.write(label, &|_, _| vec![spot], &part.name);
+                        paper.write(label, &|_, _| vec![Ok(spot)], &part.name)?;
                         paper.size = saved;
                     }
                 }
@@ -1142,7 +1151,7 @@ fn scene_papers(parts: &[Part], w: i64, h: i64, size: f64) -> Result<Vec<Paper>,
                 let Some(cp_ref) = cell_part else { continue };
                 let cp = (*cp_ref).clone();
                 let marks: Vec<Part> = parts.iter().filter(|p| matches!(&p.shape, PartShape::Shape(s) if matches!(&*s.get(), ShapeData::CellMark { cells, .. } if Rc::ptr_eq(cells, match &cp.shape { PartShape::Shape(cs) => cs, _ => return false })))).cloned().collect();
-                row(&cp, &marks, &lbls.iter().map(|p| (*p).clone()).collect::<Vec<_>>(), area, size)
+                row(&cp, &marks, &lbls.iter().map(|p| (*p).clone()).collect::<Vec<_>>(), area, size)?
             }
             _ => {
                 let mut best: Option<Paper> = None;
