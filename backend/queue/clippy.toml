@@ -25,6 +25,8 @@ disallowed-methods = [
   { path = "std::thread::Builder::spawn", reason = "a detached named thread that died was unheard; use sys::thread_named", replacement = "sys::thread_named" },
   { path = "tokio::spawn", reason = "a task that nobody holds vanishes while it runs; use sys::task", replacement = "sys::task" },
   { path = "tokio::task::spawn_blocking", reason = "a blocking task dropped without awaiting dies unheard; use sys::blocking", replacement = "sys::blocking" },
+  { path = "tokio::task::spawn_local", reason = "a task on the loop thread that nobody holds fails unheard; use sys::local", replacement = "sys::local" },
+  { path = "tokio::task::LocalSet::spawn_local", reason = "a task on the loop thread that nobody holds fails unheard; use sys::local", replacement = "sys::local" },
   # An unbounded queue grew with every event that waited; bound it.
   { path = "std::sync::mpsc::channel", reason = "std mpsc::channel is unbounded; use std::sync::mpsc::sync_channel", replacement = "std::sync::mpsc::sync_channel" },
   { path = "tokio::sync::mpsc::unbounded_channel", reason = "an unbounded queue pinned memory without end; use tokio::sync::mpsc::channel", replacement = "tokio::sync::mpsc::channel" },

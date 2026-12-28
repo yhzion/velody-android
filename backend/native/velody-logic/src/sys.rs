@@ -28,6 +28,16 @@ where
     tokio::spawn(future)
 }
 
+/// A task on the loop thread, where the state lives; it need not be `Send`. Only inside a `LocalSet`.
+#[expect(clippy::disallowed_methods, reason = "the one loop-thread task start; the caller keeps an owner that hears the task end")]
+pub fn local<F>(future: F) -> tokio::task::JoinHandle<F::Output>
+where
+    F: Future + 'static,
+    F::Output: 'static,
+{
+    tokio::task::spawn_local(future)
+}
+
 #[expect(clippy::disallowed_methods, reason = "the one blocking-task start; callers await the JoinHandle")]
 pub fn blocking<F, T>(work: F) -> tokio::task::JoinHandle<T>
 where
@@ -49,4 +59,10 @@ pub fn thread_named(name: &'static str, work: impl FnOnce() + Send + 'static) ->
 #[expect(clippy::disallowed_methods, reason = "the time that a signature carries is the wall clock's; for waiting there is `Instant`")]
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs())
+}
+
+/// The wall clock as Python's `time.time()` tells it. It can be set back; for waiting there is a monotonic clock.
+#[expect(clippy::disallowed_methods, reason = "what Python stamps with time.time() is the wall clock's, fraction and all")]
+pub fn wall_secs() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |since| since.as_secs_f64())
 }

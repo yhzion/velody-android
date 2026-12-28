@@ -1842,6 +1842,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "velody-serve"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "getrandom 0.4.4",
+ "rustix",
+ "tokio",
+ "tokio-util",
+ "velody-logic",
+]
+
+[[package]]
 name = "velody-stage"
 version = "0.1.0"
 dependencies = [
