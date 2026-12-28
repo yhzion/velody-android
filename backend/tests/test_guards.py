@@ -463,6 +463,10 @@ class ProveTest(unittest.TestCase):
         ((proof, _),) = written.call_args.args[-1]
         self.assertEqual((proof.caught, proof.detail), (False, "not put back within the time limit"))
 
+    def test_no_command_of_the_proof_runs_beyond_its_end(self):
+        with patch.object(prove, "RUST_END", -1):
+            self.assertEqual(prove._run_rust([sys.executable, "-c", "import time; time.sleep(60)"], Path("/"), {}, 60), (None, "timeout"))
+
     def test_only_an_assertion_of_the_named_test_proves_a_moved_rule(self):
         ran = "Ran 1 test in 0.001s\n\n"
         for code, out, state in (

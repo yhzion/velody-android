@@ -107,7 +107,7 @@ def history_errors(history: list[dict], entries: list[dict]) -> list[str]:
             errors.append(f"{key}: missing title, failure kind, check family or invariant")
     errors.extend(f"missing historical ID: {key}" for key in sorted(RUST_HISTORY - kinds.keys()))
     linked = set()
-    recipes: list[tuple[str, frozenset[str], frozenset[tuple]]] = []
+    recipes: list[tuple[str, frozenset[str], Edits]] = []
     for entry in entries:
         key = entry.get("id")
         if key is None:
@@ -127,19 +127,18 @@ def history_errors(history: list[dict], entries: list[dict]) -> list[str]:
                 errors.extend(
                     f"{entry['at']}: {key} replant must name an existing file under backend/ outside tests/: {item['file']}" for item in items if not _backend_product_file(Path(item["file"]))
                 )
-                edits = _edits(items)
-                if not edits:
+                if not items:
                     continue
-                places = {edit[:3] for edit in edits}
-                for other, other_guards, other_edits in recipes:
+                edits = _edits(items)
+                for other, other_guards, seen in recipes:
                     if key == other:
                         continue  # already reported as a duplicate ID
-                    if edits == other_edits:
+                    if edits.changes == seen.changes or (edits.result and edits.result == seen.result):
                         errors.append(f"{key} and {other} have the same normalized replant")
-                    elif guards & other_guards and (edits < other_edits or other_edits < edits):
-                        larger, smaller = (key, other) if edits > other_edits else (other, key)
+                    elif guards & other_guards and (edits.changes < seen.changes or seen.changes < edits.changes):
+                        larger, smaller = (key, other) if edits.changes > seen.changes else (other, key)
                         errors.append(f"{larger} contains the complete replant of {smaller} with the same guard")
-                    elif guards & other_guards and places == {edit[:3] for edit in other_edits}:
+                    elif guards & other_guards and (edits.places == seen.places or edits.quoted == seen.quoted):
                         errors.append(f"{key} and {other} change the same place under the same guard")
                 recipes.append((key, guards, edits))
         elif is_rust(entry) and not re.fullmatch(r"rust-later-[a-z0-9-]+", key):
@@ -313,10 +312,19 @@ def _spans(text: str, rust: bool = True) -> list[tuple[int, str]]:
     return found
 
 
-def _edits(items: list[dict]) -> frozenset[tuple]:
-    """What the replants change, as (file, place, words out, words in): however much of what stays the same is quoted around it."""
+@dataclass(frozen=True)
+class Edits:
+    changes: frozenset[tuple]  # (file, place, words out, words in): however much of what stays the same is quoted around it
+    places: frozenset[tuple]  # (file, place, words out)
+    quoted: frozenset[tuple]  # (file, the old text as it is written down)
+    result: frozenset[tuple]  # (file, digest of all its words afterwards): the same fault in one piece or in several
+
+
+def _edits(items: list[dict]) -> Edits:
     files: dict[str, tuple[str, list[int], list[str]]] = {}
-    edits = set()
+    edits: set[tuple] = set()
+    quoted: set[tuple] = set()
+    parts: dict[str, list[tuple[int, int, list[str]]]] = {}
     for item in items:
         file = item["file"]
         rust = file.endswith(".rs")
@@ -327,11 +335,13 @@ def _edits(items: list[dict]) -> frozenset[tuple]:
             spans = _spans(text, rust)
             files[file] = text, [at for at, _ in spans], [word for _, word in spans]
         text, starts, words = files[file]
+        quoted.add((file, tuple(gone)))
         if text.count(item["old"]) != 1:  # `stale` tells of it
             edits.add((file, -1, tuple(gone), tuple(come)))
             continue
         at = text.index(item["old"])
         first, last = bisect_left(starts, at), bisect_left(starts, at + len(item["old"]))
+        parts.setdefault(file, []).append((first, last, come))
         after = words[:first] + come + words[last:]
         while first < min(len(words), len(after)) and words[first] == after[first]:
             first += 1
@@ -339,7 +349,13 @@ def _edits(items: list[dict]) -> frozenset[tuple]:
         while same < min(len(words), len(after)) - first and words[-1 - same] == after[-1 - same]:
             same += 1
         edits.add((file, first, tuple(words[first : len(words) - same]), tuple(after[first : len(after) - same])))
-    return frozenset(edits)
+    results = set()
+    for file, spliced in parts.items():
+        words = list(files[file][2])
+        for first, last, come in sorted(spliced, key=lambda part: part[:2], reverse=True):
+            words[first:last] = come
+        results.add((file, hash(tuple(words))))
+    return Edits(frozenset(edits), frozenset(edit[:3] for edit in edits), frozenset(quoted), frozenset(results))
 
 
 @dataclass(frozen=True)

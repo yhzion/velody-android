@@ -70,6 +70,13 @@ class RustLedgerTest(unittest.TestCase):
         self.assertEqual(ledger.history_errors(self.history, entries), [f"{self.TWO} and {self.ONE} have the same normalized replant"])
         self.assertEqual(ledger.history_errors(self.history, [entries[0], self.entry(self.TWO, [self.SECOND_CARGO], [{**wider, "new": "save(value, kind)?;\nclose();"}])]), [])
 
+    def test_one_fault_in_two_pieces_and_in_one_is_the_same(self):
+        self.write_file(self.FILE, "open()?;\nsave(value, kind)?;\nclose()?;\n")
+        pieces = [self.EDIT, {"file": self.FILE, "old": "close()?;", "new": "close();"}]
+        whole = {"file": self.FILE, "old": "save(value, kind)?;\nclose()?;", "new": "save(value, kind);\nclose();"}
+        entries = [self.entry(self.ONE, [self.CARGO], pieces), self.entry(self.TWO, [self.SECOND_CARGO], [whole])]
+        self.assertEqual(ledger.history_errors(self.history, entries), [f"{self.TWO} and {self.ONE} have the same normalized replant"])
+
     def test_the_half_in_python_keeps_the_same_rules(self):
         self.write_file("backend/rules.py", "def lint(schema):\n    return walk(schema)\n")
         self.write_file("backend/tests/test_rules.py", "WANTED = 1\n")
@@ -84,6 +91,7 @@ class RustLedgerTest(unittest.TestCase):
         self.assertIn("outside tests/", said)
 
     def test_a_remark_or_another_word_at_the_same_place_is_no_second_fault(self):
+        self.write_file(self.FILE, "open()?;\nsave(value, kind)?;\nclose()?;\n")
         one = self.entry(self.ONE, [self.CARGO], [self.EDIT])
         remark = {**self.EDIT, "new": "save(value, kind); // unchecked"}
         self.assertEqual(ledger.history_errors(self.history, [one, self.entry(self.TWO, [self.SECOND_CARGO], [remark])]), [f"{self.TWO} and {self.ONE} have the same normalized replant"])

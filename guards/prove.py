@@ -158,7 +158,8 @@ RUST_TIMEOUT = int(os.environ.get("VELODY_RUST_TIMEOUT_S", "300"))
 RUST_TEST_TIMEOUT = int(os.environ.get("VELODY_RUST_TEST_TIMEOUT_S", "120"))
 RUST_WARM_TIMEOUT = int(os.environ.get("VELODY_RUST_WARM_TIMEOUT_S", "1500"))
 RUST_RUN_LIMIT = 40 * 60  # below the limit of its job in ci.yml
-RUST_LAST_START = 32 * 60  # after this nothing more is put back, so that the report with what is missing is still written
+RUST_LAST_START = 32 * 60  # after this nothing more is put back, and no command runs beyond the end:
+RUST_END = 38 * 60  # the report that names what is missing has to be written
 RUST_AT_ONCE = max(1, min(4, AT_ONCE))
 RUST_OUTPUT = 16 * 1024 * 1024
 
@@ -256,8 +257,11 @@ def _cargo(tool: str, crate: str, *args: str) -> list[str]:
     return ["cargo", tool, "--locked", "--offline", "-p", crate, *args]
 
 
+RUST_BEGAN = time.monotonic()  # the proof has a process of its own
+
+
 def _run_rust(argv: list[str], cwd: Path, env: dict[str, str], timeout: int) -> tuple[int | None, str]:
-    deadline = time.monotonic() + timeout
+    deadline = min(time.monotonic() + timeout, RUST_BEGAN + RUST_END)
     out, err = bytearray(), bytearray()
     try:
         child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
