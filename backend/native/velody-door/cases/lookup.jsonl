@@ -124,3 +124,10 @@
 {"call":"lookup._site","args":[{"$str":"https://한글.example/길"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"한글.example"}}
 {"call":"lookup._site","args":[{"$str":"https://[::1]:80/"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"[::1]:80"}}
 {"call":"lookup._site","args":[{"$str":"https://[half/"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"ValueError"}}
+{"call":"lookup.calculate","args":[{"$str":"clock('America/New_York')+hours(3)"},{"$dict":[]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"2026-10-03 (토) 04:05"}}
+{"call":"lookup.calculate","args":[{"$str":"clock('America/New_York')-days(1)"},{"$dict":[]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"2026-10-02 (금) 01:05"}}
+{"call":"lookup.calculate","args":[{"$str":"clock('Asia/Tokyo')-hours(30)"},{"$dict":[]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"2026-10-02 (금) 08:05"}}
+{"call":"lookup.calculate","args":[{"$str":"months(now, 1)"},{"$dict":[]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"2026-11-03 (화)"}}
+{"call":"lookup.calculate","args":[{"$str":"months(clock('America/New_York'), -2)"},{"$dict":[]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"2026-08-03 (월)"}}
+{"call":"lookup.calculate","args":[{"$str":"age(now)"},{"$dict":[]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"0"}}
+{"call":"lookup.calculate","args":[{"$str":"age(clock('Pacific/Kiritimati')-days(9000))"},{"$dict":[]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"24"}}

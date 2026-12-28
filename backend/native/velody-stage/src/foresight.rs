@@ -404,7 +404,7 @@ impl Store {
             .collect();
         let all = json!({"worlds": worlds, "wishes": wishes, "asked": self.rules.asked, "kept": kept});
         // No room on the disk: he still gets his answer.
-        if let Err(why) = sys::replace_file(&self.path, 0o666, num::json_dumps(&all, false, false, false).as_bytes()) {
+        if let Err(why) = sys::replace_file_unsynced(&self.path, 0o666, num::json_dumps(&all, false, false, false).as_bytes()) {
             sys::report(format_args!("foresight: not saved: {why}"));
         }
     }

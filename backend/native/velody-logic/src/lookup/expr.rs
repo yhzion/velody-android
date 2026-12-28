@@ -755,6 +755,8 @@ impl Evaluator<'_> {
             }
             ("months", [Q::Day(d), n]) => Q::Day(months(*d, n.integer()?)?),
             ("age", [Q::Day(d)]) => Q::Int(i128::from(age(*d, self.now.date()))),
+            ("months", [Q::Moment(at), n]) => Q::Day(months(at.date(), n.integer()?)?),
+            ("age", [Q::Moment(at)]) => Q::Int(i128::from(age(at.date(), self.now.date()))),
             ("days", [a]) => duration(*a, DAY)?,
             ("hours", [a]) => duration(*a, HOUR)?,
             _ => return Err(Error::Type),
@@ -828,7 +830,12 @@ fn binary(op: Op, a: Quantity, mut b: Quantity) -> Result<Quantity> {
         (Q::Day(a), Q::Span(b)) if matches!(op, Op::Add | Op::Sub) => return Ok(Q::Day(a.add_days(adjusted(b.div_euclid(DAY))?)?)),
         (Q::Span(a), Q::Day(b)) if op == Op::Add => return Ok(Q::Day(b.add_days(a.div_euclid(DAY))?)),
         (Q::Moment(a), Q::Span(b)) if matches!(op, Op::Add | Op::Sub) => {
-            return Ok(Q::Moment(DateTime::from_timestamp_in(timestamp(a)? + adjusted(b)? as f64 / 1e6, &zone("Asia/Seoul")?)?));
+            let moved = timestamp(a)? + adjusted(b)? as f64 / 1e6;
+            // a clock elsewhere goes on showing the time there
+            return Ok(Q::Moment(match a.offset() {
+                Some(there) => DateTime::from_timestamp_offset(moved, there)?,
+                None => DateTime::from_timestamp_in(moved, &zone("Asia/Seoul")?)?,
+            }));
         }
         (Q::Moment(_), Q::Moment(_) | Q::Day(_)) | (Q::Day(_), Q::Moment(_)) if ordering || op == Op::Sub => {
             let moment = |v| match v {

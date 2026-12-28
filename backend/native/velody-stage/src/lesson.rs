@@ -347,7 +347,7 @@ fn kept_folder(stage: &Rc<RefCell<Stage>>) -> PathBuf {
 fn put_away(folder: &Path, key: &str, put: &Kept) -> io::Result<()> {
     fs::create_dir_all(folder)?;
     let text = num::json_dumps(&serde_json::to_value(put)?, false, false, false);
-    sys::replace_file(&folder.join(format!("{key}.json")), 0o666, text.as_bytes())?;
+    sys::replace_file_unsynced(&folder.join(format!("{key}.json")), 0o666, text.as_bytes())?;
     let mut names = Vec::new();
     for entry in fs::read_dir(folder)? {
         let name = entry?.file_name();
