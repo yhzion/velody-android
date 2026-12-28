@@ -85,6 +85,21 @@ impl Route {
         }
         Self { line, seconds, steps, along, length }
     }
+    /// (latitude, longitude) of the places the way goes through.
+    pub fn line(&self) -> &[Point] {
+        &self.line
+    }
+    pub fn steps(&self) -> &[Step] {
+        &self.steps
+    }
+    /// How long the router takes it to be.
+    pub fn seconds(&self) -> f64 {
+        self.seconds
+    }
+    /// In metres.
+    pub fn length(&self) -> f64 {
+        self.length
+    }
     fn end(&self) -> Result<Point, Error> {
         self.line.last().copied().ok_or(Error::Index)
     }
@@ -490,13 +505,14 @@ pub fn order(step: &Step) -> String {
 
 #[derive(Serialize)]
 pub struct Fix {
-    at: At,
-    say: Option<String>,
-    arrived: bool,
-    off: bool,
+    /// Where he is, for the map.
+    pub at: At,
+    pub say: Option<String>,
+    pub arrived: bool,
+    pub off: bool,
 }
 #[derive(Serialize)]
-struct At {
+pub struct At {
     lat: f64,
     lon: f64,
     heading: f64,
@@ -631,6 +647,10 @@ impl Guide {
         Ok(fix)
     }
 
+    pub fn route(&self) -> &Route {
+        &self.route
+    }
+
     pub fn snap(&self, here: Point, stray: f64) -> Result<(f64, f64, isize), Error> {
         let (first, last) = self.window(self.along - 50., self.along + 600.);
         let best = self.closest(here, first..last)?;
@@ -738,6 +758,23 @@ pub struct Trip {
     pub choice: Option<bool>,
 }
 impl Trip {
+    /// What the mind knows of the way, so that "얼마나 남았어?" is answered at once.
+    pub fn about(&self) -> Result<String, Error> {
+        let Guide { route, along, .. } = &self.guide;
+        let left = (route.length - along).max(0.);
+        let name = self.goal.name.as_deref().ok_or(Error::Key)?;
+        let mode = if self.walk { "on foot" } else { "by car" };
+        let mut words = format!(
+            "to {name} {mode}, {} and about {} left (traffic not counted)",
+            spoken_distance(left)?,
+            spoken_duration(route.remaining_seconds(left))?
+        );
+        if let Some(step) = route.steps.iter().find(|s| s.at > *along).filter(|s| s.icon != "arrive") {
+            words.push_str(&format!(". Next: {} in {}", step.label, spoken_distance(step.at - along)?));
+        }
+        Ok(words)
+    }
+
     pub fn other_way(&mut self, speed: Option<f64>, car: bool) -> bool {
         let had_car = self.had_car.unwrap_or_default() | car;
         let top = self.top.unwrap_or_default().max(speed.unwrap_or_default());
@@ -775,6 +812,13 @@ pub struct Phone {
     pub in_car: bool,
 }
 
+/// Whether he goes by car, as far as can be told before a way is found: the phone is in one, it was fast a moment ago
+/// (`speed`: when, and how fast), or the place is not near.
+pub fn drives(in_car: bool, speed: Option<(f64, f64)>, here: Point, goal: Point, now: f64) -> bool {
+    let fast = speed.is_some_and(|(when, speed)| now - when < 30. && speed >= DRIVES_MS);
+    in_car || fast || between(here, goal) > 1200.
+}
+
 #[derive(Deserialize)]
 pub struct Navigator {
     pub trips: BTreeMap<String, Trip>,
@@ -788,26 +832,10 @@ impl Navigator {
         phone.in_car || self.cars.contains(&phone.device)
     }
     pub fn drives(&self, phone: &Phone, here: Point, goal: Point, now: f64) -> bool {
-        let fast = self.speeds.get(&phone.device).is_some_and(|(when, speed)| now - when < 30. && *speed >= DRIVES_MS);
-        self.in_car(phone) || fast || between(here, goal) > 1200.
+        drives(self.in_car(phone), self.speeds.get(&phone.device).copied(), here, goal, now)
     }
     pub fn about(&self, device: &str) -> Result<String, Error> {
-        let Some(trip) = self.trips.get(device) else {
-            return Ok(String::new());
-        };
-        let Guide { route, along, .. } = &trip.guide;
-        let left = (route.length - along).max(0.);
-        let name = trip.goal.name.as_deref().ok_or(Error::Key)?;
-        let mode = if trip.walk { "on foot" } else { "by car" };
-        let mut words = format!(
-            "to {name} {mode}, {} and about {} left (traffic not counted)",
-            spoken_distance(left)?,
-            spoken_duration(route.remaining_seconds(left))?
-        );
-        if let Some(step) = route.steps.iter().find(|s| s.at > *along).filter(|s| s.icon != "arrive") {
-            words.push_str(&format!(". Next: {} in {}", step.label, spoken_distance(step.at - along)?));
-        }
-        Ok(words)
+        self.trips.get(device).map_or_else(|| Ok(String::new()), Trip::about)
     }
     pub fn stop<T>(&mut self, pending: &mut BTreeMap<String, T>, device: &str) -> Stop {
         let looked_for = pending.remove(device).is_some();

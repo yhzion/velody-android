@@ -94,16 +94,24 @@ pub fn likely(patterns: &Patterns, words: &str) -> Result<bool, ReError> {
     Ok(patterns.people.search(words)?.is_some() && patterns.speak.search(words)?.is_some() && patterns.write.search(words)?.is_none())
 }
 
-/// The lines of one section of the skill, as a model reads them: without what was checked, and without the numbers of its sources.
+/// What a model reads of the skill: without what was checked, and without the numbers of its sources.
+pub fn skill() -> &'static str {
+    static READ: LazyLock<String> = LazyLock::new(|| {
+        let marks = regex::Regex::new(r" \[[0-9,]+\]$").ok();
+        let skill = SKILL.split_once("\n## Checked").map_or(SKILL, |(head, _)| head);
+        let without = |line| marks.as_ref().map_or(Cow::Borrowed(line), |marks| marks.replace(line, ""));
+        skill.split('\n').map(without).collect::<Vec<_>>().join("\n")
+    });
+    &READ
+}
+
+/// The lines of one section of the skill.
 pub fn part(title: &str) -> Vec<String> {
-    static MARKS: LazyLock<Option<regex::Regex>> = LazyLock::new(|| regex::Regex::new(r" \[[0-9,]+\]$").ok());
-    let skill = SKILL.split_once("\n## Checked").map_or(SKILL, |(head, _)| head);
-    let mut lines = skill.split('\n').skip_while(|line| line.strip_prefix("## ") != Some(title));
+    let mut lines = skill().split('\n').skip_while(|line| line.strip_prefix("## ") != Some(title));
     lines.next();
     lines
         .take_while(|line| !line.starts_with("## "))
-        .map(|line| MARKS.as_ref().map_or(Cow::Borrowed(line), |marks| marks.replace(line, "")))
-        .map(|line| text::strip(&line).to_owned())
+        .map(|line| text::strip(line).to_owned())
         .filter(|line| !line.is_empty())
         .map(|line| line.strip_prefix("- ").map(str::to_owned).unwrap_or(line))
         .collect()

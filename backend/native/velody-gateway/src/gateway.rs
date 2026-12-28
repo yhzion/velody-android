@@ -9,7 +9,9 @@ use velody_logic::access::Network;
 use velody_logic::{actions, handover, phrases, side_talk, speech, support};
 use velody_out::model_choice::Models;
 use velody_out::net::SecretString;
+use velody_out::places::Places;
 use velody_out::roles::Roles;
+use velody_out::web::Lookups;
 use velody_serve::{Cancel, Chance, Clock, Ids};
 
 use crate::agent_jobs::Jobs;
@@ -25,13 +27,19 @@ pub struct Core {
     pub ids: Ids,
     pub chance: Chance,
     pub deps: Deps,
-    /// `roles.py`: the model of each part of her work.
-    pub roles: Roles,
     /// The patterns of `phrases.py`.
     pub phrases: phrases::Patterns,
     pub patterns: Patterns,
     /// `agent_jobs._jobs`: his agent's jobs.
     pub jobs: RefCell<Jobs>,
+    /// `model_choice.py`: the models of the gateway, the boss's choice of them and what has been learnt since the start.
+    pub models: Arc<Models>,
+    /// `roles.py`: the model of each part of her work.
+    pub roles: Roles,
+    /// Places and the weather there (`weather.py`, `navigation.py`).
+    pub places: Places,
+    /// The web, with what `stage/lookup.py` keeps of it for a while.
+    pub lookups: Lookups,
     /// `_learning`: work that goes on when the phone hangs up.
     pub learning: Tasks,
 }
@@ -48,9 +56,12 @@ impl Core {
     /// When a pattern of the phrases cannot be read.
     pub fn new(config: Config, clock: Clock, ids: Ids, chance: Chance, deps: Deps) -> Result<Rc<Self>, String> {
         let models = Arc::new(Models::new(&config.models_url, config.models_file.clone()));
-        let roles = Roles::new(models, config.backend.join("model_roles.json"));
+        let roles = Roles::new(Arc::clone(&models), config.backend.join("model_roles.json"));
         Ok(Rc::new(Self {
+            models,
             roles,
+            places: Places::default(),
+            lookups: Lookups::default(),
             config,
             clock,
             ids,

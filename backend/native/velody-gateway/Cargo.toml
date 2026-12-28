@@ -25,7 +25,7 @@ velody-serve = { path = "../velody-serve" }
 velody-store = { path = "../velody-store" }
 
 [dev-dependencies]
-tokio = { version = "=1.55.0", default-features = false, features = ["macros"] }
+tokio = { version = "=1.55.0", default-features = false, features = ["io-util", "macros", "test-util"] }
 
 [lints]
 workspace = true

@@ -25,9 +25,9 @@ pub type Overhear = Rc<dyn Fn(Vec<u8>, String) -> Later<Result<String, Stop>>>;
 /// Text in her voice (`tts_synthesize`).
 pub type Synthesize = Rc<dyn Fn(String) -> Later<Result<Rc<[f32]>, Stop>>>;
 /// Whether words, after those turns and with music or without, are for Velody (`side_talk.ask_ear`).
-pub type ForHer = Rc<dyn Fn(String, Vec<(Role, String)>, bool) -> Later<Result<bool, Stop>>>;
+pub type ForHer = Rc<dyn Fn(Rc<Core>, String, Vec<(Role, String)>, bool) -> Later<Result<bool, Stop>>>;
 /// Whether he sings along where she has asked him to (`side_talk.ask_singing`).
-pub type Singing = Rc<dyn Fn(String, Sing) -> Later<Result<bool, Stop>>>;
+pub type Singing = Rc<dyn Fn(Rc<Core>, String, Sing) -> Later<Result<bool, Stop>>>;
 /// What was said before that may answer a question, at most so many (`recall.py`).
 pub type Recall = Rc<dyn Fn(String, usize) -> Later<Vec<Map<String, Value>>>>;
 /// Conversation support for a phone that has said who it is.

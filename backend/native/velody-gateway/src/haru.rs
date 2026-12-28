@@ -115,8 +115,9 @@ pub async fn distill(_phone: &PhoneRef) -> Result<(), Stop> {
 }
 
 /// What she is saying may be no answer to him after all: the rest of it waits until that is known.
-pub fn withhold_haru(_phone: &PhoneRef) {
-    not_yet("G2", "withhold_haru")
+pub fn withhold_haru(phone: &PhoneRef) {
+    // without Haru nothing of hers waits: she is only not invited any more
+    phone.borrow_mut().invited_at = f64::NEG_INFINITY;
 }
 
 /// What Haru has said goes into the transcript.

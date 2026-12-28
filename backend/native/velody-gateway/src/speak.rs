@@ -70,6 +70,15 @@ pub async fn ack(_phone: &PhoneRef, _text: &str) -> Result<(), Stop> {
     not_yet("G3", "ack")
 }
 
+/// One frame of her voice in a speech, at the pace it is played; no sound of the room cuts it. False once she has been
+/// stopped.
+///
+/// # Errors
+/// What sending raises.
+pub async fn play_frame(_phone: &PhoneRef, _audio: &[f32]) -> Result<bool, Stop> {
+    not_yet("G3", "play_frame")
+}
+
 /// Makes her say `speech` exactly, then keeps the conversation going; false when the phone went away before all of it
 /// was said.
 ///

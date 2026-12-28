@@ -19,6 +19,12 @@ impl StageLink {
         not_yet("G19", "StageLink.__init__")
     }
 
+    /// Whether the stage holds the line now.
+    #[must_use]
+    pub fn connected(&self) -> bool {
+        not_yet("G19", "connected")
+    }
+
     /// Begins to hold the line.
     pub fn start(&self) {
         not_yet("G19", "start")
