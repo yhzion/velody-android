@@ -1,7 +1,8 @@
 //! Resampling: `Resample.c` fixed-point passes, plus the NEAREST path
 //! through `ImagingScaleAffine` (`Geometry.c`).
 
-use super::{Picture, PilError, Result, need};
+use super::{Picture, PilError, Result};
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ResampleFilter {
@@ -123,13 +124,20 @@ fn sinc(x: f64) -> f64 {
     }
 }
 
-const PRECISION_BITS: i64 = 22;
+const PRECISION_BITS: u32 = 22;
 
 /// One output position's normalized coefficients: start index, count, and
-/// the full `ksize` coefficient array (only the first `count` are used).
-pub(crate) struct Coeffs {
-    pub bounds: Vec<(usize, usize)>,
-    pub kk: Vec<Vec<i32>>,
+/// `ksize` coefficients in `kk` (only the first `count` are used).
+struct Coeffs {
+    bounds: Vec<(usize, usize)>,
+    ksize: usize,
+    kk: Vec<i32>,
+}
+
+impl Coeffs {
+    fn weights(&self, at: usize, count: usize) -> &[i32] {
+        &self.kk[at * self.ksize..][..count]
+    }
 }
 
 fn precompute(in_size: usize, in0: f32, in1: f32, out_size: usize, filter: ResampleFilter) -> Result<Coeffs> {
@@ -142,7 +150,8 @@ fn precompute(in_size: usize, in0: f32, in1: f32, out_size: usize, filter: Resam
     let ksize = support.ceil() as usize * 2 + 1;
     let inv_filterscale = 1.0 / filterscale;
     let mut bounds = Vec::with_capacity(out_size);
-    let mut kk = Vec::with_capacity(out_size);
+    let mut kk = Vec::with_capacity(out_size * ksize);
+    let mut weights = Vec::with_capacity(ksize);
     for xx in 0..out_size {
         let center = in0 as f64 + (xx as f64 + 0.5) * scale;
         let mut xmin = (center - support + 0.5) as i32;
@@ -154,7 +163,7 @@ fn precompute(in_size: usize, in0: f32, in1: f32, out_size: usize, filter: Resam
             xmax = in_size as i32;
         }
         let count = xmax.checked_sub(xmin).ok_or(PilError::BadValue)?;
-        let mut weights = Vec::with_capacity(ksize);
+        weights.clear();
         let mut ww = 0.0;
         for x in 0..count {
             let w = filter.filter((x as f64 + xmin as f64 - center + 0.5) * inv_filterscale);
@@ -167,40 +176,17 @@ fn precompute(in_size: usize, in0: f32, in1: f32, out_size: usize, filter: Resam
             }
         }
         weights.resize(ksize, 0.0);
-        let norm: Vec<i32> =
-            weights
-                .iter()
-                .map(|w| {
-                    if *w < 0.0 {
-                        (-0.5 + w * (1 << PRECISION_BITS) as f64) as i32
-                    } else {
-                        (0.5 + w * (1 << PRECISION_BITS) as f64) as i32
-                    }
-                })
-                .collect();
+        kk.extend(weights.iter().map(|w| {
+            let half = if *w < 0.0 { -0.5 } else { 0.5 };
+            (half + w * f64::from(1 << PRECISION_BITS)) as i32
+        }));
         bounds.push((xmin as usize, count as usize));
-        kk.push(norm);
     }
-    Ok(Coeffs { bounds, kk })
+    Ok(Coeffs { bounds, ksize, kk })
 }
 
-fn clip8(ss: i64) -> u8 {
-    ss.wrapping_shr(PRECISION_BITS as u32).clamp(0, 255) as u8
-}
-
-fn accumulate(pixels: &[u8], coeffs: &[i32]) -> u8 {
-    let mut ss: i64 = 1 << (PRECISION_BITS - 1);
-    for (p, k) in pixels.iter().zip(coeffs.iter()) {
-        ss = ss.wrapping_add((*p as i64).wrapping_mul(*k as i64));
-    }
-    clip8(ss)
-}
-
-fn channel_row(src: &Picture, y: usize, c: usize) -> Vec<u8> {
-    let start = need(y.checked_mul(src.stride()), PilError::BadSize).unwrap_or(0);
-    let row = src.data.get(start..start.checked_add(src.stride()).unwrap_or(0));
-    let Some(row) = row else { return Vec::new() };
-    row.chunks_exact(src.mode.bands()).filter_map(|chunk| chunk.get(c).copied()).collect()
+fn clip8(ss: i32) -> u8 {
+    (ss >> PRECISION_BITS).clamp(0, 255) as u8
 }
 
 fn thread_count(out_h: usize) -> usize {
@@ -208,148 +194,80 @@ fn thread_count(out_h: usize) -> usize {
     avail.min(out_h.max(1))
 }
 
-fn horizontal_rows(
-    src: &Picture,
-    offset: usize,
-    yy_start: usize,
-    yy_end: usize,
-    out_seg: &mut [u8],
-    coeffs: &Coeffs,
-    row_len: usize,
-) -> Result<()> {
-    let bands = src.mode.bands();
-    for yy in yy_start..yy_end {
-        let src_y = offset.checked_add(yy).ok_or(PilError::BadSize)?;
-        let rows: Vec<Vec<u8>> = (0..bands).map(|c| channel_row(src, src_y, c)).collect();
-        let local = yy.checked_sub(yy_start).ok_or(PilError::BadSize)?;
-        let start = local.checked_mul(row_len).ok_or(PilError::BadSize)?;
-        let Some(out_row) = out_seg.get_mut(start..start.checked_add(row_len).ok_or(PilError::BadSize)?) else {
-            return Err(PilError::BadSize);
-        };
-        for (xx, chunk) in out_row.chunks_exact_mut(bands).enumerate() {
-            let Some(&(xmin, count)) = coeffs.bounds.get(xx) else { return Err(PilError::BadSize) };
-            let Some(ks) = coeffs.kk.get(xx) else { return Err(PilError::BadSize) };
-            let Some(k_slice) = ks.get(..count) else { return Err(PilError::BadSize) };
-            for c in 0..bands {
-                let Some(row) = rows.get(c) else { return Err(PilError::BadSize) };
-                let Some(window) = row.get(xmin..xmin.checked_add(count).ok_or(PilError::BadSize)?) else {
-                    return Err(PilError::BadSize);
-                };
-                if let Some(slot) = chunk.get_mut(c) {
-                    *slot = accumulate(window, k_slice);
-                }
+/// Fills the rows of `out`, `row_len` bytes each, on as many threads as there are.
+fn in_rows(out: &mut [u8], row_len: usize, rows: usize, row: impl Fn(usize, &mut [u8]) + Sync) -> Result<()> {
+    if row_len == 0 || rows == 0 {
+        return Ok(());
+    }
+    let fill = |first: usize, part: &mut [u8]| {
+        for (at, out) in part.chunks_exact_mut(row_len).enumerate() {
+            row(first + at, out);
+        }
+    };
+    let threads = thread_count(rows);
+    // A thread costs more than a small picture.
+    if threads <= 1 || out.len() < 1 << 18 {
+        fill(0, out);
+        return Ok(());
+    }
+    let per = rows.div_ceil(threads);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> =
+            out.chunks_mut(row_len * per).enumerate().map(|(nth, part)| scope.spawn(move || fill(nth * per, part))).collect();
+        workers.into_iter().try_for_each(|worker| worker.join().map_err(|_error| PilError::BadSize))
+    })
+}
+
+/// One row resampled across, for pictures of `B` bands.
+fn across<const B: usize>(from: &[u8], to: &mut [u8], coeffs: &Coeffs) {
+    let pixels = from.as_chunks::<B>().0;
+    for (xx, (out, &(xmin, count))) in to.as_chunks_mut::<B>().0.iter_mut().zip(&coeffs.bounds).enumerate() {
+        let mut sums = [1 << (PRECISION_BITS - 1); B];
+        for (pixel, &k) in pixels[xmin..xmin + count].iter().zip(coeffs.weights(xx, count)) {
+            for (sum, &value) in sums.iter_mut().zip(pixel) {
+                *sum += i32::from(value) * k;
             }
         }
+        *out = sums.map(clip8);
     }
-    Ok(())
 }
 
 fn horizontal_pass(src: &Picture, out_w: usize, out_h: usize, offset: usize, coeffs: &Coeffs) -> Result<Picture> {
-    let bands = src.mode.bands();
-    let row_len = out_w.checked_mul(bands).ok_or(PilError::BadSize)?;
     let mut out = Picture::zeros(src.mode, out_w as u32, out_h as u32)?;
-    let threads = thread_count(out_h);
-    if threads <= 1 || row_len == 0 {
-        horizontal_rows(src, offset, 0, out_h, &mut out.data, coeffs, row_len)?;
-        return Ok(out);
-    }
-    let per = out_h.div_ceil(threads);
-    let seg_len = row_len.checked_mul(per).ok_or(PilError::BadSize)?;
-    let segs: Vec<&mut [u8]> = out.data.chunks_mut(seg_len).collect();
-    let mut seg_iter = segs.into_iter();
-    std::thread::scope(|scope| {
-        let mut start = 0usize;
-        let mut hs = Vec::new();
-        while start < out_h {
-            let end = (start + per).min(out_h);
-            let Some(seg) = seg_iter.next() else { return Err(PilError::BadSize) };
-            let (src, coeffs) = (src, coeffs);
-            hs.push(scope.spawn(move || horizontal_rows(src, offset, start, end, seg, coeffs, row_len)));
-            start = end;
-        }
-        for h in hs {
-            h.join().map_err(|_error| PilError::BadSize)??;
-        }
-        Ok::<(), PilError>(())
-    })?;
+    let row_len = out.stride();
+    let across = match src.mode.bands() {
+        1 => across::<1>,
+        3 => across::<3>,
+        _ => across::<4>,
+    };
+    let stride = src.stride();
+    in_rows(&mut out.data, row_len, out_h, |yy, to| across(&src.data[(offset + yy) * stride..][..stride], to, coeffs))?;
     Ok(out)
 }
 
 fn vertical_pass(src: &Picture, out_w: usize, out_h: usize, coeffs: &Coeffs) -> Result<Picture> {
-    let bands = src.mode.bands();
     let mut out = Picture::zeros(src.mode, out_w as u32, out_h as u32)?;
-    let row_len = out_w.checked_mul(bands).ok_or(PilError::BadSize)?;
-    let threads = thread_count(out_h);
-    if threads <= 1 || row_len == 0 {
-        vertical_rows(src, 0, out_h, &mut out.data, coeffs, out_w, row_len)?;
-        return Ok(out);
-    }
-    let per = out_h.div_ceil(threads);
-    let seg_len = row_len.checked_mul(per).ok_or(PilError::BadSize)?;
-    let segs: Vec<&mut [u8]> = out.data.chunks_mut(seg_len).collect();
-    let mut seg_iter = segs.into_iter();
-    std::thread::scope(|scope| {
-        let mut start = 0usize;
-        let mut hs = Vec::new();
-        while start < out_h {
-            let end = (start + per).min(out_h);
-            let Some(seg) = seg_iter.next() else { return Err(PilError::BadSize) };
-            let (src, coeffs) = (src, coeffs);
-            hs.push(scope.spawn(move || vertical_rows(src, start, end, seg, coeffs, out_w, row_len)));
-            start = end;
-        }
-        for h in hs {
-            h.join().map_err(|_error| PilError::BadSize)??;
-        }
-        Ok::<(), PilError>(())
-    })?;
-    Ok(out)
-}
-
-fn vertical_rows(
-    src: &Picture,
-    yy_start: usize,
-    yy_end: usize,
-    out_seg: &mut [u8],
-    coeffs: &Coeffs,
-    _out_w: usize,
-    row_len: usize,
-) -> Result<()> {
-    let bands = src.mode.bands();
-    for yy in yy_start..yy_end {
-        let Some(&(ymin, count)) = coeffs.bounds.get(yy) else { return Err(PilError::BadSize) };
-        let Some(ks) = coeffs.kk.get(yy) else { return Err(PilError::BadSize) };
-        let local = yy.checked_sub(yy_start).ok_or(PilError::BadSize)?;
-        let start = local.checked_mul(row_len).ok_or(PilError::BadSize)?;
-        let Some(out_row) = out_seg.get_mut(start..start.checked_add(row_len).ok_or(PilError::BadSize)?) else {
-            return Err(PilError::BadSize);
-        };
-        // Source row slices for this output row's taps.
-        let mut rows: Vec<&[u8]> = Vec::with_capacity(count);
-        for t in 0..count {
-            let sy = ymin.checked_add(t).ok_or(PilError::BadSize)?;
-            let rs = sy.checked_mul(src.stride()).ok_or(PilError::BadSize)?;
-            let Some(row) = src.data.get(rs..rs.checked_add(src.stride()).ok_or(PilError::BadSize)?) else {
-                return Err(PilError::BadSize);
-            };
-            rows.push(row);
-        }
-        for (xx, chunk) in out_row.chunks_exact_mut(bands).enumerate() {
-            for c in 0..bands {
-                let idx = xx.checked_mul(bands).ok_or(PilError::BadSize)?.checked_add(c).ok_or(PilError::BadSize)?;
-                let mut ss: i64 = 1 << (PRECISION_BITS - 1);
-                for (t, k) in ks.iter().enumerate().take(count) {
-                    if let Some(&p) = rows.get(t).and_then(|r| r.get(idx)) {
-                        ss = ss.wrapping_add((p as i64).wrapping_mul(*k as i64));
-                    }
-                }
-                if let Some(slot) = chunk.get_mut(c) {
-                    *slot = clip8(ss);
+    let row_len = out.stride();
+    let stride = src.stride();
+    in_rows(&mut out.data, row_len, out_h, |yy, to| {
+        let (ymin, count) = coeffs.bounds[yy];
+        // Sums of a run of bytes at a time, small enough to stand beside the processor.
+        let mut sums = [0_i32; 1024];
+        for (start, out) in (0..).step_by(sums.len()).zip(to.chunks_mut(sums.len())) {
+            let sums = &mut sums[..out.len()];
+            sums.fill(1 << (PRECISION_BITS - 1));
+            for (t, &k) in coeffs.weights(yy, count).iter().enumerate() {
+                let from = &src.data[(ymin + t) * stride + start..][..sums.len()];
+                for (sum, &value) in sums.iter_mut().zip(from) {
+                    *sum += i32::from(value) * k;
                 }
             }
+            for (out, &sum) in out.iter_mut().zip(sums.iter()) {
+                *out = clip8(sum);
+            }
         }
-    }
-    Ok(())
+    })?;
+    Ok(out)
 }
 /// `ImagingResample` for the 8-bit modes, without the `reduce` step.
 pub fn resample_core(pic: &Picture, xsize: u32, ysize: u32, filter: ResampleFilter, box_: (f32, f32, f32, f32)) -> Result<Picture> {
@@ -387,28 +305,28 @@ pub fn resample_core(pic: &Picture, xsize: u32, ysize: u32, filter: ResampleFilt
     if need_horizontal {
         horiz = Some(precompute(in_w, box_.0, box_.2, xsize as usize, filter)?);
     }
-    let mut current = pic.clone();
+    let mut current = Cow::Borrowed(pic);
     if horizontal_first {
         if need_horizontal {
             let h = horiz.as_ref().ok_or(PilError::BadValue)?;
-            current =
-                horizontal_pass(&current, xsize as usize, ybox_last.checked_sub(ybox_first).ok_or(PilError::BadSize)?, ybox_first, h)?;
+            let rows = ybox_last.checked_sub(ybox_first).ok_or(PilError::BadSize)?;
+            current = Cow::Owned(horizontal_pass(&current, xsize as usize, rows, ybox_first, h)?);
         }
         if need_vertical {
             let v = vert.as_ref().ok_or(PilError::BadValue)?;
-            current = vertical_pass(&current, xsize as usize, ysize as usize, v)?;
+            current = Cow::Owned(vertical_pass(&current, xsize as usize, ysize as usize, v)?);
         }
     } else {
         if need_vertical {
             let v = vert.as_ref().ok_or(PilError::BadValue)?;
-            current = vertical_pass(&current, in_w, ysize as usize, v)?;
+            current = Cow::Owned(vertical_pass(&current, in_w, ysize as usize, v)?);
         }
         if need_horizontal {
             let h = horiz.as_ref().ok_or(PilError::BadValue)?;
-            current = horizontal_pass(&current, xsize as usize, ysize as usize, 0, h)?;
+            current = Cow::Owned(horizontal_pass(&current, xsize as usize, ysize as usize, 0, h)?);
         }
     }
-    Ok(current)
+    Ok(current.into_owned())
 }
 
 /// NEAREST through `ImagingScaleAffine` (`Geometry.c`): incremental

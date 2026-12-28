@@ -715,14 +715,11 @@ pub struct Kept {
     pub facts: String,
     pub script: Object,
 }
-pub fn keep(ask: String, script: &Script, model: String, now: DateTime) -> Result<(String, Kept)> {
+pub fn keep(ask: String, facts: String, script: Object, model: String, now: DateTime) -> Result<(String, Kept)> {
     use sha1::{Digest, Sha1};
     let mark: String = Sha1::digest(ask.as_bytes()).iter().take(4).map(|byte| format!("{byte:02x}")).collect();
     let stamp = now.strftime("%Y%m%d-%H%M%S").map_err(|_err| Error::Value)?;
-    Ok((
-        format!("{stamp}-{}", mark.get(..8).ok_or(Error::Value)?),
-        Kept { ask, model, facts: script.facts.clone(), script: script.raw.clone() },
-    ))
+    Ok((format!("{stamp}-{}", mark.get(..8).ok_or(Error::Value)?), Kept { ask, model, facts, script }))
 }
 pub fn kept_key(key: &str) -> String {
     key.chars().filter(|c| matches!(c, '0'..='9' | 'a'..='f' | '-')).collect()

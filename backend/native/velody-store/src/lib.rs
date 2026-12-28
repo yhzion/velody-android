@@ -6,6 +6,7 @@ pub mod db;
 pub mod editions;
 pub mod glyphs;
 pub mod growth;
+pub mod history;
 pub mod means;
 pub mod memory;
 pub mod memory_views;

@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 use velody_logic::song_library::{self as rules, About, Track};
-use velody_pil::decode::decode;
+use velody_pil::open::open;
 use velody_store::Error;
 use velody_store::editions::{Compared, Ledger};
 use velody_store::songs::{Library, NoRelease, Unfetched, find_release, is_cover, webp};
@@ -136,7 +136,7 @@ fn songs(library: &mut Library, folder: &Path, call: Songs) -> Said {
         },
         Songs::WithoutAlbum {} => library.without_album().into(),
         Songs::Entry { row } => rules::entry(&row).map_err(Error::from).into(),
-        Songs::Webp { image } => match bytes(&image).map(|image| decode(&image).and_then(|picture| webp(&picture))) {
+        Songs::Webp { image } => match bytes(&image).map(|image| open(&image).and_then(webp)) {
             Ok(Ok(small)) => Said::Got(value(base64(&small))),
             Ok(Err(why)) => Said::Refused("OSError", why.to_string()),
             Err(no) => Said::Got(Err(no)),

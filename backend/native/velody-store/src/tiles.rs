@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use velody_logic::sys;
 use velody_logic::tile_index::{self as rules, CHOSEN, Labels, PREFIX, SHOWN_QUALITY, SHOWN_SIDE, Story, WEEK};
+use velody_pil::open;
 use velody_pil::{Mode as Colours, PilError};
 
 /// Where the resident vision server is asked: straight, without a proxy, redirects or a pool of substitutes.
@@ -275,7 +276,8 @@ impl Tiles {
         let mut webp = Vec::new();
         self.opened(path).and_then(|mut file| file.read_to_end(&mut webp)).map_err(|why| unreadable(&why))?;
         let small = || -> std::result::Result<Vec<u8>, PilError> {
-            let picture = velody_pil::decode::decode_webp(&webp)?;
+            let picture = open::open(&webp)?;
+            let picture = if picture.has_transparency() { picture.into_rgba() } else { picture.into_rgb() }?;
             let picture = velody_pil::thumbnail(&picture, (SHOWN_SIDE, SHOWN_SIDE), "BICUBIC", Some(2.0))?;
             velody_pil::encode::encode_jpeg(&velody_pil::convert::convert(&picture, Colours::RGB)?, SHOWN_QUALITY)
         };

@@ -439,3 +439,45 @@ functions = ["_halved", "_judged", "_motion", "_music", "_places", "_seen", "_sm
 from = "b37d3f1"
 file = "backend/stage/dance_review.py"
 functions = ["compare", "_score", "_section", "_cuts", "_get", "_table", "_array", "_is_frame", "_angle", "_turn", "_runs", "_match", "_changes", "_Report.__init__", "_Report.at", "_Report.limits", "_Report.slack", "_Report.issue", "_Report.unusable", "_Report.measure", "_Report.times", "_Report.finish", "_soles", "_actor", "_check_cast", "_drift", "_together", "_feet", "_directions", "_gesture", "_dancer", "_pair", "_dance", "_pictures", "_movement", "_camera"]
+
+[solids]
+from = "b37d3f1"
+file = "backend/stage/solids.py"
+functions = ["node", "cutting", "shaping"]
+outside = ["call", "run", "person", "order", "job", "cut_out", "make", "fetch"]
+
+[vectors]
+from = "b37d3f1"
+file = "backend/stage/vectors.py"
+functions = ["named", "drawing_key"]
+outside = ["trace", "order_drawings", "job"]
+
+[painter]
+from = "b37d3f1"
+file = "backend/stage/painter.py"
+functions = []
+outside = ["node", "painter", "order", "result", "develop", "warm", "sized", "seed", "paint_like", "paint", "publish_tile", "cut", "ask", "named", "picture", "edit", "order_pictures", "survey", "job"]
+
+[surfaces]
+from = "b37d3f1"
+file = "backend/stage/surfaces.py"
+functions = []
+outside = ["generate", "_prepare", "_order", "dress"]
+
+[maps]
+from = "b37d3f1"
+file = "backend/stage/maps.py"
+functions = []
+outside = ["paint", "_tile"]
+
+[asset_mount]
+from = "b37d3f1"
+file = "backend/stage/asset_mount.py"
+functions = []
+outside = ["mount_id", "directory"]
+
+[common]
+from = "b37d3f1"
+file = "backend/stage/common.py"
+functions = []
+outside = ["texture_directory"]

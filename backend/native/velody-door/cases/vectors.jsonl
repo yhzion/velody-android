@@ -1,0 +1,6 @@
+{"call":"vectors.named","args":[{"$str":"fox"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["fox"]}}
+{"call":"vectors.drawing_key","args":[{"$str":"one.webp"},{"$tuple":[{"$str":"fox"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"vec-f47eeef4f07e.svg"}}
+{"call":"vectors.drawing_key","args":[{"$str":"full.webp"},{"$tuple":[]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"vec-c886e00a6680.svg"}}
+{"call":"vectors.drawing_key","args":[{"$str":"slow-1.webp"},{"$tuple":[{"$str":"fox"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"vec-20fa5e64a6c4.svg"}}
+{"call":"vectors.drawing_key","args":[{"$str":"slow-6.webp"},{"$tuple":[{"$str":"fox"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"vec-25b52ac2253f.svg"}}
+{"call":"vectors.drawing_key","args":[{"$str":"slow-7.webp"},{"$tuple":[{"$str":"fox"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"vec-70bdc00461e8.svg"}}

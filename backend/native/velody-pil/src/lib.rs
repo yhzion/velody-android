@@ -22,15 +22,23 @@
     reason = "pure pixel reckoning ported from Pillow; dimensions and offsets are bounded by Picture and verified byte for byte against Pillow"
 )]
 pub mod convert;
-pub mod decode;
+pub mod darkroom;
+mod draw;
 pub mod encode;
+mod exif;
 pub mod filter;
 pub mod geometry;
+mod jpeg;
+mod numpy;
+pub mod open;
 pub mod paste;
+mod png;
 pub mod reduce;
 pub mod resample;
 pub mod stats;
+mod webp;
 
+use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
 
@@ -120,17 +128,40 @@ pub enum PilError {
     BadData,
     BadMode,
     BadValue,
+    /// The data are no picture that can be read, or a broken one.
     Decode,
+    /// The file ends before its picture does.
+    Truncated,
+    /// More pixels, or more of anything else, than may be held.
+    TooLarge,
+    /// The picture's tags are no TIFF directory.
+    Exif,
+    Encode,
+    Io(std::io::ErrorKind),
+    /// `solids.cut_out`: nothing in the picture is solid enough to be a thing.
+    NoThing,
+    /// `postcard.endless`: the landscape still has bare paper around it.
+    Framed,
 }
 
 impl fmt::Display for PilError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Self::Io(kind) = self {
+            return write!(f, "the file cannot be read: {kind}");
+        }
         f.write_str(match self {
             Self::BadSize => "bad size",
             Self::BadData => "bad data",
             Self::BadMode => "bad mode",
             Self::BadValue => "bad value",
             Self::Decode => "decode failed",
+            Self::Truncated => "image file is truncated",
+            Self::TooLarge => "too many pixels",
+            Self::Exif => "not a TIFF file",
+            Self::Encode => "encode failed",
+            Self::Io(_) => "the file cannot be read",
+            Self::NoThing => "there is no thing to cut out",
+            Self::Framed => "the landscape has a frame",
         })
     }
 }
@@ -170,7 +201,7 @@ pub fn resize(
         return Ok(pic.clone());
     }
     let premultiplied = pic.mode == Mode::RGBA && filter_name != "NEAREST";
-    let mut current = if premultiplied { convert::premultiply(pic)? } else { pic.clone() };
+    let mut current = if premultiplied { Cow::Owned(convert::premultiply(pic)?) } else { Cow::Borrowed(pic) };
     if let Some(gap) = reducing_gap.filter(|_| filter_name != "NEAREST") {
         let factor_x = ((box_.2 - box_.0) as f64 / size.0 as f64 / gap).trunc();
         let factor_y = ((box_.3 - box_.1) as f64 / size.1 as f64 / gap).trunc();
@@ -188,7 +219,7 @@ pub fn resize(
                 (box_.2 - rb.0 as f32) / factor_x as f32,
                 (box_.3 - rb.1 as f32) / factor_y as f32,
             );
-            current = reduced;
+            current = Cow::Owned(reduced);
         }
     }
     if filter_name == "NEAREST" {

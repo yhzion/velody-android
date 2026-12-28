@@ -58,6 +58,12 @@ impl<T> Queue<T> {
         out
     }
 
+    /// Whether both are the same queue.
+    #[must_use]
+    pub fn is(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
     /// `get_nowait()`.
     pub fn try_get(&self) -> Option<T> {
         self.0.items.borrow_mut().pop_front()

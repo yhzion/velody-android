@@ -27,7 +27,7 @@ impl TransposeOp {
         }
     }
 
-    fn swaps(self) -> bool {
+    pub(crate) fn swaps(self) -> bool {
         matches!(self, Self::Rotate90 | Self::Rotate270 | Self::Transpose | Self::Transverse)
     }
 }
@@ -35,24 +35,30 @@ impl TransposeOp {
 pub fn transpose(pic: &Picture, op: TransposeOp) -> Result<Picture> {
     let (w, h) = if op.swaps() { (pic.height, pic.width) } else { (pic.width, pic.height) };
     let mut out = Picture::zeros(pic.mode, w, h)?;
-    for y in 0..pic.height as usize {
-        for x in 0..pic.width as usize {
-            let Some(src) = pic.pixel(x, y) else { continue };
-            let (dx, dy) = match op {
-                TransposeOp::FlipLeftRight => (pic.width as usize - 1 - x, y),
-                TransposeOp::FlipTopBottom => (x, pic.height as usize - 1 - y),
-                TransposeOp::Rotate90 => (y, pic.width as usize - 1 - x),
-                TransposeOp::Rotate180 => (pic.width as usize - 1 - x, pic.height as usize - 1 - y),
-                TransposeOp::Rotate270 => (pic.height as usize - 1 - y, x),
-                TransposeOp::Transpose => (y, x),
-                TransposeOp::Transverse => (pic.height as usize - 1 - y, pic.width as usize - 1 - x),
-            };
-            if let Some(dst) = out.pixel_mut(dx, dy) {
-                dst.copy_from_slice(src);
-            }
-        }
+    match pic.mode.bands() {
+        1 => moved::<1>(pic, &mut out, op),
+        3 => moved::<3>(pic, &mut out, op),
+        _ => moved::<4>(pic, &mut out, op),
     }
     Ok(out)
+}
+
+fn moved<const B: usize>(pic: &Picture, out: &mut Picture, op: TransposeOp) {
+    let (from, wide, high) = (pic.data.as_chunks::<B>().0, pic.width as usize, pic.height as usize);
+    let across = out.width as usize;
+    for (at, to) in out.data.as_chunks_mut::<B>().0.iter_mut().enumerate() {
+        let (x, y) = (at % across, at / across);
+        let (sx, sy) = match op {
+            TransposeOp::FlipLeftRight => (wide - 1 - x, y),
+            TransposeOp::FlipTopBottom => (x, high - 1 - y),
+            TransposeOp::Rotate90 => (wide - 1 - y, x),
+            TransposeOp::Rotate180 => (wide - 1 - x, high - 1 - y),
+            TransposeOp::Rotate270 => (y, high - 1 - x),
+            TransposeOp::Transpose => (y, x),
+            TransposeOp::Transverse => (wide - 1 - y, high - 1 - x),
+        };
+        *to = from[sy * wide + sx];
+    }
 }
 
 /// Python `round()` for `f64`: half-to-even, returning `i32`.
@@ -71,14 +77,13 @@ pub fn crop(pic: &Picture, box_: (i32, i32, i32, i32)) -> Result<Picture> {
     let y0 = top.max(0) as usize;
     let x1 = right.min(pic.width as i32).max(0) as usize;
     let y1 = bottom.min(pic.height as i32).max(0) as usize;
-    for sy in y0..y1 {
-        for sx in x0..x1 {
-            let Some(src) = pic.pixel(sx, sy) else { continue };
-            let dx = (sx as i32 - left) as usize;
-            let dy = (sy as i32 - top) as usize;
-            if let Some(dst) = out.pixel_mut(dx, dy) {
-                dst.copy_from_slice(src);
-            }
+    if x0 < x1 && y0 < y1 {
+        let bands = pic.mode.bands();
+        let (stride, row) = (out.stride(), (x1 - x0) * bands);
+        let start = (x0 as i32 - left) as usize * bands;
+        for sy in y0..y1 {
+            let to = (sy as i32 - top) as usize * stride + start;
+            out.data[to..to + row].copy_from_slice(&pic.data[sy * pic.stride() + x0 * bands..][..row]);
         }
     }
     Ok(out)

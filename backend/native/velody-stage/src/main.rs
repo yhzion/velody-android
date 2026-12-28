@@ -35,6 +35,7 @@ mod solids;
 mod songs;
 mod state;
 mod streams;
+mod studio;
 mod surfaces;
 mod table;
 #[cfg(feature = "test-hooks")]

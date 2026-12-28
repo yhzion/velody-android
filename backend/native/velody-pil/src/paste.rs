@@ -16,6 +16,12 @@ fn blend(dest: u8, src: u8, mask: u8) -> u8 {
 /// `dest`'s mode. Clipping follows `ImagingPaste`.
 pub fn paste(dest: &Picture, src: &Picture, at: (i32, i32), mask: Option<&Picture>) -> Result<Picture> {
     let mut out = dest.clone();
+    paste_into(&mut out, src, at, mask)?;
+    Ok(out)
+}
+
+/// [`paste`] onto the picture itself.
+pub fn paste_into(dest: &mut Picture, src: &Picture, at: (i32, i32), mask: Option<&Picture>) -> Result<()> {
     let (mut dx0, mut dy0) = at;
     let mut sx0: i32 = 0;
     let mut sy0: i32 = 0;
@@ -38,7 +44,7 @@ pub fn paste(dest: &Picture, src: &Picture, at: (i32, i32), mask: Option<&Pictur
         ysize = dest.height as i32 - dy0;
     }
     if xsize <= 0 || ysize <= 0 {
-        return Ok(out);
+        return Ok(());
     }
     let bands = dest.mode.bands();
     for oy in 0..ysize as usize {
@@ -48,7 +54,7 @@ pub fn paste(dest: &Picture, src: &Picture, at: (i32, i32), mask: Option<&Pictur
             let sx = need(sx0.checked_add(ox as i32).map(|v| v as usize), PilError::BadSize)?;
             let dx = need(dx0.checked_add(ox as i32).map(|v| v as usize), PilError::BadSize)?;
             let Some(src_pix) = src.pixel(sx, sy) else { continue };
-            let Some(dst_pix) = out.pixel_mut(dx, dy) else { continue };
+            let Some(dst_pix) = dest.pixel_mut(dx, dy) else { continue };
             match mask {
                 None => dst_pix.copy_from_slice(src_pix),
                 Some(m) => {
@@ -62,7 +68,7 @@ pub fn paste(dest: &Picture, src: &Picture, at: (i32, i32), mask: Option<&Pictur
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// `ImagingAlphaComposite`: `src` over `dst`, both `RGBA` same size.

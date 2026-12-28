@@ -7,6 +7,7 @@
 
 use crate::args::{Answer, Args, NotAsked};
 use serde_json::{Value, json};
+use velody_pil::open::Kind;
 use velody_pil::{Mode, Picture};
 
 fn b64_encode(data: &[u8]) -> String {
@@ -121,6 +122,17 @@ fn opt_gap(args: &Args, place: usize) -> Result<Option<f64>, NotAsked> {
         Ok(v) if !v.is_null() => v.as_f64().map(Some).ok_or_else(|| NotAsked("gap".to_owned())),
         Ok(_) => Ok(None),
         Err(_) => Ok(None),
+    }
+}
+
+/// The pictures of the old door: opened in their own mode.
+fn plain(data: &[u8]) -> Result<Picture, velody_pil::PilError> {
+    let source = velody_pil::open::open(data)?;
+    match source.kind {
+        Kind::L => Picture::new(Mode::L, source.width, source.height, source.data),
+        Kind::Rgb => source.into_rgb(),
+        Kind::Rgba => source.into_rgba(),
+        Kind::Bit | Kind::La | Kind::P | Kind::Cmyk | Kind::I16 => Err(velody_pil::PilError::BadMode),
     }
 }
 
@@ -262,17 +274,17 @@ pub(crate) fn call(name: &str, args: &Args) -> Answer {
         "open_png" => {
             let Ok(text) = text_arg(args, 0) else { return Answer::NotAsked("open_png data".to_owned()) };
             let Ok(data) = b64_decode(&text) else { return Answer::NotAsked("open_png data".to_owned()) };
-            got_pic(velody_pil::decode::decode_png(&data))
+            got_pic(plain(&data))
         }
         "open_jpeg" => {
             let Ok(text) = text_arg(args, 0) else { return Answer::NotAsked("open_jpeg data".to_owned()) };
             let Ok(data) = b64_decode(&text) else { return Answer::NotAsked("open_jpeg data".to_owned()) };
-            got_pic(velody_pil::decode::decode_jpeg(&data))
+            got_pic(plain(&data))
         }
         "open_webp" => {
             let Ok(text) = text_arg(args, 0) else { return Answer::NotAsked("open_webp data".to_owned()) };
             let Ok(data) = b64_decode(&text) else { return Answer::NotAsked("open_webp data".to_owned()) };
-            got_pic(velody_pil::decode::decode_webp(&data))
+            got_pic(plain(&data))
         }
         _ => Answer::NotAsked(format!("unknown pil call {name}")),
     }

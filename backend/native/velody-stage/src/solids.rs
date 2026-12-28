@@ -1,48 +1,356 @@
-//! S15, things in 3D from one photo (`solids.py`).
-#![allow(unused_variables, dead_code, reason = "declared signatures: the slice takes this away with its marks")]
+//! S15, things in 3D from one photo (`solids.py`): the thing in a picture, cut free from what is behind it, becomes the
+//! thing itself. A service of its own does it, a second painter with Pixal3D. The page shows the cut-out at once and lets
+//! it take shape when the thing has arrived. Pictures of real people are never made into anything.
+#![allow(dead_code, reason = "no look-up asks for a thing yet; S17 and S2 collect it and take this line away")]
 
-use crate::painter::{Fault, Painting, Studio};
-use serde_json::Value;
-use std::future::Future;
+use crate::maps::store;
+use crate::painter::{Fault, Jobs, Painting, Studio, Thing, aside, ask_json, finished, prompt_id, span, unlink};
+use serde_json::{Value, json};
+use sha1::{Digest, Sha1};
+use std::cell::RefCell;
+use std::fmt::Write as _;
+use std::fs::{self, File};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
-use velody_serve::not_yet;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::watch;
+use tokio::time::{Instant, sleep};
+use velody_logic::py::num;
+use velody_logic::{solids, sys};
+use velody_out::run::{CollectSpec, CommandSpec, OutputData, collect};
+use velody_serve::{Turnstile, until};
 
-/// `solids.making`.
-#[derive(Clone, Default)]
-pub(crate) struct Process {}
+/// Part of every key: a better way of making makes everything anew.
+const RECIPE: &str = "pixal3d-1";
+const PERSON: &str = "Does this picture show a real human being, living or dead: a photograph, painting or portrait of an actual person, the face, the body or a large part of it? Statues, figurines, dolls, mannequins and invented or cartoon characters are not. JSON only: {\"person\": true} or {\"person\": false}";
+
+const PIXAL: (&str, &str) = ("Comfy-Org/Pixal3D", "18e1dedea2294d98e81a74897e6e760fb268ac07");
+const TRELLIS: (&str, &str) = ("Comfy-Org/TRELLIS.2", "430a9d09b2416687018c8fe8edced2ad4858a439");
+/// What the service needs: folder of ComfyUI -> (repository, revision), file.
+const MODELS: [(&str, (&str, &str), &str); 6] = [
+    (
+        "background_removal/birefnet.safetensors",
+        ("Comfy-Org/BiRefNet", "884af709e9b795d89dafbf97f29c8d6a2386f5c6"),
+        "background_removal/birefnet.safetensors",
+    ),
+    ("diffusion_models/pixal3d_int8_convrot.safetensors", PIXAL, "diffusion_models/pixal3d_int8_convrot.safetensors"),
+    ("clip_vision/dino_v3_L_naf_fp32.safetensors", PIXAL, "clip_vision/dino_v3_L_naf_fp32.safetensors"),
+    ("vae/trellis_2_shape_vae_bf16.safetensors", TRELLIS, "vae/trellis_2_shape_vae_bf16.safetensors"),
+    ("vae/trellis_2_texture_vae_bf16.safetensors", TRELLIS, "vae/trellis_2_texture_vae_bf16.safetensors"),
+    (
+        "geometry_estimation/moge_2_vitl_normal_fp16.safetensors",
+        ("Comfy-Org/MoGe", "1484985258ba7ef45c314144fcf0e90924ffbf44"),
+        "geometry_estimation/moge_2_vitl_normal_fp16.safetensors",
+    ),
+];
 
 pub(crate) type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + 'a>>;
 
-/// What the maker asks of the finder (S18 and S19).
+/// What the maker asks of the finder (`finder.py`).
 pub(crate) trait Finder {
+    /// `finder.ask`: one question about a picture to the fast model.
     fn ask<'a>(&'a self, question: &'a str, jpeg: &'a [u8]) -> Answer<'a, Value>;
+    /// `finder.lighten`: the model in the file `raw`, made fit for the phone.
     fn lighten(&self, raw: PathBuf) -> Answer<'_, Vec<u8>>;
 }
 
-impl Process {
-    /// Starts making the thing in the picture `source` and returns the key of the 3D file to come; none: it is not made.
-    pub(crate) async fn order(&self, studio: &Studio, finder: &Rc<dyn Finder>, source: &str) -> Result<Option<String>, Fault> {
-        not_yet("S15", "order")
-    }
+/// What tells whoever waits for a job how it ended.
+type Done = watch::Sender<Option<Result<(), Arc<str>>>>;
 
+/// `solids.maker` and `solids.making`. A clone is the same.
+#[derive(Clone, Default)]
+pub(crate) struct Process {
+    /// One at a time: it takes a good part of a card.
+    maker: Turnstile,
+    /// File name -> the work that produces it, while it is under way.
+    making: Jobs,
+    /// Jobs that Python never ends: when the answer of `/free` is cut off, its thread dies before it says anything.
+    stuck: Rc<RefCell<Vec<Done>>>,
+}
+
+impl Process {
     /// The work that will produce this file (a thing or its flat picture), if it is under way.
     pub(crate) fn job(&self, file: &Path) -> Option<Painting> {
-        not_yet("S15", "job")
+        self.making.borrow().get(file.file_name()?.to_str()?).cloned()
+    }
+
+    /// Starts making the thing in the picture `source` of the materials and returns the key of the 3D file to come; its
+    /// flat cut-out, `<key without .glb>.png`, comes within seconds. None: it is not made. [`Fault::Person`] for a
+    /// picture of a real one.
+    pub(crate) async fn order(&self, studio: &Studio, finder: &Rc<dyn Finder>, source: &str) -> Result<Option<String>, Fault> {
+        let photo = studio.places.materials.join(source);
+        if !photo.is_file() {
+            return Ok(None);
+        }
+        let file = photo.clone();
+        let bytes = aside(move || fs::read(file)).await??;
+        let mut stem = "3d-".to_owned();
+        for byte in Sha1::new().chain_update(RECIPE).chain_update(&bytes).finalize().iter().take(6) {
+            // Writing to a `String` cannot fail.
+            let _written = write!(stem, "{byte:02x}");
+        }
+        let (key, poster) = (format!("{stem}.glb"), format!("{stem}.png"));
+        if self.making.borrow().contains_key(&key) {
+            return Ok(Some(key));
+        }
+        let materials = &studio.places.materials;
+        if materials.join(&poster).is_file() && materials.join(&key).is_file() {
+            return Ok(Some(key));
+        }
+        match ask_json(&studio.places.solids, "/system_stats", None, 2.0).await {
+            Ok(_) => {}
+            // An answer cut off in its middle is no error of the line to Python, and ends the order.
+            Err(why) if why.body_cut() => return Err(why.into()),
+            Err(why) => {
+                sys::report(format_args!("no 3D maker: {:.120}", why.to_string()));
+                return Ok(None);
+            }
+        }
+        match self.person(studio, finder, photo.clone(), source).await? {
+            Some(false) => {}
+            seen => {
+                let why = if seen.is_some() { "a person" } else { "nobody could tell" };
+                sys::report(format_args!("{source} is not made into 3D: {why}"));
+                return if seen.is_some() { Err(Fault::Person) } else { Ok(None) };
+            }
+        }
+        if !self.making.borrow().contains_key(&key) {
+            let (poster_done, poster_job) = watch::channel(None);
+            let (thing_done, thing_job) = watch::channel(None);
+            self.making.borrow_mut().insert(poster, poster_job);
+            self.making.borrow_mut().insert(key.clone(), thing_job);
+            let (maker, turn) = (Maker { studio: studio.clone(), process: self.clone(), finder: Rc::clone(finder) }, self.maker.enter());
+            studio.process.tasks.spawn("solid", move |cancel| async move {
+                // What still waits for the maker when the server stops is given up.
+                let _turn = until(&cancel, turn).await?;
+                maker.make(photo, stem, poster_done, thing_done).await;
+                Ok(())
+            });
+        }
+        Ok(Some(key))
+    }
+
+    /// Whether a real person is in the picture; None when nobody can say.
+    async fn person(&self, studio: &Studio, finder: &Rc<dyn Finder>, photo: PathBuf, source: &str) -> Result<Option<bool>, Fault> {
+        let jpeg = studio.darkroom(move |dark| dark.glimpse(&photo)).await?;
+        match finder.ask(PERSON, &jpeg).await {
+            Ok(seen) => Ok(seen.get("person").and_then(Value::as_bool)),
+            Err(why) => {
+                // What nobody has looked at is not made.
+                sys::report(format_args!("nobody could look at {source}: {why:.160}"));
+                Ok(None)
+            }
+        }
     }
 }
 
-/// Brings what the maker needs to a new machine.
-pub(crate) async fn fetch(house: &Path) -> Result<(), Fault> {
-    not_yet("S15", "fetch")
+struct Maker {
+    studio: Studio,
+    process: Process,
+    finder: Rc<dyn Finder>,
 }
 
-/// The tree of a `.glb` file and what follows it.
+impl Maker {
+    async fn make(&self, photo: PathBuf, stem: String, poster: Done, thing: Done) {
+        let began = Instant::now();
+        let name = format!("{stem}-{}", (self.studio.places.stamp)());
+        let given = self.studio.places.house.join("in").join(format!("{name}.png"));
+        let made = self.shape(&photo, &stem, &name, &given, &poster).await;
+        if let Err(why) = unlink(vec![given]).await {
+            sys::report(format_args!("the maker's copy stays: {why}"));
+        }
+        let free = json!({"unload_models": true, "free_memory": true}); // the card has other work
+        if ask_json(&self.studio.places.solids, "/free", Some(&free), 15.0).await.is_err_and(|why| why.body_cut()) {
+            self.process.stuck.borrow_mut().extend([poster, thing]);
+            return;
+        }
+        // Before anybody hears of the end, so that whoever asks again then starts anew.
+        for file in [format!("{stem}.png"), format!("{stem}.glb")] {
+            self.process.making.borrow_mut().remove(&file);
+        }
+        let source = photo.file_name().map(|name| name.display().to_string()).unwrap_or_default();
+        match made {
+            Ok(size) => {
+                sys::report(format_args!("{stem} from {source} after {:.1}s, {:.1} MB", began.elapsed().as_secs_f64(), size as f64 / 1e6));
+                thing.send_replace(Some(Ok(())));
+            }
+            Err(why) => {
+                sys::report(format_args!("{stem} from {source} failed: {:.200}", why.to_string()));
+                let why: Arc<str> = why.to_string().into();
+                for done in [poster, thing] {
+                    if done.borrow().is_none() {
+                        done.send_replace(Some(Err(Arc::clone(&why))));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Makes the flat picture and then the thing, and says how large the thing is.
+    async fn shape(&self, photo: &Path, stem: &str, name: &str, given: &Path, poster: &Done) -> Result<usize, Fault> {
+        let folder = given.parent().map(Path::to_owned).unwrap_or_default();
+        aside(move || fs::create_dir_all(folder)).await??;
+        let picture = self.cut_out(photo, given, name).await?;
+        let (materials, flat) = (self.studio.places.materials.clone(), format!("{stem}.png"));
+        let picture = aside(move || store(&materials, &flat, &picture).map(|()| picture)).await??;
+        poster.send_replace(Some(Ok(())));
+        write_to(given.to_owned(), picture).await?;
+        let file = given.file_name().map(|name| name.display().to_string()).unwrap_or_default();
+        let raw = self.run(solids::shaping(&file, name)).await?;
+        let light = self.lightened(raw.clone()).await;
+        unlink(vec![raw]).await?;
+        let (mut tree, rest) = light?;
+        // Yaw and pitch from which the photograph saw it (web/solids.js); the graph stays at home.
+        let asset =
+            tree.get_mut("asset").and_then(Value::as_object_mut).ok_or_else(|| Fault::Picture("a model without an asset".to_owned()))?;
+        asset.insert("extras".to_owned(), json!({"pose": [0, 0]}));
+        let glb = join_glb(&tree, &rest);
+        let size = glb.len();
+        let (materials, thing) = (self.studio.places.materials.clone(), format!("{stem}.glb"));
+        aside(move || store(&materials, &thing, &glb)).await??;
+        Ok(size)
+    }
+
+    /// The tree and the rest of the model in `raw`, made light.
+    async fn lightened(&self, raw: PathBuf) -> Result<(Value, Vec<u8>), Fault> {
+        let folder = aside(|| tempfile::Builder::new().prefix("velody-3d-").tempdir()).await??;
+        let light = folder.path().join("raw.glb");
+        let to = light.clone();
+        aside(move || fs::read(raw).and_then(|bytes| File::create(to)?.write_all(&bytes))).await??;
+        let glb = self.finder.lighten(light).await.map_err(Fault::Picture);
+        // The folder goes with all that the lightening left in it.
+        aside(move || folder.close()).await??;
+        let glb = glb?;
+        let (tree, rest) = split_glb(&glb)?;
+        Ok((tree, rest.to_vec()))
+    }
+
+    /// The thing alone, trimmed to its size, as PNG. A picture that is cut out already is taken as it is.
+    async fn cut_out(&self, photo: &Path, given: &Path, name: &str) -> Result<Vec<u8>, Fault> {
+        let photo = photo.to_owned();
+        match self.studio.darkroom(move |dark| dark.thing(&photo)).await? {
+            Thing::Ready(picture) => Ok(picture),
+            Thing::Whole(picture) => {
+                write_to(given.to_owned(), picture).await?;
+                let file = given.file_name().map(|name| name.display().to_string()).unwrap_or_default();
+                let raw = self.run(solids::cutting(&file, name)).await?;
+                let seen = raw.clone();
+                let lifted = self.studio.darkroom(move |dark| dark.lifted_thing(&seen)).await;
+                unlink(vec![raw]).await?;
+                lifted
+            }
+        }
+    }
+
+    /// Has the service make what the graph says, and returns the one file it gave.
+    async fn run(&self, graph: Value) -> Result<PathBuf, Fault> {
+        let places = &self.studio.places;
+        let url = &places.solids;
+        let pid = prompt_id(ask_json(url, "/prompt", Some(&json!({"prompt": graph})), 15.0).await?)?;
+        let end = Instant::now().checked_add(span(places.patience.solid)).ok_or(Fault::Late("the 3D maker"))?;
+        let path = format!("/history/{pid}");
+        let done = loop {
+            if let Some(done) = finished(ask_json(url, &path, None, 15.0).await?, &pid)? {
+                break done;
+            }
+            if Instant::now() > end {
+                ask_json(url, "/interrupt", Some(&json!({"prompt_id": pid})), 15.0).await?;
+                return Err(Fault::Late("the 3D maker"));
+            }
+            sleep(Duration::from_millis(300)).await;
+        };
+        made_file(&places.house, &done)
+    }
+}
+
+async fn write_to(file: PathBuf, bytes: Vec<u8>) -> Result<(), Fault> {
+    Ok(aside(move || File::create(file)?.write_all(&bytes)).await??)
+}
+
+/// The first picture or model that a finished job of the maker names.
+fn made_file(house: &Path, done: &Value) -> Result<PathBuf, Fault> {
+    let odd = || Fault::Service("an answer without its file".to_owned());
+    for out in done.get("outputs").and_then(Value::as_object).ok_or_else(odd)?.values() {
+        let out = out.as_object().ok_or_else(odd)?;
+        if let Some((_, files)) = out.iter().find(|(kind, _)| matches!(kind.as_str(), "images" | "3d")) {
+            let said = files.as_array().and_then(|files| files.first()).and_then(Value::as_object).ok_or_else(odd)?;
+            let folder = match said.get("subfolder") {
+                None => "",
+                Some(folder) => folder.as_str().ok_or_else(odd)?,
+            };
+            let file = said.get("filename").and_then(Value::as_str).ok_or_else(odd)?;
+            return Ok(house.join("out").join(folder).join(file));
+        }
+    }
+    Err(odd())
+}
+
+/// `finder.split_glb`: the tree of a binary glTF and what follows it.
 pub(crate) fn split_glb(data: &[u8]) -> Result<(Value, &[u8]), Fault> {
-    not_yet("S15", "split_glb")
+    let odd = || Fault::Picture("not a binary model".to_owned());
+    let size = data.get(12..16).and_then(|size| size.try_into().ok()).map(u32::from_le_bytes).ok_or_else(odd)?;
+    let end = usize::try_from(size).ok().and_then(|size| size.checked_add(20)).ok_or_else(odd)?.min(data.len());
+    let tree = serde_json::from_slice(data.get(20..end).ok_or_else(odd)?).map_err(|_why| odd())?;
+    Ok((tree, data.get(end..).unwrap_or_default()))
 }
 
+/// `finder.join_glb`.
 pub(crate) fn join_glb(tree: &Value, rest: &[u8]) -> Vec<u8> {
-    not_yet("S15", "join_glb")
+    let mut text = num::json_dumps(tree, true, true, false).into_bytes();
+    text.resize(text.len().next_multiple_of(4), b' ');
+    let length = |bytes: usize| u32::try_from(bytes).unwrap_or(u32::MAX).to_le_bytes();
+    let whole = 20_usize.saturating_add(text.len()).saturating_add(rest.len());
+    let mut out = Vec::with_capacity(whole);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2_u32.to_le_bytes());
+    out.extend_from_slice(&length(whole));
+    out.extend_from_slice(&length(text.len()));
+    out.extend_from_slice(&0x4E4F_534A_u32.to_le_bytes());
+    out.extend_from_slice(&text);
+    out.extend_from_slice(rest);
+    out
+}
+
+/// Downloads the pinned models and hangs them where the service looks (`python3 solids.py`, tools/solids/install.sh).
+pub(crate) async fn fetch(house: &Path) -> Result<(), Fault> {
+    for (place, (repo, revision), file) in MODELS {
+        let argv = ["uvx", "--from", "huggingface_hub", "hf", "download", repo, "--revision", revision, file];
+        let done = collect(&CollectSpec {
+            command: CommandSpec { argv: argv.map(Into::into).into(), ..CommandSpec::default() },
+            timeout: Some(Duration::from_secs(7200)),
+            ..CollectSpec::default()
+        })
+        .await
+        .map_err(|why| Fault::Service(why.to_string()))?;
+        let said = match (done.exit.ok(), done.stdout) {
+            (true, Some(OutputData::Text(said))) => said,
+            (true, Some(OutputData::Bytes(said) | OutputData::OsBytes(said))) => String::from_utf8_lossy(&said).into_owned(),
+            _ => return Err(Fault::Service(format!("{repo} was not downloaded"))),
+        };
+        let last = said.trim().lines().last().ok_or_else(|| Fault::Service(format!("no file of {repo}")))?;
+        let said = last.strip_prefix("path=").unwrap_or(last).to_owned();
+        let link = house.join("models").join(place);
+        let folder = link.parent().map(Path::to_owned).unwrap_or_default();
+        aside(move || fs::create_dir_all(folder)).await??;
+        unlink(vec![link.clone()]).await?;
+        aside(move || std::os::unix::fs::symlink(said, link)).await??;
+        sys::report(format_args!("{place} <- {repo}@{revision:.8}"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_model_is_taken_apart_and_put_together_again() {
+        let glb = join_glb(&json!({"asset": {"version": "2.0"}}), b"BIN0");
+        let (tree, rest) = split_glb(&glb).unwrap();
+        assert_eq!((tree, rest), (json!({"asset": {"version": "2.0"}}), b"BIN0".as_slice()));
+        assert_eq!(glb.len() % 4, 0);
+    }
 }

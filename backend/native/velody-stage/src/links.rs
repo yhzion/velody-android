@@ -6,6 +6,7 @@
 //! where the slice of that function is not here, the function says so and ends the server.
 #![allow(unused_variables, dead_code, reason = "declared signatures of S2: the slice takes this away with its marks")]
 
+use crate::board::spawn;
 use crate::state::{LINE_S, Page, Session, Stage};
 use crate::websocket::{Admitted, Kind};
 use crate::{ask, board, cast, dance, eyes, foresight, gate, lesson, performance, table};
@@ -14,7 +15,6 @@ use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt;
-use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
 use velody_logic::director::{self, Object};
@@ -149,16 +149,6 @@ fn framed(message: &Value, ascii: bool) -> Data {
     num::json_dumps(message, ascii, false, false).into()
 }
 
-/// `Session.spawn`.
-fn spawn<F>(session: &Rc<RefCell<Session>>, body: impl FnOnce(Rc<RefCell<Session>>, Cancel) -> F)
-where
-    F: Future<Output = Result<(), Stop>> + 'static,
-{
-    let shared = Rc::clone(session);
-    let screen = session.borrow();
-    screen.tasks.spawn(screen.device.to_string(), |cancel| body(shared, cancel));
-}
-
 /// The sky around the phone is looked at again, if it is known where that is or it was being looked at.
 fn look_at_the_sky(stage: &Rc<RefCell<Stage>>, session: &Rc<RefCell<Session>>) {
     let asked = {
@@ -259,7 +249,7 @@ async fn paged(
                 show_shape(session);
                 look_at_the_sky(stage, session);
                 if value::truthy(seen) {
-                    foresight::seen(stage);
+                    foresight::seen(stage)?;
                     let now = stage.borrow().clock.mono();
                     let over = {
                         let mut s = session.borrow_mut();
@@ -401,13 +391,13 @@ async fn controlled(stage: &Rc<RefCell<Stage>>, ws: &Sender, message: Object, pa
             let stage = Rc::clone(stage);
             spawn(&screen(), |session, cancel| async move { ask::ask(&stage, &session, message, &cancel).await });
         }
-        "outside" => board::outside(&screen(), message.get("location").cloned()),
-        "question" => board::question(&screen(), &message)?,
+        "outside" => board::outside(stage, &screen(), message.get("location").cloned()),
+        "question" => board::question(stage, &screen(), &message)?,
         "support" => table::support(stage, &screen(), field("state")?),
         "queue" => table::queue(stage, &screen(), field("jobs")?),
         "navigation" => table::navigation(stage, &screen(), &message),
         "card" => {
-            let (card, model) = (field("card")?, board::cards_model(stage));
+            let (card, model) = (field("card")?, board::cards_model(stage)?);
             let stage = Rc::clone(stage);
             spawn(&screen(), |session, cancel| async move { table::put(&stage, &session, card, model, &cancel).await });
         }
@@ -458,7 +448,7 @@ async fn controlled(stage: &Rc<RefCell<Stage>>, ws: &Sender, message: Object, pa
         }
         "perform" => perform(stage, &screen(), object("track")?)?,
         "prepare" => {
-            let (session, track, model) = (screen(), object("track")?, board::song_model(stage));
+            let (session, track, model) = (screen(), object("track")?, board::song_model(stage)?);
             let hello = session.borrow().rules.hello.clone();
             let stage = Rc::clone(stage);
             spawn(&session, |_, cancel| async move { performance::prepare(&stage, hello, track, model, &cancel).await });

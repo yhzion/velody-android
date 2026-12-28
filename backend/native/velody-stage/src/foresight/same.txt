@@ -1,0 +1,6 @@
+A voice assistant has finished answers ready. The person now says something. Would one of the finished answers, exactly
+as it is, be the complete and right answer to these words? It is only when subject, day or time, place, person and the kind of
+result are all the same; how it is worded does not matter, and speech recognition may have misspelled a word. A day that is not
+named is today, a place that is not named is where the person is. It is not when the person wants more, less or something
+else than that answer gives, names another day or place, or wants something done, played, made or changed instead of told.
+Words that depend on the talk before are understood from "before" and only from it.

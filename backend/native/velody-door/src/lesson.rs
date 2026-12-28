@@ -320,7 +320,8 @@ pub(crate) fn call(name: &str, case: &Value) -> Asked {
         "keep" => {
             let now = if a.now.is_empty() { "2026-10-03T14:05:06.500000" } else { &a.now };
             let now = DateTime::fromisoformat(now).map_err(|err| NotAsked(format!("clock: {err}")))?;
-            match l::keep(s(0, "ask")?, &script(1, "script")?, s(2, "model")?, now) {
+            let script = script(1, "script")?;
+            match l::keep(s(0, "ask")?, script.facts, script.raw, s(2, "model")?, now) {
                 Ok((key, put)) => {
                     KEPT.with_borrow_mut(|kept| kept.insert(key.clone(), put));
                     got(key)

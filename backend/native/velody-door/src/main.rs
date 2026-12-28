@@ -35,6 +35,7 @@ mod coordinator;
 mod cues;
 mod dance_review;
 mod dance_sync;
+mod darkroom;
 mod dev_delivery;
 mod dev_loop;
 mod dev_review;
@@ -83,6 +84,7 @@ mod scripture;
 mod side_talk;
 mod sing_along;
 mod skeleton;
+mod solids;
 mod song_concept;
 mod song_library;
 mod song_space;
@@ -97,6 +99,7 @@ mod streams;
 mod support;
 mod teaching;
 mod type_direction;
+mod vectors;
 mod voice_gateway;
 mod weather;
 
@@ -122,6 +125,7 @@ fn answer(case: &Value) -> Answer {
         Some(("connectors", name)) => asked(connectors::call(name, &Args::from_line(case))),
         Some(("context_monitor", name)) => asked(context_monitor::call(name, &Args::from_line(case))),
         Some(("coordinator", name)) => asked(coordinator::call(name, &Args::from_line(case))),
+        Some(("darkroom", name)) => darkroom::call(name, &Args::from_line(case)),
         Some(("dev_delivery", name)) => asked(dev_delivery::call(name, &Args::from_line(case))),
         Some(("dev_review", name)) => asked(dev_review::call(name, &Args::from_line(case))),
         Some(("google_read", name)) => asked(google_read::call(name, &Args::from_line(case))),
@@ -188,6 +192,8 @@ fn answer(case: &Value) -> Answer {
         Some(("roles", name)) => asked(roles::call(name, &Args::from_line(case))),
         Some(("song_library", name)) => asked(song_library::call(name, &Args::from_song_line(case))),
         Some(("sing_along", name)) => asked(sing_along::call(name, &Args::from_line(case))),
+        Some(("solids", name)) => asked(solids::call(name, &Args::from_line(case))),
+        Some(("vectors", name)) => asked(vectors::call(name, &Args::from_line(case))),
         Some(("side_talk", name)) => asked(side_talk::call(name, &Args::from_line(case), &Args::tagged(case))),
         Some(("voice_gateway", name)) => asked(voice_gateway::call(name, &Args::from_line(case))),
         Some(("song_concept", name)) => asked(song_concept::call(name, &Args::from_line(case))),

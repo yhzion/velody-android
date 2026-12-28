@@ -12,6 +12,7 @@ use std::rc::Rc;
 use tokio::sync::oneshot;
 use velody_logic::director::Object;
 use velody_logic::foresight::{Prepared, World};
+use velody_serve::Stop;
 
 /// `Stream.__init__`.
 pub(crate) struct NewStream {
@@ -48,16 +49,26 @@ pub(crate) struct Answering {
 }
 
 /// An answer on its way to being prepared.
-pub(crate) type Produced = Pin<Box<dyn Future<Output = Option<Rc<RefCell<Answer>>>>>>;
+pub(crate) type Produced = Pin<Box<dyn Future<Output = Result<Option<Rc<RefCell<Answer>>>, Stop>>>>;
+
+/// A screen somebody looks at: whose it is, what its page last said of itself, and the neighbourhood it permits.
+#[derive(Clone)]
+pub(crate) struct Screen {
+    pub device: Rc<str>,
+    pub hello: Object,
+    pub nearby: Option<Value>,
+}
 
 /// What `live` asks of the screens (`director.inner_life`): Python hands it these as callbacks.
 pub(crate) trait Rooms {
-    /// The hello and the neighbourhood of every screen that is watched, the last used first.
-    fn screens(&self) -> Vec<(Object, Option<Value>)>;
-    /// The facts for a request nobody has made yet, as an answer that has not been run; none when nothing can be shown.
-    fn produce(&self, ask: String, hello: Object) -> Produced;
-    /// A new resting world for the screens it is true on.
-    fn show(&self, world: World) -> Pin<Box<dyn Future<Output = ()>>>;
+    /// Every screen that is watched, the last used first. The order is taken now; whether one is watched and what it says of
+    /// itself is read when it is reached, which may be long after.
+    fn screens(&self) -> Box<dyn Iterator<Item = Screen>>;
+    /// The facts for a request nobody has made yet, as an answer that has not been run; none when nothing can be shown. Only
+    /// for the screen of `screen.device` while it is watched and its hello is the one given.
+    fn produce(&self, ask: String, screen: Screen) -> Produced;
+    /// A new resting world for the screens that rest and whose world (`Session.world`) is this one.
+    fn show(&self, world: World) -> Pin<Box<dyn Future<Output = Result<(), Stop>>>>;
     fn awake(&self) -> bool;
     fn model(&self) -> String;
 }

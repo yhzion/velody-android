@@ -21,8 +21,8 @@ use velody_logic::py::{num, value};
 use velody_logic::song_library::{
     self as rules, About, Dance, DanceRow, Offer, Points, Recording, RecordingRow, Said, SpanRow, Spanned, Track, Unspanned, WholeLine,
 };
-use velody_pil::decode::{decode, decode_webp, webp_size};
-use velody_pil::{Mode, Picture, PilError};
+use velody_pil::PilError;
+use velody_pil::open::{self, Source};
 
 /// The source of words that somebody has handed in; of what nobody has heard yet they are tried first.
 const SUPPLIED: &str = "supplied";
@@ -202,8 +202,8 @@ fn milliseconds(seconds: f64) -> Result<i64> {
 }
 
 /// A small copy of a cover, to be shown.
-pub fn webp(picture: &Picture) -> std::result::Result<Vec<u8>, PilError> {
-    let small = velody_pil::convert::convert(picture, Mode::RGB)?;
+pub fn webp(picture: Source) -> std::result::Result<Vec<u8>, PilError> {
+    let small = picture.into_rgb()?;
     let side = f64::from(rules::COVER);
     let small = velody_pil::thumbnail(&small, (side, side), "LANCZOS", Some(2.0))?;
     velody_pil::encode::encode_webp(&small, 86.0)
@@ -213,8 +213,9 @@ pub fn webp(picture: &Picture) -> std::result::Result<Vec<u8>, PilError> {
 pub fn is_cover(image: &[u8]) -> bool {
     let riff = image.starts_with(b"RIFF") && image.get(8..12) == Some(b"WEBP");
     // By the head first: what is too large is not unpacked.
-    riff && webp_size(image).is_some_and(|(width, height)| rules::is_cover(width, height))
-        && decode_webp(image).is_ok_and(|picture| rules::is_cover(picture.width, picture.height))
+    let fits =
+        |read: fn(&[u8]) -> velody_pil::Result<Source>| read(image).is_ok_and(|picture| rules::is_cover(picture.width, picture.height));
+    riff && fits(open::header) && fits(open::open)
 }
 
 /// A request to the shop that has not brought its bytes.
@@ -279,11 +280,11 @@ pub fn find_release(
         let answer: Value = serde_json::from_slice(&patiently(&mut fetch, &mut pause, &url, 4_000_000)?)?;
         for (about, art) in rules::fits(&answer, &said)? {
             if let Some(url) = rules::cover_url(&art)? {
-                let picture = decode(&patiently(&mut fetch, &mut pause, &url, 8_000_000)?).map_err(NoRelease::Picture)?;
+                let picture = open::open(&patiently(&mut fetch, &mut pause, &url, 8_000_000)?).map_err(NoRelease::Picture)?;
                 if u64::from(picture.width).saturating_mul(u64::from(picture.height)) > MOST_PIXELS {
                     return Err(NoRelease::Answer(Error::Value("too many pixels".to_owned())));
                 }
-                return Ok(Some((about, webp(&picture).map_err(NoRelease::Picture)?)));
+                return Ok(Some((about, webp(picture).map_err(NoRelease::Picture)?)));
             }
         }
     }
