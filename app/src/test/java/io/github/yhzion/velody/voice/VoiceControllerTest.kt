@@ -447,6 +447,32 @@ class VoiceControllerTest {
     }
 
     @Test
+    fun aWayGoesOnWithTheNewServerAfterItsAddressIsChanged() {
+        app.grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        val locations = shadowOf(context.getSystemService(LocationManager::class.java))
+        locations.setLocationEnabled(true)
+        locations.setProviderEnabled(LocationManager.GPS_PROVIDER, true)
+        goOnline()
+        hooks.onEvent(ServerEvent.Navigation(true))
+        val old = link
+        controller.updateSettings(controller.ui.value.settings.copy(serverHost = "other.example"))
+        assertTrue(old !== link)
+        goOnline()
+        assertTrue(controller.ui.value.navigating)
+        locations.simulateLocation(fix(37.5))
+        passOnMain(10)
+        assertEquals(37.5, link.sent("location").last().getDouble("lat"), 1e-9)
+    }
+
+    @Test
+    fun anUpdateThatEndsWithTheOldServerLeavesNoNoticeBehind() {
+        goOnline()
+        getField<kotlinx.coroutines.flow.MutableStateFlow<UiState>>(controller, "_ui").value = controller.ui.value.copy(update = UpdateNotice("Checking", 0f))
+        controller.updateSettings(controller.ui.value.settings.copy(serverHost = "other.example"))
+        assertNull(controller.ui.value.update)
+    }
+
+    @Test
     fun theStopOfTheNotificationEndsTheWayForTheGatewayToo() {
         app.grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
         val locations = shadowOf(context.getSystemService(LocationManager::class.java))

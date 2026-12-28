@@ -286,6 +286,8 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 python3 backend/tests/run.py
 ```
 
+The Android unit tests need Linux on x64: one of them runs the wake word model that is in the app.
+
 The debug build installs as `io.github.yhzion.velody.debug`, so you can use it alongside the release build.
 
 The version follows [Semantic Versioning 2.0.0](https://semver.org/) and is stored in `VELODY_VERSION_NAME` in `gradle.properties`. Release tags use the format `vMAJOR.MINOR.PATCH`. CI checks that the tag matches the version.

@@ -507,6 +507,7 @@ class VoiceController internal constructor(
             updateJob?.cancel()
             microphoneReady = false
             generation = UUID.randomUUID().toString()
+            _ui.update { it.copy(update = null) } // the job that would have taken it away is gone
             socket.disconnect()
             socket = newLink(generation)
             if (_ui.value.resident && serviceFor == null) {
@@ -970,8 +971,8 @@ class VoiceController internal constructor(
                 .firstOrNull { hasLocationPermission() && lm.isLocationEnabled && lm.isProviderEnabled(it) }
                 ?: return unavailable(null)
             fix?.cancel()
-            val id = generation
-            val listener = LocationListener { location -> current(id) { if (follow != null) sendLocation(location) } }
+            lateinit var listener: LocationListener
+            listener = LocationListener { location -> synchronized(this) { if (follow === listener) sendLocation(location) } }
             try {
                 lm.requestLocationUpdates(provider, WAY_INTERVAL_MS, 0f, appContext.mainExecutor, listener)
             } catch (e: Exception) {

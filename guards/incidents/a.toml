@@ -271,8 +271,8 @@ kind = "sound"
 guards = ["app:DuplexAudioTest.anotherAppThatTakesTheMicrophoneWhileHeIsMutedGetsItAndTheSessionComesBackAfterwards"]
 [incident.replant]
 file = "app/src/main/java/io/github/yhzion/velody/voice/DuplexAudio.kt"
-old = '''it.clientAudioSource != HOTWORD_SOURCE && !it.isClientSilenced'''
-new = '''it.clientAudioSource != HOTWORD_SOURCE && !it.isClientSilenced && false'''
+old = '''(localWanted || !it.isClientSilenced || it.clientAudioSessionId !in leftOpen)'''
+new = '''(localWanted || !it.isClientSilenced || it.clientAudioSessionId !in leftOpen) && false'''
 
 [[incident]]
 fixed = "0.2.2"

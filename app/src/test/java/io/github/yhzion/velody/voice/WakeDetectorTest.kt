@@ -150,7 +150,10 @@ class WakeDetectorTest {
         }
         val ear = WakeDetector(model)
         val room = sound(20, 1.0)
-        fun calls(name: String, loudness: Float) = ear.listen(room + ShortArray(said(name).size) { (said(name)[it] * loudness).toInt().toShort() } + room)
+        fun calls(name: String, loudness: Float): Int {
+            val speech = said(name)
+            return ear.listen(room + ShortArray(speech.size) { (speech[it] * loudness).toInt().toShort() } + room)
+        }
         for (loudness in listOf(0.5f, 0.05f)) {
             assertEquals("하이 멜로디", 0, calls("near", loudness))
             assertEquals("other speech", 0, calls("other", loudness))
@@ -158,7 +161,7 @@ class WakeDetectorTest {
         }
         ear.reset()
 
-        val call = FloatArray(said("call").size) { said("call")[it] / 32768f }
+        val call = said("call").let { speech -> FloatArray(speech.size) { speech[it] / 32768f } }
         fun halves(between: () -> Unit): Boolean {
             model.begin()
             val first = model.hear(call.copyOfRange(0, call.size / 2))

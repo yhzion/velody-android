@@ -63,6 +63,11 @@ class OrbDemoActivity : ComponentActivity() {
                 log("mute ${mode != Mode.CONTINUOUS}")
             }
 
+            override fun mute() {
+                mode = Mode.IDLE
+                log("mute true")
+            }
+
             override fun onHold() {
                 held = true
                 log("hold")

@@ -136,11 +136,11 @@ internal class Caster private constructor(
         if (link != null) page(true)
     }
 
+    private val unseen = Runnable { stop() }
     fun visible(activity: MainActivity, started: Boolean) {
         if (started) visible.add(activity) else visible.remove(activity)
-        if (started || !matched || !controller.ui.value.resident || visible.isNotEmpty()) return
-        val version = generation
-        main.postDelayed({ if (live(version) && visible.isEmpty()) stop() }, 3_000)
+        main.removeCallbacks(unseen) // each time he leaves it has its own three seconds
+        if (matched && controller.ui.value.resident && visible.isEmpty()) main.postDelayed(unseen, 3_000)
     }
 
     fun front(activity: MainActivity, on: Boolean) {

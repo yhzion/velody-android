@@ -29,6 +29,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
+import org.robolectric.util.ReflectionHelpers.getField
+import org.robolectric.util.ReflectionHelpers.setField
 
 /** A grant revoked at registration, before a display or an encoder can be opened. */
 @Implements(MediaProjection::class)
@@ -224,5 +226,24 @@ class CastStopTest {
         }
         assertTrue(shadowOf(service).isStoppedBySelf)
         assertTrue(shadowOf(service).isForegroundStopped)
+    }
+
+    @Test fun everyTimeHeLeavesTheCastHasItsOwnThreeSeconds() {
+        val main = shadowOf(android.os.Looper.getMainLooper())
+        fun pass(ms: Long) = main.idleFor(java.time.Duration.ofMillis(ms))
+        val state = getField<kotlinx.coroutines.flow.MutableStateFlow<UiState>>(controller, "_ui")
+        state.value = state.value.copy(resident = true)
+        caster.toggle(true, stage)
+        setField(caster, "matched", true)
+        caster.visible(activity, true)
+        caster.visible(activity, false)
+        pass(2_000)
+        caster.visible(activity, true)
+        pass(500)
+        caster.visible(activity, false)
+        pass(2_500) // five seconds after he left for the first time
+        assertNotNull(caster.broadcast(false))
+        pass(600)
+        assertNull(caster.broadcast(false))
     }
 }
