@@ -11,10 +11,12 @@ name = "velody-world-door"
 path = "src/main.rs"
 
 [dependencies]
+rustix = { version = "=1.1.7", default-features = false, features = ["std", "process", "fs"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 tokio = { version = "=1.55.0", default-features = false, features = ["rt", "net", "time", "io-util", "process"] }
 tokio-util = { version = "=0.7.20", features = ["rt"] }
+tracing = { version = "=0.1.45", default-features = false, features = ["std"] }
 velody-logic = { path = "../velody-logic", features = ["line"] }
 velody-out = { path = "../velody-out" }
 

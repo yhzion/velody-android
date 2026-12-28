@@ -3,7 +3,11 @@
 //!
 //! `velody-world-door SLICE`
 
+mod calendar;
 mod eyes;
+mod made_up;
+mod microsoft;
+mod music;
 mod places;
 mod queue;
 mod roles;
@@ -31,6 +35,11 @@ async fn case(slice: &str, case: &Value) -> io::Result<Done> {
     let voice = velody_out::voice::Voice::default();
     let mut queue = queue::Case::default();
     let models = roles::State::new()?;
+    let mut songs = music::State::default();
+    let heard = made_up::Heard::default();
+    let _listening = tracing::subscriber::set_default(heard.clone());
+    let account = microsoft::account();
+    let calendars = calendar::Case::new(account.clone());
     let mut done = Done { results: Vec::new(), took: Vec::new() };
     for call in calls {
         let name = call.get("call").and_then(Value::as_str).unwrap_or("");
@@ -44,22 +53,30 @@ async fn case(slice: &str, case: &Value) -> io::Result<Done> {
             "senses" => senses::call(name, args).await,
             "queue" => queue.call(name, args).await,
             "roles" => roles::call(&models, name, args).await,
+            "music" => music::call(&mut songs, name, args).await,
+            "microsoft" => microsoft::call(&account, &heard, name, args).await,
+            "calendar" => calendar::call(&calendars, &heard, name, args).await,
             _ => json!({"not_asked": format!("no slice {slice}")}),
         };
+        heard.note(result.to_string());
         done.results.push(result);
         done.took.push((began.elapsed().as_secs_f64() * 100.0).round() / 100.0);
         places.settle().await; // what goes on after the answer is part of what was done
         state.settle().await; // what goes on after the answer is part of what was done
+        songs.settle().await;
+        calendars.settle().await;
+        account.settle().await;
     }
     queue.end().await?;
     Ok(done)
 }
 
 fn serve(slice: &str) -> io::Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let line = serde_json::from_str(&line?)?;
+        // A runtime per case: a case may move the clock on, and the next one's clock is back, which a timer wheel cannot follow.
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         let done = runtime.block_on(case(slice, &line))?;
         writeln!(out, "{}", serde_json::to_string(&done)?)?;
         out.flush()?;

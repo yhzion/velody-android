@@ -11,6 +11,7 @@ mod helper;
 mod pipe;
 mod resolve;
 mod sandbox;
+mod shared;
 mod spec;
 mod stream;
 mod sys;
@@ -22,6 +23,7 @@ pub use helper::{HelperAsk, HelperSpec, JsonHelper, OnTimeout, ReplyFraming};
 pub use pipe::{PipeOut, PipeSpec, run_pipe};
 pub use resolve::{ResolveSpec, resolve};
 pub use sandbox::{SandboxSpec, run_sandbox};
+pub use shared::{SharedHelper, Unanswered};
 pub use spec::{
     CollectSpec, Collected, CommandSpec, Decode, EnvSpec, Exit, OutError, OutputData, StderrSpec, StdinSpec, StdoutSpec, StopPolicy,
 };

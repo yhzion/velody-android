@@ -146,6 +146,10 @@ pub struct HttpReq {
     pub redact_url: bool,
     /// Whether the text of a refusal is read; without it the line is closed at its head.
     pub error_body: bool,
+    /// How much of that text is kept.
+    pub error_max: usize,
+    /// A status outside 2xx is answered, not an error: its head alone, the body is not read.
+    pub any_status: bool,
 }
 
 impl Default for HttpReq {
@@ -166,6 +170,8 @@ impl Default for HttpReq {
             multipart: None,
             redact_url: false,
             error_body: true,
+            error_max: 4000,
+            any_status: false,
         }
     }
 }
@@ -296,6 +302,9 @@ pub async fn http(mut req: HttpReq) -> Result<HttpResp, OutError> {
             wire::exchange_with_budget(&mut call, Guard::Off, req.redirects, req.use_proxy, budget, req.redact_url).await?;
         let partial = req.read_mode == ReadMode::Bounded;
         let head = req.read_mode == ReadMode::Head;
+        if req.any_status && !(200..=299).contains(&reply.status) {
+            return Ok(HttpResp { status: reply.status, headers: reply.headers, value: HttpValue::Raw(Vec::new()) });
+        }
         if (200..=299).contains(&reply.status) {
             let value =
                 if head { HttpValue::Raw(Vec::new()) } else { decode(req.decode, reply.collect(req.max_bytes, false, partial).await?)? };
@@ -329,7 +338,7 @@ pub async fn http(mut req: HttpReq) -> Result<HttpResp, OutError> {
         {
             String::new()
         } else {
-            String::from_utf8_lossy(&reply.collect(Some(4000), true, true).await?).into_owned()
+            String::from_utf8_lossy(&reply.collect(Some(req.error_max), true, true).await?).into_owned()
         };
         return Err(wire::status_error(&reply, body));
     }

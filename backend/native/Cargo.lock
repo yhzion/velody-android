@@ -2016,10 +2016,12 @@ dependencies = [
 name = "velody-world-door"
 version = "0.1.0"
 dependencies = [
+ "rustix",
  "serde",
  "serde_json",
  "tokio",
  "tokio-util",
+ "tracing",
  "velody-logic",
  "velody-out",
 ]

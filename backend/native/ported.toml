@@ -114,6 +114,7 @@ functions = ["Evidence.report", "_evenly", "_named", "_official", "_published", 
 from = "b37d3f1"
 file = "backend/music.py"
 functions = ["_agreed", "_agreement", "_apart", "_bare", "_build_queries", "_called", "_clean_artist", "_clean_title", "_english_mood", "_fits", "_is_lyrics_boilerplate", "_lrclib_get_url", "_lyric", "_lyric_candidates", "_lyrics_from_reference", "_lyrics_search_queries", "_lyrics_search_query", "_majority", "_named_alike", "_native", "_netscape", "_normalize_title", "_otherwise", "_overlap", "_plain_lyric_lines", "_rank_entry", "_romanised", "_run_of", "_scripts", "_sound", "_thumbnail", "_to_track", "_tokens", "_web_lyric_identity", "fitting", "is_single_song", "parse_lrc", "sung"]
+outside = ["_ytdlp_bin", "_run_ytdlp", "_told_apart", "refused", "_parse_entries", "search", "playlist", "album", "recording", "under_the_name", "_trim_cache", "here", "_fetch_recording", "refresh_cookies_from_mac", "_sign_ins", "_ways", "prepare", "Helper.__init__", "Helper._start", "Helper.warm", "Helper.ask", "Helper._let_go", "Helper._read", "_lyrics_fetch", "_search_reference", "_search_lyrics", "_read_lyrics", "_lrclib", "_store", "_web", "_video", "lyrics", "other_lyrics"]
 
 [cards]
 from = "b37d3f1"
@@ -155,11 +156,14 @@ outside = ["ask"]
 from = "b37d3f1"
 file = "backend/calendars.py"
 functions = ["_own", "told", "at_of", "when", "span", "told_at", "stamp", "_ms", "_go", "entry"]
+outside = ["readable", "entries", "busy", "_raw", "put", "change", "rid", "_mark"]
 
 [company_calendar]
 from = "b37d3f1"
 file = "backend/company_calendar.py"
 functions = ["Diary.forget", "Diary._age", "days_of", "_plain", "_spoken", "edges", "look", "_spans_of", "_here", "entries", "on_days", "_read", "_Entry._until", "_Entry.starts"]
+outside = ["there", "address", "_Straight.redirect_request", "fetch", "Diary.__init__", "Diary.there", "Diary.warm", "Diary.look", "Diary._spans", "Diary._read", "Diary._copy", "_read_days", "_zones", "_Entry.__init__", "_Entry.text", "_Entry._zone", "_Entry._own", "_Entry._lasts", "_Entry.here", "_Entry.stands_for", "_Entry.told", "checked"]
+
 [side_talk]
 from = "b37d3f1"
 file = "backend/side_talk.py"
@@ -272,6 +276,7 @@ functions = ["account_of", "movable", "_missed"]
 from = "6f30b2c"
 file = "backend/microsoft.py"
 functions = ["_name", "_utc", "_at", "_whom"]
+outside = ["Trouble.__init__", "NotSignedIn.__init__", "_Denied.__init__", "_signed_out", "app", "_alone", "_kept", "_keep", "_end", "state", "account", "reads", "lapsed", "missing", "forget", "begin", "waits", "finish", "check", "admin_link", "_denied", "_tokens", "_renew", "_token", "_is_over", "_Stays.redirect_request", "_get", "_all", "events", "mails", "mail"]
 
 [connectors]
 from = "6f30b2c"
@@ -374,3 +379,9 @@ outside = ["_post", "sound", "mean"]
 from = "6f30b2c"
 file = "backend/protocol.py"
 functions = ["msg", "Pressed.__new__"]
+
+[company]
+from = "bd18a12"
+file = "backend/company.py"
+functions = []
+outside = ["way", "look", "reads", "consents", "quick", "_by", "events", "mails", "mail"]

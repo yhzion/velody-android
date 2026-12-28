@@ -20,6 +20,8 @@ pub fn seoul() -> Result<TimeZone> {
 /// Before the id of a mail: which account it leads back to.
 pub const ID: &str = "company:";
 pub const BODY_CHARS: usize = 20_000;
+/// So many pages of a list are asked of a connector.
+pub const PAGES: usize = 8;
 
 /// The connectors of his account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,8 +125,8 @@ pub fn refusal(words: &str) -> Raised {
     Raised::Ours("Unread", words.to_owned())
 }
 
-const OF_SERVER: &str = "mcp__claude_ai_Microsoft_365__";
-const OF_GOOGLE: &str = "mcp__claude_ai_Google_Calendar__";
+pub const OF_SERVER: &str = "mcp__claude_ai_Microsoft_365__";
+pub const OF_GOOGLE: &str = "mcp__claude_ai_Google_Calendar__";
 const OF_GMAIL: &str = "mcp__claude_ai_Gmail__";
 
 /// Every tool of the three connectors by name, so that a run has only the one it is for.

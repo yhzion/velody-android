@@ -64,6 +64,11 @@ pub fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
 
+/// `Path.home()`: `HOME`, or what the system says of this user.
+pub fn home_dir() -> std::path::PathBuf {
+    std::env::home_dir().unwrap_or_else(|| "/".into())
+}
+
 /// The wall clock as Python's `time.time()` tells it. It can be set back; for waiting there is a monotonic clock.
 #[expect(clippy::disallowed_methods, reason = "what Python stamps with time.time() is the wall clock's, fraction and all")]
 pub fn wall_secs() -> f64 {

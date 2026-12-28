@@ -129,6 +129,8 @@ pub(super) async fn tcp(host: &str, port: u16, guard: Guard, budget: Budget) -> 
                 TcpStream::connect(addrs.as_slice()).await
             }
             .map_err(io_error)?;
+            // As `http.client` does: a request in two packets would wait for the other side's delayed acknowledgement.
+            line.set_nodelay(true).map_err(io_error)?;
             let ip = line.peer_addr().map_err(io_error)?.ip();
             match guard {
                 Guard::Agent if !matches!(ip, IpAddr::V4(ip) if public_v4(ip)) => Err(OutError::Refused(OUTSIDE.into())),
