@@ -113,3 +113,40 @@ fn nothing_else_starts_a_task() {
     }
     assert!(found.is_empty(), "start it through spawn::Tasks: {found:#?}");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_cancel_is_heard_once_where_the_task_waits_and_its_clean_up_waits_whole() {
+    LocalSet::new()
+        .run_until(async {
+            let tasks = Rc::new(Tasks::new(&Cancel::new()));
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let note = |word: &'static str| {
+                let seen = Rc::clone(&seen);
+                move || seen.borrow_mut().push(word)
+            };
+            let (child_over, cleaned, after) = (note("child over"), note("cleaned"), note("after"));
+            let task = tasks.spawn("asks", {
+                let tasks = Rc::clone(&tasks);
+                |_| async move {
+                    let child = tasks.spawn("child", |_| async move {
+                        let ended = spawn::wait(std::future::pending::<()>()).await;
+                        spawn::wait(yield_now()).await?; // a clean-up that takes a moment
+                        child_over();
+                        Ok(ended?)
+                    });
+                    let ended = spawn::join(&child).await;
+                    spawn::wait(yield_now()).await?;
+                    cleaned();
+                    ended?;
+                    after();
+                    Ok(())
+                }
+            });
+            yield_now().await;
+            yield_now().await;
+            task.cancel();
+            task.done().await;
+            assert_eq!(*seen.borrow(), ["child over", "cleaned"]);
+        })
+        .await;
+}

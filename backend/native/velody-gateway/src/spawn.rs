@@ -3,11 +3,12 @@
 //! (`tests/requests.rs`) keeps the crate from starting a task any other way, for such a task would know no request.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::future::Future;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use velody_serve::{Cancel, Stop, Task, TaskSet};
+use velody_serve::{Cancel, Cancelled, Stop, Task, TaskSet, until};
 
 use crate::handover::Handed;
 use crate::log;
@@ -18,6 +19,8 @@ tokio::task_local! {
 
 struct Here {
     me: TaskRef,
+    /// Its cancel was heard at one of its waits. asyncio raises it once: the clean-up that follows waits undisturbed.
+    heard: Cell<bool>,
     handed: RefCell<Option<Rc<Handed>>>,
 }
 
@@ -73,7 +76,7 @@ impl Tasks {
             let over = Cancel::new();
             let ended = over.clone().drop_guard();
             let number = NEXT.fetch_add(1, Ordering::Relaxed);
-            let here = Here { me: TaskRef { number, cancel: cancel.clone(), over }, handed: RefCell::new(handed) };
+            let here = Here { me: TaskRef { number, cancel: cancel.clone(), over }, heard: Cell::new(false), handed: RefCell::new(handed) };
             let body = body(cancel);
             // the guard goes with the future, also with one that is cancelled before it ever ran
             HERE.scope(here, async move {
@@ -87,6 +90,29 @@ impl Tasks {
     pub fn cancel(&self) {
         self.0.cancel();
     }
+}
+
+/// An innermost `await` of the running task, such as a sleep, a lock, a channel, a socket: `Err` when the task is cancelled
+/// while it waits, as asyncio raises `CancelledError` where the task stands. `?` carries it up; what Python has in `finally`
+/// is the code after it, and may wait again. What Python shields waits without this.
+pub async fn wait<F: Future>(future: F) -> Result<F::Output, Cancelled> {
+    let cancel = HERE.try_with(|here| (!here.heard.get()).then(|| here.me.cancel.clone())).ok().flatten();
+    let Some(cancel) = cancel else { return Ok(future.await) };
+    let out = until(&cancel, future).await;
+    if out.is_err() {
+        HERE.with(|here| here.heard.set(true));
+    }
+    out
+}
+
+/// `await task`: a cancel of the running task goes on to `task`, whose clean-up is waited for.
+pub async fn join(task: &Task) -> Result<(), Cancelled> {
+    let ended = wait(task.done()).await;
+    if ended.is_err() {
+        task.cancel();
+        task.done().await;
+    }
+    ended
 }
 
 /// The request the running task works for; `None` for one that did not come through the microphone (`handover.current`).

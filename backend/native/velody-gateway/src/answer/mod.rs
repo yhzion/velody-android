@@ -11,7 +11,7 @@ use crate::actions::ActionsRef;
 use crate::agent_jobs::Job;
 use crate::deps::Later;
 use crate::handover::Handed;
-use crate::phone::{Button, PhoneRef};
+use crate::phone::{self, Button, PhoneRef};
 use crate::promise::Promise;
 use crate::spawn::TaskRef;
 use crate::speech::Speech;
@@ -24,7 +24,7 @@ pub mod voice;
 use voice::Voice;
 
 /// What a button does, for the phone it is pressed on; `false` when it could not be done and may be agreed to again.
-pub type Deed = Rc<dyn Fn(PhoneRef) -> Later<Result<bool, Refused>>>;
+pub type Deed = Rc<dyn Fn(PhoneRef, Option<phone::Answer>) -> Later<Result<bool, Refused>>>;
 pub type TurnRef = Rc<RefCell<Turn>>;
 pub type QuestionRef = Rc<RefCell<Question>>;
 pub type AnswerRef = Rc<RefCell<Answer>>;
