@@ -25,6 +25,7 @@ mod charts;
 mod company_calendar;
 mod consent;
 mod cues;
+mod dev_loop;
 mod director;
 mod editions;
 mod eyes;
@@ -42,6 +43,7 @@ mod paper;
 mod performance;
 mod phrases;
 mod pil;
+mod point_dance;
 mod premium_scout;
 mod prompts;
 mod py;
@@ -57,6 +59,7 @@ mod song_styles;
 mod speech;
 mod stage_link;
 mod streams;
+mod support;
 mod type_direction;
 mod voice_gateway;
 mod weather;
@@ -88,6 +91,7 @@ fn answer(case: &Value) -> Answer {
         Some(("agent_box", name)) => asked(agent_box::call(name, &Args::from_line(case))),
         Some(("eyes", name)) => asked(eyes::call(name, &Args::from_line(case))),
         Some(("consent", name)) => consent::call(name, &Args::from_line(case)),
+        Some(("dev_loop", name)) => asked(dev_loop::call(name, &Args::from_line(case))),
         Some(("cues", name)) => asked(cues::call(name, &Args::from_line(case))),
         Some(("director", name)) => asked(director::call(name, &Args::from_line(case))),
         Some(("editions", name)) => asked(editions::call_line(name, case)),
@@ -108,6 +112,7 @@ fn answer(case: &Value) -> Answer {
         Some(("performance", name)) => asked(performance::call(name, case)),
         Some(("paper", name)) => asked(paper::call(name, &Args::from_line(case))),
         Some(("phrases", name)) => phrases::call(name, &Args::from_line(case)),
+        Some(("point_dance", name)) => asked(point_dance::call(name, &Args::from_line(case))),
         Some(("prompts", name)) => asked(prompts::call_line(name, case)),
         Some(("pil", name)) => pil::call(name, &Args::from_line(case)),
         Some(("premium_scout", name)) => asked(premium_scout::call(name, &Args::from_line(case))),
@@ -119,6 +124,7 @@ fn answer(case: &Value) -> Answer {
         Some(("voice_gateway", name)) => asked(voice_gateway::call(name, &Args::from_line(case))),
         Some(("song_concept", name)) => asked(song_concept::call(name, &Args::from_line(case))),
         Some(("song_styles", name)) => asked(song_styles::call(name, &Args::from_line(case))),
+        Some(("support", name)) => asked(support::call(name, &Args::from_line(case))),
         Some(("song_space", name)) => asked(song_space::call(name, &Args::from_line(case))),
         Some(("type_direction", name)) => asked(type_direction::call(name, &Args::from_line(case))),
         Some(("weather", name)) => asked(weather::call(name, &Args::from_line(case))),

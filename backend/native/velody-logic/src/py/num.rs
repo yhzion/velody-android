@@ -73,6 +73,23 @@ pub fn float_divmod(x: f64, y: f64) -> (f64, f64) {
     )
 }
 
+/// Python's built-in `sum` of floats, which is compensated (Neumaier).
+pub fn sum(values: impl IntoIterator<Item = f64>) -> f64 {
+    let (mut high, mut low) = (0.0_f64, 0.0_f64);
+    for value in values {
+        let next = high + value;
+        low += if high.abs() >= value.abs() { (high - next) + value } else { (value - next) + high };
+        high = next;
+    }
+    if low != 0.0 && low.is_finite() { high + low } else { high }
+}
+
+/// `round(numpy.float64, digits)`: numpy scales, rounds and scales back, where Python's own `round` looks at every digit.
+pub fn round_numpy(x: f64, digits: i32) -> f64 {
+    let scale = 10_f64.powi(digits);
+    (x * scale).round_ties_even() / scale
+}
+
 pub fn round_half_even(x: f64) -> i128 {
     x.round_ties_even() as i128
 }

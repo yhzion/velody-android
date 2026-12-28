@@ -27,6 +27,18 @@ pub fn str(value: &Value) -> String {
     if let Value::String(text) = value { text.clone() } else { repr(value) }
 }
 
+/// `items[from:to]`: a negative bound counts from the end, and what lies outside is cut off.
+pub fn slice<T>(items: &[T], from: i128, to: i128) -> &[T] {
+    let len = i128::try_from(items.len()).unwrap_or(i128::MAX);
+    let bound = |at: i128| usize::try_from(if at < 0 { at.saturating_add(len) } else { at }.clamp(0, len)).unwrap_or(0);
+    items.get(bound(from)..bound(to)).unwrap_or_default()
+}
+
+/// `str(value or fallback)`: what is missing or false reads `fallback`.
+pub fn str_or(value: Option<&Value>, fallback: &str) -> String {
+    value.filter(|value| truthy(value)).map_or_else(|| fallback.to_owned(), self::str)
+}
+
 /// `repr(value)`
 pub fn repr(value: &Value) -> String {
     match value {

@@ -1,0 +1,19 @@
+# Velody development brief, continued
+
+You go on with GitHub issue #{issue} in `{repo}`, in the same worktree {worktree} on branch `{branch}`.
+The boss's first request: "{request}"{wishes}
+{reason}
+
+Read this worktree's root `AGENTS.md` and `guards/README.md` again. No deployment, publication, branch deletion, cleanup or tests on the boss's phone.
+1. `git fetch origin`, `git merge --ff-only origin/{branch}` if that branch is on the remote (main may have been merged there meanwhile).
+   Incorporate main only within your scope. Never auto-resolve code conflicts: stop and report them. Keep the provisional CI bump in
+   `gradle.properties` (`VELODY_VERSION_NAME`, `VELODY_VERSION_CODE`) and `backend/protocol.py` (`SERVER_VERSION`), and your `CHANGELOG.md`
+   entry, Korean translation in `guards/updates.ko.json` and incident evidence. Only the coordinator finalizes the number with `backend/pr_refresh.py` and fresh checks.
+2. Do what is said above, test-first. All rules of the first brief still hold.
+3. Run `./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain`, and `python3 backend/tests/run.py` when backend files change.
+   If the Rust module for these sources is missing, run `PATH="$HOME/.cargo/bin:$PATH" tools/native/build.sh` in your worktree before testing.
+4. Commit and push `{branch}`. {pr}
+5. Write `{worktree}/.velody-result.json` as before:
+   {"ok": true, "pr_url": "<url>", "pr_number": <int>, "summary": "<Korean one-liner of the whole change>", "tests": "<command: result>"}
+   On failure write {"ok": false, "summary": "<Korean one-liner>", "error": "<Korean reason>"}.{left}
+6. Stop after writing the result file. No merging. No tagging.

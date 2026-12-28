@@ -220,3 +220,17 @@ functions = ["_extract_terms", "is_secret", "_clean_term", "_detect_correction",
 from = "b37d3f1"
 file = "backend/recall.py"
 functions = ["talks", "heard", "_pairs", "_plain"]
+[point_dance]
+from = "b37d3f1"
+file = "backend/stage/point_dance.py"
+functions = ["_file", "_name", "_stands", "_also_called", "known", "not_yet", "danced", "is_danced", "hooks", "_apart", "_rank", "_theirs", "_failed", "_agreed", "_middle", "_within", "_besides"]
+
+[support]
+from = "6f30b2c"
+file = "backend/support.py"
+functions = ["wish", "occasion", "asks", "situation_in", "from_song", "recited", "parsed", "clock", "kind_named", "notes_of", "Support._shaped", "Support._held_back", "Support._due", "Support._view"]
+
+[dev_loop]
+from = "6f30b2c"
+file = "backend/dev_loop.py"
+functions = ["_slug", "_detail", "_clamp_summary", "_in_words", "build_brief", "build_followup", "DevLoop.broken", "DevLoop.pr_files", "DevLoop._account", "DevLoop._came_to_nothing"]
