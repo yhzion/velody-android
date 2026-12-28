@@ -1,0 +1,10 @@
+[[incident]]
+fixed = "1.2.59"
+says = "실행 전 확인을 읽는 중에 주변 말소리가 끼어든 뒤, 다시 읽기가 끊기고 “응” 대답이 무시되던 문제를 고쳤습니다."
+cause = "Her second reading of an order waited until his sentence was over, not until its words had reached the question: they arrived after she had begun, cut that reading short, and it counted as the last one."
+kind = "order"
+guards = ["test:test_question_first.QuestionFirstTest.test_room_talk_that_reaches_the_question_late_leaves_her_second_reading"]
+[incident.replant]
+file = "backend/voice_gateway.py"
+old = '''            self._for_question.add(handed)'''
+new = '''            pass'''

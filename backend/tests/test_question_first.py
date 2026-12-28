@@ -14,6 +14,7 @@ import numpy as np
 
 import actions
 import teaching
+import voice_gateway
 from test_actions import FakeAgent
 from test_gateway_faults import FRAME_SAMPLES, SAMPLE_RATE, FaultCase, f32_to_pcm16, tone
 from waits import settled
@@ -125,6 +126,22 @@ class QuestionFirstTest(FaultCase):
         await self.early(session, phone, ORDER, "해 이렇게")
 
     async def test_talk_in_the_room_that_cuts_her_makes_her_read_it_again(self):
+        await self.talk_into_her_reading()
+
+    async def test_room_talk_that_reaches_the_question_late_leaves_her_second_reading(self):
+        """His words may be on their way to the question for a while after his sentence is over. She began to read the order again meanwhile, they cut
+        that reading short, and it counted as the last one."""
+        end = voice_gateway.PhoneSession.end_question
+
+        async def late(session, reply, question=None):
+            if type(reply) is str:  # what he said, not a button he pressed
+                await asyncio.sleep(0.5)
+            await end(session, reply, question)
+
+        with mock.patch.object(voice_gateway.PhoneSession, "end_question", late):
+            await self.talk_into_her_reading()
+
+    async def talk_into_her_reading(self):
         phone, session = await self.asked(ORDER)
         self.mind(template="none")
         await self.says(phone, "양말은 거기 뒀잖아")

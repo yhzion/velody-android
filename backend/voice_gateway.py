@@ -507,6 +507,7 @@ class PhoneSession:
         self._transcribing = False
         self._sentence: Sentence | None = None  # what he is saying, as long as he may still go on with it
         self._turn = asyncio.Lock()  # requests are taken up in the order he said them, however long one takes to open Haru
+        self._for_question: set[Handed] = set()  # his words that are on their way to the question that waits, until ``take`` has passed them on
         self._said_seq = 0
         self._shown = ""
         self._speech: list[np.ndarray] = []
@@ -1101,6 +1102,11 @@ class PhoneSession:
         sentence = self._sentence
         return sentence is not None and (sentence.fresh or sentence.handed is not None and sentence.handed is not but)
 
+    def answer_on_its_way(self, but: Handed | None) -> bool:
+        """Whether words of his, other than the request ``but``, have not reached the question yet that they were said to. They would cut short
+        what she began meanwhile: an order that she reads again after talk in the room would count as read twice, and no spoken yes would run it."""
+        return any(handed is not but and not handed.whole.cancelled() for handed in self._for_question)
+
     @property
     def only_listens(self) -> bool:
         """He holds the screen of a phone without the playback reference, or in his car. It cannot tell her voice from his, so what he says over hers would be
@@ -1116,7 +1122,7 @@ class PhoneSession:
         if (answer := asyncio.current_task()) is not self._waits:
             self._waits, self._waited_s, self._wordless_s = answer, 0.0, 0.0
         then = self.deps.clock()
-        while (self.only_listens or self.boss_goes_on() or self.unsettled(but=handover.current())) and not self.side.others_talk:
+        while (self.only_listens or self.boss_goes_on() or self.unsettled(but=handover.current()) or self.answer_on_its_way(but=handover.current())) and not self.side.others_talk:
             if handover.withdrawn():
                 raise asyncio.CancelledError  # this answers a half sentence, and must not hold up the answer to the whole
             if self.closed or not self.only_listens and self.out_of_patience() or self.invited_at >= unless_words_since:
@@ -1832,6 +1838,8 @@ class PhoneSession:
         sentence.handed = handed
         if (self._whole_since is None or self._whole_since[0] is not sentence) and phrases.complete(text):
             self._whole_since = sentence, self.deps.clock()
+        if self.question is not None:
+            self._for_question.add(handed)
         self._spawn(self.take(handed, earlier))
 
     def closing(self, text: str, before: str) -> tuple[str, str]:
@@ -1869,6 +1877,7 @@ class PhoneSession:
         except Exception:
             log.exception("session %s failed to handle %r", self.id, handed.text[:60])
         finally:
+            self._for_question.discard(handed)
             if earlier is not None:
                 await self.work_ends()
 

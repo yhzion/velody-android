@@ -4,6 +4,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.59] - 2026-12-29
+
+### Fixed
+
+- When other talk in the room cuts short an order that Velody is reading for your approval, a spoken yes is no longer ignored because of a second reading that was broken off.
+
 ## [1.2.58] - 2026-12-28
 
 ### Fixed
