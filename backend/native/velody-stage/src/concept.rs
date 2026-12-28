@@ -6,6 +6,7 @@ mod draw;
 mod house;
 mod look_up;
 
+use crate::finder::kit::Wrong;
 use crate::finder::photos;
 use crate::state::Stage;
 use crate::{direction, models};
@@ -18,6 +19,8 @@ use velody_logic::director::Object;
 use velody_logic::sys;
 use velody_out::model_choice;
 use velody_out::music::fetch::{self, Songs};
+use velody_pil::Mode;
+use velody_pil::convert::convert;
 use velody_serve::{Cancel, Stop};
 
 pub(crate) use draw::Course;
@@ -104,8 +107,8 @@ fn found_wrong(stop: Stop) -> Trouble {
     match stop {
         Stop::Cancelled => Trouble::other("cancelled"),
         Stop::Failed(why) => {
-            let why = why.to_string();
-            Trouble { os: why != "larger than asked for" && why != "ValueError", why }
+            let os = !matches!(why.downcast_ref(), Some(Wrong::Large | Wrong::Raised(_)));
+            Trouble { os, why: why.to_string() }
         }
     }
 }
@@ -129,7 +132,7 @@ impl Outside for Staged {
                 })
                 .collect();
             let here = photos::arrived(coming, ARRIVE_S).await;
-            here.into_iter().map(|picture| picture.map(|picture| picture.rgb().map_err(found_wrong)).transpose()).collect()
+            here.into_iter().map(|picture| picture.map(|picture| convert(&picture, Mode::RGB).map_err(Trouble::os)).transpose()).collect()
         })
     }
 
@@ -156,19 +159,20 @@ impl Outside for Staged {
 }
 
 fn opened(data: &[u8]) -> Result<velody_pil::Picture, Trouble> {
-    photos::opened(data).and_then(|picture| picture.rgb()).map_err(found_wrong)
+    photos::opened(data).map_err(found_wrong)?.into_rgb().map_err(Trouble::os)
 }
 
-fn finders(pictures: &[Picture]) -> Vec<photos::Picture> {
-    pictures.iter().map(|picture| photos::Picture::of((**picture).clone())).collect()
+/// `picture.convert("RGBA")` of each, as the finder looks at them.
+fn finders(pictures: &[Picture]) -> Result<Vec<photos::Picture>, Trouble> {
+    pictures.iter().map(|picture| convert(picture, Mode::RGBA).map_err(Trouble::os)).collect()
 }
 
 fn sheet_of(pictures: &[Picture], columns: u32, cell: u32) -> Result<Vec<u8>, Trouble> {
-    photos::sheet(&finders(pictures), columns, cell).map_err(found_wrong)
+    photos::sheet(&finders(pictures)?, columns, cell).map_err(|why| found_wrong(why.into()))
 }
 
 fn same(pictures: &[Picture]) -> Box<dyn Fn(usize, usize) -> bool> {
-    let pictures = finders(pictures);
+    let pictures = finders(pictures).unwrap_or_default();
     Box::new(move |one, other| match (pictures.get(one), pictures.get(other)) {
         (Some(one), Some(other)) => photos::twins(one, other),
         _ => false,

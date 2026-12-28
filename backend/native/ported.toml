@@ -522,3 +522,9 @@ outside = ["_heard", "of"]
 from = "b37d3f1"
 file = "backend/stage/song_acting.py"
 functions = ["_object", "feelings"]
+
+[finder]
+from = "37db0aa5"
+file = "backend/stage/finder.py"
+functions = []
+outside = ["_outside", "_Http.__init__", "_Https.__init__", "_HttpHandler.http_open", "_HttpsHandler.https_open", "fetch", "store", "program", "node", "ask_json", "_objaverse_shard", "_objaverse", "_nasa", "_smithsonian", "_polyhaven", "_khronos", "_pokemon", "artwork", "prepare_tools", "prepare", "sheet", "ask", "_ask", "words_of", "candidates", "also_called", "split_glb", "join_glb", "bring", "lighten", "turned", "Studio.__init__", "Studio.close", "Studio.call", "Studio.run", "Studio.open", "Studio._open", "Studio.warm", "Studio.shot", "known", "opened", "small", "arrived", "make", "same_thing", "vet", "keep_solid", "pick", "search", "remember", "solid", "alike", "lead", "illustrations", "commons", "pokemon", "naver", "web", "keep_photo", "twins", "overprinted", "photos", "memes"]

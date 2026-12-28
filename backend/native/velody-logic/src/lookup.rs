@@ -494,26 +494,7 @@ pub fn discreet(mut plan: Object, ask: &str, have: &Object) -> Result<Object> {
 }
 
 fn words_of(s: &str) -> Result<BTreeSet<String>> {
-    use unicode_normalization::{UnicodeNormalization, char::canonical_combining_class};
-    let mut previous = ' ';
-    let mut words = String::new();
-    for letter in s.nfkd() {
-        if previous.is_ascii_lowercase() && letter.is_ascii_uppercase() {
-            words.push(' ');
-        }
-        if canonical_combining_class(letter) == 0 {
-            words.push(letter);
-        }
-        previous = letter;
-    }
-    let lower = text::lower(&words);
-    Ok(pattern!(r"\w+")
-        .finditer(&lower)?
-        .iter()
-        .filter_map(|m| m.group(0))
-        .filter(|w| !matches!(*w, "the" | "a" | "an" | "of" | "and" | "de" | "la" | "in" | "at"))
-        .map(|w| if w.chars().count() >= 4 { w.strip_suffix('s').unwrap_or(w) } else { w }.to_owned())
-        .collect())
+    Ok(crate::finder::words_of(s).into_iter().collect())
 }
 
 pub fn still_meant<'a>(materials: &'a [Object], see: &Object, in_3d: bool) -> Result<Vec<&'a Object>> {

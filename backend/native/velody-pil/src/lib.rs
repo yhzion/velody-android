@@ -23,7 +23,7 @@
 )]
 pub mod convert;
 pub mod darkroom;
-mod draw;
+pub mod draw;
 pub mod encode;
 mod exif;
 pub mod filter;

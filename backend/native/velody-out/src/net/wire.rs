@@ -364,6 +364,11 @@ pub(super) async fn exchange_with_budget(
         // urllib puts `%XX` for what is not plain in a Location, byte by byte as it came.
         let joined = if agent { req.url.join(&location) } else { req.url.join(&plain_bytes(&location)) };
         let next = joined.map_err(|_why| scheme_error(guard))?;
+        // `http.client` cannot open an address that names somebody before its host, even with an empty name, so `urllib`
+        // follows none.
+        if !agent && (has_userinfo(&location) || !next.username().is_empty() || next.password().is_some()) {
+            return Err(scheme_error(guard));
+        }
         if redirects == Redirects::HttpsOnly && next.scheme() != "https" {
             return Err(OutError::Forbidden("led away from https".into()));
         }

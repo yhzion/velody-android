@@ -140,6 +140,28 @@ impl Coeffs {
     }
 }
 
+/// `precompute_coeffs` for the whole side, in doubles: per output place the first input and the weights.
+pub(crate) fn weights(in_size: usize, out_size: usize, filter: ResampleFilter) -> Result<Vec<(usize, Vec<f64>)>> {
+    let scale = in_size as f64 / out_size as f64;
+    let filterscale = scale.max(1.0);
+    let support = filter.support() * filterscale;
+    (0..out_size)
+        .map(|xx| {
+            let center = (xx as f64 + 0.5) * scale;
+            let xmin = ((center - support + 0.5) as i64).max(0) as usize;
+            let xmax = ((center + support + 0.5) as i64).min(in_size as i64) as usize;
+            let count = xmax.checked_sub(xmin).ok_or(PilError::BadValue)?;
+            let mut weights: Vec<f64> =
+                (0..count).map(|x| filter.filter((x as f64 + xmin as f64 - center + 0.5) * (1.0 / filterscale))).collect();
+            let sum: f64 = weights.iter().sum();
+            if sum != 0.0 {
+                weights.iter_mut().for_each(|w| *w /= sum);
+            }
+            Ok((xmin, weights))
+        })
+        .collect()
+}
+
 fn precompute(in_size: usize, in0: f32, in1: f32, out_size: usize, filter: ResampleFilter) -> Result<Coeffs> {
     let scale = (in1 - in0) as f64 / out_size as f64;
     let mut filterscale = scale;

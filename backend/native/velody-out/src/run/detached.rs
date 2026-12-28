@@ -51,6 +51,11 @@ impl DetachedChild {
         self.process.pid()
     }
 
+    /// `poll() is not None`: it has ended; its group stays to be ended.
+    pub fn has_exited(&self) -> bool {
+        self.process.has_exited()
+    }
+
     pub fn stdin(&mut self) -> Option<&mut ChildStdin> {
         self.process.child.stdin.as_mut()
     }

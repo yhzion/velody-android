@@ -2,7 +2,9 @@
 //! them; and `convert` to the two modes anything here works in.
 
 use crate::convert::muldiv255;
-use crate::{Mode, Picture, PilError, Result, jpeg, png, webp};
+use crate::geometry::TransposeOp;
+use crate::resample::{self, ResampleFilter};
+use crate::{Mode, Picture, PilError, Result, exif, jpeg, png, webp};
 
 /// Pillow refuses a picture of more pixels than twice its `MAX_IMAGE_PIXELS`.
 const MOST_PIXELS: u64 = 2 * 89_478_485;
@@ -11,6 +13,8 @@ const MOST_PIXELS: u64 = 2 * 89_478_485;
 pub enum Format {
     Png,
     Jpeg,
+    /// A JPEG that names more pictures in an `MPF` segment, as a phone camera writes it.
+    Mpo,
     Webp,
 }
 
@@ -96,6 +100,68 @@ impl Source {
     /// The bytes that [`Source::data`] has once it is loaded.
     pub(crate) fn len(&self) -> usize {
         self.width as usize * self.height as usize * self.kind.bytes()
+    }
+
+    /// The turn `ImageOps.exif_transpose` gives this picture; none when it stands already.
+    pub fn turn(&self) -> Result<Option<TransposeOp>> {
+        exif::turn(&self.meta)
+    }
+
+    /// What `WebPImagePlugin` makes of a picture before it saves it: `RGB` and `RGBA` stay, the rest is converted to one of
+    /// them, `RGBA` where it has transparency.
+    pub fn into_webp_frame(self) -> Result<Picture> {
+        match self.kind {
+            Kind::Rgb => self.into_rgb(),
+            Kind::Rgba => self.into_rgba(),
+            Kind::Bit | Kind::L | Kind::La | Kind::P | Kind::Cmyk | Kind::I16 => {
+                if self.has_transparency() {
+                    self.into_rgba()
+                } else {
+                    self.into_rgb()
+                }
+            }
+        }
+    }
+
+    /// `Image.thumbnail((wide, high))`, BICUBIC with a reducing gap of 2, of a picture that was drafted where it could be.
+    /// The picture stays in its mode: `1` and `P` are sampled nearest, `LA` and `RGBA` premultiplied, `CMYK` band by band.
+    pub fn thumbnail(mut self, wide: u32, high: u32) -> Result<Self> {
+        let size = (f64::from(wide), f64::from(high));
+        let fit = |pic: &Picture, filter| crate::thumbnail(pic, size, filter, Some(2.0));
+        let (width, height) = (self.width, self.height);
+        let data = std::mem::take(&mut self.data);
+        let (shrunk, data) = match self.kind {
+            Kind::Bit | Kind::P | Kind::L => {
+                let filter = if self.kind == Kind::L { "BICUBIC" } else { "NEAREST" };
+                let small = fit(&Picture::new(Mode::L, width, height, data)?, filter)?;
+                ((small.width, small.height), small.data)
+            }
+            Kind::Rgb => {
+                let small = fit(&Picture::new(Mode::RGB, width, height, data)?, "BICUBIC")?;
+                ((small.width, small.height), small.data)
+            }
+            Kind::Rgba => {
+                let small = fit(&Picture::new(Mode::RGBA, width, height, data)?, "BICUBIC")?;
+                ((small.width, small.height), small.data)
+            }
+            Kind::La => {
+                let spread = spread(&data, 2, |v| [v[0], v[0], v[0], v[1]]);
+                let small = fit(&Picture::new(Mode::RGBA, width, height, spread)?, "BICUBIC")?;
+                ((small.width, small.height), small.data.as_chunks::<4>().0.iter().flat_map(|&[v, _, _, a]| [v, a]).collect())
+            }
+            // Nothing is multiplied by the fourth band.
+            Kind::Cmyk => {
+                let whole = Picture::new(Mode::RGBA, width, height, data)?;
+                let [c, m, y, k] = [0, 1, 2, 3].map(|band| fit(&crate::convert::band(&whole, band)?, "BICUBIC"));
+                let (c, m, y, k) = (c?, m?, y?, k?);
+                let data = (0..c.data.len()).flat_map(|at| [c.data[at], m.data[at], y.data[at], k.data[at]]).collect();
+                ((c.width, c.height), data)
+            }
+            Kind::I16 => deep_thumbnail(width, height, data, size)?,
+        };
+        (self.width, self.height) = shrunk;
+        self.data = data;
+        Ok(self)
     }
 
     /// `Image.has_transparency_data`.
@@ -187,6 +253,45 @@ impl Source {
     }
 }
 
+/// `thumbnail` of `I;16`: Pillow cannot reduce it, and resamples its 16 bits in doubles.
+fn deep_thumbnail(width: u32, height: u32, data: Vec<u8>, size: (f64, f64)) -> Result<((u32, u32), Vec<u8>)> {
+    // The size is Pillow's for any mode.
+    let fit = crate::thumbnail(&Picture::zeros(Mode::L, width, height)?, size, "NEAREST", None)?;
+    let (w, h) = (fit.width, fit.height);
+    if (w, h) == (width, height) {
+        return Ok(((width, height), data));
+    }
+    if (f64::from(width) / f64::from(w) / 2.0) as u32 > 1 || (f64::from(height) / f64::from(h) / 2.0) as u32 > 1 {
+        return Err(PilError::BadMode);
+    }
+    let across = resample::weights(width as usize, w as usize, ResampleFilter::Bicubic)?;
+    let down = resample::weights(height as usize, h as usize, ResampleFilter::Bicubic)?;
+    let value = |sum: f64| (if sum >= 0.0 { sum + 0.5 } else { sum - 0.5 } as i64).clamp(0, 65535) as u16;
+    // The pass that leaves less to do goes first, as in `ImagingResample`.
+    let downward_first = i64::from(height) - i64::from(h) > 0 && i64::from(height) - i64::from(h) > (i64::from(width) - i64::from(w)) * 2;
+    let columns = |from: &[u16], wide: usize, high: usize| -> Vec<u16> {
+        (0..high)
+            .flat_map(|row| across.iter().map(move |(first, k)| (row, first, k)))
+            .map(|(row, first, k)| value(k.iter().enumerate().map(|(i, k)| f64::from(from[row * wide + first + i]) * k).sum()))
+            .collect()
+    };
+    let rows = |from: &[u16], wide: usize| -> Vec<u16> {
+        down.iter()
+            .flat_map(|(first, k)| (0..wide).map(move |column| (first, k, column)))
+            .map(|(first, k, column)| value(k.iter().enumerate().map(|(i, k)| f64::from(from[(first + i) * wide + column]) * k).sum()))
+            .collect()
+    };
+    let data: Vec<u16> = data.as_chunks::<2>().0.iter().map(|&two| u16::from_le_bytes(two)).collect();
+    let out = if downward_first {
+        let half = if h == height { data } else { rows(&data, width as usize) };
+        if w == width { half } else { columns(&half, width as usize, h as usize) }
+    } else {
+        let half = if w == width { data } else { columns(&data, width as usize, height as usize) };
+        if h == height { half } else { rows(&half, w as usize) }
+    };
+    Ok(((w, h), out.into_iter().flat_map(u16::to_le_bytes).collect()))
+}
+
 /// `I;16` to eight bits: what does not fit is white.
 fn clipped(value: &[u8]) -> u8 {
     if value[1] == 0 { value[0] } else { 255 }
@@ -218,11 +323,11 @@ fn spread<const N: usize>(data: &[u8], step: usize, pixel: impl Fn(&[u8]) -> [u8
     out
 }
 
-fn read(data: &[u8], load: bool) -> Result<Source> {
+fn read(data: &[u8], load: bool, draft: Option<(u32, u32)>) -> Result<Source> {
     if data.starts_with(png::MAGIC) {
         png::read(data, load)
     } else if data.starts_with(&[0xff, 0xd8, 0xff]) {
-        jpeg::read(data, load)
+        jpeg::read(data, load, draft)
     } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
         webp::read(data, load)
     } else {
@@ -232,10 +337,16 @@ fn read(data: &[u8], load: bool) -> Result<Source> {
 
 /// What `Image.open` alone finds out: kind, size and what stands before the pixels.
 pub fn header(data: &[u8]) -> Result<Source> {
-    read(data, false)
+    read(data, false, None)
 }
 
 /// `Image.open` and `load`.
 pub fn open(data: &[u8]) -> Result<Source> {
-    read(data, true)
+    read(data, true, None)
+}
+
+/// `Image.open`, `draft("RGB", size)` and `load`: a JPEG is decoded no larger than this size asks for; the others heed
+/// no draft.
+pub fn open_drafted(data: &[u8], size: (u32, u32)) -> Result<Source> {
+    read(data, true, Some(size))
 }

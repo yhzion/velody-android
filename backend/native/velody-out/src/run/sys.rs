@@ -238,6 +238,13 @@ impl Process {
         self.wait().await
     }
 
+    /// Whether it has exited, without releasing its PID, so that its group can still be ended.
+    pub(crate) fn has_exited(&self) -> bool {
+        let Some(pid) = self.pid.filter(|_| self.child.id().is_some()) else { return true };
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+        !matches!(process::waitid(WaitId::Pid(pid), options), Ok(None))
+    }
+
     /// Observe exit without releasing the PID/PGID while termination can still be requested.
     pub(crate) async fn exited(&self) -> Result<(), OutError> {
         let Some(pid) = self.pid.filter(|_| self.child.id().is_some()) else {

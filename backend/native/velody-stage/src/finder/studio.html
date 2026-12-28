@@ -1,0 +1,80 @@
+<!doctype html><script type="importmap">{"imports":{"three":"VENDOR/three.module.js","three/addons/":"VENDOR/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+// The light and the lens of the stage, so that a poster and the live thing are the same picture.
+const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true });
+renderer.toneMapping = THREE.NoToneMapping;
+const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+const scene = new THREE.Scene();
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+const key = new THREE.DirectionalLight('#ffffff', 1.4);
+key.position.set(1.5, 2.5, 3);
+const turn = new THREE.Group();
+scene.add(key, turn);
+const camera = new THREE.PerspectiveCamera(26, 1, 0.05, 50);
+camera.position.z = 1 / Math.sin(13 * Math.PI / 180);
+
+let unit;
+
+function reach(model, centre) {
+  let r = 0;
+  const p = new THREE.Vector3();
+  model.updateMatrixWorld(true);
+  model.traverse((o) => {
+    if (!o.isMesh) return;
+    o.skeleton?.update();
+    const n = o.geometry.attributes.position.count;
+    for (let i = 0; i < n; i += Math.max(1, Math.floor(n / 6000))) r = Math.max(r, o.getVertexPosition(i, p).applyMatrix4(o.matrixWorld).distanceTo(centre));
+  });
+  return r;
+}
+window.take = async (data) => {
+  turn.traverse((o) => { // clear() alone would leave every model ever seen in the memory of the graphics card
+    if (!o.isMesh) return;
+    o.geometry.dispose();
+    o.skeleton?.dispose();
+    for (const m of [o.material].flat()) { for (const v of Object.values(m)) if (v?.isTexture) { v.source.data?.close?.(); v.dispose(); } m.dispose(); }
+  });
+  turn.clear();
+  const g = await loader.parseAsync(Uint8Array.fromBase64(data).buffer, '');
+  const model = g.scene;
+  const clip = g.animations[0];
+  const mixer = new THREE.AnimationMixer(model);
+  if (clip) { mixer.clipAction(clip).play(); mixer.setTime(0); }
+  model.updateMatrixWorld(true);
+  model.traverse((o) => { if (o.isMesh && !o.geometry.attributes.normal) o.geometry.computeVertexNormals(); });
+  const centre = new THREE.Box3().setFromObject(model, true).getCenter(new THREE.Vector3());
+  const r = reach(model, centre);
+  let far = r;
+  const pose = {}; // how each part stands when the movement begins, so that nobody measures the thing in its sewing pattern
+  if (clip) {
+    model.traverse((o) => {
+      const node = g.parser.associations.get(o)?.nodes;
+      if (node !== undefined) pose[node] = { translation: o.position.toArray(), rotation: o.quaternion.toArray(), scale: o.scale.toArray() };
+    });
+    for (const t of [.2, .4, .6, .8]) { mixer.setTime(clip.duration * t); far = Math.max(far, reach(model, centre)); }
+    mixer.setTime(0);
+  }
+  const size = new THREE.Box3().setFromObject(model, true).getSize(new THREE.Vector3());
+  model.position.sub(centre);
+  unit = new THREE.Group();
+  unit.scale.setScalar(1 / r);
+  unit.add(model);
+  turn.add(unit);
+  await renderer.compileAsync(scene, camera);
+  renderer.render(scene, camera);
+  return { roams: far / r, low: size.y < .9 * Math.min(size.x, size.z), pose };
+};
+window.show = (side, yaw, pitch, px) => {
+  renderer.setSize(px, px, false);
+  unit.quaternion.fromArray(side);
+  turn.rotation.set(pitch, yaw, 0);
+  renderer.render(scene, camera);
+  renderer.getContext().finish(); // read too early, a picture lacks whatever the graphics card has not drawn yet
+  return renderer.domElement.toDataURL('image/png').split(',')[1];
+};
+window.ready = true;
+</script>

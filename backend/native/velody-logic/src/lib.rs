@@ -37,6 +37,7 @@ pub mod director;
 pub mod editions;
 pub mod eyes;
 pub mod figures;
+pub mod finder;
 pub mod foresight;
 pub mod formation;
 pub mod glyphs;

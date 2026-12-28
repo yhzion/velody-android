@@ -44,6 +44,38 @@ pub(crate) fn turn(meta: &Meta) -> Result<Option<TransposeOp>> {
     })
 }
 
+/// `_getmp`: how many pictures an `MPF` index names, when its entries are all there.
+pub(crate) fn pictures(index: &[u8]) -> Option<u32> {
+    let order = match index.get(..4)? {
+        b"II*\0" => Order { little: true },
+        b"MM\0*" => Order { little: false },
+        _ => return None,
+    };
+    let at = usize::try_from(order.u32(index, 4)?).ok()?;
+    let entries = usize::from(order.u16(index, at)?);
+    let entry = |tag: u16| {
+        (0..entries)
+            .filter_map(|nth| {
+                let from = at.checked_add(2)?.checked_add(nth.checked_mul(12)?)?;
+                index.get(from..from.checked_add(12)?)
+            })
+            .find(|entry| order.u16(entry, 0) == Some(tag))
+    };
+    let number = entry(0xb001)?;
+    let count = match (order.u16(number, 2)?, order.u32(number, 4)?) {
+        (3, 1) => u32::from(order.u16(number, 8)?),
+        (4, 1) => order.u32(number, 8)?,
+        _ => return None,
+    };
+    let list = entry(0xb002)?;
+    let length = usize::try_from(order.u32(list, 4)?).ok()?;
+    if length > 4 {
+        let from = usize::try_from(order.u32(list, 8)?).ok()?;
+        index.get(from..from.checked_add(length)?)?;
+    }
+    (u64::from(count).checked_mul(16)? <= u64::try_from(length).ok()?).then_some(count)
+}
+
 /// `bytes.fromhex` of all lines after the third.
 fn from_hex(profile: &[u8]) -> Result<Vec<u8>> {
     let digits: Vec<u8> =

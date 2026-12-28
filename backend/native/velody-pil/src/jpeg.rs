@@ -4,7 +4,7 @@
 #![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use crate::open::{Format, Kind, Source};
-use crate::{Mode, Picture, PilError, Result};
+use crate::{Mode, Picture, PilError, Result, exif};
 
 /// How libjpeg's warnings begin; after them a picture is still whole.
 const WARNINGS: [&str; 6] = [
@@ -49,11 +49,16 @@ struct Found {
     icc: Vec<Vec<u8>>,
     profile: Option<Vec<u8>>,
     resolution: bool,
+    /// The `MPF` index of further pictures, and whether it is Ultra HDR, which Pillow reads as one picture.
+    further: Option<Vec<u8>>,
+    ultra_hdr: bool,
 }
 
 impl Found {
     /// What a marker's segment says; refused where `JpegImagePlugin.py` cannot read it.
     fn take(&mut self, code: u8, body: &[u8]) -> Result<()> {
+        const ULTRA_HDR: &[u8] = b" hdrgm:Version=\"";
+        self.ultra_hdr |= code == 0xe1 && body.windows(ULTRA_HDR.len()).any(|window| window == ULTRA_HDR);
         match code {
             0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf | 0xde => {
                 let [bits, h0, h1, w0, w1, layers, ..] = *body else { return Err(PilError::Decode) };
@@ -89,6 +94,11 @@ impl Found {
                 }
             }
             0xe2 if body.starts_with(b"ICC_PROFILE\0") => self.icc.push(body.to_vec()),
+            0xe2 => {
+                if let Some(index) = body.strip_prefix(b"MPF\0") {
+                    self.further = Some(index.to_vec());
+                }
+            }
             0xee if body.starts_with(b"Adobe") && body.len() < 7 => return Err(PilError::Decode),
             0xfe => self.comment = Some(body.to_vec()),
             _ => {}
@@ -132,7 +142,13 @@ fn ends(data: &[u8], mut at: usize) -> bool {
     }
 }
 
-pub(crate) fn read(data: &[u8], load: bool) -> Result<Source> {
+/// How much smaller libjpeg is asked to decode (`JpegImageFile.draft`).
+fn draft_scale(width: u32, height: u32, (wide, high): (u32, u32)) -> u32 {
+    let scale = width.checked_div(wide).unwrap_or(width).min(height.checked_div(high).unwrap_or(height));
+    [8, 4, 2].into_iter().find(|by| scale >= *by).unwrap_or(1)
+}
+
+pub(crate) fn read(data: &[u8], load: bool, draft: Option<(u32, u32)>) -> Result<Source> {
     let mut found = Found::default();
     let mut at = 2;
     // A file that ends between its markers opens all the same; only its pixels are missing.
@@ -153,7 +169,10 @@ pub(crate) fn read(data: &[u8], load: bool) -> Result<Source> {
         }
     };
     let (kind, width, height) = found.kind.ok_or(PilError::Decode)?;
-    let mut source = Source::new(Format::Jpeg, kind, u32::from(width), u32::from(height))?;
+    // `jpeg_factory`
+    let many = !found.ultra_hdr && found.further.as_deref().and_then(exif::pictures).is_some_and(|count| count > 1);
+    let format = if many { Format::Mpo } else { Format::Jpeg };
+    let mut source = Source::new(format, kind, u32::from(width), u32::from(height))?;
     source.meta.icc = found.profile;
     source.meta.lenient = !found.resolution;
     source.meta.exif = found.exif;
@@ -163,29 +182,34 @@ pub(crate) fn read(data: &[u8], load: bool) -> Result<Source> {
         if !scans.is_some_and(|scans| ends(data, scans)) {
             return Err(PilError::Truncated);
         }
-        source.data = decode(data, &source)?;
+        let scale = draft.map_or(1, |size| draft_scale(source.width, source.height, size));
+        (source.width, source.height) = (source.width.div_ceil(scale), source.height.div_ceil(scale));
+        source.data = decode(data, &source, (usize::from(width), usize::from(height)), scale as usize)?;
     }
     Ok(source)
 }
 
-fn decode(data: &[u8], source: &Source) -> Result<Vec<u8>> {
+/// The pixels of `source`, which is `whole` decoded `scale` times smaller.
+fn decode(data: &[u8], source: &Source, whole: (usize, usize), scale: usize) -> Result<Vec<u8>> {
     let failed = |_error| PilError::Decode;
     let mut decompressor = turbojpeg::Decompressor::new().map_err(failed)?;
     decompressor.set_fast_upsample(false).map_err(failed)?;
     // libjpeg warns of much that Pillow reads all the same.
     decompressor.set_accept_warnings(true);
     let header = decompressor.read_header(data).map_err(failed)?;
-    if (header.width, header.height) != (source.width as usize, source.height as usize) {
+    if (header.width, header.height) != whole {
         return Err(PilError::Decode);
     }
+    decompressor.set_scaling_factor(turbojpeg::ScalingFactor::new(1, scale)).map_err(failed)?;
     let format = match source.kind {
         Kind::L => turbojpeg::PixelFormat::GRAY,
         Kind::Cmyk => turbojpeg::PixelFormat::CMYK,
         _ => turbojpeg::PixelFormat::RGB,
     };
     let mut pixels = vec![0; source.len()];
-    let pitch = header.width.saturating_mul(source.kind.bytes());
-    let image = turbojpeg::Image { pixels: pixels.as_mut_slice(), width: header.width, pitch, height: header.height, format };
+    let (width, height) = (source.width as usize, source.height as usize);
+    let pitch = width.saturating_mul(source.kind.bytes());
+    let image = turbojpeg::Image { pixels: pixels.as_mut_slice(), width, pitch, height, format };
     decompressor.decompress(data, image).map_err(failed)?;
     // TurboJPEG hands a fatal error that follows a warning on as a warning, and leaves the picture unfinished.
     if decompressor.warning().is_some_and(|said| !WARNINGS.iter().any(|warning| said.starts_with(warning))) {

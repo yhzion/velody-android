@@ -58,6 +58,37 @@ impl Json<'_> {
         }
     }
 
+    /// The nearest value of `serde_json` for code that goes on with one. What it cannot hold is replaced by what compares as
+    /// in Python: infinity by the largest float, minus infinity and NaN by the smallest; a lone surrogate by U+FFFD.
+    pub fn serde(&self) -> serde_json::Value {
+        use serde_json::{Number, Value as Serde};
+        let float = |value: f64| {
+            let value = if value.is_finite() {
+                value
+            } else if value > 0.0 {
+                f64::MAX
+            } else {
+                f64::MIN
+            };
+            Number::from_f64(value).map_or(Serde::Null, Serde::Number)
+        };
+        match &self.0 {
+            Value::Null => Serde::Null,
+            Value::Bool(value) => Serde::Bool(*value),
+            Value::Number(JsonNumber::Integer(text)) => text
+                .parse::<i64>()
+                .map(Serde::from)
+                .or_else(|_large| text.parse::<u64>().map(Serde::from))
+                .unwrap_or_else(|_larger| text.parse::<f64>().map_or(Serde::Null, float)),
+            Value::Number(JsonNumber::Float(value)) => float(*value),
+            Value::String(text) => Serde::String(String::from_utf16_lossy(&text.0)),
+            Value::Array(items) => Serde::Array(items.iter().map(Json::serde).collect()),
+            Value::Object(fields) => {
+                Serde::Object(fields.iter().map(|(key, value)| (String::from_utf16_lossy(&key.0), value.serde())).collect())
+            }
+        }
+    }
+
     /// `json.dumps(..., ensure_ascii=False)`, encoded as UTF-8. A lone surrogate cannot be encoded.
     pub fn render(&self) -> Option<String> {
         let mut out = String::new();
@@ -116,6 +147,11 @@ pub fn parse(text: &str) -> Option<Json<'_>> {
     let value = reader.value(0)?;
     reader.space();
     reader.0.is_empty().then_some(value)
+}
+
+/// The value at the start of `text`, whatever follows it (`JSONDecoder.raw_decode`).
+pub fn parse_first(text: &str) -> Option<Json<'_>> {
+    JsonReader(text).value(0)
 }
 
 struct JsonReader<'a>(&'a str);

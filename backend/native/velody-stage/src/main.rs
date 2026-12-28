@@ -59,6 +59,15 @@ use tokio::task::JoinHandle;
 use velody_logic::sys;
 
 fn main() -> ExitCode {
+    if std::env::args().nth(1).as_deref() == Some("prepare-finder") {
+        return match Config::load() {
+            Ok(config) => finder::prepare::main(&config.data),
+            Err(error) => {
+                sys::report(format_args!("velody-stage: {error}"));
+                ExitCode::FAILURE
+            }
+        };
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
