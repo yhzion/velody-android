@@ -15,19 +15,7 @@ impl std::fmt::Display for NumError {
 impl std::error::Error for NumError {}
 
 pub fn round_half_even(x: f64) -> i128 {
-    if !x.is_finite() {
-        return if x > 0.0 {
-            i128::MAX
-        } else if x < 0.0 {
-            i128::MIN
-        } else {
-            0
-        };
-    }
-    let floor = x.floor();
-    let diff = x - floor;
-    let rounded = if diff > 0.5 || (diff == 0.5 && floor % 2.0 != 0.0) { floor + 1.0 } else { floor };
-    rounded as i128
+    x.round_ties_even() as i128
 }
 
 pub fn round(x: f64) -> Result<i128, NumError> {
@@ -41,87 +29,36 @@ pub fn round(x: f64) -> Result<i128, NumError> {
 }
 
 pub fn round_to(x: f64, ndigits: i64) -> Result<f64, NumError> {
-    if !x.is_finite() {
+    // Outside these binary64 bounds the nearest result is the input or signed zero.
+    if !x.is_finite() || x == 0.0 || ndigits > 323 {
         return Ok(x);
     }
-    // Round the exact binary value: expand it to 30 decimal places, then
-    // round that digit string half-even at `ndigits`. Scaling in f64 first
-    // (x * 10**n) loses the half cases, e.g. round(0.15, 1) must be 0.1.
-    let s = format!("{x:.30}");
-    let (neg, s) = match s.strip_prefix('-') {
-        Some(r) => (true, r),
-        None => (false, s.as_str()),
-    };
-    let (int_part, frac_part) = match s.split_once('.') {
-        Some((a, b)) => (a, b),
-        None => (s, ""),
-    };
-    let int_digits = int_part.len() as i64;
-    // Keep int_digits + ndigits digits of the combined digit string.
-    let keep = int_digits + ndigits;
-    let digits: String = int_part.chars().chain(frac_part.chars()).collect();
-    let rounded: String = if keep < 0 {
-        "0".to_owned()
-    } else if keep == 0 {
-        // Only a zero or a leading digit decides.
-        if digits.chars().next().is_some_and(|c| c > '5')
-            || (digits.starts_with('5') && digits.get(1..).is_some_and(|r| r.chars().any(|c| c != '0')))
-        {
-            "1".to_owned()
-        } else {
-            "0".to_owned()
-        }
-    } else if (keep as usize) >= digits.len() {
-        digits.clone()
+    if ndigits < -308 {
+        return Ok(0.0_f64.copysign(x));
+    }
+    // Round once, from the binary value. Neither scaling in f64 nor formatting to a
+    // fixed intermediate precision preserves the side of a decimal halfway point.
+    let text = if ndigits >= 0 {
+        let precision = ndigits as usize;
+        format!("{x:.precision$}")
     } else {
-        let (head, tail) = digits.split_at(keep as usize);
-        let mut head = head.to_owned();
-        let first = tail.chars().next().unwrap_or('0');
-        let up = first > '5'
-            || (first == '5' && (tail[1..].chars().any(|c| c != '0') || head.chars().last().is_some_and(|c| (c as u32) % 2 == 1)));
-        if up {
-            let mut bytes: Vec<u8> = head.bytes().collect();
-            let mut i = bytes.len();
-            loop {
-                if i == 0 {
-                    bytes.insert(0, b'1');
-                    break;
-                }
-                i -= 1;
-                if bytes[i] == b'9' {
-                    bytes[i] = b'0';
-                } else {
-                    bytes[i] += 1;
-                    break;
-                }
+        let places = (-ndigits) as usize;
+        let whole = format!("{:.0}", x.abs().floor());
+        if whole.len() > places {
+            let precision = whole.len() - places - 1;
+            format!("{x:.precision$e}")
+        } else {
+            // There is no significant digit to retain. Exactly half rounds to zero.
+            let above_half = whole.len() == places
+                && (whole.as_bytes()[0] > b'5' || (whole.starts_with('5') && (x.fract() != 0.0 || whole[1..].bytes().any(|b| b != b'0'))));
+            if !above_half {
+                return Ok(0.0_f64.copysign(x));
             }
-            head = String::from_utf8(bytes).unwrap_or_else(|_| "0".to_owned());
+            format!("1e{places}")
         }
-        head
     };
-    let mut out = String::new();
-    if neg {
-        out.push('-');
-    }
-    if keep < int_digits {
-        // ndigits negative: pad zeros on the right.
-        out.push_str(&rounded);
-        out.push_str(&"0".repeat((int_digits - keep) as usize));
-    } else if (keep as usize) > int_digits as usize {
-        let frac_len = (keep - int_digits) as usize;
-        if rounded.len() > frac_len {
-            out.push_str(&rounded[..rounded.len() - frac_len]);
-            out.push('.');
-            out.push_str(&rounded[rounded.len() - frac_len..]);
-        } else {
-            out.push_str(&rounded);
-            out.push('.');
-            out.push_str(&"0".repeat(frac_len - rounded.len()));
-        }
-    } else {
-        out.push_str(&rounded);
-    }
-    out.parse::<f64>().map_err(|_error| NumError::Value)
+    let rounded = text.parse::<f64>().map_err(|_error| NumError::Value)?;
+    if rounded.is_finite() { Ok(rounded.copysign(x)) } else { Err(NumError::Overflow) }
 }
 
 fn digits_and_exp(x: f64) -> (String, i32) {
@@ -305,7 +242,8 @@ pub fn int_of(s: &str) -> Result<i128, NumError> {
         }
         match super::text::decimal_digit(c) {
             Some(d) => {
-                value = value.checked_mul(10).and_then(|v| v.checked_add(d as i128)).ok_or(NumError::Overflow)?;
+                let digit = if neg { -i128::from(d) } else { i128::from(d) };
+                value = value.checked_mul(10).and_then(|v| v.checked_add(digit)).ok_or(NumError::Overflow)?;
                 any_digit = true;
                 prev_underscore = false;
             }
@@ -316,7 +254,7 @@ pub fn int_of(s: &str) -> Result<i128, NumError> {
     if !any_digit || prev_underscore {
         return Err(NumError::Value);
     }
-    Ok(if neg { -value } else { value })
+    Ok(value)
 }
 
 pub fn float_of(s: &str) -> Result<f64, NumError> {
@@ -496,8 +434,8 @@ pub fn json_dumps(v: &serde_json::Value, ensure_ascii: bool, compact: bool, sort
 pub fn int_value(v: i128) -> serde_json::Value {
     if let Ok(i) = i64::try_from(v) {
         serde_json::json!(i)
-    } else if v >= 0 {
-        serde_json::json!(u64::try_from(v).unwrap_or(0))
+    } else if let Ok(u) = u64::try_from(v) {
+        serde_json::json!(u)
     } else {
         serde_json::Value::String(v.to_string())
     }

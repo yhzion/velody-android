@@ -118,6 +118,15 @@ pub fn splitlines(s: &str) -> Vec<String> {
     out
 }
 
+// Rust can know case pairs for characters unassigned in the reference Python.
+fn push_lower(out: &mut String, c: char) {
+    if within(chars::LOWER, c) {
+        out.extend(c.to_lowercase());
+    } else {
+        out.push(c);
+    }
+}
+
 pub fn lower(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for (at, c) in s.char_indices() {
@@ -126,7 +135,7 @@ pub fn lower(s: &str) -> String {
             let ends = letter_first(before.chars().rev()) && !letter_first(after.chars());
             out.push(if ends { 'ς' } else { 'σ' });
         } else {
-            out.extend(c.to_lowercase());
+            push_lower(&mut out, c);
         }
     }
     out
@@ -140,7 +149,7 @@ fn letter_first(mut chars: impl Iterator<Item = char>) -> bool {
 pub fn upper(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        if within(chars::NO_UPPER, c) {
+        if !within(chars::UPPER, c) {
             out.push(c);
         } else {
             out.extend(c.to_uppercase());
@@ -154,7 +163,7 @@ pub fn casefold(s: &str) -> String {
     for c in s.chars() {
         match chars::FOLDED.binary_search_by_key(&u32::from(c), |&(c, _)| c) {
             Ok(at) => out.push_str(chars::FOLDED[at].1),
-            Err(_) => out.extend(c.to_lowercase()),
+            Err(_) => push_lower(&mut out, c),
         }
     }
     out

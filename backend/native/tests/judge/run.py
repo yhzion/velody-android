@@ -118,19 +118,27 @@ def judge(name: str, rows: list[str]) -> str:
     return f"{len(expected)} of {len(expected)} rows{'' if rows else ' and negative control'}, {time.monotonic() - began:.1f} s"
 
 
+def parity() -> str:
+    code, text = isolated(HERE / "parity.py", [str(BUILT / "velody-door")], {})
+    if code or not re.fullmatch(r"1112064 scalars, [1-9]\d* numeric cases, [1-9]\d* sequence pairs\n", text):
+        raise ChildProcessError(f"parity judge exited {code}: {text[:400]}")
+    return text.strip()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("suites", nargs="*", help="bridge, stage, programs or network (default: all)")
+    parser.add_argument("suites", nargs="*", help="bridge, stage, programs, network or parity (default: all)")
     parser.add_argument("--row", action="append", default=[], help="exact row ID of a single named suite")
     args = parser.parse_args()
-    suites = args.suites or list(SUITES)
-    if set(suites) - SUITES.keys() or len(suites) != len(set(suites)):
-        parser.error("expected distinct native suites: " + ", ".join(SUITES))
-    if args.row and (len(suites) != 1 or len(set(args.row)) != len(args.row) or set(args.row) - inventory(suites[0])):
+    available = [*SUITES, "parity"]
+    suites = args.suites or available
+    if set(suites) - set(available) or len(suites) != len(set(suites)):
+        parser.error("expected distinct native suites: " + ", ".join(available))
+    if args.row and (len(suites) != 1 or "parity" in suites or len(set(args.row)) != len(args.row) or set(args.row) - inventory(suites[0])):
         parser.error("select distinct row IDs of a single named suite")
     failed = False
     with ThreadPoolExecutor(3) as workers:
-        jobs = {workers.submit(judge, name, args.row): name for name in suites}
+        jobs = {(workers.submit(parity) if name == "parity" else workers.submit(judge, name, args.row)): name for name in suites}
         for job in as_completed(jobs):
             name = jobs[job]
             try:

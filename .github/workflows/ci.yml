@@ -74,7 +74,7 @@ jobs:
           trap 'rm -rf -- "$envdir"' EXIT
           uv venv --python /usr/bin/python3 --system-site-packages "$envdir/venv"
           export VELODY_JUDGE_PYTHON="$envdir/venv/bin/python"
-          uv pip install --python "$VELODY_JUDGE_PYTHON" 'pillow==13.0.0' 'fonttools==4.68.0'
+          uv pip install --python "$VELODY_JUDGE_PYTHON" --only-binary :all: 'pillow==13.0.0' 'fonttools==4.68.0'
           python3 -IB tests/judge/run.py
 
       - name: Queue service, the two programs

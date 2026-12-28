@@ -130,6 +130,35 @@ fn date_call(name: &str, args: &Args) -> Result<Answer, NotAsked> {
     })
 }
 
+// An integer argument to round(x, n) is never converted to a double in Python.
+fn round_integer(x: i128, n: i64) -> i128 {
+    if n >= 0 {
+        return x;
+    }
+    if n < -20 {
+        return 0;
+    }
+    let unit = 10_i128.pow((-n) as u32);
+    let (whole, rest) = (x / unit, (x % unit).abs());
+    if rest * 2 > unit || (rest * 2 == unit && whole % 2 != 0) { (whole + x.signum()) * unit } else { whole * unit }
+}
+
+/// One compact result per scalar, so the full Unicode range fits in small batches.
+fn character(c: char) -> u32 {
+    let mut buf = [0; 4];
+    let s = c.encode_utf8(&mut buf);
+    let flags = [
+        text::isalpha(s),
+        text::isalnum(s),
+        text::isdecimal(s),
+        text::isdigit_all(s),
+        text::isspace(s),
+        text::isprintable(s),
+        text::isascii(s),
+    ];
+    flags.into_iter().fold(text::decimal_digit(c).map_or(0, |n| n + 1), |bits, b| (bits << 1) | u32::from(b))
+}
+
 pub(crate) fn call(name: &str, args: &Args) -> Answer {
     if name == "split" && args.positional.len() < 3 {
         return match args.text(0, "text") {
@@ -142,6 +171,10 @@ pub(crate) fn call(name: &str, args: &Args) -> Answer {
         return ok(date_call(name, args));
     }
     match name {
+        "character" => ok((|| {
+            let text = args.text(0, "text")?;
+            Ok(got(Value::Array(text.chars().map(character).map(Value::from).collect())))
+        })()),
         "finditer" => ok((|| {
             let re = compiled(args)?;
             let text = args.text(2, "text")?;
@@ -291,12 +324,9 @@ pub(crate) fn call(name: &str, args: &Args) -> Answer {
         "round_to" => ok((|| {
             let n = args.integer(1, "ndigits", Some(0))?;
             if let Some(Value::Number(num)) = args.arg(0, "x", None)
-                && let Some(i) = num.as_i64().or_else(|| num.as_u64().and_then(|v| i64::try_from(v).ok()))
+                && let Some(i) = num.as_i64().map(i128::from).or_else(|| num.as_u64().map(i128::from))
             {
-                return match num::round_to(i as f64, n) {
-                    Ok(v) => Ok(got(num::int_value(v as i128))),
-                    Err(e) => Ok(num_err(e)),
-                };
+                return Ok(got(num::int_value(round_integer(i, n))));
             }
             let x = args.number(0, "x")?;
             match num::round_to(x, n) {
@@ -375,6 +405,12 @@ pub(crate) fn call(name: &str, args: &Args) -> Answer {
         "shell_quote" => ok((|| {
             let text = args.text(0, "text")?;
             Ok(got(Value::String(text::shell_quote(&text))))
+        })()),
+        "blocks" => ok((|| {
+            let a: Vec<char> = args.text(0, "a")?.chars().collect();
+            let b: Vec<char> = args.text(1, "b")?.chars().collect();
+            let matcher = diff::Matcher::new(&a, &b, args.read(2, "autojunk", Some(true))?);
+            Ok(got(Value::Array(matcher.blocks().iter().map(|b| json!([b.a, b.b, b.size])).collect())))
         })()),
         "ratio" => ok((|| {
             let a = args.text(0, "a")?;
