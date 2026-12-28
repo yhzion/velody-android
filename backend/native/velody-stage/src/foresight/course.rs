@@ -308,7 +308,7 @@ impl Outside for Played {
         "brief".to_owned()
     }
 
-    fn compose(&self, _stage: &Rc<RefCell<Stage>>, description: &str, night: bool) -> (String, Vec<String>) {
+    fn compose(&self, _stage: &Rc<RefCell<Stage>>, description: &str, night: bool) -> Result<(String, Vec<String>), Stop> {
         self.0.tape.note(vec!["compose".into(), description.into(), night.into()]);
         let number = self.0.made.get().saturating_add(1);
         self.0.made.set(number);
@@ -317,7 +317,7 @@ impl Outside for Played {
             Some(material) => format!("<cue id=\"world\" data-material=\"{material}\">{number}</cue>"),
             None => format!("<cue id=\"world\">{number}</cue>"),
         };
-        (format!("view {number}"), vec![cue])
+        Ok((format!("view {number}"), vec![cue]))
     }
 
     fn job(&self, stage: &Rc<RefCell<Stage>>, file: &Path) -> Option<Painting> {

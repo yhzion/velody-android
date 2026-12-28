@@ -23,6 +23,14 @@ pub enum Fault {
     ComplexLuminance([f64; 2]),
 }
 
+impl std::fmt::Display for Fault {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "song_space: {self:?}")
+    }
+}
+
+impl std::error::Error for Fault {}
+
 impl From<ReError> for Fault {
     fn from(error: ReError) -> Self {
         Self::Pattern(error)
@@ -600,7 +608,7 @@ pub fn _named(value: &str, name: &str, low: f64, high: f64, usual: f64) -> Resul
     Ok(high.min(low.max(got)))
 }
 
-const PARTS: &str = "block post cone ball dome arch ring stair sheet rope gable tree rock crystal disc tube tuft leafs bell bottle cup drop wheel figure umbrella shade horn bulb coil truss row keys dart beam heart star moon cloud bolt crown wing hand flame fish bird butterfly gear arrow guitar car wave whale cat sail ridge";
+pub const PARTS: &str = "block post cone ball dome arch ring stair sheet rope gable tree rock crystal disc tube tuft leafs bell bottle cup drop wheel figure umbrella shade horn bulb coil truss row keys dart beam heart star moon cloud bolt crown wing hand flame fish bird butterfly gear arrow guitar car wave whale cat sail ridge";
 
 fn includes(choices: &str, value: &str) -> bool {
     choices.split_ascii_whitespace().any(|word| word == value)
@@ -867,6 +875,8 @@ struct Place {
 
 #[derive(Debug, Deserialize)]
 struct Mood {
+    #[serde(rename = "is")]
+    description: String,
     day: bool,
     top: (usize, f64, f64),
     low: (usize, f64, f64),
@@ -897,6 +907,39 @@ struct Stock {
     scenery: std::collections::BTreeSet<String>,
     patterns: BTreeMap<String, Re>,
     aliases: BTreeMap<String, Re>,
+}
+
+/// What of the store the director is told (`song_stock.py` `PLACES`, `THINGS`, `HOLES`, `TOPS`, `LIGHTS`), in its order.
+pub struct StoreWords {
+    /// Name and what can be seen of it.
+    pub places: Vec<(&'static str, &'static str)>,
+    /// Those that a word calls for, and those that are no scenery of a place.
+    pub things: Vec<&'static str>,
+    pub holes: Vec<&'static str>,
+    pub tops: Vec<&'static str>,
+    /// Name, what it looks like, and whether it is a light of the day.
+    pub lights: Vec<(&'static str, &'static str, bool)>,
+}
+
+pub fn store_words() -> Result<StoreWords> {
+    let stock = stock()?;
+    Ok(StoreWords {
+        places: stock.places.iter().map(|(name, place)| (name.as_str(), place.description.as_str())).collect(),
+        things: stock
+            .things
+            .iter()
+            .filter(|(name, (_, words))| !words.is_empty() || !stock.scenery.contains(name))
+            .map(|(name, _)| name.as_str())
+            .collect(),
+        holes: stock.holes.iter().map(String::as_str).collect(),
+        tops: stock.tops.iter().map(|(name, _)| name.as_str()).collect(),
+        lights: stock.lights.iter().map(|(name, mood)| (name.as_str(), mood.description.as_str(), mood.day)).collect(),
+    })
+}
+
+/// Whether the light of this name is one of the day; none when there is no such light.
+pub fn light_day(name: &str) -> Result<Option<bool>> {
+    Ok(lookup(&stock()?.lights, name).map(|mood| mood.day))
 }
 
 fn lookup<'a, T>(rows: &'a [(String, T)], name: &str) -> Option<&'a T> {
@@ -1199,14 +1242,37 @@ fields!(Plan {
 pub struct Nullable<T>(pub Option<T>);
 
 impl Plan {
+    /// `{**told, **{key: value for key, value in more.items() if value}}` for what [`read_scene`] writes: whatever somebody
+    /// has said about the scene takes the place of what the director's line told.
+    pub fn dressed_by(&mut self, more: Self) {
+        fn take<T>(into: &mut Option<T>, from: Option<T>, says: impl FnOnce(&T) -> bool) {
+            if from.as_ref().is_some_and(says) {
+                *into = from;
+            }
+        }
+        take(&mut self.forms, more.forms, |v| !v.is_empty());
+        take(&mut self.lines, more.lines, |v| !v.is_empty());
+        take(&mut self.idea, more.idea, |v| !v.is_empty());
+        take(&mut self.stunt, more.stunt, |v| !v.is_empty());
+        take(&mut self.accent, more.accent, |v| *v != 0.0);
+        take(&mut self.weather, more.weather, |v| v.0.is_some());
+        take(&mut self.patterns, more.patterns, |v| !v.is_empty());
+        take(&mut self.r#move, more.r#move, |v| !v.is_empty());
+        take(&mut self.hero, more.hero, |_| true);
+        take(&mut self.set, more.set, |v| !v.is_empty());
+        take(&mut self.she, more.she, |v| !v.is_empty());
+        take(&mut self.words, more.words, |v| !v.is_empty());
+    }
+
     fn set_stunt(&mut self, stunt: Stunt) {
         self.stunt = Some(stunt.stunt);
         self.accent = Some(stunt.accent);
     }
 }
 
-const BOARDS: &str = "stand wall hang wrap float door scatter shadow road";
-const ACTS: &str = "drop stack push swing float magnet blow throw shatter melt merge ribbon inflate jamo brush stretch echo";
+pub const BOARDS: &str = "stand wall hang wrap float door scatter shadow road";
+pub const ACTS: &str = "drop stack push swing float magnet blow throw shatter melt merge ribbon inflate jamo brush stretch echo";
+pub const MOVES: &str = "walk glide low rise sink high fly push still orbit";
 const SURFACE_ROLES: [&str; 4] = ["floor", "body", "trim", "cloth"];
 
 fn first_word(value: &str, choices: &str) -> Result<Option<String>> {
@@ -1254,10 +1320,7 @@ pub fn read_scene(value: &str) -> Result<Plan> {
                     plan.patterns.get_or_insert_default().insert(name, low);
                 }
             }
-            "MOVE" => {
-                plan.r#move =
-                    Some(first_word(&low, "walk glide low rise sink high fly push still orbit")?.unwrap_or_else(|| "glide".into()))
-            }
+            "MOVE" => plan.r#move = Some(first_word(&low, MOVES)?.unwrap_or_else(|| "glide".into())),
             "HERO" => {
                 if let Some(form) = _thing_in(&low, &forms)? {
                     plan.hero = Some(Set {
@@ -1805,7 +1868,7 @@ pub fn looks_of(scenes: &[Scene], seen: Option<&Seen>, sheet: &Sheet, palette: &
     Ok(looks)
 }
 
-const STUFF: &str = "plaster stone concrete marble wood metal cloth brick tile lacquer paper ice rust glitter stripes checker planks velvet dots feather plastic";
+pub const STUFF: &str = "plaster stone concrete marble wood metal cloth brick tile lacquer paper ice rust glitter stripes checker planks velvet dots feather plastic";
 
 pub fn _letters(sheet: &Sheet) -> Result<String> {
     let mut matter = "paper";
@@ -2532,11 +2595,70 @@ pub fn by_rule(
     Ok((Journey { scenes: Some(journey), ..Journey::default() }, out))
 }
 
+fn linked_on(scene: &Plan) -> Result<Option<&str>> {
+    Ok(scene.link.as_ref().ok_or(Fault::Missing("link"))?.0.as_deref())
+}
+
+/// The scenes of a song, linked (`chain`): the thing through which one leaves a scene stands in it, or in the next one if
+/// one comes out of it. `kept`: the first of them as they are, which stay so, also in how the last of them is left.
+/// `coming`: its time and energy, what the journey says of it, what was written about it. `dress` gives a scene its
+/// surfaces.
+pub fn chain<E: From<Fault>>(
+    kept: Vec<Plan>,
+    coming: Vec<(Scene, Told, Plan)>,
+    mut dress: impl FnMut(&mut Plan) -> std::result::Result<(), E>,
+) -> std::result::Result<Vec<Plan>, E> {
+    let mut out = kept;
+    out.reserve(coming.len());
+    for (one, told, mut scene) in coming {
+        scene.t = Some(one.t.ok_or(Fault::Missing("t"))?);
+        scene.end = Some(one.end.ok_or(Fault::Missing("end"))?);
+        scene.hook = Some(one.hook.ok_or(Fault::Missing("hook"))?);
+        scene.energy = Some(one.energy.ok_or(Fault::Missing("energy"))?);
+        scene.link = Some(told.link.ok_or(Fault::Missing("link"))?);
+        scene.way = Some(told.thing.ok_or(Fault::Missing("thing"))?);
+        scene.thing = Some(Nullable(None));
+        scene.entry = Some(Nullable(None));
+        scene.told = Some(told.told.ok_or(Fault::Missing("told"))?);
+        let before = out.last();
+        if scene.stunt.as_deref().is_none_or(|stunt| stunt == "still") || before.is_some_and(|q| q.stunt == scene.stunt) {
+            (scene.stunt, scene.accent) = (None, None);
+        }
+        if let Some(before) = before
+            && let Some(link @ ("out" | "lift")) = linked_on(before)?
+        {
+            let way = before.way.as_deref().ok_or(Fault::Missing("way"))?;
+            let entry = if link == "out" { _opened(&mut scene, way, "entry") } else { _flat(&mut scene, way, "entry") };
+            scene.entry = Some(Nullable(Some(entry?)));
+        }
+        if let Some(link @ ("into" | "onto")) = linked_on(&scene)? {
+            let into = link == "into";
+            let way = scene.way.clone().unwrap_or_default();
+            let thing = if into { _opened(&mut scene, &way, "exit") } else { _flat(&mut scene, &way, "exit") };
+            scene.thing = Some(Nullable(Some(thing?)));
+        }
+        if let Some(before) = out.last()
+            && linked_on(before)? == Some("onto")
+        {
+            _under_the_sky_of(&mut scene, before)?;
+        }
+        let wet = out
+            .iter()
+            .skip(out.len().saturating_sub(2))
+            .map(|q| q.ground.as_ref().and_then(|ground| ground.wet).ok_or(Fault::Missing("wet")))
+            .collect::<Result<Vec<_>, _>>()?;
+        _dry(&mut scene, &wet)?;
+        dress(&mut scene)?;
+        out.push(scene);
+    }
+    Ok(out)
+}
+
 pub fn track_seed(track: &Track) -> [u8; 20] {
     sha1(format!("{}{}", track.title.as_deref().unwrap_or("None"), track.artist.as_deref().unwrap_or("None")).as_bytes())
 }
 
-fn sha1(data: &[u8]) -> [u8; 20] {
+pub fn sha1(data: &[u8]) -> [u8; 20] {
     let mut msg = data.to_vec();
     let bits = u64::try_from(data.len()).unwrap_or(u64::MAX).wrapping_mul(8);
     msg.push(0x80);

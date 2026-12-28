@@ -82,7 +82,7 @@ fn mounted(table: &str, id: &str, point: &Path, source: &str) -> bool {
 }
 
 /// The directory of the textures: through the verified mount when they lie on the share.
-fn textures(tiles: &Path, nas: Option<&Nas>) -> io::Result<OwnedFd> {
+pub(crate) fn textures(tiles: &Path, nas: Option<&Nas>) -> io::Result<OwnedFd> {
     match nas {
         Some(nas) => verified(tiles, nas),
         None => Ok(openat(CWD, tiles, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?),

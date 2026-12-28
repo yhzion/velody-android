@@ -496,6 +496,16 @@ impl Models {
         (self.line)(asked, stop, Box::new(heard))
     }
 
+    /// `asyncio.to_thread` of a call: `work` goes on when whoever asked has left, and [`Process::settle`] waits for it.
+    pub(crate) fn aside<T: 'static>(&self, work: impl Future<Output = T> + 'static) -> oneshot::Receiver<T> {
+        let (tell, hear) = oneshot::channel();
+        self.tables.0.behind.spawn("thread", |_never| async move {
+            drop(tell.send(work.await));
+            Ok(())
+        });
+        hear
+    }
+
     /// The chosen model and those that stand in for it, the ones known to be in trouble last.
     pub(crate) fn line_up<'a>(&self, model: &'a str) -> Vec<&'a str> {
         let now = self.clock.mono();

@@ -5,7 +5,6 @@ use crate::answer::Answer;
 use crate::foresight::Busy;
 use serde_json::Value;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -94,20 +93,5 @@ pub(crate) struct Course {
     pub found: Option<Rc<crate::concept::Evidence>>,
 }
 
-/// What `song_space.described` is asked.
-pub(crate) struct Described {
-    pub about: String,
-    pub scenes: Vec<Value>,
-    pub text: BTreeMap<i64, String>,
-    pub sheet: BTreeMap<String, String>,
-    pub ink: String,
-    pub palette: Vec<String>,
-    pub seen: Option<Object>,
-    pub past: Vec<String>,
-    pub wishes: String,
-    pub model: String,
-    pub first: usize,
-}
-
-/// The journey of a song, and its scenes by number.
-pub(crate) type Scenes = (Object, BTreeMap<i64, Object>);
+/// What `song_space.described` is asked, and what it gives.
+pub(crate) use crate::direction::space::{Described, Scenes};

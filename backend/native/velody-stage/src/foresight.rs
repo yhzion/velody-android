@@ -133,7 +133,7 @@ pub(crate) trait Outside {
     fn stream(&self, stage: &Rc<RefCell<Stage>>, new: NewStream) -> Result<Rc<RefCell<Stream>>, Stop>;
     fn draw(&self, stage: &Rc<RefCell<Stage>>, drawing: Drawing, cancel: Cancel) -> Later<Result<(), Stop>>;
     fn brief(&self) -> String;
-    fn compose(&self, stage: &Rc<RefCell<Stage>>, description: &str, night: bool) -> (String, Vec<String>);
+    fn compose(&self, stage: &Rc<RefCell<Stage>>, description: &str, night: bool) -> Result<(String, Vec<String>), Stop>;
     /// The painting of a material, if it is being made.
     fn job(&self, stage: &Rc<RefCell<Stage>>, file: &Path) -> Option<Painting>;
 }
@@ -185,7 +185,7 @@ impl Outside for Real {
         direction::brief().to_owned()
     }
 
-    fn compose(&self, stage: &Rc<RefCell<Stage>>, description: &str, night: bool) -> (String, Vec<String>) {
+    fn compose(&self, stage: &Rc<RefCell<Stage>>, description: &str, night: bool) -> Result<(String, Vec<String>), Stop> {
         direction::compose(stage, description, night)
     }
 
@@ -722,7 +722,7 @@ async fn imagine(
     if draw(stage, shared, Drawing::Stream(Rc::clone(&stream)), cancel).await? {
         let cues = stream.borrow().rules.cues.clone();
         if let Some(description) = picture(cues)? {
-            let (about, cues) = outside.compose(stage, &description, night);
+            let (about, cues) = outside.compose(stage, &description, night)?;
             let kind = now.get("kind").map(value::str).ok_or_else(|| raised("KeyError"))?;
             return Ok(Some(World { kind, about, shape: None, made: clock.wall(), cues, region: area.to_owned() }));
         }

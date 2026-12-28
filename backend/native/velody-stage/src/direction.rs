@@ -3,15 +3,27 @@
 #![allow(unused_variables, dead_code, reason = "declared signatures: the slice takes this away with its marks")]
 
 use crate::between::{Described, Scenes};
+use crate::config::Config;
+use crate::models::{self, Models};
 use crate::state::Stage;
+use crate::{mount, painter, surfaces};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Arc;
+use tokio::sync::mpsc;
 use velody_logic::director::Object;
-use velody_serve::{Cancel, Parts, Stop, Task, not_yet};
+use velody_logic::song_space::{self, Plan, Scene, Told};
+use velody_logic::sys;
+use velody_serve::{Cancel, Parts, Stop, Task, not_yet, until};
+use velody_store::tiles::{self, Tiles};
+
+mod postcard;
+pub(crate) mod space;
+mod stock;
 
 /// `song_styles._had`.
 #[derive(Default)]
@@ -42,12 +54,13 @@ pub(crate) async fn plan(
 
 /// `postcard.BRIEF`.
 pub(crate) fn brief() -> &'static str {
-    not_yet("S10", "brief")
+    postcard::BRIEF
 }
 
 /// The landscape of a description, and its cues (`postcard.compose`).
-pub(crate) fn compose(stage: &Rc<RefCell<Stage>>, description: &str, night: bool) -> (String, Vec<String>) {
-    not_yet("S10", "compose")
+pub(crate) fn compose(stage: &Rc<RefCell<Stage>>, description: &str, night: bool) -> Result<(String, Vec<String>), Stop> {
+    let studio = painter::studio(stage);
+    postcard::compose(description, night, |prompt, side| studio.endless(prompt, side))
 }
 
 /// Where she wants him to sing along (`sing_along.choose`).
@@ -69,7 +82,44 @@ pub(crate) fn feelings(stage: &Rc<RefCell<Stage>>) -> String {
 
 /// The journey of a song with its scenes, and then again (`song_space.described`).
 pub(crate) fn described(stage: &Rc<RefCell<Stage>>, asked: Described, cancel: &Cancel) -> Parts<Scenes> {
-    not_yet("S10", "described")
+    let (tell, parts) = mpsc::channel(1);
+    let stage = stage.borrow();
+    let models = Models::new(stage.models.clone(), stage.clock.clone(), &stage.config.chat_url);
+    let tiles = Arc::new(tile_index(&stage.config));
+    let catalogue: space::Catalogue = Rc::new(move |story| {
+        let tiles = Arc::clone(&tiles);
+        Box::pin(async move { Ok(sys::blocking(move || tiles.catalogue(&story)).await?) })
+    });
+    let desk = space::Desk { clock: stage.clock.clone(), ask: space::writer(models), catalogue };
+    let cancel = cancel.clone();
+    stage.tasks.spawn("described", |over| async move {
+        Box::pin(until(&over, space::course(desk, asked, tell, cancel))).await?;
+        Ok(())
+    });
+    parts
+}
+
+/// The index of the textures (`tile_index.py`).
+fn tile_index(config: &Config) -> Tiles {
+    let shared = config.nas.as_ref().map(|share| {
+        let nas = mount::Nas { point: share.point.clone(), source: share.source.clone(), table: "/proc/self/mountinfo".into() };
+        let folder = config.tiles.clone();
+        Box::new(move || mount::textures(&folder, Some(&nas))) as tiles::Shared
+    });
+    Tiles::new(config.data.join("tiles/index.db"), config.web.join("tiles"), config.tiles.clone(), shared)
+}
+
+impl surfaces::Index for Tiles {
+    fn remember(&self, name: &str, tile: &std::path::Path) {
+        Tiles::remember(self, name, tile);
+    }
+}
+
+/// The scenes of a song, linked (`song_space.chain`), each with the surfaces it wears.
+pub(crate) fn chain(stage: &Rc<RefCell<Stage>>, kept: Vec<Plan>, coming: Vec<(Scene, Told, Plan)>) -> Result<Vec<Plan>, Stop> {
+    let studio = painter::studio(stage);
+    let index: Arc<dyn surfaces::Index> = Arc::new(tile_index(&stage.borrow().config));
+    song_space::chain(kept, coming, |scene| Ok(surfaces::dress(&studio, &index, scene)?))
 }
 
 /// The taste of a track: soon from a part of it, then from the whole (`taste.of`).
