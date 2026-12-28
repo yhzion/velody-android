@@ -750,6 +750,8 @@ export class Troupe {
       if (act.detail) score.bends(p.i, p.r, f, act.detail.bends);
       const to = [eye[0] - p.x, 0, eye[2] - p.z];
       body.view = -Math.atan2(dot(to, stage.right), dot(to, stage.front)); // each is seen from where the lens is, not from the front
+      dancer.learnedAt = t;
+      if (wound || cut || p.fresh) body.clearance?.reset();
       const anew = wound || p.fresh;
       if (anew) {
         p.owed = dt;

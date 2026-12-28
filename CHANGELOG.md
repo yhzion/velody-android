@@ -14,6 +14,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 - Podcasts are now made in the queue. You can see on the screen that one is being made, and it carries on after a restart or an interruption without writing the script or recording finished lines again. If the queue can't be reached, Velody says it will make the podcast once it's connected.
 - If a podcast has been finished for more than 30 minutes by the time Velody can tell you, it only says the podcast is ready and doesn't start it by itself.
 
+## [1.2.58] - 2026-12-28
+
+### Fixed
+
+- Hands and forearms are less likely to disappear into Velody’s head when she plays an already learned dance or a dance she learns later.
+
 ## [1.2.57] - 2026-12-28
 
 ### Changed

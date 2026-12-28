@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 use velody_logic::py::num::json_dumps;
 
 pub const GATEWAY_PORT: u16 = 8121;
-pub const SERVER_VERSION: &str = "1.2.57";
+pub const SERVER_VERSION: &str = "1.2.58";
 pub const FEATURES: [&str; 9] = ["haru", "wake", "stop_phrase", "stage", "music", "memory", "models", "question", "connectors"];
 /// What he does with the services she reads for him.
 pub const CONNECTING: [&str; 5] = ["connectors", "set_connector", "connect", "disconnect", "signed_in"];
