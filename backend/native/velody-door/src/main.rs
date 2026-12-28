@@ -30,8 +30,10 @@ mod prompts;
 mod py;
 mod roles;
 mod sing_along;
+mod song_concept;
 mod song_library;
 mod song_space;
+mod song_styles;
 mod type_direction;
 mod weather;
 
@@ -67,6 +69,8 @@ fn answer(case: &Value) -> Answer {
         Some(("roles", name)) => asked(roles::call(name, &Args::from_line(case))),
         Some(("song_library", name)) => asked(song_library::call(name, &Args::from_song_line(case))),
         Some(("sing_along", name)) => asked(sing_along::call(name, &Args::from_line(case))),
+        Some(("song_concept", name)) => asked(song_concept::call(name, &Args::from_line(case))),
+        Some(("song_styles", name)) => asked(song_styles::call(name, &Args::from_line(case))),
         Some(("song_space", name)) => asked(song_space::call(name, &Args::from_line(case))),
         Some(("type_direction", name)) => asked(type_direction::call(name, &Args::from_line(case))),
         Some(("weather", name)) => asked(weather::call(name, &Args::from_line(case))),

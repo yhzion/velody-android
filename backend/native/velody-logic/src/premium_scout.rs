@@ -1,12 +1,12 @@
 //! Advisory evidence and search metadata. No video or network access.
 #![allow(clippy::arithmetic_side_effects, reason = "frame intervals and source time offsets")]
 use crate::editions::{self, Manifest, PICTURES, Window, voice};
-use crate::py::{num, text};
+use crate::py::{num, re::ReError, text};
+use crate::song_library::music::{called, run_of, tokens};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
-use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 const FPS: f64 = 30.;
 pub type Names = BTreeSet<String>;
@@ -16,6 +16,12 @@ pub enum Error {
     Stop,
     Search,
     Invalid,
+    Pattern(ReError),
+}
+impl From<ReError> for Error {
+    fn from(e: ReError) -> Self {
+        Self::Pattern(e)
+    }
 }
 impl From<editions::Error> for Error {
     fn from(e: editions::Error) -> Self {
@@ -32,6 +38,7 @@ impl Error {
             Self::Stop => "StopIteration",
             Self::Search => "OSError",
             Self::Invalid => "ValueError",
+            Self::Pattern(_) => "PatternError",
         }
     }
 }
@@ -314,43 +321,9 @@ pub fn line(s: &str, most: i64) -> String {
     let cleaned = s.split(|c| text::is_space(c) || matches!(c,'\x00'..='\x1f'|'\u{7f}'..='\u{9f}'|'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2060}'..='\u{2069}'|'\u{feff}')).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
     text::slice_chars(&cleaned, None, Some(most))
 }
-fn tokens(s: &str) -> Vec<String> {
-    let bare: String = s.nfkd().filter(|&c| !is_combining_mark(c)).nfc().collect();
-    text::lower(&bare)
-        .replace(['\'', '’', '‘', '`'], "")
-        .split(|c: char| !text::isalnum(c.encode_utf8(&mut [0; 4])))
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-fn called(s: &str) -> Names {
-    static SUFFIX: LazyLock<Option<Regex>> = LazyLock::new(|| regex(r"(?i)[(\[]\s*with\b.*|[(\[]?\b(?:feat|ft|prod)\b\.?.*"));
-    static INNER: LazyLock<Option<Regex>> = LazyLock::new(|| regex(r"[(\[]([^)\]]+)[)\]]"));
-    static OUTER: LazyLock<Option<Regex>> = LazyLock::new(|| regex(r"\s*[(\[][^)\]]*[)\]]\s*"));
-    let clean = SUFFIX.as_ref().map_or_else(|| s.into(), |r| r.replace_all(s, ""));
-    let outer = OUTER.as_ref().map_or_else(|| clean.clone(), |r| r.replace_all(&clean, " "));
-    std::iter::once(s)
-        .chain(std::iter::once(text::strip(&outer)))
-        .chain(INNER.iter().flat_map(|r| r.captures_iter(&clean)).filter_map(|c| c.get(1).map(|v| text::strip(v.as_str()))))
-        .map(|s| tokens(s).concat())
-        .filter(|s| !s.is_empty())
-        .collect()
-}
-fn run(tokens: &[String], names: &Names) -> Option<std::ops::Range<usize>> {
-    for (i, _) in tokens.iter().enumerate() {
-        let mut name = String::new();
-        for (j, word) in tokens.iter().enumerate().skip(i) {
-            name.push_str(word);
-            if names.contains(&name) {
-                return Some(i..j.saturating_add(1));
-            }
-        }
-    }
-    None
-}
 pub fn without(mut tokens: Vec<String>, names: &Names) -> Vec<String> {
     if !names.is_empty() {
-        while let Some(range) = run(&tokens, names) {
+        while let Some(range) = run_of(&tokens, names) {
             drop(tokens.drain(range));
         }
     }
@@ -379,19 +352,20 @@ pub fn stated(s: &str) -> (Names, Names) {
 pub fn differ<T: Ord>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> bool {
     !a.is_empty() && !b.is_empty() && a.is_disjoint(b)
 }
-pub fn asks(m: &Manifest, dates: &Names, stages: &Names) -> Vec<String> {
-    let plain = |s| tokens(s).join(" ").chars().take(60).collect::<String>();
-    let (song, artist) = (plain(&m.recording.title), plain(&m.recording.artist));
+pub fn asks(m: &Manifest, dates: &Names, stages: &Names) -> Result<Vec<String>, Error> {
+    let plain = |s: &str| tokens(s).map(|words| words.join(" ").chars().take(60).collect::<String>());
+    let (song, artist) = (plain(&m.recording.title)?, plain(&m.recording.artist)?);
+    let members = m.roster.members.iter().map(|p| plain(&p.stage_name)).collect::<Result<Vec<_>, _>>()?;
     let when = stages.iter().chain(dates).map(String::as_str).collect::<Vec<_>>().join(" ");
     let mut seen = Names::new();
-    ["무대 stage official", "전체 풀캠 full cam", "직캠 fancam"]
+    Ok(["무대 stage official", "전체 풀캠 full cam", "직캠 fancam"]
         .into_iter()
         .map(|end| format!("{artist} {song} {when} {end}"))
-        .chain(m.roster.members.iter().map(|p| format!("{artist} {} {song} {when} 직캠 fancam", plain(&p.stage_name))))
+        .chain(members.iter().map(|who| format!("{artist} {who} {song} {when} 직캠 fancam")))
         .map(|q| text::split(&q).join(" "))
         .filter(|q| seen.insert(q.clone()))
         .take(16)
-        .collect()
+        .collect())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -443,25 +417,25 @@ pub fn candidate<'a, 'names>(
     names: impl IntoIterator<Item = (&'a str, &'names Names)>,
     dates: &Names,
     stages: &Names,
-) -> Option<Candidate<'a>> {
+) -> Result<Option<Candidate<'a>>, Error> {
     let long = song.duration_ms.unwrap_or_default() / 1000.;
-    let singer = called(&song.artist);
-    let song = called(&song.title);
-    let said = tokens(&e.title);
-    if run(&said, &song).is_none() || run(&said, &singer).is_none() && run(&tokens(&e.channel), &singer).is_none() {
-        return None;
+    let singer = called(&song.artist)?;
+    let song = called(&song.title)?;
+    let said = tokens(&e.title)?;
+    if run_of(&said, &song).is_none() || run_of(&said, &singer).is_none() && run_of(&tokens(&e.channel)?, &singer).is_none() {
+        return Ok(None);
     }
     let rest = without(without(said, &singer), &song);
     let words = rest.join(" ");
     let length = e.seconds as f64;
     if matches(&EDITED, &words) || matches(&NOISE, &words) || !(20. ..=420_f64.max(1.6 * long)).contains(&length) {
-        return None;
+        return Ok(None);
     }
     let (on, at) = stated(&words);
     if differ(&on, dates) || differ(&at, stages) {
-        return None;
+        return Ok(None);
     }
-    let members: Vec<_> = names.into_iter().filter_map(|(who, called)| run(&rest, called).map(|_| who)).collect();
+    let members: Vec<_> = names.into_iter().filter_map(|(who, called)| run_of(&rest, called).map(|_| who)).collect();
     let official = e.verified && {
         let channel = text::lower(&e.channel.chars().filter(|c| c.is_alphanumeric()).collect::<String>());
         let title = text::lower(&e.title);
@@ -497,7 +471,7 @@ pub fn candidate<'a, 'names>(
     if long != 0. && length < 0.45 * long {
         doubts.push("only a part of the song".into());
     }
-    Some(Candidate {
+    Ok(Some(Candidate {
         id: &e.id,
         location: format!("https://www.youtube.com/watch?v={}", e.id),
         status: "discovered",
@@ -515,20 +489,22 @@ pub fn candidate<'a, 'names>(
         doubts,
         may_copy: None,
         same_channel: Vec::new(),
-    })
+    }))
 }
 
 pub fn discover<'a>(m: &'a Manifest, lists: &'a [Option<Vec<Entry>>]) -> Result<Vec<Candidate<'a>>, Error> {
     if lists.iter().all(Option::is_none) {
         return Err(Error::Search);
     }
-    let (dates, stages) = stated(&tokens(&m.evidence.edition).join(" "));
-    let names: Vec<_> = m
-        .roster
-        .members
-        .iter()
-        .map(|p| (p.id.as_str(), [&p.stage_name, &p.local_name].into_iter().chain(&p.aliases).flat_map(|s| called(s)).collect::<Names>()))
-        .collect();
+    let (dates, stages) = stated(&tokens(&m.evidence.edition)?.join(" "));
+    let mut names = Vec::new();
+    for p in &m.roster.members {
+        let mut own = Names::new();
+        for name in [&p.stage_name, &p.local_name].into_iter().chain(&p.aliases) {
+            own.extend(called(name)?);
+        }
+        names.push((p.id.as_str(), own));
+    }
     let kept = m.evidence.sources.iter().flat_map(|s| [s.location.as_str(), &s.origin]).collect::<Vec<_>>().join(" ");
     let song =
         Song { title: m.recording.title.clone(), artist: m.recording.artist.clone(), duration_ms: m.duration_ms().map(|ms| ms as f64) };
@@ -538,7 +514,7 @@ pub fn discover<'a>(m: &'a Manifest, lists: &'a [Option<Vec<Entry>>]) -> Result<
     for i in 0..rows {
         for e in lists.iter().filter_map(|l| l.as_ref()?.get(i)) {
             if ids.insert(&e.id)
-                && let Some(row) = candidate(e, &song, names.iter().map(|(who, called)| (*who, called)), &dates, &stages)
+                && let Some(row) = candidate(e, &song, names.iter().map(|(who, own)| (*who, own)), &dates, &stages)?
             {
                 seen.push((row, e.channel_id.as_str(), kept.contains(&e.id)));
             }

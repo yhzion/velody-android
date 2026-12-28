@@ -5,6 +5,7 @@ use crate::py::{
     text,
 };
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
 
@@ -21,6 +22,8 @@ struct Patterns {
     apart_find: Re,
     apart_outer: Re,
     noise: Re,
+    together: Re,
+    parted: Re,
     mn: regex::Regex,
 }
 
@@ -40,6 +43,8 @@ static PATTERNS: LazyLock<Result<Patterns, ReError>> = LazyLock::new(|| {
         apart_find: plain(r"[(\[]([^)\]]+)[)\]]")?,
         apart_outer: plain(r"\s*[(\[][^)\]]*[)\]]\s*")?,
         noise: insensitive(r"\b(?:official|audio|video|lyrics?|mv|m v|hd|4k|eng|rom|han|sub)\b|가사|해석|번역|자막|뮤비|발음|듣기")?,
+        together: insensitive(r"\s*(?:,|&|\bx\b|\bfeat\b\.?|\bft\b\.?)\s*")?,
+        parted: plain(r"\s+[-–—|:]\s+|[|ㅣ]")?,
         mn: regex::Regex::new(r"\p{Mn}").map_err(|e| ReError { pos: 0, msg: e.to_string() })?,
     })
 });
@@ -102,4 +107,82 @@ pub fn clean_title(title: &str) -> Result<String, ReError> {
 
 pub fn without_noise(value: &str) -> Result<String, ReError> {
     patterns()?.noise.sub(" ", value)
+}
+
+/// Where one of the names stands as whole words, however they are spaced.
+pub fn run_of(tokens: &[String], names: &BTreeSet<String>) -> Option<Range<usize>> {
+    for (from, _) in tokens.iter().enumerate() {
+        let mut name = String::new();
+        for (at, word) in tokens.iter().enumerate().skip(from) {
+            name.push_str(word);
+            if names.contains(&name) {
+                return Some(from..at.saturating_add(1));
+            }
+        }
+    }
+    None
+}
+
+fn scripts(value: &str) -> BTreeSet<&'static str> {
+    value.chars().filter_map(text::script).collect()
+}
+
+/// Whether this video is that song: `None` when its own title names another; else how sure the artist is: 2 named there,
+/// 1 written in another script there (아이유 for IU), 0 somebody else.
+pub fn fits(name: &str, channel_name: &str, title: &str, artist: &str) -> Result<Option<u8>, ReError> {
+    let p = patterns()?;
+    let channel = BTreeSet::from([bare(channel_name)?]);
+    let mut singers = called(artist)?;
+    for one in p.together.split(artist)?.into_iter().flatten() {
+        singers.extend(called(&one)?);
+    }
+    let wanted = called(title)?;
+    let mut parts = Vec::new();
+    for part in p.parted.split(&without_noise(&clean_title(name)?)?)?.into_iter().flatten() {
+        let tokens = tokens(&part)?;
+        if !tokens.is_empty() {
+            parts.push((called(&part)?, part, tokens));
+        }
+    }
+    let mut band: Vec<&str> = parts
+        .iter()
+        .filter(|(names, ..)| !names.is_disjoint(&singers) || !names.is_disjoint(&channel))
+        .map(|(_, part, _)| part.as_str())
+        .collect();
+    if let ([(names, first, _), (_, second, _), ..], true) = (parts.as_slice(), band.is_empty()) {
+        // "band - song" is how it is mostly written; the other way round the song stands there alone
+        band.push(if names.is_disjoint(&wanted) { first } else { second });
+    }
+    let mut songs: Vec<_> = parts.iter().filter(|(_, part, _)| !band.contains(&part.as_str())).collect();
+    if songs.is_empty() {
+        songs = parts.iter().collect();
+    }
+    let (mut named, mut rest) = (false, None);
+    for (_, _, tokens) in songs {
+        let mut tokens = tokens.clone();
+        // "IU 좋은 날": the band stands before the song
+        for (names, his) in [(&singers, true), (&channel, false)] {
+            if let Some(at) = run_of(&tokens, names)
+                && at.len() < tokens.len()
+                && names.is_disjoint(&wanted)
+            {
+                named |= his;
+                drop(tokens.drain(at));
+            }
+        }
+        if let Some(at) = run_of(&tokens, &wanted) {
+            drop(tokens.drain(at));
+            rest = Some(if band.is_empty() { tokens.join(" ") } else { band.join(" ") });
+            break;
+        }
+    }
+    let Some(rest) = rest else {
+        return Ok(None);
+    };
+    let there = |name: &String| channel.iter().any(|c| name == c || text::len_chars(name) > 2 && c.contains(name.as_str()));
+    if singers.is_empty() || named || run_of(&tokens(&rest)?, &singers).is_some() || singers.iter().any(there) {
+        return Ok(Some(2));
+    }
+    let (others, his) = (scripts(if rest.is_empty() { channel_name } else { &rest }), scripts(artist));
+    Ok(Some(u8::from(!others.is_subset(&his) && (band.is_empty() || others.is_disjoint(&his)))))
 }

@@ -32,7 +32,7 @@ pub(crate) fn call(name: &str, a: &Args) -> Asked {
         "_stated" => got(s::stated(&a.text(0, "text")?)),
         "_without" => got(s::without(a.texts(0, "tokens")?, &names(1, "names")?)),
         "_differ" => got(s::differ(&names(0, "a")?, &names(1, "b")?)),
-        "_asks" => got(s::asks(&manifest()?, &names(1, "dates")?, &names(2, "stages")?)),
+        "_asks" => result(s::asks(&manifest()?, &names(1, "dates")?, &names(2, "stages")?)),
         "_parts" => result(s::parts(&manifest()?)),
         "_findings" => result(s::findings(&manifest()?, &a.read(1, "summary", None)?)),
         "_shots" => result(s::shots(&manifest()?, &a.read::<Vec<Finding>>(1, "findings", None)?)),
@@ -44,7 +44,7 @@ pub(crate) fn call(name: &str, a: &Args) -> Asked {
             let m: Inputs = a.read(1, "m", None)?;
             let ordered = a.read::<std::collections::BTreeMap<String, Names>>(2, "names", None)?;
             let (e, dates, stages) = (a.read(0, "e", None)?, names(3, "dates")?, names(4, "stages")?);
-            got(s::candidate(&e, &m.recording, ordered.iter().map(|(k, v)| (k.as_str(), v)), &dates, &stages))
+            result(s::candidate(&e, &m.recording, ordered.iter().map(|(k, v)| (k.as_str(), v)), &dates, &stages))
         }
         "_search" => {
             drop(a.text(0, "words")?);

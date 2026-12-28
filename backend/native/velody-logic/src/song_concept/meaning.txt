@@ -1,0 +1,16 @@
+LETTERS: matter=<paper|ink|neon|clay|metal|water|chalk|glass> gravity=<down|up|none|left|right> acts=<2 to 4 of drop stack push swing float magnet blow throw shatter melt merge ribbon inflate jamo morph brush stretch echo still> why=<one idea in at most 20 words: how the letters of this song behave, and why only here>
+IDEA: the one strong idea that space, letters, costume and dance of the whole song serve
+ABOUT: the story and feeling as listeners understand them, and what the hook means
+STORY: beginning; turn; end, as three moments of one journey through this world
+PLAY: double meanings and wordplay of title and hook, or none
+COSTUME: what a small singing ball of liquid has on its head or neck or holds because of PLAY or the look: accessories and things as shapes, no clothes, hair, wig, glasses or brand marks
+SIGNS: key images of the lyrics: image = meaning; ...
+NEVER: what would be wrong: dictionary senses, clichés, colours
+TAKEN: scenes of the video and cover that must not be shown again
+PLACES: one place, or up to four connected places in the order of STORY, with their country and decade
+SPACE: how that is built from light, matter and simple forms without any picture: ground, far, middle, near, what moves
+SHAPE: one simple form that returns in every scene and changes
+THINGS: six telling objects
+TASTE: what people love, quote, imitate, post
+MOOD: feeling, its course through the song, camera
+WEARS: up to 70 words, the mascot tells the lyrics with her looks and props: for every part of the song "line numbers: what she wears, holds or becomes = why"; ...

@@ -33,6 +33,15 @@ pub fn decimal_digit(c: char) -> Option<u32> {
     (c <= last).then(|| (c - first) % 10)
 }
 
+/// `unicodedata.name(c).split(" ")[0]` of a letter: LATIN, HANGUL, CJK.
+pub fn script(c: char) -> Option<&'static str> {
+    if !within(chars::ALPHA, c) {
+        return None;
+    }
+    let after = chars::SCRIPTS.partition_point(|&(first, _)| first <= u32::from(c));
+    chars::SCRIPTS.get(after.checked_sub(1)?).map(|&(_, word)| word)
+}
+
 pub fn is_digit(c: char) -> bool {
     within(chars::DIGIT, c)
 }

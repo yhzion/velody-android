@@ -45,6 +45,17 @@ def ends_word(c: str) -> bool:
     return (c + "Σ").lower().endswith("ς")
 
 
+def scripts() -> str:
+    """The first word of a letter's name; it holds until the next entry, for letters only."""
+    runs: list[tuple[int, str]] = []
+    for c in filter(str.isalpha, scalars()):
+        word = unicodedata.name(c, "").split(" ")[0]
+        if not runs or runs[-1][1] != word:
+            runs.append((ord(c), word))
+    parts = [f'(0x{n:x}, "{word}")' for n, word in runs]
+    return f"/// The first word of a letter's name, from here to the next entry. Asked for letters only.\n#[rustfmt::skip]\npub(super) const SCRIPTS: &[(u32, &str)] = &[\n{lines(parts, 6)}];\n"
+
+
 def text() -> str:
     head = (
         f"//! What Python {sys.version_info.major}.{sys.version_info.minor} (Unicode {unicodedata.unidata_version}) says of a character.\n//! Made by `tools/native/chars.py`; not written by hand.\n\n"
@@ -61,6 +72,7 @@ def text() -> str:
             ranges("LOWER", "Only characters whose lowercase differs in this Python.", lambda c: c.lower() != c),
             ranges("UPPER", "Only characters whose uppercase differs in this Python.", lambda c: c.upper() != c),
             folded(),
+            scripts(),
         ]
     )
 

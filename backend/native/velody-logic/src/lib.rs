@@ -25,8 +25,10 @@ pub mod prompts;
 pub mod py;
 pub mod roles;
 pub mod sing_along;
+pub mod song_concept;
 pub mod song_library;
 pub mod song_space;
+pub mod song_styles;
 #[cfg(feature = "line")]
 pub mod sys;
 pub mod type_direction;

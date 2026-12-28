@@ -95,3 +95,13 @@ functions = ["_findings", "_shots", "_parts", "_line", "_without", "_stated", "_
 from = "b37d3f1"
 file = "backend/agent_acts.py"
 functions = ["_clean", "_place", "_paper", "_account", "_words", "_tab", "_size", "_is", "_texts", "_files", "_read", "_taken", "question", "_asks"]
+
+[song_styles]
+from = "b37d3f1"
+file = "backend/stage/song_styles.py"
+functions = ["wished"]
+
+[song_concept]
+from = "b37d3f1"
+file = "backend/stage/song_concept.py"
+functions = ["Evidence.report", "_evenly", "_named", "_official", "_published", "_sure", "_usable", "decent", "english", "read_sheet"]
