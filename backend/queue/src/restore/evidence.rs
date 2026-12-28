@@ -6,8 +6,8 @@ use crate::http::MAX_COUNTER;
 use crate::{db, helpers};
 use rusqlite::{Connection, ErrorCode, OpenFlags, PrepFlags, Row};
 use std::collections::HashMap;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -45,8 +45,8 @@ fn top(unread: &mut Vec<String>, from: &str, what: &str, high: i64, n: i64) -> i
 
 /// A fault of the file's content or shape: a damaged page, a file that is not
 /// SQLite, a table or a value that is not ours. It costs the one value read.
-/// Anything else, an I/O error or a full disk, is the machine's and stops the
-/// restore.
+/// Anything else, an I/O error of the scratch copy or a full disk, is the
+/// machine's and stops the restore.
 fn content(e: &rusqlite::Error) -> bool {
     match e.sqlite_error_code() {
         None => true,
@@ -354,6 +354,32 @@ pub(super) fn clean(scratch: &Path) -> R<()> {
     Ok(())
 }
 
+/// A whole file of an aside. The inner error is a disk that cannot read it any
+/// more, the usual reason of a restore: it costs the counters of this aside,
+/// and its folders still count. A fault of writing stops the restore.
+fn copy(mut source: File, to: &Path) -> R<io::Result<()>> {
+    let mut dest = helpers::create_private(to)?;
+    let length = source.metadata()?.len();
+    let mut copied = 0u64;
+    let mut buf = [0u8; 65_536];
+    loop {
+        let n = match source.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Ok(Err(e)),
+        };
+        let chunk = buf.get(..n).ok_or_else(|| Fail::one("short read"))?;
+        dest.write_all(chunk)?;
+        copied = copied.saturating_add(u64::try_from(n).map_err(|e| Fail::one(e.to_string()))?);
+    }
+    if copied != length {
+        return Err(Fail::one(format!("short copy for {}", to.display())));
+    }
+    dest.sync_all()?;
+    Ok(Ok(()))
+}
+
 fn database(aside: &Path, name: &str, scratch: &Path) -> R<Option<Floors>> {
     let db = aside.join("queue.db");
     if metadata(&db)?.is_none() {
@@ -366,13 +392,13 @@ fn database(aside: &Path, name: &str, scratch: &Path) -> R<Option<Floors>> {
         if !suffix.is_empty() && metadata(&path)?.is_none() {
             continue;
         }
-        let mut source = regular(&path)?;
-        let mut dest = helpers::create_private(&scratch.join(format!("read.db{suffix}")))?;
-        let length = source.metadata()?.len();
-        if io::copy(&mut source, &mut dest)? != length {
-            return Err(Fail::one(format!("short copy of {}", path.display())));
+        if let Err(e) = copy(regular(&path)?, &scratch.join(format!("read.db{suffix}")))? {
+            let line = format!("not taken from {name}/queue.db{suffix}: {e}");
+            return Ok(Some(Floors {
+                unread: vec![line],
+                ..Floors::default()
+            }));
         }
-        dest.sync_all()?;
     }
     Ok(Some(read_copy(&scratch.join("read.db"), name)?))
 }
@@ -399,6 +425,15 @@ pub(super) fn collect(home: &Path, scratch: &Path) -> R<Floors> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_the_disk_cannot_read_is_told_from_one_that_cannot_be_written() {
+        let home = helpers::test_folder("evidence-unreadable");
+        // Nothing is mapped at the first address of a process: reading there is an I/O error.
+        let unreadable = || File::open("/proc/self/mem").unwrap();
+        assert!(copy(unreadable(), &home.join("read.db")).unwrap().is_err());
+        assert!(copy(unreadable(), &home.join("absent/read.db")).is_err());
+    }
 
     #[test]
     fn only_counters_below_the_wire_end_are_kept_as_floors() {

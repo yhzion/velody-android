@@ -133,6 +133,21 @@ class QueueTest(unittest.IsolatedAsyncioTestCase):
                     await queue._inspect(jid)
                 self.assertEqual([job.state for job in ends], ["failed", "succeeded"])
 
+    async def test_outcome_told_before_a_restore_is_told_again(self):
+        jid = "q-" + "1" * 32
+        queue = job_queue.JobQueue(self.path)
+        queue._data, queue._ready, ends = dict(after=0, order_no=0, orders={}, told={}), True, []
+        queue._ended = ends.append
+        ended = dict(id=jid, device="fold", title="Garden", kind="file_task", strict=False, order_no=3, effects=[], state="succeeded", ended_at="2026-12-27T00:00:00Z")
+        with patch.object(queue, "_call", side_effect=[(200, ended), (200, {}), (200, dict(latest_seq=9, jobs=[ended | {"s": None}])), (200, ended)]):
+            await queue._inspect(jid)
+            queue.told(jid)
+            await asyncio.gather(*queue._tasks)
+            await queue._handshake()  # an older copy, which does not know that it was told
+            self.assertEqual(list(queue._again), [jid])
+            await queue._inspect(jid)
+        self.assertEqual([job.state for job in ends], ["succeeded", "succeeded"])
+
     def gateway(self):
         queue = job_queue.JobQueue(self.path)
         with patch.object(actions, "load_state", return_value={}):

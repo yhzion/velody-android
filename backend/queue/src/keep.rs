@@ -740,6 +740,7 @@ fn sweep_listed(run: &Runner, folders: Folders) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
 
     #[test]
     fn only_well_formed_aside_names_carry_a_stamp() {
@@ -849,15 +850,19 @@ mod tests {
     #[test]
     fn sweep_leaves_a_job_admitted_after_the_folders_are_listed() {
         let (run, home) = crate::sched::test_runner("keep-sweep-race");
-        let folders = list_folders(&run);
-        let job = crate::sched::test_job(&run, "race", 0);
-        let work = home.join("work").join(&job);
-        fs::create_dir_all(work.join("a1")).unwrap();
-        sweep_listed(&run, folders);
-        assert!(
-            work.join("a1").is_dir(),
-            "a job admitted after the listing keeps its work folder"
-        );
+        // Its folder comes when the sweep has read the rows, which do not know it.
+        let first = home.join(format!("work/q-{}/a1", "5e".repeat(16)));
+        let admitted = first.clone();
+        run.with(|conn| {
+            conn.trace_v2(
+                TraceEventCodes::SQLITE_TRACE_PROFILE,
+                Some(move |_: TraceEvent<'_>| fs::create_dir_all(&admitted).unwrap()),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        sweep(&run);
+        assert!(first.is_dir(), "a job just admitted keeps its work folder");
     }
 
     #[test]

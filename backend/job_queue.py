@@ -566,6 +566,8 @@ class JobQueue:
         except FAILURES:
             return False
         if status in (200, 404, 409, 422):
+            if status == 200:  # the queue knows it now; should it come up untold again, an older copy was restored
+                self._handed.pop(jid, None)
             await self._map("told", jid)
             return True
         return False
