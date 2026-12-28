@@ -124,3 +124,6 @@ The conversations in `play/` hold a server to these.
 - The phone's page is sent `watched` when a big screen comes or goes (`backend/stage/director.py:255` (`tell_page_who_looks`)).
 - What the phone's page tells by `show` reaches it as `phone` with the same `m`, only while on air (`backend/stage/director.py:921-922` (`page_link`)). Each one reaches it, in order, however many come at once: none waits for another and none is dropped (`backend/stage/director.py:217-222` (`_tell_watchers`)).
 - A `say` from it is passed to the phone's page as `touched`, only while on air, when it has up to 120 letters, of whatever script (`backend/stage/director.py:958-959` (`watch_link`)).
+
+Asking queue pills and decision rows use `job_ask`; decision buttons use
+`job_answer`. A pill opens a question, never approves it.

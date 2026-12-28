@@ -1,0 +1,297 @@
+import asyncio
+import json
+import time
+from contextlib import asynccontextmanager
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+import actions
+import job_queue
+
+
+class QueueTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "queue.json"
+
+    def test_signing_vector(self):
+        key = job_queue.queue_key(b" example-token\n")
+        self.assertEqual(key.hex(), "79adef1a7b70c040202518e1d0ca2e5a9e5d38551682f78dd3d4adb298778911")
+        with patch.object(job_queue.time, "time", return_value=1234567890), patch.object(job_queue, "uuid4", return_value=SimpleNamespace(hex="0123456789abcdef" * 2)):
+            headers, proof = job_queue.sign(key, "POST", "/v1/jobs", b"{}")
+        self.assertEqual(headers["Authorization"], "Velody-Queue 8b7d6eb906b02c0a998dbbda29e135553b720309a2152efa7c726d070419afec")
+        self.assertEqual(proof, "b37c8de5b6e5e611bf7c995c7e38e842f1632c1c601842c9536a0f185421ca5e")
+
+    async def test_outbox_survives_restart(self):
+        original = job_queue.JobQueue(self.path)
+        self.assertEqual((await original.submit({"device": "fold", "title": "Garden"})).code, "unavailable")
+        restarted = job_queue.JobQueue(self.path)
+        call = AsyncMock(return_value=(200, {"latest_seq": 1, "jobs": []}))
+        with patch.object(restarted, "_call", call):
+            await restarted._handshake()
+        [(key, row)] = restarted._data["orders"].items()
+        self.assertTrue(key.startswith("g-"))
+        self.assertEqual(row["body"], '{"device":"fold","title":"Garden"}')
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
+    def test_rejects_health_without_proof(self):
+        response = SimpleNamespace(status=200, getheader=lambda *_: "0" * 64)
+        with patch.object(job_queue, "_key", return_value=b"test"), patch.object(job_queue.http.client, "HTTPConnection") as connection:
+            connection.return_value.getresponse.return_value = response
+            with self.assertRaisesRegex(OSError, "proof"):
+                job_queue.health()
+
+    def test_pills_merge_in_one_round(self):
+        agents = [SimpleNamespace(id=jid, order=jid, state="working", waits=asks, launched=runs, private=False) for jid, asks, runs in [("agent-ask", True, True), ("agent-run", False, True)]]
+        queue = [{"id": "queue-ask", "s": "ask", "do": "job_ask"}, {"id": "queue-wait", "s": "wait"}]
+        self.assertEqual([row["id"] for row in actions.queue_of(agents, queue)], ["queue-ask", "agent-run", "queue-wait", "agent-ask"])
+
+    async def test_episode_order_survives_missing_outbox(self):
+        queue = job_queue.JobQueue(self.path)
+        queue._episode = lambda: ("velody-pod-" + "1" * 32, 95)
+        call = AsyncMock(return_value=(200, {"latest_seq": 1, "jobs": []}))
+        with patch.object(queue, "_call", call):
+            await queue._handshake()
+        call.assert_awaited_once_with("GET", "/v1/jobs?order_no=95&after=0&episode=velody-pod-" + "1" * 32)
+        self.assertEqual(job_queue._load(self.path)["order_no"], 95)
+
+    async def test_submit_does_not_pass_an_unanswered_order(self):
+        queue = job_queue.JobQueue(self.path)
+        await queue.submit({"device": "fold", "title": "First"})
+        queue._ready = True
+        sent = []
+
+        async def send(key, *, retry, caller=None):
+            sent.append(queue._data["orders"][key]["title"])
+            return job_queue.Answer("unavailable")
+
+        with patch.object(queue, "_send", send):
+            self.assertEqual((await queue.submit({"device": "fold", "title": "Second"})).code, "unavailable")
+        self.assertEqual(sent, ["First"])
+
+    async def test_tick_does_not_pass_an_unanswered_order(self):
+        queue = job_queue.JobQueue(self.path)
+        for title in ("First", "Second"):
+            await queue.submit(dict(device="fold", title=title))
+        queue._ready = True
+        sent = []
+
+        async def send(key, *, retry, caller=None):
+            sent.append(queue._data["orders"][key]["title"])
+            return job_queue.Answer("unavailable")
+
+        with patch.object(queue, "_send", send), patch.object(asyncio, "sleep", side_effect=asyncio.CancelledError):
+            with self.assertRaises(asyncio.CancelledError):
+                await queue._tick()
+        self.assertEqual(sent, ["First"])
+
+    async def test_secrets_in_decoded_keys_and_values(self):
+        for request in ({"about": "memo\npassword: hunter2"}, {"nested": [{"memo\tpassword: hunter2": 1}]}):
+            with self.subTest(request=request):
+                queue = job_queue.JobQueue(self.path)
+                self.assertEqual((await queue.submit(dict(device="fold", title="Garden", request=request))).code, "secret")
+                self.assertFalse(self.path.exists())
+
+    async def test_decision_answer_lost_after_write(self):
+        queue = job_queue.JobQueue(self.path)
+        queue._ready = True
+        writer = Mock(drain=AsyncMock())
+        reader = Mock(readuntil=AsyncMock(side_effect=EOFError))
+
+        @asynccontextmanager
+        async def connection():
+            yield reader, writer, b"test"
+
+        with patch.object(queue, "_connect", connection):
+            result = await queue.decline("q-" + "1" * 32, 1)
+        writer.write.assert_called_once()
+        self.assertEqual(result.code, "unknown")
+
+    async def test_restored_active_job_can_be_told_again(self):
+        jid = "q-" + "1" * 32
+        row = dict(id=jid, device="fold", title="Garden", kind="file_task", strict=True, order_no=3, effects=[])
+        failed = row | dict(state="failed", ended_at="2026-12-27T00:00:00Z")
+        active = row | dict(state="running", s="run")
+        restored = row | dict(state="succeeded", ended_at="2026-12-27T01:00:00Z")
+        for snapshot in (False, True):
+            with self.subTest(snapshot=snapshot):
+                queue = job_queue.JobQueue(self.path)
+                queue._data = dict(after=0, order_no=0, orders={}, told={})
+                ends = []
+                queue._ended = ends.append
+                middle = dict(latest_seq=1, jobs=[active]) if snapshot else active
+                with patch.object(queue, "_call", side_effect=[(200, failed), (200, middle), (200, restored)]):
+                    await queue._inspect(jid)
+                    if snapshot:
+                        await queue._handshake()
+                    else:
+                        await queue._inspect(jid)
+                    await queue._inspect(jid)
+                self.assertEqual([job.state for job in ends], ["failed", "succeeded"])
+
+    def gateway(self):
+        queue = job_queue.JobQueue(self.path)
+        with patch.object(actions, "load_state", return_value={}):
+            a = actions.Actions(SimpleNamespace(memory=None), queue=queue, stage=Mock())
+        phone = SimpleNamespace(device="fold", closed=False, context={}, has_guests=lambda: False, silent=False, music_playing=False, last_active=0, connected_at=0)
+        a.phones[phone.device] = phone
+        return a, queue, phone
+
+    async def test_podcast_does_not_start_after_stop_during_news(self):
+        a, _, _ = self.gateway()
+        track = {"id": "episode"}
+        a.state.update(episode=track, episode_order=1)
+
+        async def tell(*args, **kwargs):
+            a._generation["fold"] = 1
+            return True
+
+        with patch.object(actions, "tell_about", tell), patch.object(a, "air", new_callable=AsyncMock) as air:
+            await a._queue_news("fold", "Garden", {"state": "succeeded"}, time.time(), track=track, mark=("episode", 1))
+        air.assert_not_awaited()
+
+    async def test_queue_news_names_outcome_without_model(self):
+        a, queue, _ = self.gateway()
+        job = job_queue.Ended("id", "fold", "Garden", "expired", "podcast", False, time.time(), 1, None, "", ())
+        order = job_queue.Dropped("key", "fold", "Cookbook", "unknown", time.time())
+        with patch.object(actions, "tell_about", AsyncMock(return_value=True)) as tell, patch.object(queue, "told"), patch.object(queue, "forget"):
+            await a._queue_end(job)
+            await a._queue_drop(order)
+        expired, dropped = (call.kwargs["plain"] for call in tell.await_args_list)
+        self.assertIn("Garden", expired)
+        self.assertIn("기한", expired)
+        self.assertIn("Cookbook", dropped)
+        self.assertIn("도착했는지", dropped)
+
+    async def test_stale_press_reopens_without_deciding(self):
+        a, queue, _ = self.gateway()
+        jid = "q-" + "1" * 32
+        job = dict(id=jid, device="fold", strict=False, title="Garden", state="awaiting_user", effects=[dict(n=1, state="proposed", payload_text="new payload")])
+        with patch.object(queue, "inspect", AsyncMock(return_value=job)), patch.object(queue, "approve", new_callable=AsyncMock) as approve:
+            await a._queue_press("fold", "job_answer", f"yes:{jid}:1:old")
+        approve.assert_not_awaited()
+        self.assertEqual(a.stage.card.call_args.args[1]["text"], "new payload")
+
+    async def test_press_on_closed_or_guest_line_gets_safe_card(self):
+        for closed in (True, False):
+            with self.subTest(closed=closed):
+                a, queue, phone = self.gateway()
+                phone.closed, phone.has_guests = closed, lambda: not closed
+                with patch.object(queue, "inspect", new_callable=AsyncMock) as inspect:
+                    await a._queue_press("fold", "job_ask", "0")
+                inspect.assert_not_awaited()
+                self.assertEqual(a.stage.card.call_args.args[1]["buttons"], [])
+
+    async def test_question_is_withdrawn_when_job_stops_asking(self):
+        a, queue, phone = self.gateway()
+        a._queue("fold")
+        a.stage.card_away.reset_mock()
+        jid = "q-" + "1" * 32
+        job = dict(id=jid, device="fold", strict=False, title="Garden", state="awaiting_user", effects=[dict(n=1, state="proposed", payload_text="payload")])
+        with patch.object(queue, "inspect", AsyncMock(return_value=job)):
+            await a._queue_press("fold", "job_ask", jid)
+        self.assertTrue(phone.context.get("queue_choices"))
+        a._queue("fold")
+        a.stage.card_away.assert_called_once_with("fold", "job-ask")
+        self.assertFalse(phone.context.get("queue_choices"))
+
+    async def test_button_press_survives_immediate_read_receipt(self):
+        a, queue, phone = self.gateway()
+        jid = "q-" + "1" * 32
+        value = f"no:{jid}:1"
+        phone.context["queue_choices"] = {value}
+        with patch.object(queue, "decline", AsyncMock(return_value=job_queue.Answer())) as decline:
+            a.on_support("fold", {"do": "job_answer", "value": value})
+            a.on_support("fold", {"do": "card_read", "value": "job-ask"})
+            await asyncio.gather(*a._background)
+        decline.assert_awaited_once_with(jid, 1)
+
+    def test_first_queue_refresh_clears_only_prior_queue_card(self):
+        for has_queue in (False, True):
+            with self.subTest(has_queue=has_queue):
+                a, _, _ = self.gateway()
+                if not has_queue:
+                    a.queue = None
+                agent = SimpleNamespace(id="agent", order="Garden", state="working", launched=True, waits="", private=False, device="fold")
+                a.agent = SimpleNamespace(recent=lambda: [agent])
+                a._queue("fold")
+                a._queue("fold")
+                if has_queue:
+                    a.stage.card_away.assert_called_once_with("fold", "job-ask")
+                else:
+                    a.stage.card_away.assert_not_called()
+                a.stage.queue.assert_called_with("fold", actions.queue_of([agent]))
+
+    def test_invalid_outbox_is_quarantined(self):
+        defaults = dict(after=0, order_no=0, orders={}, told={})
+        incomplete = {"g-" + "1" * 32: dict(body="{}", title="Garden", device="fold")}
+        for bad in (dict(after=-1), dict(orders=incomplete)):
+            with self.subTest(bad=bad):
+                text = json.dumps(defaults | bad)
+                self.path.write_text(text)
+                self.assertEqual(job_queue._load(self.path), defaults)
+                self.assertFalse(self.path.exists())
+                self.assertEqual(self.path.with_suffix(".bad").read_text(), text)
+
+    async def test_late_refusal_is_kept_after_submit_deadline(self):
+        queue = job_queue.JobQueue(self.path)
+        queue._ready = True
+        sending, refused = asyncio.Event(), asyncio.Event()
+        timers = []
+
+        @asynccontextmanager
+        async def connect():
+            yield None, None, b"test"
+
+        async def exchange(*args):
+            sending.set()
+            await refused.wait()
+            return 429, {"error": "queue_full"}
+
+        def call_later(delay, callback):
+            timers.append((delay, callback))
+            return Mock()
+
+        with patch.object(queue, "_connect", connect), patch.object(queue, "_exchange", exchange):
+            with patch.object(asyncio.get_running_loop(), "call_later", call_later):
+                answer = queue.submit(dict(title="Garden", device="fold"))
+            await sending.wait()
+            [(delay, elapsed)] = timers
+            self.assertEqual(delay, 6)
+            elapsed()
+            self.assertEqual(answer.result().code, "unavailable")
+            refused.set()
+            await asyncio.gather(*queue._tasks)
+        dropped = []
+        queue._drop = dropped.append
+        await queue._expire()
+        self.assertEqual([(row.title, row.code) for row in dropped], [("Garden", "queue_full")])
+
+    async def test_order_that_cannot_be_kept_after_the_answer_is_said(self):
+        queue = job_queue.JobQueue(self.path)
+        timers, dropped = [], []
+        queue._drop = dropped.append
+
+        def call_later(delay, callback):
+            timers.append(callback)
+            return Mock()
+
+        def no_room(path, data):
+            raise OSError("disk full")
+
+        with patch.object(asyncio.get_running_loop(), "call_later", call_later), patch.object(job_queue, "_save", no_room):
+            await queue._lock.acquire()  # the handshake holds it for longer than the caller waits
+            late = queue.submit(dict(title="Garden", device="fold"))
+            [elapsed] = timers
+            elapsed()
+            queue._lock.release()
+            await asyncio.gather(*queue._tasks)
+            self.assertEqual(late.result().code, "unavailable")
+            self.assertEqual([(row.title, row.device, row.code) for row in dropped], [("Garden", "fold", "gave_up")])
+
+            in_time = await queue.submit(dict(title="Pond", device="fold"))
+        self.assertEqual((in_time.code, len(dropped)), ("disk", 1))

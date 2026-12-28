@@ -526,7 +526,7 @@
                 },
                 "additionalProperties": false
               },
-              "description": "Absent unless the form is note; it may be empty."
+              "description": "Absent unless the form is note; it may be empty. Job cards use job_ask to open a row and job_answer for a decision."
             },
             "facts": {
               "type": "array",
@@ -893,7 +893,7 @@
                   },
                   "additionalProperties": false
                 },
-                "description": "Absent unless the form is note; it may be empty."
+                "description": "Absent unless the form is note; it may be empty. Job cards use job_ask to open a row and job_answer for a decision."
               },
               "facts": {
                 "type": "array",
@@ -3234,8 +3234,8 @@
             "properties": {
               "do": {
                 "type": "string",
-                "enum": ["dev_list", "dev_work"],
-                "description": "Absent on ordinary jobs. App changes open decisions or a read-only work list."
+                "enum": ["dev_list", "dev_work", "job_ask", "job_answer"],
+                "description": "Absent on ordinary jobs. An asking queue job opens a decision; app changes open decisions or a read-only work list."
               },
               "id": {
                 "type": "string"

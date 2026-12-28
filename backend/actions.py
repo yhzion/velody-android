@@ -36,6 +36,7 @@ import consent
 import coordinator
 import growth
 import handover
+import job_queue
 import means
 import navigation
 import phrases
@@ -216,6 +217,18 @@ def save_state(state: dict) -> None:
     tmp.replace(STATE_FILE)
 
 
+def _sync_state_file(path: Path) -> bool:
+    with path.open("rb") as file:
+        os.fsync(file.fileno())
+        inode = os.fstat(file.fileno()).st_ino
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    return inode == path.stat().st_ino
+
+
 def night() -> bool:
     """Whether news of the app's work that comes by itself makes no sound (2026-12-27 01:38: it spoke and asked beside him)."""
     hour = datetime.now().hour
@@ -379,13 +392,15 @@ def _pill(order: str) -> str:
     return (head if (head := words[:QUEUE_CHARS - 1].rsplit(" ", 1)[0]) else words[:QUEUE_CHARS - 2]) + "…"
 
 
-def queue_of(jobs: list) -> list[dict]:
+def queue_of(jobs: list, more=()) -> list[dict]:
     """What a phone's screen shows of the sub-tasks of his agent that are not over (2026-12-25: five were made within 107 seconds, and nothing on the
     screen said what became of his words). One pill each: ``t`` its words; ``s`` "ask" (it waits for his button), "run" or "wait" (for its turn);
     ``p`` whether it reads his mail or calendar. The one that waits for him comes first."""
     pills = [{"id": job.id, "t": _pill(job.order), "s": "ask" if job.waits else "run" if job.launched else "wait", "p": bool(job.private)}
              for job in jobs if job.state == "working"]
+    pills.extend(more)
     lines = {state: [pill for pill in pills if pill["s"] == state] for state in QUEUE_STATES}
+    lines["ask"].sort(key=lambda pill: "do" not in pill)
     ordered = []
     while any(lines.values()):  # one of each kind in turn: on a narrow screen, what is cut off is the second of a kind, never a kind itself
         ordered += [lines[state].pop(0) for state in QUEUE_STATES if lines[state]]
@@ -396,7 +411,7 @@ class Actions:
     """Facts and actions for one gateway; one instance shared by all phones."""
 
     def __init__(self, deps, *, roles=None, music=None, weather=None, stage=None, observer=None,
-                 devloop=None, agent=None, models=None, diary=None):
+                 devloop=None, agent=None, models=None, diary=None, queue: job_queue.JobQueue | None = None):
         self.deps = deps
         self.roles = roles
         self.music = music
@@ -408,6 +423,11 @@ class Actions:
         self.repairs = growth.Repairs()
         self.navigator = navigation.Navigator(self)
         self.agent = agent
+        self.queue = queue
+        self._episode_save = asyncio.Lock()
+        self._episode_syncing: tuple[str, int] | None = None
+        self._queue_cards: dict[str, str] = {}
+        self._queue_seen: set[str] = set()
         self.models = models
         self.state = load_state()
         self.phones: dict[str, Any] = {}  # the newest session of each phone
@@ -970,11 +990,13 @@ class Actions:
             waiting.append(f"dev: whether to apply a change made to 벨로디 or send it back. His request: {str(offer.get('request', ''))[:120]}{' (waiting since an earlier day)' if offer.get('old') else ''}")
         if "update" in offers:
             waiting.append("update: whether to install the new version of the app")
+        jobs = await asyncio.to_thread(self.jobs_in_view, turn, session.device)
+        waiting.extend(f"{job['title']}: use the screen buttons; words do not approve this job." for job in turn.queued if job["s"] == "ask")
         return {
             "Where he is": self.place(session),
             "Music": f"playing {playing}. Its lyrics may be heard among his words. What is no request is none. " + SONG_SCREEN if session.music_playing
                      else (last := self.last_songs(session)) and f"{song_name(last[0])} was playing until just now.",
-            "Handed over": await asyncio.to_thread(self.jobs_in_view, turn),
+            "Handed over": jobs,
             "Booked for later": self.booked_in_view(turn),
             "Changes of 벨로디": "".join(f"\n- \"{task.request[:100]}\" {CHANGE_STATES.get(task.stage, task.stage)}" for task in self._changes[:12]),
             "What you know about him": about,
@@ -986,11 +1008,11 @@ class Actions:
             "Waiting for him": "\n".join(waiting) or "nothing",
         }
 
-    def jobs_in_view(self, turn: Turn) -> str:
+    def jobs_in_view(self, turn: Turn, device: str = "") -> str:
         """What the agent is at and what it has done lately, so that he is told at once when he asks."""
         gone = self._replaced | {starting.result().id for starting in (turn.redoes.given if turn.redoes else ())}
-        if self.agent is None or not (jobs := [job for job in self.agent.recent() if job.id not in gone][-JOBS_IN_VIEW:]):
-            return ""
+        agent = self.agent
+        jobs = [job for job in agent.recent() if job.id not in gone][-JOBS_IN_VIEW:] if agent is not None else []
         now = time.time()
         jobs = [job for job in jobs if not job.private or job.state == "working" or now - job.ended < PRIVATE_S]
         fresh = {job.id for job in jobs if job.state != "working" and (now - job.ended < PRIVATE_S or not self.holds_his(job))}  # what stands in his files is in view no longer than what she said of it
@@ -999,11 +1021,13 @@ class Actions:
             if job.state == "working":
                 state = f"하는 중, {int((now - job.at) / 60)}분째." if now - job.at >= 60 else "방금 시작했다."
                 state += "" if job.launched else " 다른 일과 함께 돌 수 없어서 하던 일이 끝나야 시작한다. 지금은 차례를 기다린다."
-                state += (" 보스의 버튼을 기다린다" if job.private else f" 보스의 버튼을 기다린다: {job.waits}") if job.waits else f" 지금: {doing}" if (doing := self.agent.doing(job)) else ""
+                state += (" 보스의 버튼을 기다린다" if job.private else f" 보스의 버튼을 기다린다: {job.waits}") if job.waits else f" 지금: {doing}" if (agent is not None and (doing := agent.doing(job))) else ""
             else:
                 state = {"done": "끝났다", "failed": "끝내지 못했다", "stopped": "보스가 멈췄다"}[job.state] + f", {int((now - job.ended) / 60)}분 전."
                 state += f" 결과: {phrases.spoken(job.result)[:300]}" if job.result and job.id in fresh else ""
             lines.append(f"{n}. \"{job.order[:100]}\" {state}")
+        turn.queued = [job for job in self.queue.jobs() if not device or job["device"] == device] if self.queue is not None else []
+        lines.extend(f'{n}. "{job["title"]}" {job["state"]}' for n, job in enumerate(turn.queued, len(jobs) + 1))
         return "\n".join(["", *lines]) if lines else ""
 
     def place(self, session) -> str:
@@ -1656,6 +1680,23 @@ class Actions:
 
     async def check_job(self, session, turn: Turn, raw: dict) -> Ready:
         number = raw.get("stop")
+        queue = self.queue
+        if queue is not None and isinstance(number, int) and not isinstance(number, bool) and len(turn.jobs) < number <= len(turn.jobs) + len(turn.queued):
+            if turn.overheard:
+                raise Refused("노래에서 나온 말일 수 있어서 멈추지 않았다")
+            queued = turn.queued[number - len(turn.jobs) - 1]
+
+            async def cancel(phone) -> None:
+                try:
+                    async with asyncio.timeout(.8):
+                        reply = await queue.cancel(queued["id"])
+                        if not reply.code and reply.state in ("cancelling", "cancelled"):
+                            return
+                except TimeoutError:
+                    pass
+                raise Refused("그 일을 멈췄다는 확인을 받지 못했다")
+
+            return Ready(cancel, done="맡긴 일을 멈췄다")
         job = turn.jobs[number - 1] if isinstance(number, int) and not isinstance(number, bool) and 0 < number <= len(turn.jobs) else None
         if job is None:
             raise Refused("멈출 일을 찾지 못했다")
@@ -2587,14 +2628,150 @@ class Actions:
         except Exception:
             log.exception("job %s was not kept in the archive", job.id)
 
+    def _queue_episode(self) -> tuple[str, int]:
+        return self._episode_syncing or (self.state.get("episode", {}).get("id", ""), self.state.get("episode_order", 0))
+
+    async def follow_queue(self) -> None:
+        if self.queue is not None:
+            await self.queue.run(lambda devices: self._queue(*devices),
+                                 lambda job: self._queue_work(self._queue_end(job)),
+                                 lambda order: self._queue_work(self._queue_drop(order)), self._queue_episode)
+
+    def _queue_work(self, work: Awaitable[None]) -> None:
+        async def guarded() -> None:
+            try:
+                await work
+            except Exception as exc:
+                log.warning("queue callback failed: %s", type(exc).__name__)
+        self.spawn(guarded())
+
+    def _queue_hush(self, session) -> None:
+        session.context["private_until"] = time.time() + PRIVATE_S
+        if self.deps.memory is not None:
+            self.deps.memory.hush(PRIVATE_S)
+
+    async def _save_queue_episode(self, job: job_queue.Ended, track: dict) -> bool:
+        async with self._episode_save:
+            current = self._queue_episode()
+            if job.order_no < current[1] or job.order_no == current[1] and current[0] != track["id"]:
+                return False
+            changes = {"episode": track, "episode_order": job.order_no}
+            self._episode_syncing = current
+            try:
+                save_state(self.state | changes)
+                self.state.update(changes)  # other saves on this loop must carry the new episode too
+                while True:
+                    if await asyncio.to_thread(_sync_state_file, STATE_FILE):
+                        return True
+            finally:
+                self._episode_syncing = None
+
+    async def _queue_end(self, job: job_queue.Ended) -> None:
+        queue = self.queue
+        assert queue is not None
+        track = job.result if job.kind == "podcast" and job.state == "succeeded" and not job.strict else None
+        mark = ("", 0)
+        if track:
+            if not await self._save_queue_episode(job, track):
+                queue.told(job.id)
+                return
+            mark = (track["id"], job.order_no)
+        lines = {"succeeded": "끝났어요.", "failed": "끝내지 못했어요.", "expired": "기한이 지나 끝내지 못했어요.",
+                 "unanswered": "기한 안에 결정을 받지 못했어요.", "unknown": "어떻게 끝났는지 확인할 수 없어요."}
+        if job.applied or job.state in lines:
+            text = "\n".join(line for line in job.text.splitlines() if not is_secret(line))
+            facts = {"state": job.state, **({"result": text} if text else {}), **({"applied": job.applied} if job.applied else {})}
+            plain = lines.get(job.state, "더 진행하지 않았어요.")
+            if track:
+                plain = "팟캐스트가 준비됐어요."
+            if job.strict and job.result_state == "lost":
+                facts["result_state"] = "완료됐지만 결과는 남아 있지 않다"
+                plain += " 결과는 남아 있지 않아요."
+            if job.applied:
+                plain += " 이미 적용된 내용이 있어요."
+            if job.strict and text:
+                plain += " " + phrases.brief(phrases.spoken(text))
+            await self._queue_news(job.device, job.title, facts, job.ended_at, job.strict, track, mark, plain=plain)
+        queue.told(job.id, *mark)
+
+    async def _queue_drop(self, order: job_queue.Dropped) -> None:
+        why = {"unknown": "부탁이 도착했는지 알 수 없어요.", "gave_up": "부탁을 맡기지 못했어요."}.get(order.code, "대기열이 부탁을 받지 않았어요.")
+        await self._queue_news(order.device, order.title, {"failed": why}, order.at, plain=why)
+        if self.queue is not None:
+            self.queue.forget(order.key)
+
+    async def _queue_news(self, device: str, title: str, facts: dict, at: float, strict: bool = False,
+                          track: dict | None = None, mark: tuple[str, int] = ("", 0), *, plain: str = "") -> None:
+        until = at + JOB_NEWS_S
+        heard = asyncio.Event()
+
+        def private_now(session) -> bool:
+            phone = self.phone(session)
+            blocked = phone.closed or phone.has_guests() or getattr(phone, "silent", False)
+            if not blocked:
+                self._queue_hush(phone)
+            return blocked
+
+        async def after_support(session) -> None:
+            async with asyncio.timeout(max(0, until - time.time())):
+                while not (phone := self.phone(session)).closed and getattr(phone, "silent", False):
+                    await asyncio.sleep(1)
+                await self.deliver(device, say, until - time.time())
+
+        async def say(session) -> None:
+            try:
+                async with asyncio.timeout(max(0, until - time.time())):
+                    if strict and getattr(self.phone(session), "silent", False):
+                        self._queue_work(after_support(session))
+                        return
+                    await self.alone(session)
+                    phone = self.phone(session)
+                    if phone.closed:
+                        await self.deliver(device, say, until - time.time())
+                        return
+                    if time.time() >= until:
+                        return
+                    if strict and private_now(phone):
+                        self._queue_work(after_support(phone))
+                        return
+                    # Q7 hands over the generation at admission to guard changes since the order.
+                    generation = self._generation.get(device, 0)
+                    quiet = partial(private_now, phone) if strict else None
+                    if not await tell_about(self, phone, title, facts, plain=f"{title}: {plain}", keep=False, asks=False, quiet=quiet, private_log=True):
+                        self._queue_work(self.deliver(device, say, until - time.time()))
+                        return
+                    phone = self.phone(phone)
+                    if (track and not getattr(phone, "silent", False)
+                            and generation == self._generation.get(device, 0) and mark == self._queue_episode()):
+                        await self.air(phone, track)
+                    heard.set()
+            except TimeoutError:
+                pass
+            except Exception as exc:
+                log.warning("queue news failed: %s", type(exc).__name__)
+
+        if until > time.time():
+            await self.deliver(device, say, until - time.time())
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(heard.wait(), max(0, until - time.time()))
+
     def _queue(self, *devices: str) -> None:
         """The screen of each of these phones is told anew what sub-tasks of his agent wait or run on it (``queue_of``): it shows them as pills."""
-        if self.agent is None:
+        if self.agent is None and self.queue is None:
             return
-        working = [job for job in self.agent.recent() if job.state == "working"]
+        working = [job for job in self.agent.recent() if job.state == "working"] if self.agent is not None else []
         changes = self.change_pills()
         for device in dict.fromkeys(device for device in devices if device):
-            self.stage.queue(device, changes + queue_of([job for job in working if job.device == device]))
+            more = self.queue.pills(device) if self.queue is not None else ()
+            opened = self._queue_cards.get(device)
+            first = self.queue is not None and device not in self._queue_seen
+            if first:
+                self._queue_seen.add(device)
+            if first or opened and not any(p["id"] == opened and p.get("do") == "job_ask" for p in more):
+                self._clear_queue_question(device)
+                if self.stage is not None:
+                    self.stage.card_away(device, "job-ask")
+            self.stage.queue(device, changes + queue_of([job for job in working if job.device == device], more))
             if device in self._work_open:
                 self._show_work(device)
 
@@ -3335,8 +3512,10 @@ class Actions:
             if self.devloop is not None and self.state.get("dev_kept"):
                 self.spawn(self._lay_kept(session.device))
         self.navigator.stage_is_back()
-        if self.agent is not None:
-            self._queue(*self.phones, *{job.device for job in self.agent.recent() if job.state == "working"})  # what waits or runs on each phone is shown again
+        if self.agent is not None or self.queue is not None:
+            agents = {job.device for job in self.agent.recent() if job.state == "working"} if self.agent is not None else set()
+            queued = {job["device"] for job in self.queue.jobs()} if self.queue is not None else set()
+            self._queue(*self.phones, *agents, *queued)
 
     async def offer_repairs(self, every: float = 300.0) -> None:
         """In a quiet moment of the day he is asked about a mistake of hers that comes again and again (``growth.py``). It is a card and makes no sound."""
@@ -3355,8 +3534,94 @@ class Actions:
         if one is not None and do == "repair":
             await self._start_dev(session, one["order"])
 
+    def _clear_queue_question(self, device: str) -> None:
+        self._queue_cards.pop(device, None)
+        if (session := self.phones.get(device)) is not None:
+            session.context.pop("queue_choices", None)
+
+    async def _queue_press(self, device: str, do: str, value: str) -> None:
+        queue, stage, session = self.queue, self.stage, self.phones.get(device)
+        if queue is None or stage is None:
+            return
+
+        def card(title: str, text: str, buttons: list[dict], **extra) -> None:
+            stage.card(device, dict(id="job-ask", kind="repair", at=time.time(), title=title,
+                                         text=text, asked=True, buttons=buttons, **extra))
+
+        def button(label: str, value: str, do: str = "job_answer") -> dict:
+            return dict(label=label, do=do, value=value)
+
+        def not_taken() -> None:
+            self._clear_queue_question(device)
+            card("결정을 받지 않았어요", "휴대폰이 연결되고 보스와 단둘이 있을 때 다시 눌러 주세요.", [])
+
+        if session is None or session.closed or session.has_guests():
+            not_taken()
+            return
+        if do == "job_answer" and value in session.context.get("queue_choices", ()):
+            self._clear_queue_question(device)  # one decision per card
+            verb, jid, number, *proof = value.split(":")
+            n = int(number)
+            if verb == "yes":
+                reply = await queue.approve(jid, n, proof[0])
+            elif verb == "no":
+                reply = await queue.decline(jid, n)
+            else:
+                reply = await queue.resolve(jid, n, verb)
+            if reply.code:
+                text = {"unknown": "결정이 대기열에 도착했는지 알 수 없어요.",
+                        "unavailable": "지금은 대기열에 닿지 않아요."}.get(reply.code, "대기열이 이 결정을 받지 않았어요.")
+                card("결정 결과", text, [])
+            return
+
+        self._clear_queue_question(device)
+        if do == "job_answer":
+            parts = value.split(":", 2)
+            value = parts[1] if len(parts) == 3 else ""
+        asking = [pill for pill in queue.pills(device) if pill.get("do") == "job_ask"]
+        if value == "0" and len(asking) > 1:
+            card("결정해야 할 일", "", [button(p["t"], p["id"], "job_ask") for p in asking], rows=True)
+            return
+        if value == "0" and asking:
+            value = asking[0]["id"]
+        job = await queue.inspect(value)
+        if self.phone(session) is not session or session.closed or session.has_guests():
+            not_taken()
+            return
+        if not job or job["device"] != device or job["state"] not in ("awaiting_user", "uncertain"):
+            card("결정을 열지 못했어요", "지금 확인할 수 있는 질문이 없어요.", [])
+            return
+        jid = job["id"]
+        if job["state"] == "uncertain":
+            n = job["resolve_effect"]
+            text = "이미 했는지 알 수 없어요. 어떻게 할까요?"
+            buttons = [button(label, f"{verb}:{jid}:{n}") for label, verb in
+                       (("했어요", "applied"), ("하지 않았어요", "not_applied"), ("그만 묻기", "dismiss"))]
+        else:
+            effect = min((e for e in job["effects"] if e["state"] == "proposed"), key=lambda e: e["n"], default=None)
+            if effect is None:
+                card("결정을 열지 못했어요", "결정할 내용이 없어요.", [])
+                return
+            n, payload = effect["n"], effect.get("payload_text")
+            buttons = [button("하지 않기", f"no:{jid}:{n}")]
+            if not isinstance(payload, str):
+                text = "결정할 내용을 읽을 수 없어서 승인할 수 없어요."
+            elif len(payload) > 2000:
+                text = "결정할 내용이 너무 길어서 승인할 수 없어요."
+            else:
+                text = payload
+                buttons.insert(0, button("하기", f"yes:{jid}:{n}:{hashlib.sha256(payload.encode()).hexdigest()}"))
+        if job["strict"]:
+            self._queue_hush(session)
+        session.context["queue_choices"] = {b["value"] for b in buttons}
+        self._queue_cards[device] = jid
+        card(job["title"], text, buttons)
+
     def on_support(self, device: str, message: dict) -> None:
         """What he has touched on the screen about conversation support, or about a repair."""
+        if (do := message.get("do")) in ("job_ask", "job_answer"):
+            self._queue_work(self._queue_press(device, do, str(message.get("value") or "")))
+            return
         if message.get("do") == "nav_stop":
             self.navigator.stop(device)
             return
@@ -3364,6 +3629,10 @@ class Actions:
             self.navigator.set_mode(device, str(message.get("value") or ""))
             return
         if message.get("do") in ("card_away", "card_read"):  # he has put a card away: one that is kept for him is not laid again
+            if message.get("value") == "job-ask":
+                if do == "card_away":
+                    self._clear_queue_question(device)
+                return
             if message.get("value") == "dev-work":
                 self._work_open.discard(device)
                 return
@@ -4085,7 +4354,8 @@ def install(deps) -> Actions:
         devloop = dev_loop.DevLoop()
     stage = stage_link.StageLink()
     actions = Actions(deps, roles=roles, music=music, weather=weather, stage=stage,
-                      observer=observer, devloop=devloop, agent=agent_jobs, models=model_choice, diary=company_calendar.Diary())
+                      observer=observer, devloop=devloop, agent=agent_jobs, models=model_choice, diary=company_calendar.Diary(),
+                      queue=job_queue.JobQueue(STATE_FILE.with_name("job-queue.json")))
     stage.on_song, stage.on_next, stage.on_lesson, stage.on_back = actions.on_song, actions.on_next, actions.on_lesson, actions.stage_is_back
     stage.on_sing, stage.on_support = actions.on_sing, actions.on_support
     records = support_store.Store()
@@ -4109,6 +4379,7 @@ def install(deps) -> Actions:
 
     def start() -> None:
         stage.start()
+        actions.spawn(actions.follow_queue())
         actions.spawn(speech.voice(deps))  # her first words to people do not wait for it
         for job in agent_jobs.load():  # they went on while the gateway was away
             actions.spawn(actions.follow(job))
