@@ -2,8 +2,8 @@
 // and the records of what was said, while it is said and afterwards.
 import { draw, el } from './cards.js';
 
-export const day = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' });
-const hour = new Intl.DateTimeFormat('ko-KR', { hour: 'numeric', minute: '2-digit' });
+export const day = new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', weekday: 'short' });
+const hour = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' });
 export const at = (s) => hour.format(new Date(s * 1000));
 const lasted = (r) => {
   const minutes = Math.round((r.last - r.began) / 60);

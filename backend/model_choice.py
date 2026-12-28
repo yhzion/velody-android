@@ -202,7 +202,7 @@ SIZES = (
 
 SPELLING = {
     "gpt": "GPT", "glm": "GLM", "deepseek": "DeepSeek", "minimax": "MiniMax", "mimo": "MiMo", "longcat": "LongCat",
-    "subq": "SubQ", "vl": "VL", "free": "무료", "abliterated": "무검열",
+    "subq": "SubQ", "vl": "VL", "abliterated": "Uncensored",
 }
 
 CATALOG_SECONDS = 600
@@ -274,7 +274,7 @@ def _standing(id: str) -> tuple:
 def readable(id: str) -> str:
     """`anthropic/claude-opus-5-6` is "Claude Opus 5.6"."""
     if id == GLIMMER:
-        return "글리머"
+        return "Glimmer"
     tail = re.sub(r"-(\d{8}|value)$", "", id.split("/")[-1])
     tail = re.sub(r"(?<=-\d)-(?=\d\b)", ".", tail)
     name = _spell(tail.split("-"))
@@ -348,13 +348,13 @@ def offered() -> list[dict]:
 
 
 def choose(slot: str, id: str) -> str | None:
-    """Use this model for a role from now on. If it cannot do that work, nothing changes and the reason comes back in Korean."""
+    """Use this model for a role from now on. On failure, return the reason without changing the selection."""
     if slot not in ROLES:
         raise ValueError(f"unknown role: {slot}")
     if not any(item["id"] == id for item in catalog()):
-        return "지금 목록에 없는 모델이에요."
+        return "This model isn't listed right now."
     if why := _unfit(id, ROLES[slot]):
-        return f"{readable(id)} 모델을 쓸 수 없어요. {why}"
+        return f"Couldn't switch to {readable(id)}. {why}"
     with _choice_lock:
         PATH.parent.mkdir(parents=True, exist_ok=True)
         fresh = PATH.with_suffix(".new")
@@ -375,9 +375,9 @@ def _unfit(id: str, role: Role) -> str | None:
     except Exception as exc:
         return _why(exc, role)
     if not said:
-        return "빈 대답만 돌아와요."
+        return "The reply was empty."
     if role.sees and [int(n) for n in re.findall(r"\d+", said)] != [n for n, tile in enumerate(TILES, 1) if tile == "R"]:
-        return "그림을 알아보지 못해요."
+        return "The model didn't recognize the image."
     return None
 
 
@@ -386,25 +386,24 @@ def _why(exc: Exception, role: Role) -> str:
         with exc:
             detail = exc.read().decode("utf-8", "replace")
         if exc.code == 402:
-            return "남은 크레딧이 없어요."
+            return "No credits left."
         if exc.code == 429:
             until = re.search(r"resets at (\d{4}-\d\d-\d\dT[\d:]+Z)", detail)
             if until:
-                return f"사용 한도를 다 썼고, {_moment(until.group(1))}에 풀려요."
-            return "요청이 한도를 넘었어요. 잠시 뒤에 다시 골라 주세요."
+                return f"Usage limit reached. It resets on {_moment(until.group(1))}."
+            return "Too many requests. Try again shortly."
         if exc.code in (401, 403):
-            return "로그인이 풀려 있어요."
+            return "You're signed out."
         if exc.code < 500:
-            return "그림을 보지 못해요." if role.sees else "대화 요청을 받아 주지 않아요."
-        return "지금 응답이 없어요. 잠시 뒤에 다시 골라 주세요."
+            return "The model can't see images." if role.sees else "The model doesn't accept chat requests."
+        return "No response. Try again shortly."
     if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
-        return f"{role.within:g}초 안에 대답하지 못해서 이 일을 맡기기에는 느려요."
+        return f"Too slow for this role. The model didn't reply within {role.within:g} seconds."
     if isinstance(exc, OSError):
-        return "모델 서버에 연결하지 못했어요."
-    return "알아들을 수 없는 대답이 돌아와요."
+        return "Couldn't connect to the model server."
+    return "The reply was unreadable."
 
 
 def _moment(utc: str) -> str:
     at = datetime.fromisoformat(utc).astimezone()
-    minute = f" {at.minute}분" if at.minute else ""
-    return f"{at.month}월 {at.day}일 {'오전' if at.hour < 12 else '오후'} {at.hour % 12 or 12}시{minute}"
+    return at.strftime(f"%b {at.day}, {at.hour % 12 or 12}:%M %p")

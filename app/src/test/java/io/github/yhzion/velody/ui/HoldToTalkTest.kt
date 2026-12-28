@@ -367,10 +367,10 @@ class HoldToTalkTest {
     @Test
     fun aMissingPermissionIsNotMistakenForAMutedMicrophone() {
         wholeScreen()
-        compose.onNodeWithText("Microphone permission required").assertDoesNotExist()
+        compose.onNodeWithText("Allow mic").assertDoesNotExist()
         controller.set(controller.ui.value.copy(needsPermission = true))
         pass(200)
-        compose.onNodeWithText("Microphone permission required").assertExists()
+        compose.onNodeWithText("Allow mic").assertExists()
     }
 
     @Test

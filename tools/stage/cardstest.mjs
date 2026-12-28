@@ -29,6 +29,14 @@ const box = (selector) => page.evaluate((s) => [...document.querySelectorAll(s)]
 const apart = (a, b) => a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
 
 try {
+  const labels = await page.evaluate(async () => {
+    const { day, at } = await import('./records.js');
+    const afternoon = new Date(2026, 11, 28, 12, 5);
+    return `${day.format(afternoon)} ${at(afternoon.getTime() / 1000)}`;
+  });
+  assert.doesNotMatch(labels, /\p{Script=Hangul}/u);
+  assert.match(labels, /^Mon, December 28 12:05\sPM$/);
+
   await page.evaluate(() => __stage.handle({ type: 'support', state: { on: true, listening: true } }));
   for (const [width, height] of SIZES) {
     await page.setViewportSize({ width, height });

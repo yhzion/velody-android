@@ -14,7 +14,10 @@ class ModelPickerTest {
     private val gemini = ModelItem("opencode-go/gemini-4-argon", "Gemini 4 Argon", "OpenCode Go")
     private val deepseek = ModelItem("opencode-go/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "OpenCode Go")
     private val bunker = ModelItem("datamaker/bunker-flash", "Bunker Flash", "데이터메이커")
-    private val all = listOf(opus, sonnet, gpt, gemini, deepseek, bunker)
+    private val glimmer = ModelItem("local/dmvm-flash", "Glimmer", "Local")
+    private val free = ModelItem("openrouter/qwen4-35b-free", "Qwen4 35B Free", "OpenRouter")
+    private val uncensored = ModelItem("openrouter/qwen4-35b-abliterated", "Qwen4 35B Uncensored", "OpenRouter")
+    private val all = listOf(opus, sonnet, gpt, gemini, deepseek, bunker, glimmer, free, uncensored)
     private val mind = ModelRole("mind", "대화와 판단", "")
     private val song = ModelRole("song", "노래 장면", "")
 
@@ -49,6 +52,14 @@ class ModelPickerTest {
         assertEquals(listOf(gemini), find("제미나이"))
         assertEquals(listOf(gpt), find("지피티"))
         assertEquals(listOf(opus, sonnet), find("앤트로픽"))
+    }
+
+    @Test
+    fun findsEnglishModelNamesByTheirKoreanLabels() {
+        assertEquals(listOf(glimmer), find("글리머"))
+        assertEquals(listOf(free), find("무료"))
+        assertEquals(listOf(free), find("프리"))
+        assertEquals(listOf(uncensored), find("무검열"))
     }
 
     @Test

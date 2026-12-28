@@ -4,6 +4,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.55] - 2026-12-28
+
+### Changed
+
+- Dates, times, sign-in problems and model problems in menus and settings now appear in English too. You can still search for models in Korean.
+
 ## [1.2.54] - 2026-12-28
 
 ### Changed

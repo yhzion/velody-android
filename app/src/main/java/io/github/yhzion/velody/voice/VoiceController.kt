@@ -557,13 +557,13 @@ class VoiceController(
     private fun installUpdate() {
         scope.launch(Dispatchers.IO) {
             val outcome = if (!UpdateLock.tryAcquire()) {
-                "이미 새 버전을 받고 있어요"
+                "Already updating"
             } else {
                 try {
                     downloadAndInstall()
                 } catch (e: Exception) {
                     Log.w(TAG, "update failed", e)
-                    "업데이트하지 못했어요"
+                    "Update failed"
                 } finally {
                     UpdateLock.release()
                 }
@@ -578,25 +578,25 @@ class VoiceController(
     /** Fetches the release manifest, verifies the APK, opens the installer. Returns how it ended. */
     private fun downloadAndInstall(): String {
         fun show(text: String, progress: Float) = _ui.update { it.copy(update = UpdateNotice(text, progress)) }
-        show("새 버전 확인 중", 0f)
+        show("Checking", 0f)
         val info = AppUpdater.fetchLatest()
         if (info == null || !AppUpdater.hasUpdate(info, AppUpdater.versionCode(appContext))) {
-            return "이미 최신 버전이에요"
+            return "Up to date"
         }
         var shown = -1L
         val file = AppUpdater.download(appContext, info) { read, total ->
             val percent = if (total > 0) read * 100 / total else 0
             if (percent != shown) {
                 shown = percent
-                show("새 버전 받는 중", percent / 100f)
+                show("Updating", percent / 100f)
             }
         }
         if (!AppUpdater.canInstall(appContext)) {
             AppUpdater.openInstallSettings(appContext)
-            return "설치 권한을 켜 주세요"
+            return "Allow installs"
         }
         AppUpdater.install(appContext, file)
-        return "설치 화면을 열었어요"
+        return "Installer opened"
     }
 
     // ---- Location ----
