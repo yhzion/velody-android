@@ -10,9 +10,9 @@ use velody_serve::socket::{Bytes, Data, Incoming, Sender};
 use velody_serve::{Cancel, Stop, not_yet};
 
 use crate::phone::{Mode, PhoneRef};
-use crate::protocol::{CONNECTING, FEATURES, SERVER_VERSION, msg};
 use crate::spawn::Tasks;
 use crate::{haru, hearing, log, question, speak, support};
+use velody_logic::protocol::{CONNECTING, FEATURES, msg, server_version};
 
 /// Of `Phone`, what only this file reads and writes.
 #[derive(Debug)]
@@ -97,7 +97,7 @@ async fn hang_up(phone: &PhoneRef) -> Result<(), Stop> {
 async fn converse(phone: &PhoneRef, incoming: &mut Incoming) -> Result<(), Stop> {
     let (welcome, mode) = {
         let phone = phone.borrow();
-        let fields = [("session", json!(phone.id)), ("server_version", json!(*SERVER_VERSION)), ("features", json!(FEATURES))];
+        let fields = [("session", json!(phone.id)), ("server_version", json!(server_version())), ("features", json!(FEATURES))];
         (msg("welcome", fields), msg("mode", [("mode", json!(phone.mode.as_str())), ("reason", json!("connect"))]))
     };
     send_json(phone, welcome).await;

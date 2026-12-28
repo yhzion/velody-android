@@ -35,9 +35,7 @@ JUSTIFIED = {
 # The only crate-wide unsafe lift: the WASM C ABI and the page-shared static buffer.
 JUSTIFIED_UNSAFE = {"backend/stage/core/src/lib.rs", "backend/native/velody-pil/src/lib.rs"}
 ALLOW = re.compile(r"#!?\[\s*allow\s*\((.*?)\)\s*\]", re.DOTALL)
-# What is read out of a Python file breaks on the day that file goes. One is: every release raises the version there, and
-# a copy would fall behind with the next (`backend/protocol.py`, until it is gone).
-READS_PYTHON = {"backend/native/velody-gateway/src/protocol.rs"}
+# What is read out of a Python file breaks on the day that file goes.
 PYTHON = re.compile(r'include_(?:str|bytes)!\s*\(\s*"[^"]*\.py"')
 LINT = re.compile(r"(?:[a-z_]+::)+([a-z_]+)")
 # A call of velody_serve::not_yet: a part of a server that is declared and not ported.
@@ -120,7 +118,7 @@ def main() -> int:
                 continue
             text = path.read_text()
             relpath = str(path.relative_to(ROOT))
-            if PYTHON.search(text) and relpath not in READS_PYTHON:
+            if PYTHON.search(text):
                 bad.append(f"{relpath}: reads a Python file into the program; write what it needs in Rust")
             for match in ALLOW.finditer(text):
                 body = match.group(1)

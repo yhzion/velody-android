@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""What `main` has changed in Python since it was ported: `python3 tools/native/drift.py [REVISION, default origin/main]`.
+"""Where the Python has gone on since it was ported: `python3 tools/native/drift.py [REVISION, default origin/main]`.
 
 `backend/native/ported.toml` names, for each module, the commit its Rust was made from and the functions that are ported: `functions`
 are held by the kept cases of velody-door, `outside` (what asks something of the outside) in a sealed made-up world. A function
 counts as changed when its own code, or anything of its module that it uses (another function, a table, a pattern), reads otherwise
-now; comments, docstrings and layout do not count. One line for each, exit 1 when there is one: its cases come first, then its Rust.
+now; comments, docstrings and layout do not count. Looked at are the commit it was ported from against this branch, and what
+REVISION has that this branch does not. One line for each, exit 1 when there is one: its cases come first, then its Rust.
 """
 import ast
 import subprocess
@@ -66,19 +67,21 @@ def reached(name: str, among: dict[str, tuple[str, set[str]]]) -> dict[str, str]
 
 def main() -> int:
     now, bad = (sys.argv[1:] or ["origin/main"])[0], 0
+    base = subprocess.run(["git", "merge-base", now, "HEAD"], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=True).stdout.strip()
     for module, entry in tomllib.loads((ROOT / "backend/native/ported.toml").read_text()).items():
         file = entry.get("file", f"backend/{module}.py")
-        old, new = (parts(source(revision, file)) for revision in (entry["from"], now))
+        steps = [[parts(source(revision, file)) for revision in step] for step in ((entry["from"], "HEAD"), (base, now))]
         for name in entry["functions"] + entry.get("outside", []):
-            before, after = reached(name, old), reached(name, new)
-            if not before:
+            if not reached(name, steps[0][0]):
                 print(f"{file}: {name} is not in {entry['from']}")
-            elif changed := sorted(part for part in before.keys() | after.keys() if before.get(part) != after.get(part)):
-                print(f"{file}: {name}: {', '.join(changed)}")
-            else:
+                bad += 1
                 continue
-            bad += 1
-    print(f"{bad} ported functions differ in {now}")
+            for where, (old, new) in zip(("here", now), steps, strict=True):
+                before, after = reached(name, old), reached(name, new)
+                if changed := sorted(part for part in before.keys() | after.keys() if before.get(part) != after.get(part)):
+                    print(f"{file}: {name}, {where}: {', '.join(changed)}")
+                    bad += 1
+    print(f"{bad} changes of ported functions")
     return bool(bad)
 
 

@@ -465,14 +465,15 @@ pub fn locate<E>(
     Ok(Some((file, if path.starts_with("/fonts/files/") { LASTING } else { keep })))
 }
 
-/// What `urlsplit` makes of an address, as far as the rules of who may call ask.
-struct Address {
+/// What `urlsplit` makes of an address, as far as the rules of who may call and of signed links ask.
+pub(crate) struct Address {
     netloc: String,
-    path: String,
+    pub(crate) path: String,
+    pub(crate) query: String,
 }
 
 /// `urllib.parse.urlsplit`: an address it refuses is a `ValueError`.
-fn split_url(url: &str) -> Result<Address> {
+pub(crate) fn split_url(url: &str) -> Result<Address> {
     let url: String = url.trim_start_matches(|c: char| c <= ' ').chars().filter(|c| !matches!(c, '\t' | '\r' | '\n')).collect();
     let mut rest = url.as_str();
     if let Some((scheme, after)) = rest.split_once(':')
@@ -491,7 +492,8 @@ fn split_url(url: &str) -> Result<Address> {
             _ => return Err(Fault::Value),
         }
     }
-    let path = rest.split('#').next().unwrap_or_default().split('?').next().unwrap_or_default();
+    let rest = rest.split('#').next().unwrap_or_default();
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     // characters that would turn into a `/`, `?`, `#`, `@` or `:` once normalized
     if !netloc.is_ascii() {
         let bare: String = netloc.chars().filter(|c| !matches!(c, '@' | ':' | '#' | '?')).collect();
@@ -500,7 +502,7 @@ fn split_url(url: &str) -> Result<Address> {
             return Err(Fault::Value);
         }
     }
-    Ok(Address { netloc: netloc.to_owned(), path: path.to_owned() })
+    Ok(Address { netloc: netloc.to_owned(), path: path.to_owned(), query: query.to_owned() })
 }
 
 /// What stands in brackets has to be an IPv6 address, or one of a version to come.

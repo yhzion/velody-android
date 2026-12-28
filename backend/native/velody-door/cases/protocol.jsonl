@@ -1,0 +1,8 @@
+{"call":"protocol.msg","args":["pong"],"kwargs":{"t":1798340400},"answer":{"got":"{\"type\": \"pong\", \"t\": 1798340400}"}}
+{"call":"protocol.msg","args":["welcome"],"kwargs":{"session":"s-1","server_version":"1.2.3","features":["haru","wake"]},"answer":{"got":"{\"type\": \"welcome\", \"session\": \"s-1\", \"server_version\": \"1.2.3\", \"features\": [\"haru\", \"wake\"]}"}}
+{"call":"protocol.msg","args":["state"],"kwargs":{"state":"listening"},"answer":{"got":"{\"type\": \"state\", \"state\": \"listening\"}"}}
+{"call":"protocol.msg","args":["music"],"kwargs":{"action":"stop","track":null,"tracks":[]},"answer":{"got":"{\"type\": \"music\", \"action\": \"stop\", \"track\": null, \"tracks\": []}"}}
+{"call":"protocol.msg","args":["assistant_text"],"kwargs":{"delta":"안녕 \"보스\"\n\t\\  "},"answer":{"got":"{\"type\": \"assistant_text\", \"delta\": \"안녕 \\\"보스\\\"\\n\\t\\\\  \"}"}}
+{"call":"protocol.msg","args":["location"],"kwargs":{"lat":37.5665,"lon":126.978,"accuracy":12.0,"speed":1e-07,"big":1e+16,"car":true},"answer":{"got":"{\"type\": \"location\", \"lat\": 37.5665, \"lon\": 126.978, \"accuracy\": 12.0, \"speed\": 1e-07, \"big\": 1e+16, \"car\": true}"}}
+{"call":"protocol.msg","args":["connectors"],"kwargs":{"items":[{"id":"a","reads":[{"id":"b","on":false}],"nested":{"z":1,"a":2}}]},"answer":{"got":"{\"type\": \"connectors\", \"items\": [{\"id\": \"a\", \"reads\": [{\"id\": \"b\", \"on\": false}], \"nested\": {\"z\": 1, \"a\": 2}}]}"}}
+{"call":"protocol.msg","args":["x"],"kwargs":{"type":"y","after":1},"answer":{"got":"{\"type\": \"y\", \"after\": 1}"}}

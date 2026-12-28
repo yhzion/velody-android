@@ -7,6 +7,7 @@ use super::{
 };
 use hyper::body::Bytes;
 use serde_json::{Value, json};
+use std::ops::ControlFlow;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -15,7 +16,6 @@ const MAX_LINE: usize = 4 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamDialect {
     Stage,
-    Roles,
     Raon,
 }
 
@@ -35,24 +35,16 @@ pub enum StreamEvent {
     Delta(String),
 }
 
-fn headroom(effort: &str) -> u32 {
-    match effort {
-        "low" => 1024,
-        "medium" => 2048,
-        "high" => 4096,
-        "xhigh" | "max" => 8192,
-        _ => 0,
-    }
+/// The local proxy is given its constant key.
+fn is_loopback(url: &Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        host == "localhost" || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    })
 }
 
 fn data(req: &ModelStreamReq, url: &Url, effort: Option<&str>) -> Result<RequestData, OutError> {
     let provider = req.model.split_once('/').map_or("gpt", |(provider, _)| provider);
     let mut tokens = req.max_tokens;
-    if req.dialect == StreamDialect::Roles
-        && let Some(effort) = effort
-    {
-        tokens = tokens.saturating_add(headroom(effort));
-    }
     let mut payload = json!({"model":req.model, "messages":req.messages, "max_tokens":tokens, "stream":true});
     let obj = payload.as_object_mut().ok_or_else(|| OutError::Decode("invalid model request".into()))?;
     if req.dialect == StreamDialect::Raon {
@@ -61,7 +53,7 @@ fn data(req: &ModelStreamReq, url: &Url, effort: Option<&str>) -> Result<Request
         obj.insert("top_p".into(), json!(0.8));
     } else {
         let effort = if effort == Some("none") && provider == "anthropic" {
-            tokens = tokens.saturating_add(headroom("low"));
+            tokens = tokens.saturating_add(1024);
             Some("minimal")
         } else {
             effort
@@ -89,11 +81,7 @@ fn data(req: &ModelStreamReq, url: &Url, effort: Option<&str>) -> Result<Request
     }
     let mut headers = Headers::default();
     headers.set("Content-Type", "application/json");
-    if req.dialect != StreamDialect::Raon
-        && url.host_str().is_some_and(|host| {
-            host == "localhost" || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
-        })
-    {
+    if req.dialect != StreamDialect::Raon && is_loopback(url) {
         headers.set("Authorization", "Bearer opencodex-loopback");
     }
     let body = serde_json::to_vec(&payload).map_err(|_why| OutError::Decode("invalid model request".into()))?;
@@ -134,18 +122,12 @@ fn truthy(value: &Value) -> bool {
 async fn run(req: ModelStreamReq, stop: &CancellationToken, mut emit: impl FnMut(StreamEvent)) -> Result<(), OutError> {
     let url = wire::address(&req.url, Guard::Off)?;
     let stage = req.dialect == StreamDialect::Stage;
-    let roles = req.dialect == StreamDialect::Roles;
     let mut effort = req.effort.as_deref().filter(|s| !s.is_empty());
     if stage && effort.is_none() {
         effort = Some(if req.model.starts_with("anthropic/") || req.model.starts_with("zai/") { "minimal" } else { "none" });
     }
-    let idle = match req.dialect {
-        StreamDialect::Stage => 90.0,
-        StreamDialect::Roles => req.timeout_s,
-        StreamDialect::Raon => 10.0,
-    };
-    let budget = Budget::new(idle, roles.then_some(req.timeout_s))?;
-    let still_thinking = |err| if roles && matches!(err, OutError::Timeout(_)) { OutError::Timeout("still thinking".into()) } else { err };
+    let idle = if stage { 90.0 } else { 10.0 };
+    let budget = Budget::new(idle, None)?;
     let mut reply = loop {
         let mut request = data(&req, &url, effort)?;
         let (_, mut reply) = wire::exchange_with_budget(
@@ -156,8 +138,7 @@ async fn run(req: ModelStreamReq, stop: &CancellationToken, mut emit: impl FnMut
             budget,
             true,
         )
-        .await
-        .map_err(still_thinking)?;
+        .await?;
         if stage && reply.status != 200 {
             let raw = reply.collect(Some(4000), true, true).await?;
             if reply.status == 400 && effort != Some("low") {
@@ -172,16 +153,11 @@ async fn run(req: ModelStreamReq, stop: &CancellationToken, mut emit: impl FnMut
         break reply;
     };
     emit(StreamEvent::Taken);
-    let mut parser = Events { dialect: req.dialect, model: &req.model, url: &url, finished: false, has_text: false };
+    let mut parser = Events { dialect: req.dialect, model: &req.model, url: &url, finished: false };
     let mut line = Vec::new();
     loop {
-        let bytes = match reply.read(64 * 1024, true).await {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) => break,
-            Err(OutError::Incomplete(_)) if roles && !parser.finished => {
-                return Err(OutError::CutShort("the connection ended before the answer".into()));
-            }
-            Err(err) => return Err(if parser.has_text { err } else { still_thinking(err) }),
+        let Some(bytes) = reply.read(64 * 1024, true).await? else {
+            break;
         };
         let mut parts = bytes.split_inclusive(|byte| *byte == b'\n');
         for part in &mut parts {
@@ -196,9 +172,6 @@ async fn run(req: ModelStreamReq, stop: &CancellationToken, mut emit: impl FnMut
                 if stop.is_cancelled() {
                     return Ok(());
                 }
-                if parser.has_text && roles {
-                    reply.clear_wall();
-                }
                 line.clear();
             }
         }
@@ -209,11 +182,7 @@ async fn run(req: ModelStreamReq, stop: &CancellationToken, mut emit: impl FnMut
     if parser.finished || req.dialect == StreamDialect::Raon {
         return Ok(());
     }
-    if roles {
-        Err(OutError::CutShort("the connection ended before the answer".into()))
-    } else {
-        Err(OutError::Incomplete("model stream ended before the answer".into()))
-    }
+    Err(OutError::Incomplete("model stream ended before the answer".into()))
 }
 
 struct Events<'a> {
@@ -221,12 +190,10 @@ struct Events<'a> {
     model: &'a str,
     url: &'a Url,
     finished: bool,
-    has_text: bool,
 }
 
 impl Events<'_> {
     fn handle(&mut self, raw: &[u8], emit: &mut impl FnMut(StreamEvent)) -> Result<bool, OutError> {
-        let roles = self.dialect == StreamDialect::Roles;
         let stage = self.dialect == StreamDialect::Stage;
         let ignored;
         let line = if stage {
@@ -240,9 +207,6 @@ impl Events<'_> {
         } else if self.dialect == StreamDialect::Raon {
             line
         } else {
-            if roles && !line.is_empty() {
-                emit(StreamEvent::Delta(String::new()));
-            }
             return Ok(false);
         };
         if payload == "[DONE]" {
@@ -252,33 +216,75 @@ impl Events<'_> {
             return Ok(false);
         }
         let event = json_body(payload.as_bytes())?;
-        if let Some(error) = event.get("error").filter(|v| truthy(v)) {
-            if stage {
-                return Err(refused(502, error.as_str().map_or_else(|| error.to_string(), str::to_owned), None, self.url));
-            }
-            if roles {
-                return Err(OutError::Decode("malformed response".into()));
-            }
+        if stage && let Some(error) = event.get("error").filter(|v| truthy(v)) {
+            return Err(refused(502, error.as_str().map_or_else(|| error.to_string(), str::to_owned), None, self.url));
         }
         let choice = event.get("choices").and_then(Value::as_array).and_then(|choices| choices.first());
         if choice.is_none() && self.dialect == StreamDialect::Raon {
             return Err(OutError::Network("missing model choice".into()));
         }
         let reason = choice.and_then(|v| v.get("finish_reason")).and_then(Value::as_str).unwrap_or_default();
-        if roles && reason == "length" {
-            return Err(OutError::CutShort("the answer ran into the token limit".into()));
-        }
         if stage && reason == "content_filter" {
             return Err(OutError::Declined(format!("{} declined", safe_text(self.model.into(), self.url))));
         }
         self.finished |= !reason.is_empty();
         let text = choice.and_then(|v| v.get("delta")).and_then(|v| v.get("content")).and_then(Value::as_str).unwrap_or_default();
-        self.has_text |= !text.is_empty();
-        if roles || !text.is_empty() {
+        if !text.is_empty() {
             emit(StreamEvent::Delta(text.to_owned()));
         }
         Ok(false)
     }
+}
+
+/// An answer as it is written, asked for with the caller's own request: each line is the caller's to judge, and it stops the
+/// reading by what it returns. `None`: the lines have ended, and an answer cut short ends them too, as in `urllib`.
+/// `timeout_s` is how long nothing may come.
+pub async fn model_lines<T>(
+    url: &SecretString,
+    body: Vec<u8>,
+    timeout_s: f64,
+    mut on_line: impl FnMut(&[u8]) -> ControlFlow<T>,
+) -> Result<Option<T>, OutError> {
+    let url = wire::address(url, Guard::Off)?;
+    let mut headers = Headers::default();
+    headers.set("Content-Type", "application/json");
+    if is_loopback(&url) {
+        headers.set("Authorization", "Bearer opencodex-loopback");
+    }
+    headers.set("User-Agent", "Python-urllib/3.12");
+    let mut request = RequestData { url, method: Method::Post, headers, body: Some(Bytes::from(body)) };
+    let budget = Budget::new(timeout_s, None)?;
+    let (_, mut reply) = wire::exchange_with_budget(&mut request, Guard::Off, Redirects::Urllib, true, budget, true).await?;
+    if !(200..=299).contains(&reply.status) {
+        return Err(wire::status_error(&reply, String::new()));
+    }
+    let mut line = Vec::new();
+    loop {
+        let bytes = match reply.read(64 * 1024, true).await {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => break,
+            Err(error) if error.body_cut() => break,
+            Err(error) => return Err(error),
+        };
+        for part in bytes.split_inclusive(|byte| *byte == b'\n') {
+            if line.len().saturating_add(part.len()) > MAX_LINE {
+                return Err(OutError::TooLarge("model event is too large".into()));
+            }
+            line.extend_from_slice(part);
+            if line.ends_with(b"\n") {
+                if let ControlFlow::Break(end) = on_line(&line) {
+                    return Ok(Some(end));
+                }
+                line.clear();
+            }
+        }
+    }
+    if !line.is_empty()
+        && let ControlFlow::Break(end) = on_line(&line)
+    {
+        return Ok(Some(end));
+    }
+    Ok(None)
 }
 
 pub async fn model_stream(req: ModelStreamReq, stop: CancellationToken, mut on_chunk: impl FnMut(StreamEvent)) -> Result<(), OutError> {

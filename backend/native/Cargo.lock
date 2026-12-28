@@ -1887,6 +1887,8 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "fancy-regex",
+ "form_urlencoded",
+ "hmac",
  "html-escape",
  "hyper",
  "hyper-util",
@@ -1898,6 +1900,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "subtle",
  "tokio",
  "unicode-normalization",
 ]
@@ -1978,7 +1981,6 @@ dependencies = [
  "flate2",
  "form_urlencoded",
  "futures-util",
- "hmac",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -2016,6 +2018,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-util",
  "velody-logic",
  "velody-out",
 ]

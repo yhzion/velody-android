@@ -3,6 +3,7 @@
 import hashlib
 import importlib.util
 import os
+import re
 import shutil
 import sys
 import tomllib
@@ -11,6 +12,7 @@ from types import ModuleType
 from typing import Any, Protocol, cast
 
 HERE = Path(__file__).resolve().parent
+EMBEDS = re.compile(rb'\binclude_(?:str|bytes)!\(\s*"([^"]+)"')
 
 
 def path_crates(crate: Path) -> set[Path]:
@@ -33,7 +35,7 @@ def path_crates(crate: Path) -> set[Path]:
 
 
 def id_of(folder: Path) -> str:
-    """Hash paths and contents of workspace manifests and crate sources, without following symlinks."""
+    """Hash paths and contents of workspace manifests, crate sources and the files they embed, without following symlinks."""
     workspace = folder / "Cargo.toml"
     files = [workspace, folder / "Cargo.lock", folder / "rust-toolchain.toml"]
     crates: set[Path] = set()
@@ -54,15 +56,18 @@ def id_of(folder: Path) -> str:
                 files.extend(directory / name for name in names if name.endswith(".rs"))
 
     digest = hashlib.sha256()
-    for path in sorted(set(files), key=lambda path: os.fsencode(os.path.relpath(path, folder))):
-        if not path.is_symlink() and path.is_file():
-            if path.is_relative_to(folder):
-                digest.update(os.fsencode(path.relative_to(folder)))
-            else:
-                digest.update(os.fsencode(os.path.relpath(path, folder)))
-            digest.update(b"\0")
-            digest.update(path.read_bytes())
-            digest.update(b"\0")
+    sources = {path for path in files if not path.is_symlink() and path.is_file()}
+    for source in [path for path in sources if path.suffix == ".rs"]:
+        embedded = (Path(os.path.normpath(source.parent / os.fsdecode(name))) for name in EMBEDS.findall(source.read_bytes()))
+        sources.update(path for path in embedded if not path.is_symlink() and path.is_file())
+    for path in sorted(sources, key=lambda path: os.fsencode(os.path.relpath(path, folder))):
+        if path.is_relative_to(folder):
+            digest.update(os.fsencode(path.relative_to(folder)))
+        else:
+            digest.update(os.fsencode(os.path.relpath(path, folder)))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
     return digest.hexdigest()
 
 

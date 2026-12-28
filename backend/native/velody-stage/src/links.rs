@@ -5,7 +5,7 @@
 //! The frame keeps who is there: the pages of a device and which of them are the app's, the gateway's lines, the size of a
 //! page's screen, and that the archive is locked. Every other message is read and, until its slice is here, dropped.
 
-use crate::state::{Page, Session, Stage};
+use crate::state::{LINE_S, Page, Session, Stage};
 use crate::websocket::{Admitted, Kind};
 use crate::{cast, eyes, gate};
 use hyper_util::rt::TokioIo;
@@ -22,8 +22,6 @@ use velody_serve::socket::{self, Data, Incoming, Limits, Sender};
 
 /// `max_size` of the stage's server.
 const MAX_MESSAGE: usize = 1 << 22;
-/// A socket that takes nothing for so long belongs to nobody any more.
-const LINE_S: f64 = 3.0;
 
 /// What these sockets alone keep of a screen: `quiet`.
 #[derive(Default)]
@@ -61,8 +59,8 @@ pub(crate) async fn serve(stage: Rc<RefCell<Stage>>, admitted: Admitted, parent:
         Kind::Cast => {
             if let Some(name) = asked("watch").or_else(|| asked("device")) {
                 // Its page learns that the slides receive.
-                stage.borrow_mut().session(&name);
-                cast::link(Rc::clone(&stage), ws.clone(), incoming, url.query).await;
+                let session = stage.borrow_mut().session(&name);
+                cast::link(&stage, &session, ws.clone(), incoming, url.query).await;
             } else {
                 ws.close(1008, "whose?").await;
             }
@@ -70,7 +68,7 @@ pub(crate) async fn serve(stage: Rc<RefCell<Stage>>, admitted: Admitted, parent:
         }
         Kind::Eyes => {
             let session = stage.borrow_mut().session(&device());
-            eyes::link(session, ws.clone(), incoming).await;
+            eyes::link(&stage, session, incoming).await;
             Ok(())
         }
         Kind::Watch => watch_link(&stage, incoming, &asked("watch").unwrap_or_default()).await,

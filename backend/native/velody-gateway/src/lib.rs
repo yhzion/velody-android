@@ -18,7 +18,6 @@ pub mod log;
 pub mod passed;
 pub mod phone;
 pub mod promise;
-pub mod protocol;
 pub mod shared;
 pub mod spawn;
 // G1

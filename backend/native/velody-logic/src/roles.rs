@@ -223,14 +223,25 @@ impl Reading {
         if !event.is_object() || event.get("error").is_some_and(crate::py::value::truthy) {
             return Err(Broken::Malformed);
         }
-        let choice = event.get("choices").and_then(|choices| choices.get(0));
+        // what Python would fall over, for it is shaped as no model's answer
+        let choice = match event.get("choices").filter(|choices| crate::py::value::truthy(choices)) {
+            None => None,
+            Some(Value::Array(choices)) => choices.first(),
+            Some(_) => return Err(Broken::Malformed),
+        };
+        if choice.is_some_and(|choice| !choice.is_object() || choice.get("delta").is_some_and(|delta| !delta.is_object())) {
+            return Err(Broken::Malformed);
+        }
         let why = choice.and_then(|choice| choice.get("finish_reason")).filter(|why| crate::py::value::truthy(why));
         if why.and_then(Value::as_str) == Some("length") {
             return Err(Broken::TooLong);
         }
         self.finished |= why.is_some();
-        let said = choice.and_then(|choice| choice.get("delta")).and_then(|delta| delta.get("content")).and_then(Value::as_str);
-        let said = said.unwrap_or("").to_owned();
+        let said = match choice.and_then(|choice| choice.get("delta")).and_then(|delta| delta.get("content")) {
+            Some(Value::String(said)) => said.clone(),
+            Some(other) if crate::py::value::truthy(other) => return Err(Broken::Malformed),
+            _ => String::new(),
+        };
         self.written |= !said.is_empty();
         if !self.written && late { Err(Broken::StillThinking) } else { Ok(Line::Piece(said)) }
     }
@@ -330,6 +341,9 @@ mod tests {
         assert_eq!((reading.end(), reading.line(b"data: [DONE]", true)), (Ok(()), Ok(Line::Done)));
         assert_eq!(reading.line(br#"data: {"choices": [{"finish_reason": "length"}]}"#, false), Err(Broken::TooLong));
         assert_eq!(reading.line(br#"data: {"error": "x"}"#, false), Err(Broken::Malformed));
+        assert_eq!(reading.line(br#"data: {"choices": [{"delta": null}]}"#, false), Err(Broken::Malformed));
+        assert_eq!(reading.line(br#"data: {"choices": [{"delta": {"content": 5}}]}"#, false), Err(Broken::Malformed));
+        assert_eq!(reading.line(br#"data: {"choices": []}"#, false), Ok(Line::Piece(String::new())));
     }
 
     #[test]

@@ -3,7 +3,12 @@
 //!
 //! `velody-world-door SLICE`
 
+mod eyes;
 mod places;
+mod queue;
+mod roles;
+mod senses;
+mod voice;
 mod web;
 
 use serde::Serialize;
@@ -23,14 +28,22 @@ async fn case(slice: &str, case: &Value) -> io::Result<Done> {
     let calls = case.get("calls").and_then(Value::as_array).ok_or_else(|| io::Error::other("a case without calls"))?;
     let places = velody_out::places::Places::default();
     let state = web::State::default();
+    let voice = velody_out::voice::Voice::default();
+    let mut queue = queue::Case::default();
+    let models = roles::State::new()?;
     let mut done = Done { results: Vec::new(), took: Vec::new() };
     for call in calls {
         let name = call.get("call").and_then(Value::as_str).unwrap_or("");
         let args = call.get("args").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
         let began = Instant::now();
         let result = match slice {
+            "eyes" => eyes::call(name, args).await,
             "places" => places::call(&places, name, args).await,
             "web" => web::call(&state, name, args).await,
+            "voice" => voice::call(&voice, name, args).await,
+            "senses" => senses::call(name, args).await,
+            "queue" => queue.call(name, args).await,
+            "roles" => roles::call(&models, name, args).await,
             _ => json!({"not_asked": format!("no slice {slice}")}),
         };
         done.results.push(result);
@@ -38,6 +51,7 @@ async fn case(slice: &str, case: &Value) -> io::Result<Done> {
         places.settle().await; // what goes on after the answer is part of what was done
         state.settle().await; // what goes on after the answer is part of what was done
     }
+    queue.end().await?;
     Ok(done)
 }
 

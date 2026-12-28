@@ -39,6 +39,9 @@ fn guard_every_kept_case_is_answered_as_before() -> io::Result<()> {
 #[derive(Deserialize)]
 struct Part {
     functions: Vec<String>,
+    /// Judged in the sealed world instead: a module that only asks has no kept cases.
+    #[serde(default)]
+    outside: Vec<String>,
     through: Option<String>,
 }
 
@@ -53,7 +56,7 @@ impl Coverage {
         let mut missing = BTreeSet::new();
         let mut figure = false;
         for (part, entry) in parts {
-            if part.trim().is_empty() || entry.functions.is_empty() {
+            if part.trim().is_empty() || entry.functions.is_empty() && entry.outside.is_empty() {
                 return Err(io::Error::other(format!("empty part or functions in ported.toml: {part:?}")));
             }
             if let Some(through) = entry.through {

@@ -258,6 +258,14 @@ fn without_effort(body: Option<&Bytes>) -> Result<Option<Bytes>, OutError> {
     serde_json::to_vec(&json).map(Bytes::from).map(Some).map_err(|_why| OutError::Decode("invalid JSON payload".into()))
 }
 
+/// The body of a success, as it came.
+pub async fn http_bytes(req: HttpReq) -> Result<Vec<u8>, OutError> {
+    match http(HttpReq { decode: Decode::Raw, ..req }).await?.value {
+        HttpValue::Raw(bytes) => Ok(bytes),
+        HttpValue::Json(_) | HttpValue::Text(_) => Err(OutError::Decode("raw bytes were asked for".into())),
+    }
+}
+
 pub async fn http(mut req: HttpReq) -> Result<HttpResp, OutError> {
     let url = wire::address(&req.url, Guard::Off)?;
     let mut body = req.body.take().map(Bytes::from);
@@ -315,7 +323,7 @@ pub async fn http(mut req: HttpReq) -> Result<HttpResp, OutError> {
         let body = if head
             || !req.error_body
             || req.redact_url
-            || req.headers.has_credentials()
+            || (req.headers.has_credentials() && !req.headers.loopback_credential())
             || !url.username().is_empty()
             || url.password().is_some()
         {

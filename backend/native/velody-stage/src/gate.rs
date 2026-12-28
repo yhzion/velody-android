@@ -1,8 +1,6 @@
 use crate::{blocking, config::Config, http::Call};
-use hmac::{Hmac, KeyInit, Mac};
 use hyper::header::{COOKIE, HOST, ORIGIN};
 use regex::Regex;
-use sha2::Sha256;
 use std::borrow::Cow;
 use std::fs;
 use std::io;
@@ -12,6 +10,7 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
+use velody_logic::mac;
 
 const NAMED: &[u8] = b"the phone he has named";
 static SECRET_IO: Semaphore = Semaphore::const_new(16);
@@ -147,17 +146,10 @@ pub(crate) fn token_of(file: &Path, call: &Call) -> io::Result<Option<String>> {
 
 pub(crate) fn named_pass(file: &Path) -> io::Result<String> {
     match fs::read(file) {
-        Ok(key) => mac(trim_key(&key), NAMED).ok_or_else(|| io::Error::other("invalid key")),
+        Ok(key) => Ok(mac::hex(&mac::digest(mac::stripped(&key), NAMED))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
         Err(error) => Err(error),
     }
-}
-
-pub(crate) fn trim_key(key: &[u8]) -> &[u8] {
-    const SPACE: &[u8] = b" \t\n\r\x0b\x0c";
-    let start = key.iter().position(|b| !SPACE.contains(b)).unwrap_or(key.len());
-    let end = key.iter().rposition(|b| !SPACE.contains(b)).map_or(start, |i| i.saturating_add(1));
-    key.get(start..end).unwrap_or_default()
 }
 
 fn has_pass(file: &Path, call: &Call) -> io::Result<bool> {
@@ -166,17 +158,6 @@ fn has_pass(file: &Path, call: &Call) -> io::Result<bool> {
     };
     let right = named_pass(file)?;
     Ok(!right.is_empty() && bool::from(shown.as_bytes().ct_eq(right.as_bytes())))
-}
-
-pub(crate) fn mac(key: &[u8], message: &[u8]) -> Option<String> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(key).ok()?;
-    mac.update(message);
-    use std::fmt::Write;
-    let mut encoded = String::with_capacity(64);
-    for byte in mac.finalize().into_bytes().iter() {
-        write!(encoded, "{byte:02x}").ok()?;
-    }
-    Some(encoded)
 }
 
 fn cookie<'a>(call: &'a Call, wanted: &str) -> io::Result<Option<Cow<'a, str>>> {

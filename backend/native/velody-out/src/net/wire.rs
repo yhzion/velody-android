@@ -171,10 +171,6 @@ pub(super) struct Reply {
 }
 
 impl Reply {
-    pub(crate) fn clear_wall(&mut self) {
-        self.budget.wall = None;
-    }
-
     pub(crate) fn first(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
     }

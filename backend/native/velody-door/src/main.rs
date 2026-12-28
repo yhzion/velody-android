@@ -44,6 +44,7 @@ mod growth;
 mod handover;
 mod haru_realtime;
 mod helpers;
+mod job_queue;
 mod kept;
 mod lesson;
 mod lookup;
@@ -66,6 +67,7 @@ mod pr_refresh;
 mod premium_scout;
 mod private_read;
 mod prompts;
+mod protocol;
 mod py;
 mod recall;
 mod remote_phone;
@@ -147,6 +149,8 @@ fn answer(case: &Value) -> Answer {
         Some(("figures", name)) => figures::call(name, &Args::tagged(case)),
         Some(("foresight", name)) => asked(foresight::call(name, &Args::from_line(case))),
         Some(("handover", name)) => asked(handover::call(name, &Args::from_line(case))),
+        Some(("job_queue", name)) => asked(job_queue::call(name, &Args::from_line(case), &Args::tagged(case))),
+        Some(("protocol", name)) => asked(protocol::call(name, &Args::from_line(case), &Args::tagged(case))),
         Some(("lookup", name)) => asked(lookup::call_line(name, case)),
         Some(("lesson", name)) => asked(lesson::call(name, case)),
         Some(("memory", name)) => asked(memory::call(name, &Args::from_line(case))),

@@ -1,19 +1,20 @@
 //! The requests of `stage/lookup.py`: encyclopedia, open search, Korea's search page, other people's pages, news.
 
-use crate::net::{self, Headers, OutError, StrangerMode, StrangerReq, utf8_ignore};
+use crate::{
+    behind::Behind,
+    net::{self, Headers, OutError, StrangerMode, StrangerReq, utf8_ignore},
+};
 use futures_util::future::try_join_all;
 use serde_json::{Value, json as object};
 use std::{
     collections::HashMap,
     fmt,
-    future::Future,
     hash::Hash,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 use tokio::{
     sync::mpsc,
-    task::JoinSet,
     time::{Instant, timeout_at},
 };
 use velody_logic::lookup::{self, Encyclopedia, Headline, Object, Page, Searched};
@@ -244,8 +245,8 @@ enum Came {
 /// The web as `stage/lookup.py` asks it, with what it remembers.
 pub struct Lookups {
     kept: Arc<Kept>,
-    /// What was asked and is not waited for any more: it goes on, as the Python's threads do, and is remembered.
-    behind: Mutex<JoinSet<()>>,
+    /// What was asked and is not waited for any more is remembered all the same.
+    behind: Behind,
 }
 
 impl Default for Lookups {
@@ -272,21 +273,13 @@ impl Lookups {
                 articles: Remembered::new(Duration::from_secs(3600)),
                 naver: Remembered::new(Duration::from_secs(60)),
             }),
-            behind: Mutex::new(JoinSet::new()),
+            behind: Behind::default(),
         }
-    }
-
-    /// Starts `work` at once; it is finished even when the one who asked has left.
-    fn start(&self, work: impl Future<Output = ()> + Send + 'static) {
-        let mut behind = self.behind.lock().unwrap_or_else(PoisonError::into_inner);
-        while behind.try_join_next().is_some() {}
-        behind.spawn(work);
     }
 
     /// Waits for what is still being asked.
     pub async fn settle(&self) {
-        let behind = std::mem::take(&mut *self.behind.lock().unwrap_or_else(PoisonError::into_inner));
-        behind.join_all().await;
+        self.behind.settle().await;
     }
 
     pub async fn wikipedia(&self, lang: &str, title: &str, about: &str) -> Result<Option<Encyclopedia>, WebError> {
@@ -313,12 +306,12 @@ impl Lookups {
         // one search, two askings of Korea's page and five pages read at the most: nobody waits to say what came
         let (tell, mut hear) = mpsc::channel(queries.len().saturating_add(1 + READS));
         let (kept, asked, say) = (Arc::clone(&self.kept), words.to_owned(), tell.clone());
-        self.start(async move { drop(say.send(Came::Search(kept.search(&asked).await)).await) });
+        self.behind.start(async move { drop(say.send(Came::Search(kept.search(&asked).await)).await) });
         let mut naver: Vec<Option<Shown>> = Vec::new();
         for (at, query) in queries.into_iter().enumerate() {
             naver.push(None);
             let (kept, say) = (Arc::clone(&self.kept), tell.clone());
-            self.start(async move { drop(say.send(Came::Naver(at, kept.naver(&query).await)).await) });
+            self.behind.start(async move { drop(say.send(Came::Naver(at, kept.naver(&query).await)).await) });
         }
         let mut search = None;
         let mut reading: Vec<(String, Option<Result<Page, WebError>>)> = Vec::new();
@@ -354,7 +347,7 @@ impl Lookups {
                         let (at, say, address) = (reading.len(), tell.clone(), address.clone());
                         reading.push((address.clone(), None));
                         left = left.saturating_add(1);
-                        self.start(async move { drop(say.send(Came::Read(at, read(&address).await)).await) });
+                        self.behind.start(async move { drop(say.send(Came::Read(at, read(&address).await)).await) });
                     }
                 }
             }

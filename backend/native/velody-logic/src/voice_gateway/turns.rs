@@ -1,7 +1,6 @@
 //! When an exchange that is not a continuous conversation is over.
 
-/// `protocol.TAP_IDLE_SECONDS`
-pub const TAP_IDLE_SECONDS: f64 = 2.5;
+pub use crate::protocol::TAP_IDLE_SECONDS;
 const TAP_NO_SPEECH_SECONDS: f64 = 10.0;
 /// An exchange he opened by holding the screen is over so soon when he lets go without a word.
 const LET_GO_S: f64 = 1.0;

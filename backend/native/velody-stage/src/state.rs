@@ -22,6 +22,9 @@ use velody_logic::{director, sys};
 use velody_serve::socket::{Sender, Utf8Bytes};
 use velody_serve::{Cancel, Clock, Queue, Task, TaskSet};
 
+/// A socket that takes nothing for so long belongs to nobody any more.
+pub(crate) const LINE_S: f64 = 3.0;
+
 /// A picture, drawing or thing in 3D that is being made (`painter.painting` and its like): `None` until it is over, then
 /// why it was not made. It leaves the loop: the files' side waits on it.
 pub(crate) type Painting = watch::Receiver<Option<Result<(), Arc<str>>>>;

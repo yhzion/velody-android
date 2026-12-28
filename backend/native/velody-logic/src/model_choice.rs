@@ -1,4 +1,5 @@
-//! How a model is asked and answers, from `backend/model_choice.py`.
+//! Which language model does what, from `backend/model_choice.py`: the roles, the models that may take one, and how a model is
+//! asked and answers. Reading the choice and the gateway's list, and asking, are the caller's.
 
 use crate::py::{
     date::DateTime,
@@ -7,10 +8,12 @@ use crate::py::{
     text::{self, strip},
     value,
 };
+use serde::Serialize;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 
-/// Muse Glimmer on this workstation.
-const GLIMMER: &str = "local/dmvm-flash";
+/// Muse Glimmer on this workstation, two instances behind one address.
+pub const GLIMMER: &str = "local/dmvm-flash";
 /// A turn without a thought still begins with its own header, paid from the same budget as the answer.
 const HEADER_TOKENS: i64 = 8;
 /// What a low effort may think, beside its answer.
@@ -64,7 +67,7 @@ pub fn shaped(mut payload: Map<String, Value>) -> Result<Map<String, Value>, Mal
         payload.insert("temperature".to_owned(), if skips && whole { json!(0) } else { json!(GLIMMER_TEMPERATURE) });
     }
     if skips {
-        payload.remove("reasoning_effort");
+        payload.retain(|key, _| key != "reasoning_effort");
         more_tokens(&mut payload, HEADER_TOKENS)?;
         let messages = payload.get_mut("messages").and_then(Value::as_array_mut).ok_or(Malformed)?;
         let thought = json!({"role": "assistant", "content": "", "reasoning_content": "Answer now.", "reasoning": "Answer now."});
@@ -177,6 +180,29 @@ pub const ROLES: [Role; 15] = [
         )
     },
 ];
+
+pub fn named(id: &str) -> Option<&'static Role> {
+    ROLES.iter().find(|role| role.id == id)
+}
+
+/// A role as he sees it.
+#[derive(Serialize)]
+pub struct Offered {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub about: &'static str,
+}
+
+pub fn offered() -> impl Iterator<Item = Offered> {
+    ROLES.iter().map(|role| Offered { id: role.id, title: role.title, about: role.about })
+}
+
+/// The model in use for every role: what is stored over the defaults, in the order in which Python writes them.
+pub fn current(stored: Map<String, Value>) -> Map<String, Value> {
+    let mut all: Map<String, Value> = ROLES.iter().map(|role| (role.id.to_owned(), json!(role.default))).collect();
+    all.extend(stored);
+    all
+}
 
 /// The chosen model, then those that stand in for it. `chosen`: none for the one the role has by itself.
 pub fn pool<'a>(role: &Role, chosen: Option<&'a str>) -> Vec<&'a str> {
@@ -302,6 +328,146 @@ pub fn readable(id: &str) -> Result<String> {
     let tail = re!(r"(?<=-\d)-(?=\d\b)").sub(".", &tail)?;
     let name = spell(tail.split('-'))?;
     Ok(re!(r"^(GPT|GLM) (?=\d)").sub(r"\1-", &name)?)
+}
+
+// --- The list he chooses from ---
+
+/// Best standing first; a provider not named here follows them.
+const PROVIDERS: [(&str, &str); 10] = [
+    ("local", "This workstation"),
+    ("anthropic", "Anthropic"),
+    ("openai", "OpenAI"),
+    ("datamaker", "Datamaker"),
+    ("zai", "Z.AI"),
+    ("opencode-go", "OpenCode Go"),
+    ("coralbricks", "Coral Bricks"),
+    ("hydra-gw", "Hydra"),
+    ("opencode-console", "OpenCode Console"),
+    ("fold8-npu", "Fold8"),
+];
+
+/// The models of the gateway's list (its `data`) that can talk, provider by provider in the order in which they appear, each
+/// provider's by their standing.
+pub fn by_provider(listed: &Value) -> Result<Vec<(String, Vec<String>)>> {
+    let models = match listed {
+        Value::Array(models) => models.as_slice(),
+        // what has no words in it to walk through
+        Value::Object(fields) if fields.is_empty() => &[],
+        Value::String(words) if words.is_empty() => &[],
+        Value::Object(_) | Value::String(_) => return Err(Raised::Python("AttributeError")),
+        Value::Null | Value::Bool(_) | Value::Number(_) => return Err(Raised::Python("TypeError")),
+    };
+    let mut found: Vec<(&str, Vec<&str>)> = Vec::new();
+    for model in models {
+        let model = model.as_object().ok_or(Raised::Python("AttributeError"))?;
+        if !can_talk(model)? {
+            continue;
+        }
+        let id = model.get("id").and_then(Value::as_str).ok_or(Raised::Python("KeyError"))?;
+        match found.iter_mut().find(|(name, _)| *name == provider(id)) {
+            Some((_, ids)) => ids.push(id),
+            None => found.push((provider(id), vec![id])),
+        }
+    }
+    found
+        .into_iter()
+        .map(|(name, ids)| {
+            let mut ids = ids.into_iter().map(standing).collect::<Result<Vec<_>>>()?;
+            ids.sort();
+            Ok((name.to_owned(), ids.into_iter().map(|stands| stands.4.to_owned()).collect()))
+        })
+        .collect()
+}
+
+/// A model he can choose.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Listed {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+}
+
+/// The list as he sees it, provider by provider, the best that answers now first. `resting`: the providers that turn every
+/// request away now.
+pub fn listing(mut found: Vec<(String, Vec<String>)>, resting: &BTreeSet<String>) -> Result<Vec<Listed>> {
+    let known = |provider: &str| PROVIDERS.iter().position(|(name, _)| *name == provider).unwrap_or(PROVIDERS.len());
+    found.sort_by(|(a, _), (b, _)| (resting.contains(a), known(a), a).cmp(&(resting.contains(b), known(b), b)));
+    let mut out = Vec::new();
+    for (name, ids) in found {
+        let title = match PROVIDERS.iter().find(|(known, _)| *known == name) {
+            Some((_, title)) => (*title).to_owned(),
+            None => spell(name.split('-'))?,
+        };
+        for id in ids {
+            out.push(Listed { name: readable(&id)?, provider: title.clone(), id });
+        }
+    }
+    Ok(out)
+}
+
+/// Whether an answer of this status says that the provider takes no request now: out of credit, over its limit or down.
+pub fn turns_away(status: u16) -> bool {
+    matches!(status, 401..=403 | 429) || status >= 500
+}
+
+// --- The trial of a chosen model ---
+
+/// Four rows of coloured tiles, for a model that has to see.
+const TILES: &str = "GBYBRYGBBGYRYBRG";
+
+/// What a model is asked to try it the way this role will use it.
+pub fn trial(role: &Role) -> Vec<Value> {
+    let ask = if role.sees {
+        json!([
+            {"type": "image_url", "image_url": {"url": SHEET}},
+            {"type": "text", "text": "A sheet of 4 by 4 pictures, numbered 1 to 16 from left to right and from the top down. Which of them are red? Answer with JSON only: {\"best\": [numbers]}"},
+        ])
+    } else {
+        json!("하늘은 무슨 색이야? 한 단어로 답해.")
+    };
+    vec![json!({"role": "system", "content": "한국어로 아주 짧게 답한다."}), json!({"role": "user", "content": ask})]
+}
+
+/// Whether the numbers a model names are those of the red tiles.
+pub fn saw_red(said: &str) -> Result<bool> {
+    let named = re!(r"\d+").finditer(said)?;
+    let named = named.iter().map(|number| {
+        let digits = number.group(0).unwrap_or("").chars().filter_map(text::decimal_digit);
+        digits.fold(0u32, |so_far, digit| so_far.saturating_mul(10).saturating_add(digit))
+    });
+    Ok(named.eq((1u32..).zip(TILES.chars()).filter(|(_, tile)| *tile == 'R').map(|(number, _)| number)))
+}
+
+/// Why a model that was tried cannot be used, as far as the asking tells.
+#[derive(Debug)]
+pub enum Failed<'a> {
+    /// Its server answered with this status and these words.
+    Refused(u16, &'a str),
+    TooSlow,
+    NoConnection,
+    Unreadable,
+}
+
+pub fn why(failed: &Failed<'_>, role: &Role) -> Result<String> {
+    let said = match failed {
+        Failed::Refused(402, _) => "No credits left.",
+        Failed::Refused(429, detail) => {
+            match re!(r"resets at (\d{4}-\d\d-\d\dT[\d:]+Z)").search(detail)?.and_then(|found| found.group(1)) {
+                Some(until) => return Ok(format!("Usage limit reached. It resets on {}.", moment(until)?)),
+                None => "Too many requests. Try again shortly.",
+            }
+        }
+        Failed::Refused(401 | 403, _) => "You're signed out.",
+        Failed::Refused(status, _) if *status >= 500 => "No response. Try again shortly.",
+        Failed::Refused(..) if role.sees => "The model can't see images.",
+        Failed::Refused(..) => "The model doesn't accept chat requests.",
+        Failed::TooSlow => {
+            return Ok(format!("Too slow for this role. The model didn't reply within {} seconds.", role.within));
+        }
+        Failed::NoConnection => "Couldn't connect to the model server.",
+        Failed::Unreadable => "The reply was unreadable.",
+    };
+    Ok(said.to_owned())
 }
 
 /// When a usage limit ends, on the clock of this computer.

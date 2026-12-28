@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use velody_logic::sys;
 
-use crate::protocol::GATEWAY_PORT;
+use velody_logic::protocol::GATEWAY_PORT;
 
 /// The queue's port (`job_queue.py`).
 const QUEUE_PORT: u16 = 8123;

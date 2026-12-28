@@ -19,7 +19,8 @@ const LATE: usize = 3_000_000;
 const TEXT: usize = 4096;
 /// Of the answers of the clock, a waiting receiver keeps this many; of `state` and `quiet` the newest.
 const CLOCKS: usize = 16;
-/// What the phone may tell the receivers.
+/// What a receiver may tell the phone, and what the phone may tell the receivers.
+const ASKED: [&str; 3] = ["hears", "key", "clock"];
 const ANSWERED: [&str; 3] = ["state", "quiet", "clock"];
 
 /// A binary message, shared by all who get it.
@@ -31,6 +32,20 @@ pub enum Said {
     Frame(Frame),
     /// A text under the kind it says of itself, of which only the newest few wait.
     Text(String, Arc<str>),
+}
+
+/// The kind a text of the phone or the slides says it is of, when it is one of `kinds`; a longer text is none of theirs.
+fn kind_in(raw: &str, kinds: [&'static str; 3]) -> Option<&'static str> {
+    if raw.chars().nth(TEXT).is_some() {
+        return None;
+    }
+    let kind = json::parse(raw)?.get("type")?.render()?;
+    kinds.into_iter().find(|k| kind.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) == Some(k))
+}
+
+/// What a receiver asks of the phone, when it is a text that is handed on.
+pub fn asked(raw: &str) -> Option<&'static str> {
+    kind_in(raw, ASKED)
 }
 
 /// Python fell over a binary message with nothing in it.
@@ -118,14 +133,7 @@ impl Cast {
 
     /// A text of the sender that counts.
     pub fn take_text(&mut self, raw: &str) -> Result<(), Empty> {
-        if raw.chars().nth(TEXT).is_some() {
-            return Ok(());
-        }
-        let Some(m) = json::parse(raw) else { return Ok(()) };
-        let Some(kind) = m.get("type").and_then(json::Json::render) else { return Ok(()) };
-        let Some(kind) = ANSWERED.into_iter().find(|k| kind.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) == Some(k)) else {
-            return Ok(());
-        };
+        let Some(kind) = kind_in(raw, ANSWERED) else { return Ok(()) };
         let raw: Arc<str> = raw.into();
         match kind {
             "state" => self.sending = Some(raw.clone()),

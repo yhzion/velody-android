@@ -3,6 +3,9 @@
 use std::fmt;
 use std::future::Future;
 use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A line for the log. A closed stderr must not end the service.
 pub fn report(args: fmt::Arguments<'_>) {
@@ -65,4 +68,42 @@ pub fn now_secs() -> u64 {
 #[expect(clippy::disallowed_methods, reason = "what Python stamps with time.time() is the wall clock's, fraction and all")]
 pub fn wall_secs() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |since| since.as_secs_f64())
+}
+
+/// The folder a path stands in; `.` for a bare name.
+fn folder_of(path: &Path) -> &Path {
+    path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
+/// A rename that has to survive a power loss: the rename, then the folder is synced.
+#[expect(clippy::disallowed_methods, reason = "the one durable rename; callers use sys::rename_file")]
+pub fn rename_file(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)?;
+    std::fs::File::open(folder_of(to))?.sync_all()
+}
+
+/// Writes `bytes` as the file at `path` so that whoever reads finds the old file whole or the new one, also after a crash or a
+/// power loss: a new file beside it, written and synced, renamed over it. `mode`: who may read it, `0o600` for what is his alone.
+/// Folders are made.
+pub fn replace_file(path: &Path, mode: u32, bytes: &[u8]) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let folder = folder_of(path);
+    std::fs::create_dir_all(folder)?;
+    let (temporary, mut file) = loop {
+        let mut beside = name.to_owned();
+        beside.push(format!(".{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let beside = folder.join(beside);
+        match std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&beside) {
+            Ok(file) => break (beside, file),
+            // one that a killed process left behind
+            Err(why) if why.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(why) => return Err(why),
+        }
+    };
+    let written = file.write_all(bytes).and_then(|()| file.sync_all()).and_then(|()| rename_file(&temporary, path));
+    if written.is_err() {
+        drop(std::fs::remove_file(&temporary));
+    }
+    written
 }

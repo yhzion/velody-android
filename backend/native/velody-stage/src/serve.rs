@@ -119,8 +119,7 @@ async fn podcast(config: &Arc<Config>, call: &Arc<Call>) -> io::Result<Option<Pa
     let config = Arc::clone(config);
     let call = Arc::clone(call);
     gate::on_secrets(move || {
-        Ok(signed::authorized_file(&config, &gate::Url::split(&call.target))
-            .filter(|file| !fs::symlink_metadata(file).is_ok_and(|stat| stat.is_symlink())))
+        Ok(signed::authorized_file(&config, &call.target).filter(|file| !fs::symlink_metadata(file).is_ok_and(|stat| stat.is_symlink())))
     })
     .await
 }

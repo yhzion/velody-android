@@ -5,12 +5,15 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     io::{self, BufRead, Write},
+    ops::ControlFlow,
     path::PathBuf,
     time::Duration,
 };
 use tokio::{io::sink, time::timeout};
 use tokio_util::sync::CancellationToken;
+use velody_logic::roles::Entry;
 use velody_out::net::{self, *};
+use velody_out::roles::Attempt;
 
 #[derive(Debug)]
 enum DoorError {
@@ -207,10 +210,39 @@ async fn pieces_call(a: Args<'_>) -> DoorResult<Value> {
     serde_json::to_value(meta).map_err(|_why| DoorError::Args)
 }
 
+/// The answer of one model of a role (`roles._pieces`).
+async fn role_call(a: Args<'_>) -> DoorResult<Value> {
+    let entry = Entry {
+        model: a.text("model")?.into(),
+        reasoning_effort: a.opt_text("effort")?.map(str::to_owned),
+        thinks_with: None,
+        finished_thought: None,
+        timeout: Some(a.time("timeout_s", 10.0)?),
+    };
+    let stop_after: Option<usize> = a.integer("stop_after_chunks")?;
+    let (refused_efforts, refused_thoughts) = Default::default();
+    let attempt = Attempt {
+        url: a.text("url")?,
+        entry: &entry,
+        messages: a.array("messages")?,
+        max_tokens: a.integer("max_tokens")?.unwrap_or(128),
+        thinks: false,
+        refused_efforts: &refused_efforts,
+        refused_thoughts: &refused_thoughts,
+    };
+    let mut chunks = Vec::new();
+    velody_out::roles::pieces(attempt, |text| {
+        chunks.push(text.to_owned());
+        if stop_after.is_some_and(|n| chunks.len() >= n) { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+    })
+    .await?;
+    Ok(json!({"chunks":chunks,"taken":true}))
+}
+
 async fn model_call(a: Args<'_>) -> DoorResult<Value> {
     let dialect = match a.text("dialect")? {
         "stage" => StreamDialect::Stage,
-        "roles" => StreamDialect::Roles,
+        "roles" => return role_call(a).await,
         "raon" => StreamDialect::Raon,
         _ => return Err(DoorError::Args),
     };

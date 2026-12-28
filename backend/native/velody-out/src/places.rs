@@ -1,16 +1,18 @@
 //! What `weather.py` and `navigation.py` ask of the outside: Open-Meteo, and OpenStreetMap's names, searches and routes. What the
 //! answers mean stands in `velody_logic::{weather, navigation}`.
 
-use crate::net::{self, Headers, HttpReq, HttpValue, Method, OutError};
+use crate::{
+    behind::Behind,
+    net::{self, Headers, HttpReq, Method, OutError},
+};
 use serde_json::Value;
 use std::{
     collections::HashMap,
     fmt,
-    future::Future,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
-use tokio::{sync::oneshot, task::JoinSet, time::timeout};
+use tokio::time::timeout;
 use velody_logic::navigation::{self, Destination, Route};
 use velody_logic::py::num;
 use velody_logic::weather::{self, Coordinate, Facts, Town, WeatherError};
@@ -95,14 +97,10 @@ async fn ask(url: String, agent: &'static str, form: Option<String>, timeout_s: 
         headers,
         body: form.map(String::into_bytes),
         timeout_s,
-        decode: net::Decode::Raw,
         error_body: false,
         ..HttpReq::default()
     };
-    match net::http(request).await?.value {
-        HttpValue::Raw(bytes) => Ok(bytes),
-        HttpValue::Json(_) | HttpValue::Text(_) => Err(OutError::Decode("raw bytes were asked for".into())),
-    }
+    net::http_bytes(request).await
 }
 
 /// Plain UTF-8 JSON, as `weather.py` reads it.
@@ -157,24 +155,14 @@ async fn town(towns: Towns, lat: Coordinate, lon: Coordinate) -> Result<Option<S
 #[derive(Default)]
 pub struct Places {
     towns: Towns,
-    /// What was asked and is not waited for any more: it goes on, as the Python's threads do, and may still learn a town.
-    behind: Mutex<JoinSet<()>>,
+    /// What was asked and is not waited for any more may still learn a town.
+    behind: Behind,
 }
 
 impl Places {
-    /// Starts `work` at once; it is finished even when the one who asked has left.
-    fn start<T: Send + 'static>(&self, work: impl Future<Output = T> + Send + 'static) -> oneshot::Receiver<T> {
-        let (tell, hear) = oneshot::channel();
-        let mut behind = self.behind.lock().unwrap_or_else(PoisonError::into_inner);
-        while behind.try_join_next().is_some() {}
-        behind.spawn(async move { drop(tell.send(work.await)) });
-        hear
-    }
-
     /// Waits for what is still being asked.
     pub async fn settle(&self) {
-        let behind = std::mem::take(&mut *self.behind.lock().unwrap_or_else(PoisonError::into_inner));
-        behind.join_all().await;
+        self.behind.settle().await;
     }
 
     /// The name of the town at a place.
@@ -197,9 +185,9 @@ impl Places {
     /// Everything known about the weather at a place, `place` being what he called it.
     pub async fn look(&self, lat: Coordinate, lon: Coordinate, place: Option<&str>) -> Result<Facts, PlacesError> {
         let unfinished = || WeatherError::Unusable("weather request failed".into());
-        let sky = self.start(ask(weather::forecast_url(lat, lon), AGENT, None, WEATHER_S));
-        let named = place.is_none().then(|| self.start(town(Arc::clone(&self.towns), lat, lon)));
-        let dust = self.start(ask(weather::air_url(lat, lon), AGENT, None, WEATHER_S));
+        let sky = self.behind.start(ask(weather::forecast_url(lat, lon), AGENT, None, WEATHER_S));
+        let named = place.is_none().then(|| self.behind.start(town(Arc::clone(&self.towns), lat, lon)));
+        let dust = self.behind.start(ask(weather::air_url(lat, lon), AGENT, None, WEATHER_S));
         let failed = |why: PlacesError| WeatherError::Unusable(format!("weather request failed: {why}"));
         let mut data = sky.await.map_err(|_why| unfinished())?.map_err(PlacesError::from).and_then(|b| json(&b)).map_err(failed)?;
         let name = match named {

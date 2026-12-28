@@ -2,7 +2,7 @@
 
 use crate::py::num;
 
-pub const SAMPLE_RATE: u32 = 24_000;
+pub use crate::protocol::SAMPLE_RATE;
 /// One model frame of 3200 samples, 133 ms.
 pub const FRAME_SECONDS: f64 = 3200.0 / 24_000.0;
 
@@ -55,6 +55,13 @@ impl WavError {
     }
 }
 
+/// Puts the samples behind `into` as 16-bit little-endian PCM; what is louder than full is cut.
+pub fn pcm16(audio: &[f32], into: &mut Vec<u8>) {
+    for sample in audio {
+        into.extend_from_slice(&num::to_i16(sample.clamp(-1.0, 1.0) * 32767.0).to_le_bytes());
+    }
+}
+
 /// Mono, 16 bit.
 pub fn wav_bytes(audio: &[f32], rate: u32) -> Result<Vec<u8>, WavError> {
     if rate == 0 {
@@ -74,8 +81,6 @@ pub fn wav_bytes(audio: &[f32], rate: u32) -> Result<Vec<u8>, WavError> {
     wav.extend_from_slice(&[2, 0, 16, 0]); // two bytes a sample, 16 bits
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&data.to_le_bytes());
-    for sample in audio {
-        wav.extend_from_slice(&num::to_i16(sample.clamp(-1.0, 1.0) * 32767.0).to_le_bytes());
-    }
+    pcm16(audio, &mut wav);
     Ok(wav)
 }

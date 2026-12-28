@@ -38,6 +38,11 @@ pub(crate) fn trunc(x: f64) -> Result<i128, NumError> {
     Ok(x as i128)
 }
 
+/// `numpy`'s `astype(float32)`: the closest there is.
+pub fn to_f32(x: f64) -> f32 {
+    x as f32
+}
+
 /// `numpy`'s `astype(int16)` of a number that fits: the fraction is cut off.
 pub fn to_i16(x: f32) -> i16 {
     x as i16
@@ -448,6 +453,11 @@ fn json_escape(s: &str, ascii: bool, out: &mut String) {
         }
     }
     out.push('"');
+}
+
+/// Puts `json.dumps` of a text behind `out`: everything beyond ASCII is escaped.
+pub fn json_ascii(text: &str, out: &mut String) {
+    json_escape(text, true, out);
 }
 
 pub fn json_dumps(v: &serde_json::Value, ensure_ascii: bool, compact: bool, sort_keys: bool) -> String {

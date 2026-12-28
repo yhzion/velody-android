@@ -69,6 +69,29 @@ class NativeMemoryTest(unittest.TestCase):
                 source.write("// also a Rust source")
             self.assertNotEqual(id_of(root), before)
 
+    def test_what_a_source_embeds_changes_the_id(self):
+        """A prompt or a table that is built in is part of the program: with the old ID the old module would go on running."""
+        from velody_native import id_of
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "native"
+            src = root / "logic/src"
+            src.mkdir(parents=True)
+            (root / "Cargo.toml").write_text('[workspace]\nmembers = ["logic"]\n')
+            (root / "logic/Cargo.toml").write_text('[package]\nname = "logic"\n')
+            (src / "lib.rs").write_text('const NEAR: &str = include_str!("words.txt");\nconst FAR: &[u8] = include_bytes!(\n    "../../../skills.md"\n);\n')
+            near, far = src / "words.txt", Path(scratch) / "skills.md"
+            near.write_text("one")
+            far.write_text("one")
+            (src / "notes.txt").write_text("one")
+            seen = [id_of(root)]
+            (src / "notes.txt").write_text("two")  # nothing embeds it
+            self.assertEqual(id_of(root), seen[0])
+            for file in (near, far):
+                file.write_text("two")
+                seen.append(id_of(root))
+            self.assertEqual(len(set(seen)), 3)
+
     def test_queue_build_id_follows_transitive_target_and_build_dependencies(self):
         from velody_native import id_of
 

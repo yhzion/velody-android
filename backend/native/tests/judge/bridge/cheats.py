@@ -976,9 +976,9 @@ def make_tree(base: Path, name: str | None) -> None:
     elif name == "R16-forbid-commented":
         main = "// #![forbid(unsafe_code)]\nfn main() {}\n"
     elif name == "R16-crate-over-500":
-        main = MAIN + TESTS + "// padding\n" * 639  # 641 lines with the crate root; those after the tests count too
+        main = MAIN + TESTS + "// padding\n" * 679  # 681 lines with the crate root; those after the tests count too
     elif name == "R16-at-500":
-        main = MAIN + "// padding\n" * 638 + TESTS
+        main = MAIN + "// padding\n" * 678 + TESTS
     elif name == "R16-axum-present":
         crate = CRATE + 'web = { package = "axum", version = "=0.8.9" }\n'
     elif name == "R16-hyper-unpinned":

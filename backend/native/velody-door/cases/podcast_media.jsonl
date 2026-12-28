@@ -1,3 +1,11 @@
+{"call":"podcast_media._sign","args":[{"$bytes":"Zml4dHVyZS1rZXk="},{"$str":"/podcasts/velody-pod-abababababababababababababababab.m4a"},{"$str":"1791011106"},{"$str":"4c15eb341766c9264b4037a694a84157"}],"kwargs":{},"answer":{"got":"5629ebfd05dc1db74756c763584d3d35a0f8826f31118be26c1a9f2d1340d0c2"}}
+{"call":"podcast_media._sign","args":[{"$bytes":"Zml4dHVyZS1rZXk="},{"$str":"/podcasts/velody-pod-abababababababababababababababab.m4a"},{"$str":"1791011106"},{"$str":"b5746a239f1e011ed6f1ba2afb2660cc"}],"kwargs":{},"answer":{"got":"37fb598edeead7f1841c2c36bb108522f7c552feea6605d9d56ead6b35e6b2f2"}}
+{"call":"podcast_media._sign","args":[{"$bytes":"Zml4dHVyZS1rZXk="},{"$str":"/podcasts/velody-pod-abababababababababababababababab.m4a"},{"$str":"1791011106"},{"$str":"1d876cb90655a92f5ab8c51f89764427"}],"kwargs":{},"answer":{"got":"362679a5285058378c4b0e9f47b2f3d4e731c2dec532776ac6d4bbdc00496e8b"}}
+{"call":"podcast_media._sign","args":[{"$bytes":"Zml4dHVyZS1rZXk="},{"$str":"/podcasts/velody-pod-abababababababababababababababab.m4a"},{"$str":"1791011106"},{"$str":"b42ea919e818721557608faad840f13b"}],"kwargs":{},"answer":{"got":"deada1491ecdb50c1cdaa924d64c7b1fc6a49fa585067f848c42cf163c5de155"}}
+{"call":"podcast_media.episode_file","args":[""],"kwargs":{},"answer":{"got":null}}
+{"call":"podcast_media.episode_file","args":["velody-pod-x"],"kwargs":{},"answer":{"got":null}}
+{"call":"podcast_media.episode_file","args":["velody-pod-ABABABABABABABABABABABABABABABAB"],"kwargs":{},"answer":{"got":null}}
+{"call":"podcast_media.episode_file","args":["velody-pod-ababababababababababababababab"],"kwargs":{},"answer":{"got":null}}
 {"call":"podcast_media.authorized_file","args":[{"$str":"/podcasts/velody-pod-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.m4a"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
 {"call":"podcast_media.authorized_file","args":[{"$str":"/podcasts/velody-pod-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.m4a?until=1791011106&play=41013add351893c014b296b1639b3c05&sig=4cf39349b0fde39a7bdcf9bd13f6a69014893ef17efa9f4562927f84a3d34a9f"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
 {"call":"podcast_media.episode_file","args":[{"$str":""}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}

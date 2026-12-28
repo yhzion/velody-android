@@ -1,99 +1,89 @@
-//! The addresses by which an episode is played, from `backend/podcast_media.py`: signed, for two hours.
+//! `podcast_media.py`: the signed link by which a phone plays an episode. Signed by the gateway, checked by the stage.
 
-use crate::py::{
-    num,
-    raised::{Raised, Result, re},
-    url,
-};
-use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use crate::{director, mac};
 
-const PREFIX: &str = "/podcasts/";
-pub const LIFETIME_S: i64 = 2 * 3600;
+pub const PREFIX: &str = "/podcasts/";
+const LIFETIME_S: u64 = 2 * 3600;
 
-/// `home`: the home folder the episodes lie below.
-pub fn episode_file(home: &Path, episode: &str) -> Result<Option<PathBuf>> {
-    let known = re!(r"velody-pod-[0-9a-f]{32}").fullmatch(episode)?.is_some();
-    Ok(known.then(|| home.join(".local/share/velody/podcasts").join(format!("{episode}.m4a"))))
+fn is_hex(text: &str, len: usize) -> bool {
+    text.len() == len && text.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
-/// HMAC-SHA256, in hex.
-fn hmac(key: &[u8], message: &[u8]) -> String {
-    let mut block = [0_u8; 64];
-    let hashed;
-    let key = if key.len() > block.len() {
-        hashed = Sha256::digest(key);
-        hashed.as_slice()
-    } else {
-        key
-    };
-    block.iter_mut().zip(key).for_each(|(to, from)| *to = *from);
-    let inner = Sha256::new().chain_update(block.map(|b| b ^ 0x36)).chain_update(message).finalize();
-    let outer = Sha256::new().chain_update(block.map(|b| b ^ 0x5c)).chain_update(inner).finalize();
-    outer.iter().map(|byte| format!("{byte:02x}")).collect()
+/// `velody-pod-` and 32 lowercase hex digits.
+pub fn is_episode(id: &str) -> bool {
+    id.strip_prefix("velody-pod-").is_some_and(|rest| is_hex(rest, 32))
 }
 
-pub fn sign(key: &[u8], path: &str, expires: &str, nonce: &str) -> String {
-    hmac(key, format!("velody-podcast-v1\n{path}\n{expires}\n{nonce}").as_bytes())
+pub fn signature(key: &[u8], path: &str, expires: &str, nonce: &str) -> String {
+    mac::hex(&mac::digest(key, format!("velody-podcast-v1\n{path}\n{expires}\n{nonce}").as_bytes()))
 }
 
-/// `expires`: now and `LIFETIME_S`, in seconds; `nonce`: 32 hex digits of chance.
-pub fn playback_url(origin: &str, episode: &str, key: &[u8], expires: i64, nonce: &str) -> Result<String> {
-    if episode_file(Path::new(""), episode)?.is_none() {
-        return Err(Raised::Python("ValueError"));
+/// A link that holds for two hours from `now`; `None`: the id is none. `nonce` is 32 random hex digits.
+pub fn playback_url(origin: &str, episode: &str, key: &[u8], now: u64, nonce: &str) -> Option<String> {
+    if !is_episode(episode) {
+        return None;
     }
     let path = format!("{PREFIX}{episode}.m4a");
-    let expires = expires.to_string();
-    let signature = sign(key, &path, &expires, nonce);
-    Ok(format!("{origin}{path}?until={expires}&play={nonce}&sig={signature}"))
+    let expires = now.saturating_add(LIFETIME_S).to_string();
+    let tag = signature(key, &path, &expires, nonce);
+    Some(format!("{origin}{path}?until={expires}&play={nonce}&sig={tag}"))
 }
 
-/// The file that a playback address may give, which also authorizes the player's later range requests. `key`: none when it cannot be
-/// read.
-pub fn authorized(home: &Path, target: &str, key: Option<&[u8]>, now: f64) -> Result<Option<PathBuf>> {
-    let address = url::urlsplit(target)?;
-    let Some(episode) = re!(r"/podcasts/(velody-pod-[0-9a-f]{32})\.m4a").fullmatch(&address.path)?.and_then(|m| m.group(1)) else {
-        return Ok(None);
-    };
-    let query = address.query.unwrap_or_default();
-    if query.matches('&').count() >= 3 {
-        return Ok(None);
+/// The episode a request target may play, with its link still good at `now`; its file is `<id>.m4a`. One temporary link also
+/// authorizes the player's range requests that follow. `key` is asked only for a link that could be right; `None`: there is none.
+/// A target that is no address is `urlsplit`'s `ValueError`.
+pub fn authorized(target: &str, now: u64, key: impl FnOnce() -> Option<Vec<u8>>) -> director::Result<Option<String>> {
+    let url = director::split_url(target)?;
+    Ok(admitted(&url, now, key))
+}
+
+fn admitted(url: &director::Address, now: u64, key: impl FnOnce() -> Option<Vec<u8>>) -> Option<String> {
+    let id = url.path.strip_prefix(PREFIX)?.strip_suffix(".m4a")?;
+    // `parse_qs(max_num_fields=3)`: every field counts, the empty ones too.
+    if !is_episode(id) || url.query.split('&').count() != 3 {
+        return None;
     }
-    let fields: Vec<(String, String)> = query
-        .split('&')
-        .filter_map(|field| field.split_once('='))
-        .filter(|(_, value)| !value.is_empty())
-        .map(|(name, value)| (url::unquote_plus(name), url::unquote_plus(value)))
-        .collect();
-    let once = |name: &str| {
-        let mut found = fields.iter().filter(|(had, _)| had == name);
-        found.next().filter(|_| found.next().is_none()).map(|(_, value)| value.as_str())
-    };
-    let (Some(expires), Some(nonce), Some(signature)) = (once("until"), once("play"), once("sig")) else { return Ok(None) };
-    if re!(r"[0-9]{1,12}").fullmatch(expires)?.is_none()
-        || re!(r"[0-9a-f]{32}").fullmatch(nonce)?.is_none()
-        || re!(r"[0-9a-f]{64}").fullmatch(signature)?.is_none()
-        || num::int_of(expires).map_or(true, |at| at as f64 <= now)
-        || key.is_none_or(|key| key.is_empty() || sign(key, &address.path, expires, nonce) != signature)
-    {
-        return Ok(None);
+    let (mut until, mut play, mut sig) = (None, None, None);
+    for (name, value) in form_urlencoded::parse(url.query.as_bytes()).filter(|(_, value)| !value.is_empty()) {
+        let field = match name.as_ref() {
+            "until" => &mut until,
+            "play" => &mut play,
+            "sig" => &mut sig,
+            _ => return None,
+        };
+        if field.replace(value).is_some() {
+            return None;
+        }
     }
-    episode_file(home, episode)
+    let (until, play, sig) = (until?, play?, sig?);
+    if until.len() > 12 || !until.bytes().all(|b| b.is_ascii_digit()) || !is_hex(&play, 32) || !is_hex(&sig, 64) {
+        return None;
+    }
+    if until.parse::<u64>().ok()? <= now {
+        return None;
+    }
+    let key = key()?;
+    let key = mac::stripped(&key);
+    (!key.is_empty() && mac::same(&sig, &signature(key, &url.path, &until, &play))).then(|| id.to_owned())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{authorized, playback_url};
-    use std::path::Path;
+    use super::*;
 
-    /// A home without the gateway's token, as the judge's, lets nothing through: held here what does pass.
+    const ID: &str = "velody-pod-abababababababababababababababab";
+    const NONCE: &str = "0123456789abcdef0123456789abcdef";
+
     #[test]
-    fn an_address_plays_its_episode_for_a_while() {
-        let episode = format!("velody-pod-{}", "a".repeat(32));
-        let url = playback_url("https://host", &episode, b"key", 100, &"b".repeat(32)).unwrap_or_default();
-        let file = |target: &str, now| authorized(Path::new("/home"), target, Some(b"key"), now).ok().flatten();
-        assert!(file(&url, 99.0).is_some_and(|file| file.ends_with(format!("{episode}.m4a"))));
-        assert_eq!(file(&url, 100.0), None);
-        assert_eq!(file(&url.replace("until=100", "until=101"), 99.0), None);
+    fn a_signed_link_plays_its_episode_until_it_runs_out() {
+        let link = playback_url("http://made-up:8122", ID, b"key", 1000, NONCE).expect("an id");
+        let key = || Some(b" key\n".to_vec());
+        let plays = |link: &str, now, key: &dyn Fn() -> Option<Vec<u8>>| authorized(link, now, key).ok().flatten();
+        assert_eq!(plays(&link, 1000, &key), Some(ID.to_owned()));
+        assert_eq!(plays(&link, 1000 + LIFETIME_S, &key), None, "run out");
+        assert_eq!(plays(&link, 1000, &|| Some(b"other".to_vec())), None, "another key");
+        assert_eq!(plays(&format!("{link}&x=1"), 1000, &key), None, "a fourth field");
+        assert_eq!(plays(&link.replace("velody-pod-ab", "velody-pod-ba"), 1000, &key), None, "another episode");
+        assert_eq!(playback_url("o", "velody-pod-AB", b"key", 0, NONCE), None);
     }
 }
