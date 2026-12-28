@@ -155,6 +155,11 @@ class ReadingTest(unittest.TestCase):
             self.assertIn(part, line)
         self.assertNotIn("color", line)
 
+    def test_outline_leaves_out_the_fixed_controls(self) -> None:
+        line = cues.outline('<cue id="buttons" layer="front">비 <button data-do="back" title="Back"><svg></svg><span>Back</span></button> <button data-say>우산 챙길까?</button></cue>')
+        self.assertNotIn("Back", line)
+        self.assertIn("비 우산 챙길까?", line)
+
     def test_outline_of_a_long_cue_stays_short(self) -> None:
         self.assertLess(len(cues.outline(f'<cue id="a"><p>{"말 " * 3000}</p></cue>')), 400)
 

@@ -125,11 +125,14 @@ def lines(cue: str) -> list[str]:
     return stack[0]
 
 
+CONTROL = re.compile(r"<button data-do=.*?</button>", re.S)
+
+
 def outline(cue: str) -> str:
-    """What a cue is, in one line, so the next answer can grow out of it."""
+    """What a cue is, in one line, so the next answer can grow out of it. Fixed controls (``data-do``) are no part of what it says."""
     kind = attr(cue, "op") or attr(cue, "layer") or "info"
     things = " ".join(sorted(set(re.findall(r'data-material="([\w.-]+)"', cue))))
-    return f'- id="{attr(cue, "id")}" {kind} place="{attr(cue, "place") or "full"}" {things} {words(cue)[:90]}'.rstrip()
+    return f'- id="{attr(cue, "id")}" {kind} place="{attr(cue, "place") or "full"}" {things} {words(CONTROL.sub(" ", cue))[:90]}'.rstrip()
 
 
 # ------------------------------------------------------------------ space: boxes (x, y, w, h) in fractions of the screen

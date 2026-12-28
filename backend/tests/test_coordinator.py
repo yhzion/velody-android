@@ -179,6 +179,26 @@ class PlaceTest(ActionsCase):
         run(flow())
         self.assertEqual(closed, ["t2"])
 
+    def test_an_unsure_change_is_neither_hidden_by_a_newer_one_nor_closed_with_it(self):
+        loop = Loop(stage="awaiting_approval")
+        loop.task.issue_number, loop.task.twins = 9, ["t0"]
+        old = SimpleNamespace(**{**vars(loop.task), "id": "t0", "request": "먼저 맡긴 일", "issue_number": 5, "stage": "failed", "twins": ["t1"], "unsure": True, "error": "적용됐는지 확인하지 못했어요."})
+        loop.open_tasks = lambda prs: [old, loop.task]
+        a, session = self.placed({}, loop)
+        run(a.refresh_changes())
+        self.assertEqual([t.id for t in a.decisions()], ["t0", "t1"])
+        self.assertNotIn("먼저 맡긴 일", a.dev_question(loop.task).text)
+        self.assertNotIn("먼저 맡긴 일", coordinator.card_text(loop.task, [old, loop.task], ""))
+        self.assertNotIn("이것을 적용하면 닫아요", coordinator.card_text(old, [old, loop.task], ""), "trying it again closes only what his approval named")
+        a._dev_applying = {"t1": ("t0",)}  # an approval from before it was unsure names it
+        self.assertEqual([t.id for t in a.decisions()], ["t0"])
+        a._dev_applying = {"t0": ()}
+        self.assertEqual([t.id for t in a.decisions()], ["t1"], "his press on it is being carried out")
+        a._dev_applying = {}
+        old.unsure = False
+        self.assertEqual([t.id for t in a.decisions()], ["t1"])
+        self.assertIn("먼저 맡긴 일", a.dev_question(loop.task).text)
+
     def test_all_that_he_has_to_decide_stands_there_at_once(self):
         """2026-12-27: six waited and the card showed one of them."""
         loop = Loop(stage="awaiting_approval")
@@ -386,6 +406,7 @@ class PlaceTest(ActionsCase):
         a, session = self.placed({}, Loop(stage="awaiting_approval"))
         self.assertTrue(actions.by_word(a.dev_question(a.devloop.task)))
         self.assertFalse(actions.by_word(a.unfit_question(a.devloop.task)))
+        self.assertFalse(actions.by_word(a.unsure_question(a.devloop.task)))
         three = actions.Question("'노래 카드 없애 줘' 작업에 더할까요?", [actions.JOIN, actions.APART, actions.DROP], [None, None, None], None, kind="build")
         self.assertFalse(actions.by_word(three), "he picks one of three")
 

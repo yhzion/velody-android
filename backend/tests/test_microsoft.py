@@ -267,6 +267,13 @@ class SignInTest(Signed):
             self.there.away = True
             self.assertEqual(self.sign_in()["trouble"], "Could not reach Microsoft. Select Connect again in a moment.")
 
+    def test_a_second_phone_hears_that_its_sign_in_was_refused_while_the_first_works(self):
+        with quiet_microsoft():
+            second = ms.begin("velvet")
+            self.assertEqual(self.sign_in()["status"], "Active")
+            card = self.official("velvet", **self.there.signs_in(second, code=None, error="access_denied", error_description="AADSTS90095: SECRET"))
+        self.assertEqual((card["status"], card["trouble"]), ("Active", "This sign-in needs admin approval. The account that is already connected still works."))
+
     def test_he_has_turned_back_on_the_page(self):
         with quiet_microsoft():
             card = self.official(**self.there.signs_in(ms.begin("fold"), code=None, error="access_denied", error_description="the user canceled the authentication"))
