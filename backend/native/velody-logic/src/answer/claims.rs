@@ -37,7 +37,7 @@ const TEMPLATES: [(&str, bool); 25] = [
 
 /// # Errors
 /// [`Wrong::Template`] for one that is not known.
-pub(super) fn does(template: &str) -> Result<bool, Wrong> {
+pub fn does(template: &str) -> Result<bool, Wrong> {
     TEMPLATES.iter().find(|(name, _)| *name == template).map(|&(_, does)| does).ok_or(Wrong::Template)
 }
 
@@ -134,6 +134,29 @@ fn ends_in(syllable: Option<&str>, tail: u32) -> bool {
     syllable
         .and_then(|s| s.chars().next())
         .is_some_and(|c| i64::from(u32::from(c)).saturating_sub(0xAC00).rem_euclid(28) == i64::from(tail))
+}
+
+/// The day his words name, as they name it.
+///
+/// # Errors
+/// When a pattern fails.
+pub fn named_day<'a>(patterns: &Patterns, words: &'a str) -> Result<Option<&'a str>, ReError> {
+    Ok(patterns.named_day.search(words)?.and_then(|m| m.group(0)))
+}
+
+/// Whether he speaks of his servers, tabs, files and the like.
+///
+/// # Errors
+/// When a pattern fails.
+pub fn speaks_of_work(patterns: &Patterns, words: &str) -> Result<bool, ReError> {
+    hit(&patterns.work, words)
+}
+
+/// Whether a sentence asks him for his yes or no.
+#[must_use]
+pub fn asks_leave(sentence: &str) -> bool {
+    let sentence = sentence.strip_suffix('\n').unwrap_or(sentence); // Python's `$`
+    ["까요?", "래요?", "시겠어요?", "나요?"].iter().any(|end| sentence.ends_with(end))
 }
 
 /// Whether Velody says that she will do something ("치워 둘게요", "확인하겠습니다"): the ending of the verb tells.

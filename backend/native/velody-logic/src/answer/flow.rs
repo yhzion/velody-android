@@ -6,24 +6,25 @@ use serde_json::Value;
 
 /// The requests whose answer the mind has not written, though it has all it needs.
 #[must_use]
-pub fn left_open(steps: &[Turn]) -> Vec<usize> {
+pub fn left_open<'a>(steps: impl IntoIterator<Item = &'a Turn>) -> Vec<usize> {
     let open = |step: &Turn| !step.answered && !step.dropped && (step.found || step.facts.is_empty());
-    steps.iter().enumerate().filter(|(_, step)| open(step)).map(|(at, _)| at).collect()
+    steps.into_iter().enumerate().filter(|(_, step)| open(step)).map(|(at, _)| at).collect()
 }
 
 /// Whether the only request read is none for Velody.
 #[must_use]
-pub fn ends(steps: &[Turn]) -> bool {
-    !steps.is_empty() && steps.iter().all(|step| step.dropped)
+pub fn ends<'a>(steps: impl IntoIterator<Item = &'a Turn>) -> bool {
+    let mut steps = steps.into_iter().peekable();
+    steps.peek().is_some() && steps.all(|step| step.dropped)
 }
 
 /// Whether the next call takes its time: the reply to a question, what a second look has begun, and a choice among songs
 /// for a mood. Everything else is answered quickly first.
 #[must_use]
-pub fn thinks(careful: bool, steps: &[Turn]) -> bool {
+pub fn thinks<'a>(careful: bool, steps: impl IntoIterator<Item = &'a Turn>) -> bool {
     careful
         || steps
-            .iter()
+            .into_iter()
             .any(|step| value::truthy(&step.songs) && step.mood || claims::weighty(&step.template, &step.heard) && !step.answered)
 }
 

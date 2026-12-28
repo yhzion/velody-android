@@ -18,6 +18,8 @@ pub const HANDED_OVER: &str = "맡아서 준비하는 중. 아직 바꾸거나 �
 pub const PODCAST_FAILED: &str = "팟캐스트를 만들거나 저장하지 못했어요. 다시 요청해 주세요.";
 pub const SHOWN_LESSONS: usize = 20;
 pub const LATE_S: f64 = 1800.0;
+/// A command for the phone, a song to start for instance, is stale after this.
+pub const HANDED_S: f64 = 60.0;
 pub const JOB_NEWS_S: f64 = 12.0 * 3600.0;
 pub const DANCE_S: f64 = 3.0;
 /// What the stage tells of a dance, and what the mind is told of that; the last is for every other word.

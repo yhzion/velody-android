@@ -34,6 +34,10 @@ pub struct Config {
     pub debug: bool,
     pub stt_url: String,
     pub tts_url: String,
+    /// The model gateway on this machine (`model_choice.py` `BASE_URL`).
+    pub models_url: String,
+    /// The model he has chosen for each role (`model_choice.py` `PATH`).
+    pub models_file: PathBuf,
     /// `VELODY_STAGE_WS`
     pub stage_url: String,
     /// `VELODY_PUBLIC_HOST`
@@ -118,6 +122,8 @@ impl Config {
             debug: set("VELODY_DEBUG_LOG")?.as_deref() == Some("1"),
             stt_url: "http://127.0.0.1:8130/transcribe".to_owned(),
             tts_url: "http://127.0.0.1:18765".to_owned(),
+            models_url: "http://127.0.0.1:10100/v1".to_owned(),
+            models_file: home.join(".config/velody/models.json"),
             stage_url: or("VELODY_STAGE_WS", "ws://127.0.0.1:8122/control")?,
             media_base: format!("http://{public_host}:8120/media/"),
             podcast_origin: podcast_origin.trim_end_matches('/').to_owned(),

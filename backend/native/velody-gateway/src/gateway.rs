@@ -3,10 +3,13 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use velody_logic::access::Network;
 use velody_logic::{actions, handover, phrases, side_talk, speech, support};
+use velody_out::model_choice::Models;
 use velody_out::net::SecretString;
+use velody_out::roles::Roles;
 use velody_serve::{Cancel, Chance, Clock, Ids};
 
 use crate::agent_jobs::Jobs;
@@ -22,6 +25,8 @@ pub struct Core {
     pub ids: Ids,
     pub chance: Chance,
     pub deps: Deps,
+    /// `roles.py`: the model of each part of her work.
+    pub roles: Roles,
     /// The patterns of `phrases.py`.
     pub phrases: phrases::Patterns,
     pub patterns: Patterns,
@@ -42,7 +47,10 @@ impl Core {
     ///
     /// When a pattern of the phrases cannot be read.
     pub fn new(config: Config, clock: Clock, ids: Ids, chance: Chance, deps: Deps) -> Result<Rc<Self>, String> {
+        let models = Arc::new(Models::new(&config.models_url, config.models_file.clone()));
+        let roles = Roles::new(models, config.backend.join("model_roles.json"));
         Ok(Rc::new(Self {
+            roles,
             config,
             clock,
             ids,

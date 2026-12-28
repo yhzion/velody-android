@@ -112,6 +112,37 @@ pub struct Ready {
     pub aloud: bool,
 }
 
+impl Question {
+    /// With Python's defaults: it is about an action, and nothing has been said or read of it.
+    #[must_use]
+    pub fn new(text: String, buttons: Vec<Button>, pressed: Vec<Option<Deed>>) -> Self {
+        Self {
+            text,
+            buttons,
+            pressed,
+            does: None,
+            waits: "action".to_owned(),
+            button: false,
+            counted: false,
+            shown_as: None,
+            quiet: None,
+            hushed: false,
+            kind: String::new(),
+            hint: String::new(),
+            repeated: false,
+            say: String::new(),
+            until: 0.0,
+            voice: None,
+            readings: 0,
+            read: false,
+            heard: String::new(),
+            told: String::new(),
+            remake: None,
+            refused: None,
+        }
+    }
+}
+
 /// What the boss has to settle on the screen before anything is done. A clone shares what it does.
 #[derive(Clone)]
 pub struct Question {
@@ -158,6 +189,15 @@ pub struct Question {
     pub refused: Option<Refusal>,
 }
 
+/// One job of the agent while it is started; `None`: there is no job.
+pub type Starting = Rc<Promise<Option<Rc<RefCell<Job>>>>>;
+
+/// One look-up under way (an entry of `Turn.finding`): its task, and what it found or why it failed.
+pub struct Finding {
+    pub task: Task,
+    pub found: Rc<Promise<Result<Map<String, Value>, String>>>,
+}
+
 /// What the requests of one utterance have done so far, whichever of them it was: Python's `replace` gives each step
 /// the same lists.
 #[derive(Default)]
@@ -168,8 +208,8 @@ pub struct Utterance {
     pub sings: Vec<String>,
     /// One of them has stopped the music: the phone says so only later.
     pub stops: bool,
-    /// The agent's jobs that came of it, one future each.
-    pub given: Vec<Rc<Promise<Rc<RefCell<Job>>>>>,
+    /// The agent's jobs that came of it, one future each; `None`: there is no job.
+    pub given: Vec<Starting>,
     /// The lessons, with the task that prepares each.
     pub lessons: Vec<(Rc<RefCell<Teaching>>, Task)>,
     /// The questions it has put to him.
@@ -242,7 +282,7 @@ pub struct Turn {
     /// More facts have been asked for.
     pub again: bool,
     /// The look-ups for them, one task each.
-    pub finding: Vec<Task>,
+    pub finding: Vec<Finding>,
     /// What is to be drawn of them once his sentence is over; each gives the id of the answer on the screen.
     pub draws: Vec<Box<dyn FnOnce() -> String>>,
     pub screen: Value,

@@ -195,6 +195,8 @@ pub struct Patterns {
     key: Re,
     string: Re,
     sentence_end: Re,
+    named_day: Re,
+    work: Re,
 }
 
 fn re(pattern: &str) -> Result<Re, String> {
@@ -241,6 +243,10 @@ impl Patterns {
             key: re(r#"\A[\s,]*"((?:[^"\\]|\\.)*)"\s*:\s*"#)?,
             string: re(r#"\A(?:[^"\\]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"#)?,
             sentence_end: re(r"[.!?…]\s+")?,
+            named_day: re(r"오늘|내일|모레|글피|주말|(?:이번|다음)\s*주|[월화수목금토일]요일")?,
+            work: re(
+                r"서버|탭|세션|파일|폴더|디비|데이터베이스|서비스|배포|브랜치|깃|로그(?!인)|저장소|도커|백업|프로세스|커밋|푸시|컨테이너|클러스터",
+            )?,
         })
     }
 

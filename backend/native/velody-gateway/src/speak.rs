@@ -53,6 +53,23 @@ pub async fn address(_phone: &PhoneRef, _talk: &Rc<Speech>) -> Result<(), Stop> 
     not_yet("G3", "address")
 }
 
+/// Returns when she may speak: not into his sentence, nor between two halves of it. Words of his after
+/// `unless_words_since` end the wait.
+///
+/// # Errors
+/// When what she would answer is a half sentence.
+pub async fn let_boss_finish(_phone: &PhoneRef, _unless_words_since: f64) -> Result<(), Stop> {
+    not_yet("G3", "let_boss_finish")
+}
+
+/// A short word while an action is still running.
+///
+/// # Errors
+/// What speaking raises.
+pub async fn ack(_phone: &PhoneRef, _text: &str) -> Result<(), Stop> {
+    not_yet("G3", "ack")
+}
+
 /// Makes her say `speech` exactly, then keeps the conversation going; false when the phone went away before all of it
 /// was said.
 ///
