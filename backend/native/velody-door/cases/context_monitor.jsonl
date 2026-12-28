@@ -1,0 +1,18 @@
+{"call":"context_monitor._clean","args":[{"$str":"hello"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"hello"}}
+{"call":"context_monitor._clean","args":[{"$str":"  \u001b[31;1mred\u001b[0m  "}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"red"}}
+{"call":"context_monitor._clean","args":[{"$int":0}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"context_monitor._doc_text","args":[{"$str":"  content\n"},{"$int":0},{"$str":"세션"},{"$str":"탭"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"# 세션 / 탭\n\nupdated: 1970-01-01 09:00:00 KST\n\ncontent\n"}}
+{"call":"context_monitor._clean","args":[{"$str":""}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"context_monitor._clean","args":[{"$none":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"context_monitor._clean","args":[{"$str":"\u001b[?25hx\u001b[ !q"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"x"}}
+{"call":"context_monitor._clean","args":[{"$str":"\u001b[\n"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"\u001b["}}
+{"call":"context_monitor._doc_text","args":[{"$str":"  content\n"},{"$int":1791003906},{"$str":"세션"},{"$str":"탭"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"# 세션 / 탭\n\nupdated: 2026-10-03 14:05:06 KST\n\ncontent\n"}}
+{"call":"context_monitor._doc_text","args":[{"$str":"  content\n"},{"$float":"1791003906.9"},{"$str":"세션"},{"$str":"탭"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"# 세션 / 탭\n\nupdated: 2026-10-03 14:05:06 KST\n\ncontent\n"}}
+{"call":"context_monitor._clean","args":[{"$str":"text-84"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"text-84"}}
+{"call":"context_monitor._clean","args":[{"$str":"text-82"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"text-82"}}
+{"call":"context_monitor._clean","args":[{"$str":"text-63"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"text-63"}}
+{"call":"context_monitor._clean","args":[{"$str":"text-148"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"text-148"}}
+{"call":"context_monitor._clean","args":[{"$str":"text-159"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"text-159"}}
+{"call":"context_monitor._clean","args":[{"$str":"text-197"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"text-197"}}
+{"call":"context_monitor._clean","args":[{"$str":"text-0-1"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"text-0-1"}}
+{"call":"context_monitor._doc_text","args":[{"$str":"요약: 작업 진행 중"},{"$int":1791003906},{"$str":"session"},{"$str":"tab"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"# session / tab\n\nupdated: 2026-10-03 14:05:06 KST\n\n요약: 작업 진행 중\n"}}

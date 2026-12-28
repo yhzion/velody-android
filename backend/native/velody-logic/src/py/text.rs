@@ -420,31 +420,42 @@ pub fn html_unescape(s: &str) -> String {
         }
     }
     pre.push_str(rest);
-    // Numeric references: Python maps 0, surrogates and values above
-    // U+10FFFF to U+FFFD (the crate leaves `&#0;` alone).
-    let mut decoded = String::with_capacity(pre.len());
+    // Numeric references are decoded here, what they give is not read again; the crate reads what stands between them.
+    let mut out = String::with_capacity(pre.len());
     let mut rest = pre.as_str();
-    while let Some(i) = rest.find("&#") {
-        decoded.push_str(&rest[..i]);
+    let mut from = 0;
+    while let Some(i) = rest[from..].find("&#").map(|i| i + from) {
         let after = &rest[i + 2..];
-        let (hex, digits) = if after.starts_with('x') || after.starts_with('X') { (true, &after[1..]) } else { (false, after) };
-        let take = digits.chars().take_while(|c| if hex { c.is_ascii_hexdigit() } else { c.is_ascii_digit() }).count();
-        if take > 0 && digits.get(take..take + 1) == Some(";") {
-            let v = if hex { u32::from_str_radix(&digits[..take], 16) } else { digits[..take].parse::<u32>() };
-            decoded.push(match v.ok().and_then(char::from_u32) {
-                Some(c) if c != '\0' => c,
-                _ => '\u{fffd}',
-            });
-            rest = &digits[take + 1..];
-        } else {
-            decoded.push_str("&#");
-            rest = after;
+        let (radix, digits) = after.strip_prefix(['x', 'X']).map_or((10, after), |hex| (16, hex));
+        let take = digits.chars().take_while(|c| c.is_digit(radix)).count();
+        if take == 0 {
+            from = i + 2;
+            continue;
         }
+        html_escape::decode_html_entities_to_string(&rest[..i], &mut out);
+        out.extend(numbered(u32::from_str_radix(&digits[..take], radix).unwrap_or(u32::MAX)));
+        rest = digits[take..].strip_prefix(';').unwrap_or(&digits[take..]);
+        from = 0;
     }
-    decoded.push_str(rest);
-    let mut out = String::with_capacity(decoded.len());
-    html_escape::decode_html_entities_to_string(&decoded, &mut out);
+    html_escape::decode_html_entities_to_string(rest, &mut out);
     out
+}
+
+/// The character that `html.unescape` gives for a number; none for those it drops.
+fn numbered(n: u32) -> Option<char> {
+    // what Windows has written where the standard has controls
+    const WINDOWS: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•',
+        '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+    ];
+    match n {
+        0 => Some('\u{fffd}'),
+        0x0d => Some('\r'),
+        0x80..=0x9f => WINDOWS.get(n as usize - 0x80).copied(),
+        0x1..=0x8 | 0xb | 0xe..=0x1f | 0x7f | 0xfdd0..=0xfdef => None,
+        n if n <= 0x10ffff && n & 0xfffe == 0xfffe => None,
+        n => Some(char::from_u32(n).unwrap_or('\u{fffd}')),
+    }
 }
 
 pub fn shell_quote(s: &str) -> String {

@@ -3,7 +3,7 @@
 
 use super::zones::Zone;
 use super::{Error, NO_FLAGS, Result, pattern, stamped};
-use crate::agent_acts::line;
+use crate::agent_reach::line;
 use crate::phrases::hour_ko;
 use crate::py::date::{Date, DateTime};
 use crate::py::re::Flags;
@@ -13,19 +13,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::num::NonZeroUsize;
 
 pub const PRIVATE: &str = "비공개 일정";
 pub const UNTITLED: &str = "제목 없는 일정";
 pub const WHOLE_DAY: &str = "하루 종일";
-pub const TITLE_CHARS: NonZeroUsize = match NonZeroUsize::new(80) {
-    Some(chars) => chars,
-    None => NonZeroUsize::MIN,
-};
-pub const PLACE_CHARS: NonZeroUsize = match NonZeroUsize::new(60) {
-    Some(chars) => chars,
-    None => NonZeroUsize::MIN,
-};
+pub const TITLE_CHARS: i64 = 80;
+pub const PLACE_CHARS: i64 = 60;
 const WEEKDAY_NAMES: [&str; 7] = ["월", "화", "수", "목", "금", "토", "일"];
 
 /// What may be told of an entry.
@@ -106,14 +99,14 @@ pub fn edges(days: &[Date]) -> Result<(DateTime, DateTime)> {
 }
 
 /// A title or place as it may be said: one line, without links, addresses and what escapes them.
-pub fn plain(written: &str, limit: NonZeroUsize) -> Result<String> {
+pub fn plain(written: &str, limit: i64) -> Result<String> {
     let escaped = pattern!(r"\\(.)", NO_FLAGS);
     let link = pattern!(r"<?(?:https?://|www\.|mailto:|tel:)\S+|\S+@\S+", NO_FLAGS);
     let written = escaped.sub_with(written, |found, _| {
         let after = found.group(1).unwrap_or_default();
         Ok(if after == "n" || after == "N" { " " } else { after }.to_owned())
     })?;
-    Ok(text::strip_of(&line(&link.sub(" ", &written)?, limit.get()), " ;,|·-").to_owned())
+    Ok(text::strip_of(&line(&link.sub(" ", &written)?, limit), " ;,|·-").to_owned())
 }
 
 pub fn spoken(at: DateTime) -> String {

@@ -80,3 +80,8 @@ pub fn int(value: &Value) -> Option<i128> {
 pub fn round(value: &Value) -> Option<Result<i128, NumError>> {
     int(value).map(Ok).or_else(|| number(value).map(num::round))
 }
+
+/// `str(map.get(key) or "")`
+pub fn said(map: &serde_json::Map<String, Value>, key: &str) -> String {
+    map.get(key).filter(|value| truthy(value)).map(str).unwrap_or_default()
+}

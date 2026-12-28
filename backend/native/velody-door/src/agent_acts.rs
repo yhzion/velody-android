@@ -1,4 +1,4 @@
-use crate::args::{Answer, Args, Asked, NotAsked, got};
+use crate::args::{Answer, Args, Asked, NotAsked, got, value};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::path::Path;
@@ -12,6 +12,7 @@ fn result(r: Result<impl Serialize, Error>) -> Asked {
         Err(Error::Refused(s)) => Ok(Answer::Says("Refused", s)),
         Err(Error::Value) => Ok(Answer::Raises("ValueError")),
         Err(Error::Key) => Ok(Answer::Raises("KeyError")),
+        Err(Error::Index) => Ok(Answer::Raises("IndexError")),
         Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(Answer::Raises("FileNotFoundError")),
         Err(Error::Io(_)) => Ok(Answer::Raises("OSError")),
     }
@@ -71,6 +72,42 @@ pub(crate) fn call(name: &str, a: &Args) -> Asked {
         },
         "_asks" => result(paths.asks(&key(a, 0, "act")?)),
         "question" => result(paths.question(&key(a, 0, "act")?)),
+        "_ours" => got(paths.ours(Path::new(&a.text(0, "place")?))),
+        "_own" => result(paths.own(Path::new(&a.text(0, "place")?))),
+        "_programs" => {
+            let mut act: Map<String, Value> = key(a.json_keys()?, 0, "act")?;
+            let before = act.clone();
+            match acts::programs(&mut act) {
+                Ok(found) if act == before => got(found),
+                Ok(found) => Ok(Answer::After(value(found)?, Map::from_iter([("0".to_owned(), Value::Object(act))]))),
+                Err(wrong) => result(Err::<(), _>(wrong)),
+            }
+        }
+        "freeze_mail" => {
+            let given: Map<String, Value> = key(a.json_keys()?, 0, "given")?;
+            match acts::mail(&given) {
+                // its files are copied out of the box, which the judge has not
+                Ok(_) if given.get("files").is_some_and(py::truthy) => Err(NotAsked("files of a box".to_owned())),
+                Ok(mail) => {
+                    let mut frozen = value(mail)?;
+                    frozen["files"] = Value::Array(Vec::new());
+                    got(frozen)
+                }
+                Err(wrong) => result(Err::<(), _>(wrong)),
+            }
+        }
+        "freeze_telegram" => {
+            let given: Map<String, Value> = key(a.json_keys()?, 0, "given")?;
+            match acts::telegram(&given) {
+                Ok(_) if given.get("files").is_some_and(py::truthy) => Err(NotAsked("files of a box".to_owned())),
+                Ok(body) => got(serde_json::json!({"body": body, "files": []})),
+                Err(wrong) => result(Err::<(), _>(wrong)),
+            }
+        }
+        "freeze_command" => result(acts::command(&key(a.json_keys()?, 0, "given")?)),
+        "freeze_tab_new" => result(acts::tab_new(&key(a.json_keys()?, 0, "given")?)),
+        "freeze_web" => result(acts::web(&key(a.json_keys()?, 0, "given")?)),
+        "freeze_choose" => result(acts::choose(&key(a.json_keys()?, 0, "given")?)),
         _ => Err(NotAsked(format!("unknown agent_acts function: {name}"))),
     }
 }

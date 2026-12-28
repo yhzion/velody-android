@@ -96,7 +96,7 @@ functions = ["_findings", "_shots", "_parts", "_line", "_without", "_stated", "_
 [agent_acts]
 from = "b37d3f1"
 file = "backend/agent_acts.py"
-functions = ["_clean", "_place", "_paper", "_account", "_words", "_tab", "_size", "_is", "_texts", "_files", "_read", "_taken", "question", "_asks"]
+functions = ["_clean", "_place", "_paper", "_account", "_words", "_tab", "_size", "_is", "_texts", "_files", "_read", "_taken", "question", "_asks", "_ours", "_programs", "freeze_mail", "freeze_telegram", "freeze_command", "freeze_tab_new", "freeze_web", "freeze_choose"]
 
 [song_styles]
 from = "b37d3f1"
@@ -126,12 +126,12 @@ functions = ["trusted"]
 [rex_observer]
 from = "b37d3f1"
 file = "backend/rex_observer.py"
-functions = ["_clean_title", "_clip", "_combine_state", "_drop_secret_lines", "_has_secret", "_message_text", "_one_line", "_parse_ms_ts", "_parse_ts", "_query_tokens", "_safe_name", "_safe_text"]
+functions = ["_clean_title", "_clip", "_combine_state", "_drop_secret_lines", "_has_secret", "_message_text", "_one_line", "_parse_ms_ts", "_parse_ts", "_query_tokens", "_safe_name", "_safe_text", "_summarize_tool_call", "_ends_with_question", "_doc_body_first_line", "RexObserver._events_from_row", "RexObserver._flow_payload", "RexObserver._flow_event_text", "RexObserver._flow_ts", "RexObserver._format_tab_document"]
 
 [model_choice]
-from = "b37d3f1"
+from = "6f30b2c"
 file = "backend/model_choice.py"
-functions = ["_text", "shaped"]
+functions = ["_text", "shaped", "_can_talk", "_provider", "_standing", "readable", "_spell", "_moment", "offered", "pool", "_sheet"]
 
 [speech]
 from = "b37d3f1"
@@ -236,3 +236,113 @@ functions = ["wish", "occasion", "asks", "situation_in", "from_song", "recited",
 from = "6f30b2c"
 file = "backend/dev_loop.py"
 functions = ["_slug", "_detail", "_clamp_summary", "_in_words", "build_brief", "build_followup", "DevLoop.broken", "DevLoop.pr_files", "DevLoop._account", "DevLoop._came_to_nothing"]
+
+[private_read]
+from = "6f30b2c"
+file = "backend/private_read.py"
+functions = ["search", "span", "_day", "_midnight", "_number"]
+
+[agent_reach]
+from = "6f30b2c"
+file = "backend/agent_reach.py"
+functions = ["line", "as_his", "in_home", "seen", "_number_in", "_plain", "mac_path", "_word", "Web._key", "Web._known", "Web.check", "Web.little", "Web._name"]
+
+[company_read]
+from = "6f30b2c"
+file = "backend/company_read.py"
+functions = ["why", "moment", "Unread", "_shut", "_parts", "here", "_iso", "_at", "_fits", "who", "plain"]
+
+[google_read]
+from = "6f30b2c"
+file = "backend/google_read.py"
+functions = ["gmail", "_who", "_at"]
+
+[mails]
+from = "6f30b2c"
+file = "backend/mails.py"
+functions = ["account_of", "movable", "_missed"]
+
+[microsoft]
+from = "6f30b2c"
+file = "backend/microsoft.py"
+functions = ["_name", "_utc", "_at", "_whom"]
+
+[connectors]
+from = "6f30b2c"
+file = "backend/connectors.py"
+functions = ["_title", "_moment", "_ago"]
+
+[remote_phone]
+from = "6f30b2c"
+file = "backend/remote_phone.py"
+functions = ["named", "step", "_box", "_words", "_touched", "_field", "_shown", "_lines", "_typed", "_risky", "_near"]
+
+[agent_jobs]
+from = "6f30b2c"
+file = "backend/agent_jobs.py"
+functions = ["placement_problem"]
+
+[coordinator]
+from = "6f30b2c"
+file = "backend/coordinator.py"
+functions = ["_listed", "line", "proposal", "twins_of", "what_is_left", "card_text"]
+
+[means]
+from = "6f30b2c"
+file = "backend/means.py"
+functions = ["switched", "private", "for_mind", "missing", "for_agent"]
+
+[teaching]
+from = "6f30b2c"
+file = "backend/teaching.py"
+functions = ["onset", "Teaching.steer"]
+
+[scripture]
+from = "6f30b2c"
+file = "backend/scripture.py"
+functions = ["number", "Passage.name", "passages", "verses", "hymn"]
+
+[pr_refresh]
+from = "6f30b2c"
+file = "backend/pr_refresh.py"
+functions = ["_main_side", "_sections", "change_log", "ledger", "_version", "_next"]
+
+[dev_review]
+from = "6f30b2c"
+file = "backend/dev_review.py"
+functions = ["faults_in"]
+
+[dev_delivery]
+from = "6f30b2c"
+file = "backend/dev_delivery.py"
+functions = ["Publications.records", "Publications.blocked", "Publications.reserve", "Publications.mark", "Delivery._remote", "Delivery._public", "Delivery._finished"]
+
+[model_scout]
+from = "6f30b2c"
+file = "backend/model_scout.py"
+functions = ["judged"]
+
+[podcast]
+from = "6f30b2c"
+file = "backend/podcast.py"
+functions = ["_material"]
+
+[podcast_media]
+from = "6f30b2c"
+file = "backend/podcast_media.py"
+functions = ["episode_file", "_sign", "authorized_file"]
+
+[haru_realtime]
+from = "6f30b2c"
+file = "backend/haru_realtime.py"
+functions = ["render_card", "f32_to_pcm16", "wav_data_uri", "_error_message", "_error_code"]
+
+[growth]
+from = "6f30b2c"
+file = "backend/growth.py"
+functions = ["habits", "told", "errors"]
+
+[context_monitor]
+from = "6f30b2c"
+file = "backend/context_monitor.py"
+functions = ["_clean", "_doc_text"]

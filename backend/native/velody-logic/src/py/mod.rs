@@ -18,6 +18,8 @@ pub mod date;
 pub mod diff;
 pub mod json;
 pub mod num;
+pub mod raised;
 pub mod re;
 pub mod text;
+pub mod url;
 pub mod value;

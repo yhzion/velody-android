@@ -1,6 +1,7 @@
 //! Which request takes the place of which, whether something was meant for her, and what of the agent's work is in view.
 
 use super::{Job, Patterns, Wrong};
+use crate::agent_reach::TAB_LIST;
 use crate::answer::{Line, Turn};
 use crate::booked::{self, BookedError, Spec};
 use crate::py::{date::DateTime, re::ReError};
@@ -13,8 +14,6 @@ const ORDERS: [&str; 8] = ["agent", "job", "allow", "dev", "memory", "approve", 
 const JOBS_IN_VIEW: usize = 5;
 /// So long after news from his mail, his calendar or his files nothing she says is kept.
 const PRIVATE_S: f64 = 3600.0;
-/// The bare names of his tabs, which every order to a tab looks at (`agent_reach.TAB_LIST`).
-const TAB_LIST: &str = "렉스 탭 목록";
 /// What goes on from a change of his mail or calendar (`agent_acts.PRIVATE_ACTS`).
 const PRIVATE_ACTS: [&str; 5] = ["cal_add", "cal_change", "cal_delete", "mail", "mail_move"];
 

@@ -14,6 +14,8 @@ mod access;
 mod actions;
 mod agent_acts;
 mod agent_box;
+mod agent_jobs;
+mod agent_reach;
 mod answer;
 mod args;
 mod atmosphere;
@@ -23,33 +25,53 @@ mod cards;
 mod cast;
 mod charts;
 mod company_calendar;
+mod company_read;
+mod connectors;
 mod consent;
+mod context_monitor;
+mod coordinator;
 mod cues;
+mod dev_delivery;
 mod dev_loop;
+mod dev_review;
 mod director;
 mod editions;
 mod eyes;
 mod figures;
 mod foresight;
+mod google_read;
+mod growth;
 mod handover;
+mod haru_realtime;
+mod helpers;
 mod kept;
 mod lesson;
 mod lookup;
+mod mails;
+mod means;
 mod memory;
+mod microsoft;
 mod model_choice;
+mod model_scout;
 mod music;
 mod navigation;
 mod paper;
 mod performance;
 mod phrases;
 mod pil;
+mod podcast;
+mod podcast_media;
 mod point_dance;
+mod pr_refresh;
 mod premium_scout;
+mod private_read;
 mod prompts;
 mod py;
 mod recall;
+mod remote_phone;
 mod rex_observer;
 mod roles;
+mod scripture;
 mod side_talk;
 mod sing_along;
 mod song_concept;
@@ -60,6 +82,7 @@ mod speech;
 mod stage_link;
 mod streams;
 mod support;
+mod teaching;
 mod type_direction;
 mod voice_gateway;
 mod weather;
@@ -77,6 +100,28 @@ fn asked(answer: Asked) -> Answer {
 fn answer(case: &Value) -> Answer {
     let call = case.get("call").and_then(Value::as_str).unwrap_or("");
     match call.split_once('.') {
+        Some(("agent_jobs", name)) => asked(agent_jobs::call(name, &Args::from_line(case))),
+        Some(("agent_reach", name)) => asked(agent_reach::call(name, &Args::from_line(case))),
+        Some(("company_read", name)) => asked(company_read::call(name, &Args::from_line(case))),
+        Some(("connectors", name)) => asked(connectors::call(name, &Args::from_line(case))),
+        Some(("context_monitor", name)) => asked(context_monitor::call(name, &Args::from_line(case))),
+        Some(("coordinator", name)) => asked(coordinator::call(name, &Args::from_line(case))),
+        Some(("dev_delivery", name)) => asked(dev_delivery::call(name, &Args::from_line(case))),
+        Some(("dev_review", name)) => asked(dev_review::call(name, &Args::from_line(case))),
+        Some(("google_read", name)) => asked(google_read::call(name, &Args::from_line(case))),
+        Some(("growth", name)) => asked(growth::call(name, &Args::from_line(case))),
+        Some(("haru_realtime", name)) => asked(haru_realtime::call(name, &Args::from_line(case))),
+        Some(("mails", name)) => asked(mails::call(name, &Args::from_line(case))),
+        Some(("means", name)) => asked(means::call(name, &Args::from_line(case))),
+        Some(("microsoft", name)) => asked(microsoft::call(name, &Args::from_line(case))),
+        Some(("model_scout", name)) => asked(model_scout::call(name, &Args::from_line(case))),
+        Some(("podcast", name)) => asked(podcast::call(name, &Args::from_line(case))),
+        Some(("podcast_media", name)) => asked(podcast_media::call(name, &Args::from_line(case))),
+        Some(("pr_refresh", name)) => asked(pr_refresh::call(name, &Args::from_line(case))),
+        Some(("private_read", name)) => asked(private_read::call(name, &Args::from_line(case))),
+        Some(("remote_phone", name)) => asked(remote_phone::call(name, &Args::from_line(case))),
+        Some(("scripture", name)) => asked(scripture::call(name, &Args::from_line(case))),
+        Some(("teaching", name)) => asked(teaching::call(name, &Args::from_line(case))),
         Some(("atmosphere", name)) => asked(atmosphere::call(name, &Args::from_line(case))),
         Some(("actions", name)) => asked(actions::call_line(name, case)),
         Some(("booked", name)) => asked(booked::call(name, &Args::from_line(case))),

@@ -315,6 +315,36 @@ impl DateTime {
         Ok(Self { civil, fold: false, ..self })
     }
 
+    /// The same wall time, as it stands in `zone`: `replace(tzinfo=zone)`.
+    pub fn in_zone(self, zone: &TimeZone) -> Result<Self, DateError> {
+        let offset = zone.to_ambiguous_timestamp(self.civil).offset();
+        let offset = match offset {
+            AmbiguousOffset::Unambiguous { offset } => offset,
+            AmbiguousOffset::Gap { before, after } | AmbiguousOffset::Fold { before, after } => {
+                if self.fold {
+                    after
+                } else {
+                    before
+                }
+            }
+        };
+        Ok(Self { offset: Some(Offset::from_seconds(offset.seconds())?), ..self })
+    }
+
+    /// `astimezone(zone)`: the same moment on the clocks of `zone`. What has no offset is of this computer's zone.
+    pub fn astimezone(self, zone: &TimeZone) -> Result<Self, DateError> {
+        let offset = match self.offset {
+            Some(offset) => offset,
+            None => self.in_zone(&system_zone()?)?.offset.ok_or(DateError::Os)?,
+        };
+        let utc = self.civil.checked_sub(offset.duration()).map_err(|_| DateError::Overflow)?;
+        let there = zone.to_offset(zone_timestamp(utc.duration_since(EPOCH)));
+        let there = Offset::from_seconds(there.seconds())?;
+        let civil = utc.checked_add(there.duration()).map_err(|_| DateError::Overflow)?;
+        Date::checked(civil.date(), DateError::Overflow)?;
+        Ok(Self { civil, offset: Some(there), fold: false })
+    }
+
     pub fn add_days(self, days: i64) -> Result<Self, DateError> {
         self.checked_add(days.checked_mul(86_400).ok_or(DateError::Overflow)?)
     }

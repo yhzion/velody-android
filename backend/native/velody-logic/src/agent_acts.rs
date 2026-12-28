@@ -1,11 +1,19 @@
 //! Validation and consent wording for frozen proposals. This module does not perform proposed acts.
 use crate::{
+    agent_reach::{in_home, line, secret_name, unseen},
     consent::_syllable,
     phrases::hour_ko,
-    py::{date::DateTime, num, text},
+    py::{
+        date::DateTime,
+        num,
+        raised::Raised,
+        re::{Flags, Re},
+        text, value,
+    },
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::{
     collections::BTreeSet,
     path::{Component, Path, PathBuf},
@@ -17,7 +25,19 @@ pub enum Error {
     Refused(String),
     Value,
     Key,
+    Index,
     Io(std::io::Error),
+}
+impl From<Raised> for Error {
+    fn from(wrong: Raised) -> Self {
+        match wrong {
+            Raised::Ours("Refused", words) => Self::Refused(words),
+            Raised::Python("FileNotFoundError") => Self::Io(std::io::ErrorKind::NotFound.into()),
+            Raised::Python("OSError") => Self::Io(std::io::ErrorKind::Other.into()),
+            Raised::Python("KeyError") => Self::Key,
+            _ => Self::Value,
+        }
+    }
 }
 fn refuse(s: impl Into<String>) -> Error {
     Error::Refused(s.into())
@@ -27,9 +47,6 @@ fn regex(p: &str) -> Option<Regex> {
 }
 fn matches(p: &Option<Regex>, s: &str) -> bool {
     p.as_ref().is_some_and(|r| r.is_match(s))
-}
-fn unseen(c: char) -> bool {
-    matches!(c, '\u{ad}'|'\u{34f}'|'\u{61c}'|'\u{115f}'|'\u{1160}'|'\u{17b4}'|'\u{17b5}'|'\u{180b}'..='\u{180f}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{2800}'|'\u{3164}'|'\u{fe00}'..='\u{fe0f}'|'\u{feff}'|'\u{ffa0}'|'\u{fff0}'..='\u{fffb}'|'\u{1bca0}'..='\u{1bca3}'|'\u{1d173}'..='\u{1d17a}'|'\u{e0000}'..='\u{e0fff}')
 }
 pub fn clean<'a>(value: &'a str, what: &str, limit: i64, lines: bool, script: bool) -> Result<&'a str, Error> {
     let s = text::strip(value);
@@ -57,22 +74,6 @@ pub fn words<'a>(value: &'a str, what: &str, limit: i64) -> Result<&'a str, Erro
     }
     Ok(s)
 }
-pub(crate) fn line(s: &str, limit: usize) -> String {
-    let clean: String = s
-        .chars()
-        .map(|c| {
-            if unseen(c) || !text::isprintable(c.encode_utf8(&mut [0; 4])) {
-                ' '
-            } else if c == '\'' {
-                '’'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let clean = text::split(&clean).join(" ");
-    if clean.chars().count() <= limit { clean } else { clean.chars().take(limit.saturating_sub(1)).chain(['…']).collect() }
-}
 fn folder(s: &str) -> Option<&'static str> {
     Some(match s {
         "Documents" => "문서",
@@ -89,7 +90,6 @@ static ORDERS: LazyLock<Option<Regex>> = LazyLock::new(|| {
         r"(?i)^(?:agents?|claude|gemini|qwen|codex|skill|cursor|copilot|conventions|warp|makefile|cmakelists|requirements|constraints|readme\.agents?)\b.*\.(?:md|txt)$",
     )
 });
-static SECRET: LazyLock<Option<Regex>> = LazyLock::new(|| regex(include_str!("agent_acts/secret.regex").trim_end()));
 pub fn paper(name: &str) -> bool {
     let file = name.rsplit('/').find(|p| !p.is_empty() && *p != ".").unwrap_or_default();
     let suffix = file.trim_start_matches('.').rsplit_once('.').map(|(_, s)| text::lower(s));
@@ -143,18 +143,8 @@ impl Paths<'_> {
             return Err(refuse(format!("~/로 시작하는 온전한 경로로 쓴다: {value}")));
         }
         let check = |path: &Path| -> Result<PathBuf, Error> {
-            let full = resolve(path).map_err(Error::Io)?;
-            let prefix: String = double_root.then_some('/').into_iter().chain(path.to_string_lossy().chars()).take(120).collect();
-            let parts = full.strip_prefix(self.home).map_err(|_| refuse(format!("보스의 홈 폴더 밖이라 볼 수 없다: {prefix}")))?;
-            if parts.iter().next().is_some_and(|p| matches!(p.to_str(), Some("snap" | "node_modules" | "Library" | "lost+found")))
-                || parts.iter().any(|p| {
-                    let s = p.to_string_lossy();
-                    s.starts_with('.') || matches(&SECRET, &s)
-                })
-            {
-                return Err(refuse(format!("숨은 파일이거나 비밀이라 볼 수 없다: {prefix}")));
-            }
-            Ok(full)
+            let written: String = double_root.then_some('/').into_iter().chain(path.to_string_lossy().chars()).collect();
+            Ok(in_home(self.home, &written, |_| resolve(path))?)
         };
         let parent = asked.parent().ok_or(Error::Value)?;
         let place = check(parent)?.join(name);
@@ -165,7 +155,7 @@ impl Paths<'_> {
             drop(check(&place)?);
         }
         let name = name.to_string_lossy();
-        if name.starts_with('.') || matches(&SECRET, &name) {
+        if name.starts_with('.') || secret_name(&name)? {
             return Err(refuse("숨은 파일이나 비밀은 다룰 수 없다"));
         }
         if place.starts_with(self.code) {
@@ -195,7 +185,7 @@ impl Paths<'_> {
         }
         let desc = files
             .iter()
-            .map(|a| Ok(format!("{} ({}{})", a.name, size(a.size), self.copy_name(&a.file)?)))
+            .map(|a| Ok::<_, Error>(format!("{} ({}{})", a.name, size(a.size), self.copy_name(&a.file)?)))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(format!(
             "\n붙이는 파일 {}개: {}{}",
@@ -891,4 +881,255 @@ fn tab_name(t: &Tab) -> String {
 fn phone_name(name: &str, device: &str) -> String {
     let n = if name.is_empty() { device } else { name };
     format!("'{n}' 폰")
+}
+
+impl Paths<'_> {
+    /// Whether `place` lies where new papers need no button.
+    pub fn ours(&self, place: &Path) -> bool {
+        place.starts_with(self.home.join("Documents/벨로디"))
+    }
+
+    /// Whether `place` lies in one of his folders, where things may be moved.
+    pub fn own(&self, place: &Path) -> Result<bool, Error> {
+        let first = place.strip_prefix(self.home).map_err(|_| Error::Value)?.iter().next();
+        Ok(first.ok_or(Error::Index)?.to_str().is_some_and(|first| folder(first).is_some()))
+    }
+}
+
+/// `Path(name).name`
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').find(|part| !part.is_empty() && *part != ".").unwrap_or_default()
+}
+
+/// (name, text) of what is a program's in this act. He is not shown it but told what it does; such files are marked `code`.
+pub fn programs(act: &mut Map<String, Value>) -> Result<Vec<(Value, Value)>, Error> {
+    let kind = act.get("kind").ok_or(Error::Key)?.clone();
+    if kind == "command" {
+        return Ok(vec![("command".into(), act.get("command").ok_or(Error::Key)?.clone())]);
+    }
+    let to = act.get("to").cloned();
+    let mut found = Vec::new();
+    let mut of = |item: &mut Value| -> Result<(), Error> {
+        let item = item.as_object_mut().ok_or(Error::Value)?;
+        // what it becomes
+        let name = if kind == "mac_place" {
+            to.clone().ok_or(Error::Key)?
+        } else {
+            match item.get("to").filter(|to| value::truthy(to)) {
+                Some(to) => to.clone(),
+                None => item.get("name").ok_or(Error::Key)?.clone(),
+            }
+        };
+        let name = name.as_str().ok_or(Error::Value)?.to_owned();
+        let mut note = |file: &mut Value, becomes: Option<&str>| -> Result<(), Error> {
+            let file = file.as_object_mut().ok_or(Error::Value)?;
+            let becomes = match becomes {
+                Some(becomes) => becomes,
+                None => file.get("name").ok_or(Error::Key)?.as_str().ok_or(Error::Value)?,
+            };
+            let becomes = file_name(becomes).to_owned();
+            if let Some(text) = file.get("text").filter(|_| !paper(&becomes)).cloned() {
+                file.insert("code".to_owned(), Value::Bool(true));
+                found.push((becomes.into(), text));
+            }
+            Ok(())
+        };
+        if item.get("holds").is_some_and(value::truthy) {
+            let held = item.get_mut("holds").and_then(Value::as_array_mut).ok_or(Error::Value)?;
+            held.iter_mut().try_for_each(|file| note(file, None))
+        } else {
+            let mut whole = Value::Object(std::mem::take(item));
+            let noted = note(&mut whole, Some(&name));
+            if let Value::Object(whole) = whole {
+                *item = whole;
+            }
+            noted
+        }
+    };
+    if let Some(files) = act.get_mut("files") {
+        files.as_array_mut().ok_or(Error::Value)?.iter_mut().try_for_each(&mut of)?;
+    }
+    if let Some(moves) = act.get_mut("moves") {
+        for item in moves.as_array_mut().ok_or(Error::Value)? {
+            if value::truthy(item.get("asks").ok_or(Error::Key)?) {
+                of(item)?;
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Characters of a text that goes out, of a text that a program may take for its own, and of a command line.
+const TEXT: i64 = 3000;
+const COMMAND: i64 = 400;
+
+/// What a job has written for `key`, as `clean` takes it: a text or a whole number; anything else is nothing.
+pub fn given_text(said: Option<&Value>) -> String {
+    match said {
+        Some(said) if (said.is_string() || value::int(said).is_some()) && value::truthy(said) => value::str(said),
+        _ => String::new(),
+    }
+}
+
+fn cleaned(given: &Map<String, Value>, key: &str, what: &str, limit: i64) -> Result<String, Error> {
+    clean(&given_text(given.get(key)), what, limit, false, false).map(str::to_owned)
+}
+
+fn body(given: &Map<String, Value>) -> Result<String, Error> {
+    clean(&given_text(given.get("text")), "내용", TEXT, true, false).map(str::to_owned)
+}
+
+/// A mail as it is to be sent, but for its files.
+#[derive(Serialize)]
+pub struct Mail {
+    pub from: Account,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub bcc: Vec<String>,
+    pub subject: String,
+    pub body: String,
+}
+
+pub fn mail(given: &Map<String, Value>) -> Result<Mail, Error> {
+    let address = Regex::new(r"^(?:[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+)$").map_err(|_| Error::Value)?;
+    let people = |key: &str| -> Result<Vec<String>, Error> {
+        let named: Vec<&Value> = match given.get(key).filter(|v| value::truthy(v)) {
+            Some(one @ Value::String(_)) => vec![one],
+            Some(Value::Array(many)) => many.iter().collect(),
+            _ => Vec::new(),
+        };
+        named
+            .into_iter()
+            .map(|one| one.as_str().filter(|one| address.is_match(one)).map(str::to_owned))
+            .collect::<Option<_>>()
+            .ok_or_else(|| refuse(format!("{key}에는 메일 주소만 적는다")))
+    };
+    let (to, cc, bcc) = (people("to")?, people("cc")?, people("bcc")?);
+    if to.is_empty() || to.len().saturating_add(cc.len()).saturating_add(bcc.len()) > 10 {
+        return Err(refuse("받는 사람은 한 명에서 열 명까지다"));
+    }
+    let subject = cleaned(given, "subject", "제목", 150)?;
+    if subject.contains("=?") {
+        return Err(refuse("제목: =?는 쓸 수 없다. 받는 쪽에서 다른 글자로 풀린다"));
+    }
+    // a connector takes no files: with them, Gmail
+    let files = given.get("files").is_some_and(value::truthy);
+    let unsaid = if files { "google" } else { "company" };
+    let said = Some(value::said(given, "from")).filter(|said| !said.is_empty()).unwrap_or_else(|| unsaid.to_owned());
+    let from = account(&said, "from")?;
+    if files && matches!(from, Account::Company) {
+        return Err(refuse("회사 메일에는 파일을 붙일 수 없다. 파일 없이 보내거나, 지메일에서 보내도 되는지 보스에게 말한다"));
+    }
+    let body = clean(&given_text(given.get("body")), "내용", TEXT, true, false)?.to_owned();
+    Ok(Mail { from, to, cc, bcc, subject, body })
+}
+
+/// The words of a message to his Telegram.
+pub fn telegram(given: &Map<String, Value>) -> Result<String, Error> {
+    body(given)
+}
+
+/// `shlex.split` of a line without backslashes; none when a quote is not closed.
+fn words_of_shell(line: &str) -> Option<Vec<String>> {
+    let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
+    for c in line.chars() {
+        match quote {
+            Some(end) if c == end => quote = None,
+            Some(_) => word.get_or_insert_default().push(c),
+            None if matches!(c, '\'' | '"') => {
+                word.get_or_insert_default();
+                quote = Some(c);
+            }
+            None if matches!(c, ' ' | '\t' | '\r' | '\n') => words.extend(word.take()),
+            None => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    quote.is_none().then_some(words)
+}
+
+#[derive(Serialize)]
+pub struct Command {
+    pub command: String,
+    #[serde(rename = "where")]
+    pub place: Value,
+}
+
+/// A line for a shell. Only words that say what they are: nothing that the shell makes something else of, and no program that has others
+/// run something outside.
+pub fn command(given: &Map<String, Value>) -> Result<Command, Error> {
+    let command = cleaned(given, "command", "명령", COMMAND)?;
+    let found = |pattern: &str, text: &str| -> Result<bool, Error> {
+        let pattern = Re::new(pattern, Flags::EMPTY).map_err(|_| Error::Value)?;
+        Ok(pattern.search(text).map_err(|_| Error::Value)?.is_some())
+    };
+    if found(r"[^\x20-\x7e가-힣ㄱ-ㅎㅏ-ㅣ]", &command)? {
+        return Err(refuse("명령에는 영문자, 한글, 보통 기호만 쓴다"));
+    }
+    if found(r"[*?\[\]{}$`\\]", &command)? {
+        return Err(refuse("명령에는 *, ?, [ ], { }, $, `, \\를 쓸 수 없다. 적힌 그대로가 하는 일이어야 한다"));
+    }
+    let words = words_of_shell(&command).ok_or_else(|| refuse("명령의 따옴표가 맞지 않는다"))?.join(" ");
+    if found(
+        r"(?:^|[;|&(]\s*|(?<!\w)(?:-c|sudo|env|exec|nohup|time|xargs)\s+)(?:\S*/)?(?:tmux|screen|systemd-run|at|batch|crontab|busctl|gdbus|dbus-send|docker\s+(?:run|exec|create))(?:\s|$)",
+        &words,
+    )? {
+        return Err(refuse("다른 프로그램에게 시켜서 돌리는 명령은 쓸 수 없다"));
+    }
+    if found(
+        r"velody/(?:jobs|work)|velody-jobs|/proc\b|/work/|/in/|Documents|Downloads|Desktop|Pictures|Music|Videos",
+        &format!("{command} {words}"),
+    )? {
+        return Err(refuse(
+            "명령은 상자 안이나 문서, 다운로드 같은 폴더의 파일을 쓸 수 없다. 그 파일은 상자 안으로 가져와 다루고 place, move, delete로 바꾼다",
+        ));
+    }
+    let place = given.get("where").cloned().unwrap_or_else(|| "here".into());
+    if place != "here" && place != "mac" {
+        return Err(refuse("where는 here나 mac이다"));
+    }
+    Ok(Command { command, place })
+}
+
+#[derive(Serialize)]
+pub struct NewTab {
+    pub name: String,
+    pub body: String,
+}
+
+pub fn tab_new(given: &Map<String, Value>) -> Result<NewTab, Error> {
+    let name = words(&given_text(given.get("name")), "이름", 40)?.to_owned();
+    let asked = given.get("text").is_some_and(value::truthy);
+    let body = if asked { words(&given_text(given.get("text")), "시킬 일", 600)?.to_owned() } else { String::new() };
+    Ok(NewTab { name, body })
+}
+
+/// Whether a job that has read his files may use the web; asked by the broker, not by the job.
+pub fn web(given: &Map<String, Value>) -> Result<Map<String, Value>, Error> {
+    let what = if given.get("what").and_then(Value::as_str) == Some("open_page") { "페이지" } else { "검색" };
+    let mut out = Map::from_iter([("what".to_owned(), what.into()), ("body".to_owned(), cleaned(given, "text", "찾을 말", 500)?.into())]);
+    for key in ["searches", "pages", "more"] {
+        out.insert(key.to_owned(), given.get(key).ok_or(Error::Key)?.clone());
+    }
+    Ok(out)
+}
+
+#[derive(Serialize)]
+pub struct Choice {
+    pub question: String,
+    pub options: Vec<String>,
+}
+
+/// A decision that is his, put to him as choices. It changes nothing: the job is told which one he pressed.
+pub fn choose(given: &Map<String, Value>) -> Result<Choice, Error> {
+    let options = given.get("options").and_then(Value::as_array).filter(|options| (2..=4).contains(&options.len()));
+    let options = options.ok_or_else(|| refuse("options에는 고를 것을 두 개에서 네 개까지 적는다"))?;
+    let options = options
+        .iter()
+        .map(|option| clean(&given_text(Some(option)), "고를 것", 40, false, false).map(str::to_owned))
+        .collect::<Result<Vec<_>, _>>()?;
+    if options.iter().collect::<BTreeSet<_>>().len() < options.len() {
+        return Err(refuse("options에 같은 것이 두 번 있다"));
+    }
+    Ok(Choice { question: cleaned(given, "question", "물음", 200)?, options })
 }

@@ -867,7 +867,12 @@ pub fn closes(order: &str) -> Result<bool> {
     Ok(hit(regex!(r"닫아|닫고|종료해"), order)? && !hit(regex!(r"말|않|안\s"), order)?)
 }
 
-const TURNS_READ: usize = 8;
+/// How much of the conversation the mind reads.
+pub const TURNS_READ: usize = 8;
+
+/// Words that name a time.
+pub const TIME_RE: &str =
+    r"[시분초일주달월]\s*(?:에|뒤|후|까지|부터|이후|있다가)|이따|나중|내일|모레|오늘|오전|오후|아침|점심|저녁|밤|새벽|주말|요일";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged)]

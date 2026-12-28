@@ -1,0 +1,29 @@
+{"call":"mails.account_of","args":[{"$str":""}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"google"}}
+{"call":"mails.movable","args":[{"$list":[]},{"$str":"spam"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
+{"call":"mails.movable","args":[{"$list":["company:1"]},{"$str":"spam"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"회사 메일은 스팸함으로 옮길 수 없다. 연결된 Microsoft 365가 허락하지 않는다. 휴지통(trash)이나 보관함(archive)으로 옮길 수 있고, 스팸 신고는 Outlook에서 직접 해야 한다고 말한다"}}
+{"call":"mails._missed","args":[{"$list":[]},{"$int":5}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":0}}
+{"call":"mails._missed","args":[{"$list":[{"$list":[{"movedCount":2}]}]},{"$int":5}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":3}}
+{"call":"mails._missed","args":[{"$list":[{"$list":[{"movedCount":2,"alreadyTrashedCount":1}]},{"$list":[{"movedCount":1,"alreadyTrashedCount":"2"}]}]},{"$int":5}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":0}}
+{"call":"mails._missed","args":[{"$list":[{"$list":[{"movedCount":1,"alreadyTrashedCount":"x"}]}]},{"$int":5}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"ValueError"}}
+{"call":"mails.account_of","args":[{"$str":"company:abc"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"company"}}
+{"call":"mails.account_of","args":[{"$str":"microsoft:x"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"company"}}
+{"call":"mails.account_of","args":[{"$str":"18c2f"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"google"}}
+{"call":"mails.account_of","args":[{"$str":"Company:x"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"google"}}
+{"call":"mails.movable","args":[{"$list":[]},{"$str":"trash"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
+{"call":"mails.movable","args":[{"$list":[]},{"$str":"archive"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
+{"call":"mails.movable","args":[{"$list":["a"]},{"$str":"trash"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
+{"call":"mails.movable","args":[{"$list":["a"]},{"$str":"archive"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
+{"call":"mails.movable","args":[{"$list":["a"]},{"$str":"spam"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
+{"call":"mails.movable","args":[{"$list":["company:1"]},{"$str":"trash"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
+{"call":"mails.movable","args":[{"$list":["company:1"]},{"$str":"archive"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
+{"call":"mails.movable","args":[{"$list":["a","microsoft:2"]},{"$str":"trash"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
+{"call":"mails.movable","args":[{"$list":["a","microsoft:2"]},{"$str":"archive"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
+{"call":"mails.movable","args":[{"$list":["a","microsoft:2"]},{"$str":"spam"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"회사 메일은 스팸함으로 옮길 수 없다. 연결된 Microsoft 365가 허락하지 않는다. 휴지통(trash)이나 보관함(archive)으로 옮길 수 있고, 스팸 신고는 Outlook에서 직접 해야 한다고 말한다"}}
+{"call":"mails._missed","args":[{"$list":[{"$list":[]}]},{"$int":5}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":0}}
+{"call":"mails._missed","args":[{"$list":[{"$list":[{"remark":3}]}]},{"$int":5}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":0}}
+{"call":"mails._missed","args":[{"$list":[{"$list":[{"movedCount":"2"}]}]},{"$int":5}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":0}}
+{"call":"mails._missed","args":[{"$list":[{"$list":[{"movedCount":9}]}]},{"$int":5}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":0}}
+{"call":"mails._missed","args":[{"$list":[{"$list":[{"movedCount":true,"alreadyTrashedCount":null}]}]},{"$int":5}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":4}}
+{"call":"mails._missed","args":[{"$list":[{"$list":[{"movedCount":1,"alreadyTrashedCount":1.9}]}]},{"$int":5}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":3}}
+{"call":"mails.account_of","args":[{"$str":"company:AA1%3D"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"company"}}
+{"call":"mails._missed","args":[{"$list":[{"$list":[{"$dict":[[{"$str":"remark"},{"$int":5}]]}]}]},{"$int":1}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":0}}

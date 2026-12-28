@@ -1,27 +1,13 @@
 //! What the mind is told before anything he says (`answer.SYSTEM`).
 
-use crate::speech;
-use serde::Deserialize;
+use crate::{means, speech};
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-/// What the boss's agent can do its work with, and what nobody can do yet (`means.py`, as the mind reads it).
-#[derive(Deserialize)]
-struct Means {
-    does: Vec<String>,
-    missing: Vec<String>,
-}
-
-static SYSTEM: LazyLock<Option<String>> = LazyLock::new(|| {
-    let means: Means = serde_json::from_str(include_str!("means.json")).ok()?;
+static SYSTEM: LazyLock<String> = LazyLock::new(|| {
     let wit = speech::part("Expressions");
     let wit = wit.iter().map(|row| row.split(" | ").next().unwrap_or(row)).collect::<Vec<_>>().join(", ");
-    Some(
-        include_str!("system.txt")
-            .replace("{wit}", &wit)
-            .replace("{means}", &means.does.join("; "))
-            .replace("{missing}", &means.missing.join(", ")),
-    )
+    include_str!("system.txt").replace("{wit}", &wit).replace("{means}", &means::for_mind()).replace("{missing}", &means::missing())
 });
 
 /// What it is told besides when his company calendar can be read. Without one it never hears of this.
@@ -30,7 +16,7 @@ static CALENDAR: LazyLock<Option<Vec<(String, String)>>> = LazyLock::new(|| serd
 /// `None` when a text that is built in cannot be read.
 #[must_use]
 pub fn system(calendar: bool) -> Option<Cow<'static, str>> {
-    let text = SYSTEM.as_deref()?;
+    let text = SYSTEM.as_str();
     if !calendar {
         return Some(Cow::Borrowed(text));
     }

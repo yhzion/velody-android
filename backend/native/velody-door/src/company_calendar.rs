@@ -2,7 +2,6 @@ use crate::args::{Answer, Args, Asked, NotAsked, got, value};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
-use std::num::NonZeroUsize;
 use velody_logic::company_calendar::{self as cc, Diary, Entry, Error, Near, Property, Span};
 use velody_logic::py::date::{Date, DateTime};
 use velody_logic::py::{num, text, value as py_value};
@@ -82,11 +81,7 @@ pub(crate) fn call(name: &str, args: &Args) -> Asked {
             said(cc::days_of(when, read(args, 1, "today")?))
         }
         "edges" => said(cc::edges(&read::<Vec<Date>>(args, 0, "days")?)),
-        "_plain" => {
-            let limit = usize::try_from(args.integer(1, "limit", None)?).ok().and_then(NonZeroUsize::new);
-            let limit = limit.ok_or_else(|| NotAsked("a title has room for one character at least".to_owned()))?;
-            said(cc::plain(&args.text(0, "text")?, limit))
-        }
+        "_plain" => said(cc::plain(&args.text(0, "text")?, args.integer(1, "limit", None)?)),
         "_spoken" => got(cc::spoken(read(args, 0, "at")?)),
         "_here" => {
             let at = args.json_keys()?.arg(0, "at", None).ok_or_else(|| NotAsked("missing argument at".to_owned()))?;

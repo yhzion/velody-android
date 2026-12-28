@@ -1,0 +1,59 @@
+{"call":"scripture.number","args":[{"$str":"3"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":3}}
+{"call":"scripture.number","args":[{"$str":"십"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":10}}
+{"call":"scripture.number","args":[{"$str":"사공오"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":405}}
+{"call":"scripture.number","args":[{"$str":"십륙"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":16}}
+{"call":"scripture.number","args":[{"$str":""}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"ValueError"}}
+{"call":"scripture.number","args":[{"$str":"a"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"KeyError"}}
+{"call":"scripture.Passage.name","args":[{"$object":"Passage","fields":{"book":43,"chapter":3,"first":1,"last":null}}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"요한복음 3장"}}
+{"call":"scripture.Passage.name","args":[{"$object":"Passage","fields":{"book":1,"chapter":1,"first":1,"last":5}}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"창세기 1장 1-5절"}}
+{"call":"scripture.Passage.name","args":[{"$object":"Passage","fields":{"book":67,"chapter":1,"first":1,"last":null}}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"IndexError"}}
+{"call":"scripture.passages","args":[{"$str":""}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":[]}}
+{"call":"scripture.verses","args":[{"$object":"Passage","fields":{"book":43,"chapter":3,"first":1,"last":null}}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":[]}}
+{"call":"scripture.passages","args":[{"$str":"요한복음 삼 장 십육 절"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":[]}}
+{"call":"scripture.hymn","args":[{"$str":"찬송가 0장 그리고 찬송가 1장"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":1}}
+{"call":"scripture.hymn","args":[{"$str":"요한복음 3장"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
+{"call":"scripture.hymn","args":[{"$str":"새찬송 12장"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":12}}
+{"call":"scripture.hymn","args":[{"$str":"310장 함께 찬송"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
+{"call":"scripture.hymn","args":[{"$str":"310장 함께 찬송"},{"$bool":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":310}}
+{"call":"scripture.number","args":[{"$str":"1"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":1}}
+{"call":"scripture.number","args":[{"$str":"405"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":405}}
+{"call":"scripture.number","args":[{"$str":"０１"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":1}}
+{"call":"scripture.number","args":[{"$str":"²"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"ValueError"}}
+{"call":"scripture.number","args":[{"$str":"백"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":100}}
+{"call":"scripture.number","args":[{"$str":"이십삼"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":23}}
+{"call":"scripture.number","args":[{"$str":"백오"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":105}}
+{"call":"scripture.number","args":[{"$str":"백이십삼"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":123}}
+{"call":"scripture.number","args":[{"$str":"오"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":5}}
+{"call":"scripture.number","args":[{"$str":"영"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":0}}
+{"call":"scripture.number","args":[{"$str":"륙"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":6}}
+{"call":"scripture.number","args":[{"$str":"삼x"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"KeyError"}}
+{"call":"scripture.number","args":[{"$str":"x십"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"KeyError"}}
+{"call":"scripture.number","args":[{"$str":"백백"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":200}}
+{"call":"scripture.Passage.name","args":[{"$object":"Passage","fields":{"book":43,"chapter":3,"first":16,"last":16}}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"요한복음 3장 16절"}}
+{"call":"scripture.Passage.name","args":[{"$object":"Passage","fields":{"book":19,"chapter":23,"first":1,"last":null}}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"시편 23편"}}
+{"call":"scripture.Passage.name","args":[{"$object":"Passage","fields":{"book":19,"chapter":23,"first":2,"last":null}}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"시편 23편 2절부터"}}
+{"call":"scripture.Passage.name","args":[{"$object":"Passage","fields":{"book":66,"chapter":2,"first":3,"last":0}}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"요한계시록 2장 3절부터"}}
+{"call":"scripture.Passage.name","args":[{"$object":"Passage","fields":{"book":0,"chapter":1,"first":1,"last":null}}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"요한계시록 1장"}}
+{"call":"scripture.passages","args":[{"$str":"시편 23편 말씀"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":[]}}
+{"call":"scripture.hymn","args":[{"$str":"찬송가 405장"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":405}}
+{"call":"scripture.hymn","args":[{"$str":"찬송가 405장"},{"$bool":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":405}}
+{"call":"scripture.hymn","args":[{"$str":"새 찬송가 사백오 장"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":405}}
+{"call":"scripture.hymn","args":[{"$str":"새 찬송가 사백오 장"},{"$bool":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":405}}
+{"call":"scripture.hymn","args":[{"$str":"찬양 제 310 장"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":310}}
+{"call":"scripture.hymn","args":[{"$str":"찬양 제 310 장"},{"$bool":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":310}}
+{"call":"scripture.hymn","args":[{"$str":"찬송가는 646장"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
+{"call":"scripture.hymn","args":[{"$str":"찬송가는 646장"},{"$bool":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
+{"call":"scripture.hymn","args":[{"$str":"찬송가 0장 그리고 찬송가 1장"},{"$bool":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":1}}
+{"call":"scripture.hymn","args":[{"$str":"310장 부르시겠습니다"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
+{"call":"scripture.hymn","args":[{"$str":"310장 부르시겠습니다"},{"$bool":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":310}}
+{"call":"scripture.hymn","args":[{"$str":"삼백십장을 다 같이 찬양"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
+{"call":"scripture.hymn","args":[{"$str":"삼백십장을 다 같이 찬양"},{"$bool":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":310}}
+{"call":"scripture.hymn","args":[{"$str":"요한복음 3장"},{"$bool":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
+{"call":"scripture.hymn","args":[{"$str":"새찬송 12장"},{"$bool":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":12}}
+{"call":"scripture.hymn","args":[{"$str":"찬송가 12 장을 함께 부릅니다"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":12}}
+{"call":"scripture.hymn","args":[{"$str":"찬송가 12 장을 함께 부릅니다"},{"$bool":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":12}}
+{"call":"scripture.hymn","args":[{"$str":"찬송가 영 장"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
+{"call":"scripture.hymn","args":[{"$str":"찬송가 영 장"},{"$bool":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null}}
+{"call":"scripture.number","args":[{"$str":"16"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":16}}
+{"call":"scripture.number","args":[{"$str":"310"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":310}}
+{"call":"scripture.passages","args":[{"$str":"요한복음 3장 16절 말씀입니다"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":[]}}

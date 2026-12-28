@@ -1,12 +1,11 @@
 //! What the model is told of the conversation and of what is on hand.
 
 use super::{Line, Patterns, Turn, tail};
+use crate::consent::TURNS_READ;
 use crate::phrases;
 use crate::py::{date::DateTime, num, text};
 use serde_json::Value;
 use std::borrow::Cow;
-
-const TURNS_READ: usize = 8;
 
 /// A line of the conversation. How far one of Velody's got before the boss spoke into it stands with it.
 #[must_use]
