@@ -151,6 +151,7 @@ async fn http_call(a: Args<'_>) -> DoorResult<Value> {
         effort_retry: a.flag("effort_retry", false)?,
         multipart: a.val("multipart").map(|v| multipart(Args(v))).transpose()?,
         redact_url: a.flag("redact_url", false)?,
+        error_body: true,
     };
     let resp = net::http(req).await?;
     Ok(match resp.value {

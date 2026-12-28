@@ -148,7 +148,7 @@ async fn probe(req: HttpReq) -> bool {
 /// Invalid JSON is down. Valid JSON other than an object closes the line.
 async fn voice(req: HttpReq) -> Option<bool> {
     // As with urllib's HTTPError, do not consume a failed response's body.
-    let request = HttpReq { decode: Decode::Raw, max_bytes: Some(VOICE_LIMIT), redact_url: true, ..req };
+    let request = HttpReq { decode: Decode::Raw, max_bytes: Some(VOICE_LIMIT), error_body: false, ..req };
     let Ok(answer) = http(request).await else { return Some(false) };
     let HttpValue::Raw(bytes) = answer.value else { return Some(false) };
     let Some(value) = std::str::from_utf8(&bytes).ok().and_then(json::parse) else { return Some(false) };
@@ -358,13 +358,15 @@ mod guard_health {
     async fn redirect_targets_are_resolved_as_urllib_resolves_them() {
         let stub = Stub::start(|target| match target {
             "/a/b" => Reply::moved("../up"),
+            "/a/q" => Reply::moved("?ok=1"),
+            "/a/q?ok=1" => Reply::ok(),
             "/loop" => Reply::moved("/loop"),
             "/up" => Reply::ok(),
             _ => Reply::missing(),
         })
         .await;
         let mut wrong = Vec::new();
-        for (path, want) in [("/a/b", true), ("/loop", false), ("/missing", false)] {
+        for (path, want) in [("/a/b", true), ("/a/q", true), ("/loop", false), ("/missing", false)] {
             let got = timeout(Duration::from_secs(6), probe(stub.direct(path))).await.ok();
             if got != Some(want) {
                 wrong.push(format!("{path}: {got:?}, wanted {want}"));

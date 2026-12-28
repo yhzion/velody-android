@@ -1,7 +1,7 @@
 [[incident]]
 id = "faults-rest-22"
 fixed = "W3"
-cause = "The HTTP client appended Location to the URL it had asked instead of resolving it as a URL reference."
+cause = "The HTTP client put every Location without a scheme behind the folder of the URL it had asked instead of resolving it as a reference, so one that is only a query (or names another host) led to the wrong address."
 kind = "meaning"
 [incident.rust]
 guards = ["cargo:velody-bridge::health::guard_health::redirect_targets_are_resolved_as_urllib_resolves_them"]
@@ -9,7 +9,11 @@ marker = "a redirect is resolved as urljoin resolves it, and a loop ends in fals
 [incident.rust.replant]
 file = "backend/native/velody-out/src/net/wire.rs"
 old = 'req.url.join(&location)'
-new = 'Url::parse(&format!("{}{location}", req.url))'
+new = '''match req.url.path().rsplit_once('/') {
+            _ if location.contains("://") => Url::parse(&location),
+            Some((folder, _)) if !location.starts_with('/') => Url::parse(&format!("{}{folder}/{location}", &req.url[..url::Position::BeforePath])),
+            _ => Url::parse(&format!("{}{location}", &req.url[..url::Position::BeforePath])),
+        }'''
 
 [[incident]]
 id = "faults-rest-23"

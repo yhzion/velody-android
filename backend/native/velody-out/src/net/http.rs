@@ -144,6 +144,8 @@ pub struct HttpReq {
     pub effort_retry: bool,
     pub multipart: Option<Multipart>,
     pub redact_url: bool,
+    /// Whether the text of a refusal is read; without it the line is closed at its head.
+    pub error_body: bool,
 }
 
 impl Default for HttpReq {
@@ -163,6 +165,7 @@ impl Default for HttpReq {
             effort_retry: false,
             multipart: None,
             redact_url: false,
+            error_body: true,
         }
     }
 }
@@ -309,7 +312,13 @@ pub async fn http(mut req: HttpReq) -> Result<HttpResp, OutError> {
                 continue;
             }
         }
-        let body = if head || req.redact_url || req.headers.has_credentials() || !url.username().is_empty() || url.password().is_some() {
+        let body = if head
+            || !req.error_body
+            || req.redact_url
+            || req.headers.has_credentials()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
             String::new()
         } else {
             String::from_utf8_lossy(&reply.collect(Some(4000), true, true).await?).into_owned()

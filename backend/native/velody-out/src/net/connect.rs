@@ -203,12 +203,15 @@ fn proxy(url: &Url) -> Result<Option<Url>, OutError> {
         return Ok(None);
     }
     let value = match url.scheme() {
-        "wss" => proxy_var("wss_proxy").or_else(|| proxy_var("https_proxy")),
-        "ws" => proxy_var("ws_proxy").or_else(|| proxy_var("https_proxy")).or_else(|| proxy_var("http_proxy")),
+        "wss" => proxy_var("wss_proxy").or_else(|| proxy_var("https_proxy")).or_else(|| proxy_var("all_proxy")),
+        "ws" => proxy_var("ws_proxy")
+            .or_else(|| proxy_var("https_proxy"))
+            .or_else(|| proxy_var("http_proxy"))
+            .or_else(|| proxy_var("all_proxy")),
+        // urllib never looks at ALL_PROXY for these.
         "https" => proxy_var("https_proxy"),
         _ => proxy_var("http_proxy"),
-    }
-    .or_else(|| proxy_var("all_proxy"));
+    };
     value
         .map(|v| {
             let proxy = if v.contains("://") { Url::parse(&v) } else { Url::parse(&format!("http://{v}")) };
