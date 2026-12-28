@@ -2,7 +2,8 @@
 """Where the Python has gone on since it was ported: `python3 tools/native/drift.py [REVISION, default origin/main]`.
 
 `backend/native/ported.toml` names, for each module, the commit its Rust was made from and the functions that are ported: `functions`
-are held by the kept cases of velody-door, `outside` (what asks something of the outside) in a sealed made-up world. A function
+are held by the kept cases of velody-door, `outside` (what asks something of the outside) in a sealed made-up world. `served.toml` beside
+it names in the same way what is held by played courses of the servers. A function
 counts as changed when its own code, or anything of its module that it uses (another function, a table, a pattern), reads otherwise
 now; comments, docstrings and layout do not count. Looked at are the commit it was ported from against this branch, and what
 REVISION has that this branch does not. One line for each, exit 1 when there is one: its cases come first, then its Rust.
@@ -68,8 +69,9 @@ def reached(name: str, among: dict[str, tuple[str, set[str]]]) -> dict[str, str]
 def main() -> int:
     now, bad = (sys.argv[1:] or ["origin/main"])[0], 0
     base = subprocess.run(["git", "merge-base", now, "HEAD"], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=True).stdout.strip()
-    for module, entry in tomllib.loads((ROOT / "backend/native/ported.toml").read_text()).items():
-        file = entry.get("file", f"backend/{module}.py")
+    ported, served = (tomllib.loads((ROOT / "backend/native" / name).read_text()) for name in ("ported.toml", "served.toml"))
+    held = [(entry.get("file", f"backend/{module}.py"), entry) for module, entry in ported.items()] + list(served.items())
+    for file, entry in held:
         steps = [[parts(source(revision, file)) for revision in step] for step in ((entry["from"], "HEAD"), (base, now))]
         for name in entry["functions"] + entry.get("outside", []):
             if not reached(name, steps[0][0]):

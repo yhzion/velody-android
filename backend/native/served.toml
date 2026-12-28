@@ -1,0 +1,138 @@
+# What of the two servers and their programs stands in Rust and is held by played courses, not by the kept cases of ported.toml: for each
+# file the commit whose Python was judged and the functions. tools/native/drift.py says when one of them reads otherwise since.
+
+["backend/access.py"]
+from = "146caf26"
+functions = ["_lines", "load"]
+
+["backend/actions.py"]
+from = "146caf26"
+functions = ["Actions._drain", "Actions.hand", "Actions.remember_played", "Actions.find_songs", "Actions._remind", "Actions._tell_booked", "Actions._booking", "Actions._untold", "Actions.offer_repairs", "Actions._changes_nothing", "Actions._save_later", "Actions.by_button", "Actions.get_ready", "Actions._likely", "Actions.stage_is_back", "Actions._radio", "Actions.check_decision", "Actions._uploads", "Actions.file_task", "Actions.on_next", "Actions._queue_news", "Actions._perform", "Actions._with_recording", "Actions.may_read", "Actions.find", "Actions.find_memories", "Actions._own_card", "Actions._keep_state", "Actions.ordered", "Actions.offer_for", "Actions._queue_work", "Actions._stage_local", "Actions.dev_question", "Actions._look_for_words", "Actions.check_job", "Actions.update", "Actions._queue_hush", "Actions.present", "Actions.teach", "Actions.album", "Actions.look_in_archive", "Actions.check_agent", "Actions._read_picks", "Actions.undecided", "Actions.decide_repair", "Actions.own_question", "Actions.phone_arrived", "Actions._queue", "Actions.unsure_question", "Actions.follow_queue", "Actions.__init__", "Actions._keep", "Actions.with_words", "Actions._search", "Actions._work_line", "Actions.check_memory", "Actions._catch_up", "Actions.coordinate", "Actions.settle_dev", "Actions.floor", "Actions._forget_unfound", "Actions._job_news", "Actions.missed", "Actions._record_told", "Actions.check_later", "Actions._clear_queue_question", "Actions.back", "Actions.speaks", "Actions.agent_prompt", "Actions._forget_dev", "Actions.entrust", "Actions.take_back", "Actions._queue_press", "Actions.place_dev", "Actions.offer", "Actions.look_up_chart", "Actions.keep_playlist", "Actions.reoffer_dev", "Actions.check_dev", "Actions.tell", "Actions._timed", "Actions.corrects", "Actions.check_music", "Actions.find_archive", "Actions.answer_models", "Actions.reads_diary", "Actions.on_song", "Actions.decide_dev", "Actions.on_playback", "Actions.offer_lesson", "Actions._dev_loop", "Actions.keep_lesson", "Actions.ready", "Actions._outside", "load_state", "Actions._do", "Actions.show_decisions", "Actions._read_out", "Actions.reader", "Actions._lay_kept", "Actions._queue_drop", "Actions._his_phone", "Actions._at_hand", "Actions.air", "Actions.answer_connectors", "Actions.continue_local", "Actions._forget_unplayed", "Actions.check_clear", "Actions._queue_command", "Actions.on_hand", "Actions.announce_dev", "Actions.outside", "Actions.check_archive", "Actions.withdraw", "Actions.aside", "Actions.follow", "Actions.settle_unsure", "Actions.on_sing", "Actions.prefetch", "Actions.play", "Actions.think_json", "Actions.show_decision", "Actions.location", "Actions.find_weather", "Actions.agent_asks", "Actions.watch_dev", "Actions._set_asked", "Actions._queue_episode", "Actions.stop_music", "Actions.on_lesson", "Actions._tell_dev", "Actions.on_support", "Actions._fetch_early", "Actions._invalidate", "Actions.deliver", "Actions.decline", "Actions.waiting_change", "Actions.find_schedule", "Actions._all_found", "Actions.keep_time", "Actions.run_due", "Actions.update_question", "Actions._queue_end", "Actions.find_out", "_sync_state_file", "Actions._unbook", "Actions._fill", "Actions._tell_owed", "Actions.no_update", "Actions.check_song", "Actions._which_album", "Actions._start_dev", "Actions.find_tabs", "Actions._apply_dev", "Actions.check_allow", "Actions.alone", "Actions.phone", "Actions._stage_ahead", "Actions._making_podcast", "Actions.place", "Actions._found", "Actions.send", "Actions._recordings", "Actions.carry_out", "Actions.check", "Actions.check_navigate", "Actions._take_the_floor", "Actions._owe", "Actions.in_line", "Actions._run_booked", "Actions._ask_join", "Actions.silence", "Actions.look_over", "Actions.think", "save_state", "Actions.spawn", "Actions.announce", "Actions._let_go", "Actions.curate", "Actions.speak_to", "Actions.sound", "Actions.put", "Actions.lay_news", "Actions._handle", "install", "Actions.unfit_question", "Actions._new_dev", "Actions.show", "Actions.on_user_text", "Actions.song_due", "Actions._unfit", "Actions.polish", "Actions.sky", "Actions._tell_change", "Actions.on_control", "Actions._join_dev", "Actions.begin", "Actions._save_queue_episode", "Actions._hand_in", "Actions.restage", "Actions._prepare", "Actions._ask", "Actions.decide_waiting", "Actions.go_on", "Actions._settled", "Actions.refresh_changes", "Actions._show_work", "Actions.clear_stage"]
+
+["backend/agent_acts.py"]
+from = "884ebe6f"
+functions = ["_phone_step", "_inside", "_own", "_named"]
+
+["backend/agent_jobs.py"]
+from = "146caf26"
+functions = ["Job.folder", "Job.memory", "Job.acts_dir", "outcomes", "Job.read", "Job.unit", "Job.waiting"]
+
+["backend/answer.py"]
+from = "146caf26"
+functions = ["tell_about", "Voice.__init__", "Voice.done", "Answer._done", "Answer._finish", "told_about", "Answer._object_ends", "Voice._get_ready", "written", "Voice._more", "Question.unread", "Voice._speak", "Answer._tell", "Answer._take", "Answer._checked", "Answer._open", "Answer._teach", "Answer._asked_aloud", "Voice._cut", "Answer._draws", "Answer._run", "Turn.draw", "ObjectReader.__init__", "Answer._as_long_as_needed", "Answer._served", "Answer._look_up", "Answer._wait_word", "said_by", "Answer._words", "Answer.run", "Answer._complete", "Answer._act", "Answer._read", "Answer._run_calls", "Answer._play", "Answer.__init__", "Answer._find", "Answer._begin", "Voice.hush", "_raon_stream"]
+
+["backend/context_monitor.py"]
+from = "146caf26"
+functions = ["ContextMonitor.start", "ContextMonitor.stop", "ContextMonitor._run"]
+
+["backend/dev_delivery.py"]
+from = "146caf26"
+functions = ["main", "Publications.__init__"]
+
+["backend/dev_loop.py"]
+from = "146caf26"
+functions = ["DevLoop.speech", "DevTask.unsure"]
+
+["backend/handover.py"]
+from = "146caf26"
+functions = ["Handed.enter", "is_over", "Handed.gone", "withdrawn", "current", "sentence_over", "Handed.goes_on"]
+
+["backend/haru_realtime.py"]
+from = "146caf26"
+functions = ["HaruSession._read", "pcm16_to_f32", "wav_bytes_to_f32", "HaruSession.open", "HaruSession.close", "FrameAssembler.pending", "HaruSession.step", "FrameAssembler.push", "HaruError.__init__", "FrameAssembler.__init__"]
+
+["backend/job_queue.py"]
+from = "146caf26"
+functions = ["JobQueue.inspect", "JobQueue.submit", "JobQueue._heard", "JobQueue._send_orders", "JobQueue.approve", "JobQueue._tick", "JobQueue.cancel", "JobQueue._send", "JobQueue._start", "JobQueue._submit", "JobQueue._expire", "JobQueue.stop", "JobQueue._install", "JobQueue.forget", "JobQueue.__init__", "JobQueue._set_open", "JobQueue._send_stops", "JobQueue._stream", "JobQueue.decline", "JobQueue._entry", "JobQueue._act", "JobQueue._inspect", "JobQueue.send_stops", "JobQueue._post", "JobQueue.resolve", "JobQueue.run", "JobQueue._tell", "JobQueue._handshake", "JobQueue._ack", "JobQueue._flush_marks", "JobQueue.told", "JobQueue.look_again"]
+
+["backend/music.py"]
+from = "146caf26"
+functions = ["Version.bare", "Version.timed", "Version.own", "SignInRequired.__init__", "Version.sounds", "_help", "Lyrics.__init__", "Version.shingles"]
+
+["backend/navigation.py"]
+from = "146caf26"
+functions = ["Navigator.set_mode", "Navigator._say", "Navigator.stage_is_back", "Navigator.start", "Navigator.__init__", "Navigator._speak", "Navigator._draw", "Navigator._reroute", "Navigator._as_chosen", "Navigator.position", "Route.__post_init__", "Navigator._follow"]
+
+["backend/rex_observer.py"]
+from = "146caf26"
+functions = ["RexObserver.stop", "RexObserver.run_forever"]
+
+["backend/side_talk.py"]
+from = "146caf26"
+functions = ["SideTalk._tell", "ask_ear", "SideTalk.now", "ask_singing", "SideTalk.reads", "SideTalk._ask", "SideTalk._once_over", "SideTalk.__init__", "SideTalk.lets_in", "SideTalk.sings"]
+
+["backend/spared.py"]
+from = "146caf26"
+functions = ["spared"]
+
+["backend/speech.py"]
+from = "146caf26"
+functions = ["Speech.stop", "Monologue.open", "Speech._pass", "to_whom", "gather", "opening_card", "Speech._sound", "brief", "Speech.run", "Speech._write", "Speech._level", "Speech._show", "Audience.of", "Speech._play", "Guests.stay", "opening_script", "voice", "Speech._ready", "Speech._tell", "Speech._next", "Guests.for_mind", "_sources", "Guests.heard", "Speech.drop", "write", "Speech._so_far", "Monologue._run", "Speech._go_on", "pick_jokes", "Monologue.__init__", "Speech.ready", "Monologue.close", "Speech.hears", "Monologue.greets", "Speech._begin", "skill", "Speech.__init__", "Guests.here", "invented", "Speech._open", "Speech.to", "loudness", "Monologue.take", "Monologue._keep", "Speech.perform"]
+
+["backend/stage/cast.py"]
+from = "146caf26"
+functions = ["Cast.__init__", "Receiver.drop_pictures", "Sender.__init__", "under_way", "link", "Cast.watch_side", "Cast._ask", "Cast._dismiss", "main", "cast", "Cast.send_side", "Sender.send", "Receiver.__init__", "Cast._switch", "Receiver.run", "server", "Cast.wanted", "_nobody", "Cast._tell_wanted", "Cast.active"]
+
+["backend/stage/cues.py"]
+from = "146caf26"
+functions = ["clean"]
+
+["backend/stage/director.py"]
+from = "146caf26"
+functions = ["store", "Session._question_expires", "song_model", "Session.send", "Session.watch", "_chosen", "Session.record", "Session.tell_page_who_looks", "Session.leave", "Session.clear", "Session._pass_on", "Session.spawn", "Session.rest", "Session.settle", "session", "Session.world", "Session.arrive", "Session.__init__", "screen_model", "Session.receiving", "cards_model", "Session._catch_up", "Session.tell", "present", "Session.refresh_sky", "Session._sky", "Session._tell_watchers", "Session.show_watchers"]
+
+["backend/stage/editions.py"]
+from = "146caf26"
+functions = ["_plain", "_role_blockers", "_roster_blockers"]
+
+["backend/stage/eyes.py"]
+from = "146caf26"
+functions = ["Tracks.__init__", "link"]
+
+["backend/stage/foresight.py"]
+from = "146caf26"
+functions = ["_place", "_weather", "same", "Store.__init__", "Prepared.data", "Store.save", "_history", "match", "live", "_get", "moment", "foresee", "ambient", "Store.keep", "develop", "Store.answering", "_days", "forecast", "imagine", "Store.draw"]
+
+["backend/stage/lesson.py"]
+from = "146caf26"
+functions = ["Lecture.begin", "prepare", "Lecture._stage", "Lecture._words", "Script._check_ask", "_read", "Script._check_label", "Lecture._takes_screen", "_say", "Lecture._tell", "Lecture.saying", "Lecture.prepare", "Lecture._ready", "Lecture._put", "Lecture.answered", "_ask"]
+
+["backend/stage/lesson_prompts.py"]
+from = "146caf26"
+functions = ["read_prompt", "mend_prompt", "writer", "write_prompt", "sources"]
+
+["backend/stage/lookup.py"]
+from = "146caf26"
+functions = ["chart", "fetch_photo", "money_and_sums", "quote", "place_name", "look_up_stream", "three", "nearby", "route", "_spot", "product_photos", "_look", "amounts_in", "_korean_sky", "fetch_weather", "_listed", "_sky", "web", "_world_sky", "rex_sessions", "_kakao", "photos", "look_up", "find_place", "_warm", "_months", "in_three", "_jobs", "_in_time", "youtube", "_besides"]
+
+["backend/stage/maps.py"]
+from = "146caf26"
+functions = ["_mark"]
+
+["backend/stage/painter.py"]
+from = "146caf26"
+functions = ["lift"]
+
+["backend/stage/streams.py"]
+from = "146caf26"
+functions = ["Answer._refine", "Stream.subscribe", "fonts", "Answer._more", "Answer._settle", "Answer._hand", "Answer.run", "system_text", "Stream.__init__", "Answer._read", "Answer._great_parts", "Answer._set", "Answer._know", "Answer._draw", "Answer._revise", "Answer.__init__", "Answer._child", "Answer._plan", "Stream.run", "Answer._open"]
+
+["backend/stage/surfaces.py"]
+from = "146caf26"
+functions = ["_join", "seamless"]
+
+["backend/stage_link.py"]
+from = "146caf26"
+functions = ["StageLink.start", "StageLink.wish", "StageLink.teach", "StageLink.close", "StageLink._read", "StageLink._write", "StageLink.__init__", "StageLink.speech", "StageLink.dance", "StageLink._run", "StageLink.show", "StageLink.looked_up"]
+
+["backend/support.py"]
+from = "146caf26"
+functions = ["Support.busy", "Support._watch", "Support._wind_up", "Support._understand", "Support.show", "Support.place", "Support.heard", "Support.close", "Support._told_to", "Support._guessed", "Support._queue", "Support.sum_up", "Support._look", "Support._begin", "Support._pick_up", "Support._likely", "Support.tell_stage", "Support.__init__", "Support.listen", "Support._keep", "Support._spawn", "Support.touched", "Support.switch", "Support.sum_day", "Support._placed", "Support.sounds", "Support._write", "Support._finish", "Support.flush", "Support._feel", "Support._minutes", "Support._show_notes", "Support._forget_talk", "Support._new_record", "Support._guarded", "Support.tell", "Support._report", "Support._read", "Support._anew", "Support._sum", "Support._announced"]
+
+["backend/teaching.py"]
+from = "146caf26"
+functions = ["Teaching.hears", "Teaching._warm", "Teaching.prepare", "Teaching._calm", "Teaching.run", "Teaching.__init__", "Teaching._stopped", "Teaching._cut", "Teaching._say", "Teaching.expected", "Teaching.play", "Teaching.begin", "Teaching._board", "Teaching._question"]
+
+["backend/voice_gateway.py"]
+from = "146caf26"
+functions = ["Gateway.serve", "PhoneSession._stopped", "PhoneSession.window", "make_deps", "PhoneSession.began", "PhoneSession.velody_spoke_around", "PhoneSession.let_boss_finish", "PhoneSession.hearing", "PhoneSession._close_haru_locked", "PhoneSession.goes_silent", "PhoneSession._new_vad", "PhoneSession.report", "PhoneSession.pump", "PhoneSession._speak_locked", "PhoneSession.send_json", "PhoneSession.early_check", "PhoneSession.hold_if_checked", "PhoneSession.comes_and_goes_with_her", "PhoneSession.close_haru", "PhoneSession.play_waiting", "PhoneSession.exchange_over", "PhoneSession.on_answer", "PhoneSession.flush_assistant_turn", "PhoneSession.ack", "PhoneSession.play_haru", "Gateway.operator", "PhoneSession.was_noise", "Gateway.handler", "PhoneSession.question_waits", "PhoneSession.utterance_began", "PhoneSession.open_haru", "PhoneSession.steer", "PhoneSession.on_user_text", "PhoneSession.words_on_their_way", "PhoneSession.set_state", "PhoneSession.closing", "PhoneSession.piece_ends", "PhoneSession.haru_speaks", "PhoneSession.answers_at_once", "PhoneSession.take", "PhoneSession.guarded", "HearingGate.__init__", "PhoneSession.busy", "PhoneSession.send_audio", "PhoneSession.hold_haru", "PhoneSession.release_haru", "PhoneSession.play_clip", "PhoneSession.only_listens", "PhoneSession.take_back", "PhoneSession.piece_begins", "PhoneSession.on_audio", "PhoneSession._spawn", "PhoneSession.quiet", "PhoneSession.play_frame", "PhoneSession.follow", "PhoneSession._sound_ended", "PhoneSession._to_stage", "PhoneSession.sentence_ends", "PhoneSession.keep_said", "Gateway.__init__", "PhoneSession.unheard", "PhoneSession.fall_silent", "PhoneSession.__init__", "PhoneSession.early_watchdog", "PhoneSession.speak", "PhoneSession.let_haru_finish", "PhoneSession.unsettled", "PhoneSession.withhold_haru", "PhoneSession.haru_answers", "PhoneSession.show_said", "PhoneSession.addressed", "PhoneSession.tell_stopped", "PhoneSession.ask", "PhoneSession.address", "main", "PhoneSession.distill", "PhoneSession.resume_session", "PhoneSession.transcript_text", "PhoneSession.close_speech", "PhoneSession.heard_from_haru", "PhoneSession.as_wav", "PhoneSession.boss_context", "PhoneSession.out_of_patience", "PhoneSession._question_expires", "PhoneSession.advance", "load_token", "PhoneSession.set_mode", "PhoneSession.mute_under_question", "PhoneSession.watch_remute", "no_code", "PhoneSession.on_control", "PhoneSession._sound", "PhoneSession.show_polished", "PhoneSession.drain_frames", "PhoneSession.boss_goes_on", "Gateway.process_request", "PhoneSession.track_speech", "PhoneSession.unsteer", "PhoneSession.next_answer", "PhoneSession.rest", "PhoneSession.may_speak", "PhoneSession.still_thinks", "PhoneSession.end_late_answer", "PhoneSession.words_begin", "PhoneSession.hand_over", "PhoneSession.music_reported", "PhoneSession.speaks_to_her", "PhoneSession.approved_aloud", "PhoneSession.music_requested", "PhoneSession.ticker", "PhoneSession.open_sentence", "PhoneSession.lyrics_now", "PhoneSession.act", "PhoneSession.unshow_said", "PhoneSession.stop_clip", "PhoneSession.run", "PhoneSession.mute", "PhoneSession.steered", "PhoneSession.end_question", "PhoneSession.recognise", "PhoneSession.video_reported", "PhoneSession.work_ends", "PhoneSession.music_playing", "PhoneSession.has_guests", "PhoneSession.silent", "PhoneSession.enqueue_segment"]
