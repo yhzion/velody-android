@@ -23,6 +23,7 @@ use std::{
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use url::Url;
+use velody_logic::agent_reach;
 
 const REDIRECT_CODES: [u16; 5] = [301, 302, 303, 307, 308];
 const MAX_HEAD: usize = 64 * 1024;
@@ -281,8 +282,13 @@ async fn once(req: &RequestData, guard: Guard, proxy: bool, budget: Budget) -> R
     let guard = if guard == Guard::Off && req.headers.loopback_credential() { Guard::Loopback } else { guard };
     let connected = connect::open(&clean, guard, proxy, budget).await?;
     let direct;
+    // `agent_reach._get` speaks http.client itself: it quotes the path again and does not say that it will close.
+    let agent = guard == Guard::Agent;
     let path = if connected.forward {
         clean.as_str()
+    } else if agent {
+        direct = Some(agent_reach::target(clean.path(), clean.query()));
+        direct.as_deref().unwrap_or_default()
     } else {
         direct = clean.query().map(|query| format!("{}?{query}", clean.path()));
         direct.as_deref().unwrap_or_else(|| clean.path())
@@ -300,8 +306,13 @@ async fn once(req: &RequestData, guard: Guard, proxy: bool, budget: Budget) -> R
         field.set_sensitive(true);
         request = request.header("Proxy-Authorization", field);
     }
-    for (key, value) in [("Host", connect::authority(&clean)), ("Accept-Encoding", "identity".into()), ("Connection", "close".into())] {
-        if !req.headers.has(key) {
+    // It speaks to an https server through `HTTPConnection`, which knows no port as usual but 80.
+    let host = match clean.port_or_known_default() {
+        Some(port) if agent && port != 80 => format!("{}:{port}", clean.host_str().unwrap_or_default()),
+        _ => connect::authority(&clean),
+    };
+    for (key, value) in [("Host", host), ("Accept-Encoding", "identity".into()), ("Connection", "close".into())] {
+        if !req.headers.has(key) && !(agent && key == "Connection") {
             request = request.header(key, value);
         }
     }
@@ -352,7 +363,9 @@ pub(super) async fn exchange_with_budget(
         if redirects == Redirects::None || !REDIRECT_CODES.contains(&reply.status) || location.is_empty() {
             return Ok((req.url.clone(), reply));
         }
-        let next = req.url.join(&location).map_err(|_why| scheme_error(guard))?;
+        // urllib puts `%XX` for what is not plain in a Location, byte by byte as it came.
+        let joined = if agent { req.url.join(&location) } else { req.url.join(&plain_bytes(&location)) };
+        let next = joined.map_err(|_why| scheme_error(guard))?;
         if redirects == Redirects::HttpsOnly && next.scheme() != "https" {
             return Err(OutError::Forbidden("led away from https".into()));
         }
@@ -410,6 +423,19 @@ pub(super) async fn exchange_with_budget(
         }
         req.url = next;
     }
+}
+
+/// `quote(value, encoding="iso-8859-1", safe=string.punctuation)` of a header's value.
+fn plain_bytes(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for letter in value.chars() {
+        if letter.is_ascii_graphic() {
+            out.push(letter);
+        } else {
+            out.push_str(&format!("%{:02X}", u32::from(letter)));
+        }
+    }
+    out
 }
 
 pub(super) fn retry_after(value: &str) -> Option<f64> {

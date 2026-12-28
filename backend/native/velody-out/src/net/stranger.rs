@@ -2,7 +2,7 @@ use super::{
     Headers, Method, OutError, Redirects, SecretString,
     connect::Guard,
     http::json_body,
-    reader::{Budget, io_error},
+    reader::{Budget, deadline, duration, io_error},
     wire::{self, Reply, RequestData},
 };
 use flate2::{Decompress, FlushDecompress};
@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use tokio::{
     fs::File,
     io::{AsyncWrite, AsyncWriteExt},
+    time::Instant,
 };
 
 const FILE_LIMIT: usize = 200 * 1024 * 1024;
@@ -96,9 +97,11 @@ pub async fn stranger(mut req: StrangerReq) -> Result<StrangerResp, OutError> {
                     default_header(&mut req.headers, "Content-Type", "application/json");
                 }
             }
-            (if stranger { Guard::Peer } else { Guard::Off }, !stranger, Budget::new(req.timeout_s, Some(req.timeout_s))?)
+            // Its whole time is looked at between two parts of the body, not inside the waiting for one.
+            (if stranger { Guard::Peer } else { Guard::Off }, !stranger, Budget::new(req.timeout_s, None)?)
         }
     };
+    let ends = deadline(duration(req.timeout_s)?)?;
     let url = wire::address(&req.url, guard)?;
     let original = url.clone();
     let mut call = RequestData {
@@ -135,7 +138,20 @@ pub async fn stranger(mut req: StrangerReq) -> Result<StrangerResp, OutError> {
         return Ok(StrangerResp { url, kind, body: None, file_bytes: Some(count) });
     }
     let lookup = matches!(req.mode, StrangerMode::Lookup { .. });
-    let mut data = reply.collect(Some(req.limit), is_agent || lookup, is_agent || lookup).await?;
+    let mut data = if lookup {
+        let mut data = Vec::new();
+        while data.len() < req.limit
+            && let Some(part) = reply.read(req.limit.saturating_sub(data.len()).min(64 * 1024), true).await?
+        {
+            data.extend_from_slice(&part);
+            if Instant::now() > ends {
+                return Err(OutError::Timeout("too slow".into()));
+            }
+        }
+        data
+    } else {
+        reply.collect(Some(req.limit), is_agent, is_agent).await?
+    };
     if lookup && reply.first("content-encoding") == Some("gzip") {
         data = gzip_prefix(&data, req.limit)?;
     }

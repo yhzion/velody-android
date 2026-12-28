@@ -209,7 +209,7 @@ pub(super) fn strict_utf8(bytes: &[u8]) -> Result<&str, OutError> {
     std::str::from_utf8(bytes).map_err(|_why| OutError::Decode("invalid UTF-8".into()))
 }
 
-pub(super) fn utf8_ignore(mut bytes: &[u8]) -> String {
+pub(crate) fn utf8_ignore(mut bytes: &[u8]) -> String {
     let mut text = String::new();
     loop {
         match std::str::from_utf8(bytes) {

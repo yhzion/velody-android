@@ -4,6 +4,7 @@
 //! `velody-world-door SLICE`
 
 mod places;
+mod web;
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -21,6 +22,7 @@ struct Done {
 async fn case(slice: &str, case: &Value) -> io::Result<Done> {
     let calls = case.get("calls").and_then(Value::as_array).ok_or_else(|| io::Error::other("a case without calls"))?;
     let places = velody_out::places::Places::default();
+    let state = web::State::default();
     let mut done = Done { results: Vec::new(), took: Vec::new() };
     for call in calls {
         let name = call.get("call").and_then(Value::as_str).unwrap_or("");
@@ -28,11 +30,13 @@ async fn case(slice: &str, case: &Value) -> io::Result<Done> {
         let began = Instant::now();
         let result = match slice {
             "places" => places::call(&places, name, args).await,
+            "web" => web::call(&state, name, args).await,
             _ => json!({"not_asked": format!("no slice {slice}")}),
         };
         done.results.push(result);
         done.took.push((began.elapsed().as_secs_f64() * 100.0).round() / 100.0);
         places.settle().await; // what goes on after the answer is part of what was done
+        state.settle().await; // what goes on after the answer is part of what was done
     }
     Ok(done)
 }

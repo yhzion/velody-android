@@ -115,3 +115,12 @@
 {"call":"lookup._passages","args":[{"$str":"ababababababababababababa\n\nababababababababababababa\n\naaaaabbbbb"},{"$str":"abab"},{"$int":50}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"ababababababababababababa\nababababababababababababa"}}
 {"call":"lookup._count","args":[{"$str":"1억 1천 9000"},{"$str":"KRW"},{"$dict":[]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":null,"after":{"2":[[1.0,[]],[9000.0,[]],[100010000.0,["KRW"]]]}}}
 {"call":"lookup._passages","args":[{"$str":"banana fruit\n\ncherry plum\n\nlemon"},{"$str":"apple"},{"$int":30}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"banana fruit\ncherry plum\nlemon"}}
+{"call":"lookup._site","args":[{"$str":"https://www.news.example/a;p?q#f"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"news.example"}}
+{"call":"lookup._site","args":[{"$str":"http://m.blog.example:8080/x"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"blog.example:8080"}}
+{"call":"lookup._site","args":[{"$str":"HTTPS://WWW.Upper.example"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"WWW.Upper.example"}}
+{"call":"lookup._site","args":[{"$str":"//mm.example/x"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"mm.example"}}
+{"call":"lookup._site","args":[{"$str":"no-address"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"lookup._site","args":[{"$str":"https://user@www.example/"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"user@www.example"}}
+{"call":"lookup._site","args":[{"$str":"https://한글.example/길"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"한글.example"}}
+{"call":"lookup._site","args":[{"$str":"https://[::1]:80/"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"[::1]:80"}}
+{"call":"lookup._site","args":[{"$str":"https://[half/"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"ValueError"}}

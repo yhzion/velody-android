@@ -1,6 +1,9 @@
 //! What a job may look at outside its box, from `backend/agent_reach.py`: what may be read, how a name that somebody else has given stands
 //! in a sentence, and which pages may be opened.
 
+mod web;
+pub use web::{Found, charset, file_name, naver, naver_address, opened, search_body, searched, target, urljoin};
+
 use crate::py::{
     raised::{Raised, Result, re},
     text, url, value,

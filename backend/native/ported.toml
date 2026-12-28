@@ -70,7 +70,8 @@ functions = ["bare", "_letters", "_voices", "_mean", "Ground.__init__", "Ground.
 [lookup]
 from = "b37d3f1"
 file = "backend/stage/lookup.py"
-functions = ["_adds_up", "_age", "_ahead", "_amounts", "_coin", "_count", "_credit", "_discreet", "_figures", "_full", "_gist", "_grounded", "_kakao_grid", "_km", "_kst", "_number", "_pages", "_passages", "_plain", "_plan", "_rate", "_said", "_shaped", "_speaks_of", "_still_meant", "_videos_in", "_year_named", "calculate", "lunar", "made_of", "named", "solid", "sources", "whereabouts"]
+functions = ["_adds_up", "_age", "_ahead", "_amounts", "_coin", "_count", "_credit", "_discreet", "_figures", "_full", "_gist", "_grounded", "_kakao_grid", "_km", "_kst", "_number", "_pages", "_passages", "_plain", "_plan", "_rate", "_said", "_shaped", "_site", "_speaks_of", "_still_meant", "_videos_in", "_year_named", "calculate", "lunar", "made_of", "named", "solid", "sources", "whereabouts"]
+outside = ["remembered", "_Stranger.connect", "_Strangers.http_open", "_Strangers.https_open", "_fetch", "_json", "_query", "_article", "wikipedia", "_search", "_naver", "_read", "news"]
 
 [editions]
 from = "b37d3f1"
@@ -246,6 +247,7 @@ functions = ["search", "span", "_day", "_midnight", "_number"]
 from = "6f30b2c"
 file = "backend/agent_reach.py"
 functions = ["line", "as_his", "in_home", "seen", "_number_in", "_plain", "mac_path", "_word", "Web._key", "Web._known", "Web.check", "Web.little", "Web._name"]
+outside = ["_public", "_get", "Web.__init__", "Web.search", "Web.open"]
 
 [company_read]
 from = "6f30b2c"

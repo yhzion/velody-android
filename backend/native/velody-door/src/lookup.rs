@@ -244,6 +244,7 @@ pub(crate) fn call_line(name: &str, line: &Value) -> Asked {
             clock()?,
         )),
         "_videos_in" => got(l::videos_in(arg(0, "node")?).into_iter().cloned().map(restore).collect::<Vec<_>>()),
+        "_site" => answer(l::site(&s(0, "url")?)),
         "_credit" => answer(l::credit(&s(0, "by")?, &s(1, "terms")?, &s(2, "source")?)),
         "_gist" => got(restore(l::gist(arg(0, "value")?, i(1, "room", Some(240))?))),
         "_shaped" => got(restore(Value::Object(l::shaped(object(0, "plan")?)))),
