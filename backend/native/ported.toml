@@ -385,3 +385,23 @@ from = "bd18a12"
 file = "backend/company.py"
 functions = []
 outside = ["way", "look", "reads", "consents", "quick", "_by", "events", "mails", "mail"]
+
+[skeleton]
+from = "6f30b2c"
+file = "backend/stage/skeleton.py"
+functions = ["_filled", "_fingers", "_sides", "between", "body", "frame", "joined", "keypoints", "matrices", "pieces", "places", "soft", "turned", "unit", "vectors"]
+
+[motion]
+from = "6f30b2c"
+file = "backend/stage/motion.py"
+functions = ["_arm", "_facing", "_hits", "_joints", "_louder", "bends", "cut", "fingers", "her", "moments", "pack", "pack_bends", "pack_fingers", "poses", "rotations", "smooth", "unit", "unpack", "whole"]
+
+[dance_sync]
+from = "6f30b2c"
+file = "backend/stage/dance_sync.py"
+functions = ["_halved", "_judged", "_motion", "_music", "_places", "_seen", "_smooth", "bands", "between", "learn", "print_of", "refined"]
+
+[dance_review]
+from = "b37d3f1"
+file = "backend/stage/dance_review.py"
+functions = ["compare", "_score", "_section", "_cuts", "_get", "_table", "_array", "_is_frame", "_angle", "_turn", "_runs", "_match", "_changes", "_Report.__init__", "_Report.at", "_Report.limits", "_Report.slack", "_Report.issue", "_Report.unusable", "_Report.measure", "_Report.times", "_Report.finish", "_soles", "_actor", "_check_cast", "_drift", "_together", "_feet", "_directions", "_gesture", "_dancer", "_pair", "_dance", "_pictures", "_movement", "_camera"]

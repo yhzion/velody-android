@@ -19,7 +19,7 @@ fn answer<T: Serialize>(result: l::Result<T>) -> Asked {
 fn failure(e: Error) -> Asked {
     if matches!(e, Error::Zone) { Ok(Answer::Says(e.name(), "No time zone found".to_owned())) } else { Ok(Answer::Raises(e.name())) }
 }
-fn numeric(n: f64) -> Value {
+pub(crate) fn numeric(n: f64) -> Value {
     serde_json::Number::from_f64(n).map_or_else(|| json!({"$float": num::float_str(n)}), Value::Number)
 }
 fn amounts(v: &Value) -> Result<Amounts, NotAsked> {

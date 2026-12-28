@@ -18,6 +18,8 @@ mod agent_jobs;
 mod agent_reach;
 mod answer;
 mod args;
+#[allow(dead_code, reason = "the arrays of a case, shared with the parts of the other modules of numbers")]
+mod arrays;
 mod atmosphere;
 mod booked;
 mod calendars;
@@ -31,6 +33,8 @@ mod consent;
 mod context_monitor;
 mod coordinator;
 mod cues;
+mod dance_review;
+mod dance_sync;
 mod dev_delivery;
 mod dev_loop;
 mod dev_review;
@@ -54,6 +58,7 @@ mod memory;
 mod microsoft;
 mod model_choice;
 mod model_scout;
+mod motion;
 mod music;
 mod navigation;
 mod paper;
@@ -76,6 +81,7 @@ mod roles;
 mod scripture;
 mod side_talk;
 mod sing_along;
+mod skeleton;
 mod song_concept;
 mod song_library;
 mod song_space;
@@ -140,10 +146,14 @@ fn answer(case: &Value) -> Answer {
         Some(("cast", name)) => asked(cast::call(name, case)),
         Some(("agent_acts", name)) => asked(agent_acts::call(name, &Args::from_line(case))),
         Some(("agent_box", name)) => asked(agent_box::call(name, &Args::from_line(case))),
+        Some(("dance_sync", name)) => asked(dance_sync::call(name, &Args::from_line(case))),
         Some(("eyes", name)) => asked(eyes::call(name, &Args::from_line(case))),
+        Some(("motion", name)) => asked(motion::call(name, &Args::from_line(case))),
+        Some(("skeleton", name)) => asked(skeleton::call(name, &Args::from_line(case))),
         Some(("consent", name)) => consent::call(name, &Args::from_line(case)),
         Some(("dev_loop", name)) => asked(dev_loop::call(name, &Args::from_line(case))),
         Some(("cues", name)) => asked(cues::call(name, &Args::from_line(case))),
+        Some(("dance_review", name)) => asked(dance_review::call(name, &Args::tagged(case))),
         Some(("director", name)) => asked(director::call(name, &Args::from_line(case))),
         Some(("editions", name)) => asked(editions::call_line(name, case)),
         Some(("figures", name)) => figures::call(name, &Args::tagged(case)),
