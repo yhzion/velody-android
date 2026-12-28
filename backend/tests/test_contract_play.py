@@ -1,7 +1,8 @@
 """Every conversation of backend/contracts/play against the Python gateway, stage and bridge, and against the queue
 program built from this tree, each on a free port with a home of its own. Conversations share a server and are played
 side by side, but for those marked ``alone``; every conversation of the queue has a server of its own, for the queue
-file is its state. Where the queue is not built, its conversations are skipped by name. Run with
+file is its state. Where the queue is not built, its conversations are skipped by name. The Rust gateway, once built,
+plays those it can. Run with
 ``--serve HIS_HOME SCRIPT`` this file starts one server that can call nobody, start no program and open nothing of his."""
 import hashlib
 import json
@@ -10,6 +11,7 @@ import pwd
 import runpy
 import secrets
 import shutil
+import signal
 import site
 import socket
 import subprocess
@@ -21,12 +23,18 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from websockets.exceptions import ConnectionClosed
+from websockets.sync.client import connect
+
 BACKEND = Path(__file__).resolve().parents[1]
 PLAY = BACKEND / "contracts" / "play"
 SCRIPTS = {"gateway": "voice_gateway.py", "stage": "stage/director.py"}  # the bridge is the Rust program, started as its unit starts it
 BRIDGE = ["/bin/bash", str(BACKEND.parent / "tools" / "native" / "run.sh"), "velody-bridge"]
+# the gateway being ported, as tools/native/build.sh leaves it; it is installed nowhere, and plays what it can so far
+GATEWAY_BIN = BACKEND / "native" / "target" / "release" / "velody-gateway"
+NATIVE_GATEWAY_PLAYS = ("junk", "ping", "refused")
 # what each says in its log once it listens: a port that answers may be another process's
-LISTENS = {"gateway": "velody gateway on ", "stage": "stage on :", "bridge": "velody bridge listening on "}
+LISTENS = {"gateway": "velody gateway on ", "native-gateway": "velody gateway on ", "stage": "stage on :", "bridge": "velody bridge listening on "}
 THIS_MACHINE = (None, "", "0.0.0.0", "::", "127.0.0.1", "::1", "localhost")
 ENDS_WITH_STDIN = "PLAY_ENDS_WITH_STDIN"
 SWEEP = """import os, shutil, sys, time
@@ -95,7 +103,10 @@ class Server:
             env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONUSERBASE": site.getuserbase(), "PYTHONDONTWRITEBYTECODE": "1",
                    "CUE_DATA": str(self.home / "stage"), "CUE_PORT": str(self.port), "VELODY_GATEWAY_PORT": str(self.port),
                    "VELODY_STAGE_WS": "ws://127.0.0.1:9/control", "VELODY_HOST": "127.0.0.1", "VELODY_PORT": str(self.port), ENDS_WITH_STDIN: "1"}
-            command = BRIDGE if self.kind == "bridge" else [sys.executable, __file__, "--serve", str(Path.home()), SCRIPTS[self.kind]]
+            if self.kind == "native-gateway":
+                command = [str(GATEWAY_BIN)]  # like the bridge, no audit hook watches it
+            else:
+                command = BRIDGE if self.kind == "bridge" else [sys.executable, __file__, "--serve", str(Path.home()), SCRIPTS[self.kind]]
             if self.kind == "bridge":
                 # No audit hook watches a program: its rex is a stand-in before any other on the PATH, and its dependencies are a port nobody has.
                 (self.home / "bin").mkdir(exist_ok=True)
@@ -135,6 +146,7 @@ class Server:
 QUEUE_BIN = BACKEND / "queue" / "target" / "debug" / "velody-queue"
 STORE_DRIVE = BACKEND / "queue" / "target" / "debug" / "store-drive"
 NOT_BUILT = f"the queue is not built: {QUEUE_BIN.relative_to(BACKEND.parent)} (cargo build --locked --bins in backend/queue)"
+NO_GATEWAY = f"the native gateway is not built: {GATEWAY_BIN.relative_to(BACKEND.parent)} (tools/native/build.sh)"
 NO_SKIP = os.environ.get("CONTRACT_PLAY_NO_SKIP") == "1"  # ci.yml says it: there a skip is a failure
 PAYLOAD = b'{"made": "up"}\n'
 PAYLOAD_HASH = hashlib.sha256(PAYLOAD).hexdigest()
@@ -272,6 +284,50 @@ class QueueStreamCutTest(unittest.TestCase):
         stream.cut()
         watcher.join(5)
         self.assertEqual(["end"], seen)
+
+
+class NativeGatewayTest(unittest.TestCase):
+    def setUp(self) -> None:
+        if not GATEWAY_BIN.is_file():
+            if NO_SKIP:
+                self.fail(NO_GATEWAY)
+            self.skipTest(NO_GATEWAY)
+        self.folder = tempfile.mkdtemp(prefix="velody-play-")
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+        self.token = secrets.token_hex(16)
+
+    def started(self, kind: str) -> Server:
+        server = Server(kind, self.token, self.folder)
+        self.addCleanup(server.kill)
+        server.start()
+        return server
+
+    def test_plays_what_it_can(self) -> None:
+        server = self.started("native-gateway")
+        for name in NATIVE_GATEWAY_PLAYS:
+            with self.subTest(name):
+                done = subprocess.run([sys.executable, str(PLAY), f"127.0.0.1:{server.port}", "phone", str(PLAY / "conversations/phone" / f"{name}.json"),
+                                       "--token", self.token], capture_output=True, text=True, timeout=90)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_greets_a_phone_and_ends_as_the_python_one_does(self) -> None:
+        """The greeting is what the phone decides by: its version moves with each release. Neither handles SIGTERM: the process is ended
+        at once, and the phone's line is cut without a close frame."""
+        ends = {}
+        for kind in ("gateway", "native-gateway"):
+            server = self.started(kind)
+            with connect(f"ws://127.0.0.1:{server.port}/v1/voice?token={self.token}", proxy=None) as phone:
+                greeting = [{**json.loads(phone.recv(timeout=5)), "session": None} for _ in range(2)]
+                asked = time.monotonic()
+                server.process.send_signal(signal.SIGTERM)
+                code = server.process.wait(timeout=10)
+                took = time.monotonic() - asked
+                with self.assertRaises(ConnectionClosed) as cut:
+                    phone.recv(timeout=5)
+            ends[kind] = (greeting, code, cut.exception.rcvd, took)
+        python, native = ends["gateway"], ends["native-gateway"]
+        self.assertEqual(native[:3], python[:3])
+        self.assertLess(native[3], python[3] + 1.0)
 
 
 class ContractPlayTest(unittest.TestCase):

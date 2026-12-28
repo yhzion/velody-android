@@ -17,13 +17,24 @@ pub async fn accept<F: Future<Output = ()> + Send + 'static>(
     handle: impl Fn(TcpStream, SocketAddr) -> F,
     log: impl Fn(&io::Error),
 ) {
-    let mut logged: Option<Instant> = None;
     let mut open = JoinSet::new();
+    let take = |stream, peer| {
+        open.spawn(handle(stream, peer));
+        while let Some(done) = open.try_join_next() {
+            if let Err(died) = done {
+                log(&io::Error::other(died));
+            }
+        }
+    };
+    accept_each(listener, take, &log).await;
+}
+
+/// The same for a server whose connections are tasks of its own, as those of a loop thread: `take` starts one.
+pub async fn accept_each(listener: TcpListener, mut take: impl FnMut(TcpStream, SocketAddr), log: impl Fn(&io::Error)) {
+    let mut logged: Option<Instant> = None;
     loop {
         match listener.accept().await {
-            Ok((stream, peer)) => {
-                open.spawn(handle(stream, peer));
-            }
+            Ok((stream, peer)) => take(stream, peer),
             Err(error) => {
                 // A dead listener cannot recover; transient errors (including EMFILE) retry.
                 if matches!(error.raw_os_error(), Some(libc::EBADF | libc::EINVAL | libc::ENOTSOCK)) {
@@ -34,11 +45,6 @@ pub async fn accept<F: Future<Output = ()> + Send + 'static>(
                     logged = Some(Instant::now());
                 }
                 sleep(ACCEPT_RETRY).await;
-            }
-        }
-        while let Some(done) = open.try_join_next() {
-            if let Err(died) = done {
-                log(&io::Error::other(died));
             }
         }
     }

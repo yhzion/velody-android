@@ -213,10 +213,10 @@ pub enum Settling {
     Twice,
 }
 
-/// One request, from the moment it is handed over.
+/// One request, from the moment it is handed over. `S`: a thing said, which a server shares with the voice that says it.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Handed {
+pub struct Handed<S = Said> {
     /// As it was recognised.
     pub text: String,
     /// When he started to say it.
@@ -224,11 +224,11 @@ pub struct Handed {
     /// Music or a video played meanwhile.
     pub over_sound: bool,
     /// The request he goes on with, when she had begun to answer it.
-    pub follows: Option<Box<Handed>>,
+    pub follows: Option<Box<Handed<S>>>,
     /// `text` with the known corrections.
     pub words: String,
     /// What was spoken for it before the window had passed.
-    pub said: Vec<Said>,
+    pub said: Vec<S>,
     /// Taken back before everything asked for in it had been answered.
     pub undone: bool,
     /// It only stops another one, and this is what he is told.
@@ -241,10 +241,21 @@ pub struct Handed {
     pub whole: Whole,
 }
 
-impl Handed {
+/// The request that replaces one he went on with.
+#[derive(Debug)]
+pub struct GoesOn<S = Said> {
+    /// Without what it follows: the caller puts that in.
+    pub next: Handed<S>,
+    /// It follows the one it replaces, which she has begun to answer; else what that one followed.
+    pub follows_this: bool,
+    /// The tasks of the one it replaces are to be stopped.
+    pub stop: bool,
+}
+
+impl<S: Default> Handed<S> {
     /// All the requests it goes on from, the first first, and then this one.
-    fn chain(&self) -> Vec<&Handed> {
-        let mut chain: Vec<&Handed> = std::iter::successors(Some(self), |one| one.follows.as_deref()).collect();
+    fn chain(&self) -> Vec<&Handed<S>> {
+        let mut chain: Vec<&Handed<S>> = std::iter::successors(Some(self), |one| one.follows.as_deref()).collect();
         chain.reverse();
         chain
     }
@@ -254,7 +265,7 @@ impl Handed {
         self.chain().iter().map(|one| one.words.as_str()).collect::<Vec<_>>().join(" ")
     }
 
-    pub fn answers(&self) -> impl Iterator<Item = &Said> {
+    pub fn answers(&self) -> impl Iterator<Item = &S> {
         self.chain().into_iter().flat_map(|one| &one.said)
     }
 
@@ -264,7 +275,7 @@ impl Handed {
     }
 
     /// `words` is about to be heard for it. What answers half a sentence is not said any more once he has gone on.
-    pub fn speaks(&mut self, words: Said) -> Result<(), TakenBack> {
+    pub fn speaks(&mut self, words: S) -> Result<(), TakenBack> {
         self.may_work()?;
         if self.whole == Whole::Waiting {
             self.said.push(words);
@@ -296,13 +307,18 @@ impl Handed {
     }
 
     /// The sentence is `text` now, or, when she has begun to answer this request, he has said `text` as well. Takes this request
-    /// back and returns the one that replaces it, and whether tasks are to be stopped. It is as old as his first words, and what
-    /// played over them makes it unsure.
-    pub fn goes_on(mut self, text: String, over_sound: bool) -> (Handed, bool) {
+    /// back and returns the one that replaces it. It is as old as his first words, and what played over them makes it unsure.
+    pub fn goes_on(&mut self, text: String, over_sound: bool) -> GoesOn<S> {
         let stop = self.withdraw();
-        let (began, over_sound) = (self.began, self.over_sound || over_sound);
-        let (follows, seq) = if self.said.is_empty() { (self.follows.take(), self.seq) } else { (Some(Box::new(self)), None) };
-        (Handed { text, began, over_sound, follows, seq, ..Handed::default() }, stop)
+        let follows_this = !self.said.is_empty();
+        let next = Handed {
+            text,
+            began: self.began,
+            over_sound: self.over_sound || over_sound,
+            seq: if follows_this { None } else { self.seq },
+            ..Handed::default()
+        };
+        GoesOn { next, follows_this, stop }
     }
 }
 
@@ -441,13 +457,16 @@ mod tests {
     #[test]
     fn going_on_follows_only_an_answer_that_was_heard() {
         let said = |one: &str| Said { text: one.to_owned(), ..Said::default() };
-        let mut first = Handed { words: "하나".to_owned(), seq: Some(4), began: 1.0, ..Handed::default() };
-        let (again, stop) = first.goes_on("하나 둘".to_owned(), true);
-        assert!(stop && again.follows.is_none() && again.over_sound);
-        assert_eq!((again.seq, again.began), (Some(4), 1.0));
+        let mut first: Handed = Handed { words: "하나".to_owned(), seq: Some(4), began: 1.0, ..Handed::default() };
+        let again = first.goes_on("하나 둘".to_owned(), true);
+        assert!(again.stop && !again.follows_this && again.next.over_sound);
+        assert_eq!((again.next.seq, again.next.began), (Some(4), 1.0));
         first = Handed { words: "하나".to_owned(), seq: Some(4), ..Handed::default() };
         assert_eq!(first.speaks(said("첫째")), Ok(()));
-        let (mut next, _) = first.goes_on("둘".to_owned(), false);
+        let again = first.goes_on("둘".to_owned(), false);
+        assert!(again.follows_this);
+        let mut next = again.next;
+        next.follows = Some(Box::new(first));
         "둘".clone_into(&mut next.words);
         assert_eq!((next.seq, next.all_words().as_str(), next.answers().count()), (None, "하나 둘", 1));
         let mut settled = false;

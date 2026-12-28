@@ -1808,6 +1808,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "velody-gateway"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "getrandom 0.4.4",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "indexmap",
+ "rustix",
+ "serde_json",
+ "subtle",
+ "tokio",
+ "tracing",
+ "velody-logic",
+ "velody-out",
+ "velody-serve",
+]
+
+[[package]]
 name = "velody-logic"
 version = "0.1.0"
 dependencies = [
@@ -1923,17 +1944,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "velody-world-door"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "tokio",
- "velody-logic",
- "velody-out",
-]
-
-[[package]]
 name = "velody-store"
 version = "0.1.0"
 dependencies = [
@@ -1942,6 +1952,17 @@ dependencies = [
  "serde",
  "serde_json",
  "velody-logic",
+]
+
+[[package]]
+name = "velody-world-door"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+ "velody-logic",
+ "velody-out",
 ]
 
 [[package]]

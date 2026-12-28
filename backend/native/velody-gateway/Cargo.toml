@@ -1,0 +1,30 @@
+[package]
+name = "velody-gateway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The voice gateway: the phones' line on 0.0.0.0:8121 and what is done on what he says. The frame of the port."
+publish = false
+
+[dependencies]
+base64 = "=0.22.1"
+futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
+getrandom = "=0.4.4"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.13.1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "=0.1.22", default-features = false, features = ["tokio"] }
+indexmap = "=2.15.0"
+rustix = { version = "=1.1.7", default-features = false, features = ["std", "process"] }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip", "preserve_order"] }
+subtle = "=2.6.1"
+tokio = { version = "=1.55.0", default-features = false, features = ["net", "rt", "time"] }
+tracing = { version = "=0.1.45", default-features = false, features = ["std"] }
+velody-logic = { path = "../velody-logic", features = ["line"] }
+velody-out = { path = "../velody-out" }
+velody-serve = { path = "../velody-serve" }
+
+[dev-dependencies]
+tokio = { version = "=1.55.0", default-features = false, features = ["macros"] }
+
+[lints]
+workspace = true
