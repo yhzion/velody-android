@@ -88,7 +88,7 @@ fun stripMargins(left: Int, right: Int, width: Int, reach: Int): Pair<Int, Int> 
     else -> 0 to 0
 }
 
-private val clock = DateTimeFormatter.ofPattern("yyyy.MM.dd(E) HH:mm", Locale.KOREAN)
+private val clock = DateTimeFormatter.ofPattern("yyyy.MM.dd(E) HH:mm", Locale.ENGLISH)
 
 fun formatClock(now: LocalDateTime): String = clock.format(now)
 

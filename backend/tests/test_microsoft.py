@@ -224,6 +224,11 @@ class SignInTest(Signed):
         card = self.sign_in()
         self.assertEqual((card["status"], [one["title"] for one in card["reads"]], card["again"]), ("Partially active", ["calendar"], "Check approval"))
         self.assertIn("Admin approval pending for email", card["note"])
+        self.assertEqual(
+            card["share"].partition("\n\n")[0],
+            "제가 쓰는 비서 앱 '벨로디'가 제 회사 메일과 일정을 읽을 수 있게 승인해 주세요. 읽기 권한이고, 로그인한 사람 본인의 메일과 일정만 볼 수 있어요. "
+            "회사 관리자 계정으로 아래 링크를 열고 '수락'을 누르시면 돼요. 누른 뒤에 페이지를 열 수 없다고 나와도 승인은 끝난 거예요.",
+        )
         link = urlsplit(re.search(r"\S+adminconsent\S+", card["share"])[0])
         about = dict(parse_qsl(link.query))
         self.assertEqual((link.path, about["client_id"], about["redirect_uri"]), (f"/login/{TENANT}/v2.0/adminconsent", CLIENT, ms.REDIRECT))
@@ -234,6 +239,7 @@ class SignInTest(Signed):
         with quiet_microsoft():
             card = self.official(**self.there.signs_in(page, code=None, error="access_denied", error_description="AADSTS90095: SECRET"))
         self.assertEqual((card["status"], company.way("calendar")), ("Partially active", ms), "what works goes on")
+        self.assertEqual(card["trouble"], "")
         self.there.approved.add("Mail.Read")
         self.assertEqual(self.official()["status"], "Active")
         self.assertEqual(len([form for form in self.there.tokens if form["grant_type"] == "authorization_code"]), 1)
@@ -247,14 +253,25 @@ class SignInTest(Signed):
                 answer = self.there.signs_in(ms.begin("fold"), code=None, error=error, error_description=text)
                 card = self.official(**answer)
             self.assertEqual((card["status"], card["connect"], "adminconsent" in card["share"]), ("Approval required", "Connect", True), error)
+            self.assertEqual(card["trouble"], "", error)
             self.assertNotIn("SECRET", str(card) + str(logs.output))
         self.there.approved = {"Mail.Read", "Calendars.Read"}
         self.assertEqual(self.sign_in()["status"], "Active")
 
+    def test_the_card_distinguishes_phone_and_connection_failures(self):
+        card = self.official("", type="connect", id="microsoft")
+        self.assertEqual(card["trouble"], "Could not identify this phone. Try again.")
+        with quiet_microsoft():
+            card = self.official("velvet", **self.there.signs_in(ms.begin("fold")))
+            self.assertEqual(card["trouble"], "This sign-in expired or started on another phone. Select Connect again.")
+            self.there.away = True
+            self.assertEqual(self.sign_in()["trouble"], "Could not reach Microsoft. Select Connect again in a moment.")
+
     def test_he_has_turned_back_on_the_page(self):
         with quiet_microsoft():
             card = self.official(**self.there.signs_in(ms.begin("fold"), code=None, error="access_denied", error_description="the user canceled the authentication"))
-        self.assertEqual((card["status"], "마치지 못했어요" in card["trouble"]), ("Not connected", True))
+        self.assertEqual(card["status"], "Not connected")
+        self.assertEqual(card["trouble"], "Could not complete sign-in. If Microsoft requested admin approval, contact your administrator.")
 
     def test_who_never_comes_back_from_the_page_can_press_again(self):
         """The page itself says that an administrator is needed, and there he stays."""
@@ -271,7 +288,7 @@ class SignInTest(Signed):
             with quiet_microsoft():
                 card = self.official()
                 self.assertEqual((card["status"], card["connect"], "not registered" in card["note"]), ("Not set up", "", True), text)
-                self.assertIn("등록되지", self.official(type="connect", id="microsoft")["trouble"])
+                self.assertEqual(self.official(type="connect", id="microsoft")["trouble"], "Your organization has not registered this app yet. Connect here after registration.", text)
 
     def test_who_signs_out_leaves_nothing_behind(self):
         self.sign_in()

@@ -193,7 +193,7 @@ class PlaceTest(ActionsCase):
             a.on_support(session.device, {"do": a.change_pills()[0]["do"], "value": "0"})
             await self.until(lambda: a.stage.of("card"))
             card = a.stage.of("card")[-1][-1]
-            self.assertEqual((card["title"], card["rows"]), ("결정해야 할 것 3건", True))
+            self.assertEqual((card["title"], card["rows"]), ("Decisions: 3", True))
             self.assertEqual([(b["label"], b["do"], b["value"]) for b in card["buttons"]],
                              [("보관함을 만들었습니다.", "dev_ask", "t1"), ("음성으로도 승인하게 해 줘", "dev_ask", "t2"), ("아이콘도 옮겨 줘", "dev_next", "q1")])
             a.on_support(session.device, {"do": "dev_next", "value": "gone"})
@@ -219,11 +219,11 @@ class PlaceTest(ActionsCase):
         a.agent = FakeAgent()
         run(a.refresh_changes())
         decision, pill = a.change_pills()
-        self.assertEqual((decision["do"], pill["t"]), ("dev_list", "앱 작업 6건"))
+        self.assertEqual((decision["do"], pill["t"]), ("dev_list", "App tasks: 6"))
         a.on_support(session.device, {"do": pill["do"], "value": "0"})
         card = a.stage.of("card")[-1][-1]
         self.assertEqual(card["title"], pill["t"])
-        self.assertEqual(card["text"].splitlines(), [f"{actions.CHANGE_STATES[t.stage]} · {t.request}" for t in work])
+        self.assertEqual(card["text"].splitlines(), ["Waiting · 작업 0", "In progress · 작업 1", "In review · 작업 2", "Applying · 작업 3", "Waiting · 작업 4", "In progress · 작업 5"])
         self.assertNotIn("buttons", card)
         self.assertEqual((loop.decisions, loop.started, session.question), ([], [], None))
         session.closed = True
@@ -235,8 +235,8 @@ class PlaceTest(ActionsCase):
         run(a.refresh_changes())
         a._queue(session.device)
         updated = a.stage.of("card")[-1][-1]
-        self.assertEqual(updated["title"], "앱 작업 5건")
-        self.assertTrue(updated["text"].startswith("검토하는 중"))
+        self.assertEqual(updated["title"], "App tasks: 5")
+        self.assertEqual(updated["text"].splitlines()[0], "In review · 작업 0")
         a.on_support(session.device, {"do": "card_away", "value": card["id"]})
         a._queue(session.device)
         self.assertIs(a.stage.of("card")[-1][-1], updated)
@@ -286,7 +286,7 @@ class PlaceTest(ActionsCase):
             await settled(0.02)
 
         run(flow())
-        self.assertEqual(([pill["t"] for pill in a.change_pills()], a.decisions(), session.question), (["앱 작업 1건"], [], None))
+        self.assertEqual(([pill["t"] for pill in a.change_pills()], a.decisions(), session.question), (["App tasks: 1"], [], None))
         self.assertIn("검토", actions.CHANGE_STATES["reviewing"])
         self.assertIn("reviewing", coordinator.STATES)
 
@@ -318,7 +318,7 @@ class PlaceTest(ActionsCase):
         loop = Loop()
         a, session = self.placed({}, loop)
         run(a.refresh_changes())
-        self.assertEqual([pill["t"] for pill in a.change_pills()], ["앱 작업 1건"])
+        self.assertEqual([pill["t"] for pill in a.change_pills()], ["App tasks: 1"])
 
     def test_what_waits_is_counted_beside_the_sign_and_applied_only_by_the_question_s_own_button(self):
         loop = Loop(stage="awaiting_approval")
@@ -327,10 +327,11 @@ class PlaceTest(ActionsCase):
         async def flow():
             await a.refresh_changes()
             pill = a.change_pills()[0]
-            self.assertEqual(pill["t"], "결정해야 할 것 1건")
+            self.assertEqual(pill["t"], "Decisions: 1")
             a.on_support(session.device, {"do": pill["do"], "value": "0"})  # as the page tells his press on it
             await self.until(lambda: a.stage.of("card"))
-            self.assertEqual(a.stage.of("card")[-1][-1]["id"], "dev-inbox")
+            card = a.stage.of("card")[-1][-1]
+            self.assertEqual((card["id"], card["title"]), ("dev-inbox", "Decisions"))
             a.on_support(session.device, {"do": "dev_ask", "value": "t1"})
             await self.question_is_up(session)
             self.assertEqual(loop.decisions, [], "the card's button only brings the question")

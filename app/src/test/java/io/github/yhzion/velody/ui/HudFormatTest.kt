@@ -7,11 +7,11 @@ import org.junit.Test
 class HudFormatTest {
     @Test
     fun `clock is one line of 24 hours that rolls the day at midnight and keeps its width`() {
-        assertEquals("2026.12.26(토) 00:09", formatClock(LocalDateTime.of(2026, 12, 26, 0, 9)))
+        assertEquals("2026.12.26(Sat) 00:09", formatClock(LocalDateTime.of(2026, 12, 26, 0, 9)))
         val night = LocalDateTime.of(2026, 12, 31, 23, 59, 59)
-        assertEquals("2026.12.31(목) 23:59", formatClock(night))
-        assertEquals("2027.01.01(금) 00:00", formatClock(night.plusSeconds(1)))
-        assertEquals("2027.01.03(일) 09:05", formatClock(LocalDateTime.of(2027, 1, 3, 9, 5)))
+        assertEquals("2026.12.31(Thu) 23:59", formatClock(night))
+        assertEquals("2027.01.01(Fri) 00:00", formatClock(night.plusSeconds(1)))
+        assertEquals("2027.01.03(Sun) 09:05", formatClock(LocalDateTime.of(2027, 1, 3, 9, 5)))
     }
 
     @Test

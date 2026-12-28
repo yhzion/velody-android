@@ -53,6 +53,34 @@ class RouteTest(unittest.TestCase):
         self.assertAlmostEqual(route.steps[0].at, 500, delta=3)
         self.assertAlmostEqual(route.length, 1500, delta=5)
 
+    def test_each_maneuver_has_its_own_spoken_label_and_screen_sign(self):
+        for kind, modifier, number, expected in (
+            ("arrive", "", None, ("arrive", "도착", "Arrive")),
+            ("roundabout", "right", 2, ("roundabout", "2번째 출구", "Exit 2")),
+            ("roundabout", "right", None, ("roundabout", "회전교차로", "Roundabout")),
+            ("rotary", "left", 3, ("roundabout", "3번째 출구", "Exit 3")),
+            ("rotary", "left", None, ("roundabout", "회전교차로", "Roundabout")),
+            ("off ramp", "slight left", None, ("slight-left", "왼쪽 출구", "Exit left")),
+            ("off ramp", "slight right", None, ("slight-right", "오른쪽 출구", "Exit right")),
+            ("on ramp", "left", None, ("slight-left", "왼쪽 진입로", "Ramp left")),
+            ("on ramp", "right", None, ("slight-right", "오른쪽 진입로", "Ramp right")),
+            ("fork", "left", None, ("slight-left", "왼쪽 길", "Keep left")),
+            ("fork", "right", None, ("slight-right", "오른쪽 길", "Keep right")),
+            ("merge", "left", None, ("merge", "합류", "Merge")),
+            ("depart", "right", None, None),
+            ("turn", "", None, None),
+            ("continue", "straight", None, None),
+            ("turn", "uturn", None, ("uturn", "유턴", "U-turn")),
+            ("continue", "slight left", None, ("slight-left", "왼쪽 방향", "Bear left")),
+            ("turn", "slight right", None, ("slight-right", "오른쪽 방향", "Bear right")),
+            ("roundabout turn", "sharp left", None, ("sharp-left", "좌회전", "Turn left")),
+            ("turn", "sharp right", None, ("sharp-right", "우회전", "Turn right")),
+            ("end of road", "left", None, ("left", "좌회전", "Turn left")),
+            ("turn", "right", None, ("right", "우회전", "Turn right")),
+        ):
+            with self.subTest(kind=kind, modifier=modifier, exit=number):
+                self.assertEqual(navigation._turn(kind, modifier, number), expected)
+
 
 class GuideTest(unittest.TestCase):
     def test_a_turn_is_told_ahead_and_again_when_it_is_there_and_never_twice(self):
@@ -186,6 +214,7 @@ class NavigateTest(Navigating):
             self.assertEqual(self.fetch.call_args.args, (START, (GOAL["lat"], GOAL["lon"]), False))
             route = a.stage.shown()[0]["route"]
             self.assertEqual((route["to"]["name"], [s["icon"] for s in route["steps"]]), ("서울역", ["right", "arrive"]))
+            self.assertEqual([s["label"] for s in route["steps"]], ["Turn right", "Arrive"])
             self.assertEqual(self.told(session), [{"type": "navigation", "on": True}])
             self.assertEqual(session.reports, ["서울역까지 1.5킬로미터, 차로 약 3분 걸리는 길로 안내할게요."])
             self.assertNotIn("show", [sent[0] for sent in a.stage.sent])  # no drawn answer lies over the map

@@ -12,7 +12,7 @@ const { page, close, said } = await open({ w: 475, h: 751, init: () => {
   };
 }, ...(process.argv[2] ? { web: process.argv[2] } : {}) });
 const SIZES = [[475, 751], [751, 475], [821, 1088], [1088, 821], [1920, 1080]];
-const JOBS = [{ s: 'ask', t: '결정해야 할 것 6건', do: 'decide' }, { s: 'run', t: '노트북 가격 알아보기', p: true }, { s: 'wait', t: '회의 자료 정리하기' }, { s: 'wait', t: '여행 일정 알아보기' }, { s: 'wait', t: '주말에 갈 만한 식당 찾아보기' }, { s: 'wait', t: '지난달 회의에서 나온 숙제 모으기' },
+const JOBS = [{ s: 'ask', t: 'Decisions: 6', do: 'decide' }, { s: 'run', t: '노트북 가격 알아보기', p: true }, { s: 'wait', t: '회의 자료 정리하기' }, { s: 'wait', t: '여행 일정 알아보기' }, { s: 'wait', t: '주말에 갈 만한 식당 찾아보기' }, { s: 'wait', t: '지난달 회의에서 나온 숙제 모으기' },
   { s: 'wait', t: '새 노트북과 쓰던 노트북 견주기' }, { s: 'wait', t: '발표 자료의 숫자 다시 확인하기' }]; // more than any screen has room for
 const CARD = { type: 'card', id: 'c', kind: 'answer', asked: true, pending: false, life: 600, age: 0,
   form: { form: 'note', title: '대화 지원 중이에요', text: '이대로 이어서 들을까요?', buttons: [{ label: '끄고 하기', do: 'off', value: '' }, { label: '괜찮아요', do: 'leave', value: '' }] } };

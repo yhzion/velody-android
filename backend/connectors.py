@@ -42,10 +42,10 @@ def _official(device: str) -> dict:
     state, missing, waits = microsoft.state(), [_title(name) for name in microsoft.missing()], microsoft.waits(device)
     shut = missing or [_title(name) for name in microsoft.SCOPES] if state in ("on", "admin") else []
     signed = state == "on" or bool(missing)
-    note = {"unregistered": NO_APP, "expired": "Sign in again to resume reading."}.get(state, "")
+    note = {"unregistered": microsoft.NO_APP, "expired": "Sign in again to resume reading."}.get(state, "")
     if missing or state == "admin":
         note = f"Admin approval pending for {', '.join(shut)}. One approval is enough. " + ("Access resumes automatically after approval." if signed else "Select Connect after approval.")
-    elif waits and note != NO_APP:  # the page may tell him to wait for the administrator, and never send him back
+    elif waits and state != "unregistered":  # the page may tell him to wait for the administrator, and never send him back
         note = "Your account will appear after sign-in. If you saw an approval request, you are waiting for admin approval. Then select Connect again."
     return {"state": "on" if state == "on" else "unknown" if state in ("unregistered", "off") else "off", "account": microsoft.account(), "note": note,
             "status": {"unregistered": "Not set up", "off": "Not connected", "admin": "Approval required", "on": "Partially active" if missing else "Active", "expired": "Signed out"}[state],
@@ -54,7 +54,6 @@ def _official(device: str) -> dict:
             "share": f"{APPROVE}\n\n{microsoft.admin_link()}" if missing or state == "admin" or waits and state != "unregistered" else ""}
 
 
-NO_APP = "Your organization has not registered this app yet. Connect here after registration."
 APPROVE = ("제가 쓰는 비서 앱 '벨로디'가 제 회사 메일과 일정을 읽을 수 있게 승인해 주세요. 읽기 권한이고, 로그인한 사람 본인의 메일과 일정만 볼 수 있어요. "
            "회사 관리자 계정으로 아래 링크를 열고 '수락'을 누르시면 돼요. 누른 뒤에 페이지를 열 수 없다고 나와도 승인은 끝난 거예요.")
 
@@ -66,9 +65,11 @@ def _through_claude(device: str) -> dict:
         "": ("Not checked", "Connection not verified yet."),
         SIGNED_OUT: ("Signed out", "Sign in again to Claude on your computer to resume reading."),
         GONE: ("Not connected", "Connect Microsoft 365 in the connector settings at claude.ai."),
-        SPENT: ("Usage limit reached", "Claude usage limit reached." + (f" Try again at {company_read.moment(last['until'])}." if last.get("until", 0.0) > time.time() else "")),
+        SPENT: ("Usage limit reached", "Claude usage limit reached."),
         AWAY: ("Unreachable", "Cannot reach your work account. Velody will retry shortly."),
     }[last["state"]]
+    if last["state"] == SPENT and last.get("until", 0.0) > time.time():
+        note += f" Try again at {_moment(last['until'])}."
     return {"state": "on" if last["state"] == "on" else "off" if last["state"] else "unknown", "status": status, "note": note, "read": _ago(last.get("read", 0.0)), "again": AGAIN if note else ""}
 
 
@@ -96,8 +97,10 @@ def answer(device: str, data: dict) -> tuple[str, dict]:
             if kind == "signed_in":
                 one.signs_in.finish(device, data)
                 _his_yes()
-    except Unread as exc:
-        trouble = str(exc)
+    except microsoft.NotSignedIn as exc:
+        trouble = exc.label
+    except Unread:
+        trouble = "Could not update the connection. Try again."
     return "connectors", {"items": cards(device, one, trouble)}
 
 
@@ -134,12 +137,17 @@ def _title(name: str) -> str:
     return {"mail": "email", "calendar": "calendar"}[name]
 
 
+def _moment(at: float) -> str:
+    when = datetime.fromtimestamp(at, HERE)
+    year = "" if when.year == datetime.now(HERE).year else f" {when.year},"
+    return f"{when:%b} {when.day},{year} {when.hour % 12 or 12}:{when:%M %p}"
+
+
 def _ago(at: float) -> str:
     """When something was last read there."""
     if not at:
         return "Not read yet"
-    when, now = datetime.fromtimestamp(at, HERE), datetime.now(HERE)
-    minutes = int((now - when).total_seconds() / 60)
+    minutes = int((time.time() - at) / 60)
     if minutes < 60:
         return "Just read" if minutes < 1 else f"Last read {minutes} min ago"
-    return f"Last read {when:%Y-%m-%d %H:%M}"
+    return f"Last read {_moment(at)}"

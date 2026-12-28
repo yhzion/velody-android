@@ -269,7 +269,7 @@ export class Way {
     const soon = after && after.icon !== 'arrive' && after.at - next.at < 200;
     this.then.hidden = !soon;
     if (soon) this.then.textContent = `Then ${after.label}`;
-    this.eta.textContent = `Arrive at ${new Date(Date.now() + left_s * 1000).toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' })}`;
+    this.eta.textContent = `Arrive at ${new Date(Date.now() + left_s * 1000).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
     this.left.textContent = `${duration(left_s)} · ${distance(left_m)}`;
   }
 

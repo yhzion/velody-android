@@ -4,6 +4,13 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.55] - 2026-12-28
+
+### Changed
+
+- The date and time on screen, your arrival time and route signs, dates in your records, counts of decisions and app tasks, and update progress now appear in English too. Velody still gives directions aloud in Korean.
+- In settings, connection, sign-in and model problems and the names of models and providers now appear in English too. You can still search for models in Korean.
+
 ## [1.2.54] - 2026-12-28
 
 ### Changed

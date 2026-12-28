@@ -388,7 +388,7 @@ private fun Hud(
         Row(Modifier.weight(1f).padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             val (notice, onNotice) = when {
                 update != null -> update.text to null
-                needsPermission -> "Microphone permission required" to onRequestPermissions
+                needsPermission -> "Allow mic" to onRequestPermissions
                 lost -> "Not connected" to onSettings
                 else -> null to null
             }
