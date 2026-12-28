@@ -1,15 +1,17 @@
 //! The server of the gateway (`Gateway.serve`, `process_request`, `handler`): the routes beside the socket, the opening
 //! as the `websockets` library under the Python answers it, and one task for each connection.
 //!
-//! `/v1/operator` (typed words from the workstation) is judged as today and then refused: what it does needs the
-//! request's course (`PhoneSession.unheard`).
+//! `/v1/operator` takes typed words from the workstation and hands them to the newest phone as if he had said them.
+//! `make_deps` stands here too.
 
 use std::cell::RefCell;
 use std::io;
 use std::net::IpAddr;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::FutureExt as _;
 use http_body_util::Full;
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{self, HeaderValue};
@@ -17,22 +19,24 @@ use hyper::service::service_fn;
 use hyper::upgrade::OnUpgrade;
 use hyper::{Method, Request, Response, StatusCode, Version};
 use hyper_util::rt::TokioIo;
-use serde_json::json;
+use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 use tokio::net::{TcpListener, TcpStream};
 use velody_logic::access::trusted;
 use velody_logic::line as transport;
 use velody_logic::py::num::json_dumps;
-use velody_serve::socket::{self, Limits, Sender};
-use velody_serve::{Cancel, Stop, handshake, not_yet};
+use velody_logic::py::{text, value};
+use velody_out::voice::Voice;
+use velody_serve::socket::{self, Data, Limits, Sender};
+use velody_serve::{Cancel, Stop, handshake};
+use velody_store::memory::Memory;
 
 use crate::config::Config;
 use crate::deps::Deps;
 use crate::gateway::Gateway;
-use crate::line;
-use crate::log;
 use crate::phone::{Phone, PhoneRef};
-use crate::spawn::Tasks;
+use crate::spawn::{self, Tasks};
+use crate::{hearing, line, log, side_talk};
 
 /// `websockets`: so long an opening may take.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -44,10 +48,34 @@ const LIMITS: Limits = Limits { max_message: 1 << 22, ping_every: 20.0, ping_tim
 
 type Answered = io::Result<Response<Full<Bytes>>>;
 
-/// `make_deps`: recognition, the voice and the rest that the gateway asks of others.
+/// `make_deps`: her memory, her ears, her voice and the quick looks at whom words are for. What the actions do is
+/// added by `actions::phones::install`. Haru's two come with Haru.
 #[must_use]
-pub fn make_deps(_config: &Config) -> Deps {
-    not_yet("G1", "make_deps")
+pub fn make_deps(config: &Config) -> Deps {
+    let memory = log::spared("her whole memory", false, Memory::new(&config.memory_db)).map(Arc::new);
+    let voice = Rc::new(Voice::default());
+    let (ears, around) = (Rc::clone(&voice), Rc::clone(&voice));
+    // What the voice service was asked goes on when whoever waits is cancelled, as the Python's thread does.
+    Deps {
+        memory,
+        transcribe: Some(Rc::new(move |wav| {
+            let voice = Rc::clone(&ears);
+            async move { Ok(spawn::wait(voice.transcribe(&wav)).await??) }.boxed_local()
+        })),
+        overhear: Some(Rc::new(move |wav, words| {
+            let voice = Rc::clone(&around);
+            async move { Ok(spawn::wait(voice.overhear(&wav, &words)).await??) }.boxed_local()
+        })),
+        synthesize: Some(Rc::new(move |words| {
+            let voice = Rc::clone(&voice);
+            async move { Ok(Rc::from(spawn::wait(voice.synthesize(&words)).await??.as_slice())) }.boxed_local()
+        })),
+        for_her: Some(Rc::new(|core, words, turns, music| {
+            async move { side_talk::ask_ear(&core, &words, &turns, music).await }.boxed_local()
+        })),
+        singing: Some(Rc::new(|core, words, moment| async move { side_talk::ask_singing(&core, &words, &moment).await }.boxed_local())),
+        ..Deps::default()
+    }
 }
 
 /// Serves the phones until the process ends: SIGTERM ends it at once, as it ends the Python, and the system closes
@@ -76,7 +104,8 @@ pub async fn serve(gateway: Rc<Gateway>, listener: TcpListener) {
 }
 
 async fn connection(gateway: Rc<Gateway>, stream: TcpStream, peer: IpAddr, cancel: &Cancel) {
-    let opened = Rc::new(RefCell::new(None::<OnUpgrade>));
+    // and whether it is the operator's
+    let opened = Rc::new(RefCell::new(None::<(OnUpgrade, bool)>));
     let service = {
         let gateway = Rc::clone(&gateway);
         let opened = Rc::clone(&opened);
@@ -91,14 +120,22 @@ async fn connection(gateway: Rc<Gateway>, stream: TcpStream, peer: IpAddr, cance
     if builder.serve_connection(transport::io(stream), service).with_upgrades().await.is_err() {
         return;
     }
-    let Some(upgrade) = opened.borrow_mut().take() else { return };
+    let Some((upgrade, operator)) = opened.borrow_mut().take() else { return };
     let Ok(upgraded) = upgrade.await else { return };
-    let (socket, incoming) = socket::open(TokioIo::new(upgraded), LIMITS, gateway.core.clock.clone(), cancel).await;
-    handle(&gateway, socket, incoming, cancel).await;
+    let (socket, mut incoming) = socket::open(TokioIo::new(upgraded), LIMITS, gateway.core.clock.clone(), cancel).await;
+    let outcome = if operator { typed(&gateway, &socket, &mut incoming).await } else { handle(&gateway, &socket, incoming, cancel).await };
+    // `conn_handler`: how the library closes a line whose handler is over
+    match outcome {
+        Ok(()) | Err(Stop::Cancelled) => socket.close(1000, "").await,
+        Err(Stop::Failed(why)) => {
+            tracing::error!(target: log::SERVER, "connection handler failed: {why}");
+            socket.close(1011, "").await;
+        }
+    }
 }
 
 /// The request as `process_request` judges it, then the opening as `websockets` checks it.
-fn answer(gateway: &Gateway, peer: IpAddr, request: &mut Request<Incoming>, opened: &RefCell<Option<OnUpgrade>>) -> Answered {
+fn answer(gateway: &Gateway, peer: IpAddr, request: &mut Request<Incoming>, opened: &RefCell<Option<(OnUpgrade, bool)>>) -> Answered {
     let headers = request.headers();
     // what the library does not read as a request, it drops without a word
     if request.method() != Method::GET
@@ -132,9 +169,6 @@ fn answer(gateway: &Gateway, peer: IpAddr, request: &mut Request<Incoming>, open
     if !(named || bool::from(given.as_bytes().ct_eq(gateway.token.expose_secret().as_bytes()))) {
         return rejected(StatusCode::UNAUTHORIZED, "bad token\n".to_owned());
     }
-    if operator {
-        return rejected(StatusCode::NOT_IMPLEMENTED, "the operator's line is not built yet\n".to_owned());
-    }
     let accepted = handshake::accept_key(|name| headers.get_all(name).iter().map(HeaderValue::as_bytes));
     let accepted = match accepted {
         Ok(_) if headers.get_all(header::ORIGIN).iter().nth(1).is_some() => {
@@ -161,7 +195,7 @@ fn answer(gateway: &Gateway, peer: IpAddr, request: &mut Request<Incoming>, open
         .header(header::SEC_WEBSOCKET_ACCEPT, accepted)
         .body(Full::default())
         .map_err(io::Error::other)?;
-    *opened.borrow_mut() = Some(hyper::upgrade::on(request));
+    *opened.borrow_mut() = Some((hyper::upgrade::on(request), operator));
     tracing::info!(target: log::SERVER, "connection open");
     Ok(response)
 }
@@ -195,27 +229,42 @@ impl Drop for Listed<'_> {
     }
 }
 
-async fn handle(gateway: &Gateway, socket: Sender, incoming: socket::Incoming, cancel: &Cancel) {
-    let id = match gateway.core.ids.hex(12) {
-        Ok(id) => id,
-        Err(why) => {
-            tracing::error!(target: log::GATEWAY, "no random bytes for a phone's id: {why}");
-            return socket.close(1011, "").await;
-        }
-    };
+async fn handle(gateway: &Gateway, socket: &Sender, incoming: socket::Incoming, cancel: &Cancel) -> Result<(), Stop> {
+    let id = gateway.core.ids.hex(12).map_err(|why| Stop::Failed(format!("no random bytes for a phone's id: {why}").into()))?;
     let state = line::State { socket: socket.clone(), aecho_declared: false };
     let phone = Rc::new(RefCell::new(Phone::new(Rc::clone(&gateway.core), id, state, cancel)));
     gateway.phones.borrow_mut().push(Rc::clone(&phone));
     tracing::info!(target: log::GATEWAY, "phone connected {}", phone.borrow().id);
-    let outcome = {
-        let _listed = Listed { gateway, phone: Rc::clone(&phone) };
-        line::run(&phone, incoming).await
-    };
-    match outcome {
-        Ok(()) | Err(Stop::Cancelled) => socket.close(1000, "").await,
-        Err(Stop::Failed(why)) => {
-            tracing::error!(target: log::SERVER, "connection handler failed: {why}");
-            socket.close(1011, "").await;
-        }
+    let _listed = Listed { gateway, phone: Rc::clone(&phone) };
+    line::run(&phone, incoming).await
+}
+
+/// `Gateway.operator`: workstation-side typed input into the newest phone session. `{"type": "inject", "text": "..."}`
+/// is handled exactly as if the boss had said it on the phone (memory, router, actions, spoken report).
+async fn typed(gateway: &Gateway, socket: &Sender, incoming: &mut socket::Incoming) -> Result<(), Stop> {
+    while let Some(message) = incoming.recv().await {
+        let raw: &[u8] = match &message {
+            Data::Text(words) => words.as_bytes(),
+            Data::Binary(bytes) => bytes,
+        };
+        let Ok(data) = serde_json::from_slice::<Value>(raw) else { continue };
+        let target = gateway.phones.borrow().last().cloned();
+        // `data.get` of what is no object raises
+        let Value::Object(data) = data else { return Err(Stop::Failed("the operator sent what is no object".into())) };
+        let inject = data.get("type").is_some_and(|kind| kind == "inject");
+        let reply = match &target {
+            Some(target) if inject => {
+                let words = value::str_or(data.get("text"), "");
+                hearing::unheard(target, text::strip(&words), false).await?;
+                json!({"ok": true, "session": target.borrow().id})
+            }
+            Some(_) => json!({"ok": false, "error": "bad message"}),
+            None => json!({"ok": false, "error": "no phone session"}),
+        };
+        socket.send(Data::from(json_dumps(&reply, true, false, false))).await?;
     }
+    // `async for` ends quietly only on a line that was closed properly
+    let ended = socket.ended();
+    let proper = |close: &Option<(u16, String)>| matches!(close, Some((1000 | 1001 | 1005, _)));
+    if proper(&ended.received) && proper(&ended.sent) { Ok(()) } else { Err(Stop::Failed("the operator's line was lost".into())) }
 }

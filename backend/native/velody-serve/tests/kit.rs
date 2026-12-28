@@ -207,6 +207,21 @@ async fn a_waiter_that_is_dropped_or_cancelled_leaves_its_place() {
         .await;
 }
 
+/// As `asyncio.Lock`: between one speaker and the next nobody speaks, and the phone shows that she listens.
+#[tokio::test]
+async fn between_two_turns_the_line_is_not_locked() {
+    let line = Turnstile::default();
+    let first = line.enter().await;
+    let next = line.enter();
+    assert!(line.locked());
+    drop(first);
+    assert!(!line.locked());
+    let next = next.await;
+    assert!(line.locked());
+    drop(next);
+    assert!(!line.locked());
+}
+
 #[tokio::test]
 async fn a_turn_that_was_given_to_one_cancelled_before_it_ran_goes_to_the_next() {
     LocalSet::new()

@@ -17,7 +17,7 @@ pub(crate) fn call(name: &str, args: &Args) -> Asked {
     match name {
         "placement_problem" => {
             let job: Job = args.json_keys()?.read(0, "job", None)?;
-            got(agent_jobs::placement_problem(&job.places, value::truthy(&job.files)))
+            got(agent_jobs::placement_problem(job.places.values(), value::truthy(&job.files)))
         }
         _ => Err(NotAsked(format!("not ported: {name}"))),
     }

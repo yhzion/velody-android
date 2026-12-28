@@ -11,7 +11,7 @@ use velody_serve::Stop;
 
 use crate::agent_jobs::Job;
 use crate::deps::Later;
-use crate::device::Track;
+use crate::device::{Song, Track};
 use crate::phone::{Answer, Button};
 
 pub type JobRef = Rc<RefCell<Job>>;
@@ -89,7 +89,7 @@ pub struct Picked {
     /// The list that has to be looked up first, or "".
     pub look_up: String,
     pub named: Named,
-    pub tracks: Vec<Track>,
+    pub tracks: Vec<Song>,
 }
 
 /// Whether he has named what he wants to hear: `EITHER` when one song of two.
@@ -133,6 +133,16 @@ pub struct PublishTurn {
 pub enum NavError {
     NoWay(String),
     Stop(Stop),
+}
+
+/// What the queue knows of a job now (`inspect`).
+#[derive(Debug)]
+pub enum Looked {
+    /// It cannot say: the line is down or the look failed (`job_queue.Unavailable`).
+    Away,
+    /// It has no such job.
+    None,
+    Job(Map<String, Value>),
 }
 
 /// What the queue answered (`job_queue.Answer`).

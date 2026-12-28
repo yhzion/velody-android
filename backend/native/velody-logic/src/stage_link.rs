@@ -36,6 +36,13 @@ pub enum Message {
         #[serde(flatten)]
         sound: Sound,
     },
+    /// A question of the gateway that waits for him, or that it is over, as the gateway writes it.
+    Question {
+        device: String,
+        id: String,
+        #[serde(flatten)]
+        rest: Map<String, Value>,
+    },
     /// What he has answered to the question in sentence `n`.
     Answered {
         id: String,
@@ -149,6 +156,7 @@ impl Message {
             | Message::Card { device, .. }
             | Message::CardAway { device, .. }
             | Message::Navigation { device, .. }
+            | Message::Question { device, .. }
             | Message::Clear { device, .. }
             | Message::Speech { speech: Speech::To { device, .. }, .. } => Some(device),
             _ => None,
@@ -166,6 +174,7 @@ impl Message {
             | Message::Facts { id, .. }
             | Message::Dance { id, .. }
             | Message::Wish { id, .. }
+            | Message::Question { id, .. }
             | Message::CardAway { id, .. } => Some(id),
             _ => None,
         }

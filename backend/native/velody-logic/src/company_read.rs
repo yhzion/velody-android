@@ -79,6 +79,13 @@ impl State {
     }
 }
 
+/// `company_read.there`: whether the file of the last run (`kept`, read as JSON) shows such a connector, also one that
+/// cannot be used just now.
+pub fn there(kept: &Value) -> bool {
+    let word = kept.get("state").and_then(Value::as_str);
+    word == Some("on") || word.and_then(State::read).is_some_and(|state| state != State::Gone)
+}
+
 /// Why `state` cannot be read, in plain words, and of which connector.
 pub fn why(of: Of, state: Option<State>) -> String {
     let (his, name) = (of.his(), of.name());

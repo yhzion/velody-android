@@ -218,7 +218,7 @@ pub async fn run(lesson: &Lesson, ask: &str, wait: &str, before: &str) -> Result
         Some(instead) if instead.is_empty() => {}
         instead => return around.tell(&session, instead.as_deref().unwrap_or(FAILED)).await,
     }
-    around.keep_lesson(lesson);
+    around.keep_lesson(lesson)?;
     if expected(lesson) {
         begin(lesson).await
     } else {
@@ -365,20 +365,18 @@ async fn board(lesson: &Lesson) -> Result<(), Stop> {
         (lesson.moment.clone(), lesson.news.clone())
     };
     around.stage_begin(&moment);
-    if around.stage_connected() {
-        let core = around.core();
-        let up = async {
-            while !news.get().await.contains_key("began") {}
-            core.clock.sleep(SETTLES_S).await;
-        };
-        if spawn::wait(core.clock.timeout(BEGIN_S, up)).await?.is_ok() {
-            return Ok(());
-        }
+    let began = if around.stage_connected() {
+        let up = async { while !news.get().await.contains_key("began") {} };
+        spawn::wait(around.core().clock.timeout(BEGIN_S, up)).await?.is_ok()
     } else {
         // no time to wait: only what is there already is looked through
-        while news.try_get().is_some_and(|item| !item.contains_key("began")) {}
+        std::iter::from_fn(|| news.try_get()).any(|item| item.contains_key("began"))
+    };
+    if began {
+        spawn::wait(around.core().clock.sleep(SETTLES_S)).await?;
+    } else {
+        tracing::warn!(target: LOG, "no board for the lesson");
     }
-    tracing::warn!(target: LOG, "no board for the lesson");
     Ok(())
 }
 

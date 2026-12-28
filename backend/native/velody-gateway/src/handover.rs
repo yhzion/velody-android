@@ -146,12 +146,17 @@ impl Handed {
         Self::of(replaced.next, follows, Rc::clone(&self.settled))
     }
 
-    /// Returns once nothing that works for it now is left.
+    /// Returns once nothing that works for it now is left. Whoever waited for what these tasks have let go is let in first:
+    /// `asyncio.wait` gives up its turn, also when all are done, and else the next request overtakes them.
     pub async fn gone(&self) {
         let tasks = self.tasks.borrow().clone();
+        if tasks.is_empty() {
+            return;
+        }
         for task in tasks {
             task.done().await;
         }
+        tokio::task::yield_now().await;
     }
 
     /// Whether nothing of what he said is to be waited for.
@@ -194,8 +199,10 @@ pub fn withdrawn() -> bool {
 ///
 /// When he goes on with it, or `cancel` comes first.
 pub async fn sentence_over(cancel: &Cancel) -> Result<(), Cancelled> {
-    match spawn::current() {
-        Some(handed) => handed.sentence_over(cancel).await,
-        None => Ok(()),
+    let Some(handed) = spawn::current() else { return Ok(()) };
+    let over = handed.sentence_over(cancel).await;
+    if over.is_err() && handed.withdrawn() {
+        spawn::heard(); // this is the cancel: the one that may follow from who waits for this task is the same
     }
+    over
 }

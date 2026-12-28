@@ -87,7 +87,7 @@ pub(super) fn own(p: &Patterns, args: &Args) -> Asked {
             let said = ready([("run", run), ("told", json!(told)), ("remake", Deed::Again.told())]);
             (said, told)
         }
-        Owned::Ask { told, button } => {
+        Owned::Ask { told, button, .. } => {
             let does = Deed::Order { told: &told, agreed: true }.told();
             let said = question(fields([
                 ("text", json!(format!("'{told}' {way}"))),

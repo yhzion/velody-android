@@ -22,6 +22,7 @@ struct Here {
     /// Its cancel was heard at one of its waits. asyncio raises it once: the clean-up that follows waits undisturbed.
     heard: Cell<bool>,
     handed: RefCell<Option<Rc<Handed>>>,
+    held_back: RefCell<Option<Hold>>,
 }
 
 /// `asyncio.current_task()`, for whoever has to tell it from another, stop it, or know that it has ended.
@@ -76,7 +77,12 @@ impl Tasks {
             let over = Cancel::new();
             let ended = over.clone().drop_guard();
             let number = NEXT.fetch_add(1, Ordering::Relaxed);
-            let here = Here { me: TaskRef { number, cancel: cancel.clone(), over }, heard: Cell::new(false), handed: RefCell::new(handed) };
+            let here = Here {
+                me: TaskRef { number, cancel: cancel.clone(), over },
+                heard: Cell::new(false),
+                handed: RefCell::new(handed),
+                held_back: RefCell::default(),
+            };
             let body = body(cancel);
             // the guard goes with the future, also with one that is cancelled before it ever ran
             HERE.scope(here, async move {
@@ -115,6 +121,12 @@ pub async fn join(task: &Task) -> Result<(), Cancelled> {
     ended
 }
 
+/// The running task has had its cancel by another way than [`wait`], as when its request is taken back and
+/// `sentence_over` ends: asyncio raises it once, so the clean-up that follows waits undisturbed.
+pub(crate) fn heard() {
+    HERE.try_with(|here| here.heard.set(true)).unwrap_or_default();
+}
+
 /// The request the running task works for; `None` for one that did not come through the microphone (`handover.current`).
 #[must_use]
 pub fn current() -> Option<Rc<Handed>> {
@@ -135,4 +147,20 @@ pub(crate) fn works_for(handed: &Rc<Handed>) -> Option<TaskRef> {
         here.me.clone()
     })
     .ok()
+}
+
+/// What a task waits for before a sound of hers, besides the end of his sentence: a voice that reads a question aloud
+/// sets it for itself (`handover.held_back`). What it starts does not inherit it.
+pub type Hold = Rc<dyn Fn() -> bool>;
+
+pub(crate) fn hold_back(holds: Hold) {
+    // outside a task there is nothing that would look
+    let _outside = HERE.try_with(|here| *here.held_back.borrow_mut() = Some(holds));
+}
+
+/// Whether the running task is to hold its voice back now.
+#[must_use]
+pub(crate) fn held_back() -> bool {
+    let holds = HERE.try_with(|here| here.held_back.borrow().clone()).ok().flatten();
+    holds.is_some_and(|holds| holds())
 }

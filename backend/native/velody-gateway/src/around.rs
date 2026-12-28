@@ -41,7 +41,7 @@ pub trait Around {
     fn location(&self, session: &PhoneRef) -> Option<Map<String, Value>>;
     fn send<'a>(&'a self, session: &'a PhoneRef, payload: String) -> Call<'a, Result<(), Stop>>;
     fn tell<'a>(&'a self, session: &'a PhoneRef, text: &'a str) -> Call<'a, Result<(), Stop>>;
-    fn keep_lesson(&self, lesson: &Rc<RefCell<Teaching>>);
+    fn keep_lesson(&self, lesson: &Rc<RefCell<Teaching>>) -> Result<(), Stop>;
     fn offer_lesson<'a>(&'a self, lesson: &'a Rc<RefCell<Teaching>>, text: &'a str) -> Call<'a, Result<(), Stop>>;
 
     // -- the phone, of other slices
@@ -51,7 +51,7 @@ pub trait Around {
     fn ask<'a>(&'a self, phone: &'a PhoneRef, text: &'a str, buttons: Vec<Button>, ttl_s: f64) -> Call<'a, Result<Option<Answer>, Stop>>;
     fn end_question<'a>(&'a self, phone: &'a PhoneRef) -> Call<'a, Result<(), Stop>>;
     fn address<'a>(&'a self, phone: &'a PhoneRef, speech: &'a Rc<Speech>) -> Call<'a, Result<(), Stop>>;
-    fn send_json<'a>(&'a self, phone: &'a PhoneRef, payload: String) -> Call<'a, bool>;
+    fn send_json<'a>(&'a self, phone: &'a PhoneRef, payload: String) -> Call<'a, Result<bool, Stop>>;
     fn play_frame<'a>(&'a self, phone: &'a PhoneRef, audio: &'a [f32]) -> Call<'a, Result<bool, Stop>>;
 
     // -- the stage
@@ -109,8 +109,8 @@ impl Around for ActionsRef {
         Box::pin(async move { phones::tell(self, session, text, false).await.map(drop) })
     }
 
-    fn keep_lesson(&self, lesson: &Rc<RefCell<Teaching>>) {
-        find::keep_lesson(self, lesson);
+    fn keep_lesson(&self, lesson: &Rc<RefCell<Teaching>>) -> Result<(), Stop> {
+        find::keep_lesson(self, lesson)
     }
 
     fn offer_lesson<'a>(&'a self, lesson: &'a Rc<RefCell<Teaching>>, text: &'a str) -> Call<'a, Result<(), Stop>> {
@@ -141,7 +141,7 @@ impl Around for ActionsRef {
         Box::pin(speak::address(phone, speech))
     }
 
-    fn send_json<'a>(&'a self, phone: &'a PhoneRef, payload: String) -> Call<'a, bool> {
+    fn send_json<'a>(&'a self, phone: &'a PhoneRef, payload: String) -> Call<'a, Result<bool, Stop>> {
         Box::pin(line::send_json(phone, payload))
     }
 

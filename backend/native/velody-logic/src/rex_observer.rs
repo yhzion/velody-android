@@ -9,6 +9,7 @@ use crate::py::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
@@ -46,8 +47,16 @@ pub fn has_secret(text: &str) -> Result<bool> {
 }
 
 pub fn safe_text(value: &Value, limit: i64) -> Result<String> {
-    let text = clip(value, limit)?;
-    Ok(if has_secret(&text)? { String::new() } else { text })
+    without_secret(clip(value, limit)?)
+}
+
+/// `safe_text` of a `str`.
+fn safe(said: &str, limit: i64) -> Result<String> {
+    without_secret(first(&squeeze(said)?, limit))
+}
+
+fn without_secret(said: String) -> Result<String> {
+    Ok(if has_secret(&said)? { String::new() } else { said })
 }
 
 pub fn drop_secret_lines(text: &str) -> Result<String> {
@@ -404,13 +413,9 @@ pub fn tab_document(row: &Row, timeline: &[Event], shell_doc: &str, shells: &[Ca
             lines.push(format!("{name}: {}", first(&value, most)));
         }
     }
-    let open = if value::truthy(&row.open_json) { value::str(&row.open_json) } else { "[]".to_owned() };
-    if let Ok(Value::Array(items)) = serde_json::from_str(&open) {
-        let open = items.iter().filter_map(|item| item.get("text")).filter(|said| value::truthy(said)).map(one_line);
-        let open = open.collect::<Result<Vec<_>>>()?;
-        if !open.is_empty() {
-            lines.push(format!("열린 질문: {}", first(&open.join("; "), 400)));
-        }
+    let open = open_texts(&row.open_json)?;
+    if !open.is_empty() {
+        lines.push(format!("열린 질문: {}", first(&open.join("; "), 400)));
     }
     let summary: Vec<String> = text::splitlines(shell_doc)
         .iter()
@@ -465,4 +470,269 @@ pub fn tab_document(row: &Row, timeline: &[Event], shell_doc: &str, shells: &[Ca
     kept.reverse();
     let doc = if kept.is_empty() { header } else { prefix + &kept.join("\n") };
     Ok(first(&doc, 3000))
+}
+
+/// The questions that a tab's stored list of them holds; none when it cannot be read.
+fn open_texts(open_json: &Value) -> Result<Vec<String>> {
+    let open = if value::truthy(open_json) { value::str(open_json) } else { "[]".to_owned() };
+    let Some(Value::Array(items)) = loads(&open) else { return Ok(Vec::new()) };
+    items.iter().filter_map(|item| item.get("text")).filter(|said| value::truthy(said)).map(one_line).collect()
+}
+
+/// `json.loads` of what another program has written. JavaScript, cutting a text in the middle of an emoji, writes half of it as a
+/// lone `\udxxx`; Python keeps that half, which no database takes, and here it reads as U+FFFD.
+pub fn loads(text: &str) -> Option<Value> {
+    match serde_json::from_str(text) {
+        Ok(value) => Some(value),
+        Err(_) if text.contains("\\u") => serde_json::from_str(&paired(text)).ok(),
+        Err(_) => None,
+    }
+}
+
+/// The code unit of an escape, from its `u` on.
+fn unit(escape: &str) -> Option<u16> {
+    u16::from_str_radix(escape.strip_prefix('u')?.get(..4)?, 16).ok()
+}
+
+/// `text` with every half of a surrogate pair that stands alone made U+FFFD.
+fn paired(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((plain, escape)) = rest.split_once('\\') {
+        out.push_str(plain);
+        let low = || escape.get(5..).and_then(|next| next.strip_prefix('\\')).and_then(unit);
+        let (length, alone) = match unit(escape) {
+            Some(0xD800..=0xDBFF) if low().is_some_and(|low| (0xDC00..=0xDFFF).contains(&low)) => (11, false),
+            Some(0xD800..=0xDFFF) => (5, true),
+            _ => (escape.chars().next().map_or(0, char::len_utf8), false),
+        };
+        out.push('\\');
+        out.push_str(if alone { "ufffd" } else { escape.get(..length).unwrap_or(escape) });
+        rest = escape.get(length..).unwrap_or_default();
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `str(Path(path))`: the name under which the place in a session log is kept.
+pub fn pure_path(path: &str) -> String {
+    let root = match path.strip_prefix("//") {
+        Some(rest) if !rest.starts_with('/') => "//",
+        _ if path.starts_with('/') => "/",
+        _ => "",
+    };
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty() && *part != ".").collect();
+    let said = format!("{root}{}", parts.join("/"));
+    if said.is_empty() { ".".to_owned() } else { said }
+}
+
+/// The name of the file in which the flow pane sums up the session of `session_file`.
+pub fn flow_file(session_file: &str) -> String {
+    let path = pure_path(session_file);
+    let name = path.rsplit('/').next().filter(|name| *name != ".").unwrap_or_default();
+    format!("{}.json", name.strip_suffix(".jsonl").unwrap_or(name))
+}
+
+/// The process that the `owner` of what Rex says of a pane names, as `int` reads it.
+pub fn owner_pid(said: &Map<String, Value>) -> Option<i128> {
+    let pid = said.get("owner")?.get("pid").filter(|pid| value::truthy(pid))?;
+    match pid {
+        Value::String(pid) => num::int_of(pid).ok(),
+        other => value::int(other).or_else(|| num::trunc(other.as_f64()?).ok()),
+    }
+}
+
+fn quoted(said: &str) -> String {
+    num::json_dumps(&Value::String(said.to_owned()), false, false, false)
+}
+
+impl Flow {
+    /// What the summary says, as one hash: the Python's, so that neither tells a summary anew that the other has told.
+    pub fn digest(&self) -> String {
+        // `json.dumps(payload, sort_keys=True)`, the keys written in their order
+        let open: Vec<String> =
+            self.open.iter().map(|one| format!("{{\"kind\": {}, \"text\": {}}}", quoted(&one.kind), quoted(&one.text))).collect();
+        let said = format!(
+            "{{\"doing\": {}, \"goal\": {}, \"next\": {}, \"open\": [{}], \"status\": {}, \"title\": {}}}",
+            quoted(&self.doing),
+            quoted(&self.goal),
+            quoted(&self.next),
+            open.join(", "),
+            quoted(&self.status),
+            quoted(&self.title),
+        );
+        Sha256::digest(said.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// The open questions as they are stored.
+    pub fn open_json(&self) -> String {
+        let open: Vec<String> =
+            self.open.iter().map(|one| format!("{{\"text\": {}, \"kind\": {}}}", quoted(&one.text), quoted(&one.kind))).collect();
+        format!("[{}]", open.join(", "))
+    }
+}
+
+/// What the database has of a tab before it is looked at anew.
+#[derive(Debug)]
+pub struct Before {
+    pub title: String,
+    pub doing: String,
+    pub goal: String,
+    pub next_step: String,
+    pub open_json: String,
+    pub flow_hash: String,
+    pub updated_at: i64,
+}
+
+impl Default for Before {
+    /// A tab that is not there yet.
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            doing: String::new(),
+            goal: String::new(),
+            next_step: String::new(),
+            open_json: "[]".to_owned(),
+            flow_hash: String::new(),
+            updated_at: 0,
+        }
+    }
+}
+
+/// What a tab with an agent shows now.
+#[derive(Debug)]
+pub struct Heard<'a> {
+    /// The title of the pane.
+    pub title: &'a str,
+    pub block_label: &'a str,
+    /// The state of the program in the pane.
+    pub state: &'a str,
+    pub flow: Option<&'a Flow>,
+    /// The agent's briefing sheet; an empty one is none.
+    pub sheet: Option<&'a Map<String, Value>>,
+    /// The newest answer in the timeline, "" when there is none.
+    pub last_assistant: &'a str,
+}
+
+/// What is written of a tab with an agent.
+#[derive(Debug)]
+pub struct Told {
+    pub title: String,
+    pub status: String,
+    pub goal: String,
+    pub doing: String,
+    pub next_step: String,
+    pub waiting: String,
+    pub open_json: String,
+    pub flow_hash: String,
+    /// When the sheet was written.
+    pub sheet_ts: i128,
+}
+
+const DECIDES: &str = "사용자 결정을 기다리고 있습니다";
+
+/// What a tab with an agent is about, from its flow summary, its sheet, its pane and what was known before: in that order.
+pub fn told(heard: &Heard<'_>, before: Before) -> Result<Told, Raised> {
+    let flow = heard.flow;
+    let sheet = heard.sheet;
+    let of_sheet = |key: &str, limit| sheet.and_then(|sheet| sheet.get(key)).map_or(Ok(String::new()), |said| safe_text(said, limit));
+    let sheet_state = sheet.map(|sheet| value::said(sheet, "state")).unwrap_or_default();
+    let flow_status = flow.map_or("", |flow| flow.status.as_str());
+    let status = combine_state(flow_status, &sheet_state, heard.state).to_owned();
+
+    let title = [flow.map_or("", |flow| flow.title.as_str()), heard.title, &before.title, heard.block_label];
+    let title = safe(title.into_iter().find(|title| !title.is_empty()).unwrap_or("탭"), 160)?;
+
+    let activity = of_sheet("lastActivity", 500)?;
+    let doing = if let Some(doing) = flow.map(|flow| flow.doing.as_str()).filter(|doing| !doing.is_empty()) {
+        safe(doing, 400)?
+    } else if !activity.is_empty() {
+        safe(&activity, 400)?
+    } else if !heard.last_assistant.is_empty() {
+        safe(&first(heard.last_assistant, 300), 400)?
+    } else {
+        safe(&before.doing, 400)?
+    };
+
+    let mut waiting = String::new();
+    if let Some(flow) = flow.filter(|_| flow_status == "waiting_user") {
+        let asked = flow.open.iter().map(|one| one.text.as_str()).find(|said| !said.is_empty());
+        waiting = asked.into_iter().chain([flow.next.as_str(), &flow.doing]).find(|said| !said.is_empty()).unwrap_or(DECIDES).to_owned();
+    } else if let Some(sheet) = sheet {
+        waiting = of_sheet("pendingQuestion", 300)?;
+        if waiting.is_empty() && sheet.get("lastAssistantIsQuestion").is_some_and(value::truthy) {
+            waiting = of_sheet("lastAssistant", 300)?;
+        }
+    }
+    if waiting.is_empty() && status != "working" {
+        let candidate =
+            if heard.last_assistant.is_empty() { Cow::Owned(of_sheet("lastAssistant", 500)?) } else { Cow::Borrowed(heard.last_assistant) };
+        if !candidate.is_empty() && ends_with_question(&candidate)? {
+            waiting = first(&candidate, 300);
+        }
+    }
+
+    let sheet_ts = sheet.and_then(|sheet| sheet.get("updatedAt")).map_or(Ok(0), parse_ms_ts);
+    let sheet_ts = sheet_ts.map_err(|_unfit| Raised::Python("OverflowError"))?;
+    let (goal, next_step, open_json, flow_hash) = match flow {
+        Some(flow) => (flow.goal.clone(), flow.next.clone(), flow.open_json(), flow.digest()),
+        None => (before.goal, before.next_step, before.open_json, before.flow_hash),
+    };
+    Ok(Told { title, status, goal, doing, next_step, waiting: safe(&waiting, 400)?, open_json, flow_hash, sheet_ts })
+}
+
+fn column(row: &Map<String, Value>, name: &str) -> Result<String> {
+    row.get(name).map_or(Ok(String::new()), one_line)
+}
+
+fn either(said: String, other: &str) -> String {
+    if said.is_empty() { other.to_owned() } else { said }
+}
+
+/// One line about a tab of the database.
+pub fn tab_line(row: &Map<String, Value>) -> Result<String> {
+    let label = either(column(row, "session_label")?, "세션");
+    let title = either(column(row, "title")?, &either(column(row, "block_label")?, "탭"));
+    let status = either(column(row, "status")?, "idle");
+    let mut line = format!("- {} / {} ({status})", first(&label, 60), first(&title, 120));
+    for (name, key, most) in [("지금", "doing", 160), ("다음", "next_step", 120), ("질문", "waiting_question", 160)] {
+        let said = column(row, key)?;
+        if !said.is_empty() {
+            line.push_str(&format!(" · {name}: {}", first(&said, most)));
+        }
+    }
+    Ok(line)
+}
+
+/// What a waiting tab of the database waits for, in one line.
+pub fn asked_of_him(waiting_question: &Value) -> Result<String> {
+    Ok(first(&either(one_line(waiting_question)?, DECIDES), 260))
+}
+
+/// How well a tab answers a question: every word of it counts 3 when the tab is called so, 2 when it is what the tab is about, 1
+/// when it was said or shown there. `tab`: its row; `timeline`, `shells`: theirs.
+pub fn score(
+    tokens: &[String],
+    tab: &Map<String, Value>,
+    timeline: &[Map<String, Value>],
+    shell_doc: &str,
+    shells: &[Map<String, Value>],
+) -> Result<u32> {
+    let joined = |keys: &[&str]| keys.iter().map(|key| value::said(tab, key)).collect::<Vec<_>>().join(" ");
+    let called = text::lower(&joined(&["session_label", "title", "block_label"]));
+    let open = open_texts(tab.get("open_json").unwrap_or(&Value::Null))?.join(" ");
+    let about = text::lower(&joined(&["goal", "doing", "next_step", "waiting_question"])) + " " + &text::lower(&open);
+    let mut heard: Vec<String> = timeline.iter().map(|event| value::said(event, "text")).collect();
+    heard.push(shell_doc.to_owned());
+    heard.extend(shells.iter().map(|capture| value::said(capture, "text")));
+    let heard = text::lower(&heard.join(" "));
+    let mut score = 0_u32;
+    for token in tokens {
+        for (corpus, worth) in [(&called, 3), (&about, 2), (&heard, 1)] {
+            if corpus.contains(token.as_str()) {
+                score = score.saturating_add(worth);
+            }
+        }
+    }
+    Ok(score)
 }

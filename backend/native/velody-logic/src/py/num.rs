@@ -460,58 +460,74 @@ pub fn json_ascii(text: &str, out: &mut String) {
     json_escape(text, true, out);
 }
 
-pub fn json_dumps(v: &serde_json::Value, ensure_ascii: bool, compact: bool, sort_keys: bool) -> String {
-    let (item_sep, key_sep) = if compact { (",", ":") } else { (", ", ": ") };
-    fn write_value(v: &serde_json::Value, ascii: bool, sort: bool, item_sep: &str, key_sep: &str, out: &mut String) {
-        match v {
-            serde_json::Value::Null => out.push_str("null"),
-            serde_json::Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-            serde_json::Value::Number(n) => {
-                if let Some(i) = n.as_i64() {
-                    out.push_str(&i.to_string());
-                } else if let Some(u) = n.as_u64() {
-                    out.push_str(&u.to_string());
-                } else if let Some(f) = n.as_f64() {
-                    if f.is_nan() {
-                        out.push_str("NaN");
-                    } else if f.is_infinite() {
-                        out.push_str(if f > 0.0 { "Infinity" } else { "-Infinity" });
-                    } else {
-                        out.push_str(&float_str(f));
-                    }
+/// `json.dumps(object, ensure_ascii=False)`, of an object that is not wrapped in a value first.
+pub fn json_dumps_object(object: &serde_json::Map<String, serde_json::Value>) -> String {
+    let mut out = String::from("{");
+    for (i, (key, value)) in object.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        json_escape(key, false, &mut out);
+        out.push_str(": ");
+        write_value(value, false, false, ", ", ": ", &mut out);
+    }
+    out.push('}');
+    out
+}
+
+fn write_value(v: &serde_json::Value, ascii: bool, sort: bool, item_sep: &str, key_sep: &str, out: &mut String) {
+    match v {
+        serde_json::Value::Null => out.push_str("null"),
+        serde_json::Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                out.push_str(&i.to_string());
+            } else if let Some(u) = n.as_u64() {
+                out.push_str(&u.to_string());
+            } else if let Some(f) = n.as_f64() {
+                if f.is_nan() {
+                    out.push_str("NaN");
+                } else if f.is_infinite() {
+                    out.push_str(if f > 0.0 { "Infinity" } else { "-Infinity" });
                 } else {
-                    out.push_str(&n.to_string());
+                    out.push_str(&float_str(f));
                 }
-            }
-            serde_json::Value::String(s) => json_escape(s, ascii, out),
-            serde_json::Value::Array(a) => {
-                out.push('[');
-                for (i, x) in a.iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(item_sep);
-                    }
-                    write_value(x, ascii, sort, item_sep, key_sep, out);
-                }
-                out.push(']');
-            }
-            serde_json::Value::Object(m) => {
-                let mut entries: Vec<(&String, &serde_json::Value)> = m.iter().collect();
-                if sort {
-                    entries.sort_by(|a, b| a.0.cmp(b.0));
-                }
-                out.push('{');
-                for (i, (k, val)) in entries.iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(item_sep);
-                    }
-                    json_escape(k, ascii, out);
-                    out.push_str(key_sep);
-                    write_value(val, ascii, sort, item_sep, key_sep, out);
-                }
-                out.push('}');
+            } else {
+                out.push_str(&n.to_string());
             }
         }
+        serde_json::Value::String(s) => json_escape(s, ascii, out),
+        serde_json::Value::Array(a) => {
+            out.push('[');
+            for (i, x) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(item_sep);
+                }
+                write_value(x, ascii, sort, item_sep, key_sep, out);
+            }
+            out.push(']');
+        }
+        serde_json::Value::Object(m) => {
+            let mut entries: Vec<(&String, &serde_json::Value)> = m.iter().collect();
+            if sort {
+                entries.sort_by(|a, b| a.0.cmp(b.0));
+            }
+            out.push('{');
+            for (i, (k, val)) in entries.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(item_sep);
+                }
+                json_escape(k, ascii, out);
+                out.push_str(key_sep);
+                write_value(val, ascii, sort, item_sep, key_sep, out);
+            }
+            out.push('}');
+        }
     }
+}
+
+pub fn json_dumps(v: &serde_json::Value, ensure_ascii: bool, compact: bool, sort_keys: bool) -> String {
+    let (item_sep, key_sep) = if compact { (",", ":") } else { (", ", ": ") };
     let mut out = String::new();
     write_value(v, ensure_ascii, sort_keys, item_sep, key_sep, &mut out);
     out

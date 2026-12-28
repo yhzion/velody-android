@@ -1,11 +1,12 @@
 //! What the gateway is started with: the environment names, files and addresses of today (`voice_gateway.py`,
 //! `access.py`, `actions.py`, `stage_link.py`, `job_queue.py`, `agent_jobs.py`, `podcast.py`), read once at the start.
-//! Haru's (`VELODY_HARU_WS`, `VELODY_ROLLOVER_FRAMES`, his voice file) and Raon's (`VELODY_RAON_URL`) come with them.
+//! Haru's (`VELODY_ROLLOVER_FRAMES`, his voice file) and Raon's (`VELODY_RAON_URL`) come with them.
 
 use std::env::VarError;
 use std::path::{Path, PathBuf};
 
 use velody_logic::sys;
+use velody_out::run::ResolveSpec;
 
 use velody_logic::protocol::GATEWAY_PORT;
 
@@ -22,8 +23,14 @@ pub struct Config {
     /// What the bridge serves under `/media/`.
     pub media_dir: PathBuf,
     pub state_file: PathBuf,
+    /// What he lets her read (`means.PATH`).
+    pub means_file: PathBuf,
     /// `VELODY_MEMORY_DB`; the stage opens the same file.
     pub memory_db: PathBuf,
+    /// `VELODY_SUPPORT_DB`: what was said around him; the stage opens the same file.
+    pub support_db: PathBuf,
+    /// `VELODY_BIBLE`: the words of the passages (`tools/senses/bible.py` puts it there).
+    pub bible_file: PathBuf,
     /// `VELODY_GATEWAY_TOKEN_FILE`
     pub token_file: PathBuf,
     /// Beside the token; his addresses are nobody else's business.
@@ -34,6 +41,8 @@ pub struct Config {
     pub port: u16,
     /// `VELODY_DEBUG_LOG=1`
     pub debug: bool,
+    /// `VELODY_HARU_WS` is set: he wants a Haru server for conversations, which is not ported.
+    pub haru: bool,
     pub stt_url: String,
     pub tts_url: String,
     /// The model gateway on this machine (`model_choice.py` `BASE_URL`).
@@ -59,6 +68,10 @@ pub struct Config {
     pub podcast_python: PathBuf,
     /// `VELODY_PODCAST_GPU`
     pub podcast_gpu: String,
+    /// `VELODY_COMPANY_STATE`: how the last run of Claude's connector to his company went (`company_read.py`).
+    pub company_state: PathBuf,
+    /// The agent's program, as `shutil.which` finds it at the start.
+    pub omp: PathBuf,
 }
 
 #[derive(Debug)]
@@ -79,6 +92,11 @@ impl std::fmt::Display for Wrong {
 }
 
 impl std::error::Error for Wrong {}
+
+/// `shutil.which`
+fn program(name: &str) -> Option<PathBuf> {
+    velody_out::run::resolve(&ResolveSpec { names: vec![name.to_owned()], ..ResolveSpec::default() }).ok().flatten()
+}
 
 fn set(name: &'static str) -> Result<Option<String>, Wrong> {
     match sys::env_var(name) {
@@ -117,12 +135,16 @@ impl Config {
             backend: Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
             media_dir: share.join("music"),
             state_file: share.join("state.json"),
+            means_file: set("VELODY_MEANS_FILE")?.map_or_else(|| home.join(".config/velody/means.json"), PathBuf::from),
             memory_db: filled("VELODY_MEMORY_DB")?.map_or_else(|| share.join("memory.db"), PathBuf::from),
+            support_db: set("VELODY_SUPPORT_DB")?.map_or_else(|| share.join("support.db"), PathBuf::from),
+            bible_file: set("VELODY_BIBLE")?.map_or_else(|| share.join("bible-krv.json"), PathBuf::from),
             token_file: filled("VELODY_GATEWAY_TOKEN_FILE")?.map_or_else(|| home.join(".config/velody/gateway.token"), PathBuf::from),
             nets_file: home.join(".config/velody/trusted-nets"),
             trusted_nets: set("VELODY_TRUSTED_NETS")?,
             port: port("VELODY_GATEWAY_PORT", GATEWAY_PORT)?,
             debug: set("VELODY_DEBUG_LOG")?.as_deref() == Some("1"),
+            haru: filled("VELODY_HARU_WS")?.is_some(),
             stt_url: "http://127.0.0.1:8130/transcribe".to_owned(),
             tts_url: "http://127.0.0.1:18765".to_owned(),
             models_url: "http://127.0.0.1:10100/v1".to_owned(),
@@ -136,6 +158,8 @@ impl Config {
             agent_thinking: or("VELODY_AGENT_THINKING", "high")?,
             podcast_python: set("VELODY_PODCAST_PYTHON")?.map_or_else(|| home.join("yhzion/tts-serve/.venv/bin/python"), PathBuf::from),
             podcast_gpu: or("VELODY_PODCAST_GPU", "0")?,
+            company_state: set("VELODY_COMPANY_STATE")?.map_or_else(|| home.join(".local/state/velody/company.json"), PathBuf::from),
+            omp: program("omp").unwrap_or_else(|| home.join(".local/bin/omp")),
             public_host,
             share,
             home,

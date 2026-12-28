@@ -32,6 +32,11 @@ pub fn hex(bytes: &[u8]) -> String {
     text
 }
 
+/// `hashlib.sha256(bytes).hexdigest()`
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&<Sha256 as sha2::Digest>::digest(bytes))
+}
+
 /// `hmac.compare_digest`: the time it takes does not say where two tags part.
 pub fn same(shown: &str, right: &str) -> bool {
     bool::from(shown.as_bytes().ct_eq(right.as_bytes()))

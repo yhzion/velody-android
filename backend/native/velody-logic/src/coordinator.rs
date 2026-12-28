@@ -1,13 +1,13 @@
-//! What he is shown of the tasks of the development loop, from `backend/coordinator.py`. Which task new words belong to is a model's answer
-//! and stays in Python.
+//! Which task of the development loop new words of the boss belong to, and what he is shown of all tasks, from
+//! `backend/coordinator.py`. A model reads the list of tasks, and what it says is taken only when it names one of them.
 
 use crate::phrases::Patterns;
 use crate::py::{
     raised::{Result, re},
-    text,
+    text, value,
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// The fields of a `DevTask` that are shown.
 #[derive(Default, Deserialize)]
@@ -57,6 +57,69 @@ pub fn listed(tasks: &[Task]) -> String {
         format!("{}. [{}] {}{added}{done}", n.saturating_add(1), state(&task.stage), first(&task.request, 200))
     };
     tasks.iter().enumerate().map(one).collect::<Vec<_>>().join("\n")
+}
+
+/// Where his new words go.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Route {
+    /// A task of their own, built after the task `after`, or at once for "".
+    New {
+        after: String,
+    },
+    Join(String),
+    /// He is asked whether they join it.
+    Ask(String),
+}
+
+/// What the model is asked when there are tasks that are not over.
+pub fn route_prompt(order: &str, tasks: &[Task]) -> String {
+    format!(
+        "Work on the 벨로디 app is split into tasks. Decide where the boss's new request belongs.\nTasks:\n{}\n\nNew request (Korean): {order}\n\nAnswer {{\"do\": \"join\"|\"ask\"|\"new\", \"task\": number or null}}.\njoin: it changes, corrects or extends the very thing that task is about (same screen part or same feature).\nask: it may well belong to that task, but the boss could also mean a separate piece of work.\nnew: it is about something else. Set \"task\" only if the new work edits the same part as that task and must be built after it.",
+        listed(tasks)
+    )
+}
+
+/// The task with the number the model has written; `true` is the first, as in Python.
+fn numbered<'a>(tasks: &'a [Task], number: &Value) -> Option<&'a Task> {
+    let at = usize::try_from(value::int(number)?).ok()?.checked_sub(1)?;
+    tasks.get(at)
+}
+
+pub fn routed(found: &Map<String, Value>, tasks: &[Task]) -> Route {
+    let Some(task) = found.get("task").and_then(|number| numbered(tasks, number)) else { return Route::New { after: String::new() } };
+    let id = task.id.clone();
+    match found.get("do").and_then(Value::as_str) {
+        Some("join") => Route::Join(id),
+        Some("ask") => Route::Ask(id),
+        _ => Route::New { after: id },
+    }
+}
+
+/// What the model is asked to find those that want the very same thing.
+pub fn twins_prompt(tasks: &[Task]) -> String {
+    format!(
+        "These tasks each made their own pull request. List the groups that ask for the same change, so that only one of a group should be applied. Tasks that merely touch the same screen are no group.\n{}\n\nAnswer {{\"groups\": [[numbers], ...]}}; an empty list when there are none.",
+        listed(tasks)
+    )
+}
+
+/// For each task the others of its group, so that applying one closes the rest; a task named again takes the later group.
+/// `None` for an answer whose groups cannot be gone through (Python's `TypeError`).
+pub fn twins(found: &Map<String, Value>, tasks: &[Task]) -> Option<Vec<(String, Vec<String>)>> {
+    let groups = match found.get("groups").filter(|groups| value::truthy(groups)) {
+        Some(Value::Array(groups)) => groups.as_slice(),
+        Some(Value::Number(_) | Value::Bool(_)) => return None,
+        _ => &[],
+    };
+    let mut result = Vec::new();
+    for group in groups.iter().filter_map(Value::as_array) {
+        let ids: Vec<&str> = group.iter().filter_map(|number| numbered(tasks, number)).map(|task| task.id.as_str()).collect();
+        for one in &ids {
+            let others = ids.iter().filter(|other| *other != one).map(|&other| other.to_owned()).collect();
+            result.push(((*one).to_owned(), others));
+        }
+    }
+    Some(result)
 }
 
 /// What is to be decided, in one line: what the change does as its implementer has put it (the first sentence, without the version),
@@ -126,4 +189,36 @@ pub fn card_text(task: &Task, tasks: &[Task], why: &str) -> String {
         }
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn tasks() -> Vec<Task> {
+        ["a", "b"].map(|id| Task { id: id.to_owned(), request: format!("request {id}"), ..Task::default() }).into()
+    }
+
+    /// A number that names no task changes none: the wish becomes one of its own.
+    #[test]
+    fn only_a_task_that_is_there_takes_the_words() {
+        let to = |found: Value| routed(found.as_object().expect("a map"), &tasks());
+        assert_eq!(to(json!({"do": "join", "task": 2})), Route::Join("b".to_owned()));
+        assert_eq!(to(json!({"do": "ask", "task": 1})), Route::Ask("a".to_owned()));
+        assert_eq!(to(json!({"do": "other", "task": 1})), Route::New { after: "a".to_owned() });
+        for none in [json!({"do": "join", "task": 3}), json!({"do": "join", "task": 0}), json!({"do": "join", "task": "1"})] {
+            assert_eq!(to(none), Route::New { after: String::new() });
+        }
+    }
+
+    #[test]
+    fn a_group_closes_each_other() {
+        let found = json!({"groups": [[1, 2, 7], "x"]});
+        let found = found.as_object().expect("a map");
+        let expected = [("a", "b"), ("b", "a")].map(|(one, other)| (one.to_owned(), vec![other.to_owned()]));
+        assert_eq!(twins(found, &tasks()).as_deref(), Some(expected.as_slice()));
+        assert_eq!(twins(json!({"groups": 2}).as_object().expect("a map"), &tasks()), None);
+    }
 }

@@ -258,7 +258,7 @@ fn jobs_in_view(p: &Patterns, args: &Args) -> Asked {
     }
     let gone: BTreeSet<&str> = gone.iter().map(String::as_str).collect();
     let (_, now) = now_of(args)?;
-    let (said, shown) = rule!(turns::jobs_in_view(p, &jobs, &gone, now, doing));
+    let (said, shown) = rule!(turns::jobs_in_view(p, &jobs, &gone, now, |_| doing.to_owned()));
     after(said, [(1, fields([("jobs", json!(chosen(&written, &shown))), ("queued", json!([]))]))])
 }
 

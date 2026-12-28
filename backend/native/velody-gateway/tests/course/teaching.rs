@@ -108,9 +108,10 @@ impl Around for World {
         self.done()
     }
 
-    fn keep_lesson(&self, lesson: &Rc<RefCell<Teaching>>) {
+    fn keep_lesson(&self, lesson: &Rc<RefCell<Teaching>>) -> Result<(), Stop> {
         let lesson = lesson.borrow();
         self.note(json!(["keep_lesson", lesson.key, lesson.title, lesson.ask]));
+        Ok(())
     }
 
     fn offer_lesson<'a>(&'a self, _lesson: &'a Rc<RefCell<Teaching>>, text: &'a str) -> Call<'a, Result<(), Stop>> {
@@ -186,7 +187,7 @@ impl Around for World {
         other()
     }
 
-    fn send_json<'a>(&'a self, _phone: &'a PhoneRef, _payload: String) -> Call<'a, bool> {
+    fn send_json<'a>(&'a self, _phone: &'a PhoneRef, _payload: String) -> Call<'a, Result<bool, Stop>> {
         other()
     }
 

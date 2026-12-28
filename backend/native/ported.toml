@@ -129,7 +129,7 @@ functions = ["trusted"]
 [rex_observer]
 from = "b37d3f1"
 file = "backend/rex_observer.py"
-functions = ["_clean_title", "_clip", "_combine_state", "_drop_secret_lines", "_has_secret", "_message_text", "_one_line", "_parse_ms_ts", "_parse_ts", "_query_tokens", "_safe_name", "_safe_text", "_summarize_tool_call", "_ends_with_question", "_doc_body_first_line", "RexObserver._events_from_row", "RexObserver._flow_payload", "RexObserver._flow_event_text", "RexObserver._flow_ts", "RexObserver._format_tab_document"]
+functions = ["_clean_title", "_clip", "_combine_state", "_drop_secret_lines", "_has_secret", "_message_text", "_one_line", "_parse_ms_ts", "_parse_ts", "_query_tokens", "_safe_name", "_safe_text", "_summarize_tool_call", "_ends_with_question", "_doc_body_first_line", "RexObserver._events_from_row", "RexObserver._flow_payload", "RexObserver._flow_event_text", "RexObserver._flow_ts", "RexObserver._format_tab_document", "_read_json", "_default_rex", "_default_llm", "RexObserver.__init__", "RexObserver._connect", "RexObserver._db", "RexObserver._init_db", "RexObserver._trim_timeline", "RexObserver._rex_json", "RexObserver._read_briefing", "RexObserver._block_info", "RexObserver._collect_live", "RexObserver._snapshot_for_monitor", "RexObserver._capture_shell", "RexObserver._ingest_session_file", "RexObserver._flow_summary_path", "RexObserver._ingest_flow", "RexObserver._observe_omp", "RexObserver.observe_once", "RexObserver._close_gone_tabs", "RexObserver._refresh_shell_tabs", "RexObserver.tab_brief", "RexObserver.waiting_decisions", "RexObserver.tab_document"]
 
 [model_choice]
 from = "6f30b2c"
@@ -250,6 +250,7 @@ functions = ["wish", "occasion", "asks", "situation_in", "from_song", "recited",
 from = "6f30b2c"
 file = "backend/dev_loop.py"
 functions = ["_slug", "_detail", "_clamp_summary", "_in_words", "build_brief", "build_followup", "DevLoop.broken", "DevLoop.pr_files", "DevLoop._account", "DevLoop._came_to_nothing"]
+outside = ["_subprocess_runner", "_exclude_path", "copy_sdk_path", "copy_native", "_default_rex", "DevLoop.__init__", "DevLoop._task_path", "DevLoop._save", "DevLoop._load_file", "DevLoop.load", "DevLoop.all", "DevLoop.active", "DevLoop.ask", "DevLoop.take", "DevLoop._fail", "DevLoop._write_brief_and_exclude", "DevLoop._exclude", "DevLoop.start", "DevLoop._held", "DevLoop._begin", "DevLoop._label", "DevLoop._launch", "DevLoop.follow_up", "DevLoop.resume", "DevLoop._tabs", "DevLoop._processes", "DevLoop._exited", "DevLoop.close_tabs", "DevLoop.tidy", "DevLoop.open_tasks", "DevLoop.set_twins", "DevLoop.reopen", "DevLoop.open_prs", "DevLoop.undecided", "DevLoop._view", "DevLoop._pr", "DevLoop._matches", "DevLoop._look", "DevLoop._wait", "DevLoop._rests", "DevLoop._learn", "DevLoop._unsure", "DevLoop.retry", "DevLoop.cancel", "DevLoop.reconcile", "DevLoop.refresh", "DevLoop.repair", "DevLoop._implementer_state", "DevLoop._over", "DevLoop.poll", "DevLoop._review_label", "DevLoop.review_tree", "DevLoop._drop_review_tree", "DevLoop._review", "DevLoop._review_over", "DevLoop._heard", "DevLoop._put_to_him", "DevLoop._ci_checks", "DevLoop._wait_for_ci", "DevLoop._send_back", "DevLoop.approve", "DevLoop._merge", "DevLoop.release_status", "DevLoop._cleanup_released", "DevLoop.reject"]
 
 [private_read]
 from = "6f30b2c"
@@ -297,11 +298,13 @@ functions = ["named", "step", "_box", "_words", "_touched", "_field", "_shown", 
 from = "6f30b2c"
 file = "backend/agent_jobs.py"
 functions = ["placement_problem"]
+outside = ["_write", "_save", "_systemctl", "_over", "_runs", "_find_strays", "_launch_when_free", "_launch", "load", "_remove", "full", "recent", "start", "_end", "look", "doing", "act", "wanted", "spend", "taken_up", "_came", "once", "settle", "stop", "told", "ask"]
 
 [coordinator]
 from = "6f30b2c"
 file = "backend/coordinator.py"
 functions = ["_listed", "line", "proposal", "twins_of", "what_is_left", "card_text"]
+outside = ["route", "twins"]
 
 [means]
 from = "6f30b2c"
@@ -322,6 +325,7 @@ functions = ["number", "Passage.name", "passages", "verses", "hymn"]
 from = "6f30b2c"
 file = "backend/pr_refresh.py"
 functions = ["_main_side", "_sections", "change_log", "ledger", "_version", "_next"]
+outside = ["_git", "_release", "_check", "_resolve", "refresh"]
 
 [dev_review]
 from = "6f30b2c"
@@ -332,6 +336,7 @@ functions = ["faults_in"]
 from = "6f30b2c"
 file = "backend/dev_delivery.py"
 functions = ["Publications.records", "Publications.blocked", "Publications.reserve", "Publications.mark", "Delivery._remote", "Delivery._public", "Delivery._finished"]
+outside = ["Publications.turn", "Publications._save", "Delivery.__init__", "Delivery._run", "Delivery._git", "Delivery._publish", "Delivery.publish", "Delivery.app", "Delivery._receipt", "Delivery.rollout", "Delivery._safe_tree", "Delivery.cleanup"]
 
 [model_scout]
 from = "6f30b2c"
@@ -339,9 +344,10 @@ file = "backend/model_scout.py"
 functions = ["judged"]
 
 [podcast]
-from = "6f30b2c"
+from = "80a736e3" # rewritten for the queue (#335); `_material` reads the same
 file = "backend/podcast.py"
 functions = ["_material"]
+outside = ["script", "speak", "encode"]
 
 [job_queue]
 from = "80a736e"

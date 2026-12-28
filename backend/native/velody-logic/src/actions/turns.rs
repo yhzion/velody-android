@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 /// Not given up when the boss says something else instead.
-const ORDERS: [&str; 8] = ["agent", "job", "allow", "dev", "memory", "approve", "reject", "later"];
+pub const ORDERS: [&str; 8] = ["agent", "job", "allow", "dev", "memory", "approve", "reject", "later"];
 const JOBS_IN_VIEW: usize = 5;
 /// So long after news from his mail, his calendar or his files nothing she says is kept.
 pub const PRIVATE_S: f64 = 3600.0;
@@ -135,7 +135,13 @@ pub fn about_his(private: bool, wanted: &[String]) -> bool {
 pub fn confides(now: f64, private_until: f64, files_until: f64, jobs: &[Job]) -> bool {
     confides_mail(now, private_until)
         || now < files_until
-        || jobs.iter().any(|job| (job.state == "working" || job.state == "done" && now - job.ended < PRIVATE_S) && holds_his(&job.read))
+        || jobs.iter().any(|job| still_in_view(&job.state, job.ended, now) && holds_his(&job.read))
+}
+
+/// Whether the mind may still see what a job says.
+#[must_use]
+pub fn still_in_view(state: &str, ended: f64, now: f64) -> bool {
+    state == "working" || state == "done" && now - ended < PRIVATE_S
 }
 
 /// Whether she has told him from his mail or calendar a moment ago. That is not drawn, either.
@@ -181,7 +187,7 @@ fn told(patterns: &Patterns, job: &Job, now: f64, doing: &str, fresh: bool) -> R
 
 /// What the agent is at and what it has done lately, so that he is told at once when he asks: the lines, and the jobs of
 /// them by their place in `jobs`, in the order of their numbers. `gone`: those of a request that he has corrected.
-/// `doing`: what the agent says it is at.
+/// `doing`: what the agent says a job is at; asked only of one that runs and waits for no button.
 ///
 /// # Errors
 /// [`Wrong::Missing`] for a job in a state that is not known.
@@ -190,7 +196,7 @@ pub fn jobs_in_view(
     jobs: &[Job],
     gone: &BTreeSet<&str>,
     now: f64,
-    doing: &str,
+    mut doing: impl FnMut(&Job) -> String,
 ) -> Result<(String, Vec<usize>), Wrong> {
     let there: Vec<usize> = jobs.iter().enumerate().filter(|(_, job)| !gone.contains(job.id.as_str())).map(|(at, _)| at).collect();
     let latest = there.get(there.len().saturating_sub(JOBS_IN_VIEW)..).unwrap_or_default();
@@ -201,7 +207,8 @@ pub fn jobs_in_view(
         // what stands in his files is in view no longer than what she said of it
         let fresh = job.state != "working" && (now - job.ended < PRIVATE_S || !holds_his(&job.read));
         let order: String = job.order.chars().take(100).collect();
-        let state = told(patterns, job, now, doing, fresh)?;
+        let says = if job.state == "working" && job.waits.is_empty() { doing(job) } else { String::new() };
+        let state = told(patterns, job, now, &says, fresh)?;
         lines.push_str(&format!("\n{}. \"{order}\" {state}", shown.len()));
     }
     Ok((lines, shown))

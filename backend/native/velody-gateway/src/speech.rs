@@ -800,8 +800,8 @@ impl Speech {
                         let heard = Rc::clone(&heard);
                         let core = Rc::clone(&core);
                         |_| async move {
-                            sound(core, piece).await?;
-                            heard.set(true);
+                            // one that fails is told by the sentence that is dropped for it, not by its task
+                            heard.set(sound(core, piece).await.is_ok());
                             Ok(())
                         }
                     });
@@ -979,7 +979,7 @@ impl Speech {
         let core = self.around.core();
         for sentence in sentences {
             // a line that is gone is found when the voice is played
-            self.around.send_json(phone, msg("assistant_text", [("delta", json!(format!(" {sentence}")))])).await;
+            self.around.send_json(phone, msg("assistant_text", [("delta", json!(format!(" {sentence}")))])).await?;
             let mut pieces = core.phrases.breaths(sentence).into_iter().peekable();
             while let Some(piece) = pieces.next() {
                 if let Some(after) = pieces.peek() {

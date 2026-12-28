@@ -61,9 +61,13 @@ pub fn wrapped(at: usize, len: usize) -> usize {
 }
 
 /// What a terminal shows, without its colours and cursor moves.
+pub fn unescaped(shown: &str) -> Result<String, ReError> {
+    ESCAPES.as_ref().map_err(Clone::clone)?.sub("", shown)
+}
+
+/// The same, stripped.
 pub fn clean(shown: &str) -> Result<String, ReError> {
-    let plain = ESCAPES.as_ref().map_err(Clone::clone)?.sub("", shown)?;
-    Ok(text::strip(&plain).to_owned())
+    Ok(text::strip(&unescaped(shown)?).to_owned())
 }
 
 /// `int(time.time())`.

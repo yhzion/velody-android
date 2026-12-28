@@ -7,8 +7,10 @@ use std::task::{Context, Poll, Waker};
 #[derive(Debug, Default)]
 struct Line {
     next: u64,
-    /// Places in the order they were taken; the first one has the turn.
+    /// Places in the order they were taken; the first one has the turn, or gets it when it is asked.
     waiting: VecDeque<(u64, Option<Waker>)>,
+    /// The place that has been given the turn.
+    taken: Option<u64>,
 }
 
 /// A fair lock of the loop thread. The place is taken at the call, not when the future is first asked, so the order
@@ -33,10 +35,10 @@ impl Turnstile {
         }
     }
 
-    /// `Lock.locked()`: someone has the turn.
+    /// `Lock.locked()`: someone has the turn. Not between two of them, while the next one has yet to take it.
     #[must_use]
     pub fn locked(&self) -> bool {
-        !self.0.borrow().waiting.is_empty()
+        self.0.borrow().taken.is_some()
     }
 }
 
@@ -51,7 +53,10 @@ impl Turn {
     fn front(&self, cx: &Context<'_>) -> Poll<()> {
         let mut line = self.line.borrow_mut();
         match line.waiting.binary_search_by_key(&self.place, |&(place, _)| place) {
-            Ok(0) => Poll::Ready(()),
+            Ok(0) => {
+                line.taken = Some(self.place);
+                Poll::Ready(())
+            }
             Ok(at) => {
                 if let Some((_, waker)) = line.waiting.get_mut(at) {
                     *waker = Some(cx.waker().clone());
@@ -70,6 +75,7 @@ impl Drop for Turn {
             let mut line = self.line.borrow_mut();
             let Ok(at) = line.waiting.binary_search_by_key(&self.place, |&(place, _)| place) else { return };
             line.waiting.remove(at);
+            line.taken.take_if(|place| *place == self.place);
             // The new first one is woken; one that was never asked finds itself at the front when it is.
             if at == 0 { line.waiting.front_mut().and_then(|(_, waker)| waker.take()) } else { None }
         };

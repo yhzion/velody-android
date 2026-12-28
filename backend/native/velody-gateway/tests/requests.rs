@@ -9,7 +9,7 @@ use tokio::task::{LocalSet, yield_now};
 use velody_gateway::handover::{Handed, Sentence};
 use velody_gateway::spawn::{self, Tasks};
 use velody_logic::handover::Said;
-use velody_serve::{Cancel, Stop, until};
+use velody_serve::{Cancel, Stop, Turnstile, until};
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_request_taken_back_ends_what_works_for_it_and_what_that_started() {
@@ -147,6 +147,81 @@ async fn a_cancel_is_heard_once_where_the_task_waits_and_its_clean_up_waits_whol
             task.cancel();
             task.done().await;
             assert_eq!(*seen.borrow(), ["child over", "cleaned"]);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_taken_back_at_the_end_of_its_sentence_keeps_its_clean_up() {
+    LocalSet::new()
+        .run_until(async {
+            let tasks = Rc::new(Tasks::new(&Cancel::new()));
+            let sentence = Sentence::default();
+            let handed = Handed::new("불 켜".to_owned(), 1.0, false, &sentence);
+            let cleaned = Rc::new(Cell::new(false));
+            let helper = Rc::new(RefCell::new(None));
+            tasks.spawn("take", {
+                let (tasks, handed, cleaned, helper) = (Rc::clone(&tasks), Rc::clone(&handed), Rc::clone(&cleaned), Rc::clone(&helper));
+                |_| async move {
+                    handed.enter()?;
+                    // as `_handle`: a task of the request that is not entered in it, cancelled by the one that waits for it
+                    let task = tasks.spawn("handle", move |_| async move {
+                        let ended = velody_gateway::handover::sentence_over(&Cancel::new()).await;
+                        spawn::wait(yield_now()).await?; // a clean-up that takes a moment
+                        cleaned.set(true);
+                        Ok(ended?)
+                    });
+                    *helper.borrow_mut() = Some(task.clone());
+                    Ok(spawn::join(&task).await?)
+                }
+            });
+            for _ in 0..3 {
+                yield_now().await;
+            }
+            handed.withdraw();
+            handed.gone().await;
+            let helper = helper.borrow().clone().expect("started");
+            helper.done().await;
+            assert!(cleaned.get(), "what follows the sentence ran to its end");
+        })
+        .await;
+}
+
+/// The older request is done and has let go her voice, but who waited for it has not run yet: the next request lets it.
+#[tokio::test(flavor = "current_thread")]
+async fn the_next_request_does_not_overtake_who_waits_for_what_the_older_one_has_let_go() {
+    LocalSet::new()
+        .run_until(async {
+            let tasks = Tasks::new(&Cancel::new());
+            let handed = Handed::new("불 켜".to_owned(), 1.0, false, &Sentence::default());
+            let (voice, order) = (Turnstile::default(), Rc::new(RefCell::new(Vec::new())));
+            let had = voice.enter().await;
+            let worked = tasks.spawn("answer", {
+                let handed = Rc::clone(&handed);
+                |_| async move { Ok(handed.enter()?) }
+            });
+            worked.done().await;
+            tasks.spawn("song's end", {
+                let (voice, order) = (voice.clone(), Rc::clone(&order));
+                |_| async move {
+                    let _turn = voice.enter().await;
+                    order.borrow_mut().push("song's end");
+                    Ok(())
+                }
+            });
+            yield_now().await;
+            let next = tasks.spawn("next request", {
+                let order = Rc::clone(&order);
+                |_| async move {
+                    handed.withdraw();
+                    drop(had);
+                    handed.gone().await;
+                    order.borrow_mut().push("next request");
+                    Ok(())
+                }
+            });
+            next.done().await;
+            assert_eq!(*order.borrow(), ["song's end", "next request"]);
         })
         .await;
 }

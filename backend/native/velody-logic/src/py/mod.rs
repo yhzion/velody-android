@@ -18,6 +18,7 @@ pub mod date;
 pub mod diff;
 pub mod json;
 pub mod num;
+pub mod os;
 pub mod raised;
 pub mod re;
 pub mod text;

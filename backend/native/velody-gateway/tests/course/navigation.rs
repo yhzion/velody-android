@@ -99,7 +99,7 @@ impl Around for World {
         other()
     }
 
-    fn keep_lesson(&self, _lesson: &Rc<RefCell<Teaching>>) {
+    fn keep_lesson(&self, _lesson: &Rc<RefCell<Teaching>>) -> Result<(), Stop> {
         other()
     }
 
@@ -142,7 +142,7 @@ impl Around for World {
         other()
     }
 
-    fn send_json<'a>(&'a self, _phone: &'a PhoneRef, _payload: String) -> Call<'a, bool> {
+    fn send_json<'a>(&'a self, _phone: &'a PhoneRef, _payload: String) -> Call<'a, Result<bool, Stop>> {
         other()
     }
 

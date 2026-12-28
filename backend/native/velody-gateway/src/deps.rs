@@ -1,5 +1,5 @@
-//! Python's `voice_gateway.Deps`: what the gateway asks of others. Each is `None` until the slice that fills it is
-//! there (`main` fills none), as Python lets all of them but the ear and the voice file be `None`. Haru's two
+//! Python's `voice_gateway.Deps`: what the gateway asks of others. `server::make_deps` and `actions::phones::install`
+//! fill it; a test fills what it needs, as Python lets all of them but the ear and the voice file be `None`. Haru's two
 //! (`haru_factory`, `reference_wav`) come with Haru; the wake and stop words are `velody_logic::phrases`; `clock` is
 //! `Core::clock`.
 
@@ -31,7 +31,7 @@ pub type Singing = Rc<dyn Fn(Rc<Core>, String, Sing) -> Later<Result<bool, Stop>
 /// What was said before that may answer a question, at most so many (`recall.py`).
 pub type Recall = Rc<dyn Fn(String, usize) -> Later<Vec<Map<String, Value>>>>;
 /// Conversation support for a phone that has said who it is.
-pub type MakeSupport = Rc<dyn Fn(&PhoneRef) -> Rc<Support>>;
+pub type MakeSupport = Rc<dyn Fn(&PhoneRef) -> Result<Rc<Support>, Stop>>;
 /// The words of his that are for her, done as the boss's request.
 pub type OnUserText = Rc<dyn Fn(PhoneRef, String) -> Later<Result<(), Stop>>>;
 /// A message of the phone that the actions take.

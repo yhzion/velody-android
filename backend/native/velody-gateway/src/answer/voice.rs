@@ -34,6 +34,8 @@ pub struct Voice {
     keep: bool,
     /// Looked at when a sound would begin, as she may have waited long for that: `true`, and it does not.
     quiet: Option<Quiet>,
+    /// While it says so, no sound of it begins (`spawn::hold_back`).
+    pub holds: RefCell<Option<spawn::Hold>>,
     core: Rc<Core>,
     actions: ActionsRef,
     phone: PhoneRef,
@@ -67,6 +69,7 @@ impl Voice {
             passing: Cell::new(how.passing),
             keep: how.keep,
             quiet: how.quiet,
+            holds: RefCell::default(),
             core,
             actions: Rc::clone(actions),
             phone: Rc::clone(phone),
@@ -284,6 +287,9 @@ impl Voice {
     }
 
     async fn speak(&self, place: impl Future<Output = Turn>) -> Result<bool, Stop> {
+        if let Some(holds) = self.holds.borrow().clone() {
+            spawn::hold_back(holds);
+        }
         let floor = spawn::wait(place).await?;
         let mut words = loop {
             let words = self.more().await?;

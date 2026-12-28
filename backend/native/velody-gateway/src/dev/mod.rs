@@ -4,4 +4,4 @@ pub mod delivery;
 pub mod r#loop;
 pub mod merge;
 
-pub use r#loop::{DevLoop, DevTask};
+pub use r#loop::{DevLoop, DevTask, Places};

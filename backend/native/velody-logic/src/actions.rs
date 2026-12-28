@@ -1,6 +1,8 @@
 //! The rules of `backend/actions.py`: what is in view, what takes the place of what, what repeats or echoes, and what a
 //! phone's screen reads of it all. Running an action (the model, the agent, the stage, the phone) is not here.
 
+pub mod changes;
+pub mod checks;
 pub mod offers;
 pub mod pill;
 pub mod songs;
@@ -74,6 +76,7 @@ pub struct Patterns {
     pub consent: consent::Patterns,
     not_a_letter: Re,
     google: Re,
+    switch: Re,
     again: Re,
     not_this: Re,
     only: Re,
@@ -101,6 +104,10 @@ pub struct Patterns {
     of_the_app: Re,
     long_word: Re,
     tab_state: Re,
+    verb: Re,
+    which: Re,
+    any_song: Re,
+    permits: Re,
 }
 
 fn re(pattern: &str) -> Result<Re, String> {
@@ -117,6 +124,7 @@ impl Patterns {
             consent: consent::Patterns::load()?,
             not_a_letter: re(r"[^0-9a-z가-힣]+")?,
             google: Re::new(r"구글|google|지메일|gmail", Flags::IGNORECASE).map_err(|wrong| wrong.to_string())?,
+            switch: re(r"(?:음악|노래|소리)\S*\s*(?:좀\s*|다\s*|이제\s*)?(?:꺼|끄|멈|정지|그만|중지)")?,
             again: re(
                 r"(?=.*(?:다시|또|한번더|처음|반복))(?:.*(?:틀어|재생).*|(?=.*(?:들려|들을|듣|해줘|해주세요|처음부터다시|다시처음부터))(?:이|그|방금|노래|음악|곡|거|좀|한번|더|또|다시|처음|부터|으로|반복|들려|들을|듣|고싶어|래|해|줘|주세요|요)+)",
             )?,
@@ -152,12 +160,18 @@ impl Patterns {
                 (Claim::Text, re(r"배경|장면|분위기|조명")?),
                 (Claim::Away, re(r"비[켜킬켰]|가리|가려|물러")?),
             ],
+            permits: re(r"허용|허락|켜|(?:읽|봐|보|알)[가-힣]*도\s*(?:돼|되|괜찮|좋)|읽게\s*해")?,
             larger: re(r"작게|줄[이였여일]")?,
             smaller: re(r"키[우웠워]|크게")?,
             color: re(r"#[0-9a-fA-F]{6}|usual")?,
             of_the_app: re(r"바꾼|바뀐|고친|변경|벨로디|앱")?,
             long_word: re(r"[가-힣a-z0-9]{2,}")?,
             tab_state: re(r"\s*\(\w+\)(?:\s·.*|:.*)?$")?,
+            verb: re(r"\s*(?:좀\s*)?(?:틀어|들려|들어)\s*(?:줘|줄래|주세요)?\W*$")?,
+            which: re(r"추천|골라|고른|뭐|뭘|무슨|어떤|어느|목록|리스트|알려|보여|몇|\?")?,
+            any_song: re(
+                r"(?:음악|노래|곡|아무(?:거나|나)?|내가|제가|좋아하는|좋은|한|하나|좀|거|이?나|[을를로도]|틀어|골라|들려|듣고|싶어|줘|주세요|줄래|봐|\W)+",
+            )?,
         })
     }
 
@@ -167,6 +181,22 @@ impl Patterns {
     /// When the pattern fails.
     pub fn norm(&self, said: &str) -> Result<String, ReError> {
         self.not_a_letter.sub("", &text::lower(said))
+    }
+
+    /// Whether the words speak of the account that is his own and not the company's (`_GOOGLE_RE`).
+    ///
+    /// # Errors
+    /// When the pattern fails.
+    pub fn of_google(&self, words: &str) -> Result<bool, ReError> {
+        Self::hit(&self.google, words)
+    }
+
+    /// Whether the words hold the order to switch the music off (`_SWITCH_RE`): lyrics do not.
+    ///
+    /// # Errors
+    /// When the pattern fails.
+    pub fn switches_off(&self, words: &str) -> Result<bool, ReError> {
+        Self::hit(&self.switch, words)
     }
 
     fn hit(pattern: &Re, words: &str) -> Result<bool, ReError> {

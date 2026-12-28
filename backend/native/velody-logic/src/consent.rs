@@ -58,6 +58,9 @@ fn py_char(s: &str, index: i64) -> Result<char> {
     s.chars().nth(usize::try_from(at).map_err(|_before| Wrong::Place)?).ok_or(Wrong::Place)
 }
 
+/// Her name has to be in it: "승인" alone is said by people who are there, in films, and by her when she asks.
+pub const APPROVAL: &str = "벨로디, 승인";
+
 pub struct Patterns {
     pub(crate) phrases: crate::phrases::Patterns,
 }
@@ -565,7 +568,7 @@ impl Patterns {
     }
 
     pub fn quotes_approval(&self, text: &str) -> bool {
-        self.phrases.normalize(text).contains(&self.phrases.normalize("벨로디, 승인"))
+        self.phrases.normalize(text).contains(&self.phrases.normalize(APPROVAL))
     }
 }
 

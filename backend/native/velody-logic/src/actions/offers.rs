@@ -1,6 +1,6 @@
 //! What waits for his yes: how long, what his words make of it, and whether an order goes out at once or is put to him.
 
-use super::{Patterns, Wrong, refused, words::by_word};
+use super::{Patterns, Wrong, checks::talk_of, refused, words::by_word};
 use crate::answer::{Turn, claims::Button, claims::read_question};
 use crate::consent::{self, button_only, names_object, points, says_all, several};
 use crate::py::{re::ReError, text};
@@ -18,8 +18,8 @@ pub const PRESS: &str = "화면의 버튼을 누르거나, 제 이름을 부르�
 pub const TOUCH_ONLY: &str = "화면의 버튼을 눌러 주세요."; // where the word does not count: over a song, or when the first button is no yes
 pub const PICK: &str = "번호로 말씀하시거나 화면의 버튼을 눌러 주세요.";
 const READINGS: i64 = 2; // so often she begins to read an order, whatever cuts her
-const SCRAP_S: f64 = 180.0; // a scrap of an order belongs to the last one for this long
-const ORDER_CHARS: usize = 120; // an order longer than this is no short question
+pub(super) const SCRAP_S: f64 = 180.0; // a scrap of an order belongs to the last one for this long
+pub const ORDER_CHARS: usize = 120; // an order longer than this is no short question
 
 /// How long an offer of this kind stays: "action" the last question with buttons, "dev" a change of the app, "update".
 ///
@@ -260,7 +260,8 @@ pub enum Owned {
     /// It stands in his own words and goes out at once.
     Run(String),
     /// It is put to him to the letter, which is then what is done. `button`: only its button does it.
-    Ask { told: String, button: bool },
+    /// `ran`: it would have gone out at once but for something that is not in the words.
+    Ask { told: String, button: bool, ran: bool },
 }
 
 /// Refused before anything is looked at.
@@ -280,7 +281,7 @@ pub fn takes_orders(written: Option<&str>, strange: bool) -> Result<&str, Wrong>
 ///
 /// # Errors
 /// When a pattern fails.
-fn only_by_button(kind: Kind, told: &str, unsure: bool) -> Result<bool, Wrong> {
+pub fn only_by_button(kind: Kind, told: &str, unsure: bool) -> Result<bool, Wrong> {
     Ok(button_only(kind.word(), told)? || unsure && kind != Kind::Memory)
 }
 
@@ -296,7 +297,7 @@ pub fn own(patterns: &Patterns, turn: &Turn, order: &Order<'_>) -> Result<Owned,
     {
         return Ok(Owned::Yes);
     }
-    let talk: Vec<consent::Turn> = turn.turns.iter().map(|(role, line)| (role.clone(), consent::Line::Text(line.text.clone()))).collect();
+    let talk = talk_of(turn);
     let mut verdict = patterns.consent.weigh(&turn.words, text::strip(written), kind.word(), &talk, &turn.read, turn.part, tabs)?;
     if verdict.does == "refuse" {
         return Err(refused("보스는 물었을 뿐 시키지 않았다. 그 물음에 답한다"));
@@ -341,7 +342,7 @@ pub fn own(patterns: &Patterns, turn: &Turn, order: &Order<'_>) -> Result<Owned,
         return Ok(Owned::Run(told));
     }
     let button = only_by_button(kind, &told, turn.unsure)?;
-    Ok(Owned::Ask { told, button })
+    Ok(Owned::Ask { told, button, ran: runs })
 }
 
 /// The buttons that put an order to him.

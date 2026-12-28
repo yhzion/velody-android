@@ -5,6 +5,7 @@ use crate::py::{
     raised::{Raised, Result},
     text, value,
 };
+use crate::voice_gateway::sound::FRAME_SAMPLES;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -97,6 +98,7 @@ pub fn wav_data_uri(audio: &[f32]) -> Result<String> {
 }
 
 /// Collects audio and hands it out in whole model frames.
+#[derive(Debug)]
 pub struct Frames {
     size: usize,
     pending: Vec<f32>,
@@ -112,11 +114,23 @@ impl Frames {
     }
 
     pub fn push(&mut self, audio: &[f32]) -> Vec<Vec<f32>> {
+        self.push_as(audio)
+    }
+
+    /// [`Self::push`] with the frames as the caller keeps them.
+    pub fn push_as<F: for<'a> From<&'a [f32]>>(&mut self, audio: &[f32]) -> Vec<F> {
         self.pending.extend_from_slice(audio);
         let whole = self.pending.len().checked_div(self.size).unwrap_or(0).saturating_mul(self.size);
-        let frames = self.pending.get(..whole).unwrap_or_default().chunks_exact(self.size).map(<[f32]>::to_vec).collect();
+        let frames = self.pending.get(..whole).unwrap_or_default().chunks_exact(self.size).map(F::from).collect();
         self.pending.drain(..whole);
         frames
+    }
+}
+
+/// Of model frames, as `FrameAssembler()`.
+impl Default for Frames {
+    fn default() -> Self {
+        Self::new(FRAME_SAMPLES)
     }
 }
 

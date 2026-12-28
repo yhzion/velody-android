@@ -15,6 +15,7 @@ mod shared;
 mod spec;
 mod stream;
 mod sys;
+mod text;
 
 pub use collect::collect;
 pub use detached::{DetachedChild, DetachedOut, DetachedSpec, Shutdown, spawn_detached};
@@ -28,6 +29,7 @@ pub use spec::{
     CollectSpec, Collected, CommandSpec, Decode, EnvSpec, Exit, OutError, OutputData, StderrSpec, StdinSpec, StdoutSpec, StopPolicy,
 };
 pub use stream::{StreamMode, StreamOut, StreamSpec, run_stream};
+pub use text::{NotRun, Ran, TextRun, text};
 
 #[cfg(test)]
 mod tests;

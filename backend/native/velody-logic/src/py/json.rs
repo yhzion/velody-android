@@ -120,6 +120,200 @@ pub fn parse(text: &str) -> Option<Json<'_>> {
 
 struct JsonReader<'a>(&'a str);
 
+/// What `json.loads` says of a text that is no JSON (`Expecting value: line 1 column 1 (char 0)`); `None` when it reads it.
+#[must_use]
+pub fn loads_error(text: &str) -> Option<String> {
+    if text.starts_with('\u{feff}') {
+        return Some("Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)".to_owned());
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut scan = Scan { chars: &chars, at: 0 };
+    scan.space();
+    let wrong = match scan.value(0) {
+        Ok(()) => {
+            scan.space();
+            if scan.at == chars.len() {
+                return None;
+            }
+            ("Extra data", scan.at)
+        }
+        Err(wrong) => wrong,
+    };
+    let (why, at) = wrong;
+    let before = chars.get(..at).unwrap_or(&chars);
+    let line = before.iter().filter(|c| **c == '\n').count() + 1;
+    let column = before.iter().rposition(|c| *c == '\n').map_or(at + 1, |newline| at - newline);
+    Some(format!("{why}: line {line} column {column} (char {at})"))
+}
+
+/// CPython's scanner, for the place and the words of its errors alone.
+struct Scan<'a> {
+    chars: &'a [char],
+    at: usize,
+}
+
+type Wrong = (&'static str, usize);
+
+impl Scan<'_> {
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.at).copied()
+    }
+
+    fn space(&mut self) {
+        while matches!(self.peek(), Some(' ' | '\t' | '\n' | '\r')) {
+            self.at += 1;
+        }
+    }
+
+    fn word(&mut self, word: &str) -> bool {
+        let fits = word.chars().enumerate().all(|(i, c)| self.chars.get(self.at + i) == Some(&c));
+        if fits {
+            self.at += word.len();
+        }
+        fits
+    }
+
+    fn digits(&mut self) -> bool {
+        let began = self.at;
+        while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+            self.at += 1;
+        }
+        self.at > began
+    }
+
+    /// `-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?`
+    fn number(&mut self) -> bool {
+        let began = self.at;
+        self.word("-");
+        if !self.word("0") && !self.digits() {
+            self.at = began;
+            return false;
+        }
+        for (marks, signed) in [(['.', '.'], false), (['e', 'E'], true)] {
+            let before = self.at;
+            if self.peek().is_some_and(|c| marks.contains(&c)) {
+                self.at += 1;
+                if signed && matches!(self.peek(), Some('+' | '-')) {
+                    self.at += 1;
+                }
+                if !self.digits() {
+                    self.at = before;
+                }
+            }
+        }
+        true
+    }
+
+    fn value(&mut self, depth: usize) -> Result<(), Wrong> {
+        let began = self.at;
+        match self.peek() {
+            Some('"') => {
+                self.at += 1;
+                self.string()
+            }
+            Some('{') if depth < 950 => {
+                self.at += 1;
+                self.object(depth + 1)
+            }
+            Some('[') if depth < 950 => {
+                self.at += 1;
+                self.array(depth + 1)
+            }
+            _ => {
+                let found = ["null", "true", "false", "NaN", "Infinity", "-Infinity"].iter().any(|word| self.word(word));
+                if found || self.number() { Ok(()) } else { Err(("Expecting value", began)) }
+            }
+        }
+    }
+
+    fn object(&mut self, depth: usize) -> Result<(), Wrong> {
+        self.space();
+        if self.word("}") {
+            return Ok(());
+        }
+        loop {
+            if !self.word("\"") {
+                return Err(("Expecting property name enclosed in double quotes", self.at));
+            }
+            self.string()?;
+            self.space();
+            if !self.word(":") {
+                return Err(("Expecting ':' delimiter", self.at));
+            }
+            self.space();
+            self.value(depth)?;
+            self.space();
+            if self.word("}") {
+                return Ok(());
+            }
+            let comma = self.at;
+            if !self.word(",") {
+                return Err(("Expecting ',' delimiter", self.at));
+            }
+            self.space();
+            if self.peek() == Some('}') {
+                return Err(("Illegal trailing comma before end of object", comma));
+            }
+        }
+    }
+
+    fn array(&mut self, depth: usize) -> Result<(), Wrong> {
+        self.space();
+        if self.word("]") {
+            return Ok(());
+        }
+        loop {
+            self.value(depth)?;
+            self.space();
+            if self.word("]") {
+                return Ok(());
+            }
+            let comma = self.at;
+            if !self.word(",") {
+                return Err(("Expecting ',' delimiter", self.at));
+            }
+            self.space();
+            if self.peek() == Some(']') {
+                return Err(("Illegal trailing comma before end of array", comma));
+            }
+        }
+    }
+
+    /// After the opening quote.
+    fn string(&mut self) -> Result<(), Wrong> {
+        let quote = self.at - 1;
+        let unterminated = Err(("Unterminated string starting at", quote));
+        loop {
+            match self.peek() {
+                None => return unterminated,
+                Some('"') => {
+                    self.at += 1;
+                    return Ok(());
+                }
+                Some('\\') => {
+                    let back = self.at;
+                    match self.chars.get(back + 1) {
+                        None => return unterminated,
+                        Some('u') => {
+                            if back + 6 >= self.chars.len() {
+                                return Err(("Invalid \\uXXXX escape", back + 1));
+                            }
+                            if !self.chars.iter().skip(back + 2).take(4).all(char::is_ascii_hexdigit) {
+                                return Err(("Invalid \\uXXXX escape", back + 1));
+                            }
+                            self.at = back + 6;
+                        }
+                        Some('"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't') => self.at = back + 2,
+                        Some(_) => return Err(("Invalid \\escape", back)),
+                    }
+                }
+                Some(c) if c <= '\u{1f}' => return Err(("Invalid control character at", self.at)),
+                Some(_) => self.at += 1,
+            }
+        }
+    }
+}
+
 impl<'a> JsonReader<'a> {
     fn space(&mut self) {
         self.0 = self.0.trim_start_matches([' ', '\n', '\r', '\t']);

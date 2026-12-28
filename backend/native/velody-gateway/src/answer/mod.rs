@@ -2,14 +2,16 @@
 //! `mind` (G6), doing and saying an answer in `act` and `voice` (G7). What the rules decide is `velody_logic::answer`.
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
+use indexmap::IndexMap;
 use serde_json::{Map, Value};
 use velody_serve::{Stop, Task};
 
 use crate::actions::ActionsRef;
 use crate::agent_jobs::Job;
 use crate::deps::Later;
+use crate::device::Song;
 use crate::handover::Handed;
 use crate::phone::{self, Button, PhoneRef};
 use crate::promise::Promise;
@@ -125,6 +127,7 @@ impl Question {
             button: false,
             counted: false,
             shown_as: None,
+            shown: None,
             quiet: None,
             hushed: false,
             kind: String::new(),
@@ -140,6 +143,13 @@ impl Question {
             remake: None,
             refused: None,
         }
+    }
+
+    /// Whether words of his have answered it that `Actions._ask` has not taken yet.
+    #[must_use]
+    pub fn unread(&self) -> bool {
+        let answer = self.shown.as_ref().and_then(|shown| shown.answered.get());
+        answer.and_then(Option::as_ref).is_some_and(|answer| answer.pressed.is_none())
     }
 }
 
@@ -160,6 +170,8 @@ pub struct Question {
     pub counted: bool,
     /// The id under which it is on the screen.
     pub shown_as: Option<String>,
+    /// The question on the phone that puts it now. A copy of this one is not on the screen yet: it takes `None`.
+    pub shown: Option<Rc<phone::Question>>,
     /// Whether it may not be put or read any more (`Actions._ask`),
     pub quiet: Option<Rc<dyn Fn() -> bool>>,
     /// ... and that is why it was not.
@@ -212,8 +224,8 @@ pub struct Utterance {
     pub given: Vec<Starting>,
     /// The lessons, with the task that prepares each.
     pub lessons: Vec<(Rc<RefCell<Teaching>>, Task)>,
-    /// The questions it has put to him.
-    pub asked: Vec<Rc<RefCell<Question>>>,
+    /// The questions it has put to him, to be told from others. A question's buttons hold the request, so it holds them weakly.
+    pub asked: Vec<Weak<RefCell<Question>>>,
 }
 
 /// One utterance of the boss on its way to an answer, and each request in it (`steps`). `Default` is the empty turn.
@@ -258,7 +270,9 @@ pub struct Turn {
     /// What to say while the facts are looked for.
     pub wait: String,
     /// The two songs of which he may mean one or the other.
-    pub either: Vec<Map<String, Value>>,
+    pub either: Vec<Song>,
+    /// The songs found for it, by the numbers the mind knows them by (`turn.songs`).
+    pub songs: IndexMap<i64, Song>,
     /// The song he has asked for by its name, as she calls it: the first one found is that one without a doubt.
     pub clear: String,
     /// He wants to see the dance of the song.
@@ -286,4 +300,17 @@ pub struct Turn {
     /// What is to be drawn of them once his sentence is over; each gives the id of the answer on the screen.
     pub draws: Vec<Box<dyn FnOnce() -> String>>,
     pub screen: Value,
+}
+
+impl Turn {
+    /// `turn.songs.update(enumerate(tracks, len(turn.songs) + 1))`: another search of the same request may have numbered
+    /// its songs already. The rules read them in `rule.songs`.
+    pub fn add_songs(&mut self, tracks: &[Song]) {
+        let first = i64::try_from(self.songs.len()).map_or(i64::MAX, |held| held.saturating_add(1));
+        for (number, track) in (first..).zip(tracks) {
+            self.songs.insert(number, Rc::clone(track));
+        }
+        let told = self.songs.iter().map(|(number, track)| (number.to_string(), Value::Object(track.borrow().clone())));
+        self.rule.songs = Value::Object(told.collect());
+    }
 }

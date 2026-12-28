@@ -89,7 +89,8 @@ pub fn rename_file(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Writes `bytes` as the file at `path` so that whoever reads finds the old file whole or the new one, also after a crash or a
 /// power loss: a new file beside it, written and synced, renamed over it. `mode`: who may read it, `0o600` for what is his alone.
-/// Folders are made.
+/// Folders are made. For what must be on the disk when this returns. It waits for the disk, which can take a long moment: where
+/// nothing may be held up, [`replace_file_unsynced`].
 pub fn replace_file(path: &Path, mode: u32, bytes: &[u8]) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let name = path.file_name().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
@@ -111,4 +112,52 @@ pub fn replace_file(path: &Path, mode: u32, bytes: &[u8]) -> io::Result<()> {
         drop(std::fs::remove_file(&temporary));
     }
     written
+}
+
+/// As [`replace_file`] without waiting for the disk: a reader finds the old file whole or the new one, but after a power loss
+/// the new one may not be there. For what is written on a thread that may not be held up and is synced apart, or not at all,
+/// as Python's write and `Path.replace`. One writer at a time: the file beside it always has the name `path` with `.tmp`, as in
+/// Python, so what a kill left of it is gone with the next write.
+#[expect(clippy::disallowed_methods, reason = "the rename that is not to wait for the disk; the other one is rename_file")]
+pub fn replace_file_unsynced(path: &Path, mode: u32, bytes: &[u8]) -> io::Result<()> {
+    std::fs::create_dir_all(folder_of(path))?;
+    let temporary = path.with_extension("tmp");
+    match std::fs::remove_file(&temporary) {
+        Err(why) if why.kind() != io::ErrorKind::NotFound => return Err(why),
+        _ => {}
+    }
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&temporary)
+        .and_then(|mut file| file.write_all(bytes))
+        .and_then(|()| std::fs::rename(&temporary, path));
+    if written.is_err() {
+        drop(std::fs::remove_file(&temporary));
+    }
+    written
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    /// What a kill left of an earlier write may be longer, and readable by all: nothing of it stays.
+    #[test]
+    fn a_write_that_was_killed_leaves_nothing_after_the_next() -> io::Result<()> {
+        let folder = std::env::temp_dir().join(format!("velody-sys-{}", std::process::id()));
+        std::fs::create_dir_all(&folder)?;
+        let (path, left) = (folder.join("state.json"), folder.join("state.tmp"));
+        std::fs::File::create(&left)?.write_all(b"where he was, and more words than the next state has")?;
+        std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o644))?;
+        replace_file_unsynced(&path, 0o600, b"{}")?;
+        let names = std::fs::read_dir(&folder)?.map(|one| Ok(one?.file_name())).collect::<io::Result<Vec<_>>>()?;
+        let found = (std::fs::read(&path)?, std::fs::metadata(&path)?.permissions().mode() & 0o777, names);
+        std::fs::remove_dir_all(&folder)?;
+        assert_eq!(found, (b"{}".to_vec(), 0o600, vec!["state.json".into()]));
+        Ok(())
+    }
 }

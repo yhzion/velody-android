@@ -7,6 +7,7 @@ use super::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::{
     task::JoinHandle,
@@ -39,6 +40,7 @@ pub struct WsClient {
     rx: tokio::sync::mpsc::Receiver<Result<Option<WsMessage>, OutError>>,
     actor: JoinHandle<()>,
     close_timeout: Duration,
+    failed: Arc<OnceLock<u16>>,
 }
 
 enum Command {
@@ -75,6 +77,13 @@ impl WsClient {
 
     pub async fn recv(&mut self) -> Result<Option<WsMessage>, OutError> {
         self.rx.recv().await.unwrap_or(Ok(None))
+    }
+
+    /// The code with which the other side has closed, when it is not one of a quiet end (`websockets.OK_CLOSE_CODES`). Known once
+    /// [`Self::recv`] has returned `None`.
+    #[must_use]
+    pub fn failed_with(&self) -> Option<u16> {
+        self.failed.get().copied()
     }
 
     pub async fn close(self) -> Result<(), OutError> {
@@ -117,6 +126,7 @@ async fn drive(
     mut commands: tokio::sync::mpsc::Receiver<Command>,
     events: tokio::sync::mpsc::Sender<Result<Option<WsMessage>, OutError>>,
     interval: Option<Duration>,
+    failed: Arc<OnceLock<u16>>,
 ) {
     let mut ping_at = interval.and_then(|interval| Instant::now().checked_add(interval));
     let mut pong_by = None;
@@ -146,7 +156,10 @@ async fn drive(
                 Some(Ok(Message::Ping(_))) => {
                     if let Err(err) = socket.flush().await { drop(events.send(Err(ws_error(err))).await); break; }
                 }
-                Some(Ok(Message::Close(_))) => {
+                Some(Ok(Message::Close(frame))) => {
+                    if let Some(code) = frame.map(|frame| u16::from(frame.code)).filter(|code| !matches!(code, 1000 | 1001 | 1005)) {
+                        failed.get_or_init(|| code);
+                    }
                     let result = match socket.flush().await {
                         Ok(()) | Err(Error::ConnectionClosed | Error::AlreadyClosed) => Ok(None),
                         Err(error) => Err(ws_error(error)),
@@ -202,8 +215,9 @@ pub async fn ws_connect(req: WsReq) -> Result<WsClient, OutError> {
         .await?;
     let (tx, commands) = tokio::sync::mpsc::channel(16);
     let (events, rx) = tokio::sync::mpsc::channel(16);
-    let actor = velody_logic::sys::task(drive(socket, commands, events, interval));
-    Ok(WsClient { tx, rx, actor, close_timeout })
+    let failed = Arc::default();
+    let actor = velody_logic::sys::task(drive(socket, commands, events, interval, Arc::clone(&failed)));
+    Ok(WsClient { tx, rx, actor, close_timeout, failed })
 }
 
 pub struct HaruReq {

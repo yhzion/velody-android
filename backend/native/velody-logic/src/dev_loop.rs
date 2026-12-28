@@ -1,16 +1,45 @@
 //! What the development loop words and judges, from `backend/dev_loop.py`: names, the briefs handed to an implementer, what
 //! its turn leaves behind and what a pull request is worth. The runner, the files and GitHub are the caller's.
 
-use crate::py::{text, value};
+use crate::py::{
+    num,
+    raised::{Result, re},
+    re::{Flags, Re, ReError},
+    text, value,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 const BRIEF: &str = include_str!("dev_loop/brief.txt");
 const FOLLOWUP: &str = include_str!("dev_loop/followup.txt");
 const FAULTS: &str = include_str!("dev_loop/faults.txt");
 const MENDED: &str = "There is no second review: the boss is asked next, and is told what you have left.";
 const LEFT: &str = "\n   Add \"left\": a list with one short Korean sentence for the boss for each fault above that you have NOT mended: what it is and why you have left it. [] when you have mended all of them.";
+
+/// GitHub has answered: nothing was merged (`REFUSED`), in what `gh pr merge` wrote.
+pub fn refused(out: &str, err: &str) -> Result<bool> {
+    static REFUSED: LazyLock<std::result::Result<Re, ReError>> = LazyLock::new(|| {
+        Re::new(
+            r"not mergeable|merge conflict|cannot be cleanly created|branch was modified|head changed|required status|protected branch|review is required|is (?:still )?a draft|draft state|not (?:allowed|authorized|permitted)|resource not accessible",
+            Flags::IGNORECASE,
+        )
+    });
+    Ok(REFUSED.as_ref().map_err(Clone::clone)?.search(&format!("{out}\n{err}"))?.is_some())
+}
+
+/// The number of the issue that `gh issue create` names, as its digits; `None` when it names none.
+pub fn issue_in(out: &str) -> Result<Option<i128>> {
+    let found = re!(r"/issues/(\d+)").search(out)?.and_then(|found| found.group(1));
+    Ok(found.and_then(|digits| num::int_of(digits).ok()))
+}
+
+/// Whether `name` is a review folder this task has made (`review-7-abc_1`).
+pub fn is_review_folder(name: &str, issue_number: Option<i64>) -> bool {
+    let Some(rest) = name.strip_prefix(&format!("review-{}-", issue(issue_number))) else { return false };
+    !rest.is_empty() && rest.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+}
 
 /// What the two briefs read of a `DevTask`.
 #[derive(Deserialize)]
@@ -57,6 +86,17 @@ pub struct PullRequest {
     pub checks: Option<Vec<Map<String, Value>>>,
 }
 
+/// `int(value)` of a value of JSON; `None` where Python raises `TypeError` or `ValueError`, and for what no `i64` holds.
+#[must_use]
+pub fn whole(value: &Value) -> Option<i64> {
+    let number = match value {
+        Value::String(said) => num::int_of(said).ok()?,
+        Value::Number(n) if n.is_f64() => num::round(n.as_f64()?.trunc()).ok()?,
+        other => value::int(other)?,
+    };
+    i64::try_from(number).ok()
+}
+
 /// A file-safe name from a wish, at most 32 letters.
 #[must_use]
 pub fn slug(wish: &str) -> String {
@@ -100,7 +140,9 @@ fn filled(template: &str, places: &[(&str, &str)]) -> String {
     out
 }
 
-fn issue(number: Option<i64>) -> String {
+/// The number as the Python writes it into a name.
+#[must_use]
+pub fn issue(number: Option<i64>) -> String {
     number.map_or_else(|| "None".to_owned(), |number| number.to_string())
 }
 

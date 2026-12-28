@@ -1,15 +1,13 @@
 //! His agent's jobs, from `backend/agent_jobs.py`: what is said of documents that were not stored, and which job may begin beside which.
 
-use std::collections::BTreeMap;
-
 /// So many jobs at once.
 pub const AT_ONCE: usize = 6;
 /// So long what reads his mail or calendar, waiting for its turn, keeps other work from beginning; a longer wait holds nobody back.
 pub const FIRST_TURN_S: f64 = 300.0;
 
-/// What is said when not all documents were stored; empty when they were. `outcomes`: what came of each, by where it went.
-pub fn placement_problem(places: &BTreeMap<String, String>, files: bool) -> &'static str {
-    let came = |what: &str| places.values().any(|outcome| outcome == what);
+/// What is said when not all documents were stored; empty when they were. `outcomes`: what came of each of them.
+pub fn placement_problem<'a>(outcomes: impl Iterator<Item = &'a String> + Clone, files: bool) -> &'static str {
+    let came = |what: &str| outcomes.clone().any(|outcome| outcome == what);
     if came("unsure") {
         if files {
             "문서가 모두 저장됐는지 확인하지 못했어요."

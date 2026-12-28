@@ -15,7 +15,7 @@ use velody_logic::side_talk::SideTalk;
 use velody_logic::voice_gateway::segments::VadSegmenter;
 use velody_logic::voice_gateway::sound::FRAME_SECONDS;
 use velody_logic::voice_gateway::turns::TurnClock;
-use velody_serve::{Cancel, Queue, Task, Turnstile};
+use velody_serve::{Cancel, Queue, Stop, Task, Turnstile};
 
 use crate::device::DeviceContext;
 use crate::gateway::Core;
@@ -239,6 +239,8 @@ pub struct Phone {
     pub wake_request: String,
     pub early_held: bool,
     pub transcribing: bool,
+    /// What he has said that has been handed over, until `take` has passed it on.
+    pub taking: Vec<Rc<Handed>>,
     /// `_sentence`: what he is saying, as long as he may still go on with it.
     pub sentence: Option<SentenceRef>,
     pub sounds: Sounds,
@@ -312,6 +314,7 @@ impl Phone {
             wake_request: String::new(),
             early_held: false,
             transcribing: false,
+            taking: Vec::new(),
             sentence: None,
             sounds: Sounds::default(),
             closed: false,
@@ -431,8 +434,39 @@ impl Phone {
         })
     }
 
+    /// The mode as the rules of side talk tell it apart.
+    #[must_use]
+    pub fn side_mode(&self) -> velody_logic::side_talk::Mode {
+        match self.mode {
+            Mode::Tap => velody_logic::side_talk::Mode::Tap,
+            Mode::Continuous => velody_logic::side_talk::Mode::Continuous,
+            Mode::Idle => velody_logic::side_talk::Mode::Other,
+        }
+    }
+
+    /// Whether something he has said may still reach the question that waits: it is being recognised or put together,
+    /// or it has been handed over, as another request than `but`, and not passed on. What she began to read meanwhile it
+    /// would cut short, and an order counts as read when she has begun it twice.
+    #[must_use]
+    pub fn words_on_their_way(&self, but: Option<&Rc<Handed>>) -> bool {
+        self.transcribing
+            || !self.segments.is_empty()
+            || self.sentence.as_ref().is_some_and(|sentence| sentence.borrow().rule.fresh)
+            || self.taking.iter().any(|handed| but.is_none_or(|but| !Rc::ptr_eq(handed, but)) && !handed.withdrawn())
+    }
+
     /// `stop_clip`: the clip that plays is cut.
     pub fn stop_clip(&mut self) {
         self.cut = true;
     }
+}
+
+/// `_spawn`: a task that ends with the line. `body` gets the phone.
+pub(crate) fn spawn<F>(phone: &PhoneRef, name: &'static str, body: impl FnOnce(PhoneRef) -> F) -> Task
+where
+    F: Future<Output = Result<(), Stop>> + 'static,
+{
+    let tasks = Rc::clone(&phone.borrow().tasks);
+    let phone = Rc::clone(phone);
+    tasks.spawn(name, |_| body(phone))
 }

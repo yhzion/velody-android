@@ -3,8 +3,10 @@
 
 pub mod context_monitor;
 pub mod db;
+pub mod means;
 pub mod memory;
 pub mod memory_views;
+pub mod rex_observer;
 pub mod support_store;
 
 pub use db::{Error, Result};

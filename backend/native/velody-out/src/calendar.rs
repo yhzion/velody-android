@@ -7,7 +7,7 @@ mod company;
 mod diary;
 
 pub use both::Calendars;
-pub use company::{Company, Connector, Way};
+pub use company::{Company, Connector, Way, consents_of, way_of};
 pub use diary::{Diary, address_at_home};
 
 use crate::microsoft;

@@ -1,16 +1,15 @@
-//! The phone's line (`voice_gateway.py`: `PhoneSession.run`, `on_control`, `send_json`, `send_audio`). What an arm
-//! needs of a slice is that slice's function, which says so and ends the process while it is not ported. Still to come
-//! here (G1): the workers that `run` keeps alive (`guarded`), which have nothing to do before sound and modes are there.
+//! The phone's line (`voice_gateway.py`: `PhoneSession.run`, `on_control`, `send_json`, `send_audio`). The workers that
+//! `run` keeps alive (`guarded`) are `hearing::workers`; Haru's `pump` has no session to feed.
 
 use std::rc::Rc;
 
 use serde_json::{Map, Value, json};
 use velody_logic::py::{text, value};
 use velody_serve::socket::{Bytes, Data, Incoming, Sender};
-use velody_serve::{Cancel, Stop, not_yet};
+use velody_serve::{Cancel, Stop};
 
 use crate::phone::{Mode, PhoneRef};
-use crate::spawn::Tasks;
+use crate::spawn::{self, Tasks};
 use crate::{haru, hearing, log, question, speak, support};
 use velody_logic::protocol::{CONNECTING, FEATURES, msg, server_version};
 
@@ -24,7 +23,10 @@ pub struct State {
 }
 
 /// `send_json`: false when the line was dead already: what must not be lost has to be sent again (`Actions.hand`).
-pub async fn send_json(phone: &PhoneRef, payload: String) -> bool {
+///
+/// # Errors
+/// When the task is cancelled while the line takes nothing.
+pub async fn send_json(phone: &PhoneRef, payload: String) -> Result<bool, Stop> {
     let socket = {
         let phone = phone.borrow();
         if phone.silent()
@@ -34,25 +36,29 @@ pub async fn send_json(phone: &PhoneRef, payload: String) -> bool {
             && (action == "play" || action != "stop" && !phone.music_playing())
         {
             tracing::info!(target: log::GATEWAY, "session {} keeps quiet: no music in conversation support", phone.id);
-            return true;
+            return Ok(true);
         }
         phone.line.socket.clone()
     };
-    socket.send(Data::from(payload)).await.is_ok()
+    Ok(spawn::wait(socket.send(Data::from(payload))).await?.is_ok())
 }
 
 /// `send_audio`: the one way by which a sound of hers reaches the phone. In conversation support none does, whoever
 /// asks for it.
-pub async fn send_audio(phone: &PhoneRef, pcm16: Bytes) {
+///
+/// # Errors
+/// When the task is cancelled while the line takes nothing.
+pub async fn send_audio(phone: &PhoneRef, pcm16: Bytes) -> Result<(), Stop> {
     let socket = {
         let phone = phone.borrow();
         if phone.silent() {
-            return;
+            return Ok(());
         }
         phone.line.socket.clone()
     };
     // a dead line is found where the line is read
-    socket.send(Data::Binary(pcm16)).await.unwrap_or_default();
+    spawn::wait(socket.send(Data::Binary(pcm16))).await?.unwrap_or_default();
+    Ok(())
 }
 
 /// `run`: from the greeting to the end of the line.
@@ -68,25 +74,17 @@ pub async fn run(phone: &PhoneRef, mut incoming: Incoming) -> Result<(), Stop> {
 
 /// What the Python does when the line is over, each where there is something to end.
 async fn hang_up(phone: &PhoneRef) -> Result<(), Stop> {
-    let (sentence, question) = {
+    {
         let mut phone = phone.borrow_mut();
         phone.closed = true;
         phone.last_active = phone.core.clock.mono();
-        (phone.sentence.is_some(), phone.question.is_some())
-    };
-    if sentence {
-        hearing::sentence_ends(phone, true).await?;
     }
-    if question {
-        question::end_question(phone, None, None).await?; // nobody is left to answer
-    }
+    hearing::sentence_ends(phone, true).await?;
+    question::end_question(phone, None, None).await?; // nobody is left to answer
     // what runs for the line ends with it; what is spawned after that runs, as the Python's does
     let ends = std::mem::replace(&mut phone.borrow_mut().tasks, Rc::new(Tasks::new(&Cancel::new())));
     ends.cancel();
-    let haru = phone.borrow().haru_open;
-    if haru {
-        haru::close_haru(phone).await?;
-    }
+    haru::close_haru(phone).await?;
     let supported = phone.borrow().support.is_some();
     if supported {
         support::close(phone);
@@ -100,11 +98,21 @@ async fn converse(phone: &PhoneRef, incoming: &mut Incoming) -> Result<(), Stop>
         let fields = [("session", json!(phone.id)), ("server_version", json!(server_version())), ("features", json!(FEATURES))];
         (msg("welcome", fields), msg("mode", [("mode", json!(phone.mode.as_str())), ("reason", json!("connect"))]))
     };
-    send_json(phone, welcome).await;
-    send_json(phone, mode).await;
+    send_json(phone, welcome).await?;
+    send_json(phone, mode).await?;
+    hearing::workers(phone);
     loop {
         match incoming.recv().await {
-            Some(Data::Binary(sound)) => hearing::on_audio(phone, sound).await?,
+            Some(Data::Binary(sound)) => {
+                // `np.frombuffer` refuses half a sample, after the sound has counted as heard
+                if sound.len() % 2 != 0 {
+                    let mut phone = phone.borrow_mut();
+                    let now = phone.core.clock.mono();
+                    (phone.last_active, phone.last_uplink) = (now, now);
+                    return Err(Stop::Failed("buffer size must be a multiple of element size".into()));
+                }
+                hearing::on_audio(phone, sound).await?;
+            }
             Some(Data::Text(message)) => {
                 // what is no JSON, or no object, is dropped in silence
                 if let Ok(Value::Object(data)) = serde_json::from_str(&message) {
@@ -152,7 +160,7 @@ async fn on_control(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), St
         }
         "ping" => {
             let pong = msg("pong", [("t", data.get("t").cloned().unwrap_or(Value::Null))]);
-            send_json(phone, pong).await;
+            send_json(phone, pong).await?;
         }
         "answer" => return question::on_answer(phone, &data).await,
         "aecho" => aecho(phone, &data),
@@ -202,7 +210,7 @@ async fn hello(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop> {
         }
     };
     if let Some(make) = support {
-        let support = make(phone); // before anything that waited for this phone is told
+        let support = make(phone)?; // before anything that waited for this phone is told
         phone.borrow_mut().support = Some(support);
     }
     let mode = mode_of(&value::str_or(data.get("mode"), "idle"));
@@ -278,12 +286,13 @@ fn aecho(phone: &PhoneRef, data: &Map<String, Value>) {
     }
 }
 
-/// What the actions take of the phone's messages. Python's gateway has them installed, always: without them the
-/// message would be lost.
+/// What the actions take of the phone's messages, where they are installed.
 async fn tell_actions(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop> {
     let told = phone.borrow().core.deps.on_control.as_ref().map(Rc::clone);
-    let Some(on_control) = told else { not_yet("G8", "install") };
-    on_control(Rc::clone(phone), data).await
+    match told {
+        Some(on_control) => on_control(Rc::clone(phone), data).await,
+        None => Ok(()),
+    }
 }
 
 /// A close frame as `websockets` writes it: `1000 (OK)`, `1011 (internal error) why`, or `None`.

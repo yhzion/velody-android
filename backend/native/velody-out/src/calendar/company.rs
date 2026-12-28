@@ -34,6 +34,33 @@ pub struct Company<C> {
     pub(super) connector: C,
 }
 
+/// By which way his `scope` is read now; `connector` says whether the one of Claude is there, and is asked only when the
+/// own sign-in does not read it. A sign-in that has lapsed is a way when there is no other: it says what he has to do.
+pub fn way_of(microsoft: &Microsoft, scope: Scope, connector: impl FnOnce() -> bool) -> Result<Option<Way>, Error> {
+    if microsoft.reads(scope)? {
+        return Ok(Some(Way::Microsoft));
+    }
+    if connector() {
+        return Ok(Some(Way::Claude));
+    }
+    Ok(microsoft.lapsed(scope)?.then_some(Way::Microsoft))
+}
+
+/// What a job may read of his company's, by the names of `means.COMPANY`.
+pub fn consents_of(
+    microsoft: &Microsoft,
+    connector: impl Fn() -> bool,
+    allowed: impl Fn(Scope) -> bool,
+) -> Result<Vec<&'static str>, Error> {
+    let mut consents = Vec::new();
+    for (scope, consent) in [(Scope::Mail, "company_mail"), (Scope::Calendar, "company")] {
+        if way_of(microsoft, scope, &connector)?.is_some() && allowed(scope) {
+            consents.push(consent);
+        }
+    }
+    Ok(consents)
+}
+
 /// Neither way is there.
 fn gone() -> Error {
     Error::Unread(company_read::why(Of::Microsoft, Some(State::Gone)))
@@ -44,15 +71,9 @@ impl<C: Connector> Company<C> {
         Self { microsoft, connector }
     }
 
-    /// A sign-in that has lapsed is a way when there is no other: it says what he has to do.
+    /// See [`way_of`].
     pub fn way(&self, scope: Scope) -> Result<Option<Way>, Error> {
-        if self.microsoft.reads(scope)? {
-            return Ok(Some(Way::Microsoft));
-        }
-        if self.connector.there(Of::Microsoft) {
-            return Ok(Some(Way::Claude));
-        }
-        Ok(self.microsoft.lapsed(scope)?.then_some(Way::Microsoft))
+        way_of(&self.microsoft, scope, || self.connector.there(Of::Microsoft))
     }
 
     /// Whether the way through Claude is there, when something needs it.
@@ -73,13 +94,7 @@ impl<C: Connector> Company<C> {
 
     /// What a job may read of it, by the names of `means.COMPANY`.
     pub fn consents(&self, allowed: impl Fn(Scope) -> bool) -> Result<Vec<&'static str>, Error> {
-        let mut consents = Vec::new();
-        for (scope, consent) in [(Scope::Mail, "company_mail"), (Scope::Calendar, "company")] {
-            if self.reads(scope, || allowed(scope))? {
-                consents.push(consent);
-            }
-        }
-        Ok(consents)
+        consents_of(&self.microsoft, || self.connector.there(Of::Microsoft), allowed)
     }
 
     /// Whether the calendar comes in a moment, and may be asked for as often as he likes.

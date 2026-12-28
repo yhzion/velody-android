@@ -2,8 +2,7 @@
 //! what more than one slice reads or writes; what one slice alone uses is in its file and held here as a whole.
 //!
 //! `roles`, `music`, `weather` and `models` of the Python are modules without state of their own: their Rust is called
-//! as functions (`velody-out`). `diary` (O5) and `repairs` (B4) are added when those are there.
-//! `agent` is the job table in `Core::jobs`.
+//! as functions (`velody-out`). `repairs` (B4) is added when it is there. `agent` is the job table in `Core::jobs`.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -11,6 +10,7 @@ use std::rc::Rc;
 
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
+use velody_out::places::PlacesError;
 use velody_serve::{Cancel, Stop};
 
 use crate::agent_jobs::Job;
@@ -49,11 +49,13 @@ pub type Settle = Box<dyn FnOnce(PhoneRef, Cancel) -> Later<Result<bool, Stop>>>
 /// What waits to be settled: the question it is about, if it is about one, and what does it.
 pub type InLine = (Option<QuestionRef>, Settle);
 /// The words of a song as they are being looked for.
-pub type Lyrics = Rc<Promise<Option<Value>>>;
+pub type Lyrics = Rc<songs::Words>;
 /// A song with its recording and lyrics, or why it has none.
-pub type SongReady = Rc<Promise<Result<Map<String, Value>, String>>>;
+pub type SongReady = Rc<songs::Readying>;
 /// The weather of a place, or why nobody knows it.
-pub type Sky = Rc<Promise<Result<Map<String, Value>, String>>>;
+pub type Sky = Rc<Promise<Result<Map<String, Value>, PlacesError>>>;
+/// His company calendar (`company_calendar.Diary`).
+pub type Diary = velody_out::calendar::Diary<phones::Connectors>;
 
 pub struct Actions {
     pub core: Rc<Core>,
@@ -62,6 +64,7 @@ pub struct Actions {
     pub devloop: Option<Rc<DevLoop>>,
     pub navigator: Rc<Navigator>,
     pub queue: Option<Rc<JobQueue>>,
+    pub diary: Option<Rc<Diary>>,
     /// `state.json`.
     pub state: Map<String, Value>,
     /// The newest session of each phone, by device.

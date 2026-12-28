@@ -2,6 +2,8 @@
 //! `{"got": [...]}`, one `{"got": ...}` or `{"raises": ..., "text": ...}` for each call. A call is its method's name under `call` and
 //! its arguments under their Python names, with what Python takes from the computer beside them: the clock (`now`) and a new name.
 
+mod rex_observer;
+
 use crate::args::{Answer, NotAsked, value};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -27,6 +29,7 @@ pub(crate) fn script(line: &Value) -> Answer {
             "support_store" => each(calls, &folder.join("support.db"), |path| Store::new(path), support),
             "context_monitor" => each(calls, &folder.join("context.db"), |path| ContextMonitor::new(path), context),
             "memory" => each(calls, &folder.join("memory.db"), |path| Memory::new(path), memory),
+            "rex_observer" => each(calls, &folder.join("context.db"), rex_observer::Watch::new, rex_observer::watch),
             other => Err(NotAsked(format!("unknown store: {other}"))),
         }
     };

@@ -3,6 +3,8 @@
 use crate::py::raised::{Result, re};
 use std::collections::BTreeMap;
 
+/// The cards of so long are looked at, in seconds.
+pub const LOOK_BACK_S: f64 = 30.0 * 86400.0;
 /// So many cards of a kind must have been seen before anything is made of it.
 const ENOUGH: i64 = 6;
 const PUT_AWAY: f64 = 0.5;

@@ -550,6 +550,12 @@ pub fn stop(actions: &ActionsRef, device: &str) -> bool {
     navigator.stop(&around, device)
 }
 
+/// Whether this device is on a way (`device in navigator.trips`).
+#[must_use]
+pub fn on_the_way(actions: &ActionsRef, device: &str) -> bool {
+    of(actions).0.state.borrow().trips.contains_key(device)
+}
+
 /// Where the phone is now.
 pub fn position(actions: &ActionsRef, phone: &PhoneRef, data: &Map<String, Value>) {
     let (navigator, around) = of(actions);

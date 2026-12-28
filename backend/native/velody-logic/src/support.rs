@@ -35,6 +35,16 @@ const CALLED: [(&str, &str); 6] = [
     ("talk", r"대화|수다|식사|모임|카페|친구|가족"),
 ];
 
+/// What he says to her by name that needs no model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Told {
+    SumUp,
+    /// The cards on the screen go away.
+    CardsAway,
+    /// He says where he is.
+    Place,
+}
+
 /// The kinds of card that the model is told of.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -234,6 +244,9 @@ pub struct Rules {
     not: Re,
     asks: Re,
     called: Vec<(&'static str, Re)>,
+    close: Re,
+    summary: Re,
+    hint: Re,
 }
 
 impl Rules {
@@ -254,6 +267,9 @@ impl Rules {
                 r"(?:이|저|그|요|이런|그런)?\s?(?:게|거|건|것은|것이|사람(?:은|이)?|분(?:은|이)?|말(?:은|이)?|단어(?:는|가)?|[가-힣A-Za-z0-9]+(?:이|가|은|는|란|이란))\s*(?:도대체|대체)?\s*(?:뭐|뭔|무엇|누구|무슨\s?(?:뜻|말|의미)|어떤\s?(?:거|뜻|의미|사람))[가-힣]{0,6}\s*[?.!]?\s*$",
             )?,
             called: CALLED.into_iter().map(|(key, words)| Ok((key, plain(words)?))).collect::<Result<_, String>>()?,
+            close: plain(r"(?:카드|이거|그거|화면)?\s*(?:닫아|치워|내려|없애)")?,
+            summary: plain(r"요약|정리해")?,
+            hint: plain(r"(?:지금|여기|이제|오늘)[^?]*(?:중이|이야|야$|이에요|예요|입니다|왔어|시작|자리)")?,
         })
     }
 
@@ -283,6 +299,19 @@ impl Rules {
         let rest = self.own_name.sub("", words)?;
         let rest = text::strip(&rest);
         Ok(if self.situation_in(rest)?.is_some() { rest.to_owned() } else { String::new() })
+    }
+
+    /// What `order`, said to her by name, asks for without a model; `None`: it is for the model.
+    pub fn told_to(&self, order: &str) -> Result<Option<Told>, ReError> {
+        Ok(if self.summary.search(order)?.is_some() {
+            Some(Told::SumUp)
+        } else if self.close.search(order)?.is_some() && text::len_chars(order) < 14 {
+            Some(Told::CardsAway)
+        } else if self.hint.search(order)?.is_some() && self.situation_in(order)?.is_some() {
+            Some(Told::Place)
+        } else {
+            None
+        })
     }
 
     /// Whether `words` ask what or who something is.

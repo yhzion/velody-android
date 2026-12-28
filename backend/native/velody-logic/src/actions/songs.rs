@@ -12,6 +12,8 @@ use std::collections::BTreeSet;
 
 const WISH_WORDS: usize = 16; // more than these name no song without a doubt
 const WISH_CHARS: usize = 120;
+/// What she says when the screen of a song is as it was at first.
+pub const AS_AT_FIRST: &str = "네, 노래 화면을 처음처럼 돌려놨어요.";
 /// So long after its last note "다시 틀어 줘" still means the song that has ended.
 const AGAIN_S: f64 = 300.0;
 
@@ -124,6 +126,30 @@ pub fn clear_wish(patterns: &Patterns, words: &str, track: &Track) -> Result<Str
 /// When a pattern fails.
 pub fn names(patterns: &Patterns, words: &str, title: &str) -> Result<bool, ReError> {
     Ok(!title_in(patterns, words, title)?.0.is_empty())
+}
+
+/// The singer or song that `query` names, without the order to play it.
+///
+/// # Errors
+/// When the pattern fails.
+pub fn without_verb(patterns: &Patterns, query: &str) -> Result<String, ReError> {
+    Ok(text::strip(&patterns.verb.sub("", query)?).to_owned())
+}
+
+/// Whether he wants to hear which songs there are, not only the songs.
+///
+/// # Errors
+/// When the pattern fails.
+pub fn asks_which(patterns: &Patterns, words: &str) -> Result<bool, ReError> {
+    Patterns::hit(&patterns.which, words)
+}
+
+/// Whether his words name no song and no singer, only that he wants to hear one.
+///
+/// # Errors
+/// When the pattern fails.
+pub fn any_song(patterns: &Patterns, words: &str) -> Result<bool, ReError> {
+    Patterns::full(&patterns.any_song, words)
 }
 
 /// What stands before the songs in a pick that is still being written, and the songs that are complete.
@@ -292,7 +318,8 @@ pub struct Wish {
 }
 
 impl Wish {
-    fn len(&self) -> usize {
+    /// How many things of the screen it changes.
+    pub(super) fn changes(&self) -> usize {
         [
             self.translation.is_some(),
             self.letters.is_some(),
@@ -346,11 +373,11 @@ pub fn as_done<'a>(patterns: &Patterns, wish: &Wish, say: &'a str) -> Result<Cow
             return Ok(Cow::Borrowed(say));
         }
     }
-    if wish.len() > 1 && wish.usual.is_none() {
+    if wish.changes() > 1 && wish.usual.is_none() {
         return Ok(Cow::Borrowed("네, 말씀하신 대로 바꿨어요."));
     }
     let told = if let Some(usual) = wish.usual {
-        usual.then_some("네, 노래 화면을 처음처럼 돌려놨어요.").ok_or(Wrong::Missing)?
+        usual.then_some(AS_AT_FIRST).ok_or(Wrong::Missing)?
     } else if let Some(translation) = wish.translation {
         match translation {
             Translation::Shown(true) => "네, 번역도 보여 드릴게요.",
@@ -415,13 +442,9 @@ pub fn wish(patterns: &Patterns, raw: &Map<String, Value>, playing: bool) -> Res
         away: hidden("away"),
         back: hidden("back"),
     };
-    let cannot = raw.get("cannot").and_then(Value::as_str).map(text::strip).filter(|t| !t.is_empty());
-    if wish.len() == 0 {
-        return Err(match cannot {
-            Some(cannot) => Wrong::Refused(format!(
-                "노래 화면에서 할 수 없는 일이다: {}. 그것은 할 수 없다고 짧은 한 문장으로만 말한다",
-                cannot.chars().take(WISH_CHARS).collect::<String>()
-            )),
+    if wish.changes() == 0 {
+        return Err(match cannot(raw) {
+            Some(cannot) => Wrong::Refused(cannot),
             None => refused("노래 화면을 어떻게 바꿀지 적히지 않아서 할 수 없었다"),
         });
     }
@@ -429,6 +452,14 @@ pub fn wish(patterns: &Patterns, raw: &Map<String, Value>, playing: bool) -> Res
         return Err(refused("지금 나오는 노래가 없어서 바꿀 노래 화면이 없다"));
     }
     Ok(wish)
+}
+
+/// What the mind is told of a part of a wish that no deed of the stage does.
+#[must_use]
+pub fn cannot(raw: &Map<String, Value>) -> Option<String> {
+    let cannot = raw.get("cannot").and_then(Value::as_str).map(text::strip).filter(|t| !t.is_empty())?;
+    let cannot: String = cannot.chars().take(WISH_CHARS).collect();
+    Some(format!("노래 화면에서 할 수 없는 일이다: {cannot}. 그것은 할 수 없다고 짧은 한 문장으로만 말한다"))
 }
 
 /// The tab of a line of the observer's brief, as "label / title".

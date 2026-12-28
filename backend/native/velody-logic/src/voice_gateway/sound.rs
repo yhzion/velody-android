@@ -3,6 +3,8 @@
 use crate::py::num;
 
 pub use crate::protocol::SAMPLE_RATE;
+/// So many samples are one model frame.
+pub const FRAME_SAMPLES: usize = 3200;
 /// One model frame of 3200 samples, 133 ms.
 pub const FRAME_SECONDS: f64 = 3200.0 / 24_000.0;
 

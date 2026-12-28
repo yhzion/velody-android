@@ -2,10 +2,14 @@
 //! of failures. What else collides is left to the implementer.
 
 use crate::py::{
+    json,
     raised::{Raised, Result, re},
     re::{Flags, Re},
     text,
 };
+use serde::de::{Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_json::{Map, Value};
+use std::collections::HashSet;
 
 pub const LOG: &str = "CHANGELOG.md";
 
@@ -14,9 +18,42 @@ pub fn unfit(words: impl Into<String>) -> Raised {
     Raised::Ours("Unfit", words.into())
 }
 
+fn hunks() -> Result<&'static Re> {
+    Ok(re!(r"(?ms)^<<<<<<< [^\n]*\n(.*?)^(?:\|\|\|\|\|\|\| [^\n]*\n.*?^)?=======\n(.*?)^>>>>>>> [^\n]*\n"))
+}
+
+/// Whether git has marked a conflict in `text`.
+pub fn collides(text: &str) -> Result<bool> {
+    Ok(hunks()?.search(text)?.is_some())
+}
+
+/// `text` with every line `key = x.y.z` replaced by `line`.
+pub fn set_version(text: &str, key: &str, line: &str) -> Result<String> {
+    let version = Re::new(&format!(r#"(?m)^{key}[ \t]*=[ \t]*(?:"[\d.]+"|[\d.]+)$"#), Flags::EMPTY)?;
+    Ok(version.sub_with(text, |_, _| Ok(line.to_owned()))?)
+}
+
+/// Whether `gradle.properties` carries exactly this version and code.
+pub fn properties_carry(properties: &str, version: &str, code: i64) -> Result<bool> {
+    let names = found(re!(r"(?m)^VELODY_VERSION_NAME=(.*)$"), properties)?;
+    let codes = found(re!(r"(?m)^VELODY_VERSION_CODE=(.*)$"), properties)?;
+    Ok(names == [version] && codes == [code.to_string().as_str()])
+}
+
+/// Whether `backend/protocol.py` names exactly this version.
+pub fn server_carries(protocol: &str, version: &str) -> Result<bool> {
+    let lines: Vec<&str> = re!(r"(?m)^SERVER_VERSION[ \t]*=.*$").finditer(protocol)?.iter().filter_map(|m| m.group(0)).collect();
+    Ok(lines == [format!("SERVER_VERSION = \"{version}\"").as_str()])
+}
+
+/// The newest version that a change log names.
+pub fn first_version(log: &str) -> Result<Option<&str>> {
+    Ok(re!(r"(?m)^## \[(\d[^\]\n]*)\]").search(log)?.and_then(|first| first.group(1)))
+}
+
 /// `text` with main's side of every conflict, provided that nothing but version lines stands in them.
 pub fn main_side(text: &str, keys: &[String]) -> Result<String> {
-    let hunk = re!(r"(?ms)^<<<<<<< [^\n]*\n(.*?)^(?:\|\|\|\|\|\|\| [^\n]*\n.*?^)?=======\n(.*?)^>>>>>>> [^\n]*\n");
+    let hunk = hunks()?;
     let version = Re::new(&format!(r#"(?:{})[ \t]*=[ \t]*(?:"[\d.]+"|[\d.]+)"#, keys.join("|")), Flags::EMPTY)?;
     let (mut resolved, mut done) = (String::with_capacity(text.len()), 0);
     for found in hunk.finditer(text)? {
@@ -130,4 +167,123 @@ pub fn next(main_properties: &str) -> Result<(String, String, i64)> {
         found.ok_or(Raised::Python("OverflowError"))
     };
     Ok((current.to_owned(), format!("{prefix}.{}", more(patch)?), more(code)?))
+}
+
+/// `guards/updates.py` `bind`: the Korean translations of the change log's entries, checked, and the log built of them. A
+/// fault is Python's `ValueError`, in its words.
+pub fn bind(changelog: &str, translations: &str) -> Result<(Map<String, Value>, String)> {
+    let notes = unique_object(translations)?;
+    let (mut selected, mut used, mut rows) = (false, HashSet::new(), Vec::new());
+    for line in text::splitlines(changelog) {
+        selected |= line.starts_with("## [");
+        if !(selected && !text::strip(&line).is_empty() && !line.starts_with("## [") && !line.starts_with("### ")) {
+            rows.push(line);
+            continue;
+        }
+        let trimmed = text::lstrip(&line);
+        let key = text::strip(trimmed.strip_prefix("- ").unwrap_or(trimmed));
+        let short = || text::slice_chars(key, None, Some(80));
+        if key.is_empty() || !used.insert(key.to_owned()) {
+            return Err(value_error(format!("empty or duplicate update in CHANGELOG.md: {}", short())));
+        }
+        let korean = notes.get(key).and_then(Value::as_str).filter(|said| {
+            said.chars().any(|c| ('가'..='힣').contains(&c))
+                && text::strip(said) == *said
+                && text::splitlines(said).len() == 1
+                && !said.contains('\0')
+        });
+        let Some(korean) = korean else { return Err(value_error(format!("missing or invalid Korean update: {}", short()))) };
+        let prefix = line.find(key).and_then(|at| line.get(..at)).unwrap_or_default();
+        rows.push(format!("{prefix}{korean}"));
+    }
+    if let Some(extra) = notes.keys().filter(|key| !used.contains(*key)).min() {
+        return Err(value_error(format!("unused Korean update: {}", text::slice_chars(extra, None, Some(80)))));
+    }
+    let translated = rows.join("\n") + "\n";
+    Ok((notes, translated))
+}
+
+/// `guards/updates.py` `section`: the log has exactly one nonempty release of `version`.
+pub fn section(log: &str, version: &str) -> Result<()> {
+    let version_pattern = regex_escape(version);
+    let parts = Re::new(&format!(r"(?ms)^## \[{version_pattern}\][^\n]*(?:\n|\Z)(.*?)(?=^## \[|\Z)"), Flags::EMPTY)?;
+    let found = parts.finditer(log)?;
+    let entry = re!(r"(?m)^\s*- \S");
+    match found.as_slice() {
+        [one] if entry.search(one.group(1).unwrap_or_default())?.is_some() => Ok(()),
+        _ => Err(value_error(format!("expected exactly one nonempty release for {version}"))),
+    }
+}
+
+fn regex_escape(said: &str) -> String {
+    said.chars().flat_map(|c| (!c.is_alphanumeric()).then_some('\\').into_iter().chain([c])).collect()
+}
+
+fn value_error(words: String) -> Raised {
+    Raised::Ours("ValueError", words)
+}
+
+/// `json.loads(translations, object_pairs_hook=_unique)` that must be an object.
+fn unique_object(said: &str) -> Result<Map<String, Value>> {
+    if let Some(wrong) = json::loads_error(said) {
+        return Err(value_error(wrong));
+    }
+    match serde_json::from_str::<Unique>(said) {
+        Ok(Unique(Value::Object(notes))) => Ok(notes),
+        Ok(_) => Err(value_error("expected an object in updates.ko.json".to_owned())),
+        Err(wrong) if wrong.to_string().contains(DUPLICATE) => Err(value_error(DUPLICATE.to_owned())),
+        Err(wrong) => Err(value_error(wrong.to_string())),
+    }
+}
+
+const DUPLICATE: &str = "duplicate translation key in updates.ko.json";
+
+/// A JSON value none of whose objects names a key twice.
+struct Unique(Value);
+
+impl<'de> serde::Deserialize<'de> for Unique {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct Read;
+        impl<'de> Visitor<'de> for Read {
+            type Value = Unique;
+            fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                out.write_str("a JSON value")
+            }
+            fn visit_unit<E>(self) -> std::result::Result<Unique, E> {
+                Ok(Unique(Value::Null))
+            }
+            fn visit_bool<E>(self, is: bool) -> std::result::Result<Unique, E> {
+                Ok(Unique(Value::Bool(is)))
+            }
+            fn visit_i64<E>(self, n: i64) -> std::result::Result<Unique, E> {
+                Ok(Unique(n.into()))
+            }
+            fn visit_u64<E>(self, n: u64) -> std::result::Result<Unique, E> {
+                Ok(Unique(n.into()))
+            }
+            fn visit_f64<E>(self, n: f64) -> std::result::Result<Unique, E> {
+                Ok(Unique(n.into()))
+            }
+            fn visit_str<E>(self, said: &str) -> std::result::Result<Unique, E> {
+                Ok(Unique(said.into()))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Unique, A::Error> {
+                let mut items = Vec::new();
+                while let Some(Unique(item)) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(Unique(Value::Array(items)))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Unique, A::Error> {
+                let mut fields = Map::new();
+                while let Some((key, Unique(value))) = map.next_entry::<String, Unique>()? {
+                    if fields.insert(key, value).is_some() {
+                        return Err(serde::de::Error::custom(DUPLICATE));
+                    }
+                }
+                Ok(Unique(Value::Object(fields)))
+            }
+        }
+        deserializer.deserialize_any(Read)
+    }
 }

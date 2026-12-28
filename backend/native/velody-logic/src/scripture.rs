@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+/// The version the words come from: the card names it.
+pub const FROM: &str = "개역한글";
 /// Verses on one card.
 const MOST: usize = 12;
 /// So many hymns are in the 새찬송가.

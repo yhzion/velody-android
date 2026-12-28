@@ -99,7 +99,7 @@ impl Around for World {
         other()
     }
 
-    fn keep_lesson(&self, _lesson: &Rc<RefCell<Teaching>>) {
+    fn keep_lesson(&self, _lesson: &Rc<RefCell<Teaching>>) -> Result<(), Stop> {
         other()
     }
 
@@ -160,9 +160,9 @@ impl Around for World {
         })
     }
 
-    fn send_json<'a>(&'a self, _phone: &'a PhoneRef, payload: String) -> Call<'a, bool> {
+    fn send_json<'a>(&'a self, _phone: &'a PhoneRef, payload: String) -> Call<'a, Result<bool, Stop>> {
         self.0.rig.note(json!(["send_json", payload]));
-        Box::pin(async { true })
+        Box::pin(async { Ok(true) })
     }
 
     fn play_frame<'a>(&'a self, phone: &'a PhoneRef, audio: &'a [f32]) -> Call<'a, Result<bool, Stop>> {

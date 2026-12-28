@@ -350,8 +350,12 @@ pub async fn lets_in(phone: &PhoneRef, words: u64) -> Result<bool, Stop> {
         }
         Before::Decide => {}
     }
+    let was = standing(phone, |one| one.text == text);
     let (let_in, orders) = rule(phone, Lines::All, |talk, now| talk.lets_in(now, words, &text));
     perform(phone, orders);
+    if !let_in && let Some((id, why, ear)) = was.first() {
+        verdict(phone, *id, why, ear, "none");
+    }
     Ok(let_in)
 }
 

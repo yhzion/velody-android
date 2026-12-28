@@ -19,7 +19,7 @@ use crate::actions::{ActionsRef, InLine, Settle, dev, jobs, phones};
 use crate::answer::mind;
 use crate::answer::voice::Voice;
 use crate::answer::{Deed, Question, QuestionRef, Refused, Starting, TurnRef};
-use crate::device::{Offer, OfferRef, Reply, Track};
+use crate::device::{Offer, OfferRef, Reply, Song};
 use crate::gateway::Core;
 use crate::passed::{About, Errand, JobHow, JobRef, Quiet, VoiceHow};
 use crate::phone::{Answer, Button, PhoneRef, Role, Words};
@@ -73,7 +73,7 @@ pub async fn put(actions: &ActionsRef, phone: &PhoneRef, questions: Vec<(TurnRef
     let jobs = questions
         .into_iter()
         .map(|(turn, question)| {
-            turn.borrow().utterance.borrow_mut().asked.push(Rc::clone(&question));
+            turn.borrow().utterance.borrow_mut().asked.push(Rc::downgrade(&question));
             let (actions, asked) = (Rc::clone(actions), Rc::clone(&question));
             let settle: Settle =
                 Box::new(move |phone, shown| Box::pin(async move { ask(&actions, &phone, &shown, Some(turn), asked, None).await }));
@@ -216,10 +216,9 @@ fn offer_for(actions: &ActionsRef, phone: &PhoneRef, turn: Option<&TurnRef>, ask
         if question.waits != "action" || question.does.is_none() && !question.button {
             return None;
         }
-        let tracks: Vec<Track> = turn.map_or_else(Vec::new, |turn| {
+        let tracks: Vec<Song> = turn.map_or_else(Vec::new, |turn| {
             let turn = turn.borrow();
-            let songs = turn.rule.songs.as_object().filter(|_| turn.rule.template == "music");
-            songs.map_or_else(Vec::new, |songs| songs.values().filter_map(Value::as_object).cloned().collect())
+            if turn.rule.template == "music" { turn.songs.values().cloned().collect() } else { Vec::new() }
         });
         let heard = if question.heard.is_empty() { &question.text } else { &question.heard };
         Offer {
@@ -238,7 +237,7 @@ fn offer_for(actions: &ActionsRef, phone: &PhoneRef, turn: Option<&TurnRef>, ask
     let tracks = offered.tracks.clone();
     let offered = offer(actions, phone, "action", offered);
     if !tracks.is_empty() {
-        let tracks: Vec<Value> = tracks.into_iter().map(Value::Object).collect();
+        let tracks: Vec<Value> = tracks.iter().map(|track| Value::Object(track.borrow().clone())).collect();
         let payload =
             velody_logic::protocol::msg("music", [("action", json!("offer")), ("track", Value::Null), ("tracks", Value::Array(tracks))]);
         let (at_work, phone) = (Rc::clone(actions), Rc::clone(phone));
@@ -387,7 +386,8 @@ async fn put_one(
         shown.cancel();
         {
             let mut question = question.borrow_mut();
-            question.shown_as = phone.borrow().question.as_ref().map(|asked| asked.id.clone());
+            question.shown = phone.borrow().question.clone();
+            question.shown_as = question.shown.as_ref().map(|asked| asked.id.clone());
         }
         appeared.get_or_insert_with(|| core.clock.mono());
         if to_read(&question) && reading.as_ref().is_none_or(Task::is_done) {
@@ -477,6 +477,7 @@ async fn put_one(
                 phone.velody_spoke_around(began) || phone.velody_spoke_around(words - RECOGNISED_S)
             };
             if heard_her {
+                question.borrow_mut().shown = None; // taken: what she reads goes on
                 continue; // it is her own voice
             }
             let read = question.borrow().read;
@@ -497,6 +498,7 @@ async fn put_one(
                     background(actions)
                         .spawn("how to decide", move |_| async move { phones::tell(&at_work, &phone, words, true).await.map(drop) });
                 }
+                question.borrow_mut().shown = None;
                 continue;
             }
         }
@@ -593,9 +595,18 @@ async fn take_the_floor(actions: &ActionsRef, phone: &PhoneRef, question: &Quest
 
 fn reader(actions: &ActionsRef, phone: &PhoneRef, question: &QuestionRef) -> Rc<Voice> {
     let core = core_of(actions);
+    let asked = Rc::downgrade(question);
     let question = question.borrow();
     let how = VoiceHow { passing: true, keep: false, waits: true, quiet: question.quiet.clone() };
     let voice = Voice::new(actions, phone, how);
+    // Once it is on the screen she does not read it into what may answer it; what he began to say before that cannot.
+    let (at_work, from) = (Rc::clone(actions), Rc::clone(phone));
+    *voice.holds.borrow_mut() = Some(Rc::new(move || {
+        let Some(question) = asked.upgrade() else { return false };
+        let question = question.borrow();
+        let phone = phones::phone(&at_work, &from);
+        question.shown.is_some() && (phone.borrow().words_on_their_way(spawn::current().as_ref()) || question.unread())
+    }));
     let read = if question.hint.is_empty() { &question.text } else { &question.hint };
     for sentence in core.phrases.sentences(read) {
         voice.add(&sentence);

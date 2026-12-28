@@ -12,4 +12,6 @@ mod side_talk;
 #[cfg(test)]
 mod speech;
 #[cfg(test)]
+mod support;
+#[cfg(test)]
 mod teaching;

@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use futures_util::future::{Either, LocalBoxFuture, select};
 use futures_util::stream::{LocalBoxStream, StreamExt as _, unfold};
+use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use velody_logic::answer::reader::{Json, ObjectReader};
 use velody_logic::answer::{self as rules, claims, talk};
@@ -417,6 +418,7 @@ pub fn open(answer: &AnswerRef, template: &str) -> TurnRef {
             steps: Vec::new(),
             wait: turn.wait.clone(),
             either: turn.either.clone(),
+            songs: IndexMap::new(),
             clear: turn.clear.clone(),
             dance: turn.dance,
             moment: turn.moment.clone(),
@@ -833,7 +835,7 @@ async fn all_done(tasks: &[Task]) {
 
 /// A value the reader has read, as the gateway holds it. A whole number beyond 64 bits stays a whole number; what is no
 /// number (NaN) is nothing.
-fn json_value(of: Json) -> Value {
+pub(crate) fn json_value(of: Json) -> Value {
     match of {
         Json::Null => Value::Null,
         Json::Bool(is) => is.into(),

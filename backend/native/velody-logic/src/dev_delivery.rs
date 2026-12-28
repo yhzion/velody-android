@@ -13,11 +13,13 @@ pub fn held(words: impl Into<String>) -> Raised {
     Raised::Ours("Held", words.into())
 }
 
-fn is_tag(tag: &str) -> Result<bool> {
+/// Whether it is the tag of a version.
+pub fn is_tag(tag: &str) -> Result<bool> {
     Ok(re!(r"v[0-9]+\.[0-9]+\.[0-9]+").fullmatch(tag)?.is_some())
 }
 
-fn is_sha(sha: &str) -> Result<bool> {
+/// Whether it is the whole name of a commit.
+pub fn is_sha(sha: &str) -> Result<bool> {
     Ok(re!(r"[0-9a-f]{40}").fullmatch(sha)?.is_some())
 }
 
@@ -161,6 +163,15 @@ impl Records {
         }
         Ok(item.clone())
     }
+}
+
+/// The version that `gradle.properties` carries for the app; `None` when it names not exactly one that makes a tag.
+pub fn app_version(properties: &str) -> Result<Option<&str>> {
+    let names: Vec<&str> = re!(r"(?m)^VELODY_VERSION_NAME=(\S+)$").finditer(properties)?.iter().filter_map(|m| m.group(1)).collect();
+    Ok(match names.as_slice() {
+        [name] if is_tag(&format!("v{name}"))? => Some(*name),
+        _ => None,
+    })
 }
 
 /// What `git ls-remote` said of a tag: its commit, an annotated tag peeled; empty when the remote has none. A missing ref is not a
