@@ -144,7 +144,7 @@ jobs:
         run: |
           set -euo pipefail
           cd backend
-          python3 -m py_compile *.py $(git ls-files 'stage/*.py' '../tools/*.py')
+          python3 -m py_compile *.py $(git ls-files 'stage/*.py' 'workers/*.py' '../tools/*.py')
           python3 tests/run.py
 
       - name: Web and tool scripts, syntax

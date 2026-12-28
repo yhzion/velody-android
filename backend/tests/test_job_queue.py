@@ -89,6 +89,156 @@ class QueueTest(unittest.IsolatedAsyncioTestCase):
                 await queue._tick()
         self.assertEqual(sent, ["First"])
 
+    def outbox(self, *, orders=(), jobs=()):
+        """A client file with these orders (key, sent, age) and jobs on their way to the fold."""
+        body = json.dumps(dict(kind="podcast", title="Garden", device="fold", match_key="podcast:fold"))
+        job_queue._save(self.path, dict(
+            after=0, order_no=0, told={},
+            orders={key: dict(device="fold", title="Garden", body=body, at=time.time() - age, **({"sent": True} if sent else {})) for key, sent, age in orders},
+            open={jid: dict(device="fold", kind="podcast", title="Garden", match="podcast:fold") for jid in jobs}))
+        queue = job_queue.JobQueue(self.path)
+        queue._data = job_queue._load(self.path)
+        return queue
+
+    def line(self, queue, answers):
+        """A queue that answers each call by ``answers``; returns the calls as they come."""
+        calls = []
+
+        @asynccontextmanager
+        async def connect():
+            yield None, None, b"test"
+
+        async def exchange(reader, writer, key, method, target, *args, **kwargs):
+            calls.append(f"{method} {target.partition('?')[0]}")
+            return answers(calls[-1])
+
+        for name, value in (("_connect", connect), ("_exchange", exchange)):
+            patcher = patch.object(queue, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return calls
+
+    async def test_what_is_taken_back_is_in_no_view_and_stays_so_over_a_restart(self):
+        jid, sent, unsent = "q-" + "1" * 32, "g-" + "2" * 32, "g-" + "3" * 32
+        queue = self.outbox(orders=[(sent, True, job_queue.ORDER_S), (unsent, False, 0)], jobs=[jid])
+        queue._cache, queue._last = {jid: dict(id=jid, device="fold", kind="podcast")}, time.monotonic()
+        async with queue._lock:  # the line is held by a queue that hangs
+            for id in (jid, sent, unsent):
+                await queue.stop(id)
+            self.assertEqual((queue.jobs(), queue.pending("fold"), queue.making("fold", "podcast")), ([], [], False))
+        restarted = job_queue.JobQueue(self.path)
+        restarted._data = job_queue._load(self.path)
+        await restarted._expire()
+        self.assertEqual((list(restarted._data["orders"]), restarted.taken_back(sent), restarted.taken_back(jid)), ([sent], True, True))
+        self.assertNotIn("dropped", restarted._data["orders"][sent])
+        self.assertEqual((restarted.pending("fold"), restarted.unseen("fold"), restarted.making("fold", "podcast")), ([], [], False))
+
+    async def test_a_stop_goes_before_the_orders_and_holds_back_its_own_kind(self):
+        jid = "q-" + "1" * 32
+        queue = self.outbox(jobs=[jid])
+        queue._ready = True
+        reach = [503]
+        calls = self.line(queue, lambda call: (reach[0], {}) if call.endswith("cancel") else (201, {"id": "q-" + "2" * 32}))
+        await queue.stop(jid)
+        answer = await queue.submit(dict(kind="podcast", title="Pond", device="fold", match_key="podcast:fold"))
+        self.assertEqual((answer.code, calls), ("unavailable", [f"POST /v1/jobs/{jid}/cancel"]))
+        self.assertTrue(queue.waits(answer.id))
+        reach[0] = 200
+        calls.clear()
+        async with queue._lock:
+            await queue._send_orders()
+        self.assertEqual(calls, [f"POST /v1/jobs/{jid}/cancel", "POST /v1/jobs"])
+        self.assertFalse(queue.waits(answer.id))
+
+    async def test_an_order_taken_back_names_its_job_before_any_end_is_handed_out(self):
+        jid, key = "q-" + "1" * 32, "g-" + "2" * 32
+        queue = self.outbox(orders=[(key, True, job_queue.ORDER_S)])
+        queue._back.add(key)
+        ended = dict(id=jid, device="fold", title="Garden", kind="podcast", state="succeeded", s=None)
+
+        def answers(call):
+            if call == "GET /v1/jobs":
+                return 200, dict(latest_seq=1, jobs=[ended | dict(order_no=1)])
+            return (201, {"id": jid}) if call == "POST /v1/jobs" else (409, {"error": "terminal"})
+
+        calls = self.line(queue, answers)
+        await queue._handshake()
+        self.assertEqual(calls, ["GET /v1/jobs", "POST /v1/jobs", f"POST /v1/jobs/{jid}/cancel"])
+        self.assertTrue(queue.taken_back(jid))
+
+    async def test_a_job_that_a_restore_brought_back_is_cancelled_again(self):
+        jid = "q-" + "1" * 32
+        queue = self.outbox(jobs=[jid])
+        queue._back.add(jid)
+        queue._answered.add(jid)
+        job = dict(id=jid, device="fold", title="Garden", kind="podcast", state="queued", s="wait", strict=False, order_no=1)
+        calls = self.line(queue, lambda call: (200, dict(latest_seq=1, jobs=[job]) if call == "GET /v1/jobs" else {"state": "cancelling"}))
+        await queue._handshake()
+        self.assertEqual(calls, ["GET /v1/jobs", f"POST /v1/jobs/{jid}/cancel"])
+
+    async def test_no_end_is_handed_out_while_a_taken_back_order_has_not_named_its_job(self):
+        jid, key = "q-" + "1" * 32, "g-" + "2" * 32
+        queue = self.outbox(orders=[(key, True, 0)])
+        queue._back.add(key)
+        ends, reach = [], [503]
+        queue._ended = ends.append
+        job = dict(id=jid, device="fold", title="Garden", kind="podcast", state="succeeded", strict=False, order_no=1, effects=[], ended_at="2026-12-28T00:00:00Z")
+
+        def answers(call):
+            if call == f"GET /v1/jobs/{jid}":
+                return 200, job
+            return (reach[0], {"id": jid}) if call == "POST /v1/jobs" else (409, {"error": "terminal"})
+
+        self.line(queue, answers)
+        await queue._inspect(jid)
+        self.assertEqual((ends, list(queue._again)), ([], [jid]))
+        reach[0] = 201
+        await queue._send_orders()
+        await queue._inspect(jid)
+        self.assertEqual([end.id for end in ends], [jid])
+
+    async def test_an_episode_that_a_told_cannot_name_brings_a_new_handshake(self):
+        jid, episode = "q-" + "1" * 32, "velody-pod-" + "1" * 32
+        queue = self.outbox()
+        queue._ready = True
+        queue._data["told"] = {jid: dict(state="succeeded", episode=episode, order_no=1)}
+        queue._episode = lambda: (episode, 2)  # saved last, though another phone's job has the later number
+        self.line(queue, lambda call: (200, {}))
+        await queue._ack(jid)
+        self.assertEqual((queue._ready, queue._data["told"]), (False, {}))
+
+    async def test_she_says_that_it_stops_only_once_that_is_written(self):
+        a, queue, phone = self.gateway()
+        jid = "q-" + "1" * 32
+        queue._data = dict(after=0, order_no=0, orders={}, told={}, open={jid: dict(device="fold", kind="podcast", title="Garden", match="podcast:fold")})
+        stop = await a.check_job(phone, SimpleNamespace(jobs=[], queued=queue.unseen("fold"), overheard=False), {"stop": 1})
+        with patch.object(actions, "save_state"):
+            with patch.object(job_queue, "_save", side_effect=OSError), self.assertRaises(actions.Refused):
+                await stop.run(phone)
+            self.assertEqual((a.state["podcasts_asked"], queue.taken_back(jid)), ({"fold": False}, True))
+            await stop.run(phone)
+        self.assertTrue(job_queue._load(self.path)["open"][jid]["back"])
+
+    async def test_what_he_took_back_does_not_begin_though_he_asks_anew(self):
+        a, queue, _ = self.gateway()
+        jid = "q-" + "1" * 32
+        queue._data = dict(after=0, order_no=0, orders={}, told={}, open={jid: dict(device="fold", kind="podcast", title="Garden", match="podcast:fold")})
+        await queue.stop(jid)
+        a.state.update(podcasts_asked={"fold": True})  # asked again, of the same phone
+        job = job_queue.Ended(jid, "fold", "Garden", "succeeded", "podcast", False, time.time(), 1, {"id": "episode"}, "", ())
+        said = []
+
+        async def speak(session, news):
+            await news(session)
+
+        voice = Mock(done=AsyncMock(return_value=True), add=said.append)
+        with patch.object(a, "deliver", lambda device, news, *args: speak(a.phones[device], news)), patch.object(a, "alone", AsyncMock()), \
+                patch.object(actions.answer, "Voice", return_value=voice), patch.object(a, "air", new_callable=AsyncMock) as air, \
+                patch.object(actions, "save_state"), patch.object(actions, "_sync_state_file", return_value=True), patch.object(queue, "told"):
+            await a._queue_end(job)
+        self.assertEqual(said, [actions.PODCAST_MADE])
+        air.assert_not_awaited()
+
     async def test_secrets_in_decoded_keys_and_values(self):
         for request in ({"about": "memo\npassword: hunter2"}, {"nested": [{"memo\tpassword: hunter2": 1}]}):
             with self.subTest(request=request):

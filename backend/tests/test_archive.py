@@ -1,10 +1,13 @@
 """The archive of his talks with Velody and of the work he handed over, and the podcast made of it (#303)."""
 
+import asyncio
+import importlib.util
 import json
 import sys
 import tempfile
 import time
 import unittest
+import wave
 from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,10 +17,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import actions
+import job_queue
 import memory as memory_mod
 import podcast
 from test_actions import ActionsCase, FakeAgent, fact, run
 from waits import settled
+
+
+# by its path: in this folder's import order "podcast" is the module it uses, not this worker
+_spec = importlib.util.spec_from_file_location("podcast_worker", Path(__file__).resolve().parents[1] / "workers/podcast.py")
+worker = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(worker)
 
 
 def at(*when):
@@ -105,27 +115,75 @@ class PodcastTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
+        self.attempt = self.folder / "job/a1"
+        self.attempt.mkdir(parents=True)
+        self.order = {"job": "q-" + "1" * 32, "revision": 1, "request": {}, "episode_dir": str(self.folder / "episodes")}
+        self.enterContext(mock.patch.object(worker, "material", return_value=("어제", FOUND)))
 
-    def voiced(self, lines, out):
-        self.lines = lines
-        out.write_bytes(b"m4a")
-        return 61000
+    def programs(self, command, **how):
+        """The voices and ffmpeg: 61 seconds of silence, and an episode where ffmpeg is told to write it."""
+        if command[0] != "ffmpeg":
+            self.lines = json.loads(how["input"])
+            with wave.open(command[2], "wb") as file:
+                file.setnchannels(1)
+                file.setsampwidth(2)
+                file.setframerate(100)
+                file.writeframes(bytes(2 * 6100))
+        else:
+            Path(command[-1]).write_bytes(b"m4a")
+        return SimpleNamespace(returncode=0, stderr="")
 
     def test_two_hosts_speak_the_script_and_the_episode_is_a_track(self):
         roles = Roles({"title": "제주 이야기", "topics": ["제주"], "lines": [
             {"who": "a", "text": "안녕하세요."}, {"who": "b", "text": "반가워요."}, {"who": "b", "text": "  "}, {"who": "c", "text": "없는 사람"}]})
-        with mock.patch.object(podcast, "voice", self.voiced):
-            track = podcast.make(roles, "어제", FOUND, self.folder)
+        with mock.patch.object(worker, "roles", roles), mock.patch.object(podcast.subprocess, "run", self.programs):
+            track = worker.make(self.attempt, self.order)
         self.assertEqual(self.lines, [["sam", "안녕하세요."], ["sofia", "반가워요."]])
         self.assertIn("제주 여행 얘기", roles.asked[0])
         self.assertEqual((track["title"], track["duration_ms"], track["topics"]), ("제주 이야기", 61000, ["제주"]))
         self.assertRegex(track["id"], r"^velody-pod-[0-9a-f]{32}$")
-        self.assertTrue((self.folder / f"{track['id']}.m4a").is_file())
+        self.assertEqual([file.name for file in (self.folder / "episodes").iterdir()], [f"{track['id']}.m4a"])
 
     def test_a_script_without_lines_is_no_episode(self):
-        with mock.patch.object(podcast, "voice", self.voiced), self.assertRaises(ValueError):
-            podcast.make(Roles({"title": "빈", "lines": []}), "어제", FOUND, self.folder)
-        self.assertEqual(list(self.folder.iterdir()), [])
+        with mock.patch.object(worker, "roles", Roles({"title": "빈", "lines": []})), self.assertRaises(worker.Failed) as failed:
+            worker.make(self.attempt, self.order)
+        self.assertEqual(failed.exception.code, "no_lines")
+        self.assertEqual([path.name for path in self.folder.rglob("*")], ["job", "a1"])
+
+
+class Queue:
+    """Takes every order in; the end of a job is handed to the gateway by the test."""
+
+    def __init__(self):
+        self.orders, self.marks = [], []
+
+    def jobs(self):
+        return []
+
+    def pending(self, device):
+        return []
+
+    def unseen(self, device):
+        return []
+
+    def making(self, device, kind):
+        return False
+
+    def submit(self, order):
+        self.orders.append(order)
+        answered = asyncio.get_running_loop().create_future()
+        answered.set_result(job_queue.Answer(id=JOB))
+        return answered
+
+    def told(self, *mark):
+        self.marks.append(mark)
+
+    def taken_back(self, id):
+        return False
+
+
+JOB = "q-" + "1" * 32
+PODCAST = {"template": "archive", "action": {"do": "podcast", "when": "오늘"}, "say": "네, 만들어 드릴게요."}
 
 
 class ArchiveActionsTest(ActionsCase):
@@ -137,10 +195,13 @@ class ArchiveActionsTest(ActionsCase):
         self.enterContext(mock.patch.object(actions.podcast_media, "TOKEN_FILE", key))
         self.enterContext(mock.patch.object(actions.podcast_media, "FOLDER", Path(self.tmp.name)))
 
-    def episode(self, roles, label, found, folder):
-        self.made = label, found
-        (folder / f"{EPISODE}.m4a").write_bytes(b"m4a")
+    def episode(self):
+        (Path(self.tmp.name) / f"{EPISODE}.m4a").write_bytes(b"m4a")
         return {"id": EPISODE, "title": "오늘 이야기", "artist": "벨로디", "duration_ms": 61000, "topics": ["제주"]}
+
+    def made(self):
+        """The queue's news that the episode is made."""
+        return job_queue.Ended(JOB, "fold", "오늘 팟캐스트", "succeeded", "podcast", False, time.time(), 1, self.episode(), "", ())
 
     def music(self, session):
         return [(m["action"], m["track"]["id"]) for m in session.of("music") if m.get("track")]
@@ -156,20 +217,29 @@ class ArchiveActionsTest(ActionsCase):
 
     def test_a_podcast_is_made_and_played_and_can_be_heard_again(self):
         self.memory.record("user", "제주 여행 얘기", "s")
-        a = self.make({"template": "archive", "action": {"do": "podcast", "when": "오늘"}, "say": "네, 만들어 드릴게요."}, memory=self.memory)
+        queue = Queue()
+        a = self.make(PODCAST, memory=self.memory, queue=queue)
         session = self.phone(a)
 
         async def flow():
             await self.say(a, session, "오늘 얘기 팟캐스트로 만들어 줘", settle=0.2)
+            await a._queue_end(self.made())
             a.roles.plan["action"] = {"do": "again"}
             session.music_playing = False  # the episode has ended
             a.roles.asked = None
             await self.say(a, session, "그 팟캐스트 다시 틀어 줘", settle=0.2)
 
-        with mock.patch.object(podcast, "make", self.episode):
-            run(flow())
-        self.assertEqual(self.made[0], "오늘")
-        self.assertEqual([talk["boss"] for talk in self.made[1]["talks"]], ["제주 여행 얘기"])
+        run(flow())
+        order, = queue.orders
+        request = order["request"]
+        self.assertEqual({key: order[key] for key in order if key != "request"},
+                         {"kind": "podcast", "title": "오늘 팟캐스트", "device": "fold", "gpu": 0, "match_key": "podcast:fold", "replaces": []})
+        today = date.today().isoformat()
+        self.assertEqual({key: request[key] for key in request if key != "asked"}, {"since": today, "until": today, "about": "", "label": "오늘"})
+        with mock.patch.object(worker.memory, "Memory", return_value=self.memory):
+            label, found = worker.material(request)
+        self.assertEqual((label, [talk["boss"] for talk in found["talks"]]), ("오늘", ["제주 여행 얘기"]))
+        self.assertEqual(queue.marks, [(JOB, EPISODE, 1)])
         self.assertEqual(self.music(session), [("play", EPISODE)] * 2)
         first, again = [m["track"]["url"] for m in session.of("music") if m.get("track")]
         self.assertNotEqual(first, again)
@@ -183,38 +253,106 @@ class ArchiveActionsTest(ActionsCase):
         self.assertNotIn(back.of("music")[0]["track"]["url"], (first, again))
 
     def test_stop_keeps_the_episode_news_but_cancels_autoplay(self):
+        a = self.make(PODCAST, memory=self.memory, queue=Queue())
+        self.memory.record("user", "제주 여행 얘기", "s")
+        phone = self.phone(a)
+
         async def flow():
-            a = self.make(memory=self.memory)
-            phone = self.phone(a, closed=True)
-            await a._make_episode(phone.device, "부탁", "오늘", FOUND)
+            await self.say(a, phone, "오늘 얘기 팟캐스트로 만들어 줘", settle=0.2)
+            phone.closed = True
             await a.stop_music(phone)
+            news = asyncio.create_task(a._queue_end(self.made()))
+            await settled(0.05)
             back = self.phone(a)
             await a._catch_up(back)
+            await news
             self.assertEqual(back.reports, ["팟캐스트를 만들었어요."])
             self.assertEqual([m["action"] for m in back.of("music")], ["stop"])
-        with mock.patch.object(podcast, "make", self.episode):
-            run(flow())
+
+        run(flow())
 
     def test_failed_episode_persistence_does_not_announce_success(self):
-        a = self.make(memory=self.memory)
+        queue = Queue()
+        a = self.make(memory=self.memory, queue=queue)
         session = self.phone(a)
-        with mock.patch.object(podcast, "make", self.episode), mock.patch.object(actions, "save_state", side_effect=OSError()):
-            run(a._make_episode(session.device, "부탁", "오늘", FOUND))
-        self.assertEqual(self.music(session), [])
+        ended = self.made()
+        with mock.patch.object(actions, "save_state", side_effect=OSError()), self.assertRaises(OSError):
+            run(a._queue_end(ended))
+        self.assertEqual((self.music(session), session.reports, queue.marks), ([], [], []))
         self.assertNotIn("episode", a.state)
-        self.assertIn("저장하지 못했어요", session.reports[-1])
+
+    def test_waiting_is_said_only_while_it_is_still_so(self):
+        order = {"kind": "podcast", "device": "fold", "title": "팟캐스트", "match_key": "podcast:fold"}
+        for stopped, heard in ((False, [actions.PODCAST_WAITS]), (True, [])):
+            with self.subTest(stopped=stopped):
+                queue = job_queue.JobQueue(Path(self.tmp.name) / f"queue-{stopped}.json")  # not running: the order waits
+                a = self.make(memory=self.memory, queue=queue)
+                gone = self.phone(a, closed=True)
+
+                async def flow():
+                    handing = asyncio.create_task(a._hand_in(gone.device, order))
+                    await settled(0.05)
+                    if stopped:
+                        await queue.stop(queue.pending("fold")[0]["id"])
+                    back = self.phone(a)
+                    await a._catch_up(back)
+                    await handing
+                    return back.reports
+
+                self.assertEqual(run(flow()), heard)
+
+    def test_a_newer_episode_of_this_phone_is_not_followed_by_an_older_one(self):
+        queue = Queue()
+        a = self.make(memory=self.memory, queue=queue)
+        session = self.phone(a, closed=True)
+        newer = self.made()
+
+        async def flow():
+            news = asyncio.create_task(a._queue_end(newer))
+            await settled(0.05)
+            a.state["episode_orders"] = {"fold": 2}  # saved while the news of the first waited
+            back = self.phone(a)
+            await a._catch_up(back)
+            await news
+            return back
+
+        back = run(flow())
+        self.assertEqual((back.reports, self.music(back), self.music(session)), ([actions.PODCAST_MADE], [], []))
+
+    def test_an_older_order_replaces_the_episode_of_another_phone_only(self):
+        a = self.make(memory=self.memory, queue=Queue())
+        newest = dict(self.episode(), id="velody-pod-" + "2" * 32)
+        a.state.update(episode=newest, episode_order=2, episode_orders={"fold": 2})
+
+        def older(device):
+            track = dict(newest, id="velody-pod-" + "1" * 32)
+            return job_queue.Ended(JOB, device, "팟캐스트", "succeeded", "podcast", False, time.time(), 1, track, "", ())
+
+        self.assertFalse(run(a._save_queue_episode(older("fold"), older("fold").result)))
+        self.assertEqual(a.state["episode"], newest)
+        self.assertTrue(run(a._save_queue_episode(older("velvet"), older("velvet").result)))
+        self.assertEqual((a.state["episode"]["id"], a.state["episode_order"]), ("velody-pod-" + "1" * 32, 2))
 
     def test_an_empty_period_makes_no_podcast(self):
-        a = self.make({"template": "archive", "action": {"do": "podcast", "when": "지난 달"}, "say": "네, 만들어 드릴게요."}, memory=self.memory)
+        queue = Queue()
+        a = self.make({"template": "archive", "action": {"do": "podcast", "when": "지난 달"}, "say": "네, 만들어 드릴게요."}, memory=self.memory, queue=queue)
         session = self.phone(a)
-        with mock.patch.object(podcast, "make", side_effect=AssertionError("nothing to make it of")):
-            run(self.say(a, session, "지난 달 얘기 팟캐스트로 만들어 줘"))
-        self.assertEqual((self.music(session), session.reports), ([], [a.roles.refusal]))
+        run(self.say(a, session, "지난 달 얘기 팟캐스트로 만들어 줘"))
+        self.assertEqual((queue.orders, self.music(session), session.reports), ([], [], [a.roles.refusal]))
+
+    def test_no_podcast_is_ordered_that_could_not_be_played(self):
+        self.memory.record("user", "제주 여행 얘기", "s")
+        queue = Queue()
+        a = self.make(PODCAST, memory=self.memory, queue=queue)
+        session = self.phone(a)
+        with mock.patch.object(actions.podcast_media, "TOKEN_FILE", Path(self.tmp.name) / "no key"):
+            run(self.say(a, session, "오늘 얘기 팟캐스트로 만들어 줘", settle=0.2))
+        self.assertEqual((queue.orders, session.reports[-1]), ([], actions.PODCAST_FAILED))
 
     def test_the_song_that_played_does_not_follow_the_podcast(self):
         a = self.make(memory=self.memory)
         session = self.phone(a)
-        a.state["episode"] = self.episode(None, "오늘", FOUND, Path(self.tmp.name))
+        a.state["episode"] = self.episode()
 
         async def flow():
             await a.air(session, a.state["episode"])

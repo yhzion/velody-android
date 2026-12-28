@@ -7,6 +7,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 ### Added
 
 - Work that the queue has already started keeps running while the server changes to a new version. If the new version doesn't start properly, the server goes back to the version you were using. You can also go back to the previous version yourself.
+- You can stop a podcast while it is being made by saying "그만해". If the queue can't be reached at that moment, Velody remembers it and stops the podcast once it's connected again.
+
+### Changed
+
+- Podcasts are now made in the queue. You can see on the screen that one is being made, and it carries on after a restart or an interruption without writing the script or recording finished lines again. If the queue can't be reached, Velody says it will make the podcast once it's connected.
+- If a podcast has been finished for more than 30 minutes by the time Velody can tell you, it only says the podcast is ready and doesn't start it by itself.
 
 ## [1.2.57] - 2026-12-28
 

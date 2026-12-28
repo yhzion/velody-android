@@ -6,7 +6,7 @@ Outside this design: the agent’s own jobs (`backend/agent_jobs.py:192`, `load(
 
 ## 0 What the queue is, and the words used here
 
-The queue is one service, `velody-queue`, written in Rust. It takes orders for background work, keeps them in a database of its own, runs each as a worker process of its own under the user's systemd, and tells the voice gateway how each one goes. The first kind of work is a podcast (`backend/podcast.py`, `make`, line 74). Work that is Python today stays Python and is run by the queue.
+The queue is one service, `velody-queue`, written in Rust. It takes orders for background work, keeps them in a database of its own, runs each as a worker process of its own under the user's systemd, and tells the voice gateway how each one goes. The first kind of work is a podcast (`backend/workers/podcast.py`, 8.3). Work that is Python today stays Python and is run by the queue.
 
 | Word | Meaning here |
 |---|---|
@@ -47,7 +47,7 @@ flowchart LR
 
 | Kind | Effect | Rule | GPUs | Worker |
 |---|---|---|---|---|
-| `podcast` | none | ordinary | `0` | Python, from `backend/podcast.py` (`make`, line 74) |
+| `podcast` | none | ordinary | `0` | Python, `backend/workers/podcast.py` |
 | any later kind | as its definition says | strict when its definition says so or it reports `holds_his`; a kind not in this table is strict | from `0`, `1` | its own |
 
 The gateway refuses before the queue is called what must not be written: an order or an `about` that holds a secret (the rule of `backend/memory.py:708`, `keep_task`, which keeps nothing when `is_secret(order)` is true). The queue refuses it too, with 422 `invalid` (`secret`), by applying the same patterns (`backend/memory.py:95-103`, `_SECRET_PATTERNS`) to the whole request text.
@@ -55,11 +55,11 @@ The gateway refuses before the queue is called what must not be written: an orde
 **The order.** `POST /v1/jobs` with header `Idempotency-Key` (1 to 128 characters from `A-Z a-z 0-9 . _ -`). Before sending, the gateway durably records the key and body for this spoken order; retries use that pair. Example:
 
 ```json
-{"kind":"podcast","request":{"since":"2026-12-21","until":"2026-12-27","about":"gardening","label":"this week"},
- "title":"Garden podcast","device":"demo-phone","gpu":0,"match_key":"podcast","replaces":[]}
+{"kind":"podcast","request":{"since":"2026-12-21","until":"2026-12-27","about":"gardening","label":"this week","asked":1798340400},
+ "title":"Garden podcast","device":"demo-phone","gpu":0,"match_key":"podcast:demo-phone","replaces":[]}
 ```
 
-`request` holds parameters only, never archive material (section 8). `title` is at most 16 characters, made by the gateway from the order alone (`backend/actions.py:327-350`, `_pill`). `device` only says where to tell; it is no permission. `gpu` must be one of the kind's GPUs, else 422 `invalid` (`gpu`). `match_key` names "the same thing": `podcast` has one, `podcast`. `replaces` lists the match keys whose waiting jobs this order makes pointless, and whose running jobs hold the new one back.
+`request` holds parameters only, never archive material (section 8). `title` is at most 16 characters, made by the gateway from the order alone (`backend/actions.py:327-350`, `_pill`). `device` only says where to tell; it is no permission. `gpu` must be one of the kind's GPUs, else 422 `invalid` (`gpu`). `match_key` names "the same thing": `podcast` has one per phone, `podcast:<device>`, so each phone gets its own episode. `replaces` lists the match keys whose waiting jobs this order makes pointless, and whose running jobs hold the new one back.
 
 **Idempotency.** Store the key, SHA-256 of the canonical body and the accepted answer in `order_keys`. A missing or malformed key is 422 `invalid` (`key`). Same key and body: stored answer, 200, no write. Same key and different body: 409 `idempotency_conflict`, no job data. After the job and its keys are pruned (9.4), the key can make a new job.
 
@@ -808,7 +808,7 @@ Entries 1–18 cover admission through artifact publication; 19–36 results, re
 | Launches that never ran | five consecutive give `launch_failed` under 6.4 and 7; none count toward three | `jobs.never_ran` | increment on `never_ran`; reset otherwise |
 | Backoff | 30 s after the first attempt, 120 s after the second | `jobs.retry_at`, UTC | a forward clock jump makes it due early, a backward one later; never before the stored time |
 | Queue age | 1 h from admission, merge or approval, until an attempt of the phase has counted: what has run once waits for its next attempt and ends with an outcome he is told, never as `expired` | `jobs.age_deadline`, UTC | the same; after a reboot the job expires at once when the time has passed |
-| Attempt time | `RuntimeMaxSec=1800` | unit property | systemd monotonic time; the podcast’s speech step alone can take 600 s (`backend/podcast.py:27`, `SPEAK_S`) |
+| Attempt time | `RuntimeMaxSec=1800` | unit property | systemd monotonic time; the podcast’s speech step alone can take 600 s (`backend/podcast.py`, `SPEAK_S`) |
 | Memory | `MemoryMax=12G`, `MemorySwapMax=0`, the agent's number (`backend/agent_jobs.py:187`) | unit property | kept by systemd |
 | Approval | 20 min (`backend/actions.py:73`, `JOB_ASKS_S`, the same number today) | `jobs.approval_deadline`, UTC | the stored deadline decides |
 | Uncertainty | 7 days | `jobs.uncertain_deadline`, UTC | the stored deadline decides |
@@ -825,7 +825,7 @@ Start in `jobs.seq` order, skipping held jobs and busy resources. Retries and me
 
 ### 6.3 The GPU reaches the model
 
-A kind lists the GPUs it may use, from `0` and `1`; `podcast` lists `0` only. An order naming another GPU is refused with 422 `invalid` (`gpu`). The service sets two environment variables for the worker of a work attempt: `CUDA_VISIBLE_DEVICES=<gpu>` and `VELODY_PODCAST_GPU=<gpu>`. An attempt without a GPU, an effect among them, gets `CUDA_VISIBLE_DEVICES` empty. The second is needed because `backend/podcast.py:21` reads `VELODY_PODCAST_GPU` (default `0`) and `backend/podcast.py:59` passes `CUDA_VISIBLE_DEVICES: GPU` from it to the voices process, which overwrites whatever the service set in `CUDA_VISIBLE_DEVICES` alone. Setting only `CUDA_VISIBLE_DEVICES` would put every podcast on GPU 0.
+A kind lists the GPUs it may use, from `0` and `1`; `podcast` lists `0` only. An order naming another GPU is refused with 422 `invalid` (`gpu`). The service sets two environment variables for the worker of a work attempt: `CUDA_VISIBLE_DEVICES=<gpu>` and `VELODY_PODCAST_GPU=<gpu>`. An attempt without a GPU, an effect among them, gets `CUDA_VISIBLE_DEVICES` empty. The second is needed because `backend/podcast.py` (`GPU`) reads `VELODY_PODCAST_GPU` (default `0`) and `speak` passes `CUDA_VISIBLE_DEVICES: GPU` from it to the voices process, which overwrites whatever the service set in `CUDA_VISIBLE_DEVICES` alone. Setting only `CUDA_VISIBLE_DEVICES` would put every podcast on GPU 0.
 
 The GPUs are shared with services the queue does not control: images (`tools/systemd/velody-images.service:2,6`, `CUDA_VISIBLE_DEVICES=0`), vectors (`tools/systemd/velody-vectors.service:2,10`), songs (`tools/systemd/velody-songs.service:2,11`), all on GPU 0; speech-to-text (`deploy/systemd/velody-stt.service:2,13`) and senses (`tools/systemd/velody-senses.service:2,11`) on GPU 1. Their memory use is outside the queue; a worker whose voices process fails for want of it ends with exit 75 (`voices_failed`), which is retryable, and one that exceeds its own unit's limit ends `oom-kill`, also retryable. The queue promises one attempt of its own per GPU at a time, nothing about memory.
 
@@ -866,43 +866,53 @@ This is the rule of the archive as `backend/actions.py:2271-2283` (`file_task`) 
 
 Only ordinary results reach the database: the worker's `result.json` is copied into `jobs.result` in the terminal commit.
 
-**A stored request holds parameters only.** For `podcast`: `since`, `until`, `about`, `label`. The worker reads the archive itself, as the gateway does today through `look_in_archive` (`backend/actions.py:1381`); the rows it finds (`found`) are never written by the queue. A request that holds a secret is refused before it is written: by the gateway, and by the service with 422 `invalid` (`secret`), by the rule of `backend/memory.py:705-710` (`keep_task`, which keeps nothing when `is_secret(order)`; `backend/actions.py:1391,1401` pass `found` to `podcast.make` today without storing them). An empty archive is refused today at `backend/actions.py:1384-1385`; the worker says the same with the code `nothing_to_tell`, a fatal exit.
+**A stored request holds parameters only.** For `podcast`: `since` and `until` (the first and last day, `until` never later than the day he asked), `about` (at most 80 characters), `label` (the period's name) and `asked`, an optional unsigned integer: the second he asked. The worker reads the archive itself, and nothing said after `asked`; the rows it finds are never written by the queue. A request that holds a secret is refused before it is written: by the gateway, and by the service with 422 `invalid` (`secret`), by the rule of `backend/memory.py` (`keep_task`, which keeps nothing when `is_secret(order)`). An empty period is refused when he asks; the worker says the same with the code `nothing_to_tell`, a fatal exit.
 
 ### 8.2 What never reaches a log, argv, a unit property or an open address
 
 | Where it could leak | Rule | Today's code it changes |
 |---|---|---|
-| the journal | the worker unit runs with `StandardOutput=null` and `StandardError=null` | `backend/podcast.py:61` raises with the last 600 characters of the voices' stderr; the queue's worker catches every exception and writes a code, nothing else |
-| worker output | no stdout or stderr. Write only fixed failure codes to a separate `failure.json`: `no_lines`, `writer_failed`, `voices_failed`, `ffmpeg_failed`, `nothing_to_tell`, `payload_changed`, `payload_lost`, `disk_full`. Voice, ffmpeg and disk-full failures exit 75; the others are fatal | `backend/podcast.py:60-61` raises on voice process failure, `backend/podcast.py:85` logs the id; do not pass those messages through |
+| the journal | the worker unit runs with `StandardOutput=null` and `StandardError=null` | `backend/podcast.py` (`speak`) raises with the last 600 characters of the voices' stderr; the queue's worker catches every exception and writes a code, nothing else |
+| worker output | no stdout or stderr. Write only fixed failure codes to a separate `failure.json`: `no_lines`, `writer_failed`, `voices_failed`, `ffmpeg_failed`, `nothing_to_tell`, `payload_changed`, `payload_lost`, `disk_full`. Voice, ffmpeg and disk-full failures exit 75; the others are fatal | `backend/podcast.py` (`speak`) raises on voice process failure; do not pass that message through |
 | the service's log | ids, attempt numbers, states, codes; never a title, a line of the script, a topic | new code |
 | `argv` | the worker's arguments are paths: the attempt folder | new code |
 | unit properties (`systemctl show`) | `--setenv` carries `TMPDIR`, `CUDA_VISIBLE_DEVICES`, `VELODY_PODCAST_GPU`, `PATH`, `XDG_RUNTIME_DIR`: paths and a GPU number | new code |
-| temp files | use `TMPDIR` of 8.1; sweep by 9.4 | `backend/podcast.py:56`, `tempfile.TemporaryDirectory()` |
+| temp files | use `TMPDIR` of 8.1; sweep by 9.4 | `backend/workers/podcast.py`, `tempfile.TemporaryDirectory()` |
 | a core dump | every unit of the queue runs with `LimitCORE=0`: a crash is seen as `coredump` in the exit record and leaves no file | new code |
 | playback | require a signed expiring URL, with no title, script or audio bytes in the URL | `backend/podcast_media.py:34-39,42-60` |
-| the database | `podcast` is ordinary: `jobs.result` holds the episode's `id`, `title`, `artist`, `duration_ms` and `topics`, the keys of `backend/podcast.py:87` | new code |
+| the database | `podcast` is ordinary: `jobs.result` holds the episode's `id`, `title`, `artist`, `duration_ms` and `topics`, the keys `backend/workers/podcast.py` (`make`) returns | new code |
 
-**Marker trace.** A made-up script line goes into `script-<revision>.json` (0600) and to voices on stdin (`backend/podcast.py:58`). On voice failure only `voices_failed` goes into `failure.json` and `exit-code`/`exited`/`75` into `exit.json`. The journal gets no worker output. The line never reaches the database, backup, service log or URL.
+**Marker trace.** A made-up script line goes into `script-<revision>.json` (0600) and to voices on stdin (`backend/podcast.py`, `speak`). On voice failure only `voices_failed` goes into `failure.json` and `exit-code`/`exited`/`75` into `exit.json`. The journal gets no worker output. The line never reaches the database, backup, service log or URL.
 
 ### 8.3 The podcast, from order to replay
 
-**The worker** (Python; `backend/podcast.py`'s `make`, line 74, reading its attempt folder instead of arguments; it leaves `TERM` to its default action, so `RuntimeMaxSec` ends it with `timeout`/`killed`/`TERM`):
+**The order.** The gateway reads the playback signing key before it hands the order in: without it nothing is made, and he is told that it failed. An order the queue cannot be reached with waits, and he is told that it waits.
 
-1. Reads `order.json`: `since`, `until`, `about`, `label`, `revision`.
-2. Reads the archive for the period itself. The service never opens `memory.db` (`backend/memory.py:23`, `DEFAULT_DB_PATH`). Nothing found is `nothing_to_tell`, a fatal exit, as today's refusal (`backend/actions.py:1384-1385`).
-3. Reuse a valid `script-<revision>.json`; otherwise publish it by the file protocol of 4.2. A merged job never reads an older revision’s script.
-4. Takes the episode id: `velody-pod-` and 32 hex characters of SHA-256 of the job id and the revision. The shape is fixed by `backend/podcast_media.py:15` (`_ID`) and `backend/podcast_media.py:19-20` (`episode_file`); today the id is a random `uuid4().hex` (`backend/podcast.py:82`).
-5. Speaks and encodes unless `<episode>.m4a` is already in `~/.local/share/velody/podcasts` (`backend/podcast_media.py:11`, `FOLDER`). Only a finished `.m4a` is trusted: a `.part.m4a` it finds is never renamed; a retry encodes again over it (`backend/podcast.py:64-67`). Around `backend/podcast.py:68` (`part.replace(out)`) the `.part.m4a` is `fsync`ed before the rename and the folder after it.
-6. Writes `result.json`, `{"id":"velody-pod-…","title":"…","artist":"벨로디","duration_ms":12345,"topics":["…"]}`, the keys of `backend/podcast.py:87`, and exits 0; the gateway saves it as today (`backend/actions.py:1402-1403`), so replay (`backend/actions.py:1370-1375`, reading `episode["id"]`) and `air` (`backend/actions.py:1430`) work unchanged.
+**The worker** (`backend/workers/podcast.py <attempt folder>`, Python; it imports `backend/podcast.py`, `memory` and `roles` and nothing else of the gateway, writes nothing to stdout or stderr, and leaves `TERM` to its default action, so `RuntimeMaxSec` ends it with `timeout`/`killed`/`TERM`):
 
-Retries reuse files of their revision. Merge keeps the job id but changes the revision, script name and episode id; old files follow the sweep rules.
+1. Reads `order.json`.
+2. Takes the episode id: `velody-pod-` and 32 hex characters of SHA-256 of `job "\n" revision`. The shape is the one `backend/podcast_media.py` (`episode_file`) accepts.
+3. Uses a whole `work/<job>/script-<revision>.json`; without one it reads the archive of the days and the subject, up to `asked` (the service never opens `memory.db`), and asks the writer once. A period with nothing in it is `nothing_to_tell`, a script without lines `no_lines`, no model `writer_failed`, all fatal.
+4. Has each line spoken into `work/<job>/voice/`, named by the model, style, pace, seed, voice and text, so that a line that is there whole is not spoken again. The lines are joined in `TMPDIR`.
+5. Writes `work/<job>/made-<revision>.json` (`duration_ms`), encodes to `<id>.part.m4a` in `episode_dir`, `fsync`s it, renames it and `fsync`s the folder. When the episode and `made-<revision>.json` are both there nothing is encoded again; a `.part.m4a` is never renamed by a retry.
+6. Writes `result.json`, `{"id":"velody-pod-…","title":"…","artist":"벨로디","duration_ms":12345,"topics":["…"]}`, and exits 0.
 
-**The gateway, on `succeeded`:**
+Every kept file is written under a temporary name, `fsync`ed, renamed, and its folder `fsync`ed. `voices_failed`, `ffmpeg_failed` and `disk_full` exit 75 and are tried again; for a full disk the worker also sends the datagram of 4.6. A merge keeps the job id but changes the revision, the script name and the episode id; old files follow the sweep rules.
+
+**While it is made, the gateway:**
+
+- refuses another podcast for the same phone, from the order's hand-in until its end is heard or he takes it back. It keeps the jobs on their way in its queue file, so this holds through an outage and a restart.
+- keeps `podcasts_asked` per phone in `state.json`: whether the episode may still begin by itself. It turns false when something else is asked of that phone's sound (another song, stop, goodbye, cancel, `set_mode`) and when he takes the job back (#79). A write that fails is tried again until it takes.
+- takes the job back on "그만해" whether or not the queue can be reached. That it is taken back stands with the order or job in the queue file (`"back": true`): what is taken back is in no view, does not count as being made and never begins, also when it ended before the queue heard of it. An order never sent is deleted. One sent without an answer is sent again until an answer names its job. A job is cancelled at once, else as soon as the queue answers, also after a restart. Cancels go before orders, and an order with the match key of a job not yet answered for waits. While an order sent without an answer is taken back and has not named its job, no end of a podcast for that phone is dealt with. A job that a restore of the queue makes active again is cancelled again by a gateway that still remembers it; after a restart of the gateway it may be made and told again (10), but it does not begin.
+- says that it stops only once that is written; when the file cannot be written he hears that it could not be noted, and the next write takes it along.
+- says "연결되면 만들게요" only if the order is still waiting when she comes to say it.
+
+**The gateway, on the end of the job:**
 
 1. `GET /v1/jobs/{id}` for the result and `order_no`.
-2. Save `episode` and its `order_no` to `state.json` before playing or acknowledging. Current code saves the episode in `backend/actions.py:1402-1403` (`STATE_FILE` at line 56, `save_state` at 203-208). Compare with the saved episode’s order number (not the snapshot high-water). If lower, do not save or play; acknowledge as told after handling the outcome. An equal number may replay only the same id.
-3. Plays it when the news is under 12 h (`backend/actions.py:72`, `JOB_NEWS_S`) and it is not older than the stored one: `air` (`backend/actions.py:1428`) signs a new address (`backend/actions.py:1441`, `podcast_media.playback_url`, `backend/podcast_media.py:34-39`, 2 h of life at `backend/podcast_media.py:14`) and sends it to the phone (`backend/actions.py:1450`). The player opens the plain address (`app/src/main/java/io/github/yhzion/velody/voice/MusicPlayer.kt:480-482`, `setDataSource(resolved)`); the stage lets it through after `authorized_file` (`backend/stage/director.py:1174-1179`) and serves ranges (`backend/stage/director.py:1231-1235`). None of this changes.
-4. Acknowledge with `told` (9.4). Persist the queue’s `state.json` update atomically with file and directory fsync before playback or acknowledgement.
+2. On `succeeded`, save `episode`, `episode_order` and `episode_orders[device]` to `state.json` and sync it before anything is said, played or acknowledged. Order numbers are compared per phone: a job below `episode_orders[device]` is only acknowledged. A save that fails leaves the job untold, and it is looked at again. When the saved episode is of an older order than another phone's, `told` cannot name it, so the gateway reads the job list anew, which does.
+3. Say a fixed sentence, without a model: it is made (after 30 min, that it is ready), or it failed; a cancelled job is silent. The episode begins by itself only when the news is not older than 30 min, `podcasts_asked` is true, he has not taken it back, nothing else was asked of the phone's sound while she spoke and no newer episode of this phone was saved. News is still told for 12 h (`JOB_NEWS_S`), and he can ask to hear it.
+4. Acknowledge with `told` (9.4).
 
 **Replay** stays as it is: `do == "again"` (`backend/actions.py:1370-1375`) takes the episode `state.json` names and refuses when its file is gone; `air` signs a new address at that moment. So every replay has a fresh expiring plain address, as player and stage take today.
 

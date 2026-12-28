@@ -180,6 +180,7 @@ class JobQueue:
     def __init__(self, state: Path, *, port: int | None = None, token: Path | None = None):
         self.path, self.port, self.token = state, _port(port), token
         self._lock = asyncio.Lock()
+        self._writing = asyncio.Lock()  # apart from the line's: what he takes back is written while the queue hangs
         self._data: Row = {}
         self._cache: dict[str, Row] = {}
         self._last = 0.0
@@ -189,6 +190,11 @@ class JobQueue:
         self._dropped: set[str] = set()
         self._marks: dict[str, Row] = {}
         self._forgotten: set[str] = set()
+        self._back: set[str] = set()  # orders and jobs he has taken back in this run; the file keeps it over a restart
+        self._answered: set[str] = set()  # jobs taken back whose cancel the queue has answered
+        self._unwritten: set[str] = set()  # orders handed to submit and not yet in the file
+        self._job_of_order: dict[str, str] = {}
+        self._look_again: set[str] = set()  # jobs whose end the gateway could not deal with
         self._tasks: set[asyncio.Task[None]] = set()
         self._changed: Callable[[set[str]], None] = lambda _: None
         self._ended: Callable[[Ended], None] = lambda _: None
@@ -245,17 +251,30 @@ class JobQueue:
         async with self._connect() as line:
             return await self._exchange(*line, method, target, body)
 
+    def _noted(self, data: Row) -> Row:
+        """What he has taken back, noted in what is written. An order never sent is left out: nothing, not even a version
+        before this one, can send it then."""
+        if not self._back:
+            return data
+
+        def note(rows: dict[str, Row]) -> dict[str, Row]:
+            return {k: v | {"back": True} if k in self._back else v for k, v in rows.items()}
+
+        orders = {k: v for k, v in data["orders"].items() if k not in self._back or v.get("sent")}
+        return data | dict(orders=note(orders), open=note(data.get("open", {})))
+
     async def _keep(self, **changes: Any) -> None:
-        data = self._data | changes
-        write = asyncio.create_task(asyncio.to_thread(_save, self.path, data))
-        try:
-            await asyncio.shield(write)
-        except asyncio.CancelledError:
-            await asyncio.gather(write, return_exceptions=True)
-            raise
-        except OSError as exc:
-            raise DiskError from exc
-        self._data = data
+        async with self._writing:
+            data = self._noted(self._data | changes)
+            write = asyncio.create_task(asyncio.to_thread(_save, self.path, data))
+            try:
+                await asyncio.shield(write)
+            except asyncio.CancelledError:
+                await asyncio.gather(write, return_exceptions=True)
+                raise
+            except OSError as exc:
+                raise DiskError from exc
+            self._data = data
 
     async def _map(self, name: str, key: str, row: Row | None = None) -> None:
         rows = dict(self._data[name])
@@ -266,7 +285,86 @@ class JobQueue:
         await self._keep(**{name: rows})
 
     def jobs(self) -> list[Row]:
-        return list(self._cache.values()) if time.monotonic() - self._last < 10 else []
+        return [row for jid, row in self._cache.items() if not self.taken_back(jid)] if time.monotonic() - self._last < 10 else []
+
+    def taken_back(self, id: str) -> bool:
+        """Whether he has taken back this order or job: then it is in no view and does not count as being made."""
+        return id in self._back or any("back" in self._data.get(name, {}).get(id, ()) for name in ("orders", "open"))
+
+    def pending(self, device: str) -> list[Row]:
+        """His orders for this phone that the queue has not admitted, as rows."""
+        return [dict(id=key, title=row["title"], device=device, state="waiting to be handed in", s="wait", strict=False, kind=json.loads(row["body"]).get("kind", ""))
+                for key, row in self._data.get("orders", {}).items()
+                if row["device"] == device and "dropped" not in row and not self.taken_back(key)]
+
+    def waits(self, key: str) -> bool:
+        """Whether this order is still to be handed in: not admitted, not refused and not taken back."""
+        row = self._data.get("orders", {}).get(key)
+        return key in self._unwritten or row is not None and "dropped" not in row and not self.taken_back(key)
+
+    def making(self, device: str, kind: str) -> bool:
+        """Whether one of this kind is on its way to this phone: not yet admitted, or admitted and its end not yet heard."""
+        return (any(row["kind"] == kind for row in self.pending(device))
+                or any(job["device"] == device and job["kind"] == kind and not self.taken_back(jid) for jid, job in self._data.get("open", {}).items()))
+
+    def unseen(self, device: str) -> list[Row]:
+        """His jobs on their way that the queue cannot show now, as rows, so that he can still name one and take it back."""
+        seen = {job["id"] for job in self.jobs()}
+        return [dict(id=jid, title=job["title"], device=device, state="being made", s="running", strict=False, kind=job["kind"])
+                for jid, job in self._data.get("open", {}).items() if job["device"] == device and jid not in seen and not self.taken_back(jid)]
+
+    async def stop(self, id: str) -> None:
+        """He has taken back this order or job: true at once, and written when this returns. When it cannot be written,
+        that is raised, and the next write that succeeds takes it along."""
+        job = self._job_of_order.get(id, id)
+        self._back |= {id, job}
+        if row := self._cache.get(job):
+            self._changed({row["device"]})
+        await self._keep()
+
+    def look_again(self, id: str) -> None:
+        """The gateway could not deal with the end of this job: it is handed to it once more."""
+        self._look_again.add(id)
+
+    async def send_stops(self) -> dict[str, Answer]:
+        """Tells the queue what he has taken back; returns what it answered for each job."""
+        async with self._lock:
+            if self._ready:
+                try:
+                    return await self._send_stops()
+                except DiskError:
+                    self._ready = False
+        return {}
+
+    async def _send_stops(self) -> dict[str, Answer]:
+        """The line is held. What he has taken back goes before any order: an order sent without an answer is sent again
+        until an answer names its job, and each such job is cancelled."""
+        answers: dict[str, Answer] = {}
+        for key, row in list(self._data["orders"].items()):
+            if row.get("sent") and "dropped" not in row and self.taken_back(key):
+                try:
+                    await self._send(key, retry=True)
+                except DiskError:
+                    raise
+                except FAILURES:
+                    return answers
+        for jid in list(self._data.get("open", {})):
+            if self.taken_back(jid) and jid not in self._answered:
+                answers[jid] = reply = await self._post(jid, "cancel")
+                if reply.code in ("unavailable", "unknown"):
+                    break
+                self._answered.add(jid)  # cancelled, or it had ended before: its end is told as it comes
+        return answers
+
+    def _entry(self, jid: str, job: Row, match: str = "") -> Row:
+        """What the file keeps of a job on its way to a phone."""
+        match = match or self._data.get("open", {}).get(jid, {}).get("match", "")
+        return dict(device=job["device"], kind=job["kind"], title=job["title"], match=match) | ({"back": True} if self.taken_back(jid) else {})
+
+    async def _set_open(self, jid: str, entry: Row | None) -> None:
+        """The jobs on their way to a phone, kept in the file: through an outage and a restart."""
+        if self._data.setdefault("open", {}).get(jid) != entry:
+            await self._map("open", jid, entry)
 
     def pills(self, device: str) -> list[Row]:
         return [dict(id=j["id"], t=j["title"], s=j["s"], p=j["strict"], **({"do": "job_ask"} if j["s"] == "ask" else {})) for j in self.jobs() if j["device"] == device]
@@ -280,7 +378,7 @@ class JobQueue:
 
     @staticmethod
     def _summary(job: Row, kind: str) -> Row:
-        return {k: job[k] for k in ("id", "title", "device", "state", "strict")} | {"s": kind}
+        return {k: job[k] for k in ("id", "title", "device", "state", "strict")} | {"s": kind, "kind": job.get("kind", "")}
 
     async def _inspect(self, jid: str, applied: tuple[int, ...] = ()) -> Row | None:
         try:
@@ -299,8 +397,16 @@ class JobQueue:
             await self._keep(order_no=job["order_no"])
         if status == 200:
             self._heard()
+        if status == 404 or job.get("ended_at") and job.get("told_at"):
+            await self._set_open(jid, None)
+        elif row:
+            await self._set_open(jid, self._entry(jid, job))
         self._install(self._cache | {jid: row} if row else {k: j for k, j in self._cache.items() if k != jid})
-        if job.get("ended_at") and not (job.get("told_at") or jid in self._handed or jid in self._data["told"]):
+        due = job.get("ended_at") and not (job.get("told_at") or jid in self._handed or jid in self._data["told"])
+        if due and job["kind"] == "podcast" and any(row["device"] == job["device"] and row.get("sent") and "dropped" not in row and self.taken_back(key)
+                                                    for key, row in self._data["orders"].items()):
+            self._again[jid] = applied  # it may be the one he took back: the answer to that order will say
+        elif due:
             end = Ended(
                 jid,
                 job["device"],
@@ -342,13 +448,16 @@ class JobQueue:
             if status != 200:
                 raise OSError("queue snapshot unavailable")
             jobs = body["jobs"]
-            await self._keep(after=body["latest_seq"], order_no=max(order, self._data["order_no"], *(j["order_no"] for j in jobs)))
+            await self._keep(after=body["latest_seq"], order_no=max(order, self._data["order_no"], *(j["order_no"] for j in jobs)),
+                             open={j["id"]: self._entry(j["id"], j) for j in jobs if j["id"] not in self._data["told"]})
             self._heard()
             active = {j["id"]: self._summary(j, j["s"]) for j in jobs if j["s"]}
             for jid in active:
                 self._handed.pop(jid, None)
             self._install(active)
             self._again = {j["id"]: () for j in jobs if not j["s"] and j["id"] not in self._handed}
+            self._answered -= {j["id"] for j in jobs if j["s"] and j["state"] != "cancelling"}  # a restore brought it back
+            await self._send_stops()  # before an end is handed out: an order sent without an answer names its job first
             self._ready = True
 
     async def _stream(self) -> None:
@@ -422,6 +531,10 @@ class JobQueue:
             now = time.monotonic()
             if now >= resend:
                 resend = now + 10
+                for jid in list(self._look_again):
+                    self._look_again.discard(jid)
+                    self._handed.pop(jid, None)
+                    self._again[jid] = ()
                 async with self._lock:
                     await self._send_orders()
                 for jid in list(self._data["told"]):
@@ -436,8 +549,12 @@ class JobQueue:
         raise OSError("queue line lost")
 
     async def _send_orders(self, newest: str = "", caller: asyncio.Future[Answer] | None = None) -> Answer:
+        await self._send_stops()
+        # What would be merged into a job he has taken back waits until the queue has answered for that one.
+        held = {job["match"] for jid, job in self._data.get("open", {}).items() if self.taken_back(jid) and jid not in self._answered}
+        held |= {json.loads(row["body"]).get("match_key") for key, row in self._data["orders"].items() if self.taken_back(key)}
         for key, row in list(self._data["orders"].items()):
-            if "dropped" not in row:
+            if "dropped" not in row and not self.taken_back(key) and json.loads(row["body"]).get("match_key") not in held:
                 try:
                     reply = await self._send(key, retry=key != newest, caller=caller if key == newest else None)
                 except DiskError:
@@ -451,6 +568,8 @@ class JobQueue:
     async def _expire(self) -> None:
         now = time.time()
         for key, row in list(self._data.get("orders", {}).items()):
+            if self.taken_back(key):
+                continue  # one that was sent is kept until an answer names its job; one never sent goes with the note
             if "dropped" not in row and now - row["at"] >= ORDER_S:
                 row = row | dict(dropped="unknown" if row.get("sent") else "gave_up", dropped_at=now)
                 await self._map("orders", key, row)
@@ -467,18 +586,19 @@ class JobQueue:
         elif len(body := _encode(order)) > 16 * 1024:
             future.set_result(Answer("too_large"))
         else:
+            key = "g-" + uuid4().hex
+            self._unwritten.add(key)
 
             def elapsed() -> None:
                 if not future.done():
-                    future.set_result(Answer("unavailable"))
+                    future.set_result(Answer("unavailable", key))
 
             timer = asyncio.get_running_loop().call_later(6, elapsed)
             future.add_done_callback(lambda _: timer.cancel())
-            self._start(self._submit(order["device"], order["title"], body.decode(), future))
+            self._start(self._submit(key, order["device"], order["title"], body.decode(), future))
         return future
 
-    async def _submit(self, device: str, title: str, body: str, future: asyncio.Future[Answer]) -> None:
-        key = "g-" + uuid4().hex
+    async def _submit(self, key: str, device: str, title: str, body: str, future: asyncio.Future[Answer]) -> None:
         async with self._lock:
             try:
                 if not self._data:
@@ -499,26 +619,38 @@ class JobQueue:
                         self._ready = False
                     except FAILURES:
                         pass
+            self._unwritten.discard(key)  # in the file, or never to be
             if not future.done():
-                future.set_result(result)
+                future.set_result(Answer("unavailable", key) if result.code == "unavailable" else result)
 
     async def _send(self, key: str, *, retry: bool, caller: asyncio.Future[Answer] | None = None) -> Answer:
         row = self._data["orders"][key]
         async with self._connect() as line:
-            if time.time() - row["at"] >= ORDER_S:
+            if not self.taken_back(key) and time.time() - row["at"] >= ORDER_S:
                 return Answer("unavailable")
             if not row.get("sent"):
                 row = row | {"sent": True}
                 await self._map("orders", key, row)
-            if time.time() - row["at"] >= ORDER_S:
+                if self.taken_back(key):  # before a byte of it left: there is nothing to send
+                    await self._map("orders", key)
+                    return Answer()
+            if not self.taken_back(key) and time.time() - row["at"] >= ORDER_S:
                 return Answer("unavailable")
             status, data = await self._exchange(*line, "POST", "/v1/jobs", row["body"].encode(), {"Idempotency-Key": key})
         if status in (200, 201):
             jid = data["id"]
             self._again[jid] = ()
-            await self._map("orders", key)
+            self._job_of_order[key] = jid
+            if self.taken_back(key):
+                self._back.add(jid)
+            order = json.loads(row["body"])
+            await self._keep(orders={k: v for k, v in self._data["orders"].items() if k != key},
+                             open=self._data.get("open", {}) | {jid: self._entry(jid, order, order.get("match_key", ""))})
             return Answer(id=jid, merged=data.get("merged", False))
         if status in (400, 409, 422, 429):
+            if self.taken_back(key):
+                await self._map("orders", key)
+                return Answer()
             code = data["error"]
             dropped = row | dict(dropped=code, dropped_at=time.time())
             keep = retry or (caller is not None and caller.done())
@@ -544,9 +676,11 @@ class JobQueue:
         self._start(self._tell(id))
 
     async def _flush_marks(self) -> None:
-        if self._marks or self._forgotten:
+        unnoted = any(id in rows and "back" not in rows[id] for rows in (self._data.get("orders", {}), self._data.get("open", {})) for id in self._back)
+        if self._marks or self._forgotten or unnoted:
             marks, forgotten = self._marks.copy(), self._forgotten.copy()
-            await self._keep(told=self._data["told"] | marks, orders={k: v for k, v in self._data["orders"].items() if k not in forgotten})
+            orders = {k: v for k, v in self._data["orders"].items() if k not in forgotten}
+            await self._keep(told=self._data["told"] | marks, orders=orders, open={k: v for k, v in self._data.get("open", {}).items() if k not in marks})
             for jid, mark in marks.items():
                 if self._marks.get(jid) is mark:
                     self._marks.pop(jid)
@@ -560,7 +694,9 @@ class JobQueue:
 
     async def _ack(self, jid: str) -> bool:
         mark = self._data["told"][jid]
-        body = mark if mark["episode"] and self._episode() == (mark["episode"], mark["order_no"]) else {"state": mark["state"]}
+        episode, order = self._episode()
+        saved = mark["episode"] and mark["episode"] == episode
+        body = mark if saved and mark["order_no"] == order else {"state": mark["state"]}
         try:
             status, _ = await self._call("POST", f"/v1/jobs/{jid}/told", _encode(body))
         except FAILURES:
@@ -568,12 +704,15 @@ class JobQueue:
         if status in (200, 404, 409, 422):
             if status == 200:  # the queue knows it now; should it come up untold again, an older copy was restored
                 self._handed.pop(jid, None)
+            if saved and mark["order_no"] != order:
+                self._ready = False  # another phone's job has a later number, so a told cannot name what is saved: the next handshake does
             await self._map("told", jid)
             return True
         return False
 
     def forget(self, key: str) -> None:
         self._forgotten.add(key)
+
 
         async def remove() -> None:
             async with self._lock:
@@ -582,25 +721,29 @@ class JobQueue:
         self._start(remove())
 
     async def _act(self, jid: str, path: str, body: bytes = b"") -> Answer:
+        async with self._lock:
+            if self._ready and JOB_ID.fullmatch(jid):
+                return await self._post(jid, path, body)
+        return Answer("unavailable")
+
+    async def _post(self, jid: str, path: str, body: bytes = b"") -> Answer:
+        """The line is held."""
         sent = False
 
         def written() -> None:
             nonlocal sent
             sent = True
 
-        async with self._lock:
-            if self._ready and JOB_ID.fullmatch(jid):
-                try:
-                    async with self._connect() as line:
-                        status, data = await self._exchange(*line, "POST", f"/v1/jobs/{jid}/{path}", body, written=written)
-                    if status < 500:
-                        self._again[jid] = ()
-                        return Answer(data.get("error", ""), data.get("id", jid), state=data.get("state", ""))
-                    return Answer("unavailable")
-                except FAILURES:
-                    if sent:
-                        self._again[jid] = ()
-                        return Answer("unknown")
+        try:
+            async with self._connect() as line:
+                status, data = await self._exchange(*line, "POST", f"/v1/jobs/{jid}/{path}", body, written=written)
+            if status < 500:
+                self._again[jid] = ()
+                return Answer(data.get("error", ""), data.get("id", jid), state=data.get("state", ""))
+        except FAILURES:
+            if sent:
+                self._again[jid] = ()
+                return Answer("unknown")
         return Answer("unavailable")
 
     async def cancel(self, id: str) -> Answer:

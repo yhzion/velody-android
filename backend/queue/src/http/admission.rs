@@ -30,6 +30,8 @@ struct Parameters {
     about: String,
     #[serde(default, rename = "label")]
     _label: String,
+    #[serde(default, rename = "asked")]
+    _asked: u64,
 }
 
 fn check_key(headers: &HeaderMap) -> Reply<&str> {
@@ -110,7 +112,7 @@ fn bad_field(value: &Value) -> &'static str {
     };
     if req
         .keys()
-        .any(|k| !matches!(k.as_str(), "since" | "until" | "about" | "label"))
+        .any(|k| !matches!(k.as_str(), "since" | "until" | "about" | "label" | "asked"))
     {
         return "request";
     }
@@ -118,6 +120,9 @@ fn bad_field(value: &Value) -> &'static str {
         || !req.get("until").is_some_and(Value::is_string)
     {
         return "period";
+    }
+    if req.get("asked").is_some_and(|v| !v.is_u64()) {
+        return "asked";
     }
     for name in ["about", "label"] {
         if req.get(name).is_some_and(|v| !v.is_string()) {
@@ -267,4 +272,34 @@ pub(super) fn post(app: &AppState, headers: &HeaderMap, body: &[u8]) -> Reply {
             replaced: answer.replaced,
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// `asked` may be left out; anything else than a second is refused by its name.
+    #[test]
+    fn asked_is_an_optional_unsigned_number() {
+        let check = |asked: Option<Value>| {
+            let mut body = json!({"kind": "podcast", "gpu": 0, "match_key": "m",
+                "request": {"since": "2026-12-21", "until": "2026-12-27"}});
+            if let Some(asked) = asked {
+                body["request"]["asked"] = asked;
+            }
+            check_order(body.to_string().as_bytes(), &body)
+                .map_err(|refused| serde_json::to_value(refused).unwrap()["message"].clone())
+        };
+        assert_eq!(check(None), Ok(()));
+        assert_eq!(check(Some(json!(1_798_340_400_u64))), Ok(()));
+        for wrong in [json!(-1), json!(1.5), json!("1798340400"), Value::Null] {
+            assert_eq!(
+                check(Some(wrong.clone())),
+                Err(json!("asked")),
+                "asked {wrong}"
+            );
+        }
+    }
 }

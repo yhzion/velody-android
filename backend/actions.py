@@ -41,7 +41,6 @@ import job_queue
 import means
 import navigation
 import phrases
-import podcast
 import podcast_media
 import protocol
 import roles as role_pool
@@ -358,6 +357,11 @@ def youtube_refusal(refused: SignInRequired) -> str:
     return "유튜브가 이 컴퓨터에 노래를 주지 않고 있어서 받아 올 수 없다. 전에는 두 시간쯤 지나 풀렸다"
 
 
+PODCAST_MADE = "팟캐스트를 만들었어요."
+PODCAST_READY = "팟캐스트가 준비됐어요."
+PODCAST_FAILED = "팟캐스트를 만들거나 저장하지 못했어요. 다시 요청해 주세요."
+PODCAST_WAITS = "지금은 작업 대기열에 닿지 않아요. 연결되면 만들게요."
+PODCAST_BUSY = "팟캐스트를 이미 만들고 있다. 다 되면 재생된다고 알려 준다"
 QUEUE_CHARS = 16  # the words of a pill on the screen: longer is cut at a word
 QUEUE_STATES = ("ask", "run", "wait")
 _PLEA = re.compile(r"(?:\s+|^)(?:좀|부탁(?:해요?|드려요)?|해\s*(?:보\s*)?(?:줘요?|주세요|봐요?)?|알려\s*(?:줘요?|주세요|드려요)?|줘요?|주세요"
@@ -463,6 +467,7 @@ class Actions:
         self._shown: dict[str, str] = {}  # the last answer he asked for on each phone's screen
         self._skies: dict[tuple, tuple[float, asyncio.Future]] = {}
         self._making: set[str] = set()  # the phones for which a podcast is being made
+        self._unsaved = False  # state.json could not be written and is still to be
         self._line: dict[str, list[tuple[Question | None, Callable]]] = {}  # what is to be settled with him, one after the other
         self._asker: dict[str, asyncio.Task] = {}
         self._kept: dict[str, Any] = {}  # the session whose turn is kept from a reply until what follows it has been said
@@ -628,6 +633,8 @@ class Actions:
 
     def _invalidate(self, device, *, conversation=False):
         self._generation[device] = self._generation.get(device, 0) + 1
+        if self.state.get("podcasts_asked", {}).get(device):
+            self._set_asked(device, False)
         if pending := self._commands.get(device):
             for key in list(pending):
                 if key != "app_update" and (conversation or key != "speech"):
@@ -1031,6 +1038,10 @@ class Actions:
                 state += f" 결과: {phrases.spoken(job.result)[:300]}" if job.result and job.id in fresh else ""
             lines.append(f"{n}. \"{job.order[:100]}\" {state}")
         turn.queued = [job for job in self.queue.jobs() if not device or job["device"] == device] if self.queue is not None else []
+        if self.queue is not None and device:
+            shown = {job.get("kind") for job in turn.queued}  # an order just admitted is one row, not two
+            turn.queued += [row for row in self.queue.pending(device) if row["kind"] not in shown]
+            turn.queued += self.queue.unseen(device)
         lines.extend(f'{n}. "{job["title"]}" {job["state"]}' for n, job in enumerate(turn.queued, len(jobs) + 1))
         return "\n".join(["", *lines]) if lines else ""
 
@@ -1441,57 +1452,73 @@ class Actions:
             if file is None or not file.is_file():
                 raise Refused("다시 틀 수 있는 팟캐스트가 없다. 새로 만들 수 있다고 알려 준다")
             return Ready(partial(self.air, track=episode), after_words=True)
-        if self.deps.memory is None:
+        if self.queue is None or self.deps.memory is None:
             raise Refused("지금은 보관함을 볼 수 없다")
-        if session.device in self._making:
-            raise Refused("팟캐스트를 이미 만들고 있다. 다 되면 재생된다고 알려 준다")
+        if self._making_podcast(session.device):
+            raise Refused(PODCAST_BUSY)
+        now = time.time()
         try:
+            since, until, named = period(str(raw.get("when") or ""), date.today())
             label, found = await self.look_in_archive(raw)
         except ValueError:
             raise Refused(NO_PERIOD) from None
         if not found["talks"] and not found["tasks"]:
             raise Refused(f"{label} 보관함에는 팟캐스트로 만들 것이 없다")
+        title = f"{named} 팟캐스트"
+        order = {"kind": "podcast", "request": {"since": date.fromtimestamp(max(since, 0)).isoformat(), "until": date.fromtimestamp(min(until - 1, now)).isoformat(),
+                                                "about": str(raw.get("about") or "").strip()[:80], "label": named, "asked": int(now)},
+                 "title": title if len(title) <= QUEUE_CHARS else "팟캐스트", "gpu": 0, "replaces": []}
 
         async def make(phone) -> None:
-            if phone.device in self._making:
-                raise Refused("팟캐스트를 이미 만들고 있다. 다 되면 재생된다고 알려 준다")
+            if self._making_podcast(phone.device):
+                raise Refused(PODCAST_BUSY)
             self._making.add(phone.device)
-            self.spawn(self._make_episode(phone.device, turn.ask, label, found))
+            self._set_asked(phone.device, True)
+            self.spawn(self._hand_in(phone.device, {**order, "device": phone.device, "match_key": f"podcast:{phone.device}"}))
 
         return Ready(make)
 
-    async def _make_episode(self, device: str, ask: str, label: str, found: dict) -> None:
-        """Writes and speaks an episode, which takes a minute or two, and plays it when it is there."""
-        generation = self._generation.get(device, 0)
-        track = made = None
+    def _making_podcast(self, device: str) -> bool:
+        return device in self._making or self.queue.making(device, "podcast")
+
+    def _set_asked(self, device: str, may_begin: bool) -> None:
+        """Whether the episode he asked for on this phone may still begin by itself (#79), kept across a restart."""
+        self.state.setdefault("podcasts_asked", {})[device] = may_begin
+        self._keep_state()
+
+    def _keep_state(self) -> None:
+        """What he said holds from now on, also when it cannot be written yet: the write is tried until it takes."""
         try:
-            podcast_media.signing_key()
-            made = await asyncio.to_thread(podcast.make, self.roles, label, found, podcast_media.FOLDER)
-            save_state({**self.state, "episode": made})
-            self.state["episode"] = track = made
-        except Exception as exc:
-            log.warning("no podcast could be saved: %s", type(exc).__name__)
-            if made and (file := podcast_media.episode_file(made["id"])):
-                with contextlib.suppress(OSError):
-                    file.unlink(missing_ok=True)
-        finally:
-            self._making.discard(device)
+            save_state(self.state)
+        except OSError as exc:
+            log.warning("state not saved: %s", type(exc).__name__)
+            if not self._unsaved:
+                self._unsaved = True
+                self.spawn(self._save_later())
 
-        async def tell(session) -> None:
-            await self.alone(session)
-            session = self.phone(session)
-            if track is None:
-                await self.tell(session, "팟캐스트를 만들거나 저장하지 못했어요. 다시 요청해 주세요.")
-                return
-            voice = answer.Voice(self, session, passing=False, keep=False)
-            voice.add("팟캐스트를 만들었어요.")
-            if await voice.done():
-                if generation == self._generation.get(device, 0):
-                    await self.air(session, track)
+    async def _save_later(self) -> None:
+        while self._unsaved:
+            await asyncio.sleep(2)
+            with contextlib.suppress(OSError):
+                save_state(self.state)
+                self._unsaved = False
+
+    async def _hand_in(self, device: str, order: dict) -> None:
+        still = None
+        try:
+            podcast_media.signing_key()  # without it no phone could be given the episode: nothing is made
+        except (OSError, ValueError) as exc:
+            log.warning("no podcast can be signed: %s", type(exc).__name__)
+            text = PODCAST_FAILED
+        else:
+            got = await self.queue.submit(order)
+            if got.code == "unavailable":
+                text, still = PODCAST_WAITS, partial(self.queue.waits, got.id)
             else:
-                await self.deliver(device, tell)
-
-        await self.deliver(device, tell)
+                text = PODCAST_FAILED if got.code else ""
+        self._making.discard(device)  # from here on the client knows what is on its way
+        if text:
+            await self._queue_news(device, order["title"], {}, time.time(), fixed=text, still=still)
 
     async def air(self, session, track: dict) -> None:
         """Plays an episode of his podcast. It is no song: nothing performs it, and nothing follows it."""
@@ -1689,6 +1716,22 @@ class Actions:
             if turn.overheard:
                 raise Refused("노래에서 나온 말일 수 있어서 멈추지 않았다")
             queued = turn.queued[number - len(turn.jobs) - 1]
+            if queued.get("kind") == "podcast":
+                async def stop_podcast(phone) -> None:
+                    self._set_asked(queued["device"], False)  # of the phone (#79): holds also for a job that a restore of the queue brings back
+                    self._making.discard(queued["device"])
+                    try:
+                        await queue.stop(queued["id"])
+                    except OSError:
+                        raise Refused("멈추고는 있지만 아직 적어 두지 못했다. 다시 말하지 않아도 된다고 한다") from None
+                    answers = {}
+                    with contextlib.suppress(TimeoutError):
+                        async with asyncio.timeout(0.8):
+                            answers = await queue.send_stops()  # at once when the queue is there; else the client sends it later
+                    if (reply := answers.get(queued["id"])) and not reply.code and reply.state not in ("cancelling", "cancelled"):
+                        raise Refused("그 일을 멈췄다는 확인을 받지 못했다")
+
+                return Ready(stop_podcast, done="맡긴 일을 멈췄다")
 
             async def cancel(phone) -> None:
                 try:
@@ -2638,15 +2681,17 @@ class Actions:
     async def follow_queue(self) -> None:
         if self.queue is not None:
             await self.queue.run(lambda devices: self._queue(*devices),
-                                 lambda job: self._queue_work(self._queue_end(job)),
+                                 lambda job: self._queue_work(self._queue_end(job), partial(self.queue.look_again, job.id)),
                                  lambda order: self._queue_work(self._queue_drop(order)), self._queue_episode)
 
-    def _queue_work(self, work: Awaitable[None]) -> None:
+    def _queue_work(self, work: Awaitable[None], failed: Callable[[], None] | None = None) -> None:
         async def guarded() -> None:
             try:
                 await work
             except Exception as exc:
                 log.warning("queue callback failed: %s", type(exc).__name__)
+                if failed is not None:
+                    failed()
         self.spawn(guarded())
 
     def _queue_hush(self, session) -> None:
@@ -2657,9 +2702,10 @@ class Actions:
     async def _save_queue_episode(self, job: job_queue.Ended, track: dict) -> bool:
         async with self._episode_save:
             current = self._queue_episode()
-            if job.order_no < current[1] or job.order_no == current[1] and current[0] != track["id"]:
+            orders = self.state.get("episode_orders", {})
+            if job.order_no < orders.get(job.device, 0):
                 return False
-            changes = {"episode": track, "episode_order": job.order_no}
+            changes = {"episode": track, "episode_order": max(job.order_no, current[1]), "episode_orders": orders | {job.device: job.order_no}}
             self._episode_syncing = current
             try:
                 save_state(self.state | changes)
@@ -2674,6 +2720,8 @@ class Actions:
         queue = self.queue
         assert queue is not None
         track = job.result if job.kind == "podcast" and job.state == "succeeded" and not job.strict else None
+        # A podcast that was made or not is told in her own fixed words, without a model.
+        fixed = PODCAST_MADE if track else PODCAST_FAILED if job.kind == "podcast" and job.state == "failed" else ""
         mark = ("", 0)
         if track:
             if not await self._save_queue_episode(job, track):
@@ -2686,8 +2734,6 @@ class Actions:
             text = "\n".join(line for line in job.text.splitlines() if not is_secret(line))
             facts = {"state": job.state, **({"result": text} if text else {}), **({"applied": job.applied} if job.applied else {})}
             plain = lines.get(job.state, "더 진행하지 않았어요.")
-            if track:
-                plain = "팟캐스트가 준비됐어요."
             if job.strict and job.result_state == "lost":
                 facts["result_state"] = "완료됐지만 결과는 남아 있지 않다"
                 plain += " 결과는 남아 있지 않아요."
@@ -2695,7 +2741,7 @@ class Actions:
                 plain += " 이미 적용된 내용이 있어요."
             if job.strict and text:
                 plain += " " + phrases.brief(phrases.spoken(text))
-            await self._queue_news(job.device, job.title, facts, job.ended_at, job.strict, track, mark, plain=plain)
+            await self._queue_news(job.device, job.title, facts, job.ended_at, job.strict, track, mark, plain=plain, fixed=fixed, jid=job.id)
         queue.told(job.id, *mark)
 
     async def _queue_drop(self, order: job_queue.Dropped) -> None:
@@ -2705,7 +2751,8 @@ class Actions:
             self.queue.forget(order.key)
 
     async def _queue_news(self, device: str, title: str, facts: dict, at: float, strict: bool = False,
-                          track: dict | None = None, mark: tuple[str, int] = ("", 0), *, plain: str = "") -> None:
+                          track: dict | None = None, mark: tuple[str, int] = ("", 0), *, plain: str = "", fixed: str = "", jid: str = "",
+                          still: Callable[[], bool] | None = None) -> None:
         until = at + JOB_NEWS_S
         heard = asyncio.Event()
 
@@ -2738,15 +2785,26 @@ class Actions:
                     if strict and private_now(phone):
                         self._queue_work(after_support(phone))
                         return
-                    # Q7 hands over the generation at admission to guard changes since the order.
+                    # What he asks of the sound while she speaks wins, also when no mark is kept of the phone.
                     generation = self._generation.get(device, 0)
                     quiet = partial(private_now, phone) if strict else None
-                    if not await tell_about(self, phone, title, facts, plain=f"{title}: {plain}", keep=False, asks=False, quiet=quiet, private_log=True):
+                    if still is not None and not still():
+                        heard.set()
+                        return
+                    if fixed:
+                        voice = answer.Voice(self, phone, passing=False, keep=False)
+                        voice.add(PODCAST_READY if track and time.time() - at > LATE_S else fixed)
+                        said = await voice.done()
+                    else:
+                        said = await tell_about(self, phone, title, facts, plain=f"{title}: {plain}", keep=False, asks=False, quiet=quiet, private_log=True)
+                    if not said:
                         self._queue_work(self.deliver(device, say, until - time.time()))
                         return
                     phone = self.phone(phone)
                     if (track and not getattr(phone, "silent", False)
-                            and generation == self._generation.get(device, 0) and mark == self._queue_episode()):
+                            and generation == self._generation.get(device, 0) and mark[1] >= self.state.get("episode_orders", {}).get(device, 0)
+                            and time.time() - at <= LATE_S and self.state.get("podcasts_asked", {}).get(device, True)
+                            and not self.queue.taken_back(jid)):  # also when he took it back while the news waited
                         await self.air(phone, track)
                     heard.set()
             except TimeoutError:
