@@ -15,7 +15,7 @@ functions = ["CueParser.__init__", "CueParser.feed", "attr", "with_attr", "words
 
 [roles]
 from = "b37d3f1"
-functions = ["extract_json_object", "_effort", "_skips_thought", "RoleError.__init__"]
+functions = ["extract_json_object", "_effort", "_skips_thought", "RoleError.__init__", "_asks_again"]
 
 [consent]
 from = "b37d3f1"
@@ -191,3 +191,32 @@ functions = ["sky", "describe", "effect", "_here", "region", "shape", "_said", "
 from = "b37d3f1"
 file = "backend/stage/cast.py"
 functions = ["Receiver.put", "Cast._forget", "Cast._keep", "Cast._take", "Cast._tell_receivers"]
+[handover]
+from = "b37d3f1"
+file = "backend/handover.py"
+functions = ["Said.heard", "Said.given", "Said.give", "Sentence.text", "Sentence.open", "Sentence.answered", "Sentence._cut", "Sentence.stop", "Sentence.closes", "Handed.all_words", "Handed.answers", "Handed.speaks", "Handed.settle", "Handed.withdraw", "alike", "_heard_as", "amended"]
+
+[paper]
+from = "6f30b2c"
+file = "backend/stage/paper.py"
+functions = ["_cut", "_plain", "_markdown", "_separated", "_part", "_numbered", "_said", "_paragraphs"]
+
+[stage_link]
+from = "b37d3f1"
+file = "backend/stage_link.py"
+functions = ["StageLink._send", "StageLink._settle", "StageLink._lost", "StageLink.begin", "StageLink.saying", "StageLink.said", "StageLink.answered", "StageLink.thought", "StageLink.facts", "StageLink.outside", "StageLink.perform", "StageLink.prepare", "StageLink.scout", "StageLink.lyrics", "StageLink.support", "StageLink.queue", "StageLink.card", "StageLink.card_away", "StageLink.navigation", "StageLink.clear"]
+
+[streams]
+from = "b37d3f1"
+file = "backend/stage/streams.py"
+functions = ["Stream.prompt", "Stream._emit", "Answer._charted", "Answer._main", "Answer._choose", "Answer._words_at", "Answer._space", "Answer._places", "Answer._light_here", "Answer._compose", "Answer._say_exactly", "Answer._chart_up", "Answer._lay_ground", "Answer._put_up", "Answer._make_richer", "Answer._name", "Answer._show", "Answer.see", "Answer.add", "Answer.wanted", "Answer.change"]
+
+[memory]
+from = "b37d3f1"
+file = "backend/memory.py"
+functions = ["_extract_terms", "is_secret", "_clean_term", "_detect_correction", "_parse_json_object", "_fit_lines", "period", "_day_and_time", "_talks", "Memory.hush", "Memory.record", "Memory.learn_correction", "Memory.detect_correction", "Memory.distill", "Memory.recent_transcript", "Memory.mark_suggestion", "Memory.keep_task"]
+
+[recall]
+from = "b37d3f1"
+file = "backend/recall.py"
+functions = ["talks", "heard", "_pairs", "_plain"]

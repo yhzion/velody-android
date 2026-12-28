@@ -9,6 +9,22 @@ const GLIMMER: &str = "local/dmvm-flash";
 const HEADER_TOKENS: i64 = 8;
 /// What a low effort may think, beside its answer.
 const LOW_HEADROOM: i64 = 1024;
+
+/// The room a thought of that effort gets beside the answer.
+pub fn headroom(effort: &str) -> i64 {
+    match effort {
+        "low" => LOW_HEADROOM,
+        "medium" => 2048,
+        "high" => 4096,
+        "xhigh" | "max" => 8192,
+        _ => 0,
+    }
+}
+
+/// The chat template of Muse Glimmer 1.5 draws this as a thought that is finished, so the model writes its answer at once (#94).
+pub fn finished_thought() -> Value {
+    json!({"role": "assistant", "content": "", "reasoning_content": "Answer now.", "reasoning": "Answer now."})
+}
 /// At its own 1.0 it misreads dates and makes things up while it talks.
 const GLIMMER_TEMPERATURE: f64 = 0.3;
 

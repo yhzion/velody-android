@@ -334,9 +334,9 @@ pub fn yield_room(b: Box, others: &[Box]) -> Box {
 }
 
 pub fn free_room(taken: &[Box]) -> Box {
-    let mut xs: Vec<f64> = taken.iter().flat_map(|b| [b.0, b.0 + b.2]).collect();
-    xs.push(0.0);
-    xs.push(1.0);
+    // 0 stands before a -0 that is equal to it, as in Python's set
+    let mut xs = vec![0.0, 1.0];
+    xs.extend(taken.iter().flat_map(|b| [b.0, b.0 + b.2]));
     xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let mut unique: Vec<f64> = Vec::new();
     for value in xs {
@@ -361,7 +361,9 @@ pub fn free_room(taken: &[Box]) -> Box {
                     size = (x2 - x) * (top - y);
                     best = Box(*x, y, x2 - x, top - y);
                 }
-                y = y.max(bottom);
+                if bottom > y {
+                    y = bottom;
+                }
             }
         }
     }

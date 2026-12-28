@@ -30,18 +30,22 @@ mod editions;
 mod eyes;
 mod figures;
 mod foresight;
+mod handover;
 mod kept;
 mod lesson;
 mod lookup;
+mod memory;
 mod model_choice;
 mod music;
 mod navigation;
+mod paper;
 mod performance;
 mod phrases;
 mod pil;
 mod premium_scout;
 mod prompts;
 mod py;
+mod recall;
 mod rex_observer;
 mod roles;
 mod side_talk;
@@ -51,6 +55,8 @@ mod song_library;
 mod song_space;
 mod song_styles;
 mod speech;
+mod stage_link;
+mod streams;
 mod type_direction;
 mod voice_gateway;
 mod weather;
@@ -87,14 +93,20 @@ fn answer(case: &Value) -> Answer {
         Some(("editions", name)) => asked(editions::call_line(name, case)),
         Some(("figures", name)) => figures::call(name, &Args::tagged(case)),
         Some(("foresight", name)) => asked(foresight::call(name, &Args::from_line(case))),
+        Some(("handover", name)) => asked(handover::call(name, &Args::from_line(case))),
         Some(("lookup", name)) => asked(lookup::call_line(name, case)),
         Some(("lesson", name)) => asked(lesson::call(name, case)),
+        Some(("memory", name)) => asked(memory::call(name, &Args::from_line(case))),
         Some(("model_choice", name)) => asked(model_choice::call(name, &Args::from_line(case))),
+        Some(("recall", name)) => asked(recall::call(name, &Args::from_line(case))),
         Some(("rex_observer", name)) => asked(rex_observer::call(name, &Args::from_line(case))),
         Some(("speech", name)) => asked(speech::call(name, &Args::from_line(case))),
+        Some(("stage_link", name)) => asked(stage_link::call(name, &Args::from_line(case))),
+        Some(("streams", name)) => asked(streams::call(name, &Args::from_line(case))),
         Some(("music", name)) => asked(music::call(name, &Args::from_line(case))),
         Some(("navigation", name)) => asked(navigation::call(name, &Args::from_line(case))),
         Some(("performance", name)) => asked(performance::call(name, case)),
+        Some(("paper", name)) => asked(paper::call(name, &Args::from_line(case))),
         Some(("phrases", name)) => phrases::call(name, &Args::from_line(case)),
         Some(("prompts", name)) => asked(prompts::call_line(name, case)),
         Some(("pil", name)) => pil::call(name, &Args::from_line(case)),
