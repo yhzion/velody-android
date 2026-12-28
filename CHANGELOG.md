@@ -4,6 +4,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.59] - 2026-12-29
+
+### Fixed
+
+- When talk in the room cuts short an order that Velody reads for your approval, that same talk no longer breaks off her second reading too, so your spoken yes counts once she has read it.
+
 ## [1.2.58] - 2026-12-28
 
 ### Fixed

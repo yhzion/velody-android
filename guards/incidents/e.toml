@@ -184,8 +184,8 @@ old = 'and self.deps.clock() - self._whole_since[1] > GOES_ON_S \'
 new = 'and self.deps.clock() - self._whole_since[1] > 1e9 \'
 [[incident.replant]]
 file = "backend/voice_gateway.py"
-old = 'self.unsettled(but=handover.current())) and not self.side.others_talk:'
-new = 'self.unsettled(but=handover.current())):'
+old = 'self.unsettled(but=handover.current())) and not self.side.others_talk'
+new = 'self.unsettled(but=handover.current()))'
 
 [[incident]]
 fixed = "1.1.6"

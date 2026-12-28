@@ -322,7 +322,7 @@ class ListeningTest(Room):
 
 
 class CardsTest(Room):
-    def shown(self, *said, playing=False, lyrics="", sounds=None, before=None):
+    def shown(self, *said, playing=False, lyrics="", sounds=None, before=None, after=None):
         """The cards that come of the words ``said``, one after another."""
         async def script(ws, session):
             if playing:
@@ -335,6 +335,8 @@ class CardsTest(Room):
                 await session.support.heard(text, time.time(), sounds=sounds)
                 await asyncio.sleep(0.35)
                 self.looks.append(len(self.model.asked) - asked)
+            if after:
+                await until(after)  # what a look comes to may reach the screen later than the next words would
             self.session = session
 
         self.looks = []
@@ -421,7 +423,7 @@ class CardsTest(Room):
         seen = []
         real = Screen.support
         with mock.patch.object(Screen, "support", lambda s, d, state: (seen.append(state["situation"]), real(s, d, state))[1]):
-            self.shown(*["성도 여러분 오늘도 주님의 은혜가 함께하시기를 바랍니다"] * 4)
+            self.shown(*["성도 여러분 오늘도 주님의 은혜가 함께하시기를 바랍니다"] * 4, after=lambda: "worship" in seen)
         self.assertEqual([s for n, s in enumerate(seen) if n == 0 or seen[n - 1] != s], ["", "worship"])
         self.assertEqual(self.looks, [1, 1, 1, 1])
 

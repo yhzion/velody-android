@@ -1,0 +1,14 @@
+[[incident]]
+fixed = "1.2.59"
+says = "실행 전 확인을 읽는 중에 주변 말소리가 끼어든 경우, 같은 말소리 때문에 다시 읽기까지 끊겨 “응” 대답이 무시되던 문제를 고쳤습니다."
+cause = "Her second reading of an order waited until his sentence was over, not until its words had reached the question and been taken: it began in between, the late words cut it short, and it counted as the last one."
+kind = "order"
+guards = [
+    "test:test_question_first.QuestionFirstTest.test_room_talk_that_reaches_the_question_late_leaves_her_second_reading",
+    "test:test_question_first.QuestionFirstTest.test_room_talk_that_the_question_takes_late_leaves_her_second_reading",
+    "test:test_question_first.QuestionFirstTest.test_she_does_not_read_it_into_an_answer_on_its_way_while_others_talk",
+]
+[incident.replant]
+file = "backend/answer.py"
+old = '''            held_back.set((asyncio.current_task(), self.holds))'''
+new = '''            pass'''

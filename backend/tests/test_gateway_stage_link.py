@@ -3,6 +3,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -190,10 +191,11 @@ class StageLinkTest(unittest.IsolatedAsyncioTestCase):
     async def test_what_went_stale_while_the_stage_was_away_is_not_shown(self):
         await self.stage.down()
         await until(lambda: not self.link.connected)
-        with mock.patch.object(stage_link, "FRESH_S", 0.05):
+        now = [1000.0]  # its own clock: how long the line takes to come back does not age what is asked meanwhile
+        with mock.patch.object(stage_link, "time", SimpleNamespace(monotonic=lambda: now[0])):
             stale = self.link.show("fold", "옛 물음", look_up=True)
+            now[0] += stage_link.FRESH_S + 1
             self.assertIsNone(await self.link.looked_up(stale, 2.0))
-            await settled(0.1)
             await self.stage.up()
             self.link.show("fold", "새 물음")
             await until(lambda: self.stage.heard)
