@@ -11,6 +11,7 @@
     reason = "translates JSON test cases into pure reckoning calls; no service state, IO or waits"
 )]
 mod args;
+mod atmosphere;
 mod booked;
 mod charts;
 mod consent;
@@ -23,6 +24,8 @@ mod prompts;
 mod py;
 mod roles;
 mod song_library;
+mod sing_along;
+mod song_space;
 mod type_direction;
 mod weather;
 
@@ -39,6 +42,7 @@ fn asked(answer: Asked) -> Answer {
 fn answer(case: &Value) -> Answer {
     let call = case.get("call").and_then(Value::as_str).unwrap_or("");
     match call.split_once('.') {
+        Some(("atmosphere", name)) => asked(atmosphere::call(name, &Args::from_line(case))),
         Some(("booked", name)) => asked(booked::call(name, &Args::from_line(case))),
         Some(("charts", name)) => asked(charts::call_line(name, case)),
         Some(("consent", name)) => consent::call(name, &Args::from_line(case)),
@@ -50,6 +54,8 @@ fn answer(case: &Value) -> Answer {
         Some(("py", name)) => py::call(name, &Args::from_line(case)),
         Some(("roles", name)) => asked(roles::call(name, &Args::from_line(case))),
         Some(("song_library", name)) => asked(song_library::call(name, &Args::from_song_line(case))),
+        Some(("sing_along", name)) => asked(sing_along::call(name, &Args::from_line(case))),
+        Some(("song_space", name)) => asked(song_space::call(name, &Args::from_line(case))),
         Some(("type_direction", name)) => asked(type_direction::call(name, &Args::from_line(case))),
         Some(("weather", name)) => asked(weather::call(name, &Args::from_line(case))),
         Some((part, _)) => Answer::NotAsked(format!("unknown part: {part}")),

@@ -50,3 +50,18 @@ functions = ["fonts_block", "system_prompt", "_json", "safe_size", "screen_note"
 from = "b37d3f1"
 file = "backend/stage/song_library.py"
 functions = ["_number", "remember", "_said", "_is_of", "recognised", "_whole", "_bare", "alike", "_names", "offered", "keep_release", "version", "_song", "lines", "release", "_is_cover", "dance", "recording"]
+
+[song_space]
+from = "b37d3f1"
+file = "backend/stage/song_space.py"
+functions = ["hooks", "scenes_of", "journey_prompt", "_spans", "_word_parts", "_stunt", "_moment", "read_journey", "scene_prompt", "_named", "_word", "light_of", "part", "_matter", "_centred", "_sets", "read_scene", "_thing_in", "_ink", "_rows", "_chroma", "looks_of", "_looks_by_video", "_against", "_looks_by_sheet", "_mood", "_mixed", "_dressed", "whole", "_measure", "_dry", "_under_the_sky_of", "_turned", "_opened", "_flat", "_hls", "_apart", "_part", "_towards", "_call", "_hero", "_song_places", "by_rule", "_letters", "stuff_of", "_from_journey", "colours", "_hue"]
+
+[atmosphere]
+from = "b37d3f1"
+file = "backend/stage/atmosphere.py"
+functions = ["read", "theme", "light"]
+
+[sing_along]
+from = "b37d3f1"
+file = "backend/stage/sing_along.py"
+functions = ["bare", "_letters", "_voices", "_mean", "Ground.__init__", "Ground.loud", "Ground.voiced", "Ground.before", "Ground.after", "Ground.on", "need", "question", "_with_rests", "_roomy", "read", "_part", "_turn", "_between", "_moment", "fit", "cues", "asked", "told"]

@@ -14,6 +14,30 @@ impl std::fmt::Display for NumError {
 }
 impl std::error::Error for NumError {}
 
+/// Normalize a Python sequence index, counting negative indices from the end.
+pub(crate) fn index(n: i64, len: usize) -> Option<usize> {
+    if n < 0 { len.checked_sub(usize::try_from(n.unsigned_abs()).ok()?) } else { usize::try_from(n).ok().filter(|&n| n < len) }
+}
+
+/// Select an item by Python's nonnegative remainder, or none for an empty slice.
+pub(crate) fn cyclic<T>(items: &[T], seed: i64) -> Option<&T> {
+    let len = i128::try_from(items.len()).ok()?;
+    let n = i128::from(seed).checked_rem_euclid(len)?;
+    items.get(usize::try_from(n).ok()?)
+}
+
+/// Truncate to a bounded integer. Finite values outside i128 saturate, so
+/// callers can still clamp them to slice bounds or reject them as indices.
+pub(crate) fn trunc(x: f64) -> Result<i128, NumError> {
+    if x.is_nan() {
+        return Err(NumError::Value);
+    }
+    if x.is_infinite() {
+        return Err(NumError::Overflow);
+    }
+    Ok(x as i128)
+}
+
 pub fn round_half_even(x: f64) -> i128 {
     x.round_ties_even() as i128
 }
