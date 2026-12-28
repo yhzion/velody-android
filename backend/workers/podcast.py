@@ -13,6 +13,7 @@ import tempfile
 from datetime import date, datetime, timedelta
 from datetime import time as day_time
 from pathlib import Path
+from typing import TypeIs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # before the folder of this file, where "podcast" is this file
 
@@ -52,7 +53,7 @@ def read(path: Path):
         return None
 
 
-def is_script(script) -> bool:
+def is_script(script) -> TypeIs[dict]:
     return (isinstance(script, dict) and isinstance(script.get("title"), str) and isinstance(script.get("topics"), list)
             and isinstance(script.get("lines"), list) and bool(script["lines"])
             and all(isinstance(line, list) and len(line) == 2 and line[0] in podcast.HOSTS.values() and isinstance(line[1], str) and line[1] for line in script["lines"]))
@@ -136,7 +137,7 @@ def main(attempt: Path) -> int:
         code = failed.code
     except OSError as error:
         code = "disk_full" if error.errno == errno.ENOSPC else ""
-    except BaseException:
+    except BaseException:  # guard: silent-except: the queue reads the code of the end, and the traceback could hold what he has said
         return 1
     if code == "disk_full":
         tell_disk_full()

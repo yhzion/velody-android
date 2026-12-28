@@ -1479,7 +1479,7 @@ class Actions:
         return Ready(make)
 
     def _making_podcast(self, device: str) -> bool:
-        return device in self._making or self.queue.making(device, "podcast")
+        return device in self._making or self.queue is not None and self.queue.making(device, "podcast")
 
     def _set_asked(self, device: str, may_begin: bool) -> None:
         """Whether the episode he asked for on this phone may still begin by itself (#79), kept across a restart."""
@@ -1504,16 +1504,17 @@ class Actions:
                 self._unsaved = False
 
     async def _hand_in(self, device: str, order: dict) -> None:
-        still = None
+        queue, still = self.queue, None
+        assert queue is not None  # it was there when he asked
         try:
             podcast_media.signing_key()  # without it no phone could be given the episode: nothing is made
         except (OSError, ValueError) as exc:
             log.warning("no podcast can be signed: %s", type(exc).__name__)
             text = PODCAST_FAILED
         else:
-            got = await self.queue.submit(order)
+            got = await queue.submit(order)
             if got.code == "unavailable":
-                text, still = PODCAST_WAITS, partial(self.queue.waits, got.id)
+                text, still = PODCAST_WAITS, partial(queue.waits, got.id)
             else:
                 text = PODCAST_FAILED if got.code else ""
         self._making.discard(device)  # from here on the client knows what is on its way
@@ -2679,10 +2680,10 @@ class Actions:
         return self._episode_syncing or (self.state.get("episode", {}).get("id", ""), self.state.get("episode_order", 0))
 
     async def follow_queue(self) -> None:
-        if self.queue is not None:
-            await self.queue.run(lambda devices: self._queue(*devices),
-                                 lambda job: self._queue_work(self._queue_end(job), partial(self.queue.look_again, job.id)),
-                                 lambda order: self._queue_work(self._queue_drop(order)), self._queue_episode)
+        if (queue := self.queue) is not None:
+            await queue.run(lambda devices: self._queue(*devices),
+                            lambda job: self._queue_work(self._queue_end(job), partial(queue.look_again, job.id)),
+                            lambda order: self._queue_work(self._queue_drop(order)), self._queue_episode)
 
     def _queue_work(self, work: Awaitable[None], failed: Callable[[], None] | None = None) -> None:
         async def guarded() -> None:
@@ -2804,7 +2805,7 @@ class Actions:
                     if (track and not getattr(phone, "silent", False)
                             and generation == self._generation.get(device, 0) and mark[1] >= self.state.get("episode_orders", {}).get(device, 0)
                             and time.time() - at <= LATE_S and self.state.get("podcasts_asked", {}).get(device, True)
-                            and not self.queue.taken_back(jid)):  # also when he took it back while the news waited
+                            and self.queue is not None and not self.queue.taken_back(jid)):  # also when he took it back while the news waited
                         await self.air(phone, track)
                     heard.set()
             except TimeoutError:
