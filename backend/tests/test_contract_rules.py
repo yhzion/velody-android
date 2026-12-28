@@ -203,9 +203,15 @@ class ExamplesTest(unittest.TestCase):
 
 
 class CompatTest(unittest.TestCase):
+    def test_a_released_non_object_schema_fails(self):
+        path = "line/d.schema.json"
+        good = direction({"m": message("m", {})})
+        self.assertEqual({f"released:{path}": ("FAIL", ["not an object"])}, compat({path: []}, {path: good}, APP_LAGS))
+
     def test_a_released_binary_descriptor_stays_on_both_sides(self):
         """A direction's binary descriptor is part of its contract: one that is gone, added or changed between the
-        released and the new schema is breaking, whichever side lags. The same descriptor on both sides passes."""
+        released and the new schema is breaking, whichever side lags. Equal descriptors pass, including when the
+        sample rate has an equal-valued float spelling on one side."""
 
         def with_binary(**root):
             return direction({"m": message("m", {"x": field()})}, **root)
@@ -221,6 +227,8 @@ class CompatTest(unittest.TestCase):
                     self.assertEqual(("FAIL", [f"binary {word}"]), said["new:line/d.schema.json"])
             same = with_binary(binary=BINARY)
             self.assertEqual(("ok", []), compat({"line/d.schema.json": same}, {"line/d.schema.json": same}, lines)["new:line/d.schema.json"])
+            as_float = with_binary(binary={**BINARY, "sample_rate": 24000.0})
+            self.assertEqual(("ok", []), compat({"line/d.schema.json": same}, {"line/d.schema.json": as_float}, lines)["new:line/d.schema.json"])
 
     def test_a_new_route_or_type_is_free(self):
         """A route that no released $def pins is new and free: its new exchange passes compat. So does a new type of a
