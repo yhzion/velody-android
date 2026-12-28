@@ -63,6 +63,20 @@ jobs:
           cd ../..
           tools/native/build.sh
 
+      - name: Native service and outbound judges
+        timeout-minutes: 15
+        shell: bash
+        working-directory: backend/native
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p velody-bridge -p velody-stage -p velody-out --bins --features velody-stage/test-hooks
+          envdir=$(mktemp -d /var/tmp/native-judge.XXXXXXXX)
+          trap 'rm -rf -- "$envdir"' EXIT
+          uv venv --python /usr/bin/python3 --system-site-packages "$envdir/venv"
+          export VELODY_JUDGE_PYTHON="$envdir/venv/bin/python"
+          uv pip install --python "$VELODY_JUDGE_PYTHON" 'pillow==13.0.0' 'fonttools==4.68.0'
+          python3 -IB tests/judge/run.py
+
       - name: Queue service, the two programs
         # The backend tests play the queue's conversations against these programs.
         shell: bash
