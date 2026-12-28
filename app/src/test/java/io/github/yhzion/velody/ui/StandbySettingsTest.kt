@@ -8,22 +8,28 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.lifecycle.Lifecycle
+import io.github.yhzion.velody.BuildConfig
+import io.github.yhzion.velody.voice.Connection
 import io.github.yhzion.velody.voice.Mode
 import io.github.yhzion.velody.voice.PreviewVoiceController
 import io.github.yhzion.velody.voice.Settings
 import io.github.yhzion.velody.voice.UiState
+import io.github.yhzion.velody.voice.WakeState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -45,14 +51,20 @@ class StandbySettingsTest {
     val rules: RuleChain = RuleChain.outerRule(HostActivityRule()).around(compose)
 
     private var requests = 0
+    private val residentRequests = mutableListOf<List<String>>()
     private var starts = 0
+    private var mutes = 0
     private val controller = object : PreviewVoiceController(UiState(settings = Settings(token = "open-sesame"))) {
         override fun startResident() {
             starts++ // The controller may refuse. Only its state can change the button to Stop.
         }
 
         override fun toggleMute() {
-            error("Starting a resident conversation is not a mute toggle")
+            error("A start or mute action must not toggle the microphone")
+        }
+
+        override fun mute() {
+            mutes++
         }
 
         override fun power(on: Boolean) {
@@ -76,9 +88,19 @@ class StandbySettingsTest {
                 onBroadcast = { asked += it to open },
                 onDismiss = { open = false },
                 onRequestPermissions = { requests++ },
+                onRequestResidentPermissions = { residentRequests += it.toList() },
             )
         }
     }
+
+    /** The whole screen never stops moving, so its clock is advanced by hand. */
+    private fun showScreen() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { VelodyTheme { VelodyRoot(controller, false, {}, {}) } }
+        drawn()
+    }
+
+    private fun drawn() = compose.mainClock.advanceTimeBy(200)
 
     private val cast get() = compose.onNodeWithContentDescription("화면 송출")
     private val start get() = compose.onNodeWithText("연속 대화 시작")
@@ -106,28 +128,140 @@ class StandbySettingsTest {
             assertFalse(controller.ui.value.powered)
             assertFalse(open)
             assertEquals(0, requests)
+            assertTrue(residentRequests.isEmpty())
             assertEquals(1, starts)
         }
     }
 
     @Test
+    fun `granting permissions never opts into listening for a wake word`() {
+        app.denyPermissions(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
+        show()
+        val wake = compose.onNodeWithText("Listen for ‘하이 벨로디’")
+        wake.performSemanticsAction(SemanticsActions.OnClick)
+        app.grantPermissions(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
+        compose.runOnIdle {
+            assertEquals(listOf(listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)), residentRequests)
+            assertEquals(0, requests)
+            assertFalse(controller.ui.value.resident)
+        }
+        wake.performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithText("Mute and stop wake detection").assertExists()
+        compose.runOnIdle {
+            assertEquals(1, residentRequests.size)
+            assertFalse(controller.ui.value.phoneAccess)
+            assertEquals(0, starts)
+        }
+    }
+
+    @Test
     fun `missing microphone or notification permission requires another tap after the grant`() {
-        app.denyPermissions(Manifest.permission.RECORD_AUDIO)
-        app.grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val mic = Manifest.permission.RECORD_AUDIO
+        val post = Manifest.permission.POST_NOTIFICATIONS
+        app.denyPermissions(mic)
+        app.grantPermissions(post)
         show()
         start.performSemanticsAction(SemanticsActions.OnClick)
-        compose.runOnIdle { assertEquals(1, requests) }
-        app.grantPermissions(Manifest.permission.RECORD_AUDIO)
-        app.denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        compose.runOnIdle {
+            assertEquals(listOf(listOf(mic)), residentRequests)
+            assertEquals(0, starts)
+        }
+        app.grantPermissions(mic)
+        app.denyPermissions(post)
         start.performSemanticsAction(SemanticsActions.OnClick)
-        compose.runOnIdle { assertEquals(2, requests) }
+        compose.runOnIdle {
+            assertEquals(listOf(listOf(mic), listOf(post)), residentRequests)
+            assertEquals(0, requests)
+        }
         compose.onNodeWithText("알림 설정 열기").assertExists()
         compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
         app.grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         compose.runOnIdle { assertEquals(0, starts) }
         start.performSemanticsAction(SemanticsActions.OnClick)
-        compose.runOnIdle { assertEquals(1, starts) }
+        compose.runOnIdle {
+            assertEquals(1, starts)
+            assertEquals(listOf(listOf(mic), listOf(post)), residentRequests)
+        }
+    }
+
+    @Test
+    fun `an already drawn wake mute action still mutes after wake detection stops`() {
+        controller.set(controller.ui.value.copy(resident = true, wake = WakeState.WAITING))
+        show()
+        val mute = compose.onNodeWithText("Mute and stop wake detection")
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        compose.runOnIdle {
+            controller.set(controller.ui.value.copy(wake = WakeState.OFF, mode = Mode.IDLE))
+            mute()
+            assertEquals(1, mutes)
+        }
+    }
+
+    @Test
+    fun `the microphone action follows what was drawn not the newer controller state`() {
+        controller.set(controller.ui.value.copy(resident = true, wake = WakeState.WAITING))
+        showScreen()
+        val microphone = compose.onNodeWithContentDescription("마이크").assertIsOn()
+        val mute = microphone.fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        compose.runOnIdle {
+            controller.set(controller.ui.value.copy(wake = WakeState.OFF, mode = Mode.IDLE))
+            mute()
+            assertEquals(1, mutes)
+        }
+        drawn()
+        microphone.assertIsOff()
+    }
+
+    @Test
+    fun `settings distinguish wake detection unlock and reconnection`() {
+        controller.set(controller.ui.value.copy(resident = true, wake = WakeState.WAITING))
+        show()
+        val waiting = compose.onNodeWithText("Listening for ‘하이 벨로디’ on this phone only. Unlock to talk. Muting also turns off wake detection.")
+        val unlocking = compose.onNodeWithText("Waiting for unlock. No voice is sent.")
+        waiting.assertExists()
+        controller.set(controller.ui.value.copy(wake = WakeState.UNLOCKING))
+        waiting.assertDoesNotExist()
+        unlocking.assertExists()
+        controller.set(controller.ui.value.copy(wake = WakeState.OFF, mode = Mode.CONTINUOUS, connection = Connection.OFFLINE))
+        unlocking.assertDoesNotExist()
+        compose.onNodeWithText("Reconnecting. No voice is sent until the connection is back.").assertExists()
+    }
+
+    @Test
+    fun `the microphone describes wake detection unlock and reconnection separately`() {
+        controller.set(controller.ui.value.copy(resident = true, wake = WakeState.WAITING))
+        showScreen()
+        val microphone = compose.onNodeWithContentDescription("마이크")
+        fun assertDescription(text: String) {
+            drawn()
+            assertEquals(text, microphone.assertIsOn().fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+        }
+        assertDescription("On-device wake word. Tap to mute.")
+        controller.set(controller.ui.value.copy(wake = WakeState.UNLOCKING))
+        assertDescription("Waiting for unlock. Tap to mute.")
+        controller.set(controller.ui.value.copy(wake = WakeState.OFF, mode = Mode.CONTINUOUS, connection = Connection.CONNECTING))
+        assertDescription("Reconnecting. No voice is sent.")
+        controller.set(controller.ui.value.copy(connection = Connection.ONLINE))
+        assertDescription("켜짐. 계속 듣고 있어요")
+    }
+
+    @Test
+    fun `phone tasks are one named switch and are disabled while muted`() {
+        controller.set(controller.ui.value.copy(resident = true, mode = Mode.CONTINUOUS, phoneAccess = true))
+        show()
+        val title = "Phone tasks · test screens only"
+        val toggle = compose.onNodeWithText(title)
+        if (!BuildConfig.DEBUG) {
+            toggle.assertDoesNotExist()
+            return
+        }
+        val namedSwitch = hasText(title) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
+        compose.onAllNodes(namedSwitch).assertCountEquals(1)
+        toggle.assertIsEnabled().assertIsOn()
+        controller.set(controller.ui.value.copy(mode = Mode.IDLE, phoneAccess = false))
+        compose.onAllNodes(namedSwitch).assertCountEquals(1)
+        toggle.assertIsNotEnabled().assertIsOff()
     }
 
     @Test

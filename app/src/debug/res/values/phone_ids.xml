@@ -1,0 +1,6 @@
+<resources>
+    <item name="trial_title" type="id" />
+    <item name="trial_filter" type="id" />
+    <item name="trial_grid" type="id" />
+    <item name="trial_panel" type="id" />
+</resources>

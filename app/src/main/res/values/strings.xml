@@ -2,4 +2,5 @@
     <string name="app_name">벨로디</string>
     <string name="cursor_name">벨로디 커서</string>
     <string name="cursor_description">벨로디가 상주하는 동안 잠금 해제된 화면 한쪽에 작은 커서를 표시합니다. 다른 앱 위에서도 보이지만 화면 내용을 읽거나 캡처하지 않고, 터치를 감지하거나 대신 조작하지 않습니다.</string>
+    <string name="wake_unlock">Unlock to continue</string>
 </resources>

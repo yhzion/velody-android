@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
                         prefs.edit().putBoolean(KEY_PERMISSION_INTRO, true).apply()
                     },
                     onRequestPermissions = { requestPermissions() },
+                    onRequestResidentPermissions = ::requestPermissions,
                 )
             }
         }
@@ -126,9 +127,9 @@ class MainActivity : ComponentActivity() {
     private fun hasAllRequiredPermissions(): Boolean =
         requiredPermissions().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
-    private fun requestPermissions() {
+    private fun requestPermissions(permissions: Array<String> = requiredPermissions()) {
         mayAskAgain = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
-        permissionLauncher.launch(requiredPermissions())
+        permissionLauncher.launch(permissions)
     }
 
     private fun requiredPermissions(): Array<String> {

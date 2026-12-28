@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -47,6 +48,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -57,15 +60,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
+import io.github.yhzion.velody.R
 import io.github.yhzion.velody.AppUpdater
 import io.github.yhzion.velody.UpdateInfo
 import io.github.yhzion.velody.UpdateState
 import io.github.yhzion.velody.VelodyService
+import io.github.yhzion.velody.voice.Mode
 import io.github.yhzion.velody.voice.Connection
 import io.github.yhzion.velody.voice.UpdateLock
 import io.github.yhzion.velody.voice.UiState
 import io.github.yhzion.velody.voice.VoiceController
 import io.github.yhzion.velody.voice.VoiceControllerApi
+import io.github.yhzion.velody.voice.WakeState
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -82,6 +88,7 @@ internal fun SettingsSheet(
     onDismiss: () -> Unit,
     onRequestPermissions: () -> Unit,
     checkAtOnce: Boolean = controller is VoiceController,
+    onRequestResidentPermissions: (Array<String>) -> Unit = {},
 ) {
     var confirmOff by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -208,7 +215,7 @@ internal fun SettingsSheet(
                 modifier = Modifier.semantics { contentDescription = "날짜와 시간 표시" },
             )
 
-            ResidentSettings(ui.resident, controller, onRequestPermissions, onDismiss)
+            ResidentSettings(ui, controller, onRequestResidentPermissions, onDismiss)
 
             Text("발표", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
             SettingsToggle(
@@ -395,20 +402,28 @@ internal fun SettingsSheet(
 
 @Composable
 private fun ResidentSettings(
-    resident: Boolean,
+    ui: UiState,
     controller: VoiceControllerApi,
-    onRequestPermissions: () -> Unit,
+    onRequestResidentPermissions: (Array<String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val resident = ui.resident
+    val activity = LocalActivity.current as? ComponentActivity
+    val waiting = ui.wake == WakeState.WAITING || ui.wake == WakeState.UNLOCKING
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("다른 앱에서도 대화하기", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).semantics { heading() })
         if (resident) Badge("사용 중", Color(0xFF7BE3A1))
     }
-    Text(
-        "시작하면 다른 앱을 쓸 때도 마이크로 들은 음성을 서버로 보내요. 여기나 알림에서 ‘중지’를 누르면 벨로디가 꺼져요.",
-        fontSize = 16.sp, color = Color(0xFFB7BED3),
-    )
+    val detail = when {
+        ui.wake == WakeState.WAITING -> "Listening for ‘하이 벨로디’ on this phone only. Unlock to talk. Muting also turns off wake detection."
+        ui.wake == WakeState.UNLOCKING -> "Waiting for unlock. No voice is sent."
+        resident && ui.mode == Mode.CONTINUOUS && ui.connection != Connection.ONLINE ->
+            "Reconnecting. No voice is sent until the connection is back."
+        resident && ui.mode == Mode.IDLE -> "Microphone off. Stop turns off all Velody features."
+        else -> "Continuous conversation sends your voice to the server, even over other apps. Stop turns off all Velody features."
+    }
+    Text(detail, fontSize = 16.sp, color = Color(0xFFB7BED3))
     if (resident) {
         OutlinedButton(
             onClick = {
@@ -419,28 +434,45 @@ private fun ResidentSettings(
         ) {
             Text("중지", fontSize = 20.sp, color = Color(0xFFFF9B9B))
         }
-    } else {
-        val activity = LocalActivity.current as? ComponentActivity
+        if (waiting) {
+            OutlinedButton(onClick = controller::mute, modifier = Modifier.fillMaxWidth()) {
+                Text("Mute and stop wake detection")
+            }
+        }
+    }
+    if (!resident || ui.wake == WakeState.OFF && ui.mode == Mode.IDLE) {
         var permissionHelp by remember { mutableStateOf(false) }
         var notificationHelp by remember { mutableStateOf(false) }
-        Button(
-            onClick = {
-                // Check the host at the tap, not the sheet's lifecycle. A permission result is never a start.
-                if (activity?.lifecycle?.currentState != Lifecycle.State.RESUMED) return@Button
-                val needsPost = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                permissionHelp = needsPost || activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
-                notificationHelp = needsPost || (!permissionHelp && !VelodyService.notificationsAllowed(activity))
-                if (permissionHelp) onRequestPermissions() else if (!notificationHelp) controller.startResident()
-            },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("연속 대화 시작", fontSize = 20.sp)
+        fun request(start: () -> Unit) {
+            if (activity?.lifecycle?.currentState != Lifecycle.State.RESUMED) return
+            val needsPost = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            val missing = buildList {
+                if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    add(Manifest.permission.RECORD_AUDIO)
+                }
+                if (needsPost) add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            permissionHelp = missing.isNotEmpty()
+            notificationHelp = needsPost || (!permissionHelp && !VelodyService.notificationsAllowed(activity))
+            if (permissionHelp) onRequestResidentPermissions(missing.toTypedArray()) else if (!notificationHelp) start()
+        }
+        if (!resident) {
+            Button(onClick = { request(controller::startResident) }, modifier = Modifier.fillMaxWidth()) {
+                Text("연속 대화 시작", fontSize = 20.sp)
+            }
+        }
+        Text(
+            "Wake word (experimental) uses the microphone even when the screen is off. Only speech after activation and unlock goes to the server.",
+            fontSize = 16.sp, color = Color(0xFFB7BED3),
+        )
+        OutlinedButton(onClick = { request(controller::listenForWake) }, modifier = Modifier.fillMaxWidth()) {
+            Text("Listen for ‘하이 벨로디’")
         }
         if (permissionHelp || notificationHelp) {
             Text(
-                if (permissionHelp) "마이크와 알림 권한을 허용한 뒤 ‘연속 대화 시작’을 다시 눌러 주세요."
-                else "앱 알림과 ‘벨로디 듣기’ 알림을 모두 켠 뒤 ‘연속 대화 시작’을 다시 눌러 주세요.",
+                if (permissionHelp) "Allow microphone and notifications, then tap your choice again."
+                else "Enable the app and listening channel notifications, then try again.",
                 fontSize = 18.sp, color = Color(0xFFFFD166),
             )
         }
@@ -456,7 +488,7 @@ private fun ResidentSettings(
         }
     }
     Text(
-        "커서가 필요할 때만 접근성 설정에서 벨로디를 켜세요. 화면을 읽거나 캡처·조작하지 않고 커서만 표시해요.",
+        "Velody cursor is display-only. It cannot read the screen or interact with apps.",
         fontSize = 16.sp, color = Color(0xFFB7BED3),
     )
     OutlinedButton(
@@ -464,6 +496,28 @@ private fun ResidentSettings(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Text("접근성 설정 열기", fontSize = 20.sp)
+    }
+    if (io.github.yhzion.velody.BuildConfig.DEBUG && resident && !waiting) {
+        SettingsToggle(
+            title = "Phone tasks · test screens only",
+            subtitle = "Requires both ${stringResource(R.string.cursor_name)} and Velody · test screens in Android's accessibility settings. Only a requested test opens a screen, reads its controls and uses them. No screenshots or saved content. Stop or mute ends this permission. Android's accessibility access stays on until you turn it off in Accessibility settings.",
+            checked = ui.phoneAccess,
+            enabled = ui.mode == Mode.CONTINUOUS,
+            onCheckedChange = { allow ->
+                if (!allow || activity?.lifecycle?.currentState == Lifecycle.State.RESUMED) {
+                    if (allow && !io.github.yhzion.velody.phone.PhoneTasks.available) {
+                        Toast.makeText(context, "Enable Velody · test screens in Accessibility first.", Toast.LENGTH_SHORT).show()
+                    } else controller.allowPhoneTasks(allow)
+                }
+            },
+        )
+        if (ui.phoneAccess) {
+            OutlinedButton(onClick = {
+                if (activity?.lifecycle?.currentState == Lifecycle.State.RESUMED) {
+                    activity.startActivity(Intent().setClassName(activity, "io.github.yhzion.velody.phone.TaskLab"))
+                }
+            }) { Text("Open test layouts") }
+        }
     }
 }
 
@@ -498,14 +552,16 @@ internal fun SettingsToggle(
     enabled: Boolean = true,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().toggleable(
+            value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange,
+        ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 20.sp, fontWeight = FontWeight.Medium)
             Text(subtitle, fontSize = 16.sp, color = Color(0xFFB7BED3))
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange, modifier = modifier, enabled = enabled)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 

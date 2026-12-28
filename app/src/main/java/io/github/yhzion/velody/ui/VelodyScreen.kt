@@ -1,5 +1,6 @@
 package io.github.yhzion.velody.ui
 
+import io.github.yhzion.velody.voice.WakeState
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -129,6 +130,7 @@ fun VelodyRoot(
     startWithPermissionIntro: Boolean,
     onPermissionIntroDismissed: () -> Unit,
     onRequestPermissions: () -> Unit,
+    onRequestResidentPermissions: (Array<String>) -> Unit = {},
 ) {
     // The levels in UiState move thirty times a second: only what shows them may collect all of it.
     val powered by controller.part { it.powered }
@@ -142,7 +144,9 @@ fun VelodyRoot(
     val needsPermission by controller.part { it.needsPermission }
     val update by controller.part { it.update }
     val online by controller.part { it.connection == Connection.ONLINE }
-    val muted by controller.part { it.mode != Mode.CONTINUOUS }
+    val wake by controller.part { it.wake }
+    val reconnecting by controller.part { it.resident && it.mode == Mode.CONTINUOUS && it.connection != Connection.ONLINE }
+    val muted by controller.part { it.mode != Mode.CONTINUOUS && it.wake == WakeState.OFF }
     val voiceMode by controller.part { it.voiceMode }
     val heardNow by controller.part { it.heardNow }
     val withMusic by controller.part { it.music.current != null }
@@ -223,8 +227,10 @@ fun VelodyRoot(
             ) {
                 MuteButton(
                     muted = muted,
+                    wake = wake,
+                    reconnecting = reconnecting,
                     ink = argbColor(stage.ink),
-                    onToggle = controller::toggleMute,
+                    onToggle = if (muted) controller::toggleMute else controller::mute,
                     modifier = if (player) Modifier else Modifier.width(52.dp),
                     inPlayer = player,
                     active = !standby.hidden || !muted,
@@ -288,6 +294,7 @@ fun VelodyRoot(
                 ui = ui,
                 controller = controller,
                 onRequestPermissions = onRequestPermissions,
+                onRequestResidentPermissions = onRequestResidentPermissions,
                 broadcast = if (android.os.Build.VERSION.SDK_INT >= 37 && caster != null) {
                     caster.broadcast(address != null && stage.ready)
                 } else stage.broadcast,
@@ -524,7 +531,10 @@ internal fun MuteButton(
     modifier: Modifier = Modifier,
     inPlayer: Boolean = false,
     active: Boolean = true,
+    wake: WakeState = WakeState.OFF,
+    reconnecting: Boolean = false,
 ) {
+    val waiting = wake == WakeState.WAITING || wake == WakeState.UNLOCKING
     val accent = if (muted) Color.White.copy(alpha = 0.86f) else Color(0xFF9CC2FF)
     val labelColor by inkNow(ink)
     // The page's buttons beside it do not move for larger text, so the label grows only as far as there is room.
@@ -536,7 +546,13 @@ internal fun MuteButton(
             .then(if (active) Modifier.toggleable(value = !muted, role = Role.Switch, onValueChange = { onToggle() }) else Modifier)
             .semantics {
                 contentDescription = "마이크"
-                stateDescription = if (muted) "음소거. 화면을 누르고 있는 동안 말할 수 있어요" else "켜짐. 계속 듣고 있어요"
+                stateDescription = when {
+                    wake == WakeState.WAITING -> "On-device wake word. Tap to mute."
+                    wake == WakeState.UNLOCKING -> "Waiting for unlock. Tap to mute."
+                    reconnecting -> "Reconnecting. No voice is sent."
+                    muted -> "음소거. 화면을 누르고 있는 동안 말할 수 있어요"
+                    else -> "켜짐. 계속 듣고 있어요"
+                }
             }
             .then(if (inPlayer) Modifier else Modifier.padding(vertical = 4.dp)),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -573,7 +589,7 @@ internal fun MuteButton(
         if (!inPlayer) {
             Spacer(Modifier.height(4.dp))
             Text(
-                if (muted) "음소거" else "마이크 켜짐",
+                if (waiting) "Wake word" else if (muted) "음소거" else if (reconnecting) "Offline" else "마이크 켜짐",
                 color = labelColor.copy(alpha = 0.82f), autoSize = fitted(labelSize, 12.5.dp),
                 lineHeight = 1.25.em, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
                 modifier = Modifier.height(LABEL_HEIGHT),

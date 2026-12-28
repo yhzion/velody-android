@@ -1,3 +1,11 @@
 <resources>
     <string name="app_name">벨로디 (시험)</string>
+    <string name="trial_explanation">Choose a layout to open, filter, scroll and select Grid.</string>
+    <string name="trial_collection">Collection</string>
+    <string name="trial_grid_label">Grid</string>
+    <string name="trial_result_needs_user">Review the control yourself. No automatic approval.</string>
+    <string name="trial_result_unknown">Check the screen before trying again.</string>
+    <string name="trial_result_cancelled">Stopped.</string>
+    <string name="trial_result_refused">Not allowed on this screen.</string>
+    <string name="trial_result_applied">Done and checked.</string>
 </resources>

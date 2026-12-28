@@ -1,6 +1,8 @@
 package io.github.yhzion.velody
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -38,5 +40,20 @@ class ServiceGateTest {
         assertTrue(gate.enter(fresh))
         assertFalse("a stale start cannot unseat the new one", gate.enter(cancelled))
         assertTrue(gate.close())
+    }
+
+    @Test
+    fun `refresh tickets expire when superseded or stopped`() {
+        val gate = ServiceGate()
+        val first = gate.open()
+        assertNull(gate.active())
+        assertTrue(gate.enter(first))
+        assertEquals(first, gate.active())
+
+        val latest = gate.open()
+        assertEquals(latest, gate.active())
+        assertTrue(gate.enter(latest))
+        assertTrue(gate.close())
+        assertNull(gate.active())
     }
 }

@@ -5,6 +5,14 @@ This project includes or depends on the following third-party software:
 - AndroidX Compose, Activity, Core, Material 3 — Apache License 2.0.
 - OkHttp 4.12.0 — Apache License 2.0.
 - Kotlin Standard Library and kotlinx.coroutines — Apache License 2.0.
+- Veloride / Joyride, Copyright (c) 2026 Thomas Dimson and contributors — MIT License. The screen observation and control
+  design (`app/src/main/java/io/github/yhzion/velody/phone/`) is adapted from it. The full license text is in
+  `app/src/main/assets/veloride-LICENSE.txt` and ships in the APK.
+
+Used to build the wake-word data (not bundled; `tools/wake/BuildWake.kt`):
+
+- eSpeak NG 1.52 — GPL-3.0-or-later; SoX — GPL-2.0-or-later. Both run as programs of their own and only made synthetic speech.
+  `app/src/main/assets/wake-ko.bin` holds features computed from that speech, no recording and no code of theirs.
 
 Bundled with the stage page (not in the APK):
 

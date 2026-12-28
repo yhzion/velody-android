@@ -22,6 +22,9 @@
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
 
     <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
         <package android:name="io.github.yhzion.velo" />
         <package android:name="io.github.yhzion.velo.dev" />
     </queries>
@@ -70,6 +73,11 @@
             android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback|location" />
         <receiver android:name=".StopReceiver" android:exported="false" />
+        <activity
+            android:name=".wake.WakeUnlockActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="${applicationId}.unlock" />
         <service
             android:name=".CursorService"
             android:exported="true"

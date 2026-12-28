@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
+        <service
+            android:name=".phone.PhoneService"
+            android:exported="true"
+            android:label="Velody · test screens"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/phone_access" />
+        </service>
+        <activity android:name=".phone.TaskLab" android:exported="false" />
+        <activity android:name=".phone.LibraryActivity" android:exported="false" />
+        <activity android:name=".phone.GalleryActivity" android:exported="false" />
         <activity
             android:name=".OrbDemoActivity"
             android:exported="true"

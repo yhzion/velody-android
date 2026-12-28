@@ -2,6 +2,7 @@ package io.github.yhzion.velody.voice
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
@@ -17,6 +18,7 @@ import androidx.core.content.ContextCompat
 import io.github.yhzion.velody.AppUpdater
 import io.github.yhzion.velody.VelodyService
 import io.github.yhzion.velody.cast.Caster
+import io.github.yhzion.velody.phone.PhoneTasks
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -61,6 +63,10 @@ class VoiceController(
     private var microphoneReady = false
     private var updateJob: Job? = null
     @Volatile private var uplink: VoiceLink? = null
+    // When both are needed, take the controller monitor before this lock.
+    private val captureSend = Any()
+    private var captureEpoch = Any() // rejects an uplink install queued for an earlier connection
+    private val relockPosted = AtomicBoolean(false)
     private var locating: Job? = null
     private var fix: CancellationSignal? = null
 
@@ -96,8 +102,10 @@ class VoiceController(
     private var songOn = false
     private var serviceFor: Triple<Boolean, Boolean, Boolean>? = null
     private var serviceGeneration: String? = null
+    private var serviceNotice: Triple<WakeState, Boolean, Boolean>? = null
 
     private val main = Handler(Looper.getMainLooper())
+    private val standby = Standby(appContext, main, this)
     private val giveUpWay = Runnable { navigate(false) } // the gateway has been away too long to guide him
     private val letGo = Runnable {
         if (!powered) return@Runnable
@@ -139,6 +147,9 @@ class VoiceController(
         )
 
         audio.musicLoudness = { if (videoPlaying) 1f else musicPlayer.loudness }
+        audio.onLocalAudio = standby::accept
+        audio.onLocalReset = standby::reset
+        audio.onLocalFailure = standby::failure
         audio.listener = object : DuplexAudio.Listener {
             override fun onAudioInUse(now: AudioInUse) {
                 // What the phone really has now, told whenever an audio session starts or ends or its sound moves.
@@ -151,8 +162,16 @@ class VoiceController(
             }
 
             override fun onCapture(samples: ShortArray) {
-                val link = uplink ?: return
-                if (link.isOnline) link.sendBinary(AudioMath.shortBytes(samples))
+                synchronized(captureSend) {
+                    if (!canTalk()) {
+                        if (_ui.value.wake == WakeState.TALKING && !standby.present() && relockPosted.compareAndSet(false, true)) {
+                            main.post { returnIfRelocked() }
+                        }
+                        return
+                    }
+                    val link = uplink ?: return
+                    if (link.isOnline) link.sendBinary(AudioMath.shortBytes(samples))
+                }
             }
 
             override fun onLevels(
@@ -195,17 +214,23 @@ class VoiceController(
     private fun newLink(id: String) = linkFactory(
         VoiceLinkHooks(
             onEvent = { event -> current(id) { handleServerEvent(event) } },
-            onAudio = { bytes -> current(id) { audio.enqueuePlayback(bytes) } },
+            onAudio = { bytes -> current(id) { if (canTalk()) audio.enqueuePlayback(bytes) } },
             onOpen = { current(id) { handleConnected() } },
             onConnection = { connection -> current(id) {
                 _ui.update { it.linked(connection) }
                 main.removeCallbacks(giveUpWay)
                 if (connection != Connection.ONLINE) {
-                    uplink = null
+                    synchronized(captureSend) {
+                        uplink = null
+                        captureEpoch = Any()
+                    }
+                    standby.invalidateDetections()
+                    allowPhoneTasks(false)
+                    if (_ui.value.wake == WakeState.TALKING || _ui.value.wake == WakeState.UNLOCKING) returnToStandby()
                     main.postDelayed(giveUpWay, WAY_LOST_MS)
                     musicPlayer.endTurn()
                     changeMode(InteractionMachine.Event.Disconnected)
-                }
+                } else syncService()
             } },
             onFailure = { message -> current(id) {
                 if (!message.isNullOrBlank()) _ui.update { it.copy(error = "음성 서버 연결 오류: $message") }
@@ -229,7 +254,10 @@ class VoiceController(
     @Synchronized
     private fun setPower(on: Boolean, reason: String) {
         if (powered == on) return
-        powered = on
+        synchronized(captureSend) {
+            powered = on
+            if (!on) uplink = null
+        }
         generation = UUID.randomUUID().toString()
         val change = prefs.edit().putBoolean(KEY_POWER, on).remove(KEY_NOTICE)
         if (on) {
@@ -239,10 +267,12 @@ class VoiceController(
             start()
             return
         }
-        uplink = null
-        if (!change.commit()) Log.e(TAG, "could not persist power-off")
+        audio.setCaptureMode(CaptureMode.OFF)
+        PhoneTasks.cancel()
         microphoneReady = false
-        _ui.update { it.copy(powered = false, resident = false) }
+        _ui.update { it.copy(powered = false, resident = false, wake = WakeState.OFF, phoneAccess = false) }
+        standby.end()
+        if (!change.commit()) Log.e(TAG, "could not persist power-off")
         main.removeCallbacks(giveUpWay)
         main.removeCallbacks(letGo)
         updateJob?.cancel()
@@ -260,7 +290,6 @@ class VoiceController(
         audio.setOwnSound(false)
         machine.onEvent(InteractionMachine.Event.Stop)
         machine.onEvent(InteractionMachine.Event.Disconnected)
-        audio.setCaptureMode(CaptureMode.OFF)
         audio.flushPlayback()
         musicPlayer.stop()
         musicPlayer.endTurn()
@@ -282,9 +311,19 @@ class VoiceController(
 
     @Synchronized
     override fun toggleMute() {
-        if (_ui.value.resident && machine.mode == Mode.CONTINUOUS) {
-            changeMode(InteractionMachine.Event.Stop)
-        } else askToBeHeard(InteractionMachine.Event.MuteToggle)
+        PhoneTasks.cancel()
+        if (_ui.value.wake != WakeState.OFF || (_ui.value.resident && machine.mode == Mode.CONTINUOUS)) mute()
+        else askToBeHeard(InteractionMachine.Event.MuteToggle)
+    }
+
+    @Synchronized
+    override fun mute() {
+        if (!powered) return
+        if (_ui.value.wake != WakeState.OFF) muteStandby()
+        else if (machine.mode == Mode.CONTINUOUS) {
+            if (_ui.value.resident) changeMode(InteractionMachine.Event.Stop)
+            else changeMode(InteractionMachine.Event.MuteToggle)
+        }
     }
 
     @Synchronized
@@ -301,6 +340,7 @@ class VoiceController(
     private fun quietMs() = SystemClock.elapsedRealtime() - herAt
 
     override fun onHold() {
+        if (_ui.value.wake != WakeState.OFF) return
         main.removeCallbacks(letGo)
         askToBeHeard(InteractionMachine.Event.Hold)
     }
@@ -322,7 +362,14 @@ class VoiceController(
     private fun changeMode(event: InteractionMachine.Event) {
         if (!powered) return
         val before = machine.mode
+        if (event != InteractionMachine.Event.Disconnected &&
+            (_ui.value.wake == WakeState.WAITING || _ui.value.wake == WakeState.UNLOCKING)) return
         val transition = machine.onEvent(event)
+        if (transition.mode != Mode.CONTINUOUS && _ui.value.phoneAccess) allowPhoneTasks(false)
+        if (transition.mode == Mode.IDLE && _ui.value.wake == WakeState.TALKING) {
+            returnToStandby()
+            return
+        }
         val begins = event == InteractionMachine.Event.Hold && machine.talking
         if (transition.mode != before || begins) when (transition.mode) {
             Mode.IDLE -> musicPlayer.endTurn()
@@ -451,7 +498,9 @@ class VoiceController(
             .apply()
         _ui.update { it.copy(settings = settings, error = null) }
         if (powered && (settings.serverHost != old.serverHost || settings.token != old.token)) {
-            uplink = null
+            allowPhoneTasks(false)
+            if (_ui.value.wake != WakeState.OFF) muteStandby()
+            synchronized(captureSend) { uplink = null }
             signedIn = null
             updateJob?.cancel()
             microphoneReady = false
@@ -475,6 +524,109 @@ class VoiceController(
         audio.lookForHeadset() // without the Bluetooth permission none is known
         applyCapture()
         requestLocationAndSend()
+    }
+
+    @Synchronized
+    override fun allowPhoneTasks(allow: Boolean) {
+        val granted = allow && powered && _ui.value.resident && machine.mode == Mode.CONTINUOUS &&
+            standby.present() && hasMicPermission() && PhoneTasks.available
+        _ui.update { it.copy(phoneAccess = granted) }
+        if (!granted) PhoneTasks.cancel()
+    }
+
+    @Synchronized
+    override fun listenForWake() {
+        if (!powered || (_ui.value.resident && (machine.mode != Mode.IDLE || _ui.value.wake != WakeState.OFF)) || !standby.present()) return
+        if (!hasMicPermission() || !VelodyService.notificationsAllowed(appContext)) {
+            _ui.update { it.copy(error = "Allow the microphone and notifications before starting.") }
+            return
+        }
+        microphoneReady = false
+        serviceFor = null // a new promotion is needed even if an ordinary conversation already runs the service
+        _ui.update { it.copy(resident = true, error = null) }
+        enterStandby()
+    }
+
+    /** A local wake grant never survives an explicit mute. Do not reconnect it after a link failure. */
+    private fun muteStandby() {
+        standby.end()
+        PhoneTasks.cancel()
+        _ui.update { it.copy(wake = WakeState.OFF) }
+        changeMode(InteractionMachine.Event.Stop)
+    }
+
+    @Synchronized
+    internal fun returnToStandby() {
+        if (!powered || _ui.value.wake != WakeState.TALKING && _ui.value.wake != WakeState.UNLOCKING) return
+        enterStandby()
+    }
+
+    @Synchronized
+    private fun returnIfRelocked() {
+        try {
+            if (_ui.value.wake == WakeState.TALKING && !standby.present()) returnToStandby()
+        } finally {
+            relockPosted.set(false)
+        }
+    }
+
+    private fun enterStandby() {
+        PhoneTasks.cancel()
+        standby.end()
+        main.removeCallbacks(letGo)
+        synchronized(captureSend) {
+            _ui.update { it.copy(wake = WakeState.WAITING, hearing = false, question = null, words = HerWords(), signIn = null,
+                phoneAccess = false, heard = Heard(), state = VoiceState.IDLE, mode = Mode.IDLE) }
+        }
+        val closing = machine.mode != Mode.IDLE || machine.held
+        machine.localOnly()
+        if (closing && socket.isOnline) socket.sendText(WireCodec.setMode(Mode.IDLE, "service_stop", false))
+        musicPlayer.endTurn()
+        audio.flushPlayback()
+        standby.begin()
+        applyCapture()
+    }
+
+    @Synchronized
+    internal fun detectedWake(token: Any, source: Any) {
+        if (!powered || _ui.value.wake != WakeState.WAITING || !standby.listening(token, source) || !linkReady()) return
+        if (!hasMicPermission() || !VelodyService.notificationsAllowed(appContext)) return stopFromService()
+        _ui.update { it.copy(wake = WakeState.UNLOCKING) }
+        applyCapture()
+        if (powered) standby.requestUnlock()
+    }
+
+    @Synchronized
+    internal fun finishWake(token: Any, unlocked: Boolean, until: Long) {
+        if (!standby.consume(token) || !powered || _ui.value.wake != WakeState.UNLOCKING) return
+        if (!unlocked || !standby.present() || !linkReady()) return returnToStandby()
+        if (!hasMicPermission() || !VelodyService.notificationsAllowed(appContext)) return stopFromService()
+        if (SystemClock.elapsedRealtime() >= until) return returnToStandby()
+        _ui.update { it.copy(wake = WakeState.TALKING) }
+        changeMode(InteractionMachine.Event.MuteToggle)
+    }
+
+    @Synchronized
+    internal fun wakeUnavailable(token: Any) {
+        if (!powered || !standby.listening(token)) return
+        muteStandby()
+        _ui.update { it.copy(error = "Wake detection unavailable. Start it again in settings.") }
+    }
+
+    internal fun linkReady(): Boolean = socket.isOnline && uplink === socket
+
+    private fun inForeground(): Boolean = ActivityManager.RunningAppProcessInfo().let {
+        ActivityManager.getMyMemoryState(it)
+        it.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+    }
+
+    private fun canTalk(): Boolean {
+        if (!powered) return false
+        return when (_ui.value.wake) {
+            WakeState.OFF -> true
+            WakeState.WAITING, WakeState.UNLOCKING -> false
+            WakeState.TALKING -> standby.present() && hasMicPermission()
+        }
     }
 
     fun stopFromService() = setPower(false, "service_stop")
@@ -506,7 +658,7 @@ class VoiceController(
 
     internal fun notificationDismissed(id: String, ticket: Long) = current(id) {
         if (_ui.value.resident && listening && VelodyService.sameRecording(ticket)) {
-            changeMode(InteractionMachine.Event.Stop)
+            if (_ui.value.wake != WakeState.OFF) muteStandby() else changeMode(InteractionMachine.Event.Stop)
         }
     }
 
@@ -535,6 +687,13 @@ class VoiceController(
             syncService(false)
             return
         }
+        val wake = _ui.value.wake
+        if (wake == WakeState.WAITING || wake == WakeState.UNLOCKING) {
+            syncService(true)
+            val local = powered && microphoneReady && wake == WakeState.WAITING
+            audio.setCaptureMode(if (local) CaptureMode.LOCAL else CaptureMode.OFF)
+            return
+        }
         val effective = machine.captureWhile(if (socket.isOnline) Connection.ONLINE else Connection.OFFLINE, policy)
         if (effective == CaptureMode.OFF && policy != CaptureMode.OFF) {
             // Without the gateway link there is no conversation, whoever asks for one (the link that dropped, the app
@@ -556,20 +715,29 @@ class VoiceController(
 
     /** The service runs while Velody listens or a song is on: without it Android mutes the song once the app is left. */
     @Synchronized
-    private fun syncService(listening: Boolean = this.listening, songOn: Boolean = this.songOn) {
-        if (!powered && (listening || songOn)) return
-        this.listening = listening
-        this.songOn = songOn
+    private fun syncService(listening: Boolean? = null, songOn: Boolean? = null) {
+        val keepListening = listening ?: this.listening
+        val keepSong = songOn ?: this.songOn
+        if (!powered && (keepListening || keepSong)) return
+        this.listening = keepListening
+        this.songOn = keepSong
         val navigating = follow != null
-        val purpose = if (listening || songOn || navigating) Triple(listening, songOn, navigating) else null
-        if (purpose == serviceFor && (purpose == null || serviceGeneration == generation)) return
+        val purpose = if (keepListening || keepSong || navigating) Triple(keepListening, keepSong, navigating) else null
+        val state = _ui.value
+        val notice = if (!state.resident) null
+            else Triple(state.wake, state.connection == Connection.ONLINE, state.mode == Mode.CONTINUOUS)
+        val same = purpose == serviceFor && (purpose == null || serviceGeneration == generation)
+        if (same && (purpose == null || notice == serviceNotice)) return
+        serviceNotice = notice
         serviceGeneration = generation
         serviceFor = purpose
         try {
-            if (!listening) microphoneReady = false
+            if (!keepListening) microphoneReady = false
             if (purpose != null) {
                 prefs.edit().putString(KEY_NOTICE, generation).apply()
-                VelodyService.start(appContext, this, generation, listening, songOn, navigating, _ui.value.resident)
+                // New words never restart the service: from the background Android may refuse that and end the conversation.
+                if (same) VelodyService.refresh(appContext, this, generation, keepListening, keepSong, navigating)
+                else VelodyService.start(appContext, this, generation, keepListening, keepSong, navigating, state.resident)
             } else {
                 VelodyService.stop(appContext)
                 if (_ui.value.resident) VelodyService.idle(appContext, generation)
@@ -607,7 +775,12 @@ class VoiceController(
             signedIn = null
         }
         val link = socket
-        audioThread.run { if (powered && socket === link && link.isOnline) uplink = link }
+        val epoch = captureEpoch
+        audioThread.run {
+            synchronized(captureSend) {
+                if (powered && socket === link && captureEpoch === epoch && link.isOnline) uplink = link
+            }
+        }
         applyCapture()
         // The new session knows nothing of a video that is already playing.
         if (videoPlaying) socket.sendText(WireCodec.video(true))
@@ -617,9 +790,22 @@ class VoiceController(
     @Synchronized
     private fun handleServerEvent(event: ServerEvent) {
         if (!powered) return
+        if (!canTalk()) when (event) {
+            is ServerEvent.Welcome, is ServerEvent.Models, is ServerEvent.Connectors -> Unit
+            // What already runs goes on or ends as the gateway says, once and for all. Nothing new starts behind the lock.
+            is ServerEvent.Navigation -> if (event.on) return
+            is ServerEvent.Music -> if (event.action != "queue" && event.action != "pause" && event.action != "stop") return
+            else -> return
+        }
         when (event) {
-            is ServerEvent.ModeChanged ->
+            is ServerEvent.ModeChanged -> {
+                if (_ui.value.resident && machine.mode != Mode.CONTINUOUS && event.mode == Mode.CONTINUOUS) return
+                if (_ui.value.resident && machine.mode == Mode.IDLE && event.mode == Mode.TAP) {
+                    // Muted reports play in front only: Android refuses a background microphone service start.
+                    if (_ui.value.wake != WakeState.OFF || machine.held || !inForeground()) return
+                }
                 changeMode(InteractionMachine.Event.ServerMode(event.mode, event.reason))
+            }
 
             is ServerEvent.Music -> {
                 // The song is the answer: it is not played low, unless he is saying something new already.
@@ -633,6 +819,7 @@ class VoiceController(
                 _ui.update { it.copy(words = it.words.said(event.delta, quiet, speaking = it.state == VoiceState.SPEAKING)) }
             }
             is ServerEvent.UserText -> {
+                PhoneTasks.onSpeech(event.text)
                 if (machine.mode == Mode.CONTINUOUS) musicPlayer.extendTurn(CONTINUOUS_TURN_MS)
                 _ui.update { it.after(event) }
             }

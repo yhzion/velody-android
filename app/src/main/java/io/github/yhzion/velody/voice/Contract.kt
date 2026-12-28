@@ -2,6 +2,7 @@ package io.github.yhzion.velody.voice
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 
 /** Interaction mode. Mirrors `backend/protocol.py` Mode. */
 enum class Mode(val wire: String) {
@@ -162,6 +163,8 @@ data class UiState(
     val question: Question? = null,
     val powered: Boolean = true,
     val resident: Boolean = false,
+    val wake: WakeState = WakeState.OFF,
+    val phoneAccess: Boolean = false,
     /** He is on a way: the screen stays on, and where the phone is, is reported as it moves. */
     val navigating: Boolean = false,
     val voiceMode: VoiceMode = VoiceMode.ALWAYS,
@@ -170,6 +173,9 @@ data class UiState(
     /** What she says, written; shown while [heardNow] is not. */
     val words: HerWords = HerWords(),
 )
+
+/** Local only. The gateway sees an idle phone until the user is present. */
+enum class WakeState { OFF, WAITING, UNLOCKING, TALKING }
 
 /** When her voice is heard. A touch of its button goes to the next one. */
 enum class VoiceMode {
@@ -211,12 +217,17 @@ interface VoiceControllerApi {
     val ui: StateFlow<UiState>
     fun power(on: Boolean)
     fun startResident()
+    fun listenForWake()
+    fun allowPhoneTasks(allow: Boolean)
 
     /** Short tap on Velody: ends the exchange that is open, or turns to her in a continuous conversation. */
     fun onOrbTap()
 
     /** The microphone is muted or not. Unmuted, the conversation is continuous. */
     fun toggleMute()
+
+    /** Mutes without ever turning the microphone on. */
+    fun mute()
     fun nextVoiceMode()
 
     /** He has put her written words away, or has had the time to read them. */
@@ -272,10 +283,19 @@ open class PreviewVoiceController(initial: UiState = UiState()) : VoiceControlle
         state.value = value
     }
 
-    override fun power(on: Boolean) { state.value = state.value.copy(powered = on, resident = false) }
+    override fun power(on: Boolean) {
+        state.value = state.value.copy(powered = on, resident = false, wake = WakeState.OFF, phoneAccess = false)
+    }
     override fun startResident() { state.value = state.value.copy(resident = true, mode = Mode.CONTINUOUS) }
+    override fun listenForWake() {
+        state.value = state.value.copy(resident = true, wake = WakeState.WAITING, mode = Mode.IDLE)
+    }
+    override fun allowPhoneTasks(allow: Boolean) { state.value = state.value.copy(phoneAccess = allow) }
     override fun onOrbTap() {}
     override fun toggleMute() {}
+    override fun mute() {
+        state.update { it.copy(wake = WakeState.OFF, mode = Mode.IDLE, phoneAccess = false) }
+    }
     override fun nextVoiceMode() {
         val mode = state.value.voiceMode.next()
         state.value = state.value.copy(voiceMode = mode, heardNow = mode == VoiceMode.ALWAYS)

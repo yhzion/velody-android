@@ -1,5 +1,6 @@
 package io.github.yhzion.velody.voice
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
@@ -8,6 +9,8 @@ import android.location.Location
 import android.location.LocationManager
 import android.os.SystemClock
 import io.github.yhzion.velody.VelodyService
+import io.github.yhzion.velody.phone.PhoneService
+import io.github.yhzion.velody.phone.PhoneTasks
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.audiofx.AcousticEchoCanceler
@@ -31,8 +34,13 @@ import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowApplication
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowMediaPlayer
+import org.robolectric.shadows.ShadowSystemClock
+import org.robolectric.shadows.ShadowTextToSpeech
+import org.robolectric.shadows.ShadowToneGenerator
+import org.robolectric.util.ReflectionHelpers.getField
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -667,7 +675,7 @@ class VoiceControllerTest {
     }
 
     @Test
-    fun dismissingTheNoticeReleasesCaptureButIsNotPowerOff() {
+    fun dismissingTheNoticeReleasesCaptureButIsNotPowerOff() = withPhoneTasks {
         app.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         goOnline()
         controller.startResident()
@@ -676,6 +684,8 @@ class VoiceControllerTest {
         idle()
         io.github.yhzion.velody.VelodyRuntime.instance = controller
         try {
+            controller.allowPhoneTasks(true)
+            assertTrue(controller.ui.value.phoneAccess)
             assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
             val swipe = shadowOf(service.get()).lastForegroundNotification.deleteIntent
             playSong()
@@ -685,6 +695,7 @@ class VoiceControllerTest {
             idle()
             assertTrue(controller.ui.value.powered && controller.ui.value.resident)
             assertEquals(Mode.IDLE, controller.ui.value.mode)
+            assertFalse(controller.ui.value.phoneAccess)
             assertEquals(AudioManager.MODE_NORMAL, manager.mode)
             assertTrue(controller.ui.value.music.playing)
             controller.toggleMute()
@@ -693,6 +704,490 @@ class VoiceControllerTest {
             assertEquals(Mode.CONTINUOUS, controller.ui.value.mode)
         } finally {
             io.github.yhzion.velody.VelodyRuntime.instance = null
+            service.destroy()
+        }
+    }
+
+    private val standby get() = getField<Standby>(controller, "standby")
+    private val notifications get() = context.getSystemService(NotificationManager::class.java)
+
+    private fun lockDisplay() {
+        shadowOf(context.getSystemService(android.app.KeyguardManager::class.java)).setKeyguardLocked(true)
+        shadowOf(context.getSystemService(android.os.PowerManager::class.java)).setIsInteractive(false)
+    }
+
+    private fun withPhoneTasks(test: () -> Unit) {
+        shadowOf(context.getSystemService(android.os.PowerManager::class.java)).setIsInteractive(true)
+        shadowOf(context.getSystemService(android.app.KeyguardManager::class.java)).setKeyguardLocked(false)
+        val service = Robolectric.buildService(PhoneService::class.java).create()
+        PhoneTasks.bind(service.get())
+        try {
+            test()
+        } finally {
+            PhoneTasks.unbind(service.get())
+            service.destroy()
+        }
+    }
+
+    // Offline Korean synthesis, not microphone recordings. Replay through the actual local capture path.
+    private inner class WakeReplay(val input: LinkedBlockingQueue<ShortArray>) {
+        fun queue(name: String) {
+            val phrase = if (name == "silence") ShortArray(24_000) else {
+                val bytes = requireNotNull(javaClass.getResourceAsStream("/wake/$name.pcm")).use { it.readBytes() }
+                AudioMath.bytesToShorts(bytes)
+            }
+            for (i in phrase.indices step 2400) input.add(phrase.copyOfRange(i, minOf(i + 2400, phrase.size)))
+            repeat(5) { input.add(ShortArray(2400)) }
+        }
+
+        fun play(name: String, drainMain: Boolean = true) {
+            queue(name)
+            waitFor("local input consumed") { input.isEmpty() }
+            idle()
+            if (drainMain) {
+                passOnMain(1)
+                idle()
+            }
+        }
+    }
+
+    private fun standbyTrial(test: (WakeReplay) -> Unit) {
+        val input = LinkedBlockingQueue<ShortArray>()
+        app.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(context.getSystemService(android.os.PowerManager::class.java)).setIsInteractive(true)
+        shadowOf(context.getSystemService(android.app.KeyguardManager::class.java)).setKeyguardLocked(false)
+        goOnline()
+        controller.listenForWake()
+        val start = requireNotNull(app.nextStartedService)
+        DuplexAudio.debugCapture = { input.poll(5, TimeUnit.MILLISECONDS) }
+        val service = Robolectric.buildService(VelodyService::class.java, start).create()
+        try {
+            service.startCommand(0, 1)
+            idle()
+            assertEquals(WakeState.WAITING, controller.ui.value.wake)
+            assertFalse(link.sent("hello").single().getBoolean("wake"))
+            assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+            val replay = WakeReplay(input)
+            replay.play("other")
+            replay.play("near")
+            assertEquals(WakeState.WAITING, controller.ui.value.wake)
+            assertEquals(0, link.loud + link.silent)
+            test(replay)
+        } finally {
+            controller.power(false)
+            idle()
+            passOnMain(1)
+            DuplexAudio.debugCapture = null
+            service.destroy()
+        }
+    }
+
+    @Test fun `only new speech is sent after local activation`() = standbyTrial { replay ->
+        hooks.onEvent(ServerEvent.ModeChanged(Mode.CONTINUOUS, "wake"))
+        assertEquals(Mode.IDLE, controller.ui.value.mode)
+        replay.play("call")
+        assertEquals(0, link.loud + link.silent)
+        assertEquals(WakeState.TALKING, controller.ui.value.wake)
+        assertEquals("continuous" to "orb_unmute", lastMode())
+        replay.play("other")
+        waitFor("a fresh utterance crosses the link") { link.loud > 0 }
+        answered()
+        context.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF))
+        passOnMain(5)
+        idle()
+        assertEquals(WakeState.WAITING, controller.ui.value.wake)
+        assertEquals(Mode.IDLE, controller.ui.value.mode)
+    }
+
+    @Test fun `a relock without a broadcast returns to local standby`() = standbyTrial { replay ->
+        replay.play("call")
+        assertEquals(WakeState.TALKING, controller.ui.value.wake)
+        answered()
+        val bytes = link.loud + link.silent
+        lockDisplay()
+        replay.play("other")
+        assertEquals(WakeState.WAITING, controller.ui.value.wake)
+        assertEquals("idle" to "service_stop", lastMode())
+        assertEquals(bytes, link.loud + link.silent)
+    }
+
+    @Test fun `a locked display keeps replies private and Stop defeats late unlock`() = standbyTrial { replay ->
+        val keyguard = shadowOf(context.getSystemService(android.app.KeyguardManager::class.java))
+        val power = shadowOf(context.getSystemService(android.os.PowerManager::class.java))
+        lockDisplay()
+        replay.play("call")
+        assertEquals(WakeState.UNLOCKING, controller.ui.value.wake)
+        assertEquals(0, link.loud + link.silent)
+        hooks.onAudio(ByteArray(6400) { 10 })
+        hooks.onEvent(ServerEvent.AssistantText("private"))
+        assertEquals("", controller.ui.value.words.text)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val tap = manager.activeNotifications.single { it.tag == "velody_unlock" }.notification.contentIntent
+        val window = Robolectric.buildActivity(io.github.yhzion.velody.wake.WakeUnlockActivity::class.java, shadowOf(tap).savedIntent).setup()
+        controller.power(false)
+        power.setIsInteractive(true)
+        keyguard.setKeyguardLocked(false)
+        window.get().dismissal.onDismissSucceeded()
+        passOnMain(1)
+        assertFalse(controller.ui.value.powered)
+        assertFalse(link.isOnline)
+        assertEquals(0, link.loud + link.silent)
+        window.destroy()
+    }
+
+    @Test fun `offline detection cannot request unlock`() = standbyTrial { replay ->
+        lockDisplay()
+        link.isOnline = false
+        hooks.onConnection(Connection.OFFLINE)
+        replay.play("call")
+        assertNoWake()
+        assertEquals("no conversation recorder either", AudioManager.MODE_NORMAL, manager.mode)
+        assertTrue(getField<Set<*>>(getField<DuplexAudio>(controller, "audio"), "openMics").isEmpty())
+        goOnline()
+        assertNoWake()
+    }
+
+    @Test fun `a queued detection cannot survive a link loss and reconnect`() = standbyTrial { replay ->
+        lockDisplay()
+        replay.play("call", drainMain = false)
+        link.isOnline = false
+        hooks.onConnection(Connection.OFFLINE)
+        goOnline()
+        passOnMain(1)
+        assertNoWake()
+        replay.play("silence") // the detector rearms after 1.2 s without speech
+        replay.play("call") // a fresh call still works without restarting standby
+        assertEquals(WakeState.UNLOCKING, controller.ui.value.wake)
+    }
+
+    @Test fun `a call heard while connecting cannot activate the next session`() = standbyTrial { replay ->
+        lockDisplay()
+        link.isOnline = false
+        hooks.onConnection(Connection.CONNECTING)
+        replay.play("call", drainMain = false)
+        goOnline()
+        passOnMain(1)
+        assertNoWake()
+    }
+
+    @Test fun `standby ends a way and keeps a playlist going but starts nothing new`() = standbyTrial { replay ->
+        app.grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        val locations = shadowOf(context.getSystemService(LocationManager::class.java))
+        locations.setLocationEnabled(true)
+        locations.setProviderEnabled(LocationManager.GPS_PROVIDER, true)
+        replay.play("call")
+        assertEquals(WakeState.TALKING, controller.ui.value.wake)
+        answered()
+        hooks.onEvent(ServerEvent.Navigation(true))
+        playSong()
+        context.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF))
+        passOnMain(5)
+        idle()
+        assertEquals(WakeState.WAITING, controller.ui.value.wake)
+        assertTrue(controller.ui.value.navigating)
+
+        hooks.onEvent(ServerEvent.Navigation(false)) // told once only
+        val told = link.sent("location").size
+        locations.simulateLocation(fix(37.6))
+        passOnMain(10)
+        assertFalse(controller.ui.value.navigating)
+        assertEquals(told, link.sent("location").size)
+        hooks.onEvent(ServerEvent.Navigation(true))
+        assertFalse(controller.ui.value.navigating)
+
+        val next = Track("t2", 200_000, "http://bridge/media/t2")
+        hooks.onEvent(ServerEvent.Music("play", next, listOf(next)))
+        idle()
+        assertEquals("t1", controller.ui.value.music.current?.id)
+        assertFalse(controller.ui.value.music.next)
+        hooks.onEvent(ServerEvent.Music("queue", next, listOf(next)))
+        idle()
+        assertEquals("t1", controller.ui.value.music.current?.id)
+        assertTrue(controller.ui.value.music.next)
+    }
+
+    @Test fun `the unlock cue keeps silent when her voice is off`() = standbyTrial { replay ->
+        repeat(VoiceMode.entries.size) {
+            if (controller.ui.value.voiceMode != VoiceMode.MUTED) controller.nextVoiceMode()
+        }
+        idle()
+        assertFalse(controller.ui.value.heardNow)
+        lockDisplay()
+        replay.play("call")
+        assertEquals(WakeState.UNLOCKING, controller.ui.value.wake)
+        assertTrue("the notification still asks", notifications.activeNotifications.any { it.tag == "velody_unlock" })
+        passOnMain(3_000)
+        assertNull(ShadowTextToSpeech.getLastTextToSpeechInstance())
+        assertTrue(ShadowToneGenerator.getPlayedTones().isEmpty())
+    }
+
+    @Test fun `another app letting go after Stop neither records nor reconnects`() = standbyTrial {
+        val audio = getField<DuplexAudio>(controller, "audio")
+        fun recording(vararg configs: android.media.AudioRecordingConfiguration) {
+            controller.audioThread.handler.post { shadowOf(manager).setActiveRecordingConfigurations(configs.toList(), true) }
+            idle()
+        }
+        recording(shadowOf(manager).createActiveRecordingConfiguration(4711, android.media.MediaRecorder.AudioSource.MIC, "other.recorder"))
+        assertNull(getField<Any?>(audio, "localMic"))
+        controller.stopFromService()
+        idle()
+        drainStarted()
+        val connections = link.connections
+        recording()
+        shadowOf(controller.audioThread.looper).idleFor(Duration.ofSeconds(20))
+        passOnMain(20_000)
+        assertFalse(controller.ui.value.powered)
+        assertNull(getField<Any?>(audio, "localMic"))
+        assertTrue(getField<Set<*>>(audio, "openMics").isEmpty())
+        assertEquals(connections, link.connections)
+        assertEquals(0, drainStarted())
+    }
+
+    private fun assertNoWake() {
+        assertEquals(WakeState.WAITING, controller.ui.value.wake)
+        assertEquals(Mode.IDLE, controller.ui.value.mode)
+        assertFalse(notifications.activeNotifications.any { it.tag == "velody_unlock" })
+        assertFalse(link.sent("set_mode").any { it.optString("mode") == "continuous" })
+        assertEquals(0, link.loud + link.silent)
+    }
+
+    @Test fun `standby audio stays private with the display off even across reconnect`() = standbyTrial { replay ->
+        lockDisplay()
+        fun files() = listOf(context.filesDir, context.cacheDir).flatMap { dir ->
+            dir.walkTopDown().filter { it.isFile }.toList()
+        }.toSet()
+        val before = files()
+        for (name in listOf("silence", "other", "near")) {
+            replay.play(name)
+            assertNoWake()
+        }
+        link.isOnline = false
+        hooks.onConnection(Connection.OFFLINE)
+        goOnline()
+        for (name in listOf("silence", "other", "near")) {
+            replay.play(name)
+            assertNoWake()
+        }
+        replay.play("call")
+        assertEquals(WakeState.UNLOCKING, controller.ui.value.wake)
+        assertEquals(0, link.loud + link.silent)
+        assertEquals(emptySet<java.io.File>(), files() - before)
+    }
+
+    private fun assertStandbyCutoff(replay: WakeReplay, powered: Boolean, cut: () -> Unit) {
+        val audio = getField<DuplexAudio>(controller, "audio")
+        val recorder = getField<android.media.AudioRecord>(requireNotNull(getField<Any?>(audio, "localMic")), "record")
+        cut()
+        idle()
+        passOnMain(1)
+        idle()
+        assertEquals(powered, controller.ui.value.powered)
+        assertEquals(WakeState.OFF, controller.ui.value.wake)
+        val before = controller.ui.value
+        val sent = link.sent.toList()
+        replay.queue("call") // marked input arrives after the capture and main queues have drained
+        pass(9_000)
+        passOnMain(1)
+        idle()
+        assertFalse(replay.input.isEmpty())
+        assertEquals(before, controller.ui.value)
+        assertEquals(sent, link.sent.toList())
+        assertEquals(0, link.loud + link.silent)
+        assertEquals(android.media.AudioRecord.STATE_UNINITIALIZED, recorder.state)
+        assertNull(getField<Any?>(audio, "localMic"))
+        assertTrue(getField<Set<*>>(audio, "openMics").isEmpty())
+    }
+
+    @Test fun `Stop closes the waiting microphone before the next call`() = standbyTrial { replay ->
+        assertStandbyCutoff(replay, powered = false) { controller.stopFromService() }
+    }
+
+    @Test fun `mute closes the waiting microphone before the next call`() = standbyTrial { replay ->
+        assertStandbyCutoff(replay, powered = true) { controller.mute() }
+    }
+
+    @Test fun `permission loss closes the waiting microphone before the next call`() = standbyTrial { replay ->
+        assertStandbyCutoff(replay, powered = false) {
+            app.denyPermissions(android.Manifest.permission.RECORD_AUDIO)
+            controller.onPermissionsChanged()
+        }
+    }
+
+    @Test fun `a wake grant expires while waiting to enter the controller`() = standbyTrial { replay ->
+        val power = shadowOf(context.getSystemService(android.os.PowerManager::class.java))
+        power.setIsInteractive(false)
+        replay.play("call")
+        assertEquals(WakeState.UNLOCKING, controller.ui.value.wake)
+        val token = requireNotNull(getField<Any?>(standby, "attempt"))
+        power.setIsInteractive(true)
+        val until = SystemClock.elapsedRealtime() + 1
+        val finish = synchronized(controller) {
+            Thread { controller.finishWake(token, true, until) }.apply {
+                start()
+                awaitControllerMonitor(this)
+            }.also { ShadowSystemClock.advanceBy(Duration.ofMillis(2)) }
+        }
+        finish.join(5_000)
+        assertFalse(finish.isAlive)
+        assertEquals(WakeState.WAITING, controller.ui.value.wake)
+        assertEquals(Mode.IDLE, controller.ui.value.mode)
+        assertFalse(link.sent("set_mode").any { it.optString("mode") == "continuous" })
+        passOnMain(20_000) // retire the unlock UI; the direct finish call bypassed its callback
+    }
+
+    @Test fun `mute just after wake failure never asks to capture`() = standbyTrial {
+        standby.failure()
+        passOnMain(1)
+        idle()
+        assertEquals("Wake detection unavailable. Start it again in settings.", controller.ui.value.error)
+        val sent = link.sent.toList()
+        assertEquals(0, drainStarted())
+        controller.mute()
+        passOnMain(1)
+        idle()
+        assertEquals(0, drainStarted())
+        assertEquals(sent, link.sent.toList())
+        assertEquals(WakeState.OFF, controller.ui.value.wake)
+        assertEquals(Mode.IDLE, controller.ui.value.mode)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+    }
+
+    private fun awaitControllerMonitor(thread: Thread) {
+        val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        fun waits() = thread.state == Thread.State.BLOCKED &&
+            thread.stackTrace.firstOrNull()?.className == VoiceController::class.java.name
+        while (!waits() && System.nanoTime() < limit) Thread.yield()
+        assertTrue("waiting for the controller: ${thread.stackTrace.firstOrNull()}", waits())
+    }
+
+    @Test fun `a song ending during standby entry keeps the local microphone promotion`() {
+        app.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(context.getSystemService(android.os.PowerManager::class.java)).setIsInteractive(true)
+        goOnline()
+        playSong()
+        drainStarted()
+        assertTrue(controller.ui.value.music.current != null)
+        synchronized(controller) {
+            controller.music("stop")
+            awaitControllerMonitor(controller.audioThread.looper.thread)
+            assertNull(controller.ui.value.music.current)
+            controller.listenForWake()
+        }
+        idle()
+        var start = requireNotNull(app.nextStartedService)
+        while (true) start = app.nextStartedService ?: break
+        val service = Robolectric.buildService(VelodyService::class.java, start).create()
+        try {
+            service.startCommand(0, 1)
+            idle()
+            assertEquals(WakeState.WAITING, controller.ui.value.wake)
+            assertNotNull(getField<Any?>(getField<DuplexAudio>(controller, "audio"), "localMic"))
+            assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+        } finally {
+            controller.stopFromService()
+            idle()
+            service.destroy()
+        }
+    }
+
+    @Test fun `mute and toggleMute revoke screen task access and idle cannot grant it`() = withPhoneTasks {
+        app.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        goOnline()
+        controller.startResident()
+        for (mute in listOf(controller::mute, controller::toggleMute)) {
+            controller.allowPhoneTasks(true)
+            assertTrue(controller.ui.value.phoneAccess)
+            mute()
+            assertEquals(Mode.IDLE, controller.ui.value.mode)
+            assertFalse(controller.ui.value.phoneAccess)
+            controller.allowPhoneTasks(true)
+            assertFalse(controller.ui.value.phoneAccess)
+            controller.toggleMute()
+        }
+        for (asked in link.sent("set_mode")) { // the gateway answers all of them, in order
+            hooks.onEvent(ServerEvent.ModeChanged(Mode.of(asked.getString("mode")), asked.getString("reason")))
+        }
+        assertEquals(Mode.CONTINUOUS, controller.ui.value.mode)
+        controller.allowPhoneTasks(true)
+        assertTrue(controller.ui.value.phoneAccess)
+        hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
+        assertFalse(controller.ui.value.phoneAccess)
+    }
+
+    @Test fun `a muted resident can hear a foreground report but cannot be unmuted by the gateway`() = standbyTrial { replay ->
+        controller.mute()
+        answered()
+        val process = ActivityManager.RunningAppProcessInfo().apply { pid = android.os.Process.myPid() }
+        val activityManager = shadowOf(context.getSystemService(ActivityManager::class.java))
+        fun importance(value: Int) {
+            process.importance = value
+            activityManager.setProcesses(listOf(process))
+        }
+        val report = ServerEvent.ModeChanged(Mode.TAP, "report")
+        importance(ActivityManager.RunningAppProcessInfo.IMPORTANCE_BACKGROUND)
+        drainStarted()
+        hooks.onEvent(report)
+        assertEquals(Mode.IDLE, controller.ui.value.mode)
+        assertEquals(0, drainStarted())
+        importance(ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND)
+        hooks.onEvent(ServerEvent.ModeChanged(Mode.CONTINUOUS, "wake"))
+        assertEquals(Mode.IDLE, controller.ui.value.mode)
+        assertEquals(0, drainStarted())
+        hooks.onEvent(report)
+        assertEquals(Mode.TAP, controller.ui.value.mode)
+        val start = requireNotNull(app.nextStartedService)
+        val service = Robolectric.buildService(VelodyService::class.java, start).create()
+        val played = AtomicInteger()
+        DuplexAudio.debugPlaybackTap = { samples, count ->
+            if ((0 until count).any { samples[it] == 5140.toShort() }) played.incrementAndGet()
+        }
+        try {
+            service.startCommand(0, 1)
+            idle()
+            hooks.onEvent(ServerEvent.ModeChanged(Mode.CONTINUOUS, "wake"))
+            assertEquals(Mode.TAP, controller.ui.value.mode)
+            repeat(5) { replay.input.add(ShortArray(2400) { 5_000 }) }
+            repeat(4) { hooks.onAudio(ByteArray(6400) { 20 }) }
+            waitFor("the report plays and only silence goes back") { played.get() > 0 && link.silent > 0 }
+            assertEquals(0, link.loud)
+        } finally {
+            DuplexAudio.debugPlaybackTap = null
+            controller.stopFromService()
+            idle()
+            service.destroy()
+        }
+    }
+
+    @Test fun `an active resident notice follows loss and recovery of the link`() {
+        app.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        goOnline()
+        controller.startResident()
+        val service = Robolectric.buildService(VelodyService::class.java, requireNotNull(app.nextStartedService))
+            .create().startCommand(0, 1)
+        fun title() = notifications.activeNotifications.single().notification.extras.getCharSequence(Notification.EXTRA_TITLE)
+            .toString()
+        try {
+            assertEquals("벨로디와 대화 중이에요", title())
+            link.isOnline = false
+            hooks.onConnection(Connection.OFFLINE)
+            passOnMain(1)
+            assertEquals("Reconnecting · no voice sent", title())
+            goOnline()
+            passOnMain(1)
+            assertEquals("벨로디와 대화 중이에요", title())
+
+            playSong()
+            controller.mute()
+            var n = 1
+            while (true) service.get().onStartCommand(app.nextStartedService ?: break, 0, ++n)
+            assertEquals("벨로디가 노래를 들려주고 있어요", title())
+            link.isOnline = false
+            hooks.onConnection(Connection.OFFLINE)
+            passOnMain(1)
+            assertEquals("a song is no conversation", "벨로디가 노래를 들려주고 있어요", title())
+        } finally {
+            controller.stopFromService()
+            idle()
             service.destroy()
         }
     }

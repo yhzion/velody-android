@@ -1,7 +1,7 @@
 package io.github.yhzion.velody.voice
 
-/** What becomes of his voice: the microphone is closed, he is heard, or the conversation goes on and hears silence. */
-enum class CaptureMode { OFF, FULL, MUTED }
+/** LOCAL is private on-device detection. MUTED is a live turn sending silence only. */
+enum class CaptureMode { OFF, FULL, MUTED, LOCAL }
 
 /**
  * Pure state machine for the interaction mode. The microphone is muted or not. Unmuted is [Mode.CONTINUOUS]. While it is
@@ -60,6 +60,13 @@ class InteractionMachine {
         Mode.CONTINUOUS -> CaptureMode.FULL
         Mode.TAP -> if (held) CaptureMode.FULL else CaptureMode.MUTED
         Mode.IDLE -> CaptureMode.OFF
+    }
+
+    @Synchronized
+    internal fun localOnly() {
+        asked.clear()
+        held = false
+        mode = Mode.IDLE
     }
 
     /** His touches and the gateway's words come on threads of their own. */

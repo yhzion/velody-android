@@ -19,10 +19,12 @@ import android.view.WindowManager.LayoutParams
 import android.view.accessibility.AccessibilityEvent
 import android.widget.ImageView
 import androidx.core.content.ContextCompat
+import androidx.core.view.doOnPreDraw
+import io.github.yhzion.velody.phone.Box
+import io.github.yhzion.velody.phone.PhoneTasks
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -33,6 +35,16 @@ import kotlin.math.roundToInt
 class CursorService : AccessibilityService() {
     private var subscription: Job? = null
     private var pointer: Pointer? = null
+
+    companion object {
+        private var overlay = java.lang.ref.WeakReference<ImageView>(null)
+        internal fun ownsWindow(id: Int): Boolean {
+            val view = overlay.get() ?: return false
+            if (!view.isAttachedToWindow || id < 0) return false
+            val own = view.createAccessibilityNodeInfo()
+            return try { own.windowId == id } finally { if (android.os.Build.VERSION.SDK_INT < 33) own.recycle() }
+        }
+    }
 
     public override fun onServiceConnected() {
         super.onServiceConnected()
@@ -93,6 +105,7 @@ class CursorService : AccessibilityService() {
         }
         private var screenOff = false
         private var shown: ImageView? = null
+        private var target: Box? = null
 
         suspend fun watch() {
             val changes = IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
@@ -103,8 +116,10 @@ class CursorService : AccessibilityService() {
             displays.registerDisplayListener(this, null)
             pointer = this
             try {
-                refresh()
-                awaitCancellation()
+                PhoneTasks.cursor.collect {
+                    target = it
+                    refresh()
+                }
             } finally {
                 if (pointer === this) pointer = null
                 hide()
@@ -155,10 +170,21 @@ class CursorService : AccessibilityService() {
             val side = minOf((36 * density).roundToInt(), width, height)
             if (side <= 0) return hide()
             // Fit insets already move the origin. Stay near the outer edge, away from a centre fold.
-            val edge = minOf((12 * density).roundToInt(), width - side)
-            val down = (height - side) / 4
+            val box = target
+            val tip = (side * 3.8f / 48).roundToInt()
+            val edge = if (box == null) minOf((12 * density).roundToInt(), width - side) else {
+                val x = (box.left + box.right) / 2 - metrics.bounds.left - insets.left - tip
+                (width - side - x).coerceIn(0, width - side)
+            }
+            val down = if (box == null) (height - side) / 4 else {
+                ((box.top + box.bottom) / 2 - metrics.bounds.top - insets.top - tip).coerceIn(0, height - side)
+            }
             val view = shown
-            if (view != null && frame.width == side && frame.x == edge && frame.y == down) return
+            if (view != null && frame.width == side && frame.x == edge && frame.y == down) {
+                acknowledge(view, box)
+                return
+            }
+            PhoneTasks.placed(null)
             frame.width = side
             frame.height = side
             frame.x = edge
@@ -170,24 +196,47 @@ class CursorService : AccessibilityService() {
                     addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                         override fun onViewAttachedToWindow(v: View) = Unit
                         override fun onViewDetachedFromWindow(v: View) {
-                            if (shown === v) shown = null
+                            if (shown === v) {
+                                shown = null
+                                PhoneTasks.placed(null)
+                            }
+                            if (CursorService.overlay.get() === v) CursorService.overlay.clear()
                         }
                     })
                 }
                 windows.addView(image, frame)
                 shown = image
+                overlay = java.lang.ref.WeakReference(image)
+                acknowledge(image, box, afterLayout = true)
             } else {
                 try {
                     windows.updateViewLayout(view, frame)
                 } catch (_: IllegalArgumentException) {
-                    if (shown === view) shown = null
+                    return hide()
                 }
+                acknowledge(view, box, afterLayout = true)
             }
         }
 
+        private fun acknowledge(view: ImageView, box: Box?, afterLayout: Boolean = false) {
+            if (box == null) return
+            fun post() {
+                view.post {
+                    // Acknowledge only the frame the task is still waiting for, once it is on screen.
+                    if (pointer === this && shown === view && target == box && PhoneTasks.cursor.value == box &&
+                        view.isAttachedToWindow && view.isLaidOut && !view.isLayoutRequested && view.isShown
+                    ) PhoneTasks.placed(box)
+                }
+            }
+            if (afterLayout || !view.isLaidOut || view.isLayoutRequested) view.doOnPreDraw { post() }
+            else post()
+        }
+
         fun hide() {
+            PhoneTasks.placed(null)
             val view = shown ?: return
             shown = null
+            if (overlay.get() === view) overlay.clear()
             try {
                 windows.removeViewImmediate(view)
             } catch (_: IllegalArgumentException) {

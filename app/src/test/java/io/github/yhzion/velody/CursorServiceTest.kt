@@ -10,8 +10,14 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import android.view.inspector.WindowInspector
+import io.github.yhzion.velody.phone.Box
+import io.github.yhzion.velody.phone.PhoneTasks
 import io.github.yhzion.velody.voice.PreviewVoiceController
 import io.github.yhzion.velody.voice.UiState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -24,6 +30,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.time.Duration
+import kotlin.math.roundToInt
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [34], qualifiers = "w420dp-h840dp")
@@ -159,4 +167,57 @@ class CursorServiceTest {
         assertTrue(moved.width > 0 && moved.x in 0..(screen.bounds.width() - edges.left - edges.right - moved.width))
         assertTrue(moved.height > 0 && moved.y in 0..(screen.bounds.height() - edges.top - edges.bottom - moved.height))
     }
+
+    @Test
+    fun `only the current laid out box is acknowledged and hiding clears it`() {
+        // Make the simulated window manager honor requested size and gravity.
+        val property = "robolectric.windowManager.useRequestedSize"
+        val previous = System.setProperty(property, "true")
+        val wanted = pointerFlow("target")
+        val placed = pointerFlow("placement")
+        val acknowledgements = mutableListOf<Box>()
+        val watch = CoroutineScope(Dispatchers.Unconfined).launch {
+            placed.collect { if (it != null) acknowledgements += it }
+        }
+        try {
+            bind()
+            val view = one()
+            val looper = shadowOf(Looper.getMainLooper())
+            val screen = service.getSystemService(WindowManager::class.java).currentWindowMetrics.bounds
+            val x = screen.centerX() + 20
+            val y = screen.centerY() + 30
+            val current = Box(x - 20, y - 16, x + 20, y + 16)
+            val stale = Box(x - 80, y - 16, x - 40, y + 16)
+
+            wanted.value = stale
+            assertNull("requesting layout is not an acknowledgment", placed.value)
+            wanted.value = current
+            looper.idleFor(Duration.ofMillis(48))
+            assertEquals(listOf(current), acknowledgements)
+            assertTrue(view.isAttachedToWindow && view.isLaidOut && view.isShown)
+            val location = IntArray(2).also(view::getLocationOnScreen)
+            val tip = (view.width * 3.8f / 48).roundToInt()
+            assertEquals(x, location[0] + tip)
+            assertEquals(y, location[1] + tip)
+
+            placed.value = null
+            val sameTip = Box(x - 10, y - 8, x + 10, y + 8)
+            wanted.value = sameTip
+            looper.idle()
+            assertEquals(sameTip, placed.value)
+            service.onInterrupt()
+            assertNull(placed.value)
+            none()
+        } finally {
+            wanted.value = null
+            PhoneTasks.placed(null)
+            watch.cancel()
+            if (previous == null) System.clearProperty(property) else System.setProperty(property, previous)
+        }
+    }
+
+    // Drive the cursor contract directly, without building an accessibility tree in this service test.
+    @Suppress("UNCHECKED_CAST")
+    private fun pointerFlow(name: String): MutableStateFlow<Box?> = PhoneTasks::class.java.getDeclaredField(name)
+        .apply { isAccessible = true }.get(PhoneTasks) as MutableStateFlow<Box?>
 }

@@ -14,10 +14,16 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
+import io.github.yhzion.velody.voice.Connection
+import io.github.yhzion.velody.voice.Mode
+import io.github.yhzion.velody.voice.UiState
 import io.github.yhzion.velody.voice.VoiceController
+import io.github.yhzion.velody.voice.WakeState
 import androidx.core.content.ContextCompat
 
 /** A foreground start may still be queued when the user mutes, stops or starts again. */
@@ -38,6 +44,13 @@ internal class ServiceGate {
     /** A song can refresh the notice between a swipe and its delivery without closing the mic. */
     @Synchronized
     fun sameRecording(ticket: Long): Boolean = listeningSince?.let { ticket in it..serial } == true
+
+    @Synchronized
+    fun active(): Long? = if (shown) wanted else null
+
+    /** The ticket a start may still be waiting for. */
+    @Synchronized
+    fun latest(): Long? = wanted
 
     @Synchronized
     fun close(): Boolean {
@@ -117,7 +130,7 @@ class VelodyService : Service() {
         val types = (if (listening) microphone else 0) or
             (if (playing || navigating) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0) or
             (if (navigating) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
-        val notice = notification(this, id, listening, navigating, playing, resident, ticket)
+        val notice = notification(this, id, listening, navigating, playing, resident, ticket, controller.ui.value)
         val promoted = show(notice, types)
         val withoutMic = !promoted && !resident && navigating && listening && show(notice, types and microphone.inv())
         if ((!promoted && !withoutMic) || (resident && !notificationsAllowed(this)) || !gate.enter(ticket)) {
@@ -177,6 +190,7 @@ class VelodyService : Service() {
 
     companion object {
         private val gate = ServiceGate()
+        private val main = Handler(Looper.getMainLooper())
         @Volatile private var owner: VoiceController? = null
         @Volatile private var ownerId: String? = null
         private const val EXTRA_TICKET = "ticket"
@@ -196,6 +210,27 @@ class VelodyService : Service() {
                 PackageManager.PERMISSION_GRANTED) return false
             val manager = context.getSystemService(NotificationManager::class.java)
             return manager.areNotificationsEnabled() && manager.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
+        }
+
+        // Changed words, not another foreground type of the running service.
+        internal fun refresh(context: Context, controller: VoiceController, id: String, listening: Boolean,
+                             playing: Boolean, navigating: Boolean): Boolean {
+            if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED) return false
+            val ticket = synchronized(gate) {
+                if (owner !== controller || ownerId != id) return false
+                gate.latest() ?: return false
+            }
+            // Publish after any in-flight onStartCommand, using the state current at publication.
+            main.post {
+                synchronized(gate) {
+                    if (owner === controller && ownerId == id && gate.active() == ticket) {
+                        val notice = notification(context, id, listening, navigating, playing, true, ticket, controller.ui.value)
+                        context.getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notice)
+                    }
+                }
+            }
+            return true
         }
 
         internal fun start(context: Context, controller: VoiceController, id: String, listening: Boolean,
@@ -232,7 +267,7 @@ class VelodyService : Service() {
         }
 
         private fun notification(context: Context, id: String, listening: Boolean, navigating: Boolean,
-                                 playing: Boolean, resident: Boolean, ticket: Long = -1): Notification {
+                                 playing: Boolean, resident: Boolean, ticket: Long = -1, ui: UiState? = null): Notification {
             val manager = context.getSystemService(NotificationManager::class.java)
             val channel = NotificationChannel(CHANNEL_ID, "벨로디 듣기", NotificationManager.IMPORTANCE_LOW)
             channel.description = "벨로디와 대화하거나 노래를 듣는 동안 표시됩니다."
@@ -245,6 +280,10 @@ class VelodyService : Service() {
                 Icon.createWithResource(context, R.drawable.ic_velody_notify), "중지", stop,
             ).build()
             val title = when {
+                ui?.wake == WakeState.WAITING -> "Wake word · on this phone only"
+                ui?.wake == WakeState.UNLOCKING -> "Waiting for unlock · no voice sent"
+                ui?.wake == WakeState.TALKING -> "Conversation active · voice may be sent"
+                resident && ui?.mode == Mode.CONTINUOUS && ui.connection != Connection.ONLINE -> "Reconnecting · no voice sent"
                 navigating -> "벨로디가 길을 안내하고 있어요"
                 listening -> "벨로디와 대화 중이에요"
                 playing -> "벨로디가 노래를 들려주고 있어요"
