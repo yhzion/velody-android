@@ -247,7 +247,8 @@ def finish(device: str, answer: dict) -> None:
             with _alone():
                 if _kept().get("state") != "on":
                     _keep(began.app, state="admin", account=account(), granted=[])
-            raise NotSignedIn("") from None  # the card says it
+                works = _kept().get("state") == "on" and not missing()
+            raise NotSignedIn("This sign-in needs admin approval. The account that is already connected still works." if works else "") from None  # else the card says it
         raise NotSignedIn("Could not complete sign-in. If Microsoft requested admin approval, contact your administrator.") from None
     except Trouble:
         raise NotSignedIn("Could not reach Microsoft. Select Connect again in a moment.") from None

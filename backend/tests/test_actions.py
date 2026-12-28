@@ -440,7 +440,7 @@ class FakeDevLoop:
                                     summary="NowPlayingStrip 삭제. PR #51", test_result="", updated_ts=time.time(), twins=[], issue_number=1, pr_number=51)
 
     def active(self):
-        return [] if self.task.stage in ("released", "failed") else [self.task]
+        return [] if self.task.stage in ("released", "failed", "closed") else [self.task]
 
     def poll(self, task):
         return task
@@ -472,7 +472,7 @@ class FakeDevLoop:
 
     def reject(self, task, reason):
         self.decisions.append(("reject", task.id))
-        task.stage = "failed"
+        task.stage = "closed"
         return task
 
 
@@ -4262,6 +4262,26 @@ class DecisionTest(ActionsCase):
         run(flow())
         self.assertEqual(devloop.decisions, [])
         self.assertIn("이미 정리된 변경", a.roles.minds[-1], "and he is told so")
+
+    def test_he_hears_whether_a_change_was_really_sent_back(self):
+        for name in ("dev_question", "unfit_question"):
+            for sent, told in ((True, "보스가 돌려보내서"), (False, "돌려보내지 못했다")):
+                with self.subTest(name, sent=sent):
+                    devloop = FakeDevLoop()
+                    if not sent:
+                        devloop.reject = lambda task, reason: task  # it was revised meanwhile, or its pull request did not close
+                    a, session = self.announced(devloop)
+                    question = getattr(a, name)(devloop.task)
+                    if question.waits:
+                        a.offer(session, question.waits, task_id=devloop.task.id, request=devloop.task.request, question=None, again=question)
+
+                    async def flow():
+                        a.spawn(a._ask(session, asyncio.Event(), None, question))
+                        await self.press(session, actions.SEND_BACK["answer"], settle=0)
+                        await until(lambda: any("돌려보내" in text for text in a.roles.minds))
+
+                    run(flow())
+                    self.assertIn(told, a.roles.minds[-1])
 
     def test_an_old_button_does_not_decide_the_next_revision_of_the_same_task(self):
         for button, decision in ((actions.APPLY, "approve"), (actions.SEND_BACK, "reject")):

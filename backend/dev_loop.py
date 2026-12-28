@@ -44,6 +44,7 @@ TERMINAL_STAGES = ("released", "failed", "closed")  # "closed": he sent it back,
 UNDECIDED = ("awaiting_approval", "failed")
 REVIEWERS = Path(__file__).with_name("dev_review.py")
 WORDS, FAULTS = ".velody-review.md", ".velody-faults.json"  # in the worktree of a review: what he asked for, and what was found
+SETTLE_LOOKS, SETTLE_S = 12, 5.0  # so often, and so far apart, an open pull request is looked at again before a merge request without an answer counts as refused
 MOST_REPAIRS = 3  # so often an implementer is sent back to a pull request by itself, until he says something new about it
 
 
@@ -668,6 +669,22 @@ class DevLoop:
         found = self._view(task)
         return str(found.get("state") or ""), str(found.get("headRefOid") or "")
 
+    def _settled(self, task: DevTask) -> dict:
+        """The pull request after a merge request without an answer. GitHub can show it open for a moment though it has merged it: only one that
+        stays open was not merged."""
+        for _ in range(SETTLE_LOOKS):
+            pr = self._view(task)
+            if pr.get("state") != "OPEN" or not self._matches(task, pr):
+                return pr
+            self.sleep(SETTLE_S)
+        return self._view(task)
+
+    @staticmethod
+    def _not_merged(task: DevTask, pr: dict) -> None:
+        """GitHub shows that nothing came of a merge request: then he can decide again."""
+        if pr.get("state") == "CLOSED" or pr.get("state") == "OPEN" and task.merge_error:
+            task.merge_requested = False
+
     def _matches(self, task: DevTask, pr: dict) -> bool:
         return (
             task.repo == self.repo
@@ -941,6 +958,9 @@ class DevLoop:
         while True:
             state, now = self._pr(task)
             if state == "MERGED":
+                if now == head:
+                    task.merge_requested, task.merge_error = True, ""  # known from now on, though GitHub may not answer the next look
+                    self._save(task, news=False)
                 return None if now == head else "기다리는 동안 새로 올라온 내용이 있어서 적용하지 않았어요. 다시 보고 정해 주세요."
             if state == "CLOSED":
                 return "그사이 PR이 닫혀서 적용하지 않았어요."
@@ -1031,20 +1051,20 @@ class DevLoop:
         for attempt in range(limit):
             # After a final refresh go straight to the CI wait: GitHub may still show the previous head.
             if attempt == 0 or why:
-                pr = self._view(task)
+                pr = self._settled(task) if task.merge_requested and task.merge_error and not why else self._view(task)
                 if not pr:
                     if task.merge_requested:
                         return  # no new merge attempt or failure claim on a lost reply
                     self._fail(task, "GitHub에서 PR의 상태를 읽지 못했어요.")
                     return
                 if not self._matches(task, pr):
-                    if task.merge_error and pr.get("state") == "OPEN":
-                        task.merge_requested = False
+                    self._not_merged(task, pr)
                     self._fail(task, "새로 올라온 내용이 있어서 적용하지 않았어요. 다시 보고 정해 주세요.")
                     return
                 if pr.get("state") == "MERGED":
                     break
                 if pr.get("state") != "OPEN":
+                    self._not_merged(task, pr)
                     self._fail(task, "그사이 PR이 닫혀서 적용하지 않았어요.")
                     return
                 if task.merge_requested:
@@ -1067,6 +1087,8 @@ class DevLoop:
                     self._fail(task, ci_error)
                 return
             pr = self._view(task)
+            if not pr:
+                return  # nothing is known of it: the watcher looks again
             if not self._matches(task, pr) or pr.get("state") not in ("OPEN", "MERGED"):
                 self._fail(task, "검사 후 PR이 달라져서 적용하지 않았어요.")
                 return
@@ -1087,14 +1109,13 @@ class DevLoop:
             code, out, err = self.runner(["gh", "pr", "merge", str(task.pr_number), "--squash", "-R", self.repo, "--match-head-commit", head], cwd=str(self.checkout), timeout=180)
             task.merge_error = "" if code == 0 else f"PR을 병합하지 못했어요: {_detail(code, out, err)}"
             self._save(task, news=False)
-            pr = self._view(task)
+            pr = self._view(task) if code == 0 else self._settled(task)
             if pr.get("state") == "MERGED":
                 break  # a lost gh reply is not evidence of failure
             if not pr:
                 return  # leave the intent for the watcher, even on the last attempt
             if not self._matches(task, pr) or pr.get("state") != "OPEN":
-                if code != 0 and pr.get("state") == "OPEN":
-                    task.merge_requested = False
+                self._not_merged(task, pr)
                 self._fail(task, "검사 후 PR이 달라져서 적용하지 않았어요.")
                 return
             if code == 0:
@@ -1106,9 +1127,13 @@ class DevLoop:
             return
         commit = pr.get("mergeCommit")
         sha = commit.get("oid") if isinstance(commit, dict) else None
-        if not self._matches(task, pr) or not isinstance(sha, str) or not dev_delivery.SHA.fullmatch(sha):
+        if not self._matches(task, pr):
             self._fail(task, "승인한 PR의 병합 커밋을 확인하지 못했어요.")
             return
+        if not isinstance(sha, str) or not dev_delivery.SHA.fullmatch(sha):
+            task.merge_requested, task.merge_error = True, ""
+            self._save(task, news=False)
+            return  # merged; GitHub names the commit a moment later
         task.merged_sha, task.merge_error = sha, ""
         self._save(task, news=False)
 
@@ -1168,8 +1193,11 @@ class DevLoop:
         self._save(task, news=False)
 
     def reject(self, task: DevTask, reason: str) -> DevTask:
+        """He sends back what ``task`` was when he was shown it. What has been revised since, or given more to do, stays as it is."""
         with self._lock:
-            task = self.load(task.id) or task
+            shown, task = task, self.load(task.id) or task
+            if any(getattr(shown, key) != getattr(task, key) for key in ("repo", "pr_number", "branch", "round", "approval_head", "said")):
+                return task
             if task.stage in ("applying", "merged", "released") or task.merged_sha or task.merge_requested:
                 return task
             if task.pr_number:

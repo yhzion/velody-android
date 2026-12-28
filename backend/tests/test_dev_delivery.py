@@ -66,12 +66,13 @@ class DeliveryTest(unittest.TestCase):
         self.assertFalse(any(a[:3] == ["gh", "pr", "merge"] for a in self.runner.args()))
 
     def test_already_merged_requires_the_approved_branch_head_and_exact_commit(self):
-        for changed in ({"headRefOid": "later"}, {"headRefName": "somebody-else"}, {"baseRefName": "develop"}, {"isCrossRepository": True}, {"mergeCommit": None}):
+        for changed, stage in (({"headRefOid": "later"}, "failed"), ({"headRefName": "somebody-else"}, "failed"), ({"baseRefName": "develop"}, "failed"), ({"isCrossRepository": True}, "failed"),
+                               ({"mergeCommit": None}, "applying")):  # GitHub names the commit a moment later: until then it waits
             with self.subTest(changed):
                 task = self.proposal("1")
                 view = json.loads(pr_view(task, "MERGED")[1])
                 self.runner.on(["gh", "pr", "view"], (0, json.dumps({**view, **changed}), ""))
-                self.assertEqual(self.loop.approve(task).stage, "failed")
+                self.assertEqual(self.loop.approve(task).stage, stage)
                 self.assertFalse(any(a[3:4] == ["tag"] or a[0] == "systemd-run" for a in self.runner.args()))
 
     def test_merged_but_not_on_main_is_not_tagged(self):

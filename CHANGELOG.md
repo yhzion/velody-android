@@ -4,6 +4,18 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.56] - 2026-12-28
+
+### Changed
+
+- Menus, settings, the date and time, route signs and problem messages in Settings now appear in English. You can still speak and type in Korean, and Velody answers in Korean.
+
+### Fixed
+
+- If the connection to GitHub drops while a change you approved is being applied, Velody no longer has the finished change built again or forgets to publish it. If its pull request was closed in the meantime and opened again, you can decide on it again.
+- If you ask for more changes while Velody is asking whether to send a change back, "돌려보내기" on the earlier question no longer closes the revised change. Velody now tells you when a change was not sent back.
+- If a sign-in from a second phone needs admin approval, Settings now says so even when the company account is already connected.
+
 ## [1.2.55] - 2026-12-28
 
 ### Changed

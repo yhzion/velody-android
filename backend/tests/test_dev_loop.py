@@ -52,7 +52,7 @@ TAG_OBJECT = "c" * 40
 def pr_view(task, state="OPEN", head="seen", sha=MERGED):
     return (
         0,
-        json.dumps({"state": state, "headRefOid": head, "headRefName": task.branch, "baseRefName": "main", "isCrossRepository": False, "mergeCommit": {"oid": sha} if state == "MERGED" else None}),
+        json.dumps({"state": state, "headRefOid": head, "headRefName": task.branch, "baseRefName": "main", "isCrossRepository": False, "mergeCommit": {"oid": sha} if state == "MERGED" and sha else None}),
         "",
     )
 
@@ -582,7 +582,7 @@ class FailureAndPersistenceTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.runner = FakeRunner()
         self.rex = FakeRunner()
-        self.loop, self.checkout, self.state_dir, self.wt_root = make_loop(self.tmp, self.runner, self.rex)
+        self.loop, self.checkout, self.state_dir, self.wt_root = make_loop(self.tmp, self.runner, self.rex, sleep=lambda seconds: None)
 
     def _start_ok(self) -> DevTask:
         self.runner.on(["gh", "issue", "create"], (0, "https://github.com/yhzion/velody-android/issues/9\n", ""))
@@ -863,13 +863,12 @@ class CoordinatedTaskTest(unittest.TestCase):
     def test_a_change_he_agreed_to_is_applied_though_another_was_applied_first(self):
         task = self.ready()
         self.merging((1, "", "merge conflict"), (0, "", ""))
-        heads = iter([None, "new"])
-        self.loop.merge_main = lambda checkout, branch: next(heads)
-        views = iter(["seen"] * 6 + ["new"])  # GitHub shows the old commit for a moment
-        self.runner.on(["gh", "pr", "view"], lambda argv: pr_view(task, "MERGED" if len(self.merged()) == 2 else "OPEN", next(views, "new")))
+        late = iter(["seen", "seen"])  # GitHub shows the old commit for a moment after main has been brought in
+        self.loop.merge_main = lambda checkout, branch: "new" if self.merged() else None
+        self.runner.on(["gh", "pr", "view"], lambda argv: pr_view(task, "MERGED" if len(self.merged()) == 2 else "OPEN", next(late, "new") if self.loop.load(task.id).refreshed_head else "seen"))
         self.assertEqual(self.loop.approve(task).stage, "merged")
         self.assertEqual([argv[-1] for argv in self.merged()], ["seen", "new"], "only a commit whose checks were seen")
-        self.assertEqual(len(self.clock.sleeps), 1, "the checks of the commit before did not count for the new one")
+        self.assertEqual(self.clock.sleeps.count(self.loop.ci_poll_interval), 2, "the checks of the commit before did not count for the new one")
 
     def after_final_refresh(self, final_head):
         task = self.ready()
@@ -981,6 +980,78 @@ class CoordinatedTaskTest(unittest.TestCase):
         self.assertIsNotNone(self.loop.reopen(task.id))
         self.assertEqual(self.loop.load(task.id).stage, "awaiting_approval")
         self.assertEqual(len(self.merged()), 1)
+
+    def shows_late(self, task, looks):
+        """GitHub has merged it, and still shows it open for so many looks."""
+        views = iter([pr_view(task)] * looks)
+        self.runner.on(["gh", "pr", "view"], lambda argv: next(views, pr_view(task, "MERGED")))
+
+    def test_a_merge_that_shows_late_after_a_lost_reply_is_not_built_again(self):
+        task = self.ready()
+        self.merging()
+
+        def merge(argv):
+            self.shows_late(task, 3)
+            return 1, "", "timeout"
+
+        self.runner.on(["gh", "pr", "merge"], merge)
+        self.assertEqual((self.loop.approve(task).stage, len(self.merged()), len(self.launches())), ("merged", 1, 1))
+
+    def test_a_stop_right_after_the_last_attempt_does_not_lose_the_merge(self):
+        task = self.lost_merge_reply()
+        for _ in range(2):
+            self.runner.on(["gh", "pr", "view"], pr_view(task))
+            task = self.loop.approve(task)
+        self.runner.on(["gh", "pr", "view"], pr_view(task))
+
+        def stopped(argv):
+            raise SystemExit
+
+        self.runner.on(["gh", "pr", "merge"], stopped)
+        with self.assertRaises(SystemExit):
+            self.loop.approve(task)
+        self.shows_late(task, 3)
+        self.assertEqual((self.loop.approve(self.loop.load(task.id)).stage, len(self.merged())), ("merged", 4))
+
+    def test_a_merge_seen_during_the_checks_is_kept_while_github_is_away(self):
+        for name, gap in (("no answer", (1, "", "offline")), ("no commit yet", None)):
+            with self.subTest(name):
+                self.setUp()
+                task = self.ready()
+                self.merging()
+                gap = gap or pr_view(task, "MERGED", sha=None)
+                views = iter([pr_view(task), pr_view(task, "MERGED"), gap, gap])
+                self.runner.on(["gh", "pr", "view"], lambda argv, views=views, task=task: next(views, pr_view(task, "MERGED")))
+                self.assertEqual([self.loop.approve(self.loop.load(task.id)).stage for _ in range(3)], ["applying", "applying", "merged"])
+                self.assertEqual(self.merged(), [])
+
+    def test_a_pull_request_closed_after_the_request_can_be_decided_again(self):
+        for seen_at_once in (True, False):
+            with self.subTest(seen_at_once=seen_at_once):
+                self.setUp()
+                task = self.ready() if seen_at_once else self.lost_merge_reply()
+                closed = pr_view(task, "CLOSED")
+                if seen_at_once:
+                    self.merging()
+                    self.runner.on(["gh", "pr", "merge"], lambda argv, closed=closed: (self.runner.on(["gh", "pr", "view"], closed), (1, "", "closed"))[1])
+                else:
+                    self.runner.on(["gh", "pr", "view"], closed)
+                self.assertEqual(self.loop.approve(task).stage, "failed")
+                self.assertIsNotNone(self.loop.reopen(task.id))
+                self.runner.on(["gh", "pr", "view"], lambda argv, task=task: pr_view(task, "MERGED" if len(self.merged()) == 2 else "OPEN"))
+                self.merging((0, "", ""))
+                self.assertEqual(self.loop.approve(self.loop.load(task.id)).stage, "merged")
+
+    def test_sending_back_what_he_was_shown_leaves_a_revised_change_open(self):
+        for ended in (True, False):  # whether the program of the last turn is over when he says more
+            with self.subTest(ended=ended):
+                self.setUp()
+                shown = self.loop.load(self.ready().id)
+                self.tab(shown, {"last_exit": {"exit_code": 0}} if ended else {"child": {"name": "omp"}})
+                self.assertIsNotNone(self.loop.follow_up(shown.id, "배지도 달아 줘"))
+                self.assertEqual(self.loop.reject(shown, "보스가 반려").stage, "implementing")
+                self.assertFalse(any(argv[:3] == ["gh", "pr", "close"] for argv in self.runner.args()))
+                self.assertEqual(self.loop.reject(self.loop.load(shown.id), "보스가 반려").stage, "closed", "what stands now can be sent back")
 
     def test_repeated_lost_replies_exhaust_the_same_retry_budget(self):
         task = self.lost_merge_reply()

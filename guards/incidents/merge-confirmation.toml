@@ -1,0 +1,78 @@
+[[incident]]
+fixed = "1.2.56"
+says = "이미 적용된 변경을 다시 만들게 하거나 발행을 빠뜨리지 않습니다"
+cause = "A merge that GitHub had made but still showed as open was taken for a refusal, and the finished change was built again."
+kind = "silent"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_a_merge_that_shows_late_after_a_lost_reply_is_not_built_again"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''pr = self._view(task) if code == 0 else self._settled(task)'''
+new = '''pr = self._view(task)'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "이미 적용된 변경을 다시 만들게 하거나 발행을 빠뜨리지 않습니다"
+cause = "After a stop right behind the last merge request one look at a pull request still shown as open ended the task as failed."
+kind = "silent"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_a_stop_right_after_the_last_attempt_does_not_lose_the_merge"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''pr = self._settled(task) if task.merge_requested and task.merge_error and not why else self._view(task)'''
+new = '''pr = self._view(task)'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "이미 적용된 변경을 다시 만들게 하거나 발행을 빠뜨리지 않습니다"
+cause = "A merge seen while waiting for the checks was forgotten when GitHub did not answer the next look."
+kind = "silent"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_a_merge_seen_during_the_checks_is_kept_while_github_is_away"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''if now == head:
+                    task.merge_requested, task.merge_error = True, ""'''
+new = '''if now == head:
+                    task.merge_requested, task.merge_error = False, ""'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "이미 적용된 변경을 다시 만들게 하거나 발행을 빠뜨리지 않습니다"
+cause = "A pull request closed after the merge request kept the mark of the request, so its change could not be decided again."
+kind = "stuck"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_a_pull_request_closed_after_the_request_can_be_decided_again"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''if pr.get("state") == "CLOSED" or pr.get("state") == "OPEN" and task.merge_error:'''
+new = '''if pr.get("state") == "OPEN" and task.merge_error:'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "새로 고친 변경은 닫히지 않습니다"
+cause = "The question whether to send back a change that could not be applied acted on whatever the task had become since."
+kind = "order"
+guards = ["test:test_dev_loop.CoordinatedTaskTest.test_sending_back_what_he_was_shown_leaves_a_revised_change_open"]
+[incident.replant]
+file = "backend/dev_loop.py"
+old = '''("repo", "pr_number", "branch", "round", "approval_head", "said")'''
+new = '''()'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "돌려보내지 못하면 그렇다고 알려 드립니다"
+cause = "He was told that a change had been sent back without a look at what came of it."
+kind = "silent"
+guards = ["test:test_actions.DecisionTest.test_he_hears_whether_a_change_was_really_sent_back"]
+[incident.replant]
+file = "backend/actions.py"
+old = '''"보스가 반려")).stage == "closed"'''
+new = '''"보스가 반려")).stage != ""'''
+
+[[incident]]
+fixed = "1.2.56"
+says = "회사 계정이 이미 연결되어 있어도 설정에 그렇게 표시합니다"
+cause = "A refused sign-in left its reason to the card, which says nothing of it while the account of the first phone works."
+kind = "silent"
+guards = ["test:test_microsoft.SignInTest.test_a_second_phone_hears_that_its_sign_in_was_refused_while_the_first_works"]
+[incident.replant]
+file = "backend/microsoft.py"
+old = '''still works." if works else ""'''
+new = '''still works." if False else ""'''
