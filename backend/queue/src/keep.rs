@@ -3,8 +3,9 @@
 //! sweep removes ended work, lower revisions, expired asides, declined payloads and due
 //! strict text, following no link, and gives the owner back the right to write where a job
 //! took it. A busy truncating checkpoint is retried next sweep.
-//! The maintenance thread checks the daily copy on the first pass and hourly, and runs
-//! the sweep one interval after start and every interval after that.
+//! The maintenance thread checks the daily copy on the first pass and hourly, runs the sweep
+//! on the first pass and every interval after that, and right after a commit applies its
+//! rules to the folders of the job that commit changed.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -16,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rusqlite::config::DbConfig;
-use rusqlite::{OptionalExtension, TransactionBehavior};
+use rusqlite::{OptionalExtension, TransactionBehavior, params_from_iter};
 use tracing::{error, warn};
 
 use crate::backup;
@@ -71,9 +72,8 @@ fn is_terminal(state: &str) -> bool {
 pub(crate) fn upkeep(run: Arc<Runner>) {
     let times = run.settings.times.clone();
     let mut next_backup = Instant::now();
-    let mut next_sweep = Instant::now()
-        .checked_add(times.sweep_every)
-        .unwrap_or_else(Instant::now);
+    // At once: a process that stopped between a commit and its removals left them to this.
+    let mut next_sweep = next_backup;
     // A previous process may have stopped between the prune commit and truncation.
     // Discharge that debt on the first unpaused sweep, even if nothing else expires.
     let mut checkpoint_due = true;
@@ -81,6 +81,9 @@ pub(crate) fn upkeep(run: Arc<Runner>) {
         if paused(&run) {
             crate::sys::sleep(Duration::from_millis(200));
             continue;
+        }
+        for job in run.take_due() {
+            sweep_job(&run, &job);
         }
         let now = Instant::now();
         if now >= next_backup {
@@ -567,7 +570,24 @@ struct Folders {
 pub(crate) fn sweep(run: &Runner) {
     // Folders are listed before the rows: a job admitted in between is in no listing and is not touched.
     let folders = list_folders(run);
-    sweep_listed(run, folders);
+    sweep_listed(run, folders, None);
+}
+
+/// 9.4, "at that commit": the sweep's rules for one job, on its folders alone.
+fn sweep_job(run: &Runner, job: &str) {
+    let runtime = list_job(&run.settings.runtime, Area::Runtime, job);
+    let home = scanned(
+        Area::Work,
+        "open the folder",
+        Directory::open(&run.settings.home),
+    );
+    let work = home.and_then(|home| list_job(&home.path.join("work"), Area::Work, job));
+    let folders = Folders {
+        runtime,
+        work,
+        asides: None,
+    };
+    sweep_listed(run, folders, Some(job));
 }
 
 fn scanned<T>(area: Area, action: &str, result: io::Result<T>) -> Option<T> {
@@ -598,27 +618,45 @@ fn list_area(path: &Path, area: Area) -> Option<Listing> {
         let Some(meta) = scanned(area, "inspect a directory entry", entry.metadata()) else {
             continue;
         };
-        // An ended job's work link itself goes, never anything behind it.
-        if !(meta.is_dir() || matches!(area, Area::Work) && meta.is_symlink()) {
-            continue;
-        }
-        let mut folder = Listed {
-            name,
-            identity: (meta.dev(), meta.ino()),
-            children: Vec::new(),
-        };
-        if matches!(area, Area::Work)
-            && meta.is_dir()
-            && let Err(e) = folder.list_children(&root)
-        {
-            warn!(
-                "{}: the sweep cannot list the work folder: {e}",
-                folder.name
-            );
-            continue;
-        }
-        entries.push(folder);
+        entries.extend(listed(&root, area, name, &meta));
     }
+    Some(Listing { root, entries })
+}
+
+/// An entry of an area as the sweep takes it; `None`: not one it touches.
+fn listed(root: &Directory, area: Area, name: String, meta: &fs::Metadata) -> Option<Listed> {
+    // An ended job's work link itself goes, never anything behind it.
+    if !(meta.is_dir() || matches!(area, Area::Work) && meta.is_symlink()) {
+        return None;
+    }
+    let mut folder = Listed {
+        name,
+        identity: (meta.dev(), meta.ino()),
+        children: Vec::new(),
+    };
+    if matches!(area, Area::Work)
+        && meta.is_dir()
+        && let Err(e) = folder.list_children(root)
+    {
+        warn!(
+            "{}: the sweep cannot list the work folder: {e}",
+            folder.name
+        );
+        return None;
+    }
+    Some(folder)
+}
+
+/// The folder of one job in an area, with no look at any other.
+fn list_job(path: &Path, area: Area, job: &str) -> Option<Listing> {
+    let root = scanned(area, "open the folder", Directory::open(path))?;
+    let meta = match fs::symlink_metadata(root.path.join(job)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        found => scanned(area, "inspect a directory entry", found)?,
+    };
+    let entries = listed(&root, area, job.to_owned(), &meta)
+        .into_iter()
+        .collect();
     Some(Listing { root, entries })
 }
 
@@ -642,14 +680,16 @@ fn job_name(name: &str) -> bool {
     })
 }
 
-fn sweep_listed(run: &Runner, folders: Folders) {
+/// `only`: the folders are those of this job, and no other row is read.
+fn sweep_listed(run: &Runner, folders: Folders, only: Option<&str>) {
     let degrades = run.degrades();
     let now = Now::take().0;
+    let (of_job, of_its) = only.map_or(("", ""), |_| (" WHERE id = ?1", " WHERE job = ?1"));
     let read = run.with_maintenance(|conn| {
         let jobs: Vec<JobRow> = {
             let sql = "SELECT id, state, revision, current_attempt, strict, ended_at, told_at, result_state FROM jobs";
-            let mut stmt = conn.prepare(sql)?;
-            let rows = stmt.query_map([], |r| {
+            let mut stmt = conn.prepare(&format!("{sql}{of_job}"))?;
+            let rows = stmt.query_map(params_from_iter(only), |r| {
                 Ok(JobRow {
                     id: r.get(0)?,
                     state: r.get(1)?,
@@ -666,8 +706,8 @@ fn sweep_listed(run: &Runner, folders: Folders) {
         let attempts: Vec<AttemptRow> = {
             let sql = "SELECT job, n, revision,
                        CASE WHEN outcome IS NULL THEN boot_id END FROM attempts";
-            let mut stmt = conn.prepare(sql)?;
-            let rows = stmt.query_map([], |r| {
+            let mut stmt = conn.prepare(&format!("{sql}{of_its}"))?;
+            let rows = stmt.query_map(params_from_iter(only), |r| {
                 Ok(AttemptRow {
                     job: r.get(0)?,
                     n: r.get(1)?,
@@ -1012,7 +1052,7 @@ mod tests {
             crate::sys::rename_file(dir, dir.with_extension("saved")).unwrap();
             std::os::unix::fs::symlink(&outside, dir).unwrap();
         }
-        sweep_listed(&run, folders);
+        sweep_listed(&run, folders, None);
         assert!(outside.join("script-1.json").is_file());
         assert!(outside.join("result").is_dir());
         assert!(outside.join("payload").is_dir());
@@ -1134,6 +1174,43 @@ mod tests {
         .unwrap();
         assert!(!paused(&run));
         assert!(backup_allowed(&run, run.degrades()));
+    }
+
+    /// A commit stands and the process ends before the removal: the start's own sweep does it,
+    /// long before an interval is over, but not while a restore waits for its snapshot.
+    #[test]
+    fn the_first_sweep_after_a_start_removes_what_a_commit_left() {
+        let (mut run, _home) = crate::sched::test_runner("keep-first-sweep");
+        Arc::get_mut(&mut run).unwrap().settings.times.sweep_every = Duration::from_secs(3600);
+        let job = crate::sched::test_job(&run, "told", 0);
+        run.with(|conn| {
+            conn.execute(
+                "UPDATE jobs SET state='succeeded', strict=1, result_state='strict',
+                 ended_at=admitted_at, told_at=admitted_at WHERE id=?1",
+                [&job],
+            )?;
+            conn.execute_batch("INSERT INTO meta VALUES ('restore_pending', '1');")?;
+            Ok(())
+        })
+        .unwrap();
+        let result = run.settings.runtime.join(&job).join("result");
+        fs::create_dir_all(&result).unwrap();
+        let worker = Arc::clone(&run);
+        let thread = crate::sys::thread("test-upkeep", move || upkeep(worker)).unwrap();
+        crate::sys::sleep(Duration::from_millis(300));
+        let paused = result.exists();
+        run.with(|conn| {
+            conn.execute_batch("DELETE FROM meta WHERE key = 'restore_pending';")?;
+            Ok(())
+        })
+        .unwrap();
+        let until = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
+        while result.exists() && Instant::now() < until {
+            crate::sys::sleep(Duration::from_millis(10));
+        }
+        run.close();
+        thread.join().unwrap();
+        assert_eq!((paused, result.exists()), (true, false));
     }
 
     #[test]
@@ -1359,7 +1436,7 @@ mod guard_upkeep {
         // The stale entry fails its identity check regardless of process privileges.
         crate::sys::rename_file(&bad, work.join("moved")).unwrap();
         fs::create_dir(&bad).unwrap();
-        sweep_listed(&run, folders);
+        sweep_listed(&run, folders, None);
         assert_eq!(
             (bad.is_dir(), good.exists()),
             (true, false),

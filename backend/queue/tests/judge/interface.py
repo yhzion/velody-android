@@ -1980,7 +1980,8 @@ def approval_covers_the_payload_file_bytes():
 
 @row("sigterm exits zero and a corrupt file degrades")
 def sigterm_exits_zero_and_a_corrupt_file_degrades():
-    """SIGTERM: 503 stopping, exit 0 within 10 s. A corrupt file: up, degraded, nothing taken."""
+    """SIGTERM: 503 stopping, exit 0 within 10 s. A corrupt file: up, degraded, nothing taken. A request that overtakes the
+    signal is still taken; then it is kept, and nothing is taken after the first refusal."""
     b = Bench("sigterm-degraded")
     d = Door(b)
     admit(d, "a")
@@ -1995,12 +1996,22 @@ def sigterm_exits_zero_and_a_corrupt_file_degrades():
             s.terminate()
             # The first complete request is sent only after SIGTERM, on an
             # already connected socket. Probe fresh connections as well.
+            taken, refused = [], False
             for i, sock in enumerate((line, None, None)):
                 st, ans, _ = s.client.call("POST", "/v1/jobs", order(f"stop{i}"), extra={"Idempotency-Key": f"stop{i}"}, sock=sock, timeout=2)
+                if st == 201 and not refused:
+                    taken.append(ans["id"])
+                    time.sleep(0.2)
+                    continue
+                refused = True
                 ok(st is None or (st == 503 and ans["error"] == "stopping"), f"new write during shutdown: {st} {ans}")
+            ok(refused, "the service still takes work well after SIGTERM")
         rc = b.wait(s.proc, max(0, sent + 10 - time.monotonic()))
         secs = time.monotonic() - sent
-        no_change(r, before, "new requests during shutdown")
+        if taken:
+            ok(all((job := r.job(one)) and job["state"] == "queued" for one in taken), f"what was taken beside the signal is lost: {taken}")
+        else:
+            no_change(r, before, "new requests during shutdown")
     ok(rc == 0 and secs <= 10, f"exit {rc} after {secs:.1f} s")
     st, ans, _ = s.client.call("GET", "/v1/health", timeout=2)
     ok(st is None or (st == 503 and ans["error"] == "stopping"), f"after SIGTERM a call gets {st}")

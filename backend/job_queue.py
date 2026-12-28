@@ -35,6 +35,10 @@ class DiskError(OSError):
     """An outbox update did not reach durable storage."""
 
 
+class Unavailable(OSError):
+    """The queue cannot be asked now: whether it has a job is not known."""
+
+
 def queue_key(token: bytes) -> bytes:
     return hmac.digest(token.strip(), b"velody-queue-key-v1", "sha256")
 
@@ -426,14 +430,17 @@ class JobQueue:
         return job
 
     async def inspect(self, id: str) -> Row | None:
+        """The job as the queue has it, or None when it has none; Unavailable when it cannot say."""
         async with self._lock:
-            if self._ready and JOB_ID.fullmatch(id):
+            if self._ready:
+                if not JOB_ID.fullmatch(id):
+                    return None
                 try:
-                    job = await self._inspect(id)
-                    return job if job and "id" in job else None
+                    if (job := await self._inspect(id)) is not None:
+                        return job if "id" in job else None
                 except FAILURES:
                     self._ready = False
-        return None
+        raise Unavailable("queue unavailable")
 
     def _heard(self) -> None:
         self._last = time.monotonic()

@@ -524,7 +524,14 @@ async fn commit(run: &Arc<Runner>, item: &Unsettled, revoked: bool) {
     });
     match settled {
         // The slot is free and the job may be queued again: the next pass looks.
-        Ok(answer) if answer.changed => run.wake(),
+        Ok(answer) if answer.changed => {
+            run.wake();
+            // Told in the commit that ends it, so no `told` clears its folders. What another job
+            // leaves is the evidence of its end and waits for the sweep.
+            if answer.state == State::Replaced {
+                run.sweep_soon(&item.job);
+            }
+        }
         Ok(_) => {}
         Err(e) => warn!("{} a{} is not settled: {e}", item.job, item.n),
     }
@@ -996,6 +1003,22 @@ mod tests {
         assert!(run.take_wake().await, "the slot is free");
         commit(&run, &item, false).await;
         assert!(!run.take_wake().await, "nothing changed");
+    }
+
+    /// It is told in the commit that ends it: no `told` comes later that would clear its folders.
+    #[tokio::test]
+    async fn a_job_that_its_end_replaces_is_swept_right_after_the_commit() {
+        let (run, _home) = crate::sched::test_runner("replaced-by-its-end");
+        let (item, folder) = started(&run, "a", 0);
+        let order = serde_json::json!({"kind": "podcast", "match_key": "a"});
+        run.with(|conn| store::admit(conn, "a newer wish", store::Submission::read(&order)))
+            .unwrap();
+        let again = r#"{"result":"exit-code","code":"exited","status":"75"}"#;
+        crate::sys::write_file(folder.join("exit.json"), again).unwrap();
+        run.take_due();
+        commit(&run, &item, false).await;
+        assert_eq!(job_of(&run, &item.job)["state"], "replaced");
+        assert!(run.take_due().contains(&item.job));
     }
 
     #[test]

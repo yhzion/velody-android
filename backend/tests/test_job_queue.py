@@ -341,6 +341,24 @@ class QueueTest(unittest.IsolatedAsyncioTestCase):
         approve.assert_not_awaited()
         self.assertEqual(a.stage.card.call_args.args[1]["text"], "new payload")
 
+    async def test_a_press_while_the_queue_is_away_says_so_and_the_question_opens_later(self):
+        a, queue, _ = self.gateway()
+        queue._data = job_queue._load(self.path)
+        jid = "q-" + "1" * 32
+        job = dict(id=jid, device="fold", strict=False, title="Garden", kind="file_task", state="awaiting_user", order_no=0, effects=[dict(n=1, state="proposed", payload_text="payload")])
+        answers = [(503, {"error": "busy"}), (200, job)]
+        calls = self.line(queue, lambda call: answers.pop(0))
+        # not reconnected yet, then connected to a service that cannot answer, then well
+        for ready, said in ((False, "지금은 대기열에 닿지 않아요."), (True, "지금은 대기열에 닿지 않아요."), (True, "payload")):
+            queue._ready = ready
+            await a._queue_press("fold", "job_ask", jid)
+            self.assertEqual(a.stage.card.call_args.args[1]["text"], said)
+        self.assertEqual(calls, [f"GET /v1/jobs/{jid}"] * 2)
+        # a job the queue does not have is another answer
+        answers.append((404, {"error": "not_found"}))
+        await a._queue_press("fold", "job_ask", jid)
+        self.assertEqual(a.stage.card.call_args.args[1]["text"], "지금 확인할 수 있는 질문이 없어요.")
+
     async def test_press_on_closed_or_guest_line_gets_safe_card(self):
         for closed in (True, False):
             with self.subTest(closed=closed):

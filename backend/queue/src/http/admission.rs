@@ -259,6 +259,11 @@ pub(super) fn post(app: &AppState, headers: &HeaderMap, body: &[u8]) -> Reply {
     let answer = mutate(app, None, |conn| store::admit(conn, key, submission))?;
     if answer.changed {
         app.wake();
+        // A merge closed a revision of its job; a replacement ended others.
+        let merged = answer.merged.then_some(&answer.id);
+        for job in merged.into_iter().chain(&answer.replaced) {
+            app.runner.sweep_soon(job);
+        }
     }
     Ok(json(
         if answer.merged || answer.again {

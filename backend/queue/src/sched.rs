@@ -8,8 +8,8 @@
 //! files. Health never waits for it (9.2 operation 11): what it says is renewed under the
 //! lock after every committed change and at every degrading.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -127,6 +127,8 @@ pub struct Runner {
     /// not fenced, and it is never taken up twice.
     flights: Mutex<HashMap<Key, bool>>,
     strays: Mutex<strays::Watch>,
+    /// The jobs a commit has changed whose folders the upkeep thread has yet to look at.
+    due: Mutex<HashSet<String>>,
     /// The thread that brings a degraded database back.
     watcher: OnceLock<Thread>,
     /// The upkeep thread, the watcher thread and the pass loop, held so their death is heard.
@@ -187,6 +189,7 @@ impl Runner {
             }),
             flights: Mutex::default(),
             strays,
+            due: Mutex::default(),
             watcher: OnceLock::new(),
             watcher_handle: Mutex::new(None),
             upkeep: Mutex::new(None),
@@ -208,6 +211,17 @@ impl Runner {
     pub(crate) fn tell(&self) {
         self.news
             .send_modify(|count| *count = count.saturating_add(1));
+    }
+
+    /// 9.4, "at that commit": what a commit closed in the job's folders goes right after it,
+    /// by the thread that owns the files. The committer does not wait for it.
+    pub(crate) fn sweep_soon(&self, job: &str) {
+        let mut due = self.due.lock().unwrap_or_else(PoisonError::into_inner);
+        due.insert(job.to_owned());
+    }
+
+    pub(crate) fn take_due(&self) -> HashSet<String> {
+        std::mem::take(&mut *self.due.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     pub(crate) fn stopping(&self) -> bool {
@@ -664,9 +678,11 @@ fn raise_due(run: &Runner) {
     let mut moved = false;
     let _ = run.with_logged(|conn| {
         for job in reads::timed(conn)? {
-            if let Some(event) = due(&job, &Now::take().text()) {
-                moved |=
-                    store::apply(conn, &run.settings.prefix, &job.id, job.version, event)?.changed;
+            if let Some(event) = due(&job, &Now::take().text())
+                && store::apply(conn, &run.settings.prefix, &job.id, job.version, event)?.changed
+            {
+                moved = true;
+                run.sweep_soon(&job.id);
             }
         }
         Ok(())
@@ -1081,6 +1097,134 @@ mod tests {
         run.with(|conn| reads::snapshot(conn, 0, 20, None)).unwrap();
         pass(Arc::clone(&run)).await;
         assert_eq!(state(&run, &job), "expired");
+    }
+
+    /// 9.4: what a door call or a stored time closes is gone right after that commit, with
+    /// the periodic sweep an hour away.
+    #[tokio::test]
+    async fn a_commit_that_closes_files_removes_them_without_waiting_for_the_sweep() {
+        use axum::body::Bytes;
+        use axum::http::Request;
+        use serde_json::json;
+
+        let (mut run, home) = test_runner("at-commit");
+        Arc::get_mut(&mut run).unwrap().settings.times.sweep_every = Duration::from_secs(3600);
+        let app = crate::server::AppState {
+            key: [0; 32],
+            port: 0,
+            nonces: Arc::new(Mutex::new(crate::auth::NonceCache::new(1))),
+            runner: Arc::clone(&run),
+        };
+        let call = |method: &str, path: &str, body: serde_json::Value| {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("Idempotency-Key", "k-again");
+            let parts = request.body(()).unwrap().into_parts().0;
+            let body = if body.is_null() {
+                Bytes::new()
+            } else {
+                body.to_string().into()
+            };
+            let status = crate::http::dispatch(&app, parts, body).status();
+            assert!(status.is_success(), "{method} {path}: {status}");
+        };
+        call("GET", "/v1/jobs?order_no=0&after=0", json!(null));
+        let file = |path: PathBuf| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            crate::sys::write_file(&path, "made up").unwrap();
+            path
+        };
+        let gone = |what: &str, paths: &[&PathBuf]| {
+            let until = Instant::now().checked_add(Duration::from_secs(3)).unwrap();
+            while paths.iter().any(|path| path.exists()) && Instant::now() < until {
+                crate::sys::sleep(Duration::from_millis(10));
+            }
+            let left: Vec<_> = paths.iter().filter(|path| path.exists()).collect();
+            assert!(left.is_empty(), "{what}: still there {left:?}");
+        };
+        let upkeep = Arc::clone(&run);
+        let thread =
+            crate::sys::thread("test-upkeep", move || crate::keep::upkeep(upkeep)).unwrap();
+        // The first sweep is over once an orphan is gone; what follows cannot be its work.
+        let orphan = file(
+            run.settings
+                .runtime
+                .join(format!("q-{}/x", "ab".repeat(16))),
+        );
+        gone("the first sweep", &[&orphan]);
+
+        // A question on a payload that he does not want, or does not answer in time.
+        let asks = |key: &str| {
+            let order = json!({"kind": "example", "match_key": key});
+            let id = run
+                .with(|c| store::admit(c, key, store::Submission::read(&order)))
+                .unwrap()
+                .id;
+            let resource = "cpu1".into();
+            run.raise(&id, Event::Start { resource }).unwrap();
+            let effect =
+                json!({"n":1,"payload_hash":"a".repeat(64),"receiver":"file_task","keyed":true});
+            let report = json!({"attempt":1, "effects":[effect]});
+            run.raise(&id, Event::read("exit_proposal", report).unwrap())
+                .unwrap();
+            let payload = run.settings.runtime.join(&id).join("payload/effect-1.json");
+            (id, file(payload))
+        };
+        let (declined, payload) = asks("declined");
+        call(
+            "POST",
+            &format!("/v1/jobs/{declined}/effects/1/decline"),
+            json!(null),
+        );
+        gone("declined", &[&payload]);
+
+        let (late, payload) = asks("unanswered");
+        run.with(|conn| {
+            conn.execute(
+                "UPDATE jobs SET approval_deadline = '2000-01-01T00:00:00Z' WHERE id = ?1",
+                [&late],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        raise_due(&run);
+        gone("unanswered", &[&payload]);
+
+        let told = test_job(&run, "told", 0);
+        run.with(|conn| {
+            conn.execute(
+                "UPDATE jobs SET state='succeeded', strict=1, result_state='strict',
+                 ended_at=admitted_at WHERE id=?1",
+                [&told],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let result = file(run.settings.runtime.join(&told).join("result/result.txt"));
+        call(
+            "POST",
+            &format!("/v1/jobs/{told}/told"),
+            json!({"state": "succeeded"}),
+        );
+        gone("told", &[&result]);
+
+        let cancelled = test_job(&run, "cancelled", 0);
+        let work = file(home.join("work").join(&cancelled).join("a1/order.json"));
+        call("POST", &format!("/v1/jobs/{cancelled}/cancel"), json!(null));
+        gone("cancelled", &[&work]);
+
+        // A merge closes the revision before it.
+        let merged = test_job(&run, "merged", 0);
+        let script = file(home.join("work").join(&merged).join("script-1.json"));
+        let request = json!({"since": "2026-12-21", "until": "2026-12-27", "about": "gardening", "label": "this week"});
+        let order = json!({"kind": "podcast", "request": request, "title": "Garden", "device": "demo",
+            "gpu": 0, "match_key": "merged", "replaces": []});
+        call("POST", "/v1/jobs", order);
+        gone("merged", &[&script]);
+
+        run.close();
+        thread.join().unwrap();
     }
 
     #[test]

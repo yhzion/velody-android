@@ -1791,7 +1791,8 @@ def effects_are_attempts():
             r.slots() == [] and b.units() == [] and r.effects(a)[0]["state"] == "proposed" and r.effects(a)[0]["payload_hash"] == HASH,
             f"awaiting_user holds no slot or unit: {r.slots()} {b.units()} {r.effects(a)}",
         )
-        ok(not os.path.exists(os.path.join(rt, "a1", "tmp")), "the strict tmp of the settled work attempt should be gone")
+        # it goes at the pass that sees the attempt settled, not in the commit
+        wait_until(lambda: not os.path.exists(os.path.join(rt, "a1", "tmp")), 10, "the strict tmp of the settled work attempt to go")
         must_apply(b, d, r, a, "approve", {"effect": 1, "payload_hash": HASH, "payload": True})
         slot = wait_until(lambda: [s for s in r.slots() if s["job"] == a], 20, "the effect attempt to take a slot")[0]
         ok(slot["resource"] in ("cpu1", "cpu2") and slot["attempt_n"] == 2, f"the effect attempt runs on a CPU slot: {slot}")
@@ -1807,7 +1808,7 @@ def effects_are_attempts():
         )
         start = b.starts(a, 2)[0]
         ok(start["payload_ok"] is True and start["effect"]["key"] == eff["receiver_key"] and start["effect"]["payload_hash"] == HASH, f"order.json of the effect attempt: {start.get('effect')}")
-        ok(not os.path.exists(os.path.join(rt, "a2", "tmp")), "the strict tmp of the settled effect attempt should be gone")
+        wait_until(lambda: not os.path.exists(os.path.join(rt, "a2", "tmp")), 10, "the strict tmp of the settled effect attempt to go")
         bb = admit(b, d, b.order("t", {"sleep": 0.5, "proposal": [{"n": 1, "payload": PAYLOAD.decode()}]}, gpu=1))
         wait_until(lambda: r.state(bb) == "awaiting_user", 30, "the second proposal")
         must_apply(b, d, r, bb, "approve", {"effect": 1, "payload_hash": HASH, "payload": True})

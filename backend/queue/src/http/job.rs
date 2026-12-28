@@ -261,6 +261,7 @@ pub(super) fn post(app: &AppState, id: &str, action: Action, body: &[u8]) -> Rep
             let a = approve(app, id, n, &input.payload_hash)?;
             if a.changed {
                 app.wake();
+                app.runner.sweep_soon(id);
             }
             return Ok(json(
                 200,
@@ -318,6 +319,7 @@ pub(super) fn post(app: &AppState, id: &str, action: Action, body: &[u8]) -> Rep
     })?;
     if a.changed {
         app.wake();
+        app.runner.sweep_soon(id);
     }
     let response = match action {
         Action::Retry => json(

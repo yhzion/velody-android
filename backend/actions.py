@@ -3647,9 +3647,15 @@ class Actions:
             return
         if value == "0" and asking:
             value = asking[0]["id"]
-        job = await queue.inspect(value)
+        try:
+            job, away = await queue.inspect(value), False
+        except job_queue.Unavailable:
+            job, away = None, True
         if self.phone(session) is not session or session.closed or session.has_guests():
             not_taken()
+            return
+        if away:  # the question may well stand: the pill stays, and a later press opens it
+            card("결정을 열지 못했어요", "지금은 대기열에 닿지 않아요.", [])
             return
         if not job or job["device"] != device or job["state"] not in ("awaiting_user", "uncertain"):
             card("결정을 열지 못했어요", "지금 확인할 수 있는 질문이 없어요.", [])
