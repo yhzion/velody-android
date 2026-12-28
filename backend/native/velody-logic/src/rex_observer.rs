@@ -393,7 +393,9 @@ pub struct Capture {
 fn stamped(at: &Value) -> Result<String, Raised> {
     let at =
         if value::truthy(at) { value::int(at).or_else(|| num::trunc(at.as_f64()?).ok()).ok_or(Raised::Python("ValueError"))? } else { 0 };
-    Ok(if at > 0 { strftime_system("%m-%d %H:%M", at as f64)? } else { "--".to_owned() })
+    // a time beyond the calendar is told as none: Python writes one, and the rest of the tab is worth more than an error
+    let written = if at > 0 { strftime_system("%m-%d %H:%M", at as f64).ok() } else { None };
+    Ok(written.unwrap_or_else(|| "--".to_owned()))
 }
 
 /// What is read out of one tab for a question: what it is about, and the newest of what happened that fits. `timeline` and `shells`:

@@ -268,7 +268,7 @@ pub fn load(core: &Rc<Core>) -> Vec<JobRef> {
             continue;
         }
         if job.state != "working" && core.clock.wall() - job.ended > KEPT_S {
-            remove(core, &job);
+            left_of(core, &job).iter().for_each(|path| remove_tree(path));
             continue;
         }
         if job.private && !job.told && job.state == "done" {
@@ -286,7 +286,7 @@ pub fn load(core: &Rc<Core>) -> Vec<JobRef> {
         // else they are still to be recognised by their folders
         if at.jobs.borrow().strays.is_some() {
             for job in &chores {
-                remove(&at, job);
+                cleared(left_of(&at, job)).await;
             }
         }
         Ok(())
@@ -496,7 +496,7 @@ pub async fn told(core: &Rc<Core>, job: &JobRef) -> Result<(), Stop> {
             job.told = true;
             memory(&at, &job.id)
         };
-        remove_tree(&kept);
+        cleared(vec![kept]).await;
         Ok(save(&at, &job.borrow())?)
     })
     .await
@@ -524,10 +524,13 @@ pub async fn ask(core: &Rc<Core>, prompt: &str, limit: f64) -> Result<(bool, Str
         }
         stopped(&at, &job).await?;
         let _turn = turn(&at).await;
-        let job = job.borrow();
-        at.jobs.borrow_mut().jobs.shift_remove(&job.id);
-        remove(&at, &job);
-        Ok((job.state == "done", job.result.clone()))
+        let (left, came) = {
+            let job = job.borrow();
+            at.jobs.borrow_mut().jobs.shift_remove(&job.id);
+            (left_of(&at, &job), (job.state == "done", job.result.clone()))
+        };
+        cleared(left).await;
+        Ok(came)
     })
     .await
 }
@@ -690,7 +693,7 @@ async fn launch_when_free(core: &Core, job: &JobRef) -> Result<(), Stop> {
         tracing::warn!(target: LOG, "job {id} did not start");
         // it may have, and only the answer was late
         systemctl(&["stop", "--no-block", &unit(&id)]).await?;
-        end(core, job, "failed", String::new())?;
+        end(core, job, "failed", String::new()).await?;
     }
     Ok(())
 }
@@ -795,7 +798,7 @@ fn allowed(core: &Core) -> Result<Vec<&'static str>, Stop> {
 }
 
 /// `_end`. The job is as the arguments say also when it cannot be written down.
-fn end(core: &Core, job: &JobRef, state: &str, result: String) -> io::Result<()> {
+async fn end(core: &Core, job: &JobRef, state: &str, result: String) -> io::Result<()> {
     let problem = if matches!(state, "done" | "failed") { placement_problem(job) } else { String::new() };
     let (state, result) = if problem.is_empty() { (state, result) } else { ("failed", problem) };
     {
@@ -806,11 +809,13 @@ fn end(core: &Core, job: &JobRef, state: &str, result: String) -> io::Result<()>
         job.acts.clear();
         job.waits.clear();
     }
+    save(core, &job.borrow())?;
+    let kept = {
+        let job = job.borrow();
+        (!job.private || state != "done").then(|| memory(core, &job.id))
+    };
+    cleared(kept.into_iter().collect()).await;
     let job = job.borrow();
-    save(core, &job)?;
-    if !job.private || state != "done" {
-        remove_tree(&memory(core, &job.id));
-    }
     let took = job.ended - job.at;
     tracing::info!(target: LOG, "job {} {state} after {took:.0}s{}", job.id, if job.private { " (private)" } else { "" });
     Ok(())
@@ -854,12 +859,12 @@ async fn looked(core: &Core, job: &JobRef) -> Result<(), Stop> {
             }
         }
         // What cannot be written down here is met again below.
-        if end(core, job, if done { "done" } else { "failed" }, result).is_ok() {
+        if end(core, job, if done { "done" } else { "failed" }, result).await.is_ok() {
             return Ok(());
         }
     }
     if !alive {
-        return Ok(end(core, job, "failed", String::new())?);
+        return Ok(end(core, job, "failed", String::new()).await?);
     }
     let mut waiting = Vec::new();
     for proposal in proposals(&acts_dir(core, &job.borrow())) {
@@ -881,7 +886,7 @@ async fn stopped(core: &Core, job: &JobRef) -> Result<bool, Stop> {
     }
     let unit = unit(&job.borrow().id);
     systemctl(&["stop", &unit]).await?;
-    end(core, job, "stopped", String::new())?;
+    end(core, job, "stopped", String::new()).await?;
     job.borrow_mut().told = true;
     save(core, &job.borrow())?;
     Ok(true)
@@ -955,7 +960,9 @@ fn read_of(job: &Job) -> Vec<String> {
     if job.work.is_empty() {
         return Vec::new();
     }
-    std::fs::read_to_string(Path::new(&job.work).join("read")).map(|read| text::splitlines(&read)).unwrap_or_default()
+    // Its last name may end in half a letter, on a disk that was full. Python raises over that at every look; to take the list for
+    // empty would open what the job has read to all.
+    read_replacing(&Path::new(&job.work).join("read")).map(|read| text::splitlines(&read)).unwrap_or_default()
 }
 
 /// `read_text(errors="replace")`
@@ -965,7 +972,8 @@ fn read_replacing(path: &Path) -> io::Result<String> {
 }
 
 /// `_write`: whoever reads finds the old file or the new one, and nobody but him may read it. No folder is made: what
-/// was removed stays removed.
+/// was removed stays removed. It does not wait for the disk, as Python does not: this runs on the loop that sends her voice.
+#[expect(clippy::disallowed_methods, reason = "a rename that is not to wait for the disk; the other one is sys::rename_file")]
 fn write_private(path: &Path, text: &str) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_owned();
     name.push(".part");
@@ -974,7 +982,7 @@ fn write_private(path: &Path, text: &str) -> io::Result<()> {
     file.write_all(text.as_bytes())?;
     // also one that was there already
     file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    sys::rename_file(&part, path)
+    std::fs::rename(&part, path)
 }
 
 fn save(core: &Core, job: &Job) -> io::Result<()> {
@@ -1001,15 +1009,23 @@ fn utf8(path: &Path) -> io::Result<&str> {
     path.to_str().ok_or_else(|| shape("a path that is no text"))
 }
 
-fn remove(core: &Core, job: &Job) {
-    remove_tree(&folder(core, &job.id));
-    remove_tree(&memory(core, &job.id));
+/// What `_remove` takes away of a job.
+fn left_of(core: &Core, job: &Job) -> Vec<PathBuf> {
+    let mut left = vec![folder(core, &job.id), memory(core, &job.id)];
     let shared = core.jobs.borrow().jobs.values().any(|other| {
         let other = other.borrow();
         other.work == job.work && other.id != job.id
     });
     if !job.work.is_empty() && !shared {
-        remove_tree(Path::new(&job.work));
+        left.push(PathBuf::from(&job.work));
+    }
+    left
+}
+
+/// Takes these folders away beside the loop: one may hold thousands of files.
+async fn cleared(folders: Vec<PathBuf>) {
+    if !folders.is_empty() && sys::blocking(move || folders.iter().for_each(|folder| remove_tree(folder))).await.is_err() {
+        tracing::error!(target: LOG, "the folders of a job were not cleared away");
     }
 }
 
