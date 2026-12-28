@@ -870,6 +870,26 @@ class CoordinatedTaskTest(unittest.TestCase):
         self.assertEqual([argv[-1] for argv in self.merged()], ["seen", "new"], "only a commit whose checks were seen")
         self.assertEqual(len(self.clock.sleeps), 1, "the checks of the commit before did not count for the new one")
 
+    def after_final_refresh(self, final_head):
+        task = self.ready()
+        self.merging((0, "", ""))
+        views = iter(["seen"] * 4 + ["fresh"])  # the first poll after the second refresh still sees the old head
+        self.runner.on(["gh", "pr", "view"], lambda argv: pr_view(task, "MERGED" if self.merged() else "OPEN", next(views, final_head)))
+        with mock.patch.object(dev_loop.pr_refresh, "refresh", side_effect=[None, "fresh", None]) as refresh:
+            self.loop.merge_main = refresh
+            return self.loop.approve(task)
+
+    def test_final_refresh_waits_for_github_and_checks_the_new_head(self):
+        task = self.after_final_refresh("fresh")
+        self.assertEqual((task.stage, task.approval_head, task.refreshed_head), ("merged", "seen", "fresh"))
+        self.assertTrue(self.clock.sleeps)
+        self.assertEqual(sum(a[:3] == ["gh", "pr", "checks"] for a in self.runner.args()), 2)
+        self.assertEqual([a[-2:] for a in self.merged()], [["--match-head-commit", "fresh"]])
+
+    def test_final_refresh_still_rejects_a_replacement_after_the_new_checks(self):
+        task = self.after_final_refresh("unexpected")
+        self.assertEqual((task.stage, self.merged()), ("failed", []))
+
     def test_a_commit_without_any_check_yet_is_never_merged(self):
         task = self.ready()
         self.merging((0, "", ""), checks="[]")

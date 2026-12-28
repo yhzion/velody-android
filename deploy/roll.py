@@ -13,6 +13,7 @@ Both builds must still be whole before the move. Uncommitted work in their Rust 
 
 What a service runs is not what lies in the folder: somebody may have pulled there since. It is the version the folder had when the service was started, which git's record of
 the folder (``git reflog``) and systemd tell together. Where they cannot tell, the service is restarted.
+Before moving it checks the health and local inputs of services that will not be restarted.
 Before success it checks the loaded commits and health again, even for a duplicate. Exit 2 means the lock was busy, not a successful roll.
 
 It never merges branches, tags or releases anything, and it leaves the checkout alone when somebody works in it: while the folder is on another branch, has commits that
@@ -181,6 +182,11 @@ def answers(url: str) -> bool:
 
 def healthy(service: str) -> bool:
     return active(service) and (service not in DOORS or answers(DOORS[service]))
+
+
+def require_healthy(service: str) -> None:
+    if not healthy(service):
+        raise RuntimeError(f"{service} is not healthy")
 
 
 def restart(service: str) -> None:
@@ -488,20 +494,22 @@ def roll(to: str, hours: float, dry: bool) -> dict:
     services = [service for service, commit in has.items() if not commit or service in touched(changed[commit], starts)]
     told = {"requested": requested, "from": back, "to": new, "services": services, "ok": True, "problem": ""}
 
+    def worktree_changes(base: str) -> list[str]:
+        return paths("git", "diff", "--name-only", "--no-renames", "-z", base, "--")
+
     def verified() -> dict:
         if dry:
             return told
         if run("git", "rev-parse", "HEAD", cwd=LIVE) != new:
             raise RuntimeError("the live checkout moved during the roll")
-        dirty = touched(paths("git", "diff", "--name-only", "--no-renames", "-z", new, "--"), starts)
+        dirty = touched(worktree_changes(new), starts)
         record, running = moves(), {}
         for service, before in has.items():
             # An unchanged unit can keep the exact commit whose inputs were compared above.
             actual = loaded(record, started(service))
             if service in dirty or not actual or (actual != new and (service in services or actual != before)):
                 raise RuntimeError(f"{service} is not proven to be running {new} (loaded {actual or 'unknown'})")
-            if not healthy(service):
-                raise RuntimeError(f"{service} is not healthy")
+            require_healthy(service)
             running[service] = actual
         return {**told, "running": running}
 
@@ -515,6 +523,7 @@ def roll(to: str, hours: float, dry: bool) -> dict:
     builds = [build for build in (previous, next_build) if build is not None]
     members = set().union(*(build.members for build in builds)) if builds else None
 
+    unchanged = [service for service in has if service not in services]
     held = ""  # why the folder cannot be moved now
 
     def hold() -> bool:
@@ -531,14 +540,26 @@ def roll(to: str, hours: float, dry: bool) -> dict:
         """False when somebody came in between: that is waited for like any other."""
         for build in builds:
             build.require()
-        if builds and hold():  # somebody may have begun work after the last poll
+        for service in unchanged:
+            require_healthy(service)
+        if hold() or disturbs():  # somebody may have come in during the build and health checks
             return False
         if run("git", "rev-parse", "HEAD", cwd=LIVE) not in (old, new):
             raise RuntimeError("the live checkout changed while waiting; retry with fresh evidence")
         if further and any(started(service) != at for service, at in since.items()):
             raise RuntimeError("a service restarted on a newer checkout while waiting; retry with fresh evidence")
+        differs, same = in_the_way(new)
+        if differs:
+            return False
+        # Compare with HEAD, not the release. Only local edits outside the matching files survive the move.
+        if unchanged and (local := worktree_changes("HEAD")):
+            if same:
+                local = sorted(set(local).difference(same))
+            for service in touched(local, starts):
+                if service in unchanged:
+                    raise RuntimeError(f"uncommitted work for {service} is in the way: {', '.join(local)}")
         try:
-            if same := in_the_way(new)[1]:
+            if same:
                 run("git", "update-index", "--add", "--remove", "--", *same, cwd=LIVE)  # noted as what it is to be: the merge then has nothing to write over
             bring(new)
         except RuntimeError:

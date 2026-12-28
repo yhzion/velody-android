@@ -86,6 +86,8 @@ class DevTask:
     merge_requested: bool = False
     merged_sha: str = ""  # PR mergeCommit, not the (possibly newer) tip of main
     tag: str = ""  # verified remote tag; version may later name a different app that includes this change
+    tag_pushes: int = 0
+    publish_failures: int = 0
     app_sha: str = ""
     released_at: float = 0.0
     rollout: str = ""
@@ -996,7 +998,17 @@ class DevLoop:
                     self._merge(task)
                 if not task.merged_sha:
                     return self.load(task.id) or task
-                self.delivery.publish(task)
+                # Retry on the next watch, then at most once a minute. Even after the push limit a late tag can settle the reservation.
+                if task.publish_failures > 1 and self.now() < task.updated_ts + 60:
+                    return task
+                try:
+                    self.delivery.publish(task)
+                except dev_delivery.PublicationPending as why:
+                    task.publish_failures += 1
+                    task.error = f"병합은 끝났지만 태그 발행을 확인하지 못했어요({task.publish_failures}회). 다시 확인할게요: {why}"[:400]
+                    log.warning("#%s publication pending at %s: %s", task.issue_number, task.merged_sha, why)
+                    self._save(task)
+                    return task
                 task.stage, task.error, task.rollout = "merged", "", "waiting"
                 self._save(task)
         except BlockingIOError:
@@ -1012,27 +1024,29 @@ class DevLoop:
     def _merge(self, task: DevTask) -> None:
         """The decision follows only mechanical refreshes. GitHub, not the checkout, identifies the squash."""
         why = ""
-        for _ in range(4):
-            pr = self._view(task)
-            if not pr:
+        for attempt in range(4):
+            # After a final refresh go straight to the CI wait: GitHub may still show the previous head.
+            if attempt == 0 or why:
+                pr = self._view(task)
+                if not pr:
+                    if task.merge_requested:
+                        return  # no new merge attempt or failure claim on a lost reply
+                    self._fail(task, "GitHub에서 PR의 상태를 읽지 못했어요.")
+                    return
+                if not self._matches(task, pr):
+                    self._fail(task, "새로 올라온 내용이 있어서 적용하지 않았어요. 다시 보고 정해 주세요.")
+                    return
+                if pr.get("state") == "MERGED":
+                    break
+                if pr.get("state") != "OPEN":
+                    self._fail(task, "그사이 PR이 닫혀서 적용하지 않았어요.")
+                    return
                 if task.merge_requested:
-                    return  # no new merge attempt or failure claim on a lost reply
-                self._fail(task, "GitHub에서 PR의 상태를 읽지 못했어요.")
-                return
-            if not self._matches(task, pr):
-                self._fail(task, "새로 올라온 내용이 있어서 적용하지 않았어요. 다시 보고 정해 주세요.")
-                return
-            if pr.get("state") == "MERGED":
-                break
-            if pr.get("state") != "OPEN":
-                self._fail(task, "그사이 PR이 닫혀서 적용하지 않았어요.")
-                return
-            if task.merge_requested:
-                return  # GitHub accepted it but does not yet report its merge commit
-            outcome, said = self.refresh(task)
-            if outcome == "unfit" or why and outcome == "current":
-                self._send_back(task, f"main과 충돌해요: {said}" if outcome == "unfit" else why)
-                return
+                    return  # GitHub accepted it but does not yet report its merge commit
+                outcome, said = self.refresh(task)
+                if outcome == "unfit" or why and outcome == "current":
+                    self._send_back(task, f"main과 충돌해요: {said}" if outcome == "unfit" else why)
+                    return
             head = task.refreshed_head or task.approval_head
             if ci_error := self._wait_for_ci(task, head):
                 if ci_error.startswith("CI 검사가 실패했어요"):
@@ -1169,7 +1183,7 @@ class DevLoop:
             summary = task.summary or task.request
             return f"PR이 준비됐어요: {summary} 병합하고 릴리즈할까요?"
         if task.stage == "applying":
-            return "적용하고 있어요. 검사가 끝나면 새 버전이 나와요."
+            return task.error or "적용하고 있어요. 검사가 끝나면 새 버전이 나와요."
         if task.stage == "merged":
             return f"v{task.version} 병합하고 태그를 푸시했어요. 릴리즈를 기다리고 있어요."
         if task.stage == "released":

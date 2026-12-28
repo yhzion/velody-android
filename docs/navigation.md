@@ -15,7 +15,7 @@ On 2026-12-27, you asked for an experience like Reality View in Tesla FSD 15. Te
 | Buildings, roads, and the route | These come from map data, not the camera |
 | Camera feed | In the upper right corner (expand for a larger view) |
 
-Tap "지도" to return to the overhead map. If the camera or recognition service is unavailable, only the map appears. Mount the phone so its rear camera faces the road.
+Tap "Map" to return to the overhead map. If the camera or recognition service is unavailable, only the map appears. Mount the phone so its rear camera faces the road.
 
 ## Design
 
@@ -27,7 +27,7 @@ We decided that "immersive" navigation meant having the visuals and voice guidan
 | On the move | A tilted map with your heading at the top, 3D buildings, and a glowing route. The part you've traveled fades | None |
 | Approaching a turn | A banner at the top shows an arrow, the distance, and the road name. A dot marks the turn | At 300 m and 60 m before the turn (80 m and 20 m on foot). Above 72 km/h, at 700 m and 150 m |
 | Long straight stretch | No change | "2킬로미터 동안 직진하세요" |
-| Travel mode | "걸어가기"/"차로 가기" buttons | "차로 이동하시는 것 같아 자동차 길로 바꿨어요" |
+| Travel mode | "Walk" / "Drive" buttons | "차로 이동하시는 것 같아 자동차 길로 바꿨어요" |
 | Off route | The map redraws the route | "길을 벗어나서 새 길로 안내할게요" |
 | Arrival | The view focuses on the destination and closes 8 seconds later | Arrival announcement |
 

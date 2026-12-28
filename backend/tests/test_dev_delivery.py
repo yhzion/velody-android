@@ -105,6 +105,60 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(self.runner.calls, before)
         self.assertEqual(len(self.launches()), 1)
 
+    def test_interrupted_tag_verification_resumes_without_another_merge_push_or_roll(self):
+        def pushed(argv):
+            self.runner.on([*self.git, "ls-remote"], (128, "", "connection reset"))
+            return 0, "", ""
+
+        self.runner.on([*self.git, "push"], pushed)
+        waiting = self.loop.approve(self.task)
+        self.assertEqual((waiting.stage, waiting.merged_sha, waiting.tag, self.launches()), ("applying", MERGED, "", []))
+        self.assertEqual((self.book.records()[TAG]["stage"], self.book.blocked()), ("reserved", TAG))
+        self.assertIn("다시 확인", self.loop.speech(waiting))
+
+        restarted = DevLoop(
+            runner=self.runner, rex=self.rex, state_dir=self.state, checkout=self.checkout, wt_root=self.loop.wt_root, now=self.clock, sleep=self.clock.sleep, merge_main=self.loop.merge_main
+        )
+        self.runner.on([*self.git, "ls-remote"], remote(TAG))
+        (pending,) = restarted.active()
+        merged = restarted.approve(pending)
+        self.assertEqual((merged.stage, merged.tag, merged.error), ("merged", TAG, ""))
+        self.assertEqual(restarted.release_status(merged).stage, "released")
+        self.assertFalse(self.book.blocked())
+        self.assertEqual([a[3] for a in self.runner.args() if a[3:4] in (["tag"], ["push"])], ["tag", "push"])
+        self.assertEqual(sum(a[:3] == ["gh", "pr", "merge"] for a in self.runner.args()), 1)
+        self.assertEqual(len(self.launches()), 1)
+
+    def test_missing_tag_allows_bounded_pushes_then_only_observation(self):
+        self.runner.on([*self.git, "rev-parse", "--verify", "--quiet"], (0, TAG_OBJECT, ""))
+        self.runner.on([*self.git, "push"], (128, "", "connection reset"))
+        for _ in range(dev_delivery.MAX_TAG_PUSHES + 1):
+            waiting = self.loop.approve(self.task)
+            self.assertEqual((waiting.stage, waiting.tag, self.launches()), ("applying", "", []))
+            self.clock.sleep(60)
+        self.assertIn("직접 확인", self.loop.speech(waiting))
+        self.runner.on([*self.git, "ls-remote"], remote(TAG))
+        self.assertEqual(self.loop.approve(waiting).stage, "merged")
+        pushes = [a[-1] for a in self.runner.args() if a[3:4] == ["push"]]
+        self.assertEqual(pushes, [f"{TAG_OBJECT}:refs/tags/{TAG}"] * dev_delivery.MAX_TAG_PUSHES)
+
+    def test_failed_lookup_is_not_absence_and_conflicting_push_is_not_retried(self):
+        lookup = [*self.git, "ls-remote"]
+        self.runner.on(lookup, (124, "", "timeout"))
+        waiting = self.loop.approve(self.task)
+        self.assertEqual((waiting.stage, self.book.records()), ("applying", {}))
+        self.assertFalse(any(a[3:4] in (["tag"], ["push"]) for a in self.runner.args()))
+
+        def conflict(argv):
+            self.runner.on(lookup, remote(TAG, LATER))
+            return 1, "", "rejected"
+
+        self.runner.on(lookup, (0, "", ""))
+        self.runner.on([*self.git, "push"], conflict)
+        failed = self.loop.approve(waiting)
+        self.assertEqual((failed.stage, self.loop.active(), self.launches()), ("failed", [], []))
+        self.assertIn("다른 커밋", failed.error)
+
     def test_release_run_has_to_match_remote_commit_and_a_public_app_with_assets(self):
         task = self.loop.approve(self.task)
         self.runner.on(["gh", "run", "list"], (0, json.dumps([released(TAG, LATER)]), ""))

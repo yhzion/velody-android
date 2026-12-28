@@ -65,7 +65,7 @@ export class Cards {
     if (m.form.buttons?.length) {
       card.el.append(el('div', m.form.rows ? 'k-rows' : 'k-buttons', m.form.buttons.map((b) => { // `rows`: a list, each line of it goes on to its own
         const label = b.do === 'situation' ? (b.value ? 'Yes' : 'No') : Object.hasOwn(ACTIONS, b.do) ? ACTIONS[b.do] : b.label;
-        const button = Object.assign(el('button', '', m.form.rows ? el('span', '', label) : label), { type: 'button' });
+        const button = Object.assign(el('button', '', m.form.rows ? el('span', '', b.label) : label), { type: 'button' });
         button.addEventListener('click', () => this.answer(card, b));
         return button;
       })));

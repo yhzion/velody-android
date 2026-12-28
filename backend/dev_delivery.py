@@ -22,10 +22,15 @@ if TYPE_CHECKING:
 
 SHA = re.compile(r"[0-9a-f]{40}")
 TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
+MAX_TAG_PUSHES = 3
 
 
 class Held(Exception):
     """No action can safely be taken with the evidence available."""
+
+
+class PublicationPending(Held):
+    """Remote evidence is still missing, not contradictory."""
 
 
 class Publications:
@@ -123,10 +128,11 @@ class Delivery:
     def _git(self, *argv: str, at: Path | None = None) -> str:
         code, out, err = self._run("git", "-C", str(at or self.loop.checkout), *argv)
         if code:
-            raise Held((err or out or f"git {argv[0]}: exit {code}").strip()[:240])
+            failure = PublicationPending if argv[0] in ("fetch", "ls-remote") else Held
+            raise failure((err or out or f"git {argv[0]}: exit {code}").strip()[:240])
         return out.rstrip("\n")
 
-    def _remote(self, tag: str) -> str:
+    def _remote(self, tag: str, expected: str = "") -> str:
         """A missing ref is not a failed lookup. Peel annotated tags, too."""
         ref = f"refs/tags/{tag}"
         rows = self._git("ls-remote", "--tags", "origin", ref, ref + "^{}")
@@ -140,9 +146,15 @@ class Delivery:
             found[name] = sha
         if ref not in found:
             raise Held(f"missing remote ref {tag}")
-        return found.get(ref + "^{}", found[ref])
+        commit = found.get(ref + "^{}", found[ref])
+        if expected and commit != expected:
+            raise Held(f"원격 태그 {tag}가 다른 커밋을 가리켜요.")
+        return commit
 
-    def _publish(self, tag: str, sha: str) -> None:
+    def _publish(self, task: DevTask, tag: str) -> None:
+        if task.tag_pushes >= MAX_TAG_PUSHES:
+            raise PublicationPending(f"{tag} 자동 푸시를 멈췄어요. 직접 확인해 주세요.")
+        sha = task.merged_sha
         ref = f"refs/tags/{tag}"
         code, out, err = self._run("git", "-C", str(self.loop.checkout), "rev-parse", "--verify", "--quiet", ref)
         if code == 1:
@@ -154,9 +166,11 @@ class Delivery:
         if not SHA.fullmatch(obj) or self._git("rev-parse", "--verify", obj + "^{commit}") != sha:
             raise Held(f"로컬 태그 {tag}가 다른 커밋을 가리켜요.")
         # Push this exact object, not a local ref somebody can change between checking and pushing.
+        task.tag_pushes += 1
+        self.loop._save(task, news=False)  # a restart during push must not reset the budget
         code, out, err = self._run("git", "-C", str(self.loop.checkout), "push", "origin", f"{obj}:{ref}")
-        if self._remote(tag) != sha:  # a lost reply to an accepted push is no failure
-            raise Held(f"태그 {tag}를 푸시하지 못했어요: {(err or out or str(code))[:200]}")
+        if not self._remote(tag, sha):  # a lost reply to an accepted push is no failure
+            raise PublicationPending(f"태그 {tag}를 푸시하지 못했어요: {(err or out or str(code))[:200]}")
 
     def publish(self, task: DevTask) -> None:
         sha = task.merged_sha
@@ -169,15 +183,13 @@ class Delivery:
         if len(names) != 1 or not TAG.fullmatch("v" + names[0]):
             raise Held("gradle.properties에서 VELODY_VERSION_NAME을 확인하지 못했어요.")
         tag = "v" + names[0]
-        remote = self._remote(tag)
-        if remote and remote != sha:
-            raise Held(f"원격 태그 {tag}가 다른 커밋을 가리켜요.")
+        remote = self._remote(tag, sha)
         previous = self.publications.records().get(tag)
         item = self.publications.reserve(tag, sha, task.id, pin=task.pin_latest, trial=task.trial == "pending")
         if not remote:
             if item["stage"] != "reserved":
                 raise Held(f"이미 발행한 태그 {tag}가 사라졌어요.")
-            self._publish(tag, sha)
+            self._publish(task, tag)
         if item["stage"] == "reserved":
             self.publications.mark(tag, sha, "published")
         if remote and (not previous or item["task"] != task.id or item["stage"] in ("released", "build-failed")):

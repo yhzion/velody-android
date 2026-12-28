@@ -12,7 +12,7 @@ In 1.1, the screen has no cards or fixed layouts. The language model writes a ne
 
 | Document | What's inside |
 |---|---|
-| [Cuestream specification](docs/cuestream.md) | The standard for streaming screens, with the full text in English, a Korean summary, real-world examples, and measurements |
+| [Cuestream specification](docs/cuestream.md) | The standard for streaming screens, with an overview, real-world examples, and measurements |
 | [Contracts between components](docs/cuestream-contract.md) | Messages exchanged by the app, gateway, and stage server |
 | [Connecting email and calendars](docs/connectors.md) | How to connect and disconnect your work Microsoft 365 and Google accounts, what your administrator approves, and what Velody reads and changes |
 | [Adding a work calendar URL](docs/company-calendar.md) | How to get read-only access to just your calendar using a URL published by Outlook when you can't connect your account |
@@ -26,7 +26,7 @@ In 1.1, the screen has no cards or fixed layouts. The language model writes a ne
 | "저녁에 나가는데 뭐 입을까?" | Checks the forecast, suggests what to wear, and shows you an illustration of the outfit |
 | "해파리는 왜 빛나?" | Looks up the answer, explains it in one sentence, and illustrates how it works |
 | "배경화면을 지도로 띄우고 내 위치를 보여 줘" | Fills the screen with a real map centered on your current location |
-| "서울역까지 안내해 줘", "가까운 주유소로 길 안내해", "걸어서 안내해 줘" | Fills the screen with a 3D nighttime map that shows buildings and follows you as you move. Velody shows the next turn and your arrival time, calls out each turn, and reroutes if you go off course. It automatically detects whether you're driving or walking. If you mount the phone with the rear camera facing the road, it shows nearby cars and people in 3D. [Say "안내 그만" or tap "안내 종료" on the screen to stop navigation](docs/navigation.md) |
+| "서울역까지 안내해 줘", "가까운 주유소로 길 안내해", "걸어서 안내해 줘" | Fills the screen with a 3D nighttime map that shows buildings and follows you as you move. Velody shows the next turn and your arrival time, calls out each turn, and reroutes if you go off course. It automatically detects whether you're driving or walking. If you mount the phone with the rear camera facing the road, it shows nearby cars and people in 3D. [Say "안내 그만" or tap "End navigation" on the screen to stop navigation](docs/navigation.md) |
 | "뮤를 3D로 만들어서 보여 줘" | Finds and displays a publicly available 3D model. If it can't find one, Velody finds a photo, removes the background, and builds a 3D model on the workstation. You can rotate it with your finger |
 | While looking at a photo or cutout on the screen, say "이거 3D로 보여 줘" | Turns the object in the image into a 3D model. You see the cutout during the 30–70 seconds it takes to build the model. Velody won't make 3D models from photos of real people |
 | "유튜브에서 한옥 짓는 영상 틀어 줘" | Finds a video that allows embedded playback and plays it in the app |

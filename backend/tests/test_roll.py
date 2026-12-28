@@ -151,7 +151,7 @@ class RollTest(unittest.TestCase):
         with mock.patch.multiple(roll, run=run, restart=lambda service: done.append(f"restart {service}"), switched_on=lambda service: True,
                                  look_at=lambda target, dry, **_: Build(), wait_for_quiet=lambda hours, busy, then=lambda: True: not busy() and then(),
                                  busy=lambda: False, in_the_way=lambda new: ([], []), units=lambda root: UNITS, put_units=lambda *a: None,
-                                 casting=lambda: False, TICK_S=0, started=lambda service: 100, moves=lambda: [(50, "old")],
+                                 casting=lambda: False, healthy=lambda service: True, TICK_S=0, started=lambda service: 100, moves=lambda: [(50, "old")],
                                  what_holds=what_holds), self.assertRaisesRegex(RuntimeError, "in the way"):
             roll.roll("origin/main", 1, False)
         self.assertIn("require", done)
@@ -665,6 +665,46 @@ class WhatReallyRunsTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "velody-gateway is not running"):
             self.go()
         self.assertEqual((self.head(), self.done), (self.one, []))
+
+    def test_dirty_gateway_inputs_stop_a_stage_roll_before_even_staging_matching_work(self):
+        page = "backend/stage/web/stage.js"
+        self.commit({page: "2"})
+        (self.live / page).write_text("2")
+        (self.live / "backend/actions.py").write_text("mine")
+        with self.assertRaisesRegex(RuntimeError, "velody-gateway.*backend/actions.py"):
+            self.go()
+        self.assertEqual((self.head(), self.done, self.git(0, "diff", "--cached", "--name-only")), (self.one, [], ""))
+        self.assertEqual((self.live / "backend/actions.py").read_text(), "mine")
+
+    def test_an_unhealthy_gateway_at_the_end_of_the_wait_stops_a_stage_roll(self):
+        self.commit({"backend/stage/web/stage.js": "2"})
+
+        def just_before_move(hours, busy, now, sleep, then):
+            self.assertFalse(busy())
+            self.activating.add("velody-gateway")
+            return then()
+
+        with mock.patch.object(roll, "wait_for_quiet", just_before_move), self.assertRaisesRegex(RuntimeError, "velody-gateway is not healthy"):
+            self.go()
+        self.assertEqual((self.head(), self.done), (self.one, []))
+
+    def test_matching_gateway_inputs_do_not_prevent_repairing_the_stage(self):
+        new = self.commit({"backend/actions.py": "2"})
+        self.git(200, "pull", "-q")
+        self.since["velody-gateway"] = self.T0 + 300
+        self.git(400, "reset", "--keep", self.one)
+        (self.live / "backend/actions.py").write_text("2")
+        self.activating.add("velody-stage")
+        self.meanwhile = self.activating.discard
+        told = self.go()
+        self.assertEqual((told["ok"], self.head(), self.done), (True, new, ["velody-stage"]))
+        self.assertEqual(told["running"], dict.fromkeys(self.BOTH, new))
+
+    def test_a_gateway_that_fails_during_the_stage_restart_still_causes_rollback(self):
+        self.commit({"backend/stage/web/stage.js": "2"})
+        self.meanwhile = lambda service: self.activating.add("velody-gateway")
+        told = self.go()
+        self.assertEqual((told["ok"], told["problem"], self.head(), self.done), (False, "velody-gateway is not healthy", self.one, ["velody-stage"] * 2))
 
     def test_a_successful_restart_command_without_the_new_code_rolls_back(self):
         self.commit({"backend/actions.py": "2"})
