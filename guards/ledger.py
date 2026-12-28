@@ -37,6 +37,7 @@ import ast
 import re
 import sys
 import tomllib
+from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass
 from functools import cache
@@ -106,7 +107,7 @@ def history_errors(history: list[dict], entries: list[dict]) -> list[str]:
             errors.append(f"{key}: missing title, failure kind, check family or invariant")
     errors.extend(f"missing historical ID: {key}" for key in sorted(RUST_HISTORY - kinds.keys()))
     linked = set()
-    recipes: list[tuple[str, frozenset[str], frozenset[tuple[Path, str, str]]]] = []
+    recipes: list[tuple[str, frozenset[str], frozenset[tuple]]] = []
     for entry in entries:
         key = entry.get("id")
         if key is None:
@@ -121,13 +122,15 @@ def history_errors(history: list[dict], entries: list[dict]) -> list[str]:
                 errors.append(f"{entry['at']}: {key} must identify a Rust failure")
             if key in kinds and entry.get("kind") != kinds[key]:
                 errors.append(f"{entry['at']}: {key} kind must be {kinds[key]!r} as in rust-faults.toml")
-            items = rust_replants(entry)
-            errors.extend(f"{entry['at']}: {key} replant must name an existing file under backend/ outside tests/: {item['file']}" for item in items if not _backend_product_file(Path(item["file"])))
-            # Without comments and spaces, so that a remark does not make the same edit another one.
-            edits = frozenset((Path(item["file"]), " ".join(_tokens(item["old"])), " ".join(_tokens(item["new"]))) for item in items)
-            if edits:
-                guards = frozenset(rust_guards(entry))
-                places = {(file, old) for file, old, _ in edits}
+            moved = other_half(entry, ROOT)
+            for items, guards in ((rust_replants(entry), frozenset(rust_guards(entry))), (moved["replant"], frozenset(moved["guards"]))):
+                errors.extend(
+                    f"{entry['at']}: {key} replant must name an existing file under backend/ outside tests/: {item['file']}" for item in items if not _backend_product_file(Path(item["file"]))
+                )
+                edits = _edits(items)
+                if not edits:
+                    continue
+                places = {edit[:3] for edit in edits}
                 for other, other_guards, other_edits in recipes:
                     if key == other:
                         continue  # already reported as a duplicate ID
@@ -136,7 +139,7 @@ def history_errors(history: list[dict], entries: list[dict]) -> list[str]:
                     elif guards & other_guards and (edits < other_edits or other_edits < edits):
                         larger, smaller = (key, other) if edits > other_edits else (other, key)
                         errors.append(f"{larger} contains the complete replant of {smaller} with the same guard")
-                    elif guards & other_guards and places == {(file, old) for file, old, _ in other_edits}:
+                    elif guards & other_guards and places == {edit[:3] for edit in other_edits}:
                         errors.append(f"{key} and {other} change the same place under the same guard")
                 recipes.append((key, guards, edits))
         elif is_rust(entry) and not re.fullmatch(r"rust-later-[a-z0-9-]+", key):
@@ -278,7 +281,15 @@ _BLOCK_COMMENT = re.compile(r"/\*|\*/")
 
 
 def _tokens(text: str) -> list[str]:
-    found, i = [], 0
+    return [word for _, word in _spans(text)]
+
+
+def _spans(text: str, rust: bool = True) -> list[tuple[int, str]]:
+    """The words of a source and where they begin, without spaces; those of Rust also without comments."""
+    if not rust:
+        return [(match.start(), match[0]) for match in re.finditer(r"\w+|[^\w\s]", text)]
+    found: list[tuple[int, str]] = []
+    i = 0
     while match := _TOKEN.search(text, i):
         word, i = match[0], match.end()
         if word == "/*":
@@ -296,10 +307,39 @@ def _tokens(text: str) -> list[str]:
             if end < 0:
                 break
             i = end + len(close)
-            found.append(text[match.start() : i])
+            found.append((match.start(), text[match.start() : i]))
         else:
-            found.append(word)
+            found.append((match.start(), word))
     return found
+
+
+def _edits(items: list[dict]) -> frozenset[tuple]:
+    """What the replants change, as (file, place, words out, words in): however much of what stays the same is quoted around it."""
+    files: dict[str, tuple[str, list[int], list[str]]] = {}
+    edits = set()
+    for item in items:
+        file = item["file"]
+        rust = file.endswith(".rs")
+        gone, come = ([word for _, word in _spans(item[side], rust)] for side in ("old", "new"))
+        if file not in files:
+            path = ROOT / file
+            text = path.read_text(encoding="utf-8") if path.is_file() else ""
+            spans = _spans(text, rust)
+            files[file] = text, [at for at, _ in spans], [word for _, word in spans]
+        text, starts, words = files[file]
+        if text.count(item["old"]) != 1:  # `stale` tells of it
+            edits.add((file, -1, tuple(gone), tuple(come)))
+            continue
+        at = text.index(item["old"])
+        first, last = bisect_left(starts, at), bisect_left(starts, at + len(item["old"]))
+        after = words[:first] + come + words[last:]
+        while first < min(len(words), len(after)) and words[first] == after[first]:
+            first += 1
+        same = 0
+        while same < min(len(words), len(after)) - first and words[-1 - same] == after[-1 - same]:
+            same += 1
+        edits.add((file, first, tuple(words[first : len(words) - same]), tuple(after[first : len(after) - same])))
+    return frozenset(edits)
 
 
 @dataclass(frozen=True)
@@ -443,6 +483,19 @@ def _rust_guard_errors(one: dict, guards: list[str]) -> list[str]:
     return errors
 
 
+def stale(entries: list[dict]) -> list[str]:
+    """Replants whose old text no longer stands exactly once in its file: seen here at once, and not after the long proof."""
+    texts: dict[str, str] = {}
+    errors = []
+    for one in entries:
+        for item in [*other_half(one, ROOT)["replant"], *rust_replants(one)] if one.get("replant") or one.get("rust") else []:
+            path = ROOT / item["file"]
+            text = texts.setdefault(item["file"], path.read_text(encoding="utf-8") if path.is_file() else "")
+            if (times := text.count(item["old"])) != 1:
+                errors.append(f"{one['at']}: the old text of its replant stands {times} times in {item['file']}, not once: {item['old'].strip().splitlines()[0][:80]}")
+    return errors
+
+
 def wrong(entries: list[dict], changelog: str) -> list[str]:
     said = []
     lines = fixes(changelog)
@@ -561,7 +614,7 @@ def rust_proof_table(counts: dict[str, int], gaps: list[str]) -> str:
 if __name__ == "__main__":
     sys.path.insert(0, str(HERE))
     entries = incidents()
-    found = history_errors(rust_history(), entries)
+    found = history_errors(rust_history(), entries) + stale(entries)
     if "--table" in sys.argv:
         if not found:
             print(table(entries))

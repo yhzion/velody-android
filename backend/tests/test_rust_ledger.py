@@ -55,6 +55,34 @@ class RustLedgerTest(unittest.TestCase):
         two = self.entry(self.TWO, [self.COMPILER], [self.EXTRA, distinct])
         self.assertEqual(ledger.history_errors(self.history, [one, two]), [])
 
+    def test_a_replant_whose_place_has_changed_is_told_at_once(self):
+        one = {"at": "demo", **self.entry(self.ONE, [self.CARGO], [self.EDIT])}
+        for text, times in (("save(value, kind)?;", None), ("save(value)?;", 0), ("save(value, kind)?; save(value, kind)?;", 2)):
+            with self.subTest(text=text):
+                self.write_file(self.FILE, text)
+                said = ledger.stale([one])
+                self.assertEqual([times is not None], [f"stands {times} times" in line for line in said] or [False])
+
+    def test_quoting_more_of_the_neighbourhood_is_no_second_fault(self):
+        self.write_file(self.FILE, "open()?;\nsave(value, kind)?;\nclose()?;\n")
+        wider = {"file": self.FILE, "old": "save(value, kind)?;\nclose()?;", "new": "save(value, kind);\nclose()?;"}
+        entries = [self.entry(self.ONE, [self.CARGO], [self.EDIT]), self.entry(self.TWO, [self.SECOND_CARGO], [wider])]
+        self.assertEqual(ledger.history_errors(self.history, entries), [f"{self.TWO} and {self.ONE} have the same normalized replant"])
+        self.assertEqual(ledger.history_errors(self.history, [entries[0], self.entry(self.TWO, [self.SECOND_CARGO], [{**wider, "new": "save(value, kind)?;\nclose();"}])]), [])
+
+    def test_the_half_in_python_keeps_the_same_rules(self):
+        self.write_file("backend/rules.py", "def lint(schema):\n    return walk(schema)\n")
+        self.write_file("backend/tests/test_rules.py", "WANTED = 1\n")
+        edit = {"file": "backend/rules.py", "old": "return walk(schema)", "new": "return []"}
+
+        def moved(key: str, item: dict) -> dict:
+            return {"at": key, "id": key, "kind": self.kinds[key], "guards": ["test:test_rules.T.test_one"], "replant": item, "rust": {"unguarded": "the rule moved"}}
+
+        self.assertEqual(ledger.history_errors(self.history, [moved(self.ONE, edit)]), [])
+        self.assertEqual(ledger.history_errors(self.history, [moved(self.ONE, edit), moved(self.TWO, edit)]), [f"{self.TWO} and {self.ONE} have the same normalized replant"])
+        (said,) = ledger.history_errors(self.history, [moved(self.ONE, {"file": "backend/tests/test_rules.py", "old": "WANTED = 1", "new": "WANTED = 2"})])
+        self.assertIn("outside tests/", said)
+
     def test_a_remark_or_another_word_at_the_same_place_is_no_second_fault(self):
         one = self.entry(self.ONE, [self.CARGO], [self.EDIT])
         remark = {**self.EDIT, "new": "save(value, kind); // unchecked"}

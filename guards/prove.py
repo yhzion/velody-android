@@ -157,7 +157,8 @@ def wide(one: dict) -> tuple[dict, str, float]:
 RUST_TIMEOUT = int(os.environ.get("VELODY_RUST_TIMEOUT_S", "300"))
 RUST_TEST_TIMEOUT = int(os.environ.get("VELODY_RUST_TEST_TIMEOUT_S", "120"))
 RUST_WARM_TIMEOUT = int(os.environ.get("VELODY_RUST_WARM_TIMEOUT_S", "1500"))
-RUST_RUN_LIMIT = 40 * 60  # below the limit of its job in ci.yml: the verdict still has to be written
+RUST_RUN_LIMIT = 40 * 60  # below the limit of its job in ci.yml
+RUST_LAST_START = 32 * 60  # after this nothing more is put back, so that the report with what is missing is still written
 RUST_AT_ONCE = max(1, min(4, AT_ONCE))
 RUST_OUTPUT = 16 * 1024 * 1024
 
@@ -864,7 +865,7 @@ def of_rust(entries: list[dict], wide: bool, *, filtered: bool = False, report: 
             done: list[tuple[Replay, float]] = []
             for one in batch:
                 start = time.monotonic()
-                proof = worker.replay(one, wide)
+                proof = worker.replay(one, wide) if start - began < RUST_LAST_START else Replay(one.get("id") or one["at"], problem="not put back within the time limit")
                 if _source_id(where) != source:
                     raise RuntimeError(f"{proof.key}: proof changed its baseline inputs")
                 checks = ", ".join(f"{name}={check.state}" for name, check in proof.baseline.items())
@@ -1034,7 +1035,8 @@ def _rust_report(path: Path, mode: str) -> dict:
 
 def _moved_history() -> dict[str, dict]:
     """The historical Rust faults whose rule lives in Python now, by ID, with their Python guards and replant."""
-    halves = {one["id"]: ledger.other_half(one, ROOT) for one in ledger.incidents() if one.get("id") in ledger.RUST_HISTORY and ledger.is_rust(one)}
+    # One that names a Rust guard is proven in Rust or not at all.
+    halves = {one["id"]: ledger.other_half(one, ROOT) for one in ledger.incidents() if one.get("id") in ledger.RUST_HISTORY and ledger.is_rust(one) and not ledger.rust_guards(one)}
     return {key: half for key, half in halves.items() if half["guards"] and replants(half)}
 
 
@@ -1094,6 +1096,7 @@ def _asserts(where: Path, guard: str, one: dict) -> tuple[str, str]:
 def of_moved(report: Path) -> int:
     """Put the historical Rust faults back whose rule lives in Python now, each in a copy of its own."""
     began, halves = time.monotonic(), _moved_history()
+    revision, inputs = _rust_revision(), _rust_inputs()
 
     def one(key: str) -> tuple[str, dict]:
         half = halves[key]
@@ -1111,7 +1114,9 @@ def of_moved(report: Path) -> int:
     for key, row in rows.items():
         print(f"{'red' if row['caught'] else 'UNPROVEN':8} {key} {row['detail']}", flush=True)
     print(f"{sum(row['caught'] for row in rows.values())} of {len(rows)} Rust faults whose rule lives in Python were put back there and stopped, in {time.monotonic() - began:.0f} s")
-    report.write_text(json.dumps(dict(version=1, mode="python history", revision=_rust_revision(), inputs=_rust_inputs(), rows=rows), indent=2) + "\n", encoding="utf-8")
+    if (_rust_revision(), _rust_inputs()) != (revision, inputs):
+        raise RuntimeError("the tree changed while its faults were put back")
+    report.write_text(json.dumps(dict(version=1, mode="python history", revision=revision, inputs=inputs, rows=rows), indent=2) + "\n", encoding="utf-8")
     return int(not all(row["caught"] for row in rows.values()))
 
 

@@ -447,6 +447,22 @@ class ProveTest(unittest.TestCase):
             next((root / "target/clean").iterdir()).unlink()
             self.assertEqual(worker.clean_again(base, root, test, "m").state, "error")
 
+    def test_a_fault_with_a_rust_guard_is_never_proven_by_its_python_half(self):
+        half = dict(guards=["test:x.Y.z"], replant=dict(file="backend/velody_native.py", old="a", new="b"))
+        entries = [dict(id="faults-rest-01", at="demo", **half, rust=rust) for rust in (dict(unguarded="the rule moved"), dict(guards=["rustc:E0308"], replant=[]))]
+        with patch.object(ledger, "incidents", return_value=entries[:1]):
+            self.assertEqual(list(prove._moved_history()), ["faults-rest-01"])
+        with patch.object(ledger, "incidents", return_value=entries[1:]):
+            self.assertEqual(prove._moved_history(), {})
+
+    def test_what_the_time_did_not_allow_is_reported_as_missing(self):
+        entry = next(e for e in ledger.incidents() if e.get("id") == "faults-queue-80")
+        with tempfile.TemporaryDirectory() as folder, patch.object(prove, "RUST_LAST_START", -1), patch.object(prove, "copy"), patch.object(prove, "RustCopy"), patch("sys.stdout"):
+            with patch.object(prove, "_source_id", return_value="d" * 64), patch.object(prove, "_write_rust_report") as written:
+                self.assertEqual(prove.of_rust([entry], False, report=Path(folder) / "r.json"), 1)
+        ((proof, _),) = written.call_args.args[-1]
+        self.assertEqual((proof.caught, proof.detail), (False, "not put back within the time limit"))
+
     def test_only_an_assertion_of_the_named_test_proves_a_moved_rule(self):
         ran = "Ran 1 test in 0.001s\n\n"
         for code, out, state in (
