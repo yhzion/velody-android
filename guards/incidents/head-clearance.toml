@@ -1,0 +1,10 @@
+[[incident]]
+fixed = "Unreleased"
+says = "이미 배운 안무와 앞으로 배울 안무를 재생할 때 벨로디의 손이나 팔이 머리에 파묻혀 사라지는 현상을 줄였습니다."
+cause = "Learned human poses were drawn on the liquid character without checking whether its deformed head swallowed the arm."
+kind = "picture"
+guards = ["test:test_stage_dance.PageTest.test_she_dances"]
+[incident.replant]
+file = "backend/stage/web/body.js"
+old = '''      if (clear && stick == null) clear.arm(this, i, shoulder, elbow, wrist, palm, first, hand, part, dt);'''
+new = '''      if (clear && stick == null) clear.arms[i] = null;'''
