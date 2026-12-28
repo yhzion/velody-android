@@ -1,0 +1,22 @@
+[[incident]]
+fixed = "1.2.57"
+says = "보는 쪽에는 잠깐 마지막 화면이 남아 있다가 이어집니다"
+cause = "While the phone is folded, unfolded or turned, its window and what is captured differ for a moment, and that ended the cast for its viewers at once."
+kind = "order"
+guards = ["app:CastPolicyTest.holdOnlyDuringBriefDisplayChanges"]
+[incident.replant]
+file = "app/src/main/java/io/github/yhzion/velody/cast/Policy.kt"
+old = '''return now - start < HOLD_MS'''
+new = '''return false'''
+
+[[incident]]
+fixed = "1.2.57"
+says = "전에는 보는 쪽 화면이 깨진 채로 남을 수 있었습니다"
+cause = "Settings and pictures that the closed gate had refused counted as sent, so after a short closing the pictures went on without what a decoder needs to read them."
+kind = "silent"
+guards = ["app:CastPolicyTest.afterARefusedPictureTheyBeginAnewWithTheirSettings", "app:CastPolicyTest.aPictureWhoseSettingsWereRefusedDoesNotGoOutWithoutThem"]
+[incident.replant]
+file = "app/src/main/java/io/github/yhzion/velody/cast/Policy.kt"
+old = '''            begin = !send(Kind.VIDEO_CONFIG, atUs, settings())'''
+new = '''            send(Kind.VIDEO_CONFIG, atUs, settings())
+            begin = false'''
