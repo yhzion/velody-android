@@ -1,7 +1,8 @@
 # velody-store
 
 What the gateway and the stage keep in SQLite, as the Python keeps it. Until a whole service is replaced, Python and Rust open the
-same files, and each reads what the other has written. Here now: `support_store.rs`, `context_monitor.rs`, and `db.rs` for all.
+same files, and each reads what the other has written. Here now: `support_store.rs`, `context_monitor.rs`,
+`memory.rs` with `memory_views.rs` (what is distilled and the archive), and `db.rs` for all.
 
 ## How a store is written
 

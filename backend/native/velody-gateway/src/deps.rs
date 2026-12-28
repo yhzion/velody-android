@@ -1,14 +1,16 @@
 //! Python's `voice_gateway.Deps`: what the gateway asks of others. Each is `None` until the slice that fills it is
 //! there (`main` fills none), as Python lets all of them but the ear and the voice file be `None`. Haru's two
 //! (`haru_factory`, `reference_wav`) come with Haru; the wake and stop words are `velody_logic::phrases`; `clock` is
-//! `Core::clock`; `memory` is added when its store (B1) is there.
+//! `Core::clock`.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use futures_util::future::LocalBoxFuture;
 use serde_json::{Map, Value};
 use velody_logic::side_talk::Sing;
 use velody_serve::Stop;
+use velody_store::memory::Memory;
 
 use crate::gateway::Core;
 use crate::phone::{PhoneRef, Role};
@@ -43,6 +45,8 @@ pub type ToStage = Rc<dyn Fn(Value)>;
 
 #[derive(Default)]
 pub struct Deps {
+    /// Her memory of him and of their talks; `None` when it could not be opened: then she goes on without it.
+    pub memory: Option<Arc<Memory>>,
     /// `None` until `make_deps` (with the ear of O8).
     pub transcribe: Option<Transcribe>,
     pub overhear: Option<Overhear>,

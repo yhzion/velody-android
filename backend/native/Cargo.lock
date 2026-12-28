@@ -1879,6 +1879,7 @@ dependencies = [
  "velody-logic",
  "velody-out",
  "velody-serve",
+ "velody-store",
 ]
 
 [[package]]

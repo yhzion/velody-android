@@ -90,6 +90,7 @@ impl Coverage {
         let class = match store {
             "support_store" => "Store",
             "context_monitor" => "ContextMonitor",
+            "memory" => "Memory",
             _ => return Err(io::Error::other(format!("unknown store {store:?}"))),
         };
         for call in script.get("calls").and_then(Value::as_array).ok_or_else(|| io::Error::other("missing calls"))? {

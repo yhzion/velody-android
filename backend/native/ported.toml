@@ -221,7 +221,7 @@ functions = ["Stream.prompt", "Stream._emit", "Answer._charted", "Answer._main",
 [memory]
 from = "b37d3f1"
 file = "backend/memory.py"
-functions = ["_extract_terms", "is_secret", "_clean_term", "_detect_correction", "_parse_json_object", "_fit_lines", "period", "_day_and_time", "_talks", "Memory.hush", "Memory.record", "Memory.learn_correction", "Memory.detect_correction", "Memory.distill", "Memory.recent_transcript", "Memory.mark_suggestion", "Memory.keep_task"]
+functions = ["_extract_terms", "is_secret", "_clean_term", "_detect_correction", "_parse_json_object", "_fit_lines", "period", "_day_and_time", "_talks", "Memory.hush", "Memory.record", "Memory.learn_correction", "Memory.detect_correction", "Memory.distill", "Memory.recent_transcript", "Memory.mark_suggestion", "Memory.keep_task", "Memory.__init__", "Memory._connect", "Memory._init_db", "Memory.apply_corrections", "Memory.card_context", "Memory.agent_context", "Memory.pending_suggestions", "Memory.archive", "Memory.kept", "Memory.kept_file", "Memory.fresh", "Memory.look", "Memory.export", "Memory.forget"]
 
 [recall]
 from = "b37d3f1"

@@ -2,7 +2,7 @@
 //! what more than one slice reads or writes; what one slice alone uses is in its file and held here as a whole.
 //!
 //! `roles`, `music`, `weather` and `models` of the Python are modules without state of their own: their Rust is called
-//! as functions (`velody-out`). `memory` (B1), `diary` (O5) and `repairs` (B4) are added when those are there.
+//! as functions (`velody-out`). `diary` (O5) and `repairs` (B4) are added when those are there.
 //! `agent` is the job table in `Core::jobs`.
 
 use std::cell::RefCell;

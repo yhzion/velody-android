@@ -22,6 +22,8 @@ pub struct Config {
     /// What the bridge serves under `/media/`.
     pub media_dir: PathBuf,
     pub state_file: PathBuf,
+    /// `VELODY_MEMORY_DB`; the stage opens the same file.
+    pub memory_db: PathBuf,
     /// `VELODY_GATEWAY_TOKEN_FILE`
     pub token_file: PathBuf,
     /// Beside the token; his addresses are nobody else's business.
@@ -115,6 +117,7 @@ impl Config {
             backend: Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
             media_dir: share.join("music"),
             state_file: share.join("state.json"),
+            memory_db: filled("VELODY_MEMORY_DB")?.map_or_else(|| share.join("memory.db"), PathBuf::from),
             token_file: filled("VELODY_GATEWAY_TOKEN_FILE")?.map_or_else(|| home.join(".config/velody/gateway.token"), PathBuf::from),
             nets_file: home.join(".config/velody/trusted-nets"),
             trusted_nets: set("VELODY_TRUSTED_NETS")?,

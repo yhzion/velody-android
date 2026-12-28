@@ -7,7 +7,7 @@ use crate::py::re::{Flags, Re, ReError};
 use crate::py::{num, text};
 use regex::RegexSet;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Number, Value, json};
 use std::collections::HashMap;
 
 const BEFORE: &str = r"(?:^|[^\p{L}\p{N}_])";
@@ -42,14 +42,62 @@ impl Patterns {
     }
 }
 
-pub const ROLES: [&str; 3] = ["user", "assistant", "system"];
+/// Who a kept turn is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    User,
+    Assistant,
+    System,
+}
+
+impl Role {
+    #[must_use]
+    pub fn of(name: &str) -> Option<Self> {
+        [Self::User, Self::Assistant, Self::System].into_iter().find(|role| role.as_str() == name)
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+            Self::System => "system",
+        }
+    }
+}
+
+/// How far a suggestion has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SuggestionStatus {
+    New,
+    Offered,
+    Accepted,
+    Dismissed,
+}
+
+impl SuggestionStatus {
+    #[must_use]
+    pub fn of(name: &str) -> Option<Self> {
+        [Self::New, Self::Offered, Self::Accepted, Self::Dismissed].into_iter().find(|status| status.as_str() == name)
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Offered => "offered",
+            Self::Accepted => "accepted",
+            Self::Dismissed => "dismissed",
+        }
+    }
+}
+
 pub const FACT_KINDS: [&str; 6] = ["identity", "preference", "habit", "relationship", "project", "schedule"];
 const FACT_LABELS: [&str; 6] = ["보스 정보", "선호", "습관", "관계", "프로젝트", "일정"];
-pub const SUGGESTION_STATUSES: [&str; 4] = ["new", "offered", "accepted", "dismissed"];
 /// An answer so long after his words belongs to something else, in seconds.
 const ANSWERED_S: f64 = 180.0;
 /// Of the newest turns or tasks of a period so many are looked at.
-pub const ARCHIVE_ROWS: usize = 2000;
+pub const ARCHIVE_ROWS: i64 = 2000;
 /// They name the archive itself, and nothing in it.
 const ARCHIVE_WORDS: [&str; 10] = ["대화", "얘기", "이야기", "내용", "저장", "보관", "보관함", "팟캐스트", "맡긴", "일들"];
 /// Of each kind so many stand on the page of the archive.
@@ -271,21 +319,23 @@ pub fn day_and_time(at: f64) -> Result<String, DateError> {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Turn {
     pub id: i64,
-    pub ts: f64,
+    /// As the column holds it: the page is given a whole number where it is one.
+    pub ts: Number,
     pub role: String,
     pub text: String,
 }
 
 /// An exchange: id, time, his words, hers.
-pub type Talk = (i64, f64, String, String);
+pub type Talk = (i64, Number, String, String);
 
 /// Every exchange in `turns` (the newest first), the oldest first.
 pub fn talks(turns: &[Turn]) -> Vec<Talk> {
+    let seconds = |at: &Number| at.as_f64().unwrap_or(f64::NAN);
     let mut talks: Vec<Talk> = Vec::new();
     for row in turns.iter().rev() {
         if row.role == "user" {
-            talks.push((row.id, row.ts, row.text.clone(), String::new()));
-        } else if let Some(talk) = talks.last_mut().filter(|talk| row.ts - talk.1 < ANSWERED_S) {
+            talks.push((row.id, row.ts.clone(), row.text.clone(), String::new()));
+        } else if let Some(talk) = talks.last_mut().filter(|talk| seconds(&row.ts) - seconds(&talk.1) < ANSWERED_S) {
             let hers = format!("{} {}", talk.3, row.text);
             talk.3 = text::lstrip(&hers).to_owned();
         }
@@ -299,17 +349,10 @@ pub fn hush(hushed: f64, now: f64, seconds: f64) -> f64 {
     if until > hushed { until } else { hushed }
 }
 
-/// The role is none of `ROLES`.
-#[derive(Debug, PartialEq, Eq)]
-pub struct UnknownRole;
-
 /// What of `said` is kept as a turn of `role`; `None`: nothing.
-pub fn recorded<'a>(role: &str, said: &'a str, hushed: f64, now: f64) -> Result<Option<&'a str>, UnknownRole> {
-    if !ROLES.contains(&role) {
-        return Err(UnknownRole);
-    }
+pub fn recorded(role: Role, said: &str, hushed: f64, now: f64) -> Option<&str> {
     let said = text::strip(said);
-    Ok((!said.is_empty() && !(role == "assistant" && now < hushed)).then_some(said))
+    (!said.is_empty() && !(role == Role::Assistant && now < hushed)).then_some(said)
 }
 
 /// The wrong and the right word to be learned; `None` when there is nothing to learn.
@@ -608,7 +651,7 @@ pub fn archive(patterns: &Patterns, turns: &[Turn], tasks: &[Task], about: &str)
     let mut said = Vec::new();
     for talk in talks(turns) {
         if holds_any(&words, [&talk.2, &talk.3]) && patterns.may_be_told(&talk) {
-            said.push(json!({"at": day_and_time(talk.1)?, "boss": talk.2, "velody": talk.3}));
+            said.push(json!({"at": day_and_time(talk.1.as_f64().unwrap_or(f64::NAN))?, "boss": talk.2, "velody": talk.3}));
         }
     }
     let mut done = Vec::new();
@@ -660,8 +703,8 @@ mod tests {
         Fact { key: key.to_owned(), value: value.to_owned(), kind: kind.to_owned(), confidence: 0.875, evidence: String::new() }
     }
 
-    fn turn(id: i64, ts: f64, role: &str, said: &str) -> Turn {
-        Turn { id, ts, role: role.to_owned(), text: said.to_owned() }
+    fn turn(id: i64, ts: u32, role: &str, said: &str) -> Turn {
+        Turn { id, ts: ts.into(), role: role.to_owned(), text: said.to_owned() }
     }
 
     #[test]
@@ -688,7 +731,7 @@ mod tests {
     #[test]
     fn the_archive_holds_no_secret_and_only_what_is_asked_about() {
         let patterns = Patterns::load().expect("compile secret patterns");
-        let turns = [turn(3, 20.0, "user", "password: x"), turn(2, 11.0, "assistant", "Rust 좋아요"), turn(1, 10.0, "user", "언어 얘기")];
+        let turns = [turn(3, 20, "user", "password: x"), turn(2, 11, "assistant", "Rust 좋아요"), turn(1, 10, "user", "언어 얘기")];
         let task = |job: &str, order: &str| Task {
             job: job.to_owned(),
             at: 0.0,

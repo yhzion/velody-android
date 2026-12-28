@@ -1,7 +1,7 @@
 use crate::args::{Answer, Args, Asked, NotAsked, got};
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
-use velody_logic::memory::{self, Corrections, Patterns, Periods, Turn};
+use velody_logic::memory::{self, Corrections, Patterns, Periods, Role, SuggestionStatus, Turn};
 use velody_logic::py::date::{Date, DateTime};
 
 static SECRETS: LazyLock<Result<Patterns, String>> = LazyLock::new(Patterns::load);
@@ -32,10 +32,12 @@ fn method(name: &str, args: &Args) -> Asked {
             after.insert("_hushed".to_owned(), json!(memory::hush(hushed()?, now()?, args.number(1, "seconds")?)));
             Ok(Answer::After(Value::Null, Map::from_iter([("0".to_owned(), Value::Object(after))])))
         }
-        "record" => match memory::recorded(&text(1, "role")?, &maybe(2, "text")?, hushed()?, now()?) {
-            Err(_) => Ok(Answer::Raises("ValueError")),
-            Ok(None) => got(0),
-            Ok(Some(_)) => stored(),
+        "record" => match Role::of(&text(1, "role")?) {
+            None => Ok(Answer::Raises("ValueError")),
+            Some(role) => match memory::recorded(role, &maybe(2, "text")?, hushed()?, now()?) {
+                None => got(0),
+                Some(_) => stored(),
+            },
         },
         "learn_correction" => match memory::to_learn(&maybe(1, "wrong")?, &maybe(2, "right")?) {
             None => got(Value::Null),
@@ -54,7 +56,7 @@ fn method(name: &str, args: &Args) -> Asked {
             }
         }
         "mark_suggestion" => {
-            if memory::SUGGESTION_STATUSES.contains(&text(2, "status")?.as_str()) {
+            if SuggestionStatus::of(&text(2, "status")?).is_some() {
                 stored()
             } else {
                 Ok(Answer::Raises("ValueError"))

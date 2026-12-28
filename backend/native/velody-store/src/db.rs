@@ -60,6 +60,8 @@ pub enum Error {
     Number(NumError),
     Date(DateError),
     Pattern(ReError),
+    /// A rule of `velody-logic` whose patterns do not compile.
+    Rules(String),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -79,6 +81,7 @@ impl Error {
             Self::Number(error) => (if matches!(error, NumError::Overflow) { "OverflowError" } else { "ValueError" }, error.to_string()),
             Self::Date(error) => ("ValueError", error.to_string()),
             Self::Pattern(error) => ("error", error.to_string()),
+            Self::Rules(error) => ("ImportError", error.clone()),
         }
     }
 }

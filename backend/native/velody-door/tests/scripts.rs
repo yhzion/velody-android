@@ -88,7 +88,11 @@ fn guard_every_kept_script_is_answered_and_left_as_before() -> Result<(), Box<dy
                     assert_eq!(is.to_string(), was.to_string(), "{here}, call {call}: {}", kept["calls"][call]);
                 }
             }
-            let database = if kept["store"] == "support_store" { "velody/support.db" } else { "velody/context.db" };
+            let database = match kept["store"].as_str() {
+                Some("support_store") => "velody/support.db",
+                Some("memory") => "velody/memory.db",
+                _ => "velody/context.db",
+            };
             assert_eq!(tables(&folder.0.join(database))?.to_string(), kept["tables"].to_string(), "{here}");
         }
     }

@@ -10,8 +10,11 @@ use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use velody_logic::context_monitor::Session;
+use velody_logic::memory::{Role, SuggestionStatus};
+use velody_logic::py::text::repr_str;
 use velody_logic::support_store::Kind;
 use velody_store::context_monitor::ContextMonitor;
+use velody_store::memory::Memory;
 use velody_store::support_store::{Card, Search, Store};
 use velody_store::{Error, Result};
 
@@ -23,6 +26,7 @@ pub(crate) fn script(line: &Value) -> Answer {
         match text("store")? {
             "support_store" => each(calls, &folder.join("support.db"), |path| Store::new(path), support),
             "context_monitor" => each(calls, &folder.join("context.db"), |path| ContextMonitor::new(path), context),
+            "memory" => each(calls, &folder.join("memory.db"), |path| Memory::new(path), memory),
             other => Err(NotAsked(format!("unknown store: {other}"))),
         }
     };
@@ -303,5 +307,191 @@ fn context(monitor: &mut ContextMonitor, call: Context) -> Said {
         Context::Status => monitor.status().into(),
         Context::Doc { session_id, block_id } => monitor.doc(&session_id, &block_id).into(),
         Context::BriefLines { limit } => monitor.brief_lines(limit).into(),
+    }
+}
+
+fn voice() -> String {
+    "voice".to_owned()
+}
+
+fn transcript() -> i64 {
+    1200
+}
+
+fn distilled() -> i64 {
+    60
+}
+
+fn card() -> i64 {
+    900
+}
+
+fn agent() -> i64 {
+    3000
+}
+
+fn offered() -> i64 {
+    3
+}
+
+const fn yes() -> bool {
+    true
+}
+
+/// What the model of a script does when it is asked, and the turns that are recorded while it thinks.
+#[derive(Deserialize)]
+struct Model {
+    #[serde(default)]
+    says: Value,
+    fails: Option<String>,
+    #[serde(default)]
+    meanwhile: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "call", rename_all = "snake_case")]
+enum Remember {
+    Hush {
+        seconds: f64,
+        now: f64,
+    },
+    Record {
+        role: String,
+        text: String,
+        session: String,
+        #[serde(default = "voice")]
+        source: String,
+        now: f64,
+    },
+    LearnCorrection {
+        wrong: String,
+        right: String,
+        now: f64,
+    },
+    ApplyCorrections {
+        text: String,
+    },
+    DetectCorrection {
+        text: String,
+    },
+    RecentTranscript {
+        #[serde(default = "transcript")]
+        max_chars: i64,
+    },
+    Distill {
+        #[serde(default = "distilled")]
+        max_turns: i64,
+        now: f64,
+        model: Option<Model>,
+    },
+    CardContext {
+        #[serde(default = "card")]
+        max_chars: i64,
+        #[serde(default = "yes")]
+        topics: bool,
+    },
+    AgentContext {
+        #[serde(default = "agent")]
+        max_chars: i64,
+    },
+    PendingSuggestions {
+        #[serde(default = "offered")]
+        limit: i64,
+    },
+    MarkSuggestion {
+        suggestion_id: i64,
+        status: String,
+    },
+    KeepTask {
+        job_id: String,
+        order: String,
+        state: String,
+        at: f64,
+        #[serde(default)]
+        ended: f64,
+        #[serde(default)]
+        result: String,
+        #[serde(default)]
+        files: Vec<String>,
+    },
+    Archive {
+        since: f64,
+        until: f64,
+        #[serde(default)]
+        about: String,
+    },
+    Kept {
+        #[serde(default)]
+        words: String,
+    },
+    KeptFile {
+        job_id: String,
+        n: i64,
+    },
+    Fresh {
+        device: String,
+    },
+    Look {
+        device: String,
+        now: f64,
+    },
+    Export,
+    Forget {
+        key: String,
+    },
+}
+
+/// `distill`, with what the model was asked beside what it has come to.
+fn distill(memory: &Memory, max_turns: i64, now: f64, model: Option<Model>) -> Said {
+    let mut asked = Vec::new();
+    let done = match model {
+        None => memory.distill(max_turns, || now, None),
+        Some(model) => {
+            let mut ask = |messages: &[Value]| {
+                asked.push(json!(messages));
+                for said in &model.meanwhile {
+                    memory.record(Role::User, said, "meanwhile", "", now).map_err(|wrong| wrong.to_string())?;
+                }
+                model.fails.clone().map_or_else(|| Ok(model.says.clone()), Err)
+            };
+            memory.distill(max_turns, || now, Some(&mut ask))
+        }
+    };
+    done.map(|outcome| json!({"outcome": outcome, "asked": asked})).into()
+}
+
+fn memory(store: &mut Memory, call: Remember) -> Said {
+    use Remember as R;
+    match call {
+        R::Hush { seconds, now } => {
+            store.hush(seconds, now);
+            Said::Got(Ok(Value::Null))
+        }
+        R::Record { role, text, session, source, now } => match Role::of(&role) {
+            None => Said::Refused("ValueError", format!("invalid role: {}", repr_str(&role))),
+            Some(role) => store.record(role, &text, &session, &source, now).into(),
+        },
+        R::LearnCorrection { wrong, right, now } => store.learn_correction(&wrong, &right, now).into(),
+        R::ApplyCorrections { text } => store.apply_corrections(&text).into(),
+        R::DetectCorrection { text } => store.detect_correction(&text).into(),
+        R::RecentTranscript { max_chars } => store.recent_transcript(max_chars).into(),
+        R::Distill { max_turns, now, model } => distill(store, max_turns, now, model),
+        R::CardContext { max_chars, topics } => store.card_context(max_chars, topics).into(),
+        R::AgentContext { max_chars } => store.agent_context(max_chars).into(),
+        R::PendingSuggestions { limit } => store.pending_suggestions(limit).into(),
+        R::MarkSuggestion { suggestion_id, status } => match SuggestionStatus::of(&status) {
+            None => Said::Refused("ValueError", format!("invalid suggestion status: {}", repr_str(&status))),
+            Some(status) => store.mark_suggestion(suggestion_id, status).into(),
+        },
+        R::KeepTask { job_id, order, state, at, ended, result, files } => {
+            store.keep_task(&job_id, &order, &state, at, ended, &result, &files).into()
+        }
+        R::Archive { since, until, about } => store.archive(since, until, &about).into(),
+        R::Kept { words } => store.kept(&words).into(),
+        R::KeptFile { job_id, n } => store.kept_file(&job_id, n).into(),
+        R::Fresh { device } => store.fresh(&device).into(),
+        R::Look { device, now } => store.look(&device, now).into(),
+        R::Export => store.export().into(),
+        R::Forget { key } => store.forget(&key).into(),
     }
 }
