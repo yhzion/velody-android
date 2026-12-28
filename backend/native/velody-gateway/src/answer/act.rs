@@ -94,8 +94,12 @@ fn read_question(core: &Core, raw: &Value, ready: Option<&Ready>) -> Result<Opti
     Ok(Some(question))
 }
 
-fn ask_later(answer: &AnswerRef, step: &TurnRef, question: Question) {
-    let question: QuestionRef = Rc::new(RefCell::new(question));
+/// A question from here on is one object, for whoever holds it: an offer knows it again by `is`.
+fn shared(question: Question) -> QuestionRef {
+    Rc::new(RefCell::new(question))
+}
+
+fn ask_later(answer: &AnswerRef, step: &TurnRef, question: QuestionRef) {
     answer.borrow_mut().questions.push((Rc::clone(step), question));
 }
 
@@ -403,7 +407,7 @@ async fn complete(answer: &AnswerRef, step: &TurnRef) -> Result<(), Stop> {
         dev::live_offers(&session);
         let session = session.borrow();
         let context = session.context.borrow();
-        context.offers.action.as_ref().is_none_or(|offer| offer.tracks.is_empty())
+        context.offers.action.as_ref().is_none_or(|offer| offer.borrow().tracks.is_empty())
     } || once_more && dev::once_more(&actions, &session, step).is_empty();
     if search {
         // it chose among songs that nobody has looked for yet, or nothing is known to have played
@@ -504,13 +508,14 @@ pub async fn act(answer: &AnswerRef, step: &TurnRef) -> Result<(), Stop> {
             }
             // what he says yes to is the order, to the letter
             let remake = ready.remake.as_ref().ok_or_else(|| Stop::Failed("an order that cannot be asked about".into()))?;
-            (Checked::Ask(remake(&ready.told)), Some(asked))
+            (Checked::Ask(shared(remake(&ready.told))), Some(asked))
         }
         both => both,
     };
     match checked {
-        Checked::Ask(mut question) => {
+        Checked::Ask(question) => {
             {
+                let mut question = question.borrow_mut();
                 let step = step.borrow();
                 question.say = patterns.first_sentence(&step.rule.say);
                 if !question.kind.is_empty()
@@ -525,15 +530,14 @@ pub async fn act(answer: &AnswerRef, step: &TurnRef) -> Result<(), Stop> {
         }
         Checked::Ready(mut ready) => {
             let proposed = asked.is_none();
-            if let Some(mut question) = asked.or_else(|| ready.propose.take()) {
+            if let Some(question) = asked.map(shared).or_else(|| ready.propose.take()) {
                 speak_words(&core, step)?;
                 let voice = voice_of(step)?;
                 if proposed && !voice.last.borrow().ends_with('?') || voice.said.get() == 0 {
-                    voice.add(&question.text);
+                    voice.add(&question.borrow().text);
                 }
-                let last = voice.last.borrow();
-                question.heard = if last.ends_with('?') { last.clone() } else { String::new() };
-                drop(last);
+                let last = voice.last.borrow().clone();
+                question.borrow_mut().heard = if last.ends_with('?') { last } else { String::new() };
                 ask_later(answer, step, question);
             } else if ready.after_words {
                 say_first(&core, &session, step, &ready)?;
@@ -631,31 +635,31 @@ async fn words(answer: &AnswerRef, step: &TurnRef) -> Result<(), Stop> {
     speak_words(&core, step)?;
     let voice = voice_of(step)?;
     let question = read_question(&core, &step.borrow().rule.question, None)?;
-    let (say, promised) = {
-        let step = step.borrow();
-        (step.rule.say.clone(), step.rule.promised)
-    };
     if let Some(mut question) = question {
         sentence_over().await?; // from here on it waits for him
         let last = voice.last.borrow().clone();
         question.heard = if last.ends_with('?') { last } else { String::new() };
         let (actions, session, _) = parts(answer);
-        if let Some(own) = check::own_question(&actions, &session, step, &question, &last_two(&core, &say)).await? {
-            question = own;
-        }
-        let ordered = !question.kind.is_empty(); // an order is put to him in its own words anyway
-        let text = (voice.said.get() == 0 && !ordered).then(|| question.text.clone());
+        let about = last_two(&core, &step.borrow().rule.say);
+        let own = check::own_question(&actions, &session, step, &question, &about).await?;
+        let question = own.unwrap_or_else(|| shared(question));
+        // an order is put to him in its own words anyway
+        let text = {
+            let question = question.borrow();
+            (voice.said.get() == 0 && question.kind.is_empty()).then(|| question.text.clone())
+        };
         ask_later(answer, step, question);
         if let Some(text) = text {
             voice.add(&text);
         }
     } else {
         let last = voice.last.borrow().clone();
+        let say = step.borrow().rule.say.clone();
         if let Some(own) = asked_aloud(answer, step, &last, &say).await? {
             ask_later(answer, step, own);
         } else if voice.said.get() == 0 {
-            let why = if promised {
-                let say: String = text::strip(&say).chars().take(120).collect();
+            let why = if step.borrow().rule.promised {
+                let say: String = text::strip(&step.borrow().rule.say).chars().take(120).collect();
                 format!("\"{say}\"라고 했지만 action이 없어서 한 일도 할 일도 없다. 했다거나 하겠다고 하지 말고 답한다")
             } else {
                 "할 말을 쓰지 않았다. 지금 답한다".to_owned()
@@ -671,7 +675,7 @@ async fn words(answer: &AnswerRef, step: &TurnRef) -> Result<(), Stop> {
 ///
 /// # Errors
 /// What looking at what waits raises.
-pub async fn asked_aloud(answer: &AnswerRef, step: &TurnRef, sentence: &str, say: &str) -> Result<Option<Question>, Stop> {
+pub async fn asked_aloud(answer: &AnswerRef, step: &TurnRef, sentence: &str, say: &str) -> Result<Option<QuestionRef>, Stop> {
     if !claims::asks_leave(sentence) {
         return Ok(None);
     }
@@ -949,8 +953,9 @@ pub async fn finish(answer: &AnswerRef) -> Result<(), Unanswered> {
     for step in &steps {
         voice_of(step)?.done().await?;
     }
-    if !answer.borrow().questions.is_empty() {
-        asking::put(&actions, &session, mind::take_questions(answer)).await?;
+    let questions = std::mem::take(&mut answer.borrow_mut().questions);
+    if !questions.is_empty() {
+        asking::put(&actions, &session, questions).await?;
     }
     Ok(())
 }

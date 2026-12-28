@@ -19,7 +19,7 @@ use crate::actions::{ActionsRef, InLine, Settle, dev, jobs, phones};
 use crate::answer::mind;
 use crate::answer::voice::Voice;
 use crate::answer::{Deed, Question, QuestionRef, Refused, Starting, TurnRef};
-use crate::device::{Offer, Reply, Track};
+use crate::device::{Offer, OfferRef, Reply, Track};
 use crate::gateway::Core;
 use crate::passed::{About, Errand, JobHow, JobRef, Quiet, VoiceHow};
 use crate::phone::{Answer, Button, PhoneRef, Role, Words};
@@ -68,12 +68,11 @@ fn newest(actions: &ActionsRef, phone: &PhoneRef) -> PhoneRef {
 ///
 /// # Errors
 /// What asking raises.
-pub async fn put(actions: &ActionsRef, phone: &PhoneRef, questions: Vec<(TurnRef, Question)>) -> Result<(), Stop> {
+pub async fn put(actions: &ActionsRef, phone: &PhoneRef, questions: Vec<(TurnRef, QuestionRef)>) -> Result<(), Stop> {
     let first = questions.first().is_some_and(|(turn, _)| !turn.borrow().rule.reply_to.is_empty());
     let jobs = questions
         .into_iter()
         .map(|(turn, question)| {
-            let question = Rc::new(RefCell::new(question));
             turn.borrow().utterance.borrow_mut().asked.push(Rc::clone(&question));
             let (actions, asked) = (Rc::clone(actions), Rc::clone(&question));
             let settle: Settle =
@@ -210,8 +209,8 @@ async fn back(actions: &ActionsRef, session: &PhoneRef, limit: f64) -> Result<Op
     Ok(waited.ok().and_then(Result::ok).cloned())
 }
 
-/// Keeps what waits for his yes, so that he may also give it in words; when it was made.
-fn offer_for(actions: &ActionsRef, phone: &PhoneRef, turn: Option<&TurnRef>, asked: &QuestionRef) -> Option<f64> {
+/// Keeps what waits for his yes, so that he may also give it in words.
+fn offer_for(actions: &ActionsRef, phone: &PhoneRef, turn: Option<&TurnRef>, asked: &QuestionRef) -> Option<OfferRef> {
     let offered = {
         let question = asked.borrow();
         if question.waits != "action" || question.does.is_none() && !question.button {
@@ -237,7 +236,7 @@ fn offer_for(actions: &ActionsRef, phone: &PhoneRef, turn: Option<&TurnRef>, ask
         }
     };
     let tracks = offered.tracks.clone();
-    offer(actions, phone, "action", offered);
+    let offered = offer(actions, phone, "action", offered);
     if !tracks.is_empty() {
         let tracks: Vec<Value> = tracks.into_iter().map(Value::Object).collect();
         let payload =
@@ -245,34 +244,27 @@ fn offer_for(actions: &ActionsRef, phone: &PhoneRef, turn: Option<&TurnRef>, ask
         let (at_work, phone) = (Rc::clone(actions), Rc::clone(phone));
         background(actions).spawn("offer shown", move |_| async move { phones::send(&at_work, &phone, payload, HANDED_S).await });
     }
-    phone.borrow().context.borrow().offers.action.as_ref().map(|offer| offer.at)
+    Some(offered)
 }
 
-/// Keeps `offer` as what he may agree to of its kind ("action", "update" or "dev"), from now on.
-pub fn offer(actions: &ActionsRef, phone: &PhoneRef, kind: &str, mut offer: Offer) {
+/// Keeps `offer` as what he may agree to of its kind ("action", "update" or "dev"), from now on; returns it.
+pub fn offer(actions: &ActionsRef, phone: &PhoneRef, kind: &str, mut offer: Offer) -> OfferRef {
     offer.at = core_of(actions).clock.wall();
+    let offer = Rc::new(RefCell::new(offer));
     let phone = phone.borrow();
     let mut context = phone.context.borrow_mut();
-    match kind {
-        "update" => context.offers.update = Some(offer),
-        "dev" => context.offers.dev = Some(offer),
-        _ => context.offers.action = Some(offer),
-    }
+    let place = match kind {
+        "update" => &mut context.offers.update,
+        "dev" => &mut context.offers.dev,
+        _ => &mut context.offers.action,
+    };
+    *place = Some(Rc::clone(&offer));
+    offer
 }
 
-/// Whether the offer of an action that was made at `at` is still the one that waits.
-fn still_offered(phone: &PhoneRef, at: f64) -> bool {
-    phone.borrow().context.borrow().offers.action.as_ref().is_some_and(|offer| offer.at.total_cmp(&at).is_eq())
-}
-
-/// Moves the time of the offer of `ours`, which is the one that waits or is gone.
-fn restamp(phone: &PhoneRef, ours: &Cell<f64>, at: f64) {
-    let phone = phone.borrow();
-    let mut context = phone.context.borrow_mut();
-    if let Some(offer) = context.offers.action.as_mut().filter(|offer| offer.at.total_cmp(&ours.get()).is_eq()) {
-        offer.at = at;
-    }
-    ours.set(at);
+/// Whether `offer` of an action is still the one that waits.
+fn still_offered(phone: &PhoneRef, offer: &OfferRef) -> bool {
+    phone.borrow().context.borrow().offers.action.as_ref().is_some_and(|one| Rc::ptr_eq(one, offer))
 }
 
 fn drop_offer(phone: &PhoneRef) {
@@ -280,11 +272,11 @@ fn drop_offer(phone: &PhoneRef) {
 }
 
 /// Whether there is still something to settle: he may have decided in words, or on another line.
-fn undecided(phone: &PhoneRef, question: &QuestionRef, offer: Option<&Cell<f64>>) -> bool {
+fn undecided(phone: &PhoneRef, question: &QuestionRef, offer: Option<&OfferRef>) -> bool {
     dev::live_offers(phone);
     let waits = question.borrow().waits.clone();
     if waits == "action" {
-        return offer.is_none_or(|at| still_offered(phone, at.get()));
+        return offer.is_none_or(|offer| still_offered(phone, offer));
     }
     let phone = phone.borrow();
     let context = phone.context.borrow();
@@ -293,7 +285,7 @@ fn undecided(phone: &PhoneRef, question: &QuestionRef, offer: Option<&Cell<f64>>
         "dev" => context.offers.dev.as_ref(),
         _ => None,
     };
-    offer.and_then(|offer| offer.again.as_ref()).is_some_and(|again| Rc::ptr_eq(again, question))
+    offer.is_some_and(|offer| offer.borrow().again.as_ref().is_some_and(|again| Rc::ptr_eq(again, question)))
 }
 
 /// Whether "승인" said aloud presses its first button.
@@ -360,7 +352,7 @@ async fn put_one(
         let Some(now) = take_the_floor(actions, &phone, &question).await? else { return Ok(false) };
         phone = now;
     }
-    let offer = offer_for(actions, &phone, turn.as_ref(), &question).map(|at| Rc::new(Cell::new(at)));
+    let offer = offer_for(actions, &phone, turn.as_ref(), &question);
     {
         let mut question = question.borrow_mut();
         if question.until == 0.0 {
@@ -369,7 +361,7 @@ async fn put_one(
     }
     loop {
         let left = question.borrow().until - core.clock.mono();
-        if left <= 0.0 || !undecided(&phone, &question, offer.as_deref()) {
+        if left <= 0.0 || !undecided(&phone, &question, offer.as_ref()) {
             break;
         }
         let kept = let_go(actions, &phone);
@@ -380,7 +372,7 @@ async fn put_one(
             // nothing can be asked before her voice has opened the conversation
             voice.begin().await?;
             if phone.borrow().mode.as_str() == "idle" {
-                voice.done().await?;
+                voice_now(&question)?.done().await?;
                 phone = phones::phone(actions, &phone);
             }
         }
@@ -442,12 +434,12 @@ async fn put_one(
             };
             question.borrow_mut().until += waited;
             if let Some(offer) = &offer {
-                restamp(&phone, offer, offer.get() + waited);
+                offer.borrow_mut().at += waited;
             }
             continue;
         }
         let Some(reply) = reply else {
-            if offer.is_some() && undecided(&phone, &question, offer.as_deref()) {
+            if offer.is_some() && undecided(&phone, &question, offer.as_ref()) {
                 drop_offer(&phone);
             }
             let until = question.borrow().until;
@@ -511,7 +503,7 @@ async fn put_one(
         stop(reading.as_ref());
         phone.borrow_mut().early_held = false; // as with any request: from here on the answer decides when the conversation resumes
         haru::hold_haru(&phone).await?;
-        if settled(actions, &phone, &question, offer.as_deref(), reply).await? {
+        if settled(actions, &phone, &question, offer.as_ref(), reply).await? {
             break;
         }
     }
@@ -576,6 +568,11 @@ impl Asking {
     }
 }
 
+/// `question.voice`, as it stands now; a reading that has ended meanwhile has taken it (Python's `AttributeError`).
+fn voice_now(question: &QuestionRef) -> Result<Rc<Voice>, Stop> {
+    question.borrow().voice.clone().ok_or_else(|| Stop::Failed("the question has lost its voice".into()))
+}
+
 /// Returns the phone when her voice is about to read `question`: nobody else is speaking now, nor asking. Nothing when
 /// he does not come back in time.
 async fn take_the_floor(actions: &ActionsRef, phone: &PhoneRef, question: &QuestionRef) -> Result<Option<PhoneRef>, Stop> {
@@ -590,7 +587,7 @@ async fn take_the_floor(actions: &ActionsRef, phone: &PhoneRef, question: &Quest
         if !newest.borrow().closed {
             return Ok(Some(newest));
         }
-        voice.hush();
+        voice_now(question)?.hush();
     }
 }
 
@@ -607,14 +604,14 @@ fn reader(actions: &ActionsRef, phone: &PhoneRef, question: &QuestionRef) -> Rc<
     voice
 }
 
-fn read_out_beside(actions: &ActionsRef, phone: &PhoneRef, question: &QuestionRef, offer: Option<Rc<Cell<f64>>>) -> Task {
+fn read_out_beside(actions: &ActionsRef, phone: &PhoneRef, question: &QuestionRef, offer: Option<OfferRef>) -> Task {
     let (at_work, phone, question) = (Rc::clone(actions), Rc::clone(phone), Rc::clone(question));
     background(actions).spawn("reading it out", move |_| async move { read_out(&at_work, &phone, &question, offer).await })
 }
 
 /// Reads the question aloud until he has heard it. What cuts her may be talk in the room, and is no answer then: she
 /// begins it again, once. After that it only stands on the screen.
-async fn read_out(actions: &ActionsRef, phone: &PhoneRef, question: &QuestionRef, offer: Option<Rc<Cell<f64>>>) -> Result<(), Stop> {
+async fn read_out(actions: &ActionsRef, phone: &PhoneRef, question: &QuestionRef, offer: Option<OfferRef>) -> Result<(), Stop> {
     let mut done = Ok(());
     while done.is_ok() && {
         let question = question.borrow();
@@ -643,7 +640,7 @@ async fn read_out(actions: &ActionsRef, phone: &PhoneRef, question: &QuestionRef
         // from now on he has all the time there is
         question.borrow_mut().until = core.clock.mono() + QUESTION_TTL_S;
         if let Some(offer) = &offer {
-            restamp(phone, offer, core.clock.wall());
+            offer.borrow_mut().at = core.clock.wall();
         }
     }
     done
@@ -654,14 +651,11 @@ async fn settled(
     actions: &ActionsRef,
     phone: &PhoneRef,
     question: &QuestionRef,
-    offer: Option<&Cell<f64>>,
+    offer: Option<&OfferRef>,
     reply: Answer,
 ) -> Result<bool, Stop> {
-    let (answers, kind): (Vec<String>, String) = {
-        let question = question.borrow();
-        (question.buttons.iter().map(|button| button.answer.clone()).collect(), question.kind.clone())
-    };
-    let pressed = reply.pressed.is_some() || kind.is_empty() && answers.contains(&reply.words);
+    let answers: Vec<String> = question.borrow().buttons.iter().map(|button| button.answer.clone()).collect();
+    let pressed = reply.pressed.is_some() || question.borrow().kind.is_empty() && answers.contains(&reply.words);
     let nth = if pressed {
         let at = answers.iter().position(|answer| *answer == reply.words);
         Some(at.ok_or_else(|| Stop::Failed("a button that the question does not have".into()))?)
@@ -676,14 +670,15 @@ async fn settled(
             return Ok(false); // somebody else's words, or noise
         }
         // He has said something else and not decided: it stays, unless that has brought up another question.
-        return Ok(!(!kind.is_empty() && undecided(phone, question, offer) && behind(&device) <= before));
+        let coded = !question.borrow().kind.is_empty();
+        return Ok(!(coded && undecided(phone, question, offer) && behind(&device) <= before));
     };
-    let (run, button, say, no) = {
+    let (run, button, no) = {
         let question = question.borrow();
         // the `NO` of the code's own questions; the mind's own have no kind
         let no = !question.kind.is_empty()
             && question.buttons.get(nth).is_some_and(|button| (button.label.as_str(), button.answer.as_str()) == YES_NO[1]);
-        (question.pressed.get(nth).cloned().flatten(), question.button, question.say.clone(), no)
+        (question.pressed.get(nth).cloned().flatten(), question.button, no)
     };
     let Some(run) = run else {
         if no {
@@ -698,8 +693,7 @@ async fn settled(
     let run = if button && pressed { by_button(question, nth, reply) } else { run };
     let id = phone.borrow().id.clone();
     actions.borrow_mut().handed.insert(id.clone(), Vec::new());
-    let said = (!say.is_empty() && !no).then_some(say.as_str()); // spoken once it is done
-    let done = carry_out_answer(actions, phone, question, offer, run, said, &id).await;
+    let done = carry_out_answer(actions, phone, question, offer, run, no, &id).await;
     actions.borrow_mut().handed.remove(&id);
     done?;
     Ok(true)
@@ -710,19 +704,21 @@ async fn carry_out_answer(
     actions: &ActionsRef,
     phone: &PhoneRef,
     question: &QuestionRef,
-    offer: Option<&Cell<f64>>,
+    offer: Option<&OfferRef>,
     run: Deed,
-    say: Option<&str>,
+    no: bool,
     id: &str,
 ) -> Result<(), Stop> {
     match offer {
         None => {
             run(Rc::clone(phone), None).await.map_err(failed)?;
         }
-        Some(offer) => match carry_out(actions, phone, offer.get(), run).await {
+        Some(offer) => match carry_out(actions, phone, offer, run).await {
             Ok(done) => {
-                if let Some(say) = say.filter(|_| done) {
-                    phones::tell(actions, phone, say, false).await?;
+                // read only now: what was done may have written it (`allow`, `choose`)
+                let say = question.borrow().say.clone();
+                if done && !say.is_empty() && !no {
+                    phones::tell(actions, phone, &say, false).await?;
                 }
             }
             Err(Refused::Stop(Stop::Cancelled)) => return Err(Stop::Cancelled),
@@ -811,25 +807,19 @@ async fn go_on(phone: &PhoneRef, text: &str, asked: &QuestionRef, pressed: bool)
     Ok(reply.meant.get())
 }
 
-/// What he agreed to, once: the offer of an action that was made at `offered_at`, and no other. `false` when it was not
-/// done; a song that could not be fetched may be approved again.
+/// What he agreed to, once: `offer` of an action and no other. `false` when it was not done; a song that could not be
+/// fetched may be approved again.
 ///
 /// # Errors
 /// What doing it raises.
-pub async fn carry_out(_actions: &ActionsRef, phone: &PhoneRef, offered_at: f64, run: Deed) -> Result<bool, Refused> {
-    let offer = {
-        let phone = phone.borrow();
-        let mut context = phone.context.borrow_mut();
-        if context.offers.action.as_ref().is_some_and(|offer| offer.at.total_cmp(&offered_at).is_eq()) {
-            context.offers.action.take()
-        } else {
-            None
-        }
-    };
-    let Some(offer) = offer else { return Ok(false) };
+pub async fn carry_out(_actions: &ActionsRef, phone: &PhoneRef, offer: &OfferRef, run: Deed) -> Result<bool, Refused> {
+    if !still_offered(phone, offer) {
+        return Ok(false);
+    }
+    drop_offer(phone);
+    let context = Rc::clone(&phone.borrow().context);
     if !run(Rc::clone(phone), None).await? {
-        let phone = phone.borrow();
-        phone.context.borrow_mut().offers.action.get_or_insert(offer);
+        context.borrow_mut().offers.action.get_or_insert_with(|| Rc::clone(offer));
         return Ok(false);
     }
     Ok(true)

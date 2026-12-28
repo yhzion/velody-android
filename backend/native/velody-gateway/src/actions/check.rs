@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use velody_serve::{Stop, not_yet};
 
 use crate::actions::ActionsRef;
-use crate::answer::{Checked, Deed, Question, Refused, TurnRef};
+use crate::answer::{Checked, Deed, Question, QuestionRef, Refused, TurnRef};
 use crate::phone::PhoneRef;
 
 /// Of `DeviceContext`, what only this slice reads and writes.
@@ -130,11 +130,11 @@ pub async fn own_question(
     _turn: &TurnRef,
     _question: &Question,
     _about: &str,
-) -> Result<Option<Question>, Stop> {
+) -> Result<Option<QuestionRef>, Stop> {
     not_yet("G11", "own_question")
 }
 
 /// The question whether to fetch the new `version` now.
-pub fn update_question(_actions: &ActionsRef, _phone: &PhoneRef, _version: &str, _heard: &str) -> Question {
+pub fn update_question(_actions: &ActionsRef, _phone: &PhoneRef, _version: &str, _heard: &str) -> QuestionRef {
     not_yet("G11", "update_question")
 }

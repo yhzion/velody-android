@@ -45,7 +45,7 @@ impl From<Stop> for Refused {
 /// What a check gives: done with it, or he has to settle it first.
 pub enum Checked {
     Ready(Ready),
-    Ask(Question),
+    Ask(QuestionRef),
 }
 
 /// Why an utterance has no answer (`RoleError`, `ValueError`): no model gave one.
@@ -105,7 +105,7 @@ pub struct Ready {
     /// The same with another order, as a question.
     pub remake: Option<Remake>,
     /// What he is asked first when the mind asks him nothing.
-    pub propose: Option<Question>,
+    pub propose: Option<QuestionRef>,
     /// He has told her to do it: whatever she asks beside it is not put to him.
     pub settled: bool,
     /// What she says about it tells him something, so he hears it in a live talk, too.

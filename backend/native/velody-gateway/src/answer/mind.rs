@@ -23,7 +23,7 @@ use velody_serve::{Cancel, Queue, Stop, Task, WhenFull};
 
 use crate::actions::{ActionsRef, asking, phones, turn as turns};
 use crate::answer::voice::Voice;
-use crate::answer::{Answer, AnswerRef, Question, Turn, TurnRef, Unanswered, act};
+use crate::answer::{Answer, AnswerRef, Turn, TurnRef, Unanswered, act};
 use crate::gateway::Core;
 use crate::passed::{About, Said, VoiceHow};
 use crate::phone::PhoneRef;
@@ -128,7 +128,8 @@ async fn rest_unanswered(answer: &AnswerRef) -> Result<(), Stop> {
         }
     }
     phones::tell(&actions, &session, NO_MODEL, true).await?;
-    asking::put(&actions, &session, take_questions(answer)).await
+    let questions = std::mem::take(&mut answer.borrow_mut().questions);
+    asking::put(&actions, &session, questions).await
 }
 
 /// What `run` leaves behind, on every way out.
@@ -154,15 +155,6 @@ async fn clean_up(answer: &AnswerRef) -> Result<(), Stop> {
         }
     }
     Ok(())
-}
-
-/// What the answer puts to him when everything is written, as `put` takes it.
-pub(super) fn take_questions(answer: &AnswerRef) -> Vec<(TurnRef, Question)> {
-    let questions = std::mem::take(&mut answer.borrow_mut().questions);
-    questions
-        .into_iter()
-        .map(|(turn, question)| (turn, Rc::try_unwrap(question).map_or_else(|shared| shared.borrow().clone(), RefCell::into_inner)))
-        .collect()
 }
 
 pub(super) fn parts(answer: &AnswerRef) -> (ActionsRef, PhoneRef, TurnRef) {
@@ -322,12 +314,9 @@ async fn reword(answer: &AnswerRef, core: &Rc<Core>) -> Result<(), Stop> {
 /// this one, too.
 async fn play(answer: &AnswerRef, step: &TurnRef) -> Result<(), Stop> {
     let core = core_of(answer);
-    let (bridge, word) = {
-        let answer = answer.borrow();
-        (answer.bridge.clone(), answer.word.clone())
-    };
+    let word = answer.borrow().word.clone();
     if let Some(word) = word {
-        if bridge.is_empty() {
+        if answer.borrow().bridge.is_empty() {
             word.cancel();
         } else {
             spawn::wait(word.done()).await?; // the song does not begin under her words
@@ -340,7 +329,7 @@ async fn play(answer: &AnswerRef, step: &TurnRef) -> Result<(), Stop> {
         let number = number.parse::<i64>().map_or_else(|_word| Value::from(number.as_str()), Value::from);
         (number, track.get("title").and_then(Value::as_str).unwrap_or_default().to_owned())
     };
-    let named = songs::names(&core.patterns.actions, &bridge, &title)?;
+    let named = songs::names(&core.patterns.actions, &answer.borrow().bridge, &title)?;
     let raw = {
         let mut step = step.borrow_mut();
         step.rule.say = if named { String::new() } else { format!("{} 틀어 드릴게요.", step.clear) };
@@ -386,7 +375,7 @@ async fn tell(
     if answer.borrow().questions.is_empty() {
         let last = voice.last.borrow().clone();
         if let Some(own) = act::asked_aloud(answer, &turn, &last, &said.join(" ")).await? {
-            answer.borrow_mut().questions.push((turn, Rc::new(RefCell::new(own))));
+            answer.borrow_mut().questions.push((turn, own));
         }
     }
     voice.done().await?;

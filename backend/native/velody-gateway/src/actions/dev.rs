@@ -7,7 +7,7 @@ use serde_json::Value;
 use velody_serve::{Stop, Task, Turnstile, not_yet};
 
 use crate::actions::ActionsRef;
-use crate::answer::{Question, TurnRef};
+use crate::answer::{Question, QuestionRef, TurnRef};
 use crate::dev::DevTask;
 use crate::device::Track;
 use crate::passed::JobRef;
@@ -176,7 +176,7 @@ pub fn watch_dev(_actions: &ActionsRef) {
 
 /// The question to apply a change or send it back.
 #[must_use]
-pub fn dev_question(_actions: &ActionsRef, _task: &DevTask) -> Question {
+pub fn dev_question(_actions: &ActionsRef, _task: &DevTask) -> QuestionRef {
     not_yet("G17", "dev_question")
 }
 

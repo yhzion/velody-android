@@ -90,12 +90,15 @@ pub struct SongsFound {
     pub tracks: Vec<Track>,
 }
 
+/// Python's dict of an offer: one object, which whoever holds it reads and changes, and knows again by `is`.
+pub type OfferRef = Rc<RefCell<Offer>>;
+
 /// One offer of each kind.
 #[derive(Default)]
 pub struct Offers {
-    pub action: Option<Offer>,
-    pub update: Option<Offer>,
-    pub dev: Option<Offer>,
+    pub action: Option<OfferRef>,
+    pub update: Option<OfferRef>,
+    pub dev: Option<OfferRef>,
 }
 
 /// Something he may agree to, by a button or in words, for a while.
