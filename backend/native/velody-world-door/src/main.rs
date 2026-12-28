@@ -68,6 +68,7 @@ async fn case(slice: &str, case: &Value) -> io::Result<Done> {
         places.settle().await; // what goes on after the answer is part of what was done
         state.settle().await; // what goes on after the answer is part of what was done
         songs.settle().await;
+        models.settle().await;
         calendars.settle().await;
         account.settle().await;
     }

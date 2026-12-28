@@ -213,7 +213,7 @@ impl Around for ActionsRef {
     fn write<'a>(&'a self, messages: &'a [Value], mut on: Box<dyn FnMut(&str) + 'a>) -> Call<'a, Result<(), String>> {
         let core = self.core();
         Box::pin(async move {
-            let stop = Cancel::new(); // whoever gives up drops the request
+            let stop = Cancel::new(); // whoever gives up drops the future
             let written = core.roles.stream("speech", messages, 4000, false, &stop, |said| {
                 if let Said::Piece(piece) = said {
                     on(piece);

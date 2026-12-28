@@ -17,6 +17,12 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// What goes on after an answer is part of what was done.
+    pub(crate) async fn settle(&self) {
+        self.roles.settle().await;
+        self.models.settle().await;
+    }
+
     pub(crate) fn new() -> io::Result<Self> {
         let home = PathBuf::from(sys::env_var("HOME").map_err(io::Error::other)?);
         let models = Arc::new(Models::new(BASE_URL, home.join(".config/velody/models.json")));

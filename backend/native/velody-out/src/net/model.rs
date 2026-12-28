@@ -7,7 +7,6 @@ use super::{
 };
 use hyper::body::Bytes;
 use serde_json::{Value, json};
-use std::ops::ControlFlow;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 use velody_logic::{model_choice, models, py::num};
@@ -288,55 +287,57 @@ impl Events<'_> {
     }
 }
 
-/// An answer as it is written, asked for with the caller's own request: each line is the caller's to judge, and it stops the
-/// reading by what it returns. `None`: the lines have ended, and an answer cut short ends them too, as in `urllib`.
-/// `timeout_s` is how long nothing may come.
-pub async fn model_lines<T>(
-    url: &SecretString,
-    body: Vec<u8>,
-    timeout_s: f64,
-    mut on_line: impl FnMut(&[u8]) -> ControlFlow<T>,
-) -> Result<Option<T>, OutError> {
-    let url = wire::address(url, Guard::Off)?;
-    let mut headers = Headers::default();
-    headers.set("Content-Type", "application/json");
-    if is_loopback(&url) {
-        headers.set("Authorization", "Bearer opencodex-loopback");
+/// An answer as it is written, asked for with the caller's own request, read line by line as the caller takes them.
+pub struct ModelLines {
+    /// `None` once the lines have ended.
+    reply: Option<wire::Reply>,
+    /// What has come and is not handed out yet.
+    come: Bytes,
+    line: Vec<u8>,
+}
+
+impl ModelLines {
+    /// `timeout_s` is how long nothing may come.
+    pub async fn open(url: &SecretString, body: Vec<u8>, timeout_s: f64) -> Result<Self, OutError> {
+        let url = wire::address(url, Guard::Off)?;
+        let mut headers = Headers::default();
+        headers.set("Content-Type", "application/json");
+        if is_loopback(&url) {
+            headers.set("Authorization", "Bearer opencodex-loopback");
+        }
+        headers.set("User-Agent", "Python-urllib/3.12");
+        let mut request = RequestData { url, method: Method::Post, headers, body: Some(Bytes::from(body)) };
+        let budget = Budget::new(timeout_s, None)?;
+        let (_, reply) = wire::exchange_with_budget(&mut request, Guard::Off, Redirects::Urllib, true, budget, true).await?;
+        if !(200..=299).contains(&reply.status) {
+            return Err(wire::status_error(&reply, String::new()));
+        }
+        Ok(Self { reply: Some(reply), come: Bytes::new(), line: Vec::new() })
     }
-    headers.set("User-Agent", "Python-urllib/3.12");
-    let mut request = RequestData { url, method: Method::Post, headers, body: Some(Bytes::from(body)) };
-    let budget = Budget::new(timeout_s, None)?;
-    let (_, mut reply) = wire::exchange_with_budget(&mut request, Guard::Off, Redirects::Urllib, true, budget, true).await?;
-    if !(200..=299).contains(&reply.status) {
-        return Err(wire::status_error(&reply, String::new()));
-    }
-    let mut line = Vec::new();
-    loop {
-        let bytes = match reply.read(64 * 1024, true).await {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) => break,
-            Err(error) if error.body_cut() => break,
-            Err(error) => return Err(error),
-        };
-        for part in bytes.split_inclusive(|byte| *byte == b'\n') {
-            if line.len().saturating_add(part.len()) > MAX_LINE {
+
+    /// The next line, its end with it. `None`: the lines have ended, and an answer cut short ends them too, as in `urllib`.
+    pub async fn next(&mut self) -> Result<Option<&[u8]>, OutError> {
+        self.line.clear();
+        loop {
+            let end = self.come.iter().position(|byte| *byte == b'\n');
+            let part = self.come.split_to(end.map_or(self.come.len(), |at| at.saturating_add(1)));
+            if self.line.len().saturating_add(part.len()) > MAX_LINE {
                 return Err(OutError::TooLarge("model event is too large".into()));
             }
-            line.extend_from_slice(part);
-            if line.ends_with(b"\n") {
-                if let ControlFlow::Break(end) = on_line(&line) {
-                    return Ok(Some(end));
-                }
-                line.clear();
+            self.line.extend_from_slice(&part);
+            if end.is_some() {
+                return Ok(Some(&self.line));
+            }
+            let Some(reply) = self.reply.as_mut() else { break };
+            match reply.read(64 * 1024, true).await {
+                Ok(Some(bytes)) => self.come = bytes,
+                Ok(None) => self.reply = None,
+                Err(error) if error.body_cut() => self.reply = None,
+                Err(error) => return Err(error),
             }
         }
+        Ok((!self.line.is_empty()).then_some(&self.line))
     }
-    if !line.is_empty()
-        && let ControlFlow::Break(end) = on_line(&line)
-    {
-        return Ok(Some(end));
-    }
-    Ok(None)
 }
 
 pub async fn model_stream(req: ModelStreamReq, stop: CancellationToken, mut on_chunk: impl FnMut(StreamEvent)) -> Result<(), OutError> {

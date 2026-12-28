@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     io::{self, BufRead, Write},
-    ops::ControlFlow,
     path::PathBuf,
     time::Duration,
 };
@@ -13,7 +12,7 @@ use tokio::{io::sink, time::timeout};
 use tokio_util::sync::CancellationToken;
 use velody_logic::roles::Entry;
 use velody_out::net::{self, *};
-use velody_out::roles::Attempt;
+use velody_out::roles::{Attempt, Pieces};
 
 #[derive(Debug)]
 enum DoorError {
@@ -233,11 +232,13 @@ async fn role_call(a: Args<'_>) -> DoorResult<Value> {
         refused_thoughts: &refused_thoughts,
     };
     let mut chunks = Vec::new();
-    velody_out::roles::pieces(attempt, |text| {
-        chunks.push(text.to_owned());
-        if stop_after.is_some_and(|n| chunks.len() >= n) { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
-    })
-    .await?;
+    let mut pieces = Pieces::open(attempt).await?;
+    while let Some(text) = pieces.next().await? {
+        chunks.push(text);
+        if stop_after.is_some_and(|n| chunks.len() >= n) {
+            break;
+        }
+    }
     Ok(json!({"chunks":chunks,"taken":true}))
 }
 

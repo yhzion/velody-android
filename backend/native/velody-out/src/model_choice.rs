@@ -1,11 +1,17 @@
 //! Asking the models of the gateway, from `backend/model_choice.py`: one answer of one model, the first answer of a role's
 //! line, the list of models and the boss's choice among them. The rules are `velody_logic::model_choice`; here is what is
 //! asked, read and written, and what is remembered between two calls.
+//!
+//! Python asks in a thread (`asyncio.to_thread`), which goes on when the one who asked has given up: what the thread learns
+//! about a model is kept, and the next question is asked accordingly. So here what is asked runs beside its caller; a caller
+//! that drops its future takes nothing back. What is under way when [`Models`] is dropped ends with it.
 
+use crate::behind::Behind;
 use crate::net::{self, Decode, HttpReq, HttpValue, Method, OutError, SecretString};
 use futures_util::future::join_all;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -84,6 +90,11 @@ pub(crate) fn is_away(error: &OutError) -> bool {
     ) && !error.body_cut()
 }
 
+/// A call that went away without an answer: only the end of the program does that.
+pub(crate) fn given_up() -> OutError {
+    OutError::Network("the call was given up".into())
+}
+
 /// A lock held for a look or a change, never across an await: a panic elsewhere leaves the value whole.
 pub(crate) fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
@@ -96,6 +107,12 @@ struct Kept {
 
 /// The gateway, the boss's choice and what has been learnt about the models since the start. One for the whole service.
 pub struct Models {
+    pub(crate) learnt: Arc<Learnt>,
+    behind: Behind,
+}
+
+/// What the askings share with the one who started them; they may outlast their caller.
+pub(crate) struct Learnt {
     chat_url: String,
     list_url: String,
     /// `~/.config/velody/models.json`, read each time it is needed: the other service writes it too.
@@ -111,7 +128,7 @@ pub struct Models {
 impl Models {
     /// `base`: the gateway's address, `BASE_URL` outside a test.
     pub fn new(base: &str, choice: PathBuf) -> Self {
-        Self {
+        let learnt = Learnt {
             chat_url: format!("{base}/chat/completions"),
             list_url: format!("{base}/models"),
             choice,
@@ -119,15 +136,78 @@ impl Models {
             rests: Mutex::default(),
             catalog: tokio::sync::Mutex::new(Kept { list: Arc::default(), at: Instant::now() }),
             choosing: Mutex::default(),
-        }
+        };
+        Self { learnt: Arc::new(learnt), behind: Behind::default() }
     }
 
+    /// Runs `work` to its end, whether or not the caller waits for it.
+    async fn beside<T: Send + 'static, F>(&self, work: impl FnOnce(Arc<Learnt>) -> F) -> Result<T, ModelError>
+    where
+        F: Future<Output = Result<T, ModelError>> + Send + 'static,
+    {
+        self.behind.start(work(Arc::clone(&self.learnt))).await.unwrap_or_else(|_gone| Err(given_up().into()))
+    }
+
+    /// Waits for what is still being asked.
+    pub async fn settle(&self) {
+        self.behind.settle().await;
+    }
+
+    pub fn current(&self) -> Result<Map<String, Value>, ModelError> {
+        self.learnt.current()
+    }
+
+    pub fn chosen(&self, role: &str) -> Result<String, ModelError> {
+        self.learnt.chosen(role)
+    }
+
+    /// The chosen model, then those that stand in for it.
+    pub fn pool(&self, role: &str) -> Result<Vec<String>, ModelError> {
+        let spec = rules::named(role).ok_or_else(|| ModelError::UnknownRole(role.to_owned()))?;
+        let chosen = self.chosen(role)?;
+        Ok(rules::pool(spec, Some(&chosen)).into_iter().map(str::to_owned).collect())
+    }
+
+    /// The model's answer. A model that does not know this effort value answers with its own.
+    pub async fn ask(
+        &self,
+        model: &str,
+        messages: &[Value],
+        max_tokens: i64,
+        effort: Option<&str>,
+        timeout_s: f64,
+    ) -> Result<String, ModelError> {
+        let (model, messages, effort) = (model.to_owned(), messages.to_vec(), effort.map(str::to_owned));
+        self.beside(|learnt| async move { learnt.ask(&model, &messages, max_tokens, effort.as_deref(), timeout_s, false).await }).await
+    }
+
+    /// The first answer for `role` in `within_s` seconds, of the chosen model or of the next one that stands in for it. A
+    /// model that has just failed is asked last; one that is only slow has had its time, and nobody else is asked.
+    pub async fn answer(&self, role: &str, messages: &[Value], max_tokens: i64, within_s: f64) -> Result<String, ModelError> {
+        let (role, messages) = (role.to_owned(), messages.to_vec());
+        self.beside(|learnt| async move { learnt.answer(&role, &messages, max_tokens, within_s).await }).await
+    }
+
+    /// Models that can talk, provider by provider, the best that answers now first. Empty only when the gateway has never
+    /// been reachable.
+    pub async fn catalog(&self) -> Result<Arc<[Listed]>, ModelError> {
+        self.beside(|learnt| async move { learnt.catalog().await }).await
+    }
+
+    /// Uses this model for a role from now on. `Some`: why not, in words for him; the choice stays as it was.
+    pub async fn choose(&self, slot: &str, id: &str) -> Result<Option<String>, ModelError> {
+        let (slot, id) = (slot.to_owned(), id.to_owned());
+        self.beside(|learnt| async move { learnt.choose(&slot, &id).await }).await
+    }
+}
+
+impl Learnt {
     pub(crate) fn chat_url(&self) -> &str {
         &self.chat_url
     }
 
     /// The model id in use for every role. The file is small and read where it is asked for, as in Python.
-    pub fn current(&self) -> Result<Map<String, Value>, ModelError> {
+    pub(crate) fn current(&self) -> Result<Map<String, Value>, ModelError> {
         let stored = match std::fs::read_to_string(&self.choice) {
             Ok(text) => serde_json::from_str(&text).map_err(|_wrong| ModelError::Choice("holds no JSON object"))?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Map::new(),
@@ -137,19 +217,12 @@ impl Models {
         Ok(rules::current(stored))
     }
 
-    pub fn chosen(&self, role: &str) -> Result<String, ModelError> {
+    pub(crate) fn chosen(&self, role: &str) -> Result<String, ModelError> {
         match self.current()?.remove(role) {
             Some(Value::String(model)) => Ok(model),
             Some(_) => Err(ModelError::Choice("names no model for a role")),
             None => Err(ModelError::UnknownRole(role.to_owned())),
         }
-    }
-
-    /// The chosen model, then those that stand in for it.
-    pub fn pool(&self, role: &str) -> Result<Vec<String>, ModelError> {
-        let spec = rules::named(role).ok_or_else(|| ModelError::UnknownRole(role.to_owned()))?;
-        let chosen = self.chosen(role)?;
-        Ok(rules::pool(spec, Some(&chosen)).into_iter().map(str::to_owned).collect())
     }
 
     /// `told`: the words of a refusal are read, to be told to him; else the line is closed at the status, as `urllib` does.
@@ -190,20 +263,7 @@ impl Models {
         rules::answer_in(&response).map(str::to_owned).map_err(|_wrong| ModelError::Malformed)
     }
 
-    /// The model's answer. A model that does not know this effort value answers with its own. A caller that gives up drops
-    /// the future, and the request with it.
-    pub async fn ask(
-        &self,
-        model: &str,
-        messages: &[Value],
-        max_tokens: i64,
-        effort: Option<&str>,
-        timeout_s: f64,
-    ) -> Result<String, ModelError> {
-        self.ask_told(model, messages, max_tokens, effort, timeout_s, false).await
-    }
-
-    async fn ask_told(
+    pub(crate) async fn ask(
         &self,
         model: &str,
         messages: &[Value],
@@ -230,9 +290,7 @@ impl Models {
         Ok(said)
     }
 
-    /// The first answer for `role` in `within_s` seconds, of the chosen model or of the next one that stands in for it. A
-    /// model that has just failed is asked last; one that is only slow has had its time, and nobody else is asked.
-    pub async fn answer(&self, role: &str, messages: &[Value], max_tokens: i64, within_s: f64) -> Result<String, ModelError> {
+    async fn answer(&self, role: &str, messages: &[Value], max_tokens: i64, within_s: f64) -> Result<String, ModelError> {
         let spec = rules::named(role).ok_or_else(|| ModelError::UnknownRole(role.to_owned()))?;
         let now = Instant::now();
         let until = Duration::try_from_secs_f64(within_s).ok().and_then(|within| now.checked_add(within)).unwrap_or(now);
@@ -248,7 +306,7 @@ impl Models {
             if left.is_zero() {
                 break;
             }
-            match self.ask(model, messages, max_tokens, Some(spec.effort), left.as_secs_f64()).await {
+            match self.ask(model, messages, max_tokens, Some(spec.effort), left.as_secs_f64(), false).await {
                 Ok(said) if !said.is_empty() => {
                     held(&self.rests).remove(model);
                     return Ok(said);
@@ -291,9 +349,7 @@ impl Models {
         }
     }
 
-    /// Models that can talk, provider by provider, the best that answers now first. Empty only when the gateway has never
-    /// been reachable.
-    pub async fn catalog(&self) -> Result<Arc<[Listed]>, ModelError> {
+    async fn catalog(&self) -> Result<Arc<[Listed]>, ModelError> {
         let mut kept = self.catalog.lock().await;
         if !kept.list.is_empty() && kept.at.elapsed() < CATALOG {
             return Ok(Arc::clone(&kept.list));
@@ -316,8 +372,7 @@ impl Models {
         Ok(Arc::clone(&kept.list))
     }
 
-    /// Uses this model for a role from now on. `Some`: why not, in words for him; the choice stays as it was.
-    pub async fn choose(&self, slot: &str, id: &str) -> Result<Option<String>, ModelError> {
+    async fn choose(&self, slot: &str, id: &str) -> Result<Option<String>, ModelError> {
         let role = rules::named(slot).ok_or_else(|| ModelError::UnknownRole(slot.to_owned()))?;
         if !self.catalog().await?.iter().any(|model| model.id == id) {
             return Ok(Some("This model isn't listed right now.".to_owned()));
@@ -338,7 +393,7 @@ impl Models {
 
     /// Tries the model the way this role will use it: `Some` says why it will not do.
     async fn unfit(&self, id: &str, role: &Role) -> Result<Option<String>, ModelError> {
-        let failed = match self.ask_told(id, &rules::trial(role), 60, Some(role.effort), role.within, true).await {
+        let failed = match self.ask(id, &rules::trial(role), 60, Some(role.effort), role.within, true).await {
             Ok(said) if said.is_empty() => return Ok(Some("The reply was empty.".to_owned())),
             Ok(said) => {
                 let blind = role.sees && !rules::saw_red(&said).map_err(|_wrong| ModelError::Malformed)?;
