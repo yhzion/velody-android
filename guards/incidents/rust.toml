@@ -1,4 +1,5 @@
 [[incident]]
+id = "faults-queue-80"
 fixed = "0c928f8"
 cause = "the daily copy copied raw WAL pages, so a published backup remained in WAL mode and needed sidecars even for read-only use"
 kind = "silent"
@@ -23,6 +24,7 @@ new = '''        let mut dest = Connection::open(&part)?;
         drop(dest);'''
 
 [[incident]]
+id = "faults-rest-19"
 fixed = "a1950a4"
 cause = "the bridge counted a successful child exit while its detached pipe drains were still waiting for EOF, so a grandchild holding the pipes made the probe report success early (bridge review 1A, not blocking)"
 kind = "outside"
@@ -35,6 +37,7 @@ new = '''        let _ = tokio::spawn(drain(child.0.stdout.take()));
         let _ = tokio::spawn(drain(child.0.stderr.take()));'''
 
 [[incident]]
+id = "faults-queue-83"
 fixed = "0c928f8"
 cause = "a pending checkpoint could still truncate WAL on a degraded queue; the repaired checkpoint requires the runner, not just its database path, so it can check the state before writing"
 kind = "lost-state"

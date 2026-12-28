@@ -45,6 +45,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 HERE = Path(__file__).resolve().parent
 FLOOR = 0.90
+RUST_HISTORY = frozenset(f"faults-{group}-{i:02}" for group, count in (("queue", 91), ("rest", 35)) for i in range(1, count + 1))
+RUST_REQUIRED = 114
 
 KINDS = {
     "dead-name": "a name, a file or an address that is not there any more",
@@ -73,6 +75,45 @@ def incidents() -> list[dict]:
         for nth, one in enumerate(tomllib.loads(file.read_text())["incident"], 1):
             found.append({**one, "at": f"{file.stem}#{nth}"})
     return found
+
+
+def rust_history() -> list[dict]:
+    return tomllib.loads((HERE / "rust-faults.toml").read_text())["fault"]
+
+
+def history_errors(history: list[dict], entries: list[dict]) -> list[str]:
+    """The original cohort is fixed even when a component or its check is retired."""
+    errors = []
+    remaining = set(RUST_HISTORY)
+    for fault in history:
+        key = fault.get("id")
+        if key not in remaining:
+            errors.append(f"duplicate or unexpected historical ID: {key}")
+            continue
+        remaining.remove(key)
+        if (
+            fault.get("kind") not in KINDS
+            or fault.get("family") not in {"clippy", "rule", "general-test", "targeted-test"}
+            or not all(isinstance(fault.get(field), str) and fault[field].strip() for field in ("title", "invariant"))
+        ):
+            errors.append(f"{key}: missing title, failure kind, check family or invariant")
+    errors.extend(f"missing historical ID: {key}" for key in sorted(remaining))
+    linked = set()
+    for entry in entries:
+        key = entry.get("id")
+        if key is None:
+            if entry["at"].startswith("rust") and is_rust(entry):
+                errors.append(f"{entry['at']}: missing Rust incident ID")
+            continue
+        if key in linked:
+            errors.append(f"{entry['at']}: duplicate incident ID {key}")
+        linked.add(key)
+        if key in RUST_HISTORY:
+            if not is_rust(entry) or entry.get("no_failure"):
+                errors.append(f"{entry['at']}: {key} must identify a Rust failure")
+        elif is_rust(entry) and not re.fullmatch(r"rust-later-[a-z0-9-]+", key):
+            errors.append(f"{entry['at']}: unknown Rust incident ID {key}")
+    return errors
 
 
 def fixes(changelog: str) -> list[tuple[str, str]]:
@@ -113,6 +154,7 @@ def _kotlin_tests() -> set[str]:
 @cache
 def _rules() -> set[str]:
     import rules
+
     return {r.name for r in rules.RULES}
 
 
@@ -155,8 +197,7 @@ class Crate:
     lints: dict
 
     def denied(self, tool: str) -> set[str]:
-        return {name for name, level in self.lints.get(tool, {}).items()
-                if (level.get("level") if isinstance(level, dict) else level) in ("deny", "forbid")}
+        return {name for name, level in self.lints.get(tool, {}).items() if (level.get("level") if isinstance(level, dict) else level) in ("deny", "forbid")}
 
 
 @cache
@@ -199,10 +240,13 @@ def replant_crates(root: Path, items: list[dict]) -> dict[str, Crate]:
 
 
 # Skip Rust literals and comments before looking at braces or attributes. Lifetimes are not char literals.
-_TOKEN = re.compile(r'(?P<comment>//[^\n]*|/\*)|(?P<raw>(?:br|cr|r)(?P<hashes>\#*)")|'
-                    r'"(?:\\.|[^"\\])*"|\'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^\'\\\n])\'|'
-                    r'(?:r\#)?[^\W\d]\w*|::|[^\s]', re.S)
-_BLOCK_COMMENT = re.compile(r'/\*|\*/')
+_TOKEN = re.compile(
+    r'(?P<comment>//[^\n]*|/\*)|(?P<raw>(?:br|cr|r)(?P<hashes>\#*)")|'
+    r'"(?:\\.|[^"\\])*"|\'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^\'\\\n])\'|'
+    r"(?:r\#)?[^\W\d]\w*|::|[^\s]",
+    re.S,
+)
+_BLOCK_COMMENT = re.compile(r"/\*|\*/")
 
 
 def _tokens(text: str) -> list[str]:
@@ -224,7 +268,7 @@ def _tokens(text: str) -> list[str]:
             if end < 0:
                 break
             i = end + len(close)
-            found.append(text[match.start():i])
+            found.append(text[match.start() : i])
         else:
             found.append(word)
     return found
@@ -255,9 +299,9 @@ def _module_tests(file: Path, modules: Path, prefix: tuple[str, ...], seen: froz
         i, attrs = start, []
         while i < stop:
             word = words[i]
-            if word == "#" and words[i + 1:i + 2] == ["["] and i + 1 in ends:
+            if word == "#" and words[i + 1 : i + 2] == ["["] and i + 1 in ends:
                 end = ends[i + 1]
-                attrs.append(words[i + 2:end])
+                attrs.append(words[i + 2 : end])
                 i = end + 1
                 continue
             if word in ("mod", "fn") and i + 2 < stop:
@@ -379,14 +423,14 @@ def wrong(entries: list[dict], changelog: str) -> list[str]:
         old, rust = other["guards"], rust_guards(one)
         if not (old or rust or one.get("unguarded") or one.get("rust", {}).get("unguarded")):
             said.append(f"{at}: needs either guards or a reason why there is none (unguarded)")
-        for guards, items, unproven, label in ((old, replants(other), one.get("unproven"), ""),
-                                               (rust, rust_replants(one), one.get("rust", {}).get("unproven") or one.get("unproven"), "Rust ")):
+        for guards, items, unproven, label in ((old, replants(other), one.get("unproven"), ""), (rust, rust_replants(one), one.get("rust", {}).get("unproven") or one.get("unproven"), "Rust ")):
             if guards and not (items or unproven):
                 said.append(f"{at}: needs either a {label}replant, for prove.py, or a reason why it cannot be put back (unproven)")
         said += [f"{at}: there is no guard {g}" for g in old if not exists(g)]
         said += [f"{at}: there is no Rust guard {g}" for g in rust if not rust_guard(g) or not exists(g, one)]
-    said += [f"CHANGELOG.md [{version}] Fixed: {line[:90]!r} has no entry in guards/incidents. What would have stopped it? See guards/README.md"
-             for n, (version, line) in enumerate(lines) if not met[n]]
+    said += [
+        f"CHANGELOG.md [{version}] Fixed: {line[:90]!r} has no entry in guards/incidents. What would have stopped it? See guards/README.md" for n, (version, line) in enumerate(lines) if not met[n]
+    ]
     entries = [e for e in entries if not e.get("no_failure")]
     counted = [(e, *coverage(e)) for e in entries]
     if entries and (share := sum(bool(old or rust) for _, old, rust in counted) / len(entries)) < FLOOR:
@@ -412,26 +456,38 @@ def table(entries: list[dict]) -> str:
     for kind, what in KINDS.items():
         of = [(e, old, rust) for e, old, rust in counted if e["kind"] == kind]
         by = Counter(k for _, old, rust in of for k in {g.partition(":")[0] for g in old + rust})
-        rows.append(f"{kind:12} {len(of):4} {sum(bool(old or rust) for _, old, rust in of):4}"
-                    f" {sum(is_rust(e) for e, _, _ in of):4} {sum(bool(rust) for _, _, rust in of):4}"
-                    f"  {', '.join(f'{k} {n}' for k, n in sorted(by.items())):40} {what}")
+        rows.append(
+            f"{kind:12} {len(of):4} {sum(bool(old or rust) for _, old, rust in of):4}"
+            f" {sum(is_rust(e) for e, _, _ in of):4} {sum(bool(rust) for _, _, rust in of):4}"
+            f"  {', '.join(f'{k} {n}' for k, n in sorted(by.items())):40} {what}"
+        )
     has = sum(bool(old or rust) for _, old, rust in counted)
     count = max(1, len(counted))
     proven = sum(bool(replants(other_half(e, ROOT)) or rust_replants(e)) for e, _, _ in counted)
     wide = sum(any(map(general, old + rust)) for _, old, rust in counted)
     rust = [guards for e, _, guards in counted if is_rust(e)]
     rust_wide = sum(any(map(general, guards)) for guards in rust)
-    return "\n".join(["kind          all  guarded rust rust-guarded", *rows,
-                      f"{'':12} {len(counted):4} {has:4} {len(rust):4} {sum(map(bool, rust)):4}  {has / count:.1%} guarded;"
-                      f" {proven / count:.1%} can be put back (prove.py); {wide / count:.1%} are seen by a general guard;"
-                      f" {rust_wide} of {len(rust)} Rust failures have a general Rust guard; {told} lines tell of no failure"])
+    return "\n".join(
+        [
+            "kind          all  guarded rust rust-guarded",
+            *rows,
+            f"{'':12} {len(counted):4} {has:4} {len(rust):4} {sum(map(bool, rust)):4}  {has / count:.1%} guarded;"
+            f" {proven / count:.1%} have replay recipes; {wide / count:.1%} name a general guard;"
+            f" {rust_wide} of {len(rust)} Rust failures name a general Rust guard; {told} lines tell of no failure",
+            f"Rust history: {sum(bool(guards) and e.get('id') in RUST_HISTORY for e, _, guards in counted)} of {len(RUST_HISTORY)} have a registered guard."
+            f" Availability is not detection. Run prove.py --rust for the {RUST_REQUIRED}-catch gate.",
+        ]
+    )
 
 
 if __name__ == "__main__":
     sys.path.insert(0, str(HERE))
+    entries = incidents()
+    found = history_errors(rust_history(), entries)
     if "--table" in sys.argv:
-        print(table(incidents()))
-        sys.exit()
-    found = wrong(incidents(), (ROOT / "CHANGELOG.md").read_text())
+        if not found:
+            print(table(entries))
+    else:
+        found.extend(wrong(entries, (ROOT / "CHANGELOG.md").read_text()))
     print(*found, sep="\n", end="\n" if found else "")
     sys.exit(bool(found))

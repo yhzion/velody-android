@@ -14,7 +14,10 @@ BAD_AND_GOOD = {
     "child-stdin": ("import subprocess\nsubprocess.run(['x'], timeout=5)\n", "import subprocess\nsubprocess.run(['x'], stdin=subprocess.DEVNULL, timeout=5)\n"),
     "child-timeout": ("import subprocess\nsubprocess.run(['x'], stdin=subprocess.DEVNULL)\n", "import subprocess\nsubprocess.run(['x'], stdin=subprocess.DEVNULL, timeout=5)\n"),
     "url-timeout": ("import urllib.request\nurllib.request.urlopen('x')\n", "import urllib.request\nurllib.request.urlopen('x', timeout=5)\n"),
-    "no-bound": ("from collections import deque\nclass A:\n    def __init__(self):\n        self.x = deque()\n", "from collections import deque\nclass A:\n    def __init__(self):\n        self.x = deque(maxlen=9)\n"),
+    "no-bound": (
+        "from collections import deque\nclass A:\n    def __init__(self):\n        self.x = deque()\n",
+        "from collections import deque\nclass A:\n    def __init__(self):\n        self.x = deque(maxlen=9)\n",
+    ),
     "silent-except": ("try:\n    f()\nexcept Exception:\n    pass\n", "try:\n    f()\nexcept Exception:\n    log.exception('f')\n"),
 }
 
@@ -45,6 +48,23 @@ class LedgerTest(unittest.TestCase):
     def test_too_many_without_a_guard_are_told(self):
         bare = {"at": "x#2", "fixed": "abc", "cause": "c", "kind": "stuck", "unguarded": "why"}
         self.assertTrue(any("must be 90%" in s for s in ledger.wrong([bare], "")))
+
+    def test_a_retired_or_missing_check_does_not_shrink_the_historical_cohort(self):
+        history = ledger.rust_history()
+        entries = ledger.incidents()
+        self.assertEqual(ledger.history_errors(history, entries), [])
+        self.assertEqual(len(history), 126)
+        self.assertEqual(ledger.RUST_REQUIRED, 114)
+        for altered in (history[:-1], history[:-1] + [history[0]], history + [history[-1]], history[1:] + [{**history[0], "invariant": ""}]):
+            with self.subTest(last=altered[-1]["id"]):
+                self.assertTrue(ledger.history_errors(altered, entries))
+        entry = next(item for item in entries if item.get("id") == "faults-queue-80")
+        self.assertTrue(ledger.history_errors(history, [entry, entry]))
+        self.assertTrue(ledger.history_errors(history, [{**entry, "no_failure": "retired"}]))
+        later = {**entry, "id": "rust-later-example"}
+        self.assertEqual(ledger.history_errors(history, [later]), [])
+        self.assertIn("0 of 126 have a registered guard", ledger.table([later]))
+        self.assertIn("1 of 126 have a registered guard", ledger.table([entry, later]))
 
 
 class ProveTest(unittest.TestCase):

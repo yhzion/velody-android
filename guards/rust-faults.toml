@@ -1,0 +1,883 @@
+# Original observations, not proof results. A later incident cannot replace one of these IDs.
+
+[[fault]]
+id = "faults-queue-01"
+title = "Unauthenticated sockets exhaust FDs and pin memory"
+kind = "unbounded"
+family = "general-test"
+invariant = "hold unauthenticated sockets and measure FDs, RSS and signed-call latency"
+
+[[fault]]
+id = "faults-queue-02"
+title = "Slow body stalls SIGTERM for 10 seconds"
+kind = "stuck"
+family = "targeted-test"
+invariant = "slow body plus SIGTERM, assert exit within bound"
+
+[[fault]]
+id = "faults-queue-03"
+title = "Swallowed boot_id write answers 200 ok"
+kind = "silent"
+family = "rule"
+invariant = "every conn.execute / query_row result must be propagated or handled"
+
+[[fault]]
+id = "faults-queue-04"
+title = "quick_check runs after backup and migration"
+kind = "lost-state"
+family = "general-test"
+invariant = "corrupt fixtures of each kind, assert file bytes unchanged and no backup created"
+
+[[fault]]
+id = "faults-queue-05"
+title = "Pre-migration backup collides same-second and misclassifies ENOSPC"
+kind = "order"
+family = "general-test"
+invariant = "same-second, kill -9 mid-copy and ENOSPC fixtures, assert published backup valid and reason disk_full"
+
+[[fault]]
+id = "faults-queue-06"
+title = "Symlinks in data_dir followed for open and chmod"
+kind = "outside"
+family = "general-test"
+invariant = "symlink fixtures for each data_dir entry, assert exit 2 and target untouched"
+
+[[fault]]
+id = "faults-queue-07"
+title = "Duplicate headers silently use the first value"
+kind = "meaning"
+family = "general-test"
+invariant = "duplicate-header pairs for each signed header, assert refusal"
+
+[[fault]]
+id = "faults-queue-08"
+title = "Request line omitted from header size cap"
+kind = "unbounded"
+family = "general-test"
+invariant = "URI lengths around 8 KiB, 64 KiB, assert JSON 413"
+
+[[fault]]
+id = "faults-queue-09"
+title = "Short and bad chunked bodies return 413 not 400"
+kind = "meaning"
+family = "general-test"
+invariant = "short, bad-chunked and oversized bodies, assert 400 vs 413"
+
+[[fault]]
+id = "faults-queue-10"
+title = "Expect 100-continue sent before auth and size check"
+kind = "consent"
+family = "targeted-test"
+invariant = "unsigned Expect: 100-continue, assert no 100 before auth"
+
+[[fault]]
+id = "faults-queue-11"
+title = "Foreign-authority absolute URI returns 200"
+kind = "meaning"
+family = "general-test"
+invariant = "absolute URI, fragment and authority variants, assert refusal"
+
+[[fault]]
+id = "faults-queue-12"
+title = "X-Velody-Time accepts plus and leading zeros"
+kind = "meaning"
+family = "general-test"
+invariant = "time spellings +30, 030, 30.0, assert 401"
+
+[[fault]]
+id = "faults-queue-13"
+title = "110 short headers get empty hyper 431 before auth"
+kind = "silent"
+family = "targeted-test"
+invariant = "110 short headers under 8 KiB, assert JSON refusal not bare 431"
+
+[[fault]]
+id = "faults-queue-14"
+title = "Non-UTF-8 VELODY_QUEUE_PORT starts on 8123"
+kind = "silent"
+family = "targeted-test"
+invariant = "set port to invalid UTF-8 bytes, assert exit 2"
+
+[[fault]]
+id = "faults-queue-15"
+title = "No umask 0077 set despite the design promise"
+kind = "leak"
+family = "general-test"
+invariant = "create private files and directories under a permissive mask and require UMask=0077 on service and worker units; no process-wide mask change"
+
+[[fault]]
+id = "faults-queue-16"
+title = "Uncreatable data dir log names only the parent"
+kind = "silent"
+family = "targeted-test"
+invariant = "make backups a regular file, assert log names backups and cause"
+
+[[fault]]
+id = "faults-queue-17"
+title = "Unauth keep-alive refusals pin permits and lock out gateway"
+kind = "stuck"
+family = "general-test"
+invariant = "unauth keep-alive flood, assert signed calls still succeed and permits free"
+
+[[fault]]
+id = "faults-queue-18"
+title = "Hot rollback journal bricks restarts"
+kind = "stuck"
+family = "general-test"
+invariant = "kill -9 at random points, assert next start serves 200"
+
+[[fault]]
+id = "faults-queue-19"
+title = "Full or broken stderr panics with exit 101"
+kind = "stuck"
+family = "targeted-test"
+invariant = "stderr to full tmpfs and closed pipe, assert exit 0 and 200"
+
+[[fault]]
+id = "faults-queue-20"
+title = "WAL future schema creates -wal and -shm before exit 3"
+kind = "outside"
+family = "targeted-test"
+invariant = "future-schema WAL file, assert exit 3 and no -wal/-shm created"
+
+[[fault]]
+id = "faults-queue-21"
+title = "Backward clock jump wedges NonceCache"
+kind = "stuck"
+family = "targeted-test"
+invariant = "fill cache, step clock back 1 h, assert fresh signed call accepted"
+
+[[fault]]
+id = "faults-queue-22"
+title = "backup_before_migration panics on 1000 same-second backups"
+kind = "stuck"
+family = "clippy"
+invariant = "expect_used"
+
+[[fault]]
+id = "faults-queue-23"
+title = "Effect job silently killed as replaced"
+kind = "lost-state"
+family = "general-test"
+invariant = "state x event matrix, assert effect jobs never enter replaced via retry"
+
+[[fault]]
+id = "faults-queue-24"
+title = "Applied or bogus receipt allows double effect"
+kind = "order"
+family = "general-test"
+invariant = "outcome x receipt-source matrix, assert one applied per effect"
+
+[[fault]]
+id = "faults-queue-25"
+title = "Strict results written to queue.db"
+kind = "leak"
+family = "general-test"
+invariant = "strict and ordinary settle with a result, assert strict row holds NULL"
+
+[[fault]]
+id = "faults-queue-26"
+title = "effect_unknown unfenced to current effect"
+kind = "meaning"
+family = "general-test"
+invariant = "unknown report for each other effect, assert bad_args and no state move"
+
+[[fault]]
+id = "faults-queue-27"
+title = "Effect exit_ok traps uncertain and rejects receipt-only"
+kind = "stuck"
+family = "general-test"
+invariant = "exit_ok with and without receipt, receipt-only, assert settled state"
+
+[[fault]]
+id = "faults-queue-28"
+title = "Corrupt DB guessed, mutated and exited"
+kind = "lost-state"
+family = "general-test"
+invariant = "corrupt fixtures, assert degraded 503 and file bytes unchanged"
+
+[[fault]]
+id = "faults-queue-29"
+title = "held instr bug and unsafe merge"
+kind = "meaning"
+family = "general-test"
+invariant = "match_key pairs prefix, suffix and equal, assert merge only on equal"
+
+[[fault]]
+id = "faults-queue-30"
+title = "Undefined slots and lax proposals accepted"
+kind = "consent"
+family = "general-test"
+invariant = "proposal against cancelled, effect-bearing and undefined-slot jobs, assert bad_proposal"
+
+[[fault]]
+id = "faults-queue-31"
+title = "attempt_lost loses code and age_deadline kept"
+kind = "lost-state"
+family = "general-test"
+invariant = "settle each outcome, assert age_deadline NULL and exit_code preserved"
+
+[[fault]]
+id = "faults-queue-32"
+title = "Type coercion, i64::MAX panic and extra arg"
+kind = "stuck"
+family = "general-test"
+invariant = "wrong-type, extra-field and i64::MAX orders, assert 400 not panic"
+
+[[fault]]
+id = "faults-queue-33"
+title = "Recovery interface omits version and deadlines"
+kind = "lost-state"
+family = "general-test"
+invariant = "restart recovery, assert version and deadlines round-trip"
+
+[[fault]]
+id = "faults-queue-34"
+title = "Dropped stale evidence"
+kind = "lost-state"
+family = "general-test"
+invariant = "apply late evidence at stale version, assert evidence still recorded"
+
+[[fault]]
+id = "faults-queue-35"
+title = "Effect fence never compares attempt_n"
+kind = "order"
+family = "general-test"
+invariant = "receipt for attempt 1 applied to attempt 2, assert refusal"
+
+[[fault]]
+id = "faults-queue-36"
+title = "Deadline guards accept by state alone"
+kind = "consent"
+family = "general-test"
+invariant = "start past each deadline, assert refusal"
+
+[[fault]]
+id = "faults-queue-37"
+title = "Missing attempt codes in reads"
+kind = "silent"
+family = "general-test"
+invariant = "job detail after each outcome, assert last_code present"
+
+[[fault]]
+id = "faults-queue-38"
+title = "Receiver receipts recorded as his resolved answer"
+kind = "meaning"
+family = "general-test"
+invariant = "receiver receipt then his answer, assert resolved only from his answer"
+
+[[fault]]
+id = "faults-queue-39"
+title = "Unknown order fields silently ignored"
+kind = "meaning"
+family = "general-test"
+invariant = "order with an unknown field, assert 400"
+
+[[fault]]
+id = "faults-queue-40"
+title = "Receiver config not validated"
+kind = "silent"
+family = "general-test"
+invariant = "malformed receiver key and hash, assert bad_proposal"
+
+[[fault]]
+id = "faults-queue-41"
+title = "Test prefix without VELODY_QUEUE_HOME uses live home"
+kind = "outside"
+family = "general-test"
+invariant = "prefix/home combinations, assert HalfOwn on mismatch"
+
+[[fault]]
+id = "faults-queue-42"
+title = "Record over 1 MiB reads as missing with no log"
+kind = "silent"
+family = "general-test"
+invariant = "record sizes around 1 MiB, assert oversize logged not silently absent"
+
+[[fault]]
+id = "faults-queue-43"
+title = "Foreign unit same name stopped and SIGKILLed"
+kind = "outside"
+family = "general-test"
+invariant = "foreign unit with same name and different directory, assert untouched"
+
+[[fault]]
+id = "faults-queue-44"
+title = "Missing work/ during running attempt forges revoked"
+kind = "order"
+family = "general-test"
+invariant = "work/ deleted mid-run, assert no revoked and no second effect"
+
+[[fault]]
+id = "faults-queue-45"
+title = "Missing symlink checks stick slots and delete external dirs"
+kind = "outside"
+family = "general-test"
+invariant = "symlinked attempt folders, assert refusal and external dir intact"
+
+[[fault]]
+id = "faults-queue-46"
+title = "SIGTERM exit(0) skips Runtime drop and kill_on_drop"
+kind = "lost-state"
+family = "targeted-test"
+invariant = "SIGTERM with a running child, assert child gone and exit 0"
+
+[[fault]]
+id = "faults-queue-47"
+title = "MAX_PREFIX 100 permits 152-byte socket failing bind"
+kind = "silent"
+family = "general-test"
+invariant = "prefix lengths around the socket limit, assert config error before bind"
+
+[[fault]]
+id = "faults-queue-48"
+title = "Weird claim files read as Some empty claim"
+kind = "meaning"
+family = "general-test"
+invariant = "claim file as directory, FIFO and empty, assert distinct handling"
+
+[[fault]]
+id = "faults-queue-49"
+title = "commit classifies from stale item.state"
+kind = "order"
+family = "general-test"
+invariant = "state change between read and commit, assert settled from fresh state"
+
+[[fault]]
+id = "faults-queue-50"
+title = "kill_on_drop only direct child, systemctl output uncapped"
+kind = "unbounded"
+family = "general-test"
+invariant = "systemctl output sizes, assert bounded read"
+
+[[fault]]
+id = "faults-queue-51"
+title = "prepare leaves work/ at 0755"
+kind = "leak"
+family = "general-test"
+invariant = "created folders, assert mode 0700"
+
+[[fault]]
+id = "faults-queue-52"
+title = "Stray cleanup stops foreign or new invocation"
+kind = "outside"
+family = "general-test"
+invariant = "invocation swapped between limit and send, assert no stop"
+
+[[fault]]
+id = "faults-queue-53"
+title = "Truncated systemctl show settles live job lost"
+kind = "lost-state"
+family = "general-test"
+invariant = "truncated show outputs, assert no settle on partial"
+
+[[fault]]
+id = "faults-queue-54"
+title = "sched::start reuses stale clock across strays check"
+kind = "slow"
+family = "targeted-test"
+invariant = "slow strays check, assert start uses fresh clock"
+
+[[fault]]
+id = "faults-queue-55"
+title = "ENOSPC creating WAL SHM exits 2"
+kind = "stuck"
+family = "general-test"
+invariant = "ENOSPC, EACCES and EROFS at open, assert degrade vs exit 2"
+
+[[fault]]
+id = "faults-queue-56"
+title = "Runtime-fs ENOSPC skips degraded mode"
+kind = "lost-state"
+family = "general-test"
+invariant = "ENOSPC at socket and claim, assert degraded not never_ran"
+
+[[fault]]
+id = "faults-queue-57"
+title = "Watch.sent keyed by unit only"
+kind = "order"
+family = "general-test"
+invariant = "same unit, new invocation, assert stop timing resets"
+
+[[fault]]
+id = "faults-queue-58"
+title = "sent.insert before systemctl escalates failed stop to SIGKILL"
+kind = "order"
+family = "targeted-test"
+invariant = "systemctl stop fails, assert no SIGKILL on next tick"
+
+[[fault]]
+id = "faults-queue-59"
+title = "watch.looked updated before look() succeeds"
+kind = "slow"
+family = "targeted-test"
+invariant = "look fails once, assert next look runs immediately"
+
+[[fault]]
+id = "faults-queue-60"
+title = "degraded probe shares one probe path"
+kind = "order"
+family = "general-test"
+invariant = "concurrent probes, assert no cross-talk"
+
+[[fault]]
+id = "faults-queue-61"
+title = "watch opens outside DB lock without stopping check"
+kind = "order"
+family = "targeted-test"
+invariant = "SIGTERM during watch reopen, assert no reopen after stopping"
+
+[[fault]]
+id = "faults-queue-62"
+title = "SQLITE_IOERR read as disk_full"
+kind = "meaning"
+family = "general-test"
+invariant = "IOERR subcodes, assert corrupt vs disk_full split"
+
+[[fault]]
+id = "faults-queue-63"
+title = "Hyper own 400 errors lack X-Velody-Proof"
+kind = "silent"
+family = "general-test"
+invariant = "malformed framing, assert JSON error with proof header"
+
+[[fault]]
+id = "faults-queue-64"
+title = "DRAIN_BOUND leaves 0.5 s under the 10 s bound"
+kind = "slow"
+family = "targeted-test"
+invariant = "SIGTERM with 40 callers, assert exit within 10 s"
+
+[[fault]]
+id = "faults-queue-65"
+title = "Unauth connection exhaustion halts service"
+kind = "unbounded"
+family = "general-test"
+invariant = "unauth flood, assert signed calls succeed within bound"
+
+[[fault]]
+id = "faults-queue-66"
+title = "disk_full recovery recreates empty DB"
+kind = "lost-state"
+family = "general-test"
+invariant = "disk_full then recovery with missing file, assert degraded not empty DB"
+
+[[fault]]
+id = "faults-queue-67"
+title = "Blocked writes hold global mutex and stall reads"
+kind = "stuck"
+family = "general-test"
+invariant = "blocked write then health, assert health answers under 2 s"
+
+[[fault]]
+id = "faults-queue-68"
+title = "Non-regular or oversized payload reads as 500"
+kind = "stuck"
+family = "general-test"
+invariant = "payload as FIFO, directory, symlink, oversized, assert Ok(None) not 500"
+
+[[fault]]
+id = "faults-queue-69"
+title = "Missing table while running returns 500"
+kind = "meaning"
+family = "general-test"
+invariant = "missing table and column, assert database_corrupt 503"
+
+[[fault]]
+id = "faults-queue-70"
+title = "Chunk-size 33k-zero returns 200 then poisons keep-alive"
+kind = "order"
+family = "general-test"
+invariant = "chunk-size spellings, assert 400 and keep-alive clean"
+
+[[fault]]
+id = "faults-queue-71"
+title = "Request line ignored in 32 KiB URI 200"
+kind = "unbounded"
+family = "general-test"
+invariant = "URI lengths around cap, assert 413"
+
+[[fault]]
+id = "faults-queue-72"
+title = "Clock-window leak via 400 vs 401"
+kind = "leak"
+family = "general-test"
+invariant = "bad time, bad signature, missing header, assert identical refusal"
+
+[[fault]]
+id = "faults-queue-73"
+title = "Uppercase hex signatures and leading-zero time accepted"
+kind = "meaning"
+family = "general-test"
+invariant = "signature and time spellings, assert 401"
+
+[[fault]]
+id = "faults-queue-74"
+title = "SIGTERM with 40 callers fills 4096 nonces with 503"
+kind = "order"
+family = "targeted-test"
+invariant = "SIGTERM with 40 callers, assert cache not filled with refused nonces"
+
+[[fault]]
+id = "faults-queue-75"
+title = "Wake storm pins permits and starves beat"
+kind = "stuck"
+family = "general-test"
+invariant = "many news connections then one wake, assert all see it and beat proceeds"
+
+[[fault]]
+id = "faults-queue-76"
+title = "Open stream survives sub-second full disk; gate TOCTOU"
+kind = "lost-state"
+family = "general-test"
+invariant = "full disk during stream, assert stream closes on degrade"
+
+[[fault]]
+id = "faults-queue-77"
+title = "raise_due commit-2 failure skips run.tell()"
+kind = "slow"
+family = "targeted-test"
+invariant = "fail second commit, assert beat wakes"
+
+[[fault]]
+id = "faults-queue-78"
+title = "check scans all news at startup"
+kind = "slow"
+family = "general-test"
+invariant = "avoid redundant news scans while retaining all pre-write validation required by section 4.6"
+
+[[fault]]
+id = "faults-queue-79"
+title = "Prune holds DB mutex 3.6-52.2 s"
+kind = "stuck"
+family = "general-test"
+invariant = "prune 50k news, assert request latency under 1 s"
+
+[[fault]]
+id = "faults-queue-80"
+title = "backup publish copies raw WAL pages"
+kind = "lost-state"
+family = "general-test"
+invariant = "a copy of a live WAL database opens read-only in rollback mode with committed data and no sidecars"
+
+[[fault]]
+id = "faults-queue-81"
+title = "Merge never sweeps old-revision attempt folders"
+kind = "unbounded"
+family = "general-test"
+invariant = "merge then sweep, assert old-revision folders gone"
+
+[[fault]]
+id = "faults-queue-82"
+title = "Clock jump forward then back deletes every new backup"
+kind = "lost-state"
+family = "general-test"
+invariant = "clock forward then back, assert newest backup survives"
+
+[[fault]]
+id = "faults-queue-83"
+title = "Pending checkpoint mutates degraded DB"
+kind = "lost-state"
+family = "general-test"
+invariant = "checkpoint while degraded, assert no write"
+
+[[fault]]
+id = "faults-queue-84"
+title = "store-drive --run pre-serve backup check copies corrupt DBs"
+kind = "outside"
+family = "targeted-test"
+invariant = "--run with corrupt DB, assert no backup copy made"
+
+[[fault]]
+id = "faults-queue-85"
+title = "Detached upkeep leaves .part on SIGTERM"
+kind = "lost-state"
+family = "targeted-test"
+invariant = "interrupt upkeep during publication and ensure no partially written backup is visible or reused as a completed copy"
+
+[[fault]]
+id = "faults-queue-86"
+title = "Concurrent backup check and pre_migration race"
+kind = "order"
+family = "general-test"
+invariant = "concurrent check and pre_migration, assert both published copies complete"
+
+[[fault]]
+id = "faults-queue-87"
+title = "Runtime backups/ symlink followed"
+kind = "outside"
+family = "general-test"
+invariant = "backups/ as symlink, assert refusal"
+
+[[fault]]
+id = "faults-queue-88"
+title = "UTF-8 slice panic at &body[..15]"
+kind = "stuck"
+family = "general-test"
+invariant = "stamp with non-ASCII bytes, assert Err not panic"
+
+[[fault]]
+id = "faults-queue-89"
+title = "One remove_tree failure orphans work/job"
+kind = "unbounded"
+family = "general-test"
+invariant = "one folder undeletable, assert others still swept"
+
+[[fault]]
+id = "faults-queue-90"
+title = "mark_lost race with told_at"
+kind = "order"
+family = "general-test"
+invariant = "told then mark_lost, assert told row untouched"
+
+[[fault]]
+id = "faults-queue-91"
+title = "restore_pending ignored by upkeep"
+kind = "silent"
+family = "general-test"
+invariant = "restore_pending set, assert upkeep applies it"
+
+[[fault]]
+id = "faults-rest-01"
+title = "lookaround ban misses the negative lookahead spelling"
+kind = "meaning"
+family = "rule"
+invariant = "enumerate every lookaround spelling in the ban list"
+
+[[fault]]
+id = "faults-rest-02"
+title = "compat binary check looks only at the frame length"
+kind = "meaning"
+family = "rule"
+invariant = "every descriptor check must require the descriptor on both sides"
+
+[[fault]]
+id = "faults-rest-03"
+title = "lines.json read twice, duplicate FAIL row reported"
+kind = "flaky"
+family = "rule"
+invariant = "load each input file once and reuse the parsed value"
+
+[[fault]]
+id = "faults-rest-04"
+title = "empty contracts pass with zero rows"
+kind = "silent"
+family = "general-test"
+invariant = "a run over an empty lines.json must fail"
+
+[[fault]]
+id = "faults-rest-05"
+title = "bridge route chosen by response status, not request"
+kind = "meaning"
+family = "rule"
+invariant = "select the schema from the request path, never from the status code"
+
+[[fault]]
+id = "faults-rest-06"
+title = "unchecked $defs index panics on a sessions-only schema"
+kind = "stuck"
+family = "clippy"
+invariant = "indexing_slicing"
+
+[[fault]]
+id = "faults-rest-07"
+title = "valid accepts oneOf-violating instances via fallback"
+kind = "meaning"
+family = "rule"
+invariant = "a fallback path must not return success on its own empty result"
+
+[[fault]]
+id = "faults-rest-08"
+title = "compat rejects free bridge routes with a new type"
+kind = "meaning"
+family = "rule"
+invariant = "a bypass must test the whole new shape, not one field"
+
+[[fault]]
+id = "faults-rest-09"
+title = "compat accepts non-object schema files"
+kind = "silent"
+family = "rule"
+invariant = "after loading a schema, assert it is an object before using it"
+
+[[fault]]
+id = "faults-rest-10"
+title = "classify parses example names two different ways"
+kind = "meaning"
+family = "general-test"
+invariant = "a shared name corpus must classify identically in both tools"
+
+[[fault]]
+id = "faults-rest-11"
+title = "lint walk skips object unevaluatedProperties"
+kind = "meaning"
+family = "rule"
+invariant = "a recursive schema walk must visit every keyword kind"
+
+[[fault]]
+id = "faults-rest-12"
+title = "lint blocks if then else unions with properties"
+kind = "meaning"
+family = "rule"
+invariant = "a structural rule must check the node kind before demanding a keyword"
+
+[[fault]]
+id = "faults-rest-13"
+title = "lenient skips additionalProperties under arrays"
+kind = "meaning"
+family = "rule"
+invariant = "a recursive relax must descend into arrays as well as objects"
+
+[[fault]]
+id = "faults-rest-14"
+title = "description truthiness differs, empty string passes"
+kind = "meaning"
+family = "rule"
+invariant = "a required text field must be tested for emptiness, not only presence"
+
+[[fault]]
+id = "faults-rest-15"
+title = "numeric equality treats 24000 and 24000.0 as the same"
+kind = "meaning"
+family = "general-test"
+invariant = "an equality sweep over int and float spellings of the same value"
+
+[[fault]]
+id = "faults-rest-16"
+title = "pinned_value stringifies numeric and bool consts"
+kind = "meaning"
+family = "rule"
+invariant = "compare typed JSON values, never their string spellings"
+
+[[fault]]
+id = "faults-rest-17"
+title = "ref to an empty $def name accepted"
+kind = "meaning"
+family = "rule"
+invariant = "a name pattern must require at least one character"
+
+[[fault]]
+id = "faults-rest-18"
+title = "accept error in detached task ends the service silently"
+kind = "stuck"
+family = "rule"
+invariant = "a spawned server task must be awaited by main, and logging must not panic"
+
+[[fault]]
+id = "faults-rest-19"
+title = "rex grandchild holding pipes reports true and leaks FDs"
+kind = "stuck"
+family = "general-test"
+invariant = "a probe that leaves a grandchild holding the pipes cannot report success or leak descriptors"
+
+[[fault]]
+id = "faults-rest-20"
+title = "sync disk reads on tokio workers freeze the service"
+kind = "stuck"
+family = "rule"
+invariant = "blocking file I/O must go through spawn_blocking"
+
+[[fault]]
+id = "faults-rest-21"
+title = "file swapped for a directory between find and open"
+kind = "meaning"
+family = "general-test"
+invariant = "a rename-swap fuzz must never yield a bogus 200"
+
+[[fault]]
+id = "faults-rest-22"
+title = "redirect normalization missing in joined"
+kind = "meaning"
+family = "rule"
+invariant = "redirect targets must go through a URL join, not concatenation"
+
+[[fault]]
+id = "faults-rest-23"
+title = "one wall timeout for a whole fetch, not per read"
+kind = "slow"
+family = "rule"
+invariant = "a multi-step probe must time each step, not the whole chain"
+
+[[fault]]
+id = "faults-rest-24"
+title = "non-UTF-8 rex output still reports true"
+kind = "meaning"
+family = "rule"
+invariant = "a child probe must validate its output, not only its exit code"
+
+[[fault]]
+id = "faults-rest-25"
+title = "which checks a mode bit instead of access X_OK"
+kind = "meaning"
+family = "rule"
+invariant = "executability must be tested with access(X_OK), not a mode mask"
+
+[[fault]]
+id = "faults-rest-26"
+title = "media kind maps every non-mp3 to audio/mp4"
+kind = "meaning"
+family = "rule"
+invariant = "a content-type mapping must cover every extension the cache holds"
+
+[[fault]]
+id = "faults-rest-27"
+title = "models.json numbers dropped or respelled"
+kind = "meaning"
+family = "rule"
+invariant = "a value must be echoed in the same number format it was read in"
+
+[[fault]]
+id = "faults-rest-28"
+title = "oversized header answered 404 instead of 431"
+kind = "meaning"
+family = "general-test"
+invariant = "an oversized header must be refused with 431"
+
+[[fault]]
+id = "faults-rest-29"
+title = "empty VELODY_HOST fails to bind"
+kind = "outside"
+family = "rule"
+invariant = "an empty environment value must fall back to the default"
+
+[[fault]]
+id = "faults-rest-30"
+title = "empty HOME falls back to getpwuid, not slash"
+kind = "outside"
+family = "rule"
+invariant = "read HOME directly, do not let a helper substitute a fallback"
+
+[[fault]]
+id = "faults-rest-31"
+title = "HTTP_PROXY is never read"
+kind = "outside"
+family = "rule"
+invariant = "a network client must honour the proxy variables"
+
+[[fault]]
+id = "faults-rest-32"
+title = "fragment in the target still routes to 200"
+kind = "meaning"
+family = "rule"
+invariant = "route on the full target, including the fragment"
+
+[[fault]]
+id = "faults-rest-33"
+title = "memory pattern misses dotless i and folds the word class"
+kind = "consent"
+family = "general-test"
+invariant = "a sweep over every code point for each ASCII letter"
+
+[[fault]]
+id = "faults-rest-34"
+title = "source_id followed dir symlinks and hashed target"
+kind = "meaning"
+family = "rule"
+invariant = "a hash walk must match the reference walk on symlinks and excluded names"
+
+[[fault]]
+id = "faults-rest-35"
+title = "is_hallucination counts is_numeric, Python counts isdigit"
+kind = "meaning"
+family = "general-test"
+invariant = "a sweep over every code point comparing is_numeric with isdigit"
