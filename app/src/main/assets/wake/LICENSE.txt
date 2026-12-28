@@ -1,5 +1,6 @@
 The wake word model in this folder is kairess/ko-kws-zipformer-tiny, revision c2430dd97501 (https://huggingface.co/kairess/ko-kws-zipformer-tiny),
-under the Apache License 2.0. keywords.txt was made for Velody. The model runs in sherpa-onnx 2.0.4 (https://github.com/k2-fsa/sherpa-onnx),
+under the Apache License 2.0. According to its card it was trained on AI Hub data, Zeroth-Korean and FLEURS. The AI Hub data is a result of a
+project of the National Information Society Agency of Korea (한국지능정보사회진흥원), https://www.aihub.or.kr. keywords.txt was made for Velody. The model runs in sherpa-onnx 2.0.4 (https://github.com/k2-fsa/sherpa-onnx),
 under the Apache License 2.0, which contains ONNX Runtime (https://github.com/microsoft/onnxruntime), under the MIT License.
 
 MIT License
