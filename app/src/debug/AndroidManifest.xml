@@ -23,5 +23,17 @@
             android:name=".LoopbackActivity"
             android:exported="true"
             android:theme="@style/Theme.Velody" />
+        <activity
+            android:name=".samples.SamplesActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|density|uiMode"
+            android:label="@string/samples_name"
+            android:taskAffinity="${applicationId}.samples"
+            android:theme="@style/Theme.Velody">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

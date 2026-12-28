@@ -8,4 +8,6 @@
     <string name="trial_result_cancelled">Stopped.</string>
     <string name="trial_result_refused">Not allowed on this screen.</string>
     <string name="trial_result_applied">Done and checked.</string>
+    <string name="samples_name">Velody voice guide</string>
+    <string name="samples_step">Step %1$d of %2$d · %3$s</string>
 </resources>
