@@ -24,12 +24,12 @@ pub fn connect(path: &Path) -> rusqlite::Result<Connection> {
     Ok(db)
 }
 
-/// `sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)`: another's database, only to be read.
-pub(crate) fn read_only(path: &Path) -> rusqlite::Result<Connection> {
+/// `sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=within)`: another's database, only to be read.
+pub(crate) fn read_only(path: &Path, within: Duration) -> rusqlite::Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     #[expect(clippy::disallowed_methods, reason = "the one open for reading alone; the stores use this function")]
     let db = Connection::open_with_flags(format!("file:{}?mode=ro", path.display()), flags)?;
-    db.busy_timeout(Duration::from_secs(5))?;
+    db.busy_timeout(within)?;
     Ok(db)
 }
 

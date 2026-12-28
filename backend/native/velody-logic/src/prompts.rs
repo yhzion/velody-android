@@ -75,6 +75,8 @@ pub const ON_MAP: &str = include_str!("prompts/ON_MAP.txt");
 pub const ON_DAY: &str = include_str!("prompts/ON_DAY.txt");
 pub const MORE: &str = include_str!("prompts/MORE.txt");
 pub const ASIDE: &str = include_str!("prompts/ASIDE.txt");
+/// The system prompt of the hand that names the small part.
+pub const NAMER: &str = include_str!("prompts/NAMER.txt");
 pub const ONCE: [&str; 3] = ["velody", "world", "aside"];
 pub const LOOKS: [&str; 2] = ["영상", "사진"];
 pub const SERIES: usize = 8;

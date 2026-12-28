@@ -5,6 +5,7 @@ use rusqlite::Row;
 use rusqlite::types::ValueRef;
 use serde_json::{Number, Value};
 use std::path::Path;
+use std::time::Duration;
 
 /// What it read: what he said, the last first, and the best known facts that are not of a project.
 pub struct History {
@@ -27,7 +28,7 @@ fn column(row: &Row<'_>, at: usize) -> rusqlite::Result<Value> {
 }
 
 pub fn read(path: &Path, limit: u32) -> Result<History> {
-    let db = db::read_only(path)?;
+    let db = db::read_only(path, Duration::from_secs(5))?;
     let said = db
         .prepare("SELECT ts, text FROM turns WHERE role = 'user' ORDER BY id DESC LIMIT ?")?
         .query_map([limit], |row| Ok((column(row, 0)?, column(row, 1)?)))?

@@ -13,7 +13,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use velody_logic::py::{date::strftime_system, text};
 use velody_logic::recall::{self, Minutes};
 
@@ -53,7 +53,7 @@ fn rows<T>(path: &Path, sql: &str, take: impl FnMut(&Row<'_>) -> rusqlite::Resul
     if !path.is_file() {
         return Ok(Vec::new());
     }
-    let db = db::read_only(path)?;
+    let db = db::read_only(path, Duration::from_secs(5))?;
     db::rows(&db, sql, [], take).or_else(|error| {
         let error = Error::from(error);
         if error.as_python().0 != "OperationalError" {

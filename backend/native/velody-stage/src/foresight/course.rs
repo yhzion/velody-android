@@ -232,7 +232,7 @@ impl Outside for Played {
         if self.0.fast_fails { Err(raised("KeyError")) } else { Ok("made-up/fast".to_owned()) }
     }
 
-    fn stream(&self, _stage: &Rc<RefCell<Stage>>, new: NewStream) -> Rc<RefCell<Stream>> {
+    fn stream(&self, _stage: &Rc<RefCell<Stage>>, new: NewStream) -> Result<Rc<RefCell<Stream>>, Stop> {
         self.0.tape.note(vec![
             "stream".into(),
             new.id.clone().into(),
@@ -242,7 +242,7 @@ impl Outside for Played {
             new.system.clone().unwrap_or_default().into(),
             new.limit.into(),
         ]);
-        Rc::new(RefCell::new(Stream {
+        Ok(Rc::new(RefCell::new(Stream {
             id: new.id,
             model: new.model.clone(),
             system: new.system.unwrap_or_default(),
@@ -250,7 +250,7 @@ impl Outside for Played {
             limit: new.limit,
             eager: false,
             hurried: false,
-            may: Rc::new(|| (true, true)),
+            may: Rc::new(|| Ok((true, true))),
             rules: logic::Stream { user: new.user, cues: Vec::new(), started: 0.0, first_cue: None, rank: new.rank },
             nexts: Vec::new(),
             spoken_by: new.model,
@@ -258,7 +258,7 @@ impl Outside for Played {
             first_word: None,
             chars: 0,
             out: crate::answer::Output::default(),
-        }))
+        })))
     }
 
     fn draw(&self, _stage: &Rc<RefCell<Stage>>, drawing: Drawing, cancel: Cancel) -> Later<Result<(), Stop>> {

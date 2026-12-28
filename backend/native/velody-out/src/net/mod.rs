@@ -13,7 +13,7 @@ mod wire;
 
 pub use connect::dns_public;
 pub use error::{OutError, SecretString};
-pub(crate) use http::utf8_ignore;
+pub use http::utf8_ignore;
 pub use http::{
     Decode, Headers, HttpReq, HttpResp, HttpValue, Method, Multipart, MultipartFile, ReadMode, Redirects, RetryPolicy, http, http_bytes,
 };

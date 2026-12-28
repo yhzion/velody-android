@@ -47,6 +47,7 @@ pub struct Patterns {
     material: Re,
     control: Re,
     ws: Re,
+    script: Re,
 }
 
 impl Patterns {
@@ -65,6 +66,7 @@ impl Patterns {
             material: re(r#"data-material="([\w.-]+)""#, Flags::EMPTY)?,
             control: re(r"<button data-do=.*?</button>", Flags::DOTALL)?,
             ws: re(r"\s+", Flags::EMPTY)?,
+            script: re(r"<script\b.*?(</script\s*>|$)", Flags { ignorecase: true, dotall: true, ..Flags::EMPTY })?,
         })
     }
 }
@@ -172,6 +174,24 @@ pub fn with_attr(patterns: &Patterns, cue: &str, name: &str, value: &str) -> Res
         text::slice_chars(&bare, Some(4), None),
         text::slice_chars(cue, Some(i64::try_from(text::len_chars(head_text)).unwrap_or(i64::MAX)), None)
     )))
+}
+
+/// The first part of `clean`: the cue without anything that runs; `None`: it is too long, or a script began inside its own
+/// tag. The caller then has its pictures and drawings ordered.
+pub fn scrub(patterns: &Patterns, cue: &str) -> Result<Option<String>, ReError> {
+    if text::len_chars(cue) > MAX_CUE {
+        return Ok(None);
+    }
+    // a space in place of what is taken out, so that the pieces around it cannot join into something new
+    let without = patterns.script.sub(" ", cue)?;
+    let clean = patterns.tag.sub_with(&without, |found, _| {
+        patterns.attr.sub_with(found.group(0).unwrap_or(""), |attribute, _| {
+            let handler = attribute.group(1).is_some_and(|name| text::lower(name).starts_with("on"));
+            Ok(if handler { " ".to_owned() } else { attribute.group(0).unwrap_or("").to_owned() })
+        })
+    })?;
+    let still_a_tag = patterns.tag.match_(&clean)?.is_some();
+    Ok(still_a_tag.then_some(clean))
 }
 
 pub fn words(patterns: &Patterns, cue: &str) -> Result<String, ReError> {

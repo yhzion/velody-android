@@ -130,7 +130,7 @@ pub(crate) trait Outside {
     fn models(&self, stage: &Rc<RefCell<Stage>>) -> Models;
     /// `model_choice.chosen("fast")`.
     fn fast(&self) -> Result<String, Stop>;
-    fn stream(&self, stage: &Rc<RefCell<Stage>>, new: NewStream) -> Rc<RefCell<Stream>>;
+    fn stream(&self, stage: &Rc<RefCell<Stage>>, new: NewStream) -> Result<Rc<RefCell<Stream>>, Stop>;
     fn draw(&self, stage: &Rc<RefCell<Stage>>, drawing: Drawing, cancel: Cancel) -> Later<Result<(), Stop>>;
     fn brief(&self) -> String;
     fn compose(&self, stage: &Rc<RefCell<Stage>>, description: &str, night: bool) -> (String, Vec<String>);
@@ -167,7 +167,7 @@ impl Outside for Real {
         Ok(chooser().chosen("fast")?)
     }
 
-    fn stream(&self, stage: &Rc<RefCell<Stage>>, new: NewStream) -> Rc<RefCell<Stream>> {
+    fn stream(&self, stage: &Rc<RefCell<Stage>>, new: NewStream) -> Result<Rc<RefCell<Stream>>, Stop> {
         streams::new_stream(stage, new)
     }
 
@@ -718,7 +718,7 @@ async fn imagine(
         rank: HANDS,
         limit: 900,
     };
-    let stream = outside.stream(stage, new);
+    let stream = outside.stream(stage, new)?;
     if draw(stage, shared, Drawing::Stream(Rc::clone(&stream)), cancel).await? {
         let cues = stream.borrow().rules.cues.clone();
         if let Some(description) = picture(cues)? {

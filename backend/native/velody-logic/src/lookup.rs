@@ -554,15 +554,13 @@ pub fn still_meant<'a>(materials: &'a [Object], see: &Object, in_3d: bool) -> Re
     Ok(out)
 }
 
-pub fn plan(
-    ask: &str,
-    models: [&str; 2],
-    have: &Object,
-    said: &str,
-    here: &str,
-    now: DateTime,
-    mut say: impl FnMut(&[&str], &str, &str, usize) -> Result<String>,
-) -> Result<Object> {
+/// What the model that plans is told to do, and the two that condense.
+pub const PLAN: &str = include_str!("lookup/plan.txt");
+pub const DIGEST: &str = include_str!("lookup/digest.txt");
+pub const WORK: &str = include_str!("lookup/work.txt");
+
+/// What the planning model is asked (`_plan`).
+pub fn plan_question(ask: &str, have: &Object, said: &str, here: &str, now: DateTime) -> Result<String> {
     let mut question = format!("Now: {}", now.strftime("%Y-%m-%d (%A) %H:%M")?);
     if !here.is_empty() {
         question.push_str(&format!("\nThe person is in: {here}"));
@@ -577,26 +575,39 @@ pub fn plan(
         question.push_str(&format!("\nSaid just before: {}", text::slice_chars(said, Some(-800), None)));
     }
     question.push_str(&format!("\nQuestion: \"{ask}\""));
+    Ok(question)
+}
+
+/// The plan in an answer, which now and then is one object for each key; `None` when there is none.
+pub fn planned(raw: &str) -> Option<Object> {
+    let mut out = Object::new();
+    let mut rest = raw;
+    while let Some((_, tail)) = rest.split_once('{') {
+        let at = rest.len().saturating_sub(tail.len()).saturating_sub(1);
+        let mut stream = serde_json::Deserializer::from_str(rest.get(at..).unwrap_or("")).into_iter::<Object>();
+        let Some(Ok(map)) = stream.next() else { return None };
+        out.extend(map);
+        rest = rest.get(at.saturating_add(stream.byte_offset())..).unwrap_or("");
+    }
+    (!out.is_empty()).then(|| shaped(out))
+}
+
+pub fn plan(
+    ask: &str,
+    models: [&str; 2],
+    have: &Object,
+    said: &str,
+    here: &str,
+    now: DateTime,
+    mut say: impl FnMut(&[&str], &str, &str, usize) -> Result<String>,
+) -> Result<Object> {
+    let question = plan_question(ask, have, said, here, now)?;
     let [fast, model] = models;
     let both = [fast, model];
     let one = [model];
     for names in [both.as_slice(), one.as_slice()] {
-        let raw = say(names, include_str!("lookup/plan.txt"), &question, 500)?;
-        let mut out = Object::new();
-        let mut rest = raw.as_str();
-        let mut valid = true;
-        while let Some((_, tail)) = rest.split_once('{') {
-            let at = rest.len().saturating_sub(tail.len()).saturating_sub(1);
-            let mut stream = serde_json::Deserializer::from_str(rest.get(at..).unwrap_or("")).into_iter::<Object>();
-            let Some(Ok(map)) = stream.next() else {
-                valid = false;
-                break;
-            };
-            out.extend(map);
-            rest = rest.get(at.saturating_add(stream.byte_offset())..).unwrap_or("");
-        }
-        if valid && !out.is_empty() {
-            return Ok(shaped(out));
+        if let Some(plan) = planned(&say(names, PLAN, &question, 500)?) {
+            return Ok(plan);
         }
     }
     Err(Error::NoPlan)

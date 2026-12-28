@@ -30,9 +30,9 @@ pub(crate) struct Config {
     pub dance: PathBuf,
     pub comfy: PathBuf,
     pub token: PathBuf,
-    pub podcast_key: PathBuf,
-    /// The boss's choice of models (`model_choice.PATH`).
+    /// The models the boss has chosen (`~/.config/velody/models.json`).
     pub models_file: PathBuf,
+    pub podcast_key: PathBuf,
     /// The address phones use; YouTube checks it (`CUE_URL`).
     pub stage_url: String,
     /// Empty: what the boss has chosen (`CUE_MODEL`).
@@ -86,8 +86,8 @@ impl Config {
             comfy: home.join("llms/comfyui"),
             share,
             token,
-            podcast_key,
             models_file: settings.join("models.json"),
+            podcast_key,
             stage_url: or("CUE_URL", &format!("http://100.97.34.29:{port}")),
             default_model: or("CUE_MODEL", ""),
             chat_url: "http://127.0.0.1:10100/v1/chat/completions".to_owned(),

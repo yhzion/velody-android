@@ -5,14 +5,15 @@
     reason = "the frame of the stage: the slices read and write these; whoever collects the last of them takes this line away"
 )]
 
-use crate::{ask, table};
+use crate::{ask, hands, table};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use tokio::sync::{oneshot, watch};
 use velody_logic::streams as logic;
-use velody_serve::{Cancel, Queue, Task, TaskSet};
+use velody_logic::streams::Wrong;
+use velody_serve::{Cancel, Queue, Task};
 
 /// What whoever follows a stream or an answer sees of it.
 #[derive(Debug, Default)]
@@ -38,7 +39,7 @@ pub(crate) struct Stream {
     /// And it is short: worth a place before others at the provider.
     pub hurried: bool,
     /// Asked cue by cue: whether it may have pictures painted, and photos changed.
-    pub may: Rc<dyn Fn() -> (bool, bool)>,
+    pub may: Rc<dyn Fn() -> Result<(bool, bool), Wrong>>,
     /// Its question, cues, rank, and when it began.
     pub rules: logic::Stream,
     pub nexts: Vec<logic::Next>,
@@ -75,9 +76,13 @@ pub(crate) struct Answer {
     /// It lies above a song as a card: its words only.
     pub pop: Option<table::Popup>,
     /// Whose light it stands in.
-    pub host: Option<Weak<RefCell<Answer>>>,
+    pub host: Option<Rc<RefCell<Answer>>>,
     /// Awaited for the facts; `None` when they are all here. It is given none when the request became something else.
     pub facts: Option<oneshot::Receiver<Option<Value>>>,
+    /// The wait for them was broken off, which cancels Python's future for good.
+    pub facts_lost: bool,
+    /// How many of its cues have gone to its subscribers.
+    pub published: usize,
     /// The light is up (`lit`).
     pub lit: Cancel,
     /// The words of the answer are written (`worded`).
@@ -87,7 +92,7 @@ pub(crate) struct Answer {
     /// Settles light, places and names.
     pub plan: Option<Task>,
     /// What runs for it while it is drawn (`work`).
-    pub work: Option<Rc<TaskSet>>,
+    pub work: Option<Rc<hands::Work>>,
     pub children: Vec<Rc<RefCell<Stream>>>,
     pub refining: Vec<Task>,
     /// The models that really wrote it.

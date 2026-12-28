@@ -16,5 +16,6 @@ pub mod rex_observer;
 pub mod songs;
 pub mod support_store;
 pub mod tiles;
+pub mod work_log;
 
 pub use db::{Error, Result};

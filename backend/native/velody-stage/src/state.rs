@@ -10,7 +10,8 @@ use crate::answer::Answer;
 use crate::config::Config;
 use crate::http::Call;
 use crate::{
-    ask, board, cast, concept, dance, direction, finder, foresight, lesson, links, models, painter, performance, solids, songs, table,
+    ask, board, cast, concept, dance, direction, finder, foresight, lesson, links, lookup, models, painter, performance, solids, songs,
+    streams, table,
 };
 use serde_json::{Map, Value};
 use std::cell::RefCell;
@@ -154,6 +155,7 @@ pub(crate) struct Stage {
     /// `song_concept._sleeves`, by title and artist as `/cover` asks for them.
     pub sleeves: HashMap<(String, String), Sleeve>,
     pub models: models::Process,
+    pub streams: streams::Process,
     pub songs: songs::Process,
     pub performances: performance::Process,
     pub concepts: concept::Process,
@@ -163,6 +165,7 @@ pub(crate) struct Stage {
     pub painter: painter::Process,
     pub solids: solids::Process,
     pub finder: finder::Process,
+    pub lookup: lookup::Process,
     pub dance: dance::Process,
 }
 
@@ -180,6 +183,7 @@ impl Stage {
             painting: Jobs::default(),
             sleeves: HashMap::new(),
             models: models::Process::default(),
+            streams: streams::Process::default(),
             songs: songs::Process::default(),
             performances: performance::Process::default(),
             concepts: concept::Process::default(),
@@ -189,6 +193,7 @@ impl Stage {
             painter: painter::Process::default(),
             solids: solids::Process::default(),
             finder: finder::Process::default(),
+            lookup: lookup::Process::default(),
             dance: dance::Process::default(),
         }
     }

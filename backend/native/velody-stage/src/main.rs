@@ -7,6 +7,8 @@ mod board;
 mod cast;
 mod concept;
 mod config;
+#[cfg(test)]
+mod course_tests;
 mod dance;
 mod direction;
 mod eyes;
