@@ -51,6 +51,7 @@ pub mod memory;
 pub mod microsoft;
 pub mod model_choice;
 pub mod model_scout;
+pub mod models;
 pub mod motion;
 pub mod music;
 pub mod navigation;

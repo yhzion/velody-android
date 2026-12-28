@@ -203,8 +203,75 @@ pub enum ModelEvent<'a> {
     Text(&'a str, &'a str),
     End(&'a str),
     Failed(&'a str),
-    Declined(Error),
+    /// The provider's filter turned the request down, which is an answer of that model.
+    Declined(&'a str, Error),
 }
+
+/// What an event did to the words.
+#[derive(Debug)]
+pub enum Heard {
+    /// It was of a model that does not count.
+    Ignored,
+    /// That model is out: it is not to be waited for.
+    Failed,
+    /// More of the words.
+    Going,
+    /// These are the words: the model has ended, or enough has been said.
+    Enough(String),
+}
+
+/// The words of the first of several models that speaks.
+#[derive(Debug, Default)]
+pub struct Words {
+    winner: Option<String>,
+    text: String,
+    delivered: usize,
+    failed: std::collections::BTreeSet<String>,
+}
+
+impl Words {
+    /// Somebody has the word.
+    pub fn speaking(&self) -> bool {
+        self.winner.is_some()
+    }
+
+    /// Takes one event of a model that was asked. `line` gets the fields of every line the moment it is finished; when it
+    /// returns true, enough has been said.
+    pub fn hear(&mut self, event: ModelEvent<'_>, mut line: impl FnMut(&[&str]) -> bool) -> Result<Heard> {
+        let (name, chunk, end) = match event {
+            ModelEvent::Text(name, text) => (name, text, false),
+            ModelEvent::End(name) => (name, "\n", true),
+            ModelEvent::Failed(name) | ModelEvent::Declined(name, _) => (name, "", false),
+        };
+        if self.failed.contains(name) || self.winner.as_deref().is_some_and(|winner| winner != name) {
+            return Ok(Heard::Ignored);
+        }
+        match event {
+            ModelEvent::Declined(_, error) => return Err(error),
+            ModelEvent::Failed(name) => {
+                self.failed.insert(name.to_owned());
+                self.winner = None;
+                self.text.clear();
+                self.delivered = 0;
+                return Ok(Heard::Failed);
+            }
+            ModelEvent::Text(..) | ModelEvent::End(_) => {}
+        }
+        if self.winner.is_none() {
+            self.winner = Some(name.to_owned());
+        }
+        self.text.push_str(chunk);
+        while let Some((next, _)) = self.text.get(self.delivered..).and_then(|s| s.split_once('\n')) {
+            let stop = line(&next.split('|').map(text::strip).collect::<Vec<_>>());
+            self.delivered = self.delivered.saturating_add(next.len()).saturating_add(1);
+            if stop {
+                return Ok(Heard::Enough(std::mem::take(&mut self.text)));
+            }
+        }
+        Ok(if end { Heard::Enough(std::mem::take(&mut self.text)) } else { Heard::Going })
+    }
+}
+
 pub fn said<'a>(
     names: &[String],
     events: impl IntoIterator<Item = ModelEvent<'a>>,
@@ -213,38 +280,12 @@ pub fn said<'a>(
     if names.is_empty() {
         return Err(Error::Index);
     }
-    let mut winner = None;
-    let mut text = String::new();
-    let mut delivered = 0;
-    let mut failed = std::collections::BTreeSet::new();
+    let mut words = Words::default();
     for event in events {
-        let (name, chunk, end) = match event {
-            ModelEvent::Declined(e) => return Err(e),
-            ModelEvent::Failed(name) => {
-                if winner.is_none_or(|n| n == name) {
-                    failed.insert(name);
-                    winner = None;
-                    text.clear();
-                    delivered = 0;
-                }
-                continue;
-            }
-            ModelEvent::Text(name, text) => (name, text, false),
-            ModelEvent::End(name) => (name, "\n", true),
-        };
-        if !names.iter().any(|n| n == name) || failed.contains(name) || winner.is_some_and(|n| n != name) {
-            continue;
-        }
-        winner = Some(name);
-        text.push_str(chunk);
-        while let Some((next, _)) = text.get(delivered..).and_then(|s| s.split_once('\n')) {
-            let stop = line(&next.split('|').map(text::strip).collect::<Vec<_>>());
-            delivered = delivered.saturating_add(next.len()).saturating_add(1);
-            if stop {
-                return Ok(text);
-            }
-        }
-        if end {
+        let (ModelEvent::Text(name, _) | ModelEvent::End(name) | ModelEvent::Failed(name) | ModelEvent::Declined(name, _)) = &event;
+        if names.iter().any(|n| n == name)
+            && let Heard::Enough(text) = words.hear(event, &mut line)?
+        {
             return Ok(text);
         }
     }

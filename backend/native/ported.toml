@@ -72,7 +72,7 @@ functions = ["bare", "_letters", "_voices", "_mean", "Ground.__init__", "Ground.
 from = "b37d3f1"
 file = "backend/stage/lookup.py"
 functions = ["_adds_up", "_age", "_ahead", "_amounts", "_coin", "_count", "_credit", "_discreet", "_figures", "_full", "_gist", "_grounded", "_kakao_grid", "_km", "_kst", "_number", "_pages", "_passages", "_plain", "_plan", "_rate", "_said", "_shaped", "_site", "_speaks_of", "_still_meant", "_videos_in", "_year_named", "calculate", "lunar", "made_of", "named", "solid", "sources", "whereabouts"]
-outside = ["remembered", "_Stranger.connect", "_Strangers.http_open", "_Strangers.https_open", "_fetch", "_json", "_query", "_article", "wikipedia", "_search", "_naver", "_read", "news"]
+outside = ["remembered", "_Stranger.connect", "_Strangers.http_open", "_Strangers.https_open", "_fetch", "_json", "_query", "_article", "wikipedia", "_search", "_naver", "_read", "news", "_said"]
 
 [editions]
 from = "b37d3f1"
@@ -152,6 +152,7 @@ from = "b37d3f1"
 file = "backend/stage/eyes.py"
 functions = ["place", "_own", "_covers", "Tracks.update", "Tracks._oncoming", "_frame"]
 outside = ["ask"]
+
 [calendars]
 from = "b37d3f1"
 file = "backend/calendars.py"
@@ -174,6 +175,7 @@ from = "b37d3f1"
 file = "backend/voice_gateway.py"
 functions = ["rms", "wav_bytes", "without_velody_words", "build_card", "VadSegmenter.__init__", "VadSegmenter.threshold", "VadSegmenter.quiet", "VadSegmenter.begins", "VadSegmenter.feed", "VadSegmenter.flush", "HearingGate.noise_floor", "HearingGate.threshold", "HearingGate.set_floor", "HearingGate.feed", "TurnClock.user_voice", "TurnClock.assistant_voice", "TurnClock.finished"]
 outside = ["overhear", "stt_transcribe", "tts_synthesize"]
+
 [answer]
 from = "2da72c0"
 file = "backend/answer.py"
@@ -183,6 +185,7 @@ functions = ["system", "ObjectReader.feed", "ObjectReader.inside", "as_said", "m
 from = "2da72c0"
 file = "backend/actions.py"
 functions = ["as_done", "came_of", "night", "first_asks", "by_word", "pressed_for", "barred", "youtube_refusal", "_norm", "title_in", "heard_as", "clear_wish", "picked", "_bare", "song_button", "song_name", "_pill", "queue_of", "Actions.confides_mail", "Actions.confides", "Actions.holds_his", "Actions.about_his", "Actions.forget_private", "Actions.without", "Actions.adds", "Actions.replaces", "Actions.asks_her", "Actions.live", "Actions.wanted", "Actions.supersede", "Actions.drop_unfinished", "Actions.drop", "Actions.jobs_in_view", "Actions.keep", "Actions.names", "Actions.meant", "Actions.tab_names", "Actions.own", "Actions.wish", "Actions.decide", "Actions.repeats", "Actions.echoes", "Actions.names_change", "Actions.to_read", "Actions.picked", "Actions.live_offers", "Actions.booked_in_view", "Actions._numbered", "Actions._booked_words", "Actions.last_songs", "Actions.once_more", "Actions.decisions", "Actions.change_pills", "Actions._work"]
+
 [director]
 from = "b37d3f1"
 file = "backend/stage/director.py"
@@ -202,6 +205,7 @@ functions = ["sky", "describe", "effect", "_here", "region", "shape", "_said", "
 from = "b37d3f1"
 file = "backend/stage/cast.py"
 functions = ["Receiver.put", "Cast._forget", "Cast._keep", "Cast._take", "Cast._tell_receivers"]
+
 [handover]
 from = "b37d3f1"
 file = "backend/handover.py"
@@ -231,6 +235,7 @@ functions = ["_extract_terms", "is_secret", "_clean_term", "_detect_correction",
 from = "b37d3f1"
 file = "backend/recall.py"
 functions = ["talks", "heard", "_pairs", "_plain"]
+
 [point_dance]
 from = "b37d3f1"
 file = "backend/stage/point_dance.py"
@@ -337,6 +342,7 @@ functions = ["judged"]
 from = "6f30b2c"
 file = "backend/podcast.py"
 functions = ["_material"]
+
 [job_queue]
 from = "80a736e"
 file = "backend/job_queue.py"
@@ -379,6 +385,12 @@ outside = ["_post", "sound", "mean"]
 from = "6f30b2c"
 file = "backend/protocol.py"
 functions = ["msg", "Pressed.__new__"]
+
+[models]
+from = "1a9223f"
+file = "backend/stage/models.py"
+functions = ["provider", "line_up"]
+outside = ["Refused.__init__", "rest", "Gate.__init__", "Gate.enter", "Gate.admit", "Gate.leave", "gate", "promoted", "stream_model", "complete", "_Voice.__init__", "_Voice._run", "_Voice.give_way", "_Voice.close", "speak"]
 
 [company]
 from = "bd18a12"

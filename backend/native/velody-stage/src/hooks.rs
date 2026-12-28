@@ -71,8 +71,8 @@ pub(crate) async fn cover(to_loop: &mpsc::Sender<ToLoop>, query: &[u8]) -> Optio
 
 /// What is making this file, if anything.
 pub(crate) async fn painting(to_loop: &mpsc::Sender<ToLoop>, file: &Path) -> Option<Painting> {
-    let name = file.file_name()?.to_str()?.to_owned();
-    ask(to_loop, |answer| ToLoop::Painting { name, answer }).await?
+    let file = file.to_owned();
+    ask(to_loop, |answer| ToLoop::Painting { file, answer }).await?
 }
 
 /// A picture, drawing or 3D thing that is still being made is worth waiting for. False: a shared tile of the NAS is not

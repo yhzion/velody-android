@@ -7,6 +7,7 @@ mod calendar;
 mod eyes;
 mod made_up;
 mod microsoft;
+mod models;
 mod music;
 mod places;
 mod queue;
@@ -35,6 +36,7 @@ async fn case(slice: &str, case: &Value) -> io::Result<Done> {
     let voice = velody_out::voice::Voice::default();
     let mut queue = queue::Case::default();
     let models = roles::State::new()?;
+    let stage_models = models::State::new();
     let mut songs = music::State::default();
     let heard = made_up::Heard::default();
     let _listening = tracing::subscriber::set_default(heard.clone());
@@ -47,6 +49,7 @@ async fn case(slice: &str, case: &Value) -> io::Result<Done> {
         let began = Instant::now();
         let result = match slice {
             "eyes" => eyes::call(name, args).await,
+            "models" => models::call(&stage_models, name, args).await,
             "places" => places::call(&places, name, args).await,
             "web" => web::call(&state, name, args).await,
             "voice" => voice::call(&voice, name, args).await,
@@ -61,6 +64,7 @@ async fn case(slice: &str, case: &Value) -> io::Result<Done> {
         heard.note(result.to_string());
         done.results.push(result);
         done.took.push((began.elapsed().as_secs_f64() * 100.0).round() / 100.0);
+        stage_models.settle().await;
         places.settle().await; // what goes on after the answer is part of what was done
         state.settle().await; // what goes on after the answer is part of what was done
         songs.settle().await;

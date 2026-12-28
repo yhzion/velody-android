@@ -21,7 +21,7 @@ pub(crate) fn seed(stage: &mut Stage) -> Vec<watch::Sender<Option<Result<(), Arc
     let mut never = Vec::new();
     for name in sys::env_var("VELODY_TEST_PAINTING").unwrap_or_default().split(',').filter(|name| !name.is_empty()) {
         let (maker, job) = watch::channel(None);
-        stage.painting.insert(name.to_owned(), job);
+        stage.painting.borrow_mut().insert(name.to_owned(), job);
         never.push(maker);
     }
     never

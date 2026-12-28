@@ -559,7 +559,8 @@ const WIDE: Place = Place {
     velody: "0.72 0.79 0.18 0.13",
     buttons: "0.64 0.92 0.35 0.08",
 };
-const SCENE: &str = include_str!("lesson/scene.txt");
+/// The empty scene a lesson and a speech stand in.
+pub const SCENE: &str = include_str!("lesson/scene.txt");
 const BUTTONS: &str = include_str!("lesson/buttons.txt");
 pub fn place_of(screen: Screen) -> Place {
     let w = screen.w.unwrap_or(1.0);

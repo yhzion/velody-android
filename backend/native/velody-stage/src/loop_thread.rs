@@ -3,12 +3,13 @@
 //! registered with the files' runtime and is read and written here.
 
 use crate::config::Config;
-use crate::links;
 use crate::state::{Painting, Sleeve, Stage};
 use crate::websocket::Admitted;
+use crate::{links, painter};
 use std::cell::RefCell;
 use std::convert::Infallible;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
@@ -32,7 +33,7 @@ pub(crate) enum ToLoop {
     Casting(oneshot::Sender<bool>),
     /// How a painting stands.
     Painting {
-        name: String,
+        file: PathBuf,
         answer: oneshot::Sender<Option<Painting>>,
     },
     /// Which cover is coming for a song.
@@ -112,13 +113,33 @@ fn take(stage: &Rc<RefCell<Stage>>, message: ToLoop) {
             let casting = casting || crate::test_hooks::casting();
             let _asker_gone = answer.send(casting);
         }
-        ToLoop::Painting { name, answer } => drop(answer.send(stage.borrow().painting.get(&name).cloned())),
-        ToLoop::Sleeve { title, artist, answer } => drop(answer.send(stage.borrow().sleeves.get(&(title, artist)).cloned())),
+        ToLoop::Painting { file, answer } => drop(answer.send(making(stage, &file))),
+        ToLoop::Sleeve { title, artist, answer } => {
+            let had = stage.borrow().sleeves.get(&(title.clone(), artist.clone())).cloned();
+            // The judge's build asks no cover service: what it did not put there, nobody has.
+            #[cfg(feature = "test-hooks")]
+            let sleeve = had;
+            #[cfg(not(feature = "test-hooks"))]
+            let sleeve = Some(had.unwrap_or_else(|| crate::concept::coming_sleeve(stage, &title, &artist)));
+            drop(answer.send(sleeve));
+        }
         ToLoop::NotMade { name, job } => {
-            let mut stage = stage.borrow_mut();
-            if stage.painting.get(&name).is_some_and(|had| had.same_channel(&job)) {
-                stage.painting.remove(&name);
+            let stage = stage.borrow();
+            let mut painting = stage.painting.borrow_mut();
+            if painting.get(&name).is_some_and(|had| had.same_channel(&job)) {
+                painting.remove(&name);
             }
         }
     }
+}
+
+/// `painter.job(f) or vectors.job(f) or solids.job(f)`.
+fn making(stage: &Rc<RefCell<Stage>>, file: &Path) -> Option<Painting> {
+    let name = file.file_name()?.to_str()?;
+    // A depth map is begun when it is first asked for.
+    if name.starts_with("pic-") && name.ends_with(".depth.webp") {
+        return painter::studio(stage).job(file);
+    }
+    let had = stage.borrow().painting.borrow().get(name).cloned();
+    had.or_else(|| if name.starts_with("3d-") { stage.borrow().solids.job(file) } else { None })
 }

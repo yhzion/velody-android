@@ -2024,6 +2024,7 @@ dependencies = [
  "tracing",
  "velody-logic",
  "velody-out",
+ "velody-serve",
 ]
 
 [[package]]

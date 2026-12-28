@@ -4,6 +4,7 @@ use std::error::Error;
 use std::fmt;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
+use std::rc::Rc;
 
 use futures_util::FutureExt as _;
 use velody_logic::sys;
@@ -37,11 +38,19 @@ pub struct Task {
     cancel: Cancel,
     /// Cancelled when the task is over.
     over: Cancel,
+    /// Which task it is.
+    serial: Rc<()>,
 }
 
 impl Task {
     pub fn cancel(&self) {
         self.cancel.cancel();
+    }
+
+    /// `a is b`.
+    #[must_use]
+    pub fn is(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.serial, &other.serial)
     }
 
     /// `Task.done()`.
@@ -84,7 +93,7 @@ impl TaskSet {
     where
         F: Future<Output = Result<(), Stop>> + 'static,
     {
-        let task = Task { cancel: self.cancel.child_token(), over: Cancel::new() };
+        let task = Task { cancel: self.cancel.child_token(), over: Cancel::new(), serial: Rc::new(()) };
         let future = body(task.cancel.clone());
         let (name, report, cancel) = (name.into(), self.report, task.cancel.clone());
         let over = task.over.clone().drop_guard();

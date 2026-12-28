@@ -67,6 +67,7 @@ pub fn shaped(mut payload: Map<String, Value>) -> Result<Map<String, Value>, Mal
         payload.insert("temperature".to_owned(), if skips && whole { json!(0) } else { json!(GLIMMER_TEMPERATURE) });
     }
     if skips {
+        // not `remove`: where the map keeps its order, that would move the last entry into the gap
         payload.retain(|key, _| key != "reasoning_effort");
         more_tokens(&mut payload, HEADER_TOKENS)?;
         let messages = payload.get_mut("messages").and_then(Value::as_array_mut).ok_or(Malformed)?;

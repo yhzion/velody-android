@@ -1,4 +1,4 @@
-//! S16 and S17, the look-up (`lookup.py`).
+//! S16 and S17, the look-up (`lookup.py`). What only reckons is in `velody-logic`.
 
-mod look;
-mod sources;
+pub(crate) mod look;
+pub(crate) mod sources;

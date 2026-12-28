@@ -66,7 +66,6 @@ fn a_page_is_answered_while_every_blocking_thread_of_the_files_is_held() -> io::
         }
 
         let mut page = timeout(Duration::from_secs(5), open_page(port)).await.map_err(io::Error::other)??;
-        page.send(Message::Text(r#"{"type": "hello", "w": 475, "h": 751}"#.into())).await.map_err(io::Error::other)?;
         page.send(Message::Ping("still there".into())).await.map_err(io::Error::other)?;
         page.send(Message::Text(r#"{"type": "archive", "do": "count"}"#.into())).await.map_err(io::Error::other)?;
         let told = [next(&mut page).await?, next(&mut page).await?];

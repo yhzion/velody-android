@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::ops::ControlFlow;
 use tokio_util::sync::CancellationToken;
 use url::Url;
+use velody_logic::{model_choice, models, py::num};
 
 const MAX_LINE: usize = 4 * 1024 * 1024;
 
@@ -42,7 +43,36 @@ fn is_loopback(url: &Url) -> bool {
     })
 }
 
+/// The request of `stage/models.py`, byte for byte as its `json.dumps` and `http.client` send it.
+fn stage_data(req: &ModelStreamReq, url: &Url, effort: Option<&str>) -> Result<RequestData, OutError> {
+    let bad = || OutError::Decode("invalid model request".into());
+    let mut payload = serde_json::Map::new();
+    payload.insert("model".into(), json!(req.model));
+    payload.insert("max_tokens".into(), json!(req.max_tokens));
+    payload.insert("stream".into(), json!(true));
+    if let Some(effort) = effort {
+        payload.insert("reasoning_effort".into(), json!(effort));
+    }
+    if req.hurried && models::provider(&req.model) == "gpt" {
+        payload.insert("service_tier".into(), json!("priority"));
+    }
+    payload.insert("messages".into(), Value::Array(req.messages.clone()));
+    let payload = model_choice::shaped(payload).map_err(|_why| bad())?;
+    let body = num::json_dumps(&Value::Object(payload), true, false, false);
+    let mut headers = Headers::default();
+    headers.set("Content-Type", "application/json");
+    if is_loopback(url) {
+        headers.set("Authorization", "Bearer opencodex-loopback");
+    }
+    // `http.client` does not say that it will close.
+    headers.set("Connection", "");
+    Ok(RequestData { url: url.clone(), method: Method::Post, headers, body: Some(Bytes::from(body)) })
+}
+
 fn data(req: &ModelStreamReq, url: &Url, effort: Option<&str>) -> Result<RequestData, OutError> {
+    if req.dialect == StreamDialect::Stage {
+        return stage_data(req, url, effort);
+    }
     let provider = req.model.split_once('/').map_or("gpt", |(provider, _)| provider);
     let mut tokens = req.max_tokens;
     let mut payload = json!({"model":req.model, "messages":req.messages, "max_tokens":tokens, "stream":true});
@@ -60,9 +90,6 @@ fn data(req: &ModelStreamReq, url: &Url, effort: Option<&str>) -> Result<Request
         };
         if let Some(effort) = effort {
             obj.insert("reasoning_effort".into(), json!(effort));
-        }
-        if req.dialect == StreamDialect::Stage && req.hurried && provider == "gpt" {
-            obj.insert("service_tier".into(), json!("priority"));
         }
         if req.model == "local/dmvm-flash" {
             obj.insert("temperature".into(), json!(0.3));
@@ -156,8 +183,12 @@ async fn run(req: ModelStreamReq, stop: &CancellationToken, mut emit: impl FnMut
     let mut parser = Events { dialect: req.dialect, model: &req.model, url: &url, finished: false };
     let mut line = Vec::new();
     loop {
-        let Some(bytes) = reply.read(64 * 1024, true).await? else {
-            break;
+        let bytes = match reply.read(64 * 1024, true).await {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => break,
+            // `http.client` ends the lines quietly where a body is cut short: what was said tells whether it was the end.
+            Err(err) if stage && err.body_cut() => break,
+            Err(err) => return Err(err),
         };
         let mut parts = bytes.split_inclusive(|byte| *byte == b'\n');
         for part in &mut parts {
@@ -166,17 +197,21 @@ async fn run(req: ModelStreamReq, stop: &CancellationToken, mut emit: impl FnMut
             }
             line.extend_from_slice(part);
             if line.ends_with(b"\n") {
+                // `models.py` looks for a stop when a line has come, before it reads it.
+                if stage && stop.is_cancelled() {
+                    return Ok(());
+                }
                 if parser.handle(&line, &mut emit)? {
                     return Ok(());
                 }
-                if stop.is_cancelled() {
+                if !stage && stop.is_cancelled() {
                     return Ok(());
                 }
                 line.clear();
             }
         }
     }
-    if !line.is_empty() && parser.handle(&line, &mut emit)? {
+    if stage && stop.is_cancelled() || !line.is_empty() && parser.handle(&line, &mut emit)? {
         return Ok(());
     }
     if parser.finished || req.dialect == StreamDialect::Raon {
@@ -216,10 +251,23 @@ impl Events<'_> {
             return Ok(false);
         }
         let event = json_body(payload.as_bytes())?;
+        // `models.py` falls over an event of another shape, and the next model is asked.
+        let odd = || OutError::Decode("malformed response".into());
+        if stage && !event.is_object() {
+            return Err(odd());
+        }
         if stage && let Some(error) = event.get("error").filter(|v| truthy(v)) {
             return Err(refused(502, error.as_str().map_or_else(|| error.to_string(), str::to_owned), None, self.url));
         }
         let choice = event.get("choices").and_then(Value::as_array).and_then(|choices| choices.first());
+        if stage {
+            let listed = event.get("choices").filter(|choices| truthy(choices)).is_none_or(Value::is_array);
+            let shaped = choice
+                .is_none_or(|choice| choice.is_object() && choice.get("delta").filter(|delta| truthy(delta)).is_none_or(Value::is_object));
+            if !listed || !shaped {
+                return Err(odd());
+            }
+        }
         if choice.is_none() && self.dialect == StreamDialect::Raon {
             return Err(OutError::Network("missing model choice".into()));
         }
@@ -227,8 +275,12 @@ impl Events<'_> {
         if stage && reason == "content_filter" {
             return Err(OutError::Declined(format!("{} declined", safe_text(self.model.into(), self.url))));
         }
-        self.finished |= !reason.is_empty();
-        let text = choice.and_then(|v| v.get("delta")).and_then(|v| v.get("content")).and_then(Value::as_str).unwrap_or_default();
+        self.finished |= !reason.is_empty() || stage && choice.and_then(|v| v.get("finish_reason")).is_some_and(truthy);
+        let content = choice.and_then(|v| v.get("delta")).and_then(|v| v.get("content"));
+        if stage && content.is_some_and(|content| truthy(content) && !content.is_string()) {
+            return Err(odd());
+        }
+        let text = content.and_then(Value::as_str).unwrap_or_default();
         if !text.is_empty() {
             emit(StreamEvent::Delta(text.to_owned()));
         }
@@ -288,6 +340,10 @@ pub async fn model_lines<T>(
 }
 
 pub async fn model_stream(req: ModelStreamReq, stop: CancellationToken, mut on_chunk: impl FnMut(StreamEvent)) -> Result<(), OutError> {
+    // The stage hears a stop only between two lines of the answer: a call under way goes on until one comes.
+    if req.dialect == StreamDialect::Stage {
+        return run(req, &stop, on_chunk).await;
+    }
     tokio::select! {
         biased;
         () = stop.cancelled() => Ok(()),

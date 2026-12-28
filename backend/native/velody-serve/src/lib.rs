@@ -39,6 +39,10 @@ pub use turnstile::{Turn, Turnstile};
 
 use tokio::sync::{mpsc, oneshot};
 
+/// What a Python async generator yields: the producer is a task of its own; the channel's end is the generator's, and a
+/// receiver that is dropped tells the producer to clean up and stop.
+pub type Parts<T> = mpsc::Receiver<Result<T, Stop>>;
+
 /// Another runtime asks the loop thread one thing and gets one answer: the question carries where the answer goes.
 /// `None`: the loop is gone, or has dropped the question.
 pub async fn ask<Q, A>(to_loop: &mpsc::Sender<Q>, question: impl FnOnce(oneshot::Sender<A>) -> Q) -> Option<A> {

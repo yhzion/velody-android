@@ -291,7 +291,9 @@ async fn once(req: &RequestData, guard: Guard, proxy: bool, budget: Budget) -> R
     };
     let mut request = Request::builder().method(req.method.as_str()).uri(path);
     for (key, value) in &req.headers {
-        if !key.eq_ignore_ascii_case("proxy-authorization") {
+        // An empty `Connection` asks that none be sent.
+        let unsaid = key.eq_ignore_ascii_case("connection") && value.expose_secret().is_empty();
+        if !unsaid && !key.eq_ignore_ascii_case("proxy-authorization") {
             let mut field = hyper::header::HeaderValue::from_str(value.expose_secret()).map_err(|_why| bad())?;
             field.set_sensitive(true);
             request = request.header(key, field);

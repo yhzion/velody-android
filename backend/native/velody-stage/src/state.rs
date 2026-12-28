@@ -9,7 +9,9 @@
 use crate::answer::Answer;
 use crate::config::Config;
 use crate::http::Call;
-use crate::{ask, board, cast, concept, direction, finder, foresight, lesson, links, models, painter, performance, solids, songs, table};
+use crate::{
+    ask, board, cast, concept, dance, direction, finder, foresight, lesson, links, models, painter, performance, solids, songs, table,
+};
 use serde_json::{Map, Value};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -25,9 +27,7 @@ use velody_serve::{Cancel, Clock, Queue, Task, TaskSet};
 /// A socket that takes nothing for so long belongs to nobody any more.
 pub(crate) const LINE_S: f64 = 3.0;
 
-/// A picture, drawing or thing in 3D that is being made (`painter.painting` and its like): `None` until it is over, then
-/// why it was not made. It leaves the loop: the files' side waits on it.
-pub(crate) type Painting = watch::Receiver<Option<Result<(), Arc<str>>>>;
+pub(crate) use crate::painter::{Jobs, Painting};
 /// The cover of a song that waits in the playlist: its file, or none when no catalogue has it.
 pub(crate) type Sleeve = watch::Receiver<Option<Result<Option<PathBuf>, Arc<str>>>>;
 
@@ -150,7 +150,7 @@ pub(crate) struct Stage {
     /// What each device casts (`cast.CASTS`).
     pub casts: HashMap<Rc<str>, Rc<RefCell<cast::Cast>>>,
     /// `painter.painting`, by file name.
-    pub painting: HashMap<String, Painting>,
+    pub painting: Jobs,
     /// `song_concept._sleeves`, by title and artist as `/cover` asks for them.
     pub sleeves: HashMap<(String, String), Sleeve>,
     pub models: models::Process,
@@ -163,6 +163,7 @@ pub(crate) struct Stage {
     pub painter: painter::Process,
     pub solids: solids::Process,
     pub finder: finder::Process,
+    pub dance: dance::Process,
 }
 
 impl Stage {
@@ -176,7 +177,7 @@ impl Stage {
             sessions: Vec::new(),
             controls: Vec::new(),
             casts: HashMap::new(),
-            painting: HashMap::new(),
+            painting: Jobs::default(),
             sleeves: HashMap::new(),
             models: models::Process::default(),
             songs: songs::Process::default(),
@@ -188,6 +189,7 @@ impl Stage {
             painter: painter::Process::default(),
             solids: solids::Process::default(),
             finder: finder::Process::default(),
+            dance: dance::Process::default(),
         }
     }
 

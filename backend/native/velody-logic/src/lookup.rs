@@ -17,7 +17,7 @@ mod sources;
 mod web;
 pub use expr::{Quantity, calculate, grounded, grouped};
 pub use money::{Amounts, Dimensions, Rates, adds_up, amounts, amounts_in, coin, count, rate};
-pub use sources::{LibraryModel, ModelEvent, Order, Page, Solid, made_of, named, page_queries, pages, said, solid, sources};
+pub use sources::{Heard, LibraryModel, ModelEvent, Order, Page, Solid, Words, made_of, named, page_queries, pages, said, solid, sources};
 pub use web::{Encyclopedia, Headline, Searched, article, encyclopedia, headlines, naver, query, read_page, searched, sendable, site};
 
 pub type Object = Map<String, Value>;

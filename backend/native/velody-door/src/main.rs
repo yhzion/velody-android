@@ -58,6 +58,7 @@ mod memory;
 mod microsoft;
 mod model_choice;
 mod model_scout;
+mod models;
 mod motion;
 mod music;
 mod navigation;
@@ -165,6 +166,7 @@ fn answer(case: &Value) -> Answer {
         Some(("lesson", name)) => asked(lesson::call(name, case)),
         Some(("memory", name)) => asked(memory::call(name, &Args::from_line(case))),
         Some(("model_choice", name)) => asked(model_choice::call(name, &Args::from_line(case))),
+        Some(("models", name)) => asked(models::call(name, &Args::from_line(case))),
         Some(("recall", name)) => asked(recall::call(name, &Args::from_line(case))),
         Some(("rex_observer", name)) => asked(rex_observer::call(name, &Args::from_line(case))),
         Some(("speech", name)) => asked(speech::call(name, &Args::from_line(case))),

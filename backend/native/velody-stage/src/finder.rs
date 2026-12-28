@@ -1,7 +1,7 @@
 //! S18 and S19, the finder (`finder.py`).
 
-mod photos;
-mod solid;
+pub(crate) mod photos;
+pub(crate) mod solid;
 
 /// `finder.searching`.
 #[derive(Default)]
