@@ -80,6 +80,7 @@ mod song_space;
 mod song_styles;
 mod speech;
 mod stage_link;
+mod store;
 mod streams;
 mod support;
 mod teaching;
@@ -98,6 +99,9 @@ fn asked(answer: Asked) -> Answer {
 }
 
 fn answer(case: &Value) -> Answer {
+    if case.get("store").is_some() {
+        return store::script(case);
+    }
     let call = case.get("call").and_then(Value::as_str).unwrap_or("");
     match call.split_once('.') {
         Some(("agent_jobs", name)) => asked(agent_jobs::call(name, &Args::from_line(case))),

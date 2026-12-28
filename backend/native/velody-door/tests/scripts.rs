@@ -1,0 +1,97 @@
+//! The kept scripts of the stores (`scripts/STORE.jsonl`): the door answers each as Python did and leaves the same rows.
+//! They are written by the judge (`store.py keep`), with the clock of Seoul.
+use rusqlite::types::ValueRef;
+use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::{env, fs, io};
+
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(nth: usize) -> io::Result<Self> {
+        let path = env::temp_dir().join(format!("velody-door-scripts-{}-{nth}", std::process::id()));
+        fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.0));
+    }
+}
+
+#[expect(clippy::disallowed_methods, reason = "a test that waits for its own program")]
+fn door(line: &Path) -> io::Result<Value> {
+    let done = Command::new(env!("CARGO_BIN_EXE_velody-door")).env("TZ", "Asia/Seoul").stdin(fs::File::open(line)?).output()?;
+    if !done.status.success() {
+        return Err(io::Error::other(String::from_utf8_lossy(&done.stderr).into_owned()));
+    }
+    Ok(serde_json::from_slice(&done.stdout)?)
+}
+
+/// Every table of a database: the names of its columns, then its rows.
+fn tables(path: &Path) -> Result<Value, Box<dyn std::error::Error>> {
+    let db = velody_store::db::connect(path)?;
+    let mut names = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")?;
+    let names: Vec<String> = names.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+    let mut all = Map::new();
+    for name in names {
+        let mut select = db.prepare(&format!("SELECT * FROM {name} ORDER BY rowid"))?;
+        let columns: Vec<Value> = select.column_names().map(Value::from).collect();
+        let width = columns.len();
+        let mut rows = vec![Value::Array(columns)];
+        let mut found = select.query([])?;
+        while let Some(row) = found.next()? {
+            let mut cells = Vec::with_capacity(width);
+            for at in 0..width {
+                cells.push(match row.get_ref(at)? {
+                    ValueRef::Null => Value::Null,
+                    ValueRef::Integer(number) => number.into(),
+                    ValueRef::Real(number) => number.into(),
+                    text @ ValueRef::Text(_) => text.as_str()?.into(),
+                    ValueRef::Blob(_) => return Err("no store keeps bytes".into()),
+                });
+            }
+            rows.push(Value::Array(cells));
+        }
+        all.insert(name, Value::Array(rows));
+    }
+    Ok(Value::Object(all))
+}
+
+#[test]
+fn guard_every_kept_script_is_answered_and_left_as_before() -> Result<(), Box<dyn std::error::Error>> {
+    let mut nth = 0_usize;
+    for entry in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts"))? {
+        let file = entry?.path();
+        for (number, line) in fs::read_to_string(&file)?.lines().enumerate() {
+            nth = nth.saturating_add(1);
+            let here = format!("{}:{}", file.display(), number.saturating_add(1));
+            let kept: Value = serde_json::from_str(line)?;
+            let folder = Folder::new(nth)?;
+            let asked = folder.0.join("line");
+            fs::File::create(&asked).and_then(|out| {
+                Ok(serde_json::to_writer(out, &json!({"store": kept["store"], "folder": folder.0, "calls": kept["calls"]}))?)
+            })?;
+            let said = door(&asked)?;
+            // As text, for the order of the keys is part of an answer.
+            let (is, was) =
+                (said["got"].as_array().ok_or_else(|| format!("{here}: {said}"))?, kept["answers"].as_array().ok_or("no answers")?);
+            assert_eq!(is.len(), was.len(), "{here}");
+            for (call, (is, was)) in is.iter().zip(was).enumerate() {
+                // Python's own exceptions are told apart by their names, its words for them are not ours to say.
+                if is["raises"] == "ValueError" || is["raises"] == "TypeError" {
+                    assert_eq!(is["raises"], was["raises"], "{here}, call {call}");
+                } else {
+                    assert_eq!(is.to_string(), was.to_string(), "{here}, call {call}: {}", kept["calls"][call]);
+                }
+            }
+            let database = if kept["store"] == "support_store" { "velody/support.db" } else { "velody/context.db" };
+            assert_eq!(tables(&folder.0.join(database))?.to_string(), kept["tables"].to_string(), "{here}");
+        }
+    }
+    assert!(nth > 0, "no script is kept");
+    Ok(())
+}

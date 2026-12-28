@@ -81,6 +81,21 @@ impl Coverage {
         Ok(Self { missing, figure })
     }
 
+    /// A kept script of a store (`scripts/STORE.jsonl`) asks the methods of its one class.
+    fn observe_script(&mut self, script: &Value) -> io::Result<()> {
+        let store = script.get("store").and_then(Value::as_str).unwrap_or("");
+        let class = match store {
+            "support_store" => "Store",
+            "context_monitor" => "ContextMonitor",
+            _ => return Err(io::Error::other(format!("unknown store {store:?}"))),
+        };
+        for call in script.get("calls").and_then(Value::as_array).ok_or_else(|| io::Error::other("missing calls"))? {
+            let name = call.get("call").and_then(Value::as_str).ok_or_else(|| io::Error::other("missing call"))?;
+            self.missing.remove(&format!("{store}.{class}.{name}"));
+        }
+        Ok(())
+    }
+
     fn observe(&mut self, case: &Value) -> io::Result<()> {
         let call = case.get("call").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| io::Error::other("missing call"))?;
         let args = case.get("args").and_then(Value::as_array).ok_or_else(|| io::Error::other("missing args"))?;
@@ -159,6 +174,11 @@ fn guard_every_ported_function_has_kept_cases() -> io::Result<()> {
         }
         if number == 0 {
             return Err(io::Error::other(format!("{}: empty case file", file.display())));
+        }
+    }
+    for entry in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts"))? {
+        for line in fs::read_to_string(entry?.path())?.lines() {
+            coverage.observe_script(&serde_json::from_str(line)?)?;
         }
     }
     assert!(coverage.missing.is_empty(), "ported, but no case asks them: {:?}", coverage.missing);

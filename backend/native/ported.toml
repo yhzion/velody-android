@@ -342,7 +342,12 @@ from = "6f30b2c"
 file = "backend/growth.py"
 functions = ["habits", "told", "errors"]
 
+[support_store]
+from = "6f30b2c"
+file = "backend/support_store.py"
+functions = ["Store.__init__", "Store._open", "Store.mode", "Store.set_mode", "Store.begin", "Store.open_record", "Store.unfinished", "Store.line", "Store.place", "Store.card", "Store.drawn", "Store.withdraw", "Store.outcome", "Store.outcomes", "Store.end", "Store.summarise", "Store.lines", "Store.record", "Store.records", "Store.day", "Store.keep_day", "Store.newer_lines", "Store.forget", "Store._head"]
+
 [context_monitor]
 from = "6f30b2c"
 file = "backend/context_monitor.py"
-functions = ["_clean", "_doc_text"]
+functions = ["_clean", "_doc_text", "ContextMonitor.__init__", "ContextMonitor._connect", "ContextMonitor._db", "ContextMonitor._init_db", "ContextMonitor.capture_once", "ContextMonitor.compact_once", "ContextMonitor._build_doc", "ContextMonitor.status", "ContextMonitor.doc", "ContextMonitor.brief_lines"]

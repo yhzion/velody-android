@@ -75,6 +75,7 @@ pub mod speech;
 pub mod stage_link;
 pub mod streams;
 pub mod support;
+pub mod support_store;
 #[cfg(feature = "line")]
 pub mod sys;
 pub mod teaching;
