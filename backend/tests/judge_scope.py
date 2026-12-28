@@ -1,13 +1,21 @@
 """Run one black-box judge in an empty home with a private loopback and bounded children."""
 
 import os
+import re
 import selectors
+import shlex
 import signal
 import subprocess
 import tempfile
 import time
 import tomllib
 from pathlib import Path
+
+CONTRACT_VERSION = 1
+_BACKEND = Path(__file__).resolve().parents[1]
+_QUEUE = _BACKEND / "queue"
+_JUDGES = _QUEUE / "tests/judge"
+_QUEUE_PROGRAMS = {"QUEUE_BIN": "velody-queue", "STORE_DRIVE": "store-drive"}
 
 LIMIT_S = 600
 MEMORY = "8G"
@@ -31,6 +39,32 @@ TOOLS = (
     "/usr/bin/setpriv",
     "/usr/bin/sleep",
 )
+
+
+def _settings(settings: dict[str, str], native: bool) -> dict[str, str]:
+    """Copy only checked judge inputs, never a caller's process environment."""
+    checked = {}
+    for key, value in settings.items():
+        if type(key) is not str or type(value) is not str or not value or not value.isprintable():
+            raise ValueError("expected a nonempty printable judge setting")
+        if not native and key in _QUEUE_PROGRAMS:
+            # Queue judges split these as command lines. Allow one quoted path, not a wrapper or flags.
+            words = shlex.split(value)
+            valid = len(words) == 1 and Path(words[0]).is_absolute() and Path(words[0]).name == _QUEUE_PROGRAMS[key]
+        elif native and key in ("BRIDGE_BIN", "STAGE_BIN", "OUT_DOOR"):
+            valid = Path(value).is_absolute()
+        elif native and key in ("BRIDGE_REPO", "BRIDGE_TREE", "STAGE_REPO", "VELODY_ROOT"):
+            valid = value == str(_BACKEND.parent)
+        elif native and key == "ROWS":
+            valid = re.fullmatch(r"R[0-9]{2}(,R[0-9]{2})*", value) is not None
+        elif native and key == "OUT_JOBS":
+            valid = value == "3"
+        else:
+            raise ValueError(f"unsupported judge setting: {key!r}")
+        if not valid:
+            raise ValueError(f"invalid judge setting: {key}")
+        checked[key] = value
+    return checked
 
 
 def build_tools(root: Path, tools: Path, crate: Path) -> dict[str, str]:
@@ -86,7 +120,8 @@ def _capture(call: list[str], env: dict[str, str], home: str) -> tuple[int, str]
                 except ProcessLookupError:
                     pass
                 child.wait(timeout=5)
-    if code == 124:
+    # The first process of a namespace ignores TERM, so timeout(1) has to kill it and answers 137 instead of 124.
+    if code == 124 or (code == 137 and time.monotonic() >= deadline - 30):
         raise subprocess.TimeoutExpired(call, LIMIT_S)
     if err:
         raise ChildProcessError(f"exit {code}, unexpected stderr: {err[-400:].decode('utf-8', 'replace')}")
@@ -110,8 +145,15 @@ os.execv(sys.argv[3], sys.argv[3:])
 
 
 def isolated(script: Path, args, settings: dict[str, str], *, manager: bool = False, build: Path | None = None, native: bool = False) -> tuple[int, str]:
+    if manager and (native or script not in (_JUDGES / "running.py", _JUDGES / "restore.py")):
+        raise ValueError("manager access is only for the queue running and restore judges")
+    if build is not None and (native or script != _JUDGES / "startup.py" or build != _QUEUE):
+        raise ValueError("only the queue startup judge can build the queue crate")
     if not script.is_file() or script.is_symlink():
         raise FileNotFoundError(f"missing regular judge: {script}")
+    if (manager or build is not None) and script.resolve() != script:
+        raise ValueError("expected a canonical queue judge path")
+    env = _settings(settings, native)
     with tempfile.TemporaryDirectory(prefix="judge-", dir="/var/tmp") as directory:
         root = Path(directory)
         home, tools, runtime = (root / name for name in ("home", "bin", "run"))
@@ -121,7 +163,9 @@ def isolated(script: Path, args, settings: dict[str, str], *, manager: bool = Fa
             (tools / Path(tool).name).symlink_to(tool)
         user_runtime = f"/run/user/{os.getuid()}"
         launcher = {"PATH": str(tools), "LC_ALL": "C.UTF-8", "HOME": str(home), "XDG_RUNTIME_DIR": user_runtime}
-        env = {**launcher, **settings, "XDG_RUNTIME_DIR": user_runtime if manager else str(runtime)}
+        env.update(launcher)
+        if not manager:
+            env["XDG_RUNTIME_DIR"] = str(runtime)
         python = PYTHON
         if build is not None:
             env.update(build_tools(root, tools, build))
