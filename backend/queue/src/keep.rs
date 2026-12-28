@@ -21,6 +21,9 @@ use crate::sched::Runner;
 use crate::store::rules::Now;
 use crate::store::{Error, reads};
 
+#[cfg(test)]
+mod plans;
+
 const DAY: u64 = 86_400;
 const WEEK: u64 = 7 * DAY;
 const STRICT_TEXT: u64 = 12 * 3_600;
