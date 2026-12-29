@@ -1,0 +1,20 @@
+[
+  {
+    "name": "a refusal asks the next group too",
+    "file": "backend/native/velody-store/src/dances.rs",
+    "old": "if why.code == Some(406) {",
+    "new": "if why.code == Some(405) {"
+  },
+  {
+    "name": "a partial refresh suppresses another attempt for a week",
+    "file": "backend/native/velody-store/src/dances.rs",
+    "old": "if stale && left == 0 {",
+    "new": "if stale || left == 0 {"
+  },
+  {
+    "name": "the two artist lists are requested in the same order",
+    "file": "backend/native/velody-store/src/dances.rs",
+    "old": "page(Order::ByDate, group.artist).await",
+    "new": "page(Order::MostHeard, group.artist).await"
+  }
+]

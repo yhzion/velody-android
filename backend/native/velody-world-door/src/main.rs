@@ -4,18 +4,23 @@
 //! `velody-world-door SLICE`
 
 mod calendar;
+mod catalog;
 mod concept;
 mod direction;
 mod eyes;
 mod lookup;
 mod made_up;
+mod mail;
 mod microsoft;
 mod models;
 mod music;
+#[path = "../../velody-stage/src/painter.rs"]
+mod painter;
 mod places;
 mod queue;
 mod roles;
 mod senses;
+mod vectors;
 mod voice;
 mod web;
 
@@ -46,13 +51,21 @@ async fn case(slice: &str, case: &Value) -> io::Result<Done> {
     let account = microsoft::account();
     let calendars = calendar::Case::new(account.clone());
     let looks = lookup::State::default();
+    let mail = mail::Case::new();
     let mut concepts = (slice == "concept").then(concept::State::new).transpose()?;
+    let mut drawings = (slice == "vectors").then(vectors::Drawings::new).transpose()?;
     let mut done = Done { results: Vec::new(), took: Vec::new() };
     for call in calls {
         let name = call.get("call").and_then(Value::as_str).unwrap_or("");
         let args = call.get("args").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
         let began = Instant::now();
         let result = match slice {
+            "catalog" => Box::pin(catalog::call(name, args)).await,
+            "mail" => Box::pin(mail::call(&mail, name, args)).await,
+            "vectors" => match &mut drawings {
+                Some(state) => Box::pin(state.call(name, args)).await,
+                None => return Err(io::Error::other("missing drawing state")),
+            },
             "eyes" => eyes::call(name, args).await,
             "lookup" => Box::pin(lookup::call(&looks, name, args)).await,
             "space" => Box::pin(direction::call(&stage_models, name, args)).await,

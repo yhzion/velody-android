@@ -20,6 +20,14 @@ type Scripted = (Map<String, Value>, Vec<Value>);
 pub(crate) struct Script(Arc<Mutex<Scripted>>);
 
 impl Script {
+    pub(crate) fn set(&self, script: Map<String, Value>) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).0 = script;
+    }
+
+    pub(crate) fn taken(&self) -> Vec<Value> {
+        std::mem::take(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner).1)
+    }
+
     fn asked(&self, call: Value) {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).1.push(call);
     }
@@ -156,10 +164,10 @@ pub(crate) async fn call(case: &Case, heard: &Heard, name: &str, args: &[Value])
     let answer = async {
         Some(match name {
             "connector" => {
-                case.script.0.lock().unwrap_or_else(PoisonError::into_inner).0 = object(0)?.clone();
+                case.script.set(object(0)?.clone());
                 got(Value::Null)
             }
-            "calls" => got(std::mem::take(&mut case.script.0.lock().unwrap_or_else(PoisonError::into_inner).1)),
+            "calls" => got(case.script.taken()),
             "company.way" => told(company.way(scope(text(0)?)?).map(way)),
             "company.look" => told(company.look().await),
             "company.reads" => {

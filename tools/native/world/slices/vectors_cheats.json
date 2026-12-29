@@ -1,0 +1,20 @@
+[
+  {
+    "name": "the model is asked for the mesh instead of its image",
+    "file": "backend/native/velody-stage/src/painter.rs",
+    "old": "key.strip_suffix(\".glb\").map(|stem| format!(\"{stem}.png\"))",
+    "new": "key.strip_suffix(\".mesh\").map(|stem| format!(\"{stem}.png\"))"
+  },
+  {
+    "name": "an unfinished SVG is installed",
+    "file": "backend/native/velody-stage/src/painter.rs",
+    "old": "svg.starts_with(\"<svg\") && svg.ends_with(\"</svg>\")",
+    "new": "svg.starts_with(\"<svg\")"
+  },
+  {
+    "name": "a completed drawing is reported as pending",
+    "file": "backend/native/velody-stage/src/painter.rs",
+    "old": "jobs.borrow_mut().remove(&name);",
+    "new": "drop(jobs.borrow().get(&name).cloned());"
+  }
+]

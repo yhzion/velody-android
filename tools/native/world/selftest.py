@@ -20,7 +20,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from judge import PYTHON, compare, kept_outcome, load, write_kept  # noqa: E402
+from judge import PYTHON, compare, kept_outcome, load, mail_requests, write_kept  # noqa: E402
 from outside import Outside, authority  # noqa: E402
 from side import left_behind  # noqa: E402
 from world import OUTSIDE  # noqa: E402
@@ -249,6 +249,13 @@ def inside(room, tree, real_home):
     trusting = ssl.create_default_context(cafile=str(room / "ca" / "ca.pem"))
     web(outside, trusting)
     mail(outside, trusting)
+    drain = [{"call": "calls"}]
+    sent = {"got": [["ask", "move", [{"id": "synthetic"}]]]}
+    row("mail has an observed request", mail_requests(drain, [sent]) == 1)
+    row("mail without a request cannot pass", mail_requests(drain, [{"got": []}]) == 0)
+    row("an ordinary return is not a connector call", mail_requests([{"call": "mails.seen"}], [sent]) == 0)
+    row("a partial connector transcript is not evidence", mail_requests(drain, [{"got": [["ask", "move", []]]}]) == 0)
+    row("a missing answer is not evidence", mail_requests(drain * 2, [sent]) == 0)
     names_and_order(outside)
     space_snapshots(room)
     database()

@@ -433,6 +433,26 @@ def replay(world, names, seen=12, renew=False):
     return green or renew and not broken
 
 
+def mail_requests(calls, results):
+    """The mail adapter returns the connector transcript at each explicit drain, without HTTP."""
+    if len(calls) != len(results):
+        return 0
+    count = 0
+    for call, answer in zip(calls, results, strict=True):
+        if call["call"] != "calls":
+            continue
+        rows = answer.get("got")
+        if not isinstance(rows, list):
+            return 0
+        for row in rows:
+            match row:
+                case ["ask", str() as tool, [dict(), *_]] if tool:
+                    count += 1
+                case _:
+                    return 0
+    return count
+
+
 def judge(world, slice_name, cases_file, words):
     options = dict(word.split("=", 1) if "=" in word else (word, "") for word in words)
     cases = load(cases_file)
@@ -448,11 +468,13 @@ def judge(world, slice_name, cases_file, words):
     differences = differing(cases, found, ("python", "rust"))
     show(differences, broken, int(options.get("seen", 12)))
     requests = sum(len(old["requests"]) for old, _ in found.values())
+    if slice_name == "mail":
+        requests = sum(mail_requests(case["calls"], found[case["name"]][0]["results"]) for case in cases if case["name"] in found)
     raised = sum(any("raises" in result for result in old["results"]) for old, _ in found.values())
     print(
         f"{slice_name}: {len(cases)} cases ({recorded} recorded, {len(cases) - recorded} varied), {requests} requests of the old side, "
         f"{raised} cases that raise, {len(differences)} differ, {time.monotonic() - began:.0f} s"
     )
-    green = not differences and not broken and requests > 0
+    green = not differences and not broken and requests > 0 and len(found) == len(cases)
     print("verdict:", "GREEN" if green else "RED")
     return green

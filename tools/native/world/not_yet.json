@@ -8,7 +8,6 @@
  "agent_reach.tabs",
  "agent_secrets",
  "asset_mount",
- "catalog",
  "choreo",
  "common",
  "company_read",
@@ -21,7 +20,6 @@
  "glyphs",
  "google_read",
  "growth",
- "mails",
  "maps",
  "model_scout",
  "painter",
@@ -41,6 +39,5 @@
  "surfaces",
  "taste",
  "tile_index",
- "type_direction",
- "vectors"
+ "type_direction"
 ]
