@@ -4,7 +4,7 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
-## [1.2.62] - 2026-12-29
+## [1.2.62] - 2026-12-30
 
 ### Added
 
