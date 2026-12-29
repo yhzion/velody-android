@@ -2,7 +2,12 @@
 
 use crate::reach::{self, Error};
 use crate::run::StdinSpec;
-use std::{collections::HashMap, ffi::OsString, time::Duration};
+use std::fs::DirBuilder;
+use std::io::Write as _;
+use std::os::unix::fs::DirBuilderExt as _;
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{collections::HashMap, ffi::OsString};
 use velody_logic::agent_reach::line;
 use velody_logic::py::{
     re::{Flags, Re},
@@ -44,21 +49,34 @@ fn node(found: roxmltree::Node<'_, '_>) -> Node {
         password: said("password"),
         focused: said("focused"),
         package: said("package"),
-        children: nodes(found),
+        children: Vec::new(),
     }
 }
 
-/// The `node` elements right inside `of`; those inside another element are found through it.
-fn nodes(of: roxmltree::Node<'_, '_>) -> Vec<Node> {
-    let mut found = Vec::new();
-    for child in of.children().filter(roxmltree::Node::is_element) {
-        if child.has_tag_name("node") {
-            found.push(node(child));
-        } else {
-            found.append(&mut nodes(child));
+/// The outermost `node` elements of `root`, itself one of them or not; those inside another are found through it. A phone says
+/// how deep its screen is, so nothing here calls itself.
+fn nodes(root: roxmltree::Node<'_, '_>) -> Vec<Node> {
+    // every `node` element in the order of the document, each with the place of the one it is in
+    let mut found: Vec<(Node, Option<usize>)> = Vec::new();
+    let mut left = vec![(root, None)];
+    while let Some((element, mut inside)) = left.pop() {
+        if element.has_tag_name("node") {
+            found.push((node(element), inside));
+            inside = found.len().checked_sub(1);
+        }
+        left.extend(element.children().rev().filter(roxmltree::Node::is_element).map(|child| (child, inside)));
+    }
+    // from the last on, each goes into the one it is in, which stands before it
+    let mut outer = Vec::new();
+    while let Some((mut done, inside)) = found.pop() {
+        done.children.reverse();
+        match inside.and_then(|at| found.get_mut(at)) {
+            Some((holder, _)) => holder.children.push(done),
+            None => outer.push(done),
         }
     }
-    found
+    outer.reverse();
+    outer
 }
 
 impl Phones {
@@ -90,9 +108,14 @@ impl Phones {
 
     /// serial -> model of every phone that can be reached now.
     pub async fn connected(&self) -> Result<HashMap<String, String>, Error> {
+        Ok(self.listed().await?.into_iter().collect())
+    }
+
+    /// The phones that can be reached now, each with its model, in the order `adb` names them.
+    async fn listed(&self) -> Result<Vec<(String, String)>, Error> {
         let listed = self.adb(&["devices", "-l"]).await?;
         let listed = String::from_utf8_lossy(&listed);
-        Ok(text::splitlines(&listed)
+        let rows = text::splitlines(&listed)
             .iter()
             .skip(1)
             .filter_map(|row| {
@@ -105,7 +128,109 @@ impl Phones {
                     _ => None,
                 }
             })
-            .collect())
+            .collect::<Vec<_>>();
+        // as a `dict`: the place of the first, the model of the last
+        let mut phones: Vec<(String, String)> = Vec::with_capacity(rows.len());
+        for (serial, model) in rows {
+            match phones.iter_mut().find(|(known, _)| *known == serial) {
+                Some(phone) => phone.1 = model,
+                None => phones.push((serial, model)),
+            }
+        }
+        Ok(phones)
+    }
+
+    /// The phones that can be reached, told to the job.
+    pub async fn devices(&self) -> Result<String, Error> {
+        let lines: Vec<String> = self.listed().await?.into_iter().map(|(serial, model)| format!("{serial}  {model}")).collect();
+        Ok(if lines.is_empty() {
+            "연결된 폰이 없다. 무선 디버깅 주소(ip:port)를 알면 device에 넣는다".to_owned()
+        } else {
+            lines.join("\n")
+        })
+    }
+
+    /// Whether he has let every job at this phone beforehand.
+    pub async fn standing(&self, serial: &str) -> Result<bool, Error> {
+        // the phones are asked only for an address or a cable that may stand, whatever model they then say
+        if !rules::standing(serial, Some("VELVET")) {
+            return Ok(false);
+        }
+        let phones = self.connected().await?;
+        Ok(rules::standing(serial, phones.get(serial).map(String::as_str)))
+    }
+
+    /// The apps of the phone by their names.
+    pub async fn apps(&self, serial: &str) -> Result<String, Error> {
+        let listed = self.shell(serial, "pm list packages").await?;
+        let mut apps: Vec<&str> = Vec::new();
+        let rows = text::splitlines(&listed);
+        apps.extend(rows.iter().filter_map(|row| row.strip_prefix("package:")).map(text::strip));
+        apps.sort_unstable();
+        Ok(apps.join("\n"))
+    }
+
+    /// The screen in words, each with the point to tap it. With `picture`, or when it has no words, a picture of it is laid
+    /// into `pictures`.
+    pub async fn view(&self, serial: &str, pictures: &Path, mut picture: bool) -> Result<String, Error> {
+        let mut rows = Vec::new();
+        match self.screen(serial).await {
+            Err(Error::Refused(why)) => {
+                rows.push(why);
+                picture = true;
+            }
+            Err(why) => return Err(why),
+            Ok(screen) => {
+                let nodes = rules::walk(&screen);
+                let said = |of: Option<&Option<String>>| of.map_or_else(String::new, |of| of.clone().unwrap_or_else(|| "None".to_owned()));
+                let package = nodes.first().and_then(|(node, _)| node.package.as_deref()).unwrap_or_default();
+                rows.push(format!("앱 {}, 화면 {}", line(package, 60), said(nodes.first().map(|(node, _)| &node.bounds))));
+                for (at, &(node, end)) in nodes.iter().enumerate() {
+                    let hidden = node.password.as_deref() == Some("true");
+                    let words: Vec<&str> = if hidden { Vec::new() } else { rules::words(node).collect() };
+                    let silent = nodes.iter().take(end).skip(at).all(|(inner, _)| rules::words(inner).next().is_none());
+                    if words.is_empty() && !rules::field(node) && !(rules::touched(node) && silent) {
+                        continue;
+                    }
+                    let (left, top, right, bottom) = rules::rect(node).map_err(logic)?;
+                    let marks = if rules::field(node) {
+                        " (입력칸)"
+                    } else if rules::touched(node) {
+                        " (누를 수 있음)"
+                    } else {
+                        ""
+                    };
+                    let shown = Some(line(&words.join(" · "), 200)).filter(|shown| !shown.is_empty());
+                    rows.push(format!(
+                        "[{},{}] {}{marks}",
+                        left.saturating_add(right).div_euclid(2),
+                        top.saturating_add(bottom).div_euclid(2),
+                        shown.as_deref().unwrap_or("(이름 없음)")
+                    ));
+                }
+            }
+        }
+        let shown = rules::shown(&rows).map_err(logic)?.join("\n");
+        let mut told = text::slice_chars(&shown, None, Some(12_000));
+        if !picture {
+            return Ok(told);
+        }
+        let png = self.adb(&["-s", serial, "exec-out", "screencap -p"]).await?;
+        // a folding phone may warn of its two screens before it
+        let Some(start) = png.windows(4).position(|at| at == b"\x89PNG") else {
+            told.push_str("\n화면의 사진은 찍지 못했다");
+            return Ok(told);
+        };
+        let io = |why: std::io::Error| Error::Failed(crate::acts::files::exception(&why));
+        DirBuilder::new().recursive(true).mode(0o700).create(pictures).map_err(io)?;
+        #[expect(clippy::disallowed_methods, reason = "`time.time_ns()`: the wall clock names the picture, as in Python")]
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+        let name = format!("screen-{now}.png");
+        std::fs::File::create(pictures.join(&name))
+            .and_then(|mut file| file.write_all(png.get(start..).unwrap_or_default()))
+            .map_err(io)?;
+        told.push_str(&format!("\n화면의 사진: /in/phone/{name}"));
+        Ok(told)
     }
 
     pub async fn reach(&self, serial: &str) -> Result<(), Error> {
@@ -129,8 +254,7 @@ impl Phones {
         let end = out.windows(END.len()).rposition(|at| at == END).ok_or_else(unread)?;
         let written = out.get(start..end.saturating_add(END.len())).and_then(|xml| std::str::from_utf8(xml).ok()).ok_or_else(unread)?;
         let parsed = roxmltree::Document::parse(written).map_err(|_why| unread())?;
-        let root = parsed.root_element();
-        Ok(if root.has_tag_name("node") { vec![node(root)] } else { nodes(root) })
+        Ok(nodes(parsed.root_element()))
     }
 
     /// What a step would touch. A screen that cannot be read is asked about, but for a swipe, which needs its size.

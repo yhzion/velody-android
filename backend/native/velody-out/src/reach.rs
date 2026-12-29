@@ -1,10 +1,16 @@
-//! His Rex and his Mac, run as `backend/agent_reach.py` runs them.
+//! What of his a job may look at, and his Rex and his Mac, as `backend/agent_reach.py` looks at them; the web is in `web`.
 
-use crate::run::{self, CollectSpec, Collected, CommandSpec, Decode, OutError, OutputData, ResolveSpec, StdinSpec};
+mod computer;
+mod files;
+
+pub use crate::acts::files::realpath;
+pub use files::{Screen, py_int};
+
+use crate::run::{self, CollectSpec, Collected, CommandSpec, Decode, EnvSpec, OutError, OutputData, ResolveSpec, StdinSpec};
 use serde_json::{Value, json};
 use std::{ffi::OsString, fmt, path::PathBuf, time::Duration};
 use velody_logic::agent_reach;
-use velody_logic::py::{num::json_dumps, re::Flags, re::Re, text, value};
+use velody_logic::py::{num::json_dumps, raised::Raised, re::Flags, re::Re, text, value};
 use velody_logic::sys;
 
 /// Why something of his could not be looked at or told.
@@ -26,6 +32,37 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl From<Raised> for Error {
+    fn from(why: Raised) -> Self {
+        match why {
+            Raised::Ours("Refused", words) => Self::Refused(words),
+            Raised::Python(kind) | Raised::Ours(kind, _) => Self::Failed(kind),
+            Raised::Pattern(_) => Self::Failed("error"),
+        }
+    }
+}
+
+/// An `OSError` by the name Python gives it.
+fn io(why: std::io::Error) -> Error {
+    Error::Failed(crate::acts::files::exception(&why))
+}
+
+/// `run(argv, timeout)`: what a program says as text; refused when it fails and says nothing.
+async fn told_by(argv: Vec<OsString>, env: EnvSpec, timeout: Duration) -> Result<String, Error> {
+    let command = CommandSpec { argv, env, ..CommandSpec::default() };
+    let spec = CollectSpec { command, timeout: Some(timeout), decode: Decode::Bytes, ..CollectSpec::default() };
+    let done = run::collect(&spec).await.map_err(|why| Error::Failed(child_failed(&why)))?;
+    let out = universal(&bytes(done.stdout));
+    if !done.exit.ok() && text::strip(&out).is_empty() {
+        let why = universal(&bytes(done.stderr));
+        let why = text::strip(&why);
+        let skipped = text::len_chars(why).saturating_sub(200);
+        let last: String = why.chars().skip(skipped).collect();
+        return Err(Error::Refused(format!("그건 지금 볼 수 없다: {last}")));
+    }
+    Ok(out)
+}
 
 /// The name `subprocess.run` gives a child that did not run to its end.
 pub(crate) fn child_failed(why: &OutError) -> &'static str {
@@ -82,16 +119,7 @@ impl Reach {
     pub async fn rex(&self, argv: &[&str]) -> Result<String, Error> {
         let mut line = vec![program(None, "rex", sys::home_dir().join(".local/bin/rex"))];
         line.extend(argv.iter().map(OsString::from));
-        let done = captured(line, StdinSpec::Null, Duration::from_secs(15)).await.map_err(|why| Error::Failed(child_failed(&why)))?;
-        let out = universal(&bytes(done.stdout));
-        if !done.exit.ok() && text::strip(&out).is_empty() {
-            let why = universal(&bytes(done.stderr));
-            let why = text::strip(&why);
-            let skipped = text::len_chars(why).saturating_sub(200);
-            let last: String = why.chars().skip(skipped).collect();
-            return Err(Error::Refused(format!("그건 지금 볼 수 없다: {last}")));
-        }
-        Ok(out)
+        told_by(line, EnvSpec::Inherit, Duration::from_secs(15)).await
     }
 
     /// Every terminal there is now: `{"block", "session_id", "session", "tab", "title", "program"}`.
@@ -118,9 +146,8 @@ impl Reach {
         let windows = match view.get("windows") {
             None => &[][..],
             Some(Value::Array(windows)) => windows,
-            Some(Value::Object(windows)) if windows.is_empty() => &[],
-            Some(Value::String(windows)) if windows.is_empty() => &[],
-            Some(Value::Object(_) | Value::String(_)) => return Err(Error::Failed("AttributeError")),
+            // Python goes through the keys or the characters, and none of them names a block
+            Some(Value::Object(_) | Value::String(_)) => &[],
             Some(_) => return Err(Error::Failed("TypeError")),
         };
         let block_id = Re::new(r#""block_id":\s*"([^"]+)""#, Flags::EMPTY).map_err(|_why| Error::Failed("error"))?;

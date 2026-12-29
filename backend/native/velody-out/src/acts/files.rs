@@ -69,7 +69,7 @@ impl From<Fault> for Error {
 }
 
 /// The name Python gives this `OSError`.
-pub(super) fn exception(why: &io::Error) -> &'static str {
+pub(crate) fn exception(why: &io::Error) -> &'static str {
     use io::ErrorKind as K;
     [
         (K::NotFound, "FileNotFoundError"),
@@ -84,7 +84,7 @@ pub(super) fn exception(why: &io::Error) -> &'static str {
 }
 
 /// `exc.strerror`
-fn strerror(why: &io::Error) -> String {
+pub(crate) fn strerror(why: &io::Error) -> String {
     let said = why.to_string();
     match said.rfind(" (os error ") {
         Some(at) => said.get(..at).unwrap_or(&said).to_owned(),
@@ -117,12 +117,28 @@ pub(super) fn list_field<'a>(of: &'a Value, key: &str) -> Result<&'a [Value]> {
     Ok(field(of, key)?.as_array().ok_or_else(type_error)?)
 }
 
-/// `os.path.realpath`: the links of what is there followed, what is not there kept as it is written.
-pub(super) fn realpath(path: &Path) -> PathBuf {
-    let mut left: Vec<OsString> = path.components().rev().map(|part| part.as_os_str().to_owned()).collect();
+/// `os.path.realpath`, as `CPython` has it: every link is followed, however many there are, and what each leads to is kept.
+/// A link that leads to itself stays as it is written, and so does what is not there. Following less would leave the rest of a
+/// path unjudged.
+pub fn realpath(path: &Path) -> PathBuf {
+    enum Step {
+        Part(OsString),
+        /// All of the link at this place has been followed.
+        Followed(PathBuf),
+    }
+    let parts = |of: &Path| of.components().rev().map(|part| Step::Part(part.as_os_str().to_owned())).collect::<Vec<_>>();
+    let mut left = parts(path);
     let mut real = PathBuf::from("/");
-    let mut links = 0_u32;
-    while let Some(part) = left.pop() {
+    // a link and where it leads; nothing while it is being followed
+    let mut links: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+    while let Some(step) = left.pop() {
+        let part = match step {
+            Step::Part(part) => part,
+            Step::Followed(link) => {
+                links.insert(link, Some(real.clone()));
+                continue;
+            }
+        };
         match Path::new(&part).components().next() {
             Some(Component::RootDir) => real = PathBuf::from("/"),
             Some(Component::ParentDir) => {
@@ -130,13 +146,18 @@ pub(super) fn realpath(path: &Path) -> PathBuf {
             }
             Some(Component::Normal(_)) => {
                 real.push(&part);
-                if let Ok(target) = fs::read_link(&real) {
-                    links = links.saturating_add(1);
-                    if links > 40 {
-                        continue; // a loop of links: it stays as written
+                match links.get(&real) {
+                    Some(Some(known)) => real.clone_from(known),
+                    // round in a circle
+                    Some(None) => {}
+                    None => {
+                        if let Ok(target) = fs::read_link(&real) {
+                            links.insert(real.clone(), None);
+                            left.push(Step::Followed(real.clone()));
+                            real.pop();
+                            left.extend(parts(&target));
+                        }
                     }
-                    real.pop();
-                    left.extend(target.components().rev().map(|part| part.as_os_str().to_owned()));
                 }
             }
             _ => {}
@@ -156,7 +177,7 @@ fn readable(name: &OsStr) -> String {
 }
 
 /// How Python orders names: by their characters, a byte that is none standing for U+DC80 and on.
-fn order(name: &OsStr) -> Vec<u32> {
+pub(crate) fn order(name: &OsStr) -> Vec<u32> {
     let mut key = Vec::new();
     for chunk in name.as_bytes().utf8_chunks() {
         key.extend(chunk.valid().chars().map(u32::from));

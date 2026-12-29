@@ -100,6 +100,12 @@ impl Web {
         Ok(state.web.little()?)
     }
 
+    /// How many searches and pages are left, which he is told when he is asked.
+    pub fn left(&self) -> (i64, i64) {
+        let state = self.state();
+        (state.web.searches, state.web.pages)
+    }
+
     /// Refused when this would be refused also after he has allowed it.
     pub fn check(&self, name: &str, given: &Map<String, Value>) -> Result<(), ReachError> {
         Ok(self.state().web.check(name, given)?)

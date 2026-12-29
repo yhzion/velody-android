@@ -4,7 +4,7 @@
 //! job's to see to (`agent_jobs.spend`).
 
 mod explain;
-mod files;
+pub(crate) mod files;
 mod send;
 
 use crate::calendar::{self, Calendars, Connector};

@@ -2049,6 +2049,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "velody-work"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "tokio",
+ "velody-logic",
+ "velody-out",
+ "velody-store",
+]
+
+[[package]]
 name = "velody-world-door"
 version = "0.1.0"
 dependencies = [

@@ -141,6 +141,8 @@ pub enum StdoutSpec {
 pub enum StderrSpec {
     #[default]
     Capture,
+    /// Where this program's own goes.
+    Inherit,
     Null,
     Merge,
     FileAppend(PathBuf),

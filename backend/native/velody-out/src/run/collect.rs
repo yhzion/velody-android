@@ -97,6 +97,7 @@ fn output(spec: &CollectSpec, launch: &mut Launch<'_>) -> Result<Option<Receiver
     launch.stderr = match &spec.stderr {
         StderrSpec::Capture => Stdio::piped(),
         StderrSpec::FileAppend(path) => sys::open(path, FileMode::Append)?.into(),
+        StderrSpec::Inherit => Stdio::inherit(),
         StderrSpec::Null | StderrSpec::Merge => Stdio::null(),
     };
     Ok(None)

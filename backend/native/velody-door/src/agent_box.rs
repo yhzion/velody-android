@@ -7,7 +7,7 @@ fn answer(of: Result<impl Serialize, Refused>) -> Asked {
     match of {
         Ok(kept) => got(kept),
         Err(Refused::NotOurs(why)) => Ok(Answer::Says("ValueError", why.to_owned())),
-        Err(Refused::Misshapen) => Err(NotAsked("not shaped as a request".to_owned())),
+        Err(Refused::Misshapen(_)) => Err(NotAsked("not shaped as a request".to_owned())),
     }
 }
 
@@ -40,9 +40,9 @@ pub(crate) fn call(name: &str, args: &Args) -> Asked {
             let keys = args.texts(1, "keys")?;
             got(agent_box::plain(&given("given")?, &keys.iter().map(String::as_str).collect::<Vec<_>>()))
         }
-        "_message" => answer(agent_box::message(&given("message")?)),
-        "_part" => answer(agent_box::part(&given("part")?)),
-        "_tool" => answer(agent_box::tool(&given("tool")?)),
+        "_message" => answer(agent_box::message(&Value::Object(given("message")?))),
+        "_part" => answer(agent_box::part(&Value::Object(given("part")?))),
+        "_tool" => answer(agent_box::tool(&Value::Object(given("tool")?))),
         _ => Err(NotAsked(format!("not ported: {name}"))),
     }
 }

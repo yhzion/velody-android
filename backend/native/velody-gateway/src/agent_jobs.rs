@@ -21,7 +21,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::fs::{DirBuilder, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read as _, Seek as _, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -841,13 +841,9 @@ async fn looked(core: &Core, job: &JobRef) -> Result<(), Stop> {
         let result = read_replacing(&out.join("out.txt")).map(|out| text::strip(&out).to_owned()).unwrap_or_default();
         let done = code == "0" && !result.is_empty();
         if !done {
-            let said = if private || !read_of(&job.borrow()).is_empty() {
-                Some(String::new())
-            } else {
-                read_replacing(&kept.join("err.txt")).ok()
-            };
-            if let Some(said) = said {
-                let tail = said.char_indices().rev().nth(299).and_then(|(at, _)| said.get(at..)).unwrap_or(&said);
+            let said =
+                if private || !read_of(&job.borrow()).is_empty() { Some(String::new()) } else { end_of(&kept.join("err.txt"), 300).ok() };
+            if let Some(tail) = said {
                 tracing::warn!(target: LOG, "job {id} ended with {code}: {tail}");
             }
         }
@@ -962,6 +958,19 @@ fn read_of(job: &Job) -> Vec<String> {
 fn read_replacing(path: &Path) -> io::Result<String> {
     let bytes = std::fs::read(path)?;
     Ok(newlines(String::from_utf8(bytes).unwrap_or_else(|wrong| String::from_utf8_lossy(wrong.as_bytes()).into_owned())))
+}
+
+/// The end of a file that the box can write to, however long it has made it: at most `most` characters of it.
+fn end_of(path: &Path, most: u64) -> io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    // a character is four bytes at most
+    let read = most.saturating_mul(4);
+    file.seek(SeekFrom::Start(file.metadata()?.len().saturating_sub(read)))?;
+    let mut bytes = Vec::new();
+    file.take(read).read_to_end(&mut bytes)?;
+    let said = String::from_utf8_lossy(&bytes);
+    let skipped = said.chars().count().saturating_sub(usize::try_from(most).unwrap_or(usize::MAX));
+    Ok(said.chars().skip(skipped).collect())
 }
 
 /// `_write`: whoever reads finds the old file or the new one, and nobody but him may read it. No folder is made: what

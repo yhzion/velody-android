@@ -179,6 +179,35 @@ pub struct PiecesMeta {
     pub sha256: String,
     pub chunks: usize,
 }
+/// A reply whose head is told before its body is read: `getresponse` and `read1` of `http.client`.
+pub struct Streamed {
+    reply: Reply,
+    chunk: usize,
+    budget: Budget,
+}
+
+impl Streamed {
+    pub fn status(&self) -> u16 {
+        self.reply.status
+    }
+
+    /// The `Content-Type`, the fields of it joined; empty when there is none.
+    pub fn content_type(&self) -> String {
+        self.reply.joined("content-type")
+    }
+
+    /// The next piece, as soon as it has come; none at the end.
+    pub async fn next(&mut self) -> Result<Option<Bytes>, OutError> {
+        self.budget.wall(self.reply.read(self.chunk, true)).await
+    }
+}
+
+/// Sends the request and reads the head of the answer; a status of any kind is told.
+pub async fn open_streamed(req: PiecesReq) -> Result<Streamed, OutError> {
+    let (req, reply, budget) = pieces_reply(PiecesReq { pass_status: true, ..req }).await?;
+    Ok(Streamed { reply, chunk: req.chunk_bytes, budget })
+}
+
 pub async fn fetch_pieces(req: PiecesReq, mut sink: impl AsyncWrite + Unpin) -> Result<PiecesMeta, OutError> {
     let (req, mut reply, budget) = pieces_reply(req).await?;
     budget.wall(pump(&req, &mut reply, &mut sink)).await

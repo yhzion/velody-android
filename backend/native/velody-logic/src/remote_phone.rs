@@ -9,13 +9,14 @@ use crate::py::{
 use crate::rex_observer::drop_secret_lines;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::net::Ipv4Addr;
 
 /// A button says what it does in a few words; what is longer is something to read, a message for instance, unless it is named a button.
 const SHORT: usize = 40;
 
 /// A node of the screen as `uiautomator` writes it.
 #[derive(Default, Deserialize)]
-#[serde(default, rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case")]
 pub struct Node {
     pub text: Option<String>,
     pub content_desc: Option<String>,
@@ -27,8 +28,18 @@ pub struct Node {
     pub password: Option<String>,
     pub focused: Option<String>,
     pub package: Option<String>,
-    #[serde(rename = "node")]
+    #[serde(default, rename = "node")]
     pub children: Vec<Node>,
+}
+
+/// A screen is as deep as the phone says: what is inside is let go one after the other, never a call inside a call.
+impl Drop for Node {
+    fn drop(&mut self) {
+        let mut inside = std::mem::take(&mut self.children);
+        while let Some(mut node) = inside.pop() {
+            inside.append(&mut node.children);
+        }
+    }
 }
 
 pub type Rect = (i128, i128, i128, i128);
@@ -174,28 +185,54 @@ pub fn step(given: &Map<String, Value>) -> Result<Step> {
 
 /// The name of a phone as it goes into a command.
 pub fn named(device: &str) -> Result<&str> {
-    if re!(r"(?a)[A-Za-z0-9][\w.:-]{0,63}").fullmatch(device)?.is_none() {
-        return Err(refused("device는 phone {}가 보여 준 이름이나 ip:port다"));
+    let near = !device.contains(':') || address(device).is_some();
+    if re!(r"(?a)[A-Za-z0-9][\w.:-]{0,63}").fullmatch(device)?.is_none() || !near {
+        return Err(refused("device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다"));
     }
     Ok(device)
 }
 
+/// Whether this is a phone he has let every job at beforehand. The model is the phone's own word: it counts only where no
+/// stranger can stand, on a cable or in his tailnet.
+pub fn standing(serial: &str, model: Option<&str>) -> bool {
+    let trusted = !serial.contains(':') || address(serial).is_some_and(tailnet);
+    trusted && model.is_some_and(|model| STANDING.contains(&model))
+}
+
+/// By the model adb tells: phones he has said no job is to ask him about (#382, his Velvet).
+const STANDING: [&str; 1] = ["VELVET"];
+
+fn tailnet(at: Ipv4Addr) -> bool {
+    matches!(at.octets(), [100, 64..=127, ..])
+}
+
+/// The address of `ip:port` in his house or his tailnet; nothing for anything else, a name above all: what is typed into a phone,
+/// and the name that is asked for, would leave the house.
+fn address(device: &str) -> Option<Ipv4Addr> {
+    let (host, port) = device.split_once(':')?;
+    let at: Ipv4Addr = host.parse().ok()?;
+    let port_fits =
+        (1..=5).contains(&port.len()) && port.bytes().all(|digit| digit.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|port| port > 0);
+    (port_fits && (at.is_private() || at.is_loopback() || tailnet(at))).then_some(at)
+}
+
 /// Every node of a screen, the outer before the inner, each with where those inside it end.
 pub fn walk(screen: &[Node]) -> Vec<(&Node, usize)> {
-    fn add<'a>(node: &'a Node, out: &mut Vec<(&'a Node, usize)>) {
-        let at = out.len();
-        out.push((node, 0));
-        for child in &node.children {
-            add(child, out);
+    let mut out: Vec<(&Node, usize)> = Vec::new();
+    // what is still to be added, and the place of the node it is in
+    let mut open = vec![(screen.iter(), None::<usize>)];
+    while let Some((rest, inside)) = open.last_mut() {
+        if let Some(node) = rest.next() {
+            open.push((node.children.iter(), Some(out.len())));
+            out.push((node, 0));
+        } else {
+            let inside = *inside;
+            open.pop();
+            let end = out.len();
+            if let Some(entry) = inside.and_then(|at| out.get_mut(at)) {
+                entry.1 = end;
+            }
         }
-        let end = out.len();
-        if let Some(entry) = out.get_mut(at) {
-            entry.1 = end;
-        }
-    }
-    let mut out = Vec::new();
-    for node in screen {
-        add(node, &mut out);
     }
     out
 }
