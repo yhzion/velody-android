@@ -57,7 +57,7 @@ pub type SongReady = Rc<songs::Readying>;
 /// The weather of a place, or why nobody knows it.
 pub type Sky = Rc<Promise<Result<Map<String, Value>, PlacesError>>>;
 /// His company calendar (`company_calendar.Diary`).
-pub type Diary = velody_out::calendar::Diary<phones::Connectors>;
+pub type Diary = velody_out::calendar::Diary<velody_out::company_read::ClaudeCode>;
 
 pub struct Actions {
     pub core: Rc<Core>,

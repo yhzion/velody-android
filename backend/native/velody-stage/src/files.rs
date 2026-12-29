@@ -25,6 +25,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll};
 use tokio::sync::{Semaphore, mpsc};
+use velody_logic::access::trusted_ip;
 
 pub(crate) const SHUT_IN: &str = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 const CHUNK: usize = 64 * 1024;
@@ -147,7 +148,7 @@ pub(crate) fn response(config: &Config, call: &Call, found: locate::Found, episo
     if gate::Url::split(&call.target).path == b"/" {
         let kept = if let Some(token) = gate::token_of(&config.token, call)? {
             Some(format!("velody={token}"))
-        } else if config.trusted.trusted(call.peer) {
+        } else if trusted_ip(call.peer, &config.trusted) {
             Some(format!("velody-named={}", gate::named_pass(&config.token)?))
         } else {
             None

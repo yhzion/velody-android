@@ -34,12 +34,25 @@ pub fn gmail(asked: &Search) -> Result<String> {
     Ok(marks.join(" "))
 }
 
-/// The sender of a message, with the name the message itself gives that address.
-pub fn who(message: &Map<String, Value>) -> String {
+/// The sender of a message, with the name the message itself gives that address. A list of names that is no list of
+/// mappings is what Python falls over, unless the sender is found before it does.
+pub fn who(message: &Map<String, Value>) -> Result<String> {
     let sender = value::said(message, "sender");
-    let names = message.get("addressDisplayNames").and_then(Value::as_array);
-    let found = names.into_iter().flatten().find(|one| one.get("emailAddress").and_then(Value::as_str) == Some(&sender));
-    cr::who(found.and_then(|one| one.get("displayName")?.as_str()).unwrap_or_default(), &sender)
+    let names = match message.get("addressDisplayNames").filter(|names| value::truthy(names)) {
+        None => &[][..],
+        Some(Value::Array(names)) => names,
+        Some(Value::String(_) | Value::Object(_)) => return Err(Raised::Python("AttributeError")),
+        Some(Value::Null | Value::Bool(_) | Value::Number(_)) => return Err(Raised::Python("TypeError")),
+    };
+    let mut name = None;
+    for one in names {
+        let one = one.as_object().ok_or(Raised::Python("AttributeError"))?;
+        if one.get("emailAddress").and_then(Value::as_str) == Some(&sender) {
+            name = one.get("displayName").filter(|name| value::truthy(name));
+            break;
+        }
+    }
+    Ok(cr::who(&name.map(value::str).unwrap_or_default(), &sender))
 }
 
 /// When a message was written; nothing for what is no time.

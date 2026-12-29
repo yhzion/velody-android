@@ -71,6 +71,11 @@ impl<C: Connector> Company<C> {
         Self { microsoft, connector }
     }
 
+    /// The connectors of his Claude account themselves, for what is not the company's.
+    pub fn connector(&self) -> &C {
+        &self.connector
+    }
+
     /// See [`way_of`].
     pub fn way(&self, scope: Scope) -> Result<Option<Way>, Error> {
         way_of(&self.microsoft, scope, || self.connector.there(Of::Microsoft))

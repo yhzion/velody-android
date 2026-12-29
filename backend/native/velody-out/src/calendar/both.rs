@@ -48,6 +48,11 @@ impl<C: Connector> Calendars<C> {
         Self { company, marks: Mutex::default() }
     }
 
+    /// His company account and the connectors, as these calendars are read.
+    pub fn company(&self) -> &Company<C> {
+        &self.company
+    }
+
     /// Whether this calendar of his is connected now: the company's by either of its ways, his own only through Claude.
     pub async fn readable(&self, calendar: Calendar) -> Result<bool, Error> {
         match calendar {

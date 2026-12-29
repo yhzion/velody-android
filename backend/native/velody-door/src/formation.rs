@@ -1295,7 +1295,7 @@ pub(crate) fn call(name: &str, args: &Args) -> Asked {
             if conf.len() != body.len() || boxes.len() != body.len() {
                 return Err(no("frames that are not as many"));
             }
-            got(line_of(&clip::tall(&body, &conf, &boxes)))
+            got(line_of(&body.iter().zip(&conf).zip(&boxes).map(|((body, conf), b)| clip::tall(body, conf, *b)).collect::<Vec<_>>()))
         }
         "_filled" => {
             let v = array(arg(args, 0, "v")?)?;

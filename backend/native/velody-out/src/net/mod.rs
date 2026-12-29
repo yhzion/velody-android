@@ -13,11 +13,12 @@ mod wire;
 
 pub use connect::dns_public;
 pub use error::{OutError, SecretString};
-pub use http::utf8_ignore;
 pub use http::{
     Decode, Headers, HttpReq, HttpResp, HttpValue, Method, Multipart, MultipartFile, ReadMode, Redirects, RetryPolicy, http, http_bytes,
 };
 pub use model::{ModelLines, ModelStreamReq, StreamDialect, StreamEvent, model_stream};
 pub use smtp::{Attachment, SmtpError, SmtpReq, smtp_send};
+pub(crate) use stranger::BROWSER;
 pub use stranger::{PiecesMeta, PiecesReq, StrangerMode, StrangerReq, StrangerResp, fetch_pieces, fetch_pieces_file, stranger};
+pub use velody_logic::py::text::utf8_ignore;
 pub use websocket::{HaruFrame, HaruReq, HaruSession, WsClient, WsMessage, WsReq, haru_open, ws_connect};

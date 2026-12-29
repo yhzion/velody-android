@@ -29,7 +29,7 @@ pub enum Where {
 }
 
 /// What a search for mail is made of, for both accounts: words that must all stand there, days, and what is left out.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Search {
     pub words: Vec<String>,
     pub from: Vec<String>,

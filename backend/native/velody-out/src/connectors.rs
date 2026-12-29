@@ -15,7 +15,7 @@ use velody_logic::sys;
 pub trait Claude: Connector {
     fn state(&self) -> Kept;
     /// Looks whether it is there and he is signed in; `again` also when that has just been looked at.
-    fn look_again(&self, again: bool) -> impl Future<Output = ()> + Send;
+    fn look_again(&self, again: bool) -> impl Future<Output = Result<(), Error>> + Send;
 }
 
 /// What he lets be read of his company (`means`).
@@ -147,7 +147,7 @@ impl<C: Claude, M: Consents> Connectors<C, M> {
         if elsewhere {
             let before = self.claude.state();
             let stale = before.state != Some(KeptState::On) && sys::wall_secs() - before.at > rules::AGAIN_S;
-            self.claude.look_again(stale).await;
+            self.claude.look_again(stale).await?;
         }
         Ok(())
     }

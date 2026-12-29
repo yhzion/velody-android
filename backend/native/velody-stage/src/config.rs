@@ -1,10 +1,11 @@
 //! What the stage is started with (`common.py`, `director.py` `main`): read once, from the same environment names and files.
 
-use crate::{access, files, tiles};
+use crate::{files, tiles};
 use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use velody_logic::access::Network;
 use velody_logic::sys;
 
 #[allow(dead_code, reason = "paths and addresses of the frame, read by the slices; whoever collects the last of them takes this line away")]
@@ -46,7 +47,7 @@ pub(crate) struct Config {
     pub vectors_url: String,
     pub singer_url: String,
     pub eyes_url: String,
-    pub trusted: access::Nets,
+    pub trusted: Vec<Network>,
     pub files: files::Cache,
 }
 
@@ -65,7 +66,12 @@ impl Config {
         let share = home.join(".local/share/velody");
         let settings = home.join(".config/velody");
         let data = env_path("CUE_DATA").unwrap_or_else(|| share.join("stage"));
-        let trusted = access::Nets::load(&settings.join("trusted-nets"))?;
+        let listed = match sys::env_var("VELODY_TRUSTED_NETS") {
+            Ok(listed) => Some(listed),
+            Err(env::VarError::NotPresent) => None,
+            Err(not_text @ env::VarError::NotUnicode(_)) => return Err(io::Error::other(not_text)),
+        };
+        let trusted = velody_store::access::trusted_nets(&settings.join("trusted-nets"), listed.as_deref()).map_err(io::Error::other)?;
         let token = settings.join("gateway.token");
         let podcast_key = nonempty_path("VELODY_GATEWAY_TOKEN_FILE").unwrap_or_else(|| token.clone());
         let port: u16 = or("CUE_PORT", "8122").trim().parse().map_err(|_no_number| io::Error::other("invalid CUE_PORT"))?;

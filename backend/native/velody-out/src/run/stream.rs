@@ -4,11 +4,13 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
+use tokio::process::ChildStdout;
+use tokio::task::JoinHandle;
 
 use super::collect::{bounded, write_input};
 use super::group::stop_group;
 use super::spec::{Actor, CommandSpec, Exit, OutError, StopPolicy};
-use super::sys::{self, Launch};
+use super::sys::{self, Launch, Process};
 
 pub enum StreamMode {
     FeedStdin { chunks: Vec<Vec<u8>>, cancel_after_chunks: Option<usize> },
@@ -113,6 +115,52 @@ async fn read(
             exit?;
             Err(OutError::timeout())
         }
+    }
+}
+
+/// A program in a group of its own that is given its input at once and then read line by line, for as long as the reader
+/// wants (`company_read._once`). Dropping it kills the group; [`Following::end`] asks it to end first.
+pub struct Following {
+    process: Process,
+    lines: Lines<ChildStdout>,
+    /// Writes its input and closes it, beside whoever reads.
+    input: JoinHandle<()>,
+}
+
+/// Starts `command` with `input` on its standard input; what it writes to standard error is thrown away. On a Tokio runtime.
+pub fn follow(command: &CommandSpec, input: Vec<u8>) -> Result<Following, OutError> {
+    let actor = Actor::new("run.follow", command);
+    let mut launch = Launch::new(command);
+    launch.session = true;
+    launch.stdin = Stdio::piped();
+    launch.stdout = Stdio::piped();
+    let mut process = sys::spawn(launch, actor).map_err(|e| actor.error(e))?;
+    let stdin = process.child.stdin.take();
+    let stdout = process.child.stdout.take().ok_or_else(|| actor.error(OutError::Spawn(io::Error::other("no stdout pipe"))))?;
+    let input = velody_logic::sys::task(async move {
+        // it may have ended before it has read everything
+        if let Err(error) = write_input(stdin, &input).await {
+            actor.log(error);
+        }
+    });
+    Ok(Following { process, lines: Lines::new(stdout, usize::MAX), input })
+}
+
+impl Following {
+    /// The next line with what ends it; `None` when nothing more comes. Cancellation-safe.
+    pub async fn line(&mut self) -> Result<Option<Vec<u8>>, OutError> {
+        Ok(match self.lines.next().await? {
+            Line::Data(line) => Some(line),
+            Line::Eof => None,
+            Line::TooLong => return Err(OutError::Decode),
+        })
+    }
+
+    /// Ends the whole group as `stop` says, also what of it goes on when the program itself has ended.
+    pub async fn end(mut self, stop: StopPolicy) -> Result<Exit, OutError> {
+        let ended = stop_group(&mut self.process, stop).await;
+        self.input.abort();
+        ended
     }
 }
 

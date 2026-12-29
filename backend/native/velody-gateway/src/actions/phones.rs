@@ -17,16 +17,12 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use velody_logic::actions::turns;
 use velody_logic::answer::{Line, talk};
-use velody_logic::company_read::Of;
-use velody_logic::private_read::Search;
 use velody_logic::protocol::{CONNECTING, msg};
-use velody_logic::py::date::DateTime;
 use velody_logic::py::{num, text, value};
 use velody_logic::{model_choice, sys};
-use velody_out::calendar::{Connector, Error as CalendarError};
-use velody_out::microsoft::{Mail, Mails};
+use velody_out::calendar::address_at_home;
 use velody_out::voice::Senses;
-use velody_serve::{Cancel, Clock, Stop, Task, Turnstile, not_yet};
+use velody_serve::{Cancel, Clock, Stop, Task, Turnstile};
 use velody_store::growth::Repairs;
 use velody_store::means::Settings;
 use velody_store::recall::{Found, NoMeaning, Recall};
@@ -150,44 +146,14 @@ pub struct Context {
     pub floor: Turnstile,
 }
 
-/// The connectors of his Claude account (`company_read.py`, slice W3): nothing can make one yet.
-#[derive(Debug)]
-pub enum Connectors {}
-
-impl Connector for Connectors {
-    fn there(&self, _of: Of) -> bool {
-        match *self {}
-    }
-
-    async fn look(&self, _of: Of) {
-        match *self {}
-    }
-
-    async fn events(&self, _first: DateTime, _last: DateTime) -> Result<Vec<Map<String, Value>>, CalendarError> {
-        match *self {}
-    }
-
-    async fn mails(&self, _asked: &Search) -> Result<Mails, CalendarError> {
-        match *self {}
-    }
-
-    async fn mail(&self, _id: &str) -> Result<Mail, CalendarError> {
-        match *self {}
-    }
-
-    async fn ask(&self, _tool: &str, _inputs: Vec<Value>) -> Result<Vec<Vec<Map<String, Value>>>, CalendarError> {
-        match *self {}
-    }
-}
-
 /// `means.reads_company`, for the calendar.
 pub(super) fn reads_company(core: &Core) -> bool {
     Settings { path: &core.config.means_file }.reads_company("calendar")
 }
 
-/// `company_calendar.Diary()`: of his account, through Velody's own sign-in or the connectors of Claude.
-fn company_diary(_core: &Rc<Core>) -> Rc<Diary> {
-    not_yet("W3", "company_read's connectors")
+/// `company_calendar.Diary()`: of his account, through Velody's own sign-in or the connectors of Claude, or behind the address.
+fn company_diary(core: &Rc<Core>) -> Rc<Diary> {
+    Rc::new(Diary::new(Arc::clone(&core.accounts.company), address_at_home()))
 }
 
 /// `load_state`: what was kept from the last time.
@@ -850,15 +816,13 @@ async fn answer_models(actions: &ActionsRef, phone: &PhoneRef, data: &Map<String
     Ok(())
 }
 
+/// What the phone is told when he has opened the list or touched something there. It goes to its end, as the Python's thread.
 async fn answer_connectors(phone: &PhoneRef, data: &Map<String, Value>) -> Result<(), Stop> {
-    let (kind, what) = connectors_answer(&device_of(phone), data);
-    line::send_json(phone, msg(&kind, what)).await?;
+    let core = Rc::clone(&phone.borrow().core);
+    let (kind, what) = core.accounts.connectors.answer(&device_of(phone), data).await.map_err(|why| Stop::Failed(Box::new(why)))?;
+    let Value::Object(what) = what else { return Err(Stop::Failed("the connectors have answered nothing to tell".into())) };
+    line::send_json(phone, msg(kind, what)).await?;
     Ok(())
-}
-
-/// `connectors.answer`: what the phone is told when he has opened the list or touched something there (slice O7).
-fn connectors_answer(_device: &str, _data: &Map<String, Value>) -> (String, Map<String, Value>) {
-    not_yet("O7", "connectors.answer")
 }
 
 fn stage_hands(me: &Weak<RefCell<Actions>>) -> StageHands {

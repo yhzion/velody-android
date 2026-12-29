@@ -43,12 +43,12 @@ pub struct Window {
 }
 #[derive(Debug, Deserialize)]
 pub(crate) struct Recording {
-    id: String,
+    pub(crate) id: String,
     pub(crate) title: String,
     pub(crate) artist: String,
     // Both have to be there, though they may be null.
     #[serde(deserialize_with = "Option::deserialize")]
-    frames: Option<i64>,
+    pub(crate) frames: Option<i64>,
     #[serde(deserialize_with = "Option::deserialize")]
     duration_ms: Option<i64>,
 }

@@ -41,6 +41,28 @@ impl Of {
         })
     }
 
+    /// By which its tools are named.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Self::Microsoft => OF_SERVER,
+            Self::Calendar => OF_GOOGLE,
+            Self::Gmail => OF_GMAIL,
+        }
+    }
+
+    pub fn of_tool(tool: &str) -> Option<Self> {
+        [Self::Microsoft, Self::Calendar, Self::Gmail].into_iter().find(|of| tool.starts_with(of.prefix()))
+    }
+
+    /// As the connector is called where Claude Code names it.
+    pub fn server(self) -> &'static str {
+        match self {
+            Self::Microsoft => "claude.ai Microsoft 365",
+            Self::Calendar => "claude.ai Google Calendar",
+            Self::Gmail => "claude.ai Gmail",
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Microsoft => "Microsoft 365",
@@ -68,6 +90,16 @@ pub enum State {
 }
 
 impl State {
+    /// As the file of the last run keeps it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::SignedOut => "signed_out",
+            Self::Gone => "gone",
+            Self::Spent => "spent",
+            Self::Away => "away",
+        }
+    }
+
     pub fn read(word: &str) -> Option<Self> {
         Some(match word {
             "signed_out" => Self::SignedOut,
@@ -135,6 +167,26 @@ pub fn refusal(words: &str) -> Raised {
 pub const OF_SERVER: &str = "mcp__claude_ai_Microsoft_365__";
 pub const OF_GOOGLE: &str = "mcp__claude_ai_Google_Calendar__";
 pub const OF_GMAIL: &str = "mcp__claude_ai_Gmail__";
+
+/// What a run may be for, by the connector: the tools that read, and those that change something outside. Anything else of
+/// these connectors is never asked for.
+const KNOWN: [(&str, &str, &str); 3] = [
+    (
+        OF_SERVER,
+        "outlook_calendar_search outlook_email_search read_resource",
+        "outlook_create_event outlook_update_event outlook_delete_event outlook_send_mail outlook_batch_delete_messages outlook_batch_modify_labels",
+    ),
+    (OF_GOOGLE, "list_events", "create_event update_event delete_event"),
+    (OF_GMAIL, "search_threads get_thread", "send_message trash_thread mark_thread_spam unlabel_thread"),
+];
+
+/// Whether a run may be for this tool at all; if so, whether it changes something of his.
+pub fn changes(tool: &str) -> Option<bool> {
+    let (server, name) = tool.rsplit_once("__")?;
+    let (_, reads, writes) = KNOWN.iter().find(|(prefix, ..)| prefix.strip_suffix("__") == Some(server))?;
+    let among = |names: &str| names.split_ascii_whitespace().any(|one| one == name);
+    Some(among(writes)).filter(|writes| *writes || among(reads))
+}
 
 /// Every tool of the three connectors by name, so that a run has only the one it is for.
 const TOOLS: [(&str, &str); 3] = [

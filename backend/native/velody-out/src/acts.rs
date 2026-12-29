@@ -10,6 +10,7 @@ mod send;
 use crate::calendar::{self, Calendars, Connector};
 use crate::mail::Mails;
 use crate::model_choice::Models;
+use crate::owned::Owned;
 use crate::phone::Phones;
 use crate::queue::uuid4_hex;
 use crate::reach::{self, Reach};
@@ -25,6 +26,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::oneshot;
 use velody_logic::agent_acts::{self as rules, Short};
 use velody_logic::agent_reach::mac_path;
 use velody_logic::calendars::{self, Calendar};
@@ -118,7 +120,8 @@ fn sure<T>(answer: Result<T, calendar::Error>) -> Result<T, Error> {
         calendar::Error::Undone(words) => Error::Changed(words),
         calendar::Error::Unread(_) | calendar::Error::Microsoft(_) => Error::Unsure(rules::NOBODY_KNOWS.to_owned()),
         calendar::Error::Refused(words) => Error::Refused(words),
-        calendar::Error::Failed(_) => Error::Failed("KeyError"),
+        // the name of what the Python falls over; a fault of ours that is told in words is its `KeyError`
+        calendar::Error::Failed(kind) => Error::Failed(if kind.contains(' ') { "KeyError" } else { kind }),
     })
 }
 
@@ -167,6 +170,8 @@ pub struct Acts<C> {
     /// One proposal is frozen after the other: each has to know how much room the one before has taken, and which places it has
     /// cleared.
     freezing: tokio::sync::Mutex<()>,
+    /// Acts that are under way.
+    begun: Owned,
 }
 
 /// Slow work on files, away from the thread that answers.
@@ -250,7 +255,17 @@ impl<C: Connector> Acts<C> {
         phones: Phones,
         allowed: Allowed,
     ) -> Self {
-        Self { places: Arc::new(places), calendars, mails, models, reach, phones, allowed, freezing: tokio::sync::Mutex::new(()) }
+        Self {
+            places: Arc::new(places),
+            calendars,
+            mails,
+            models,
+            reach,
+            phones,
+            allowed,
+            freezing: tokio::sync::Mutex::new(()),
+            begun: Owned::default(),
+        }
     }
 
     /// The proposal as it will be shown and done; `folder` is a new one that the box never sees, `boxes` what the box sees by
@@ -489,6 +504,16 @@ impl<C: Connector> Acts<C> {
         let ids: Vec<String> = found.iter().map(|one| one.get("id").map_or_else(String::new, value::str)).collect();
         movable(ids.iter().map(String::as_str), folder)?;
         Ok(pairs([("to", to.into()), ("mails", found.into())]))
+    }
+
+    /// [`Acts::perform`] as a task of its own: what has begun goes on when the one who waits for it has left, as the Python's
+    /// thread does. Nothing is heard of a task that was lost.
+    pub fn begin(self: &Arc<Self>, act: Value, folder: PathBuf, before: PathBuf) -> oneshot::Receiver<Result<Done, Error>>
+    where
+        C: Send + Sync + 'static,
+    {
+        let acts = Arc::clone(self);
+        self.begun.start(async move { acts.perform(&act, &folder, &before).await })
     }
 
     /// Does a frozen act; `before` keeps what it replaces.

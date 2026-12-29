@@ -38,9 +38,7 @@ use velody_logic::py::os::newlines;
 use velody_logic::py::re::{Flags, Re, ReError};
 use velody_logic::py::text;
 use velody_logic::py::value::truthy;
-use velody_logic::{company_read, mac, sys};
-use velody_out::calendar::consents_of;
-use velody_out::microsoft::Microsoft;
+use velody_logic::{mac, sys};
 use velody_out::run::{CollectSpec, CommandSpec, Decode, OutError, OutputData, collect};
 use velody_serve::{Cancel, Stop, Turn, Turnstile};
 use velody_store::means::Settings;
@@ -788,12 +786,7 @@ fn allowed(core: &Core) -> Result<Vec<&'static str>, Stop> {
     let settings = Settings { path: &core.config.means_file };
     let mut allowed: Vec<&'static str> =
         MEANS.iter().filter(|means| !means.allows.is_empty() && settings.allowed(means)).map(|means| means.name).collect();
-    // `company_read.there`
-    let connector = || {
-        let kept = std::fs::read_to_string(&core.config.company_state).ok();
-        kept.and_then(|kept| serde_json::from_str(&kept).ok()).is_some_and(|kept| company_read::there(&kept))
-    };
-    allowed.extend(consents_of(&Microsoft::at_home(), connector, |scope| settings.reads_company(scope.name()))?);
+    allowed.extend(core.accounts.company.consents(|scope| settings.reads_company(scope.name()))?);
     Ok(allowed)
 }
 

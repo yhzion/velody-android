@@ -27,7 +27,7 @@ pub(crate) struct Laid {
 }
 
 /// What the judge lays beside the database.
-fn lay(folder: &Path, file: &Laid) -> Said {
+pub(crate) fn lay(folder: &Path, file: &Laid) -> Said {
     let done = || -> std::io::Result<()> {
         let at = folder.join(&file.path);
         let Some(content) = &file.b64 else { return fs::remove_file(at) };

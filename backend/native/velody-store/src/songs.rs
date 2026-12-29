@@ -74,7 +74,7 @@ pub struct Release {
 }
 
 /// A song goes on without its library: what cannot be read or written is told in the log.
-fn safely<T>(name: &str, otherwise: T, done: Result<T>) -> Result<T> {
+pub(crate) fn safely<T>(name: &str, otherwise: T, done: Result<T>) -> Result<T> {
     match done {
         Err(why @ (Error::Sql(_) | Error::Files(_))) => {
             tracing::warn!("{name}: {}", short(&why, 200));
@@ -129,7 +129,7 @@ fn entered(db: &Connection, track: &Track) -> Result<Option<String>> {
 }
 
 /// Tells a dance and its points from any that are written later.
-fn stamp(file: &Path) -> io::Result<String> {
+pub(crate) fn stamp(file: &Path) -> io::Result<String> {
     let mark = |one: &Path| match fs::metadata(one) {
         Ok(about) => {
             let nanoseconds = i128::from(about.mtime()).saturating_mul(1_000_000_000).saturating_add(i128::from(about.mtime_nsec()));
@@ -142,7 +142,7 @@ fn stamp(file: &Path) -> io::Result<String> {
 }
 
 /// The first line of a dance file. As Python reads a text file, a chunk at a time: what is read with the line must be UTF-8, too.
-fn head_of(file: &Path) -> Option<serde_json::Map<String, Value>> {
+pub(crate) fn head_of(file: &Path) -> Option<serde_json::Map<String, Value>> {
     const CHUNK: u64 = 8192;
     let mut file = fs::File::open(file).ok()?;
     let mut read = Vec::new();
@@ -185,7 +185,7 @@ fn spans_of(file: &Path, videos: &[Value]) -> std::result::Result<Vec<Spanned>, 
 }
 
 /// What `sqlite3` binds for the id of a video.
-fn bound(id: &Value) -> Result<Stored> {
+pub(crate) fn bound(id: &Value) -> Result<Stored> {
     Ok(match id {
         Value::Null => Stored::Null,
         Value::Bool(is) => Stored::Integer(i64::from(*is)),

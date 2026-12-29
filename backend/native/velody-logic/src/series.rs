@@ -292,6 +292,12 @@ pub fn gradient(v: &[f64], dx: f64) -> Result<Vec<f64>, Fault> {
 
 /// `np.unwrap` of angles: nobody turns by more than half a turn from one to the next.
 pub fn unwrap(angles: &[f64]) -> Vec<f64> {
+    unwrap_by(angles, 2.0 * PI)
+}
+
+/// ... of angles of which a whole turn is `period`.
+pub fn unwrap_by(angles: &[f64], period: f64) -> Vec<f64> {
+    let half = period / 2.0;
     let mut turned = 0.0;
     let mut before = None;
     angles
@@ -299,11 +305,11 @@ pub fn unwrap(angles: &[f64]) -> Vec<f64> {
         .map(|&angle| {
             if let Some(last) = before.replace(angle) {
                 let step: f64 = angle - last;
-                let mut small = num::float_divmod(step + PI, 2.0 * PI).1 - PI;
-                if small == -PI && step > 0.0 {
-                    small = PI;
+                let mut small = num::float_divmod(step + half, period).1 - half;
+                if small == -half && step > 0.0 {
+                    small = half;
                 }
-                if step.abs() >= PI || step.is_nan() {
+                if step.abs() >= half || step.is_nan() {
                     turned += small - step;
                 }
             }

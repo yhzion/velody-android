@@ -97,7 +97,7 @@ impl Coverage {
             "recall" => "recall.Recall",
             "growth" => "growth.Repairs",
             // modules of functions, which no class holds
-            "song_library" | "editions" | "means" => store,
+            "song_library" | "editions" | "means" | "stage_shots" | "dances" | "access" => store,
             _ => return Err(io::Error::other(format!("unknown store {store:?}"))),
         };
         for call in script.get("calls").and_then(Value::as_array).ok_or_else(|| io::Error::other("missing calls"))? {

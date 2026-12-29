@@ -17,7 +17,8 @@ use velody_logic::means::{self, Means};
 use velody_logic::memory::Role;
 use velody_logic::py::{text, value};
 use velody_logic::{consent, protocol, sys};
-use velody_serve::{Stop, not_yet};
+use velody_out::microsoft::Scope;
+use velody_serve::Stop;
 use velody_store::means::Settings;
 use velody_store::memory::Memory;
 
@@ -126,14 +127,19 @@ fn settings(core: &Core) -> Settings<'_> {
     Settings { path: &core.config.means_file }
 }
 
-/// By which way his company's mail and calendar are read now (`company.way`); O5 has it.
-fn company_way(_name: &str) -> bool {
-    not_yet("O5", "company.way")
+/// `company.reads`: whether his `name` ("mail", "calendar") is read somewhere, and he lets it be.
+fn company_reads(core: &Core, name: &str) -> Result<bool, rules::Wrong> {
+    let scope = Scope::ALL.into_iter().find(|scope| scope.name() == name).ok_or(rules::Wrong::Missing)?;
+    core.accounts.company.reads(scope, || settings(core).reads_company(name)).map_err(|why| {
+        // Python falls over a sign-in that it cannot read, with a `KeyError`
+        tracing::warn!(target: LOG, "whether his {name} is read is not known: {why}");
+        rules::Wrong::Missing
+    })
 }
 
 /// The services she reads for him, as the settings of the app show them (`connectors.cards`).
-fn connector_cards(_device: &str) -> Vec<Value> {
-    not_yet("O7", "connectors.cards")
+fn connector_cards(core: &Core, device: &str) -> Result<Vec<Value>, Stop> {
+    core.accounts.connectors.cards(device, None, "").map_err(|why| Stop::Failed(Box::new(why)))
 }
 
 /// Whether what `order` wants read is shut to the job that would read it.
@@ -143,8 +149,7 @@ pub(super) fn barred(core: &Core, needs: &Means, order: &str) -> Result<bool, ru
     }
     // his own account is read by no way of his company
     let google = words::barred(&core.patterns.actions, false, true, order)?;
-    // `company.reads`
-    Ok(google || !(company_way(needs.name) && settings(core).reads_company(needs.name)))
+    Ok(google || !company_reads(core, needs.name)?)
 }
 
 /// The offer of `kind` that waits, as it stands in the phone's context.
@@ -560,7 +565,7 @@ pub async fn check_allow(actions: &ActionsRef, phone: &PhoneRef, turn: &TurnRef,
             let core = Rc::clone(&core);
             async move {
                 settings(&core).switch(what.name, on).map_err(|why| failed(format!("the means were not written: {why}")))?;
-                let items = connector_cards(&device_of(&phone)); // the settings may be open
+                let items = connector_cards(&core, &device_of(&phone))?; // the settings may be open
                 line::send_json(&phone, protocol::msg("connectors", [("items", Value::Array(items))])).await?;
                 Ok(true)
             }

@@ -74,6 +74,10 @@ pub struct Config {
     pub podcast_gpu: String,
     /// `VELODY_COMPANY_STATE`: how the last run of Claude's connector to his company went (`company_read.py`).
     pub company_state: PathBuf,
+    /// `VELODY_GOOGLE_STATE`, the same of the calendar connector of his own,
+    pub google_state: PathBuf,
+    /// `VELODY_GMAIL_STATE`, and of his mail there.
+    pub gmail_state: PathBuf,
     /// The agent's program, as `shutil.which` finds it at the start.
     pub omp: PathBuf,
 }
@@ -165,6 +169,8 @@ impl Config {
             podcast_python: set("VELODY_PODCAST_PYTHON")?.map_or_else(|| home.join("yhzion/tts-serve/.venv/bin/python"), PathBuf::from),
             podcast_gpu: or("VELODY_PODCAST_GPU", "0")?,
             company_state: set("VELODY_COMPANY_STATE")?.map_or_else(|| home.join(".local/state/velody/company.json"), PathBuf::from),
+            google_state: set("VELODY_GOOGLE_STATE")?.map_or_else(|| home.join(".local/state/velody/google.json"), PathBuf::from),
+            gmail_state: set("VELODY_GMAIL_STATE")?.map_or_else(|| home.join(".local/state/velody/gmail.json"), PathBuf::from),
             omp: program("omp").unwrap_or_else(|| home.join(".local/bin/omp")),
             public_host,
             share,

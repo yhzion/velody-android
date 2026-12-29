@@ -75,7 +75,7 @@ impl Clip {
                 mix(foot(za, toes), foot(zb, toes), part)
             }));
         }
-        let tall = tall(&body, &conf, &boxes);
+        let tall: Vec<f64> = body.iter().zip(&conf).zip(&boxes).map(|((body, conf), b)| tall(body, conf, *b)).collect();
         Some(Person {
             member: member.to_owned(),
             a,

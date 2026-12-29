@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
+use velody_logic::access::trusted_ip;
 use velody_logic::mac;
+use velody_store::access::read_token;
 
 const NAMED: &[u8] = b"the phone he has named";
 static SECRET_IO: Semaphore = Semaphore::const_new(16);
@@ -115,7 +117,7 @@ pub(crate) async fn welcome(config: &Arc<Config>, call: &Arc<Call>, path: &[u8])
     }
     let by_address = name.parse::<IpAddr>().is_ok()
         || name.split_once('%').is_some_and(|(ip, scope)| ip.parse::<Ipv6Addr>().is_ok() && !scope.is_empty() && !scope.contains('%'));
-    let named = config.trusted.trusted(call.peer) && by_address;
+    let named = trusted_ip(call.peer, &config.trusted) && by_address;
     if named && matches!(path, b"/" | b"/ws" | b"/cast" | b"/eyes") {
         return Ok(true);
     }
@@ -134,9 +136,9 @@ pub(crate) fn token_of(file: &Path, call: &Call) -> io::Result<Option<String>> {
     let cookie = cookie(call, "velody")?;
     let url = Url::split(&call.target);
     let given = first(url.query, "token").or(cookie).unwrap_or_default();
-    match fs::read_to_string(file) {
+    match read_token(file) {
         Ok(secret) => {
-            let secret = secret.trim();
+            let secret = secret.expose_secret();
             Ok((bool::from(secret.as_bytes().ct_eq(given.as_bytes())) && !secret.is_empty()).then(|| secret.to_owned()))
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),

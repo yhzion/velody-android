@@ -1,6 +1,7 @@
 //! What tells that a writing holds a password, a key or a token, from `backend/agent_secrets.py`. What is packed in a file is taken
 //! out by `velody_store::secrets`; here is what is looked for in the bytes of one writing.
 
+use crate::py::text::utf8_ignore;
 use crate::py::{
     re::{Flags, Re, ReError},
     text,
@@ -135,14 +136,6 @@ fn cp949(mut bytes: &[u8]) -> String {
         }
     }
     said
-}
-
-/// `decode("utf-8", "ignore")`
-fn utf8_ignore(bytes: &[u8]) -> Cow<'_, str> {
-    match std::str::from_utf8(bytes) {
-        Ok(said) => Cow::Borrowed(said),
-        Err(_) => Cow::Owned(bytes.utf8_chunks().map(|chunk| chunk.valid()).collect()),
-    }
 }
 
 /// Korean in UTF-16 without the mark that says so.

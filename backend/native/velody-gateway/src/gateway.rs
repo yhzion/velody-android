@@ -17,6 +17,7 @@ use velody_out::roles::Roles;
 use velody_out::web::Lookups;
 use velody_serve::{Cancel, Chance, Clock, Ids};
 
+use crate::accounts::Accounts;
 use crate::agent_jobs::Jobs;
 use crate::config::Config;
 use crate::deps::Deps;
@@ -39,6 +40,8 @@ pub struct Core {
     pub patterns: Patterns,
     /// `agent_jobs._jobs`: his agent's jobs.
     pub jobs: RefCell<Jobs>,
+    /// His accounts and what is done outside for him.
+    pub accounts: Accounts,
     /// `model_choice.py`: the models of the gateway, the boss's choice of them and what has been learnt since the start.
     pub models: Arc<Models>,
     /// `roles.py`: the model of each part of her work. The observer's thread asks it too.
@@ -71,6 +74,7 @@ impl Core {
         let songs = Arc::new(Songs::new(fetch::Config::new(config.home.clone(), helper)));
         let words = Arc::new(Words::new(Arc::clone(&songs), Arc::clone(&models)));
         Ok(Rc::new(Self {
+            accounts: Accounts::new(&config, &models),
             models,
             roles,
             places: Places::default(),

@@ -614,7 +614,7 @@ pub fn entries(data: &Value) -> Res<Vec<String>> {
             return Err(PromptError::Type);
         }
         let row = format!("{}: {}", val::str(map.get("what").unwrap_or(&Value::Null)), val::str(map.get("value").unwrap_or(&Value::Null)));
-        if let Some((_, _, rows)) = lists.iter_mut().find(|(s, a, _)| py_eq(s, source) && py_eq(a, at)) {
+        if let Some((_, _, rows)) = lists.iter_mut().find(|(s, a, _)| val::equal(s, source) && val::equal(a, at)) {
             rows.push(row);
         } else {
             lists.push((source.clone(), at.clone(), vec![row]));
@@ -627,13 +627,6 @@ pub fn entries(data: &Value) -> Res<Vec<String>> {
         .map(|(_, _, rows)| rows)
         .filter(|rows| rows.len() > 3)
         .unwrap_or_default())
-}
-
-fn py_eq(a: &Value, b: &Value) -> bool {
-    match (val::number(a), val::number(b)) {
-        (Some(x), Some(y)) => x == y,
-        _ => a == b,
-    }
 }
 
 pub fn one_day(data: &Value) -> Vec<Event> {
@@ -769,7 +762,7 @@ pub fn shown(data: &Value, thing: Option<&Material>) -> Res<Vec<Material>> {
             if key.is_array() || key.is_object() {
                 return Err(PromptError::Type);
             }
-            if !photos.iter().any(|(old, _)| py_eq(old, key)) {
+            if !photos.iter().any(|(old, _)| val::equal(old, key)) {
                 photos.push((key.clone(), photo));
             }
         }
@@ -780,7 +773,7 @@ pub fn shown(data: &Value, thing: Option<&Material>) -> Res<Vec<Material>> {
             return Err(PromptError::Type);
         }
         if out.len() < 3
-            && let Some((_, photo)) = photos.iter().find(|(key, _)| py_eq(key, &name))
+            && let Some((_, photo)) = photos.iter().find(|(key, _)| val::equal(key, &name))
         {
             out.push(photo.clone());
         }

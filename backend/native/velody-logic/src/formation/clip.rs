@@ -274,34 +274,28 @@ pub fn hips_seen(conf: &[f64]) -> bool {
     HIPS.into_iter().all(|i| at(conf, i) > SEEN)
 }
 
-/// How high somebody would stand in every picture, from the bones: they are never seen longer than they are. Only a measure for
+/// How high somebody would stand in a picture, from the bones: they are never seen longer than they are. Only a measure for
 /// shivers.
-pub fn tall(body: &[[[f64; 2]; BODY]], conf: &[[f64; BODY]], boxes: &[[f64; 4]]) -> Vec<f64> {
+pub fn tall(body: &[[f64; 2]; BODY], conf: &[f64; BODY], [_, top, _, bottom]: [f64; 4]) -> f64 {
     let long = |p: [f64; 2], q: [f64; 2]| series::norm(series::sub(p, q));
-    body.iter()
-        .zip(conf)
-        .zip(boxes)
-        .map(|((body, conf), b)| {
-            let good = |i: usize| at(conf, i) > SEEN;
-            let mut seen = [0.0; 9];
-            let bones = skeleton::BONES.iter().flat_map(|&(from, to, long)| [(from[0], to[0], long), (from[1], to[1], long)]);
-            for (seen, (i, j, average)) in seen.iter_mut().zip(bones) {
-                if good(i) && good(j) {
-                    *seen = long(at(body, i), at(body, j)) / average;
-                }
-            }
-            let shoulders = {
-                let [a, b] = [5, 6].map(|i| at(body, i));
-                [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]
-            };
-            if [5, 6, 11, 12].into_iter().all(good) {
-                seen.iter_mut().skip(8).for_each(|seen| *seen = long(hips(body), shoulders) / 0.48);
-            }
-            series::sort(&mut seen);
-            let tall = at(&seen, 7) * TALL;
-            if tall > 0.0 { tall } else { maximum(b[3] - b[1], 1e-3) }
-        })
-        .collect()
+    let good = |i: usize| at(conf, i) > SEEN;
+    let mut seen = [0.0; 9];
+    let bones = skeleton::BONES.iter().flat_map(|&(from, to, long)| [(from[0], to[0], long), (from[1], to[1], long)]);
+    for (seen, (i, j, average)) in seen.iter_mut().zip(bones) {
+        if good(i) && good(j) {
+            *seen = long(at(body, i), at(body, j)) / average;
+        }
+    }
+    let shoulders = {
+        let [a, b] = [5, 6].map(|i| at(body, i));
+        [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]
+    };
+    if [5, 6, 11, 12].into_iter().all(good) {
+        seen.iter_mut().skip(8).for_each(|seen| *seen = long(hips(body), shoulders) / 0.48);
+    }
+    series::sort(&mut seen);
+    let tall = at(&seen, 7) * TALL;
+    if tall > 0.0 { tall } else { maximum(bottom - top, 1e-3) }
 }
 
 impl Clip {

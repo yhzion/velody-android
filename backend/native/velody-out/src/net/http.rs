@@ -215,31 +215,6 @@ pub(super) fn strict_utf8(bytes: &[u8]) -> Result<&str, OutError> {
     std::str::from_utf8(bytes).map_err(|_why| OutError::Decode("invalid UTF-8".into()))
 }
 
-pub fn utf8_ignore(mut bytes: &[u8]) -> String {
-    let mut text = String::new();
-    loop {
-        match std::str::from_utf8(bytes) {
-            Ok(rest) => {
-                text.push_str(rest);
-                return text;
-            }
-            Err(error) => {
-                let at = error.valid_up_to();
-                if let Some(valid) = bytes.get(..at).and_then(|valid| std::str::from_utf8(valid).ok()) {
-                    text.push_str(valid);
-                }
-                let Some(n) = error.error_len() else {
-                    return text;
-                };
-                let Some(rest) = bytes.get(at.saturating_add(n)..) else {
-                    return text;
-                };
-                bytes = rest;
-            }
-        }
-    }
-}
-
 pub(super) fn json_body(bytes: &[u8]) -> Result<Value, OutError> {
     serde_json::from_str(strict_utf8(bytes)?).map_err(|_why| OutError::Decode("invalid JSON".into()))
 }

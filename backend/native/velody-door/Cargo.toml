@@ -9,7 +9,7 @@ name = "velody-door"
 path = "src/main.rs"
 
 [dependencies]
-velody-logic = { path = "../velody-logic" }
+velody-logic = { path = "../velody-logic", features = ["line"] }
 velody-pil = { path = "../velody-pil" }
 velody-store = { path = "../velody-store" }
 rustix = { version = "=1.1.7", features = ["fs"] }

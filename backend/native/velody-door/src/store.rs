@@ -42,6 +42,7 @@ pub(crate) fn script(line: &Value) -> Answer {
             "means" => each(calls, &folder.join("means.json"), |path| Ok(path.to_path_buf()), consented),
             "tile_index" => each(calls, &folder.join("index.db"), crate::store_tiles::make, crate::store_tiles::call),
             "glyphs" => each(calls, &folder.join("glyphs.db"), crate::store_glyphs::make, crate::store_glyphs::call),
+            name @ ("stage_shots" | "dances" | "access") => crate::store_b9::script(name, &folder, calls),
             other => crate::store_stage::script(other, &folder, calls).unwrap_or_else(|| Err(NotAsked(format!("unknown store: {other}")))),
         }
     };

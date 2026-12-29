@@ -3,6 +3,7 @@
 //! which Rust's `is_whitespace` misses.
 
 use super::chars;
+use std::borrow::Cow;
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Debug)]
@@ -14,6 +15,14 @@ impl std::fmt::Display for TextError {
     }
 }
 impl std::error::Error for TextError {}
+
+/// `decode("utf-8", "ignore")`
+pub fn utf8_ignore(bytes: &[u8]) -> Cow<'_, str> {
+    match std::str::from_utf8(bytes) {
+        Ok(said) => Cow::Borrowed(said),
+        Err(_) => Cow::Owned(bytes.utf8_chunks().map(|chunk| chunk.valid()).collect()),
+    }
+}
 
 pub fn is_space(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)

@@ -65,6 +65,19 @@ fn tables(path: &Path, order: &str) -> Result<Value, Box<dyn std::error::Error>>
     Ok(Value::Object(all))
 }
 
+/// The files of a folder and their bytes, as the judge writes down what the files of access are left as.
+fn files(folder: &Path) -> io::Result<String> {
+    let mut all = std::collections::BTreeMap::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if entry.path().is_file() && !entry.path().is_symlink() {
+            let bytes: String = fs::read(entry.path())?.iter().map(|b| format!("{b:02x}")).collect();
+            all.insert(entry.file_name().to_string_lossy().into_owned(), Value::from(bytes));
+        }
+    }
+    Ok(velody_logic::py::num::json_dumps(&Value::Object(all.into_iter().collect()), false, false, false))
+}
+
 #[test]
 fn guard_every_kept_script_is_answered_and_left_as_before() -> Result<(), Box<dyn std::error::Error>> {
     let mut nth = 0_usize;
@@ -89,7 +102,9 @@ fn guard_every_kept_script_is_answered_and_left_as_before() -> Result<(), Box<dy
             assert_eq!(is.len(), was.len(), "{here}");
             for (call, (is, was)) in is.iter().zip(was).enumerate() {
                 // Python's own exceptions are told apart by their names, its words for them are not ours to say.
-                if ["ValueError", "TypeError", "KeyError", "AttributeError", "OSError"].iter().any(|own| is["raises"] == *own) {
+                let pythons = ["ValueError", "TypeError", "KeyError", "AttributeError", "OSError"];
+                let of_the_files = ["PermissionError", "IsADirectoryError", "FileNotFoundError", "UnicodeDecodeError"];
+                if pythons.iter().chain(&of_the_files).any(|own| is["raises"] == *own) {
                     assert_eq!(is["raises"], was["raises"], "{here}, call {call}");
                 } else {
                     assert_eq!(is.to_string(), was.to_string(), "{here}, call {call}: {}", kept["calls"][call]);
@@ -105,6 +120,9 @@ fn guard_every_kept_script_is_answered_and_left_as_before() -> Result<(), Box<dy
                 Some("recall") => "velody/recall.db",
                 Some("growth") => "velody/growth.json",
                 Some("means") => "velody/means.json",
+                Some("stage_shots") => "velody/library.db",
+                Some("dances") => "velody/catalog.json",
+                Some("access") => "velody/gateway.token",
                 _ => return Err(format!("{here}: unknown store").into()),
             };
             let file = folder.0.join(database);
@@ -114,7 +132,10 @@ fn guard_every_kept_script_is_answered_and_left_as_before() -> Result<(), Box<dy
                 rows.sort_by_key(|row| row[0].as_str().map(str::to_owned));
             }
             // a store that is one JSON file is left as its words
-            let left = if database.ends_with(".json") {
+            // the judge writes down the files of access only where there is a token
+            let left = if database.ends_with(".token") {
+                if file.is_file() { json!({"file": [files(&folder.0.join("velody"))?]}) } else { json!({}) }
+            } else if database.ends_with(".json") {
                 json!({"file": [if file.is_file() { fs::read_to_string(&file)? } else { String::new() }]})
             } else {
                 tables(&file, order)?

@@ -136,3 +136,23 @@ functions = ["Teaching.hears", "Teaching._warm", "Teaching.prepare", "Teaching._
 ["backend/voice_gateway.py"]
 from = "146caf26"
 functions = ["Gateway.serve", "PhoneSession._stopped", "PhoneSession.window", "make_deps", "PhoneSession.began", "PhoneSession.velody_spoke_around", "PhoneSession.let_boss_finish", "PhoneSession.hearing", "PhoneSession._close_haru_locked", "PhoneSession.goes_silent", "PhoneSession._new_vad", "PhoneSession.report", "PhoneSession.pump", "PhoneSession._speak_locked", "PhoneSession.send_json", "PhoneSession.early_check", "PhoneSession.hold_if_checked", "PhoneSession.comes_and_goes_with_her", "PhoneSession.close_haru", "PhoneSession.play_waiting", "PhoneSession.exchange_over", "PhoneSession.on_answer", "PhoneSession.flush_assistant_turn", "PhoneSession.ack", "PhoneSession.play_haru", "Gateway.operator", "PhoneSession.was_noise", "Gateway.handler", "PhoneSession.question_waits", "PhoneSession.utterance_began", "PhoneSession.open_haru", "PhoneSession.steer", "PhoneSession.on_user_text", "PhoneSession.words_on_their_way", "PhoneSession.set_state", "PhoneSession.closing", "PhoneSession.piece_ends", "PhoneSession.haru_speaks", "PhoneSession.answers_at_once", "PhoneSession.take", "PhoneSession.guarded", "HearingGate.__init__", "PhoneSession.busy", "PhoneSession.send_audio", "PhoneSession.hold_haru", "PhoneSession.release_haru", "PhoneSession.play_clip", "PhoneSession.only_listens", "PhoneSession.take_back", "PhoneSession.piece_begins", "PhoneSession.on_audio", "PhoneSession._spawn", "PhoneSession.quiet", "PhoneSession.play_frame", "PhoneSession.follow", "PhoneSession._sound_ended", "PhoneSession._to_stage", "PhoneSession.sentence_ends", "PhoneSession.keep_said", "Gateway.__init__", "PhoneSession.unheard", "PhoneSession.fall_silent", "PhoneSession.__init__", "PhoneSession.early_watchdog", "PhoneSession.speak", "PhoneSession.let_haru_finish", "PhoneSession.unsettled", "PhoneSession.withhold_haru", "PhoneSession.haru_answers", "PhoneSession.show_said", "PhoneSession.addressed", "PhoneSession.tell_stopped", "PhoneSession.ask", "PhoneSession.address", "main", "PhoneSession.distill", "PhoneSession.resume_session", "PhoneSession.transcript_text", "PhoneSession.close_speech", "PhoneSession.heard_from_haru", "PhoneSession.as_wav", "PhoneSession.boss_context", "PhoneSession.out_of_patience", "PhoneSession._question_expires", "PhoneSession.advance", "load_token", "PhoneSession.set_mode", "PhoneSession.mute_under_question", "PhoneSession.watch_remute", "no_code", "PhoneSession.on_control", "PhoneSession._sound", "PhoneSession.show_polished", "PhoneSession.drain_frames", "PhoneSession.boss_goes_on", "Gateway.process_request", "PhoneSession.track_speech", "PhoneSession.unsteer", "PhoneSession.next_answer", "PhoneSession.rest", "PhoneSession.may_speak", "PhoneSession.still_thinks", "PhoneSession.end_late_answer", "PhoneSession.words_begin", "PhoneSession.hand_over", "PhoneSession.music_reported", "PhoneSession.speaks_to_her", "PhoneSession.approved_aloud", "PhoneSession.music_requested", "PhoneSession.ticker", "PhoneSession.open_sentence", "PhoneSession.lyrics_now", "PhoneSession.act", "PhoneSession.unshow_said", "PhoneSession.stop_clip", "PhoneSession.run", "PhoneSession.mute", "PhoneSession.steered", "PhoneSession.end_question", "PhoneSession.recognise", "PhoneSession.video_reported", "PhoneSession.work_ends", "PhoneSession.music_playing", "PhoneSession.has_guests", "PhoneSession.silent", "PhoneSession.enqueue_segment"]
+
+["backend/company_read.py"]
+from = "146caf26"
+functions = ["Unread.__init__", "_kept_at"]
+
+["backend/stage/cards.py"]
+from = "146caf26"
+functions = ["store", "his_archive", "_done", "drawn", "sheet_music", "Popup.__init__", "Popup.put", "Table.__init__", "Table.send", "Table.support", "Table.queue", "Table.navigation", "Table.scene", "Table.arrive", "Table.lay", "Table.away", "Table.put", "Table._lay_final", "Table._hymn", "Table._found", "Table.touched", "Table.archive", "Table.records"]
+
+["backend/stage/choreo.py"]
+from = "146caf26"
+functions = ["repertoire"]
+
+["backend/stage/song_stock.py"]
+from = "146caf26"
+functions = ["thing", "called"]
+
+["backend/stage/stage_shots.py"]
+from = "146caf26"
+functions = ["_open", "_steady", "_subject", "_track", "_mark"]

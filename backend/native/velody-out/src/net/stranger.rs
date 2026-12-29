@@ -19,7 +19,7 @@ use tokio::{
 const FILE_LIMIT: usize = 200 * 1024 * 1024;
 const FINDER_AGENT: &str = "velody/1.1 (https://github.com/yhzion/velody-android; personal assistant)";
 const REACH_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0 Safari/537.36";
-const LOOKUP_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36";
+pub(crate) const BROWSER: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36";
 
 #[derive(Clone, Copy, Debug)]
 pub enum StrangerMode {
@@ -86,7 +86,7 @@ pub async fn stranger(mut req: StrangerReq) -> Result<StrangerResp, OutError> {
             (Guard::Peer, false, Budget::new(req.timeout_s, Some(req.timeout_s))?)
         }
         StrangerMode::Lookup { stranger } => {
-            default_header(&mut req.headers, "User-Agent", LOOKUP_AGENT);
+            default_header(&mut req.headers, "User-Agent", BROWSER);
             default_header(&mut req.headers, "Accept-Language", "ko-KR,ko;q=0.9,en;q=0.7");
             default_header(&mut req.headers, "Accept-Encoding", "gzip");
             if let Some(raw) = &req.body {

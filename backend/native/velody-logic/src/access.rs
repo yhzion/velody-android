@@ -3,7 +3,7 @@
 use crate::py::text;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// Not an address or a network, as Python's `ipaddress` reads them.
+/// Not an address or a network, as Python's `ipaddress` reads them; its words.
 #[derive(Debug)]
 pub struct Unreadable(pub String);
 
@@ -54,10 +54,17 @@ impl Network {
         let (name, mask) = net.split_once('/').map_or((net, None), |(name, mask)| (name, Some(mask)));
         let found = address(name).and_then(|from| {
             let bits = mask.map_or(Some(if from.is_ipv4() { 32 } else { 128 }), |mask| length(mask, from))?;
-            // an address with more than the network says is a slip of the pen
-            (bits_of(from).checked_shl(bits).unwrap_or(0) == 0).then_some(Self { from, bits })
+            Some(Self { from, bits })
         });
-        found.ok_or_else(|| Unreadable(net.to_owned()))
+        match found {
+            // an address with more than the network says is a slip of the pen
+            Some(net) if bits_of(net.from).checked_shl(net.bits).unwrap_or(0) == 0 => Ok(net),
+            Some(Self { from, bits }) => {
+                let way = name.find('%').and_then(|at| name.get(at..)).unwrap_or_default();
+                Err(Unreadable(format!("{from}{way}/{bits} has host bits set")))
+            }
+            None => Err(Unreadable(format!("{} does not appear to be an IPv4 or IPv6 network", text::repr_str(net)))),
+        }
     }
 
     fn holds(&self, ip: IpAddr) -> bool {
@@ -77,8 +84,14 @@ pub fn networks<'a>(lines: impl IntoIterator<Item = &'a str>) -> Result<Vec<Netw
 
 /// Whether the peer is a device he has named. Never this machine itself, whatever network holds it: a tunnel or proxy that ends here
 /// has its address too.
+pub fn trusted_ip(peer: IpAddr, networks: &[Network]) -> bool {
+    let peer = peer.to_canonical();
+    !peer.is_loopback() && networks.iter().any(|network| network.holds(peer))
+}
+
+/// The same for a peer that is told as text; what is no address is nobody.
 pub fn trusted(peer: &str, networks: &[Network]) -> bool {
-    address(peer).map(|ip| ip.to_canonical()).is_some_and(|ip| !ip.is_loopback() && networks.iter().any(|network| network.holds(ip)))
+    address(peer).is_some_and(|peer| trusted_ip(peer, networks))
 }
 
 #[cfg(test)]

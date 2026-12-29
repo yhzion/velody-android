@@ -1,7 +1,7 @@
 use super::{
     Headers, Method, OutError, Redirects, SecretString,
     connect::Guard,
-    http::{json_body, strict_utf8, utf8_ignore},
+    http::{json_body, strict_utf8},
     reader::Budget,
     wire::{self, RequestData},
 };
@@ -9,6 +9,7 @@ use hyper::body::Bytes;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use url::Url;
+use velody_logic::py::text::utf8_ignore;
 use velody_logic::{model_choice, models, py::num};
 
 const MAX_LINE: usize = 4 * 1024 * 1024;
@@ -171,7 +172,7 @@ async fn run(req: ModelStreamReq, stop: &CancellationToken, mut emit: impl FnMut
                 effort = Some("low");
                 continue;
             }
-            return Err(refused(reply.status, utf8_ignore(&raw), wire::retry_after(&reply.joined("retry-after")), &url));
+            return Err(refused(reply.status, utf8_ignore(&raw).into_owned(), wire::retry_after(&reply.joined("retry-after")), &url));
         }
         if !(200..=299).contains(&reply.status) {
             return Err(wire::status_error(&reply, String::new()));
