@@ -14,13 +14,12 @@ import stat
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, wait
 
 PATIENCE = 2.5
 HEAD_START = 0.6
 CLEF_LIMIT = 2.1
 MAX_REPLY = 32768
-_checks = ThreadPoolExecutor(2, "product-photo")
 _slot = threading.Lock()
 
 
@@ -87,6 +86,20 @@ def _marks(sheet: bytes, count: int, token_file: str, deadline: float) -> set[in
     return marked if time.monotonic() <= deadline else None
 
 
+def _start(check: Callable) -> Future:
+    # A pool can leave a callable queued even when starting a worker failed.
+    result = Future()
+
+    def run() -> None:
+        try:
+            result.set_result(check())
+        except BaseException as exc:
+            result.set_exception(exc)
+
+    threading.Thread(target=run, name="product-photo", daemon=True).start()
+    return result
+
+
 def _release_when_idle(checks: list[Future]) -> None:
     while checks:
         job = checks.pop()
@@ -104,13 +117,19 @@ def product_marks(sheet: bytes, count: int, ordinary: Callable[[], set[int]]) ->
     jobs: list[Future] = []
     try:
         end = time.monotonic() + PATIENCE
-        usual = _checks.submit(ordinary)
+        try:
+            usual = _start(ordinary)
+        except RuntimeError:
+            return ordinary()
         jobs.append(usual)
         ready, _ = wait([usual], timeout=HEAD_START)
         if ready and usual.exception() is None and 1 not in usual.result():
             return usual.result()
         until = min(end, time.monotonic() + CLEF_LIMIT)
-        extra = _checks.submit(_marks, sheet, count, token_file, until)
+        try:
+            extra = _start(lambda: _marks(sheet, count, token_file, until))
+        except RuntimeError:
+            return usual.result(timeout=max(0, end - time.monotonic()))
         jobs.append(extra)
         if not ready:
             ready, _ = wait(jobs, timeout=max(0, until - time.monotonic()), return_when=FIRST_COMPLETED)

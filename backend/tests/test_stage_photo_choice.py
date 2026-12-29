@@ -37,6 +37,26 @@ class SelectiveTest(StageTest):
         self.assertEqual(choice.product_marks(b"board", 2, lambda: {2}), {2})
         self.post.assert_not_called()
 
+    def test_a_failed_worker_start_keeps_the_ordinary_result_exactly_once(self):
+        real = threading.Thread.start
+        for failure in (1, 2):
+            starts = 0
+
+            def launch(thread):
+                nonlocal starts
+                starts += 1
+                if starts == failure:
+                    raise RuntimeError("cannot start a worker")
+                real(thread)
+
+            ordinary = mock.Mock(return_value={1})
+            with mock.patch.object(threading.Thread, "start", launch):
+                self.assertEqual(choice.product_marks(b"sheet", 2, ordinary), {1})
+            ordinary.assert_called_once_with()
+            self.assertEqual(starts, failure)
+            self.post.assert_not_called()
+            self.idle()
+
     def test_a_rejected_first_choice_can_be_restored(self):
         self.assertEqual(choice.product_marks(b"board", 2, lambda: {1}), {2})
         self.post.assert_called_once()
@@ -174,6 +194,8 @@ class SelectiveTest(StageTest):
         self.assertEqual([p["source"] for p in self.photos(["Wikipedia", *sources], marked=[1])], ["Wikipedia"])
         with mock.patch.dict(os.environ, {TOKEN: ""}):
             self.assertEqual([p["source"] for p in self.photos(sources, marked=[1])], ["two.invalid"])
+            self.assertEqual([p["source"] for p in self.photos(sources, marked=["1", 0, 3])], ["one.invalid"])
+            self.assertEqual([p["source"] for p in self.photos(sources, marked=[1, 3])], ["two.invalid"])
         self.post.assert_not_called()
 
 

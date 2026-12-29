@@ -945,7 +945,7 @@ def overprinted(pictures: list[Image.Image], *, product: bool = False) -> set[in
         said = ask('Numbered pictures. On which of them has a publisher, agency, shop or photographer laid lettering, a logo or a watermark over the picture, even a small '
                    'or pale one in a corner? Signs and writing that belong to the scene or the thing itself do not count. JSON only: {"marked": [numbers]}, or {"marked": []}.',
                    board, photo_choice.PATIENCE)
-        if product and (not isinstance(said["marked"], list) or not all(type(i) is int and 1 <= i <= len(pictures) for i in said["marked"])):
+        if product and os.environ.get("VELODY_CLEF_PHOTOS_TOKEN_FILE") and (not isinstance(said["marked"], list) or not all(type(i) is int and 1 <= i <= len(pictures) for i in said["marked"])):
             raise ValueError("invalid watermark numbers")
         return {i for i in said["marked"] if isinstance(i, int)}
 
