@@ -76,8 +76,16 @@ pub(crate) fn call(name: &str, a: &Args) -> Asked {
         "Guide.update" => {
             let mut guide = guide()?;
             let before = value(&guide)?;
-            let speed = maybe_number(a, 4, "speed")?;
-            match guide.update((num(1, "lat")?, num(2, "lon")?), maybe_number(a, 3, "accuracy")?, speed, maybe_number(a, 5, "heading")?) {
+            let scalar = |i, key| match a.arg(i, key, None).and_then(num::Scalar::of) {
+                Some(n) => Ok(n),
+                None => num(i, key).map(num::Scalar::Float),
+            };
+            let optional = |i, key| match a.arg(i, key, None) {
+                None | Some(Value::Null) => Ok(None),
+                Some(_) => scalar(i, key).map(Some),
+            };
+            let here = (scalar(1, "lat")?, scalar(2, "lon")?);
+            match guide.update(here, maybe_number(a, 3, "accuracy")?, optional(4, "speed")?, optional(5, "heading")?) {
                 Ok(fix) => state(a, before, guide, fix),
                 Err(e) => Ok(Answer::Raises(e.name())),
             }

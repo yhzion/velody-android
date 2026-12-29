@@ -79,12 +79,14 @@ pub struct Context {
 
 /// A coordinate as a message or a search wrote it: a whole number stays one.
 fn coordinate(value: &Value) -> Option<Coordinate> {
-    match value {
-        Value::Number(number) => {
-            number.as_i64().map(|whole| Coordinate::Integer(whole.into())).or_else(|| number.as_f64().map(Coordinate::Float))
-        }
-        Value::Bool(is) => Some(Coordinate::Integer(i128::from(*is))),
-        Value::Null | Value::String(_) | Value::Array(_) | Value::Object(_) => None,
+    num::Scalar::of(value).map(coordinate_of)
+}
+
+fn coordinate_of(number: num::Scalar) -> Coordinate {
+    match number {
+        num::Scalar::Integer(n) => Coordinate::Integer(n.into()),
+        num::Scalar::Unsigned(n) => Coordinate::Integer(n.into()),
+        num::Scalar::Float(n) => Coordinate::Float(n),
     }
 }
 
@@ -293,7 +295,9 @@ impl Navigator {
         }
         let core = around.core();
         let number = |key: &str| data.get(key).and_then(value::number);
-        let speed = number("speed");
+        let measure = |key: &str| data.get(key).and_then(num::Scalar::of);
+        let pace = measure("speed");
+        let speed = pace.map(num::Scalar::number);
         let car = data.get("car") == Some(&Value::Bool(true));
         {
             let mut state = self.state.borrow_mut();
@@ -315,13 +319,13 @@ impl Navigator {
             self.say(around, &way, "위치를 알 수 없어서 길 안내를 마칠게요.".to_owned());
             return;
         }
-        let at = data.get("lat").zip(data.get("lon")).and_then(|(lat, lon)| Some(((coordinate(lat)?, coordinate(lon)?), point(lat, lon)?)));
-        let Some((here, at)) = at else { return };
+        let Some((lat, lon)) = measure("lat").zip(measure("lon")) else { return };
+        let here = (coordinate_of(lat), coordinate_of(lon));
         let fix = {
             let mut way = way.borrow_mut();
             way.here = here;
-            way.trip.here = Some(at);
-            way.trip.guide.update(at, number("accuracy"), speed, number("heading"))
+            way.trip.here = Some((lat.number(), lon.number()));
+            way.trip.guide.update((lat, lon), number("accuracy"), pace, measure("heading"))
         };
         let fix = match fix {
             Ok(fix) => fix,

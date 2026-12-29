@@ -26,6 +26,7 @@ use velody_serve::{Cancel, Clock, Stop, Task, Turnstile};
 use velody_store::growth::Repairs;
 use velody_store::means::Settings;
 use velody_store::recall::{Found, NoMeaning, Recall};
+use velody_store::support_store::Store;
 
 use crate::actions::{Actions, ActionsRef, Command, Diary, Tell, dev, find, jobs, play, queue, songs, turn};
 use crate::answer::TurnRef;
@@ -943,9 +944,10 @@ pub fn install(deps: &mut Deps, config: &Config, clock: &Clock) -> velody_store:
         }
     }));
     let at = Rc::clone(&slot);
+    let records = Arc::new(Store::new(&config.support_db)?);
     deps.support = Some(Rc::new(move |phone| {
         let actions = of_phone(&at, phone);
-        Support::new(&core_of(&actions), &stage_of(&actions), phone)
+        Support::new(&core_of(&actions), &stage_of(&actions), phone, Arc::clone(&records))
     }));
     if deps.memory.is_some() {
         // what was said before; the present talk, which everybody has at hand, is no memory yet

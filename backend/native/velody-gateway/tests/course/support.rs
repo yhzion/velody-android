@@ -264,7 +264,8 @@ struct Scene {
 
 impl Scene {
     fn make(&self) {
-        let made = Support::with(&self.core, &self.phone, Rc::new(Play(Rc::clone(&self.played)))).unwrap();
+        let store = Arc::new(Store::new(&self.core.config.support_db).unwrap());
+        let made = Support::with(&self.core, &self.phone, Rc::new(Play(Rc::clone(&self.played))), store).unwrap();
         self.phone.borrow_mut().support = Some(made);
     }
 

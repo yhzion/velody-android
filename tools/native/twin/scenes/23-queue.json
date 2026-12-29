@@ -4,7 +4,8 @@
   "g-11111111111111111111111111111111": {"device": "Twin 폰", "title": "아침 팟캐스트", "at": 1798761599, "body": "{\"device\":\"Twin 폰\",\"kind\":\"podcast\",\"title\":\"아침 팟캐스트\",\"match_key\":\"morning\",\"gpu\":0,\"replaces\":[],\"request\":{\"since\":\"2026-12-31\",\"until\":\"2026-12-31\",\"asked\":1798761599}}"}
  }}},
  "queue": [
-  {"method": "GET", "path": "/v1/jobs?order_no=0&after=0&episode=", "json": {"jobs": [], "latest_seq": 0}},
+  {"method": "GET", "path": "/v1/jobs?order_no=0&after=0&episode=", "json": {"jobs": [], "latest_seq": 0},
+   "concurrent": [["GET", "/v1/news?after=0"], ["POST", "/v1/jobs"]]},
   {"method": "GET", "path": "/v1/news?after=0", "stream": true},
   {"method": "POST", "path": "/v1/jobs", "silent": true, "once": true},
   {"method": "POST", "path": "/v1/jobs", "json": {"id": "q-11111111111111111111111111111111"}},

@@ -29,6 +29,8 @@ DATE = re.compile(r"(\d{4}-\d\d-\d\d[T ]\d\d:\d\d):\d\d(?:[.,]\d+)?")
 COUNTERS = ("id", "seq")  # a number under these names is a counter though it looks like a time
 COUNT = re.compile(r"(?<!\d)\d{10}(?!\d)")
 STEP_S = 300  # a time of the made-up clock is told by the five minutes it fell in
+RECORDINGS = Path(".local/share/velody/stage/recordings")
+MAX_RECORDING = 8 * 1024 * 1024
 NOT_COMPARED = ("took", "tail", "began", "not_yet", "folders")
 # A step may take this much longer on one side: the machine's own unevenness, not a wait of the server.
 SLACK_S, SLACK_SHARE = 1.5, 0.35
@@ -45,6 +47,24 @@ def canonical(value) -> str:
 def short(value) -> str:
     text = canonical(value)
     return text if len(text) <= 240 else text[:240] + "..."
+
+
+def recorded_files(home: Path, files: dict) -> dict:
+    """Compare complete stage messages. Cutting a prefix before removing elapsed times also cuts different parts of their text."""
+    for name in files:
+        path = Path(name)
+        if path.parent != RECORDINGS or path.suffix != ".jsonl":
+            continue
+        with (home / path).open("rb") as recording:
+            raw = recording.read(MAX_RECORDING + 1)
+        if len(raw) > MAX_RECORDING or not raw.endswith(b"\n"):
+            raise ValueError(f"incomplete or oversized recording: {name}")
+        content = raw.decode("utf-8")
+        for line in content.removesuffix("\n").split("\n"):
+            if not isinstance(json.loads(line), dict):
+                raise ValueError(f"not a recorded message: {name}")
+        files[name] = content
+    return files
 
 
 def decoded(value):
@@ -176,7 +196,7 @@ def comparable(record: dict) -> dict:
         if isinstance(content, dict):  # a database, its rows as texts
             files[name] = {"sqlite": {table: held | {"rows": [decoded(row) for row in held["rows"]]} for table, held in content["sqlite"].items()}}
         else:
-            files[name] = decoded(content)
+            files[name] = content if Path(name).parent == RECORDINGS and name.endswith(".jsonl") else decoded(content)
             if name == ".local/share/velody/stage/foresight.json" and isinstance(files[name], dict):
                 # Place expiry is 90 days away, beyond the range used to recognize nearby timestamps.
                 for key, entry in files[name].get("kept", {}).items():

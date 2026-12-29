@@ -403,17 +403,16 @@ impl Support {
     ///
     /// # Errors
     /// When what is kept of it cannot be read: then the phone is not let in as one that may be spoken to.
-    pub fn new(core: &Rc<Core>, stage: &Rc<StageLink>, phone: &PhoneRef) -> Result<Rc<Self>, Stop> {
+    pub fn new(core: &Rc<Core>, stage: &Rc<StageLink>, phone: &PhoneRef, store: Arc<Store>) -> Result<Rc<Self>, Stop> {
         let hands = Live { core: Rc::clone(core), stage: Rc::clone(stage), senses: Rc::new(Senses::from_env()) };
-        Self::with(core, phone, Rc::new(hands))
+        Self::with(core, phone, Rc::new(hands), store)
     }
 
     /// The same with other hands, as the scripted course plays it.
     ///
     /// # Errors
     /// As [`Self::new`].
-    pub fn with(core: &Rc<Core>, phone: &PhoneRef, hands: Rc<dyn Hands>) -> Result<Rc<Self>, Stop> {
-        let store = Arc::new(Store::new(&core.config.support_db)?);
+    pub fn with(core: &Rc<Core>, phone: &PhoneRef, hands: Rc<dyn Hands>, store: Arc<Store>) -> Result<Rc<Self>, Stop> {
         let (device, id) = {
             let phone = phone.borrow();
             (phone.device.clone(), phone.id.clone())

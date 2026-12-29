@@ -16,7 +16,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use velody_logic::dev_loop::{self as rules, PullRequest, Task as Brief, Turn};
-use velody_logic::py::{os, text, value};
+use velody_logic::py::{num::Scalar, os, text, value};
 use velody_logic::sys;
 use velody_out::run::{NotRun, TextRun};
 use velody_out::temp;
@@ -90,13 +90,13 @@ pub struct DevTask {
     pub refreshed_head: String,
     /// Every commit that pr_refresh has made of it: GitHub may show an earlier one for a moment.
     pub heads: Vec<String>,
-    pub approved_at: f64,
+    pub approved_at: Scalar,
     /// GitHub was asked to merge it, and has neither refused nor been seen to have done it.
     pub merge_requested: bool,
     /// GitHub has shown it merged. Nothing that it shows later takes that back.
     pub merge_seen: bool,
     /// Since when it waits to hear what has come of the merge.
-    pub merge_since: f64,
+    pub merge_since: Scalar,
     pub merge_attempts: u32,
     pub merge_error: String,
     /// PR mergeCommit, not the (possibly newer) tip of main.
@@ -160,10 +160,10 @@ impl Default for DevTask {
             approval_head: String::new(),
             refreshed_head: String::new(),
             heads: Vec::new(),
-            approved_at: 0.0,
+            approved_at: Scalar::default(),
             merge_requested: false,
             merge_seen: false,
-            merge_since: 0.0,
+            merge_since: Scalar::default(),
             merge_attempts: 0,
             merge_error: String::new(),
             merged_sha: String::new(),
@@ -540,7 +540,7 @@ impl DevLoop {
         self.places.state_dir.join(format!("{task_id}.json"))
     }
 
-    fn load_file(&self, path: &Path) -> Result<Option<DevTask>, Stop> {
+    fn load_file(path: &Path) -> Result<Option<DevTask>, Stop> {
         match fs::read(path) {
             Ok(saved) => DevTask::read(&saved),
             Err(_) => Ok(None),
@@ -549,9 +549,9 @@ impl DevLoop {
 
     /// # Errors
     /// When the file holds what Python's `_load_file` raises over.
-    #[expect(clippy::unused_async, reason = "the frame declares it async")]
     pub async fn load(&self, task_id: &str) -> Result<Option<DevTask>, Stop> {
-        self.load_file(&self.task_path(task_id))
+        let path = self.task_path(task_id);
+        sys::blocking(move || Self::load_file(&path)).await?
     }
 
     /// Writes a task down; `news`: it is stamped as changed now (`_save`).
@@ -572,9 +572,12 @@ impl DevLoop {
     ///
     /// # Errors
     /// When one cannot be read.
-    #[expect(clippy::unused_async, reason = "the frame declares it async")]
     pub async fn all(&self) -> Result<Vec<DevTask>, Stop> {
-        let folder = &self.places.state_dir;
+        let folder = self.places.state_dir.clone();
+        sys::blocking(move || Self::read_all(&folder)).await?
+    }
+
+    fn read_all(folder: &Path) -> Result<Vec<DevTask>, Stop> {
         let mut paths = Vec::new();
         for entry in fs::read_dir(folder).map_err(file_fault(folder))? {
             let path = entry.map_err(file_fault(folder))?.path();
@@ -585,7 +588,7 @@ impl DevLoop {
         paths.sort();
         let mut tasks = Vec::with_capacity(paths.len());
         for path in paths {
-            tasks.extend(self.load_file(&path)?);
+            tasks.extend(Self::load_file(&path)?);
         }
         tasks.sort_by(|a, b| b.updated_ts.total_cmp(&a.updated_ts));
         Ok(tasks)
@@ -794,7 +797,7 @@ impl DevLoop {
         task.approval_head.clear();
         task.refreshed_head.clear();
         task.heads.clear();
-        task.approved_at = 0.0;
+        task.approved_at = Scalar::default();
         task.error.clear();
         task.given = std::mem::take(&mut task.waiting); // it stands in the brief
         task.handed = std::mem::take(&mut task.found);
@@ -1075,4 +1078,21 @@ fn by_number(listed: Value) -> Option<HashMap<i64, Map<String, Value>>> {
             Some((rules::whole(pr.get("number")?)?, pr))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DevTask;
+    use serde_json::json;
+
+    #[test]
+    fn a_saved_change_keeps_its_original_decision_times() {
+        for (approved, since) in [(json!(1798732190), json!(1798732200)), (json!(1798732190.0), json!(1798732200.125))] {
+            let data = json!({"id":"change", "request":"blue", "approved_at":approved, "merge_since":since});
+            let mut task = DevTask::read(data.to_string().as_bytes()).expect("read").expect("a change");
+            task.stage = "failed".to_owned();
+            let saved = json!(task);
+            assert_eq!((saved.get("approved_at"), saved.get("merge_since")), (Some(&approved), Some(&since)));
+        }
+    }
 }

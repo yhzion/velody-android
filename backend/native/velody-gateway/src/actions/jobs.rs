@@ -135,7 +135,8 @@ struct Booking {
     what: String,
     order: String,
     remind: bool,
-    tab: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tab: Option<bool>,
     device: String,
     spec: Spec,
     /// As the mind wrote it: a move keeps of it what he does not say anew.
@@ -154,7 +155,12 @@ fn rows(actions: &ActionsRef) -> Vec<Value> {
 }
 
 fn booking_of(row: &Value) -> Result<Booking, Stop> {
-    Booking::deserialize(row).map_err(|why| failed(&why.classify()))
+    let entry = Booking::deserialize(row).map_err(|why| failed(&why.classify()))?;
+    // Older reminders have no tab field. A work order must still name its destination.
+    if entry.tab.is_none() && (!entry.remind || row.get("tab").is_some()) {
+        return Err(Stop::Failed("a booking without a valid destination".into()));
+    }
+    Ok(entry)
 }
 
 fn id_of(row: &Value) -> Option<&str> {
@@ -392,7 +398,7 @@ fn booking(actions: &ActionsRef, phone: &PhoneRef, turn: &TurnRef, raw: &Map<Str
         order: if told.is_empty() { what.clone() } else { told.clone() },
         what: what.clone(),
         remind,
-        tab,
+        tab: Some(tab),
         device: phone.borrow().device.clone(),
         next: booked::next_after(&spec, now_ts).map_err(|why| failed(&why))?,
         spec: spec.clone(),
@@ -647,7 +653,8 @@ async fn tell_reminder(actions: &ActionsRef, phone: &PhoneRef, what: &str, clock
 async fn run_booked(actions: &ActionsRef, entry: &Booking) -> Result<(), Stop> {
     let core = core_of(actions);
     let name = text::slice_chars(&entry.what, None, Some(40));
-    let needs = if entry.tab { None } else { rules_of_means::private(&entry.order).map_err(|why| failed(&why))? };
+    let tabs = entry.tab.ok_or_else(|| Stop::Failed("a work order without a destination".into()))?;
+    let needs = if tabs { None } else { rules_of_means::private(&entry.order).map_err(|why| failed(&why))? };
     if let Some(needs) = needs
         && check::barred(&core, needs, &entry.order).map_err(|why| failed(&why))?
     {
@@ -659,7 +666,7 @@ async fn run_booked(actions: &ActionsRef, entry: &Booking) -> Result<(), Stop> {
         Some(agreed) => {
             let phone = actions.borrow().phones.get(&entry.device).map(Rc::clone);
             let given = prompt(actions, phone.as_ref(), &entry.order, &[], BOOKED_NOTE, "", false);
-            let how = JobHow { device: entry.device.clone(), tabs: entry.tab, agreed, private: needs.is_some(), ..JobHow::default() };
+            let how = JobHow { device: entry.device.clone(), tabs, agreed, private: needs.is_some(), ..JobHow::default() };
             agent_jobs::start(&core, &entry.order, &given, how).await
         }
         None => Err(Stop::Failed("a booking without his word".into())),
@@ -1284,6 +1291,23 @@ mod tests {
 
     fn plain(remind: bool, next: f64, phone_there: bool) -> Due {
         due(remind, next, NOW, phone_there, || false, || false)
+    }
+
+    #[test]
+    fn a_legacy_reminder_is_due_but_cannot_become_a_work_order() {
+        let mut row = serde_json::json!({"id":"water", "device":"phone", "remind":true, "what":"화분에 물 주기", "order":"화분에 물 주기",
+            "next":1799999940, "spec":{"once":1799999940}, "when":{"time":"09:01"}});
+        let entry = super::booking_of(&row).expect("legacy reminder");
+        assert_eq!(plain(entry.remind, entry.next.expect("time"), true), Due::Remind);
+        assert_eq!(booked::next_after(&entry.spec, NOW).expect("once"), None);
+        row["remind"] = false.into();
+        row["agreed"] = true.into();
+        assert!(super::booking_of(&row).is_err());
+        row["tab"] = serde_json::Value::Null;
+        assert!(super::booking_of(&row).is_err());
+        row["tab"] = false.into();
+        let work = super::booking_of(&row).expect("explicit destination");
+        assert_eq!((work.remind, work.tab, work.agreed), (false, Some(false), Some(true)));
     }
 
     #[test]

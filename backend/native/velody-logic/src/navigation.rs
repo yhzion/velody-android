@@ -1,7 +1,7 @@
 //! Route geometry, spoken directions and navigation state transitions.
 
 use crate::consent::_syllable;
-use crate::py::num::{self, NumError};
+use crate::py::num::{self, NumError, Scalar};
 use crate::py::text;
 use crate::py::value::{self, truthy};
 use crate::weather::{Coordinate, float_of};
@@ -513,10 +513,10 @@ pub struct Fix {
 }
 #[derive(Serialize)]
 pub struct At {
-    lat: f64,
-    lon: f64,
-    heading: f64,
-    speed: f64,
+    lat: Scalar,
+    lon: Scalar,
+    heading: Scalar,
+    speed: Scalar,
     along: i128,
     left_m: i128,
     left_s: i128,
@@ -530,7 +530,7 @@ pub struct Guide {
     walk: bool,
     along: f64,
     #[serde(default)]
-    heading: f64,
+    heading: Scalar,
     #[serde(rename = "_strays", default, deserialize_with = "stray_snapshot")]
     strays: i64,
     #[serde(rename = "_step", default)]
@@ -554,16 +554,25 @@ fn stray_snapshot<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
 }
 impl Guide {
     pub fn new(route: Route, walk: bool) -> Self {
-        let mut guide = Self { route, walk, along: 0., heading: 0., strays: 0, step: 0, early: BTreeSet::new(), now: BTreeSet::new() };
+        let mut guide =
+            Self { route, walk, along: 0., heading: Scalar::default(), strays: 0, step: 0, early: BTreeSet::new(), now: BTreeSet::new() };
         // Segment zero is valid whenever the line has a segment; a shorter line has no bearing.
-        guide.heading = guide.bearing(0).unwrap_or_default();
+        guide.heading = Scalar::Float(guide.bearing(0).unwrap_or_default());
         guide
     }
 
-    pub fn update(&mut self, here: Point, accuracy: Option<f64>, speed: Option<f64>, heading: Option<f64>) -> Result<Fix, Error> {
+    pub fn update(
+        &mut self,
+        position: (Scalar, Scalar),
+        accuracy: Option<f64>,
+        speed: Option<Scalar>,
+        heading: Option<Scalar>,
+    ) -> Result<Fix, Error> {
+        let here = (position.0.number(), position.1.number());
+        let speed = speed.filter(|n| n.number() != 0.).unwrap_or_default();
         let pace = if self.walk {
             WALK
-        } else if speed.unwrap_or_default() > 20. {
+        } else if speed.number() > 20. {
             FAST
         } else {
             DRIVE
@@ -581,10 +590,10 @@ impl Guide {
         if off {
             self.strays = 0;
         }
-        if let Some(heading) = heading.filter(|_| speed.is_some_and(|n| n > 1.5)) {
+        if let Some(heading) = heading.filter(|_| speed.number() > 1.5) {
             self.heading = heading;
         } else if good && !stray {
-            self.heading = self.bearing(segment)?;
+            self.heading = Scalar::Float(self.bearing(segment)?);
         }
         let route = &self.route;
         let next = route
@@ -596,13 +605,18 @@ impl Guide {
         let i = next.and_then(|(i, _)| isize::try_from(i).ok()).unwrap_or(-1);
         let to_step = next.map_or(0., |(_, step)| (step.at - self.along).max(0.));
         let left = (route.length - self.along).max(0.);
-        let dot = if good && !stray { self.point(segment, self.along)? } else { here };
+        let dot = if good && !stray {
+            let (lat, lon) = self.point(segment, self.along)?;
+            (Scalar::Float(lat), Scalar::Float(lon))
+        } else {
+            position
+        };
         let mut fix = Fix {
             at: At {
-                lat: num::round_to(dot.0, 6)?,
-                lon: num::round_to(dot.1, 6)?,
-                heading: num::round_to(self.heading, 1)?,
-                speed: num::round_to(speed.unwrap_or_default(), 1)?,
+                lat: dot.0.rounded(6)?,
+                lon: dot.1.rounded(6)?,
+                heading: self.heading.rounded(1)?,
+                speed: speed.rounded(1)?,
                 along: num::round(self.along)?,
                 left_m: num::round(left)?,
                 left_s: num::round(route.remaining_seconds(left))?,
@@ -870,4 +884,27 @@ pub enum Stop {
 pub struct Arrival {
     pub can_follow: bool,
     pub follow: Option<bool>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Guide, Route, Scalar};
+    use serde_json::json;
+
+    #[test]
+    fn rough_fixes_keep_the_phones_numbers_and_last_moving_heading() {
+        let route = Route::new(vec![(37., 127.), (37.1, 127.)], 90., Vec::new());
+        let mut guide = Guide::new(route, false);
+        let point = (Scalar::Integer(37), Scalar::Float(127.0));
+        for (speed, heading, pace, direction) in [
+            (Some(Scalar::Integer(12)), Some(Scalar::Integer(90)), json!(12), json!(90)),
+            (Some(Scalar::Integer(0)), Some(Scalar::Float(30.)), json!(0.0), json!(90)),
+            (Some(Scalar::Float(12.0)), Some(Scalar::Float(90.17)), json!(12.0), json!(90.2)),
+            (None, None, json!(0.0), json!(90.2)),
+        ] {
+            let fix = guide.update(point, Some(140.), speed, heading).expect("rough fix");
+            let at = json!(fix.at);
+            assert_eq!(json!([at.get("lat"), at.get("lon"), at.get("speed"), at.get("heading")]), json!([37, 127.0, pace, direction]));
+        }
+    }
 }

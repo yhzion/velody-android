@@ -31,6 +31,7 @@ TREE = HERE.parents[2]
 sys.path[:0] = [str((HERE.parent / "world").resolve()), str(TREE / "backend")]
 
 import websockets  # noqa: E402
+from compare import recorded_files  # noqa: E402
 from haru_realtime import FRAME_SAMPLES  # noqa: E402
 from peers import Peer, Tap, fill, matches  # noqa: E402
 from queue_peer import QueuePeer  # noqa: E402
@@ -404,6 +405,7 @@ class World:
         ends = self.ends + [f"{name} {self.stop(name)}" for name in reversed(list(self.servers))]
         if self.queue is not None:
             await self.queue.stop()
+            (self.own / "queue-wire.json").write_text(json.dumps(self.queue.log, ensure_ascii=False))
         left = await asyncio.to_thread(still_running)
         records = self.outside.settle()
         await self.tap.stop()
@@ -411,11 +413,11 @@ class World:
         not_yet = NOT_YET.search(said)
         return {
             **{name: rendered(link.log, self.outside.clips) for name, link in self.links.items()},
-            **({"queue": [request for _, request in self.queue.log]} if self.queue is not None else {}),
+            **({"queue": self.queue.transcript()} if self.queue is not None else {}),
             "stage": [list(entry) for entry in self.tap.log],
             "outside": by_service(records),
             "programs": self.programs(),
-            "files": left_behind(self.home),
+            "files": recorded_files(self.home, left_behind(self.home)),
             "log": log_of(said),
             "end": {"servers": ends, "left": left},
             "not_yet": f"{not_yet[1]} {not_yet[2]}" if not_yet else None,

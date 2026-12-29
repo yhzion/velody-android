@@ -348,7 +348,7 @@ fn discard_voices(steps: &[TurnRef]) {
 
 /// No model has given an answer.
 async fn unanswered(actions: &ActionsRef, phone: &PhoneRef, turn: &TurnRef, why: &str) -> Result<(), Stop> {
-    tracing::warn!(target: LOG, "no answer to his words: {why}");
+    tracing::warn!(target: LOG, "no answer to: {why}");
     let steps = turn.borrow().steps.clone();
     for step in &steps {
         let voice = step.borrow().voice.clone();

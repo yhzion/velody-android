@@ -13,6 +13,7 @@
   {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": false, "aecho": false, "location": null}},
   {"send": {"type": "ping", "t": 1}},
   {"wait": {"phone": {"type": "pong", "t": 1}}},
+  {"wait": {"program": "claude", "end": "exit 1"}},
   {"clock": 100},
   {"wait": {"stage": {"type": "show", "device": "Twin 폰", "data": {"reminder": "화분에 물 주기"}}}},
   {"wait": {"phone": {"type": "assistant_text", "delta": "화분에 물 줄 시간이에요. "}}},

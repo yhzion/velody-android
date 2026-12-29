@@ -12,6 +12,50 @@ import time
 import uuid
 
 
+class Concurrent:
+    """Hold the health replies, then the calls, until every independent line is present."""
+
+    def __init__(self, calls, start):
+        self.calls = [tuple(call) for call in calls]
+        self.start = start
+        self.health = {}
+        self.requests = {}
+        self.connected = asyncio.Event()
+        self.received = asyncio.Event()
+
+    async def arrive(self, request):
+        if not request["verified"] or request.get("unexpected"):
+            raise ValueError("unverified concurrent request")
+        line = request["connection"]
+        call = request["method"], request["path"]
+        if call == ("GET", "/v1/health"):
+            if line in self.health or self.connected.is_set():
+                raise ValueError("extra health check")
+            self.health[line] = request
+            ready, count = self.connected, len(self.health)
+        else:
+            if not self.connected.is_set() or line not in self.health or call not in self.calls or call in self.requests:
+                raise ValueError("missing handshake or wrong concurrent request")
+            if any(previous["connection"] == line for previous in self.requests.values()):
+                raise ValueError("concurrent calls shared a connection")
+            self.requests[call] = request
+            ready, count = self.received, len(self.requests)
+        if count == len(self.calls):
+            ready.set()
+        async with asyncio.timeout(1):
+            await ready.wait()
+
+    def exchanges(self):
+        if not self.received.is_set():
+            raise ValueError("concurrent calls did not overlap")
+        # These two identifiers were allocated by the fixture in arrival order, not sent by the client.
+        for call in self.calls:
+            request = self.requests[call]
+            for part, row in enumerate((self.health[request["connection"]], request)):
+                headers = [[name, [*call, part] if name == "x-velody-nonce" else value] for name, value in row["headers"]]
+                yield row | {"connection": list(call), "headers": headers}
+
+
 class QueuePeer:
     def __init__(self, token, began, rules):
         self.key = hmac.digest(token.encode(), b"velody-queue-key-v1", "sha256")
@@ -22,6 +66,7 @@ class QueuePeer:
         self.log = []
         self.nonces = {}
         self.connections = 0
+        self.concurrent: Concurrent | None = None
 
     async def start(self):
         self.server = await asyncio.start_server(self.serve, "127.0.0.1", 8123)
@@ -33,6 +78,15 @@ class QueuePeer:
         if hasattr(self.server, "close_clients"):
             self.server.close_clients()
         await self.server.wait_closed()
+
+    def transcript(self):
+        records = [request for _, request in self.log]
+        if pair := self.concurrent:
+            stop = pair.start + 2 * len(pair.calls)
+            if any(kind != "message" or item.get("unexpected") for kind, item in self.log[pair.start : stop]):
+                raise ValueError("unexpected event in concurrent queue exchange")
+            records[pair.start : stop] = pair.exchanges()
+        return records
 
     async def news(self, event):
         if self.stream is None:
@@ -56,6 +110,12 @@ class QueuePeer:
                     return
                 body = await reader.readexactly(size)
                 rule, proof = self.take(number, head.decode("ascii").strip(), fields, body)
+                if self.concurrent and not self.concurrent.received.is_set():
+                    await self.concurrent.arrive(self.log[-1][1])
+                if calls := rule.get("concurrent"):
+                    if self.concurrent:
+                        raise ValueError("concurrent exchange started twice")
+                    self.concurrent = Concurrent(calls, len(self.log))
                 if rule.get("silent"):
                     # No reply until the client itself abandons this request.
                     await reader.read(1)
@@ -71,7 +131,7 @@ class QueuePeer:
                 data = json.dumps(rule.get("json", {}), ensure_ascii=False).encode()
                 writer.write((prefix + f"Content-Length: {len(data)}\r\n\r\n").encode() + data)
                 await writer.drain()
-        except (ValueError, asyncio.IncompleteReadError) as exc:
+        except (ValueError, TimeoutError, asyncio.IncompleteReadError) as exc:
             self.log.append(("invalid", {"unexpected": str(exc)}))
         except ConnectionError:
             self.log.append(("closed", {"connection": number, "reset": True}))

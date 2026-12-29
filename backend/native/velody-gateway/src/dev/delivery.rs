@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 use velody_logic::dev_delivery::{self as rules, Records, Rolled};
-use velody_logic::py::{os, raised::Raised, text, value};
+use velody_logic::py::{num::Scalar, os, raised::Raised, text, value};
 use velody_logic::sys;
 use velody_serve::Stop;
 
@@ -289,7 +289,7 @@ impl DevLoop {
             // A pre-existing publication has its own deployer. Observe it, never submit a second deployment.
             task.roll_started = true;
             if previous {
-                task.approved_at = item.get("reserved_at").and_then(value::number).unwrap_or_default();
+                task.approved_at = item.get("reserved_at").and_then(Scalar::of).unwrap_or_default();
             }
         }
         task.version = version;
@@ -402,7 +402,7 @@ impl DevLoop {
 
     /// `roll.py` verifies equivalent inputs for untouched units; every restarted unit must have loaded `to`.
     async fn finished(&self, task: &DevTask, result: &Map<String, Value>) -> Result<bool, Undelivered> {
-        match rules::rolled(result, task.approved_at, self.now(), &task.merged_sha)? {
+        match rules::rolled(result, task.approved_at.number(), self.now(), &task.merged_sha)? {
             Rolled::No => Ok(false),
             Rolled::Yes => Ok(true),
             Rolled::Holding(actual) => {
@@ -428,7 +428,7 @@ impl DevLoop {
         let own = if asked(&latest) { None } else { Some(receipt(&state.join("rolls").join(format!("{target}.json")))?) };
         let found = own.as_ref().unwrap_or(&latest);
         let at = found.get("at").and_then(value::number);
-        let Some(at) = at.filter(|at| asked(found) && task.approved_at <= *at && *at <= self.now()) else { return Ok(false) };
+        let Some(at) = at.filter(|at| asked(found) && task.approved_at.number() <= *at && *at <= self.now()) else { return Ok(false) };
         let failed = found.get("ok") == Some(&Value::Bool(false)) && found.get("exit").and_then(value::number) == Some(1.0);
         if failed {
             task.rollout = "failed".to_owned();

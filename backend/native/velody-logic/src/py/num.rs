@@ -1,6 +1,50 @@
 //! Python's numbers and formats: `round`, `f`-`g`/`%` formatting, `int`/`float`
 //! parsing, `repr`, and `json.dumps`.
 
+/// A number whose JSON type survives storage or `round(n, digits)` with nonnegative digits.
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(untagged)]
+pub enum Scalar {
+    Integer(i64),
+    Unsigned(u64),
+    Float(f64),
+}
+
+impl Default for Scalar {
+    fn default() -> Self {
+        Self::Float(0.0)
+    }
+}
+
+impl Scalar {
+    pub fn of(value: &serde_json::Value) -> Option<Self> {
+        if let Some(n) = value.as_i64() {
+            Some(Self::Integer(n))
+        } else if let Some(n) = value.as_u64() {
+            Some(Self::Unsigned(n))
+        } else if let Some(b) = value.as_bool() {
+            Some(Self::Integer(i64::from(b)))
+        } else {
+            value.as_f64().map(Self::Float)
+        }
+    }
+
+    pub fn number(self) -> f64 {
+        match self {
+            Self::Integer(n) => n as f64,
+            Self::Unsigned(n) => n as f64,
+            Self::Float(n) => n,
+        }
+    }
+
+    pub fn rounded(self, digits: u32) -> Result<Self, NumError> {
+        match self {
+            Self::Float(n) => round_to(n, i64::from(digits)).map(Self::Float),
+            Self::Integer(_) | Self::Unsigned(_) => Ok(self),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum NumError {
     Value,

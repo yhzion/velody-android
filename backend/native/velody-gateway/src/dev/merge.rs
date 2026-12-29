@@ -12,7 +12,7 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value};
 use velody_logic::dev_delivery as delivery_rules;
 use velody_logic::dev_loop as rules;
-use velody_logic::py::{os, text, value};
+use velody_logic::py::{num::Scalar, os, text, value};
 use velody_out::{pr_refresh, temp};
 use velody_serve::Stop;
 
@@ -132,7 +132,7 @@ impl DevLoop {
                     // it was unsure: in the same save it goes back to `approve`, which publishes it
                     task.stage = "applying".to_owned();
                     task.error.clear();
-                    task.merge_since = 0.0;
+                    task.merge_since = Scalar::default();
                 }
             }
             self.save(task, false).await?;
@@ -145,11 +145,11 @@ impl DevLoop {
 
     /// What has come of the merge is not known yet. The watcher looks again, and after `UNSURE_S` he decides.
     async fn wait(&self, task: &mut DevTask) -> Result<(), Stop> {
-        if task.merge_since == 0.0 {
-            task.merge_since = self.now();
+        if task.merge_since.number() == 0.0 {
+            task.merge_since = Scalar::Float(self.now());
             self.save(task, false).await?;
         }
-        if self.now() >= task.merge_since + UNSURE_S {
+        if self.now() >= task.merge_since.number() + UNSURE_S {
             self.fail(task, "적용됐는지 GitHub에서 확인하지 못했어요. 다시 시도할지 취소할지 정해 주세요.").await?;
         }
         Ok(())
@@ -206,7 +206,10 @@ impl DevLoop {
         let now = self.load(&shown.id).await?;
         // each request has its own `merge_since`
         Ok(now.filter(|now| {
-            proposal(now) == proposal(shown) && now.merge_since == shown.merge_since && now.stage == "failed" && now.unsure()
+            proposal(now) == proposal(shown)
+                && now.merge_since.number() == shown.merge_since.number()
+                && now.stage == "failed"
+                && now.unsure()
         }))
     }
 
@@ -224,7 +227,7 @@ impl DevLoop {
             now.error.clear();
             now.merge_requested = false;
             now.merge_attempts = 0;
-            now.merge_since = 0.0;
+            now.merge_since = Scalar::default();
             self.save(&mut now, true).await?;
         } else {
             self.learn(&mut now, &state, &head).await?;
@@ -759,7 +762,7 @@ impl DevLoop {
                 return self.fail(task, &why).await;
             }
             task.merge_requested = true;
-            task.merge_since = self.now();
+            task.merge_since = Scalar::Float(self.now());
             task.merge_error = "병합 요청의 결과를 확인하지 못했어요.".to_owned();
             task.merge_attempts = task.merge_attempts.saturating_add(1);
             self.save(task, false).await?;
@@ -796,10 +799,10 @@ impl DevLoop {
             }
             task.stage = "applying".to_owned();
             task.closes = closes.unwrap_or_default();
-            task.approved_at = self.now();
+            task.approved_at = Scalar::Float(self.now());
             task.merge_attempts = 0;
             task.merge_error.clear();
-            task.merge_since = 0.0;
+            task.merge_since = Scalar::default();
             self.save(&mut task, true).await?;
         } else if task.stage != "applying" {
             return Ok(Err(task));
@@ -854,8 +857,8 @@ impl DevLoop {
             return Ok(Some(current));
         }
         *task = current;
-        if task.approved_at == 0.0 {
-            task.approved_at = task.updated_ts;
+        if task.approved_at.number() == 0.0 {
+            task.approved_at = Scalar::Float(task.updated_ts);
         }
         if task.approval_head.is_empty() && !task.mended {
             task.approval_head.clone_from(&task.reviewed); // a decision made by an earlier gateway
@@ -936,7 +939,7 @@ impl DevLoop {
             task.tag = format!("v{}", task.version);
             task.rollout = "waiting".to_owned();
             task.roll_started = true;
-            task.approved_at = task.updated_ts;
+            task.approved_at = Scalar::Float(task.updated_ts);
             self.save(task, false).await?;
         }
         let shaped = delivery_rules::is_tag(&task.tag).and_then(|tag| Ok(tag && delivery_rules::is_sha(&task.merged_sha)?));

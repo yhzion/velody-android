@@ -304,7 +304,7 @@ impl Songs {
             Ok(Value::Array(entries)) => Some(entries),
             Ok(_) => return Err(MusicError::Unread),
             Err(why) => {
-                tracing::warn!("search without the helper: {why}");
+                tracing::warn!(target: "velody.music", "search without the helper: {why}");
                 None
             }
         };
@@ -507,7 +507,7 @@ impl Songs {
         refusal: &mut Option<MusicError>,
     ) -> Result<bool, MusicError> {
         if cookies.is_some() && matches!(refusal, Some(MusicError::SignIn { signed: false, .. })) {
-            tracing::warn!("YouTube refuses this computer as anybody: {track_id} is asked for signed in");
+            tracing::warn!(target: "velody.music", "YouTube refuses this computer as anybody: {track_id} is asked for signed in");
         }
         match self.ask_for(track_id, pattern, cookies).await {
             Ok(()) => Ok(true),
@@ -540,7 +540,7 @@ impl Songs {
                 }
                 return Ok(());
             }
-            Err(why @ MusicError::Failed(_)) => tracing::warn!("fetch of {track_id} without the helper: {why}"),
+            Err(why @ MusicError::Failed(_)) => tracing::warn!(target: "velody.music", "fetch of {track_id} without the helper: {why}"),
             Err(why) => return Err(why),
         }
         let url = format!("https://www.youtube.com/watch?v={track_id}");

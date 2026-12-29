@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 use tokio::io::duplex;
@@ -60,7 +61,7 @@ async fn what_he_switched_last_is_kept_although_he_said_where_he_is_at_the_same_
     std::fs::create_dir_all(&room).expect("a folder");
     let mut config = Config::read().expect("surroundings");
     config.support_db = room.join("support.db");
-    let store = Store::new(&config.support_db).expect("a store");
+    let store = Arc::new(Store::new(&config.support_db).expect("a store"));
     let core = Core::new(config, Clock::system(), Ids::Random, Chance::Random, Deps::default()).expect("a gateway");
     let wrong = LocalSet::new()
         .run_until(async {
@@ -70,7 +71,7 @@ async fn what_he_switched_last_is_kept_although_he_said_where_he_is_at_the_same_
             let mut phone = Phone::new(Rc::clone(&core), "0123456789ab".to_owned(), state, &Cancel::new());
             phone.device = "d".to_owned();
             let phone = Rc::new(RefCell::new(phone));
-            let support = Support::with(&core, &phone, Rc::new(Still)).expect("support");
+            let support = Support::with(&core, &phone, Rc::new(Still), Arc::clone(&store)).expect("support");
             phone.borrow_mut().support = Some(support);
             let tasks = Tasks::new(&Cancel::new());
             let mut wrong = 0;
