@@ -8,7 +8,7 @@ guards = ["cargo:velody-bridge::health::guard_health::redirect_targets_are_resol
 marker = "a redirect is resolved as urljoin resolves it, and a loop ends in false"
 [incident.rust.replant]
 file = "backend/native/velody-out/src/net/wire.rs"
-old = 'req.url.join(&location)'
+old = 'req.url.join(&plain_bytes(&location))'
 new = '''match req.url.path().rsplit_once('/') {
             _ if location.contains("://") => Url::parse(&location),
             Some((folder, _)) if !location.starts_with('/') => Url::parse(&format!("{}{folder}/{location}", &req.url[..url::Position::BeforePath])),
