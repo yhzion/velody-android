@@ -1,0 +1,16 @@
+{"about": "he goes on after she has begun to answer: the second request follows the first",
+ "outside": [
+  {"service": "mind", "has": "그리고 내일은 어때", "objects": [{"template": "chat"}, {"say": "내일은 비가 와요."}]},
+  {"service": "mind", "has": "His words now: 부산 날씨 어때", "objects": [{"template": "chat"}, {"say": "오늘 부산은 하루 종일 흐리고 바람이 조금 불어요."}]}
+ ],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": true, "aecho": true}},
+  {"send": {"type": "set_mode", "mode": "continuous", "reason": "orb"}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": ["부산 날씨 어때", 3]},
+  {"wait": {"sound": 1}},
+  {"say": ["그리고 내일은 어때", 8]},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "내일은 비가 와요. "}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}}
+ ]}

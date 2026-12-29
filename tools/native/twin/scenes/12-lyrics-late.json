@@ -1,0 +1,33 @@
+{"about": "Search and list a named song. Play the fetched recording before its words arrive, then give the timed words to the same performance.",
+ "programs": [
+  {"program": "yt-dlp", "argv_has": ["--flat-playlist", "ytsearch8:가온 종이등대"], "stdout": "{\"entries\":[{\"id\":\"twin-paper\",\"title\":\"종이등대 (Official Audio)\",\"uploader\":\"가온\",\"duration\":156}]}"},
+  {"program": "yt-dlp", "argv_has": ["--flat-playlist", "ytsearch8:가온 종이등대 가사"], "stdout": "{\"entries\":[{\"id\":\"twin-paper\",\"title\":\"종이등대 (Official Audio)\",\"uploader\":\"가온\",\"duration\":156}]}"},
+  {"program": "yt-dlp", "argv_has": ["-x", "https://www.youtube.com/watch?v=twin-paper"], "after": 1, "files": {".local/share/velody/music/twin-paper.m4a": "synthetic paper bytes"}}
+ ],
+ "outside": [
+  {"service": "mind", "has": "The facts you asked for", "objects": [{"template": "music"}, {"action": {"do": "play", "songs": [1]}, "say": "종이등대예요."}]},
+  {"service": "mind", "has": "His words now: 가온 종이등대 틀어 줘", "objects": [{"template": "music", "facts": [{"tool": "songs", "args": {"query": "가온 종이등대"}}]}]},
+  {"service": "stage", "has": "He asked for music:", "text": "{\"named\":true,\"count\":1,\"songs\":[{\"title\":\"종이등대\",\"artist\":\"가온\"}]}"},
+  {"service": "web:lrclib.net", "hold": "words", "json": {"duration": 156, "syncedLyrics": "[00:01.00]종이등대를 접어서\n[00:04.50]작은 물길을 밝혀요"}}
+ ],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "continuous", "wake": false, "aecho": false, "location": null}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"send": {"type": "say", "text": "가온 종이등대 틀어 줘"}},
+  {"wait": {"program": "yt-dlp", "argv_has": ["ytsearch8:가온 종이등대"], "end": "exit 0"}},
+  {"wait": {"stage": {"type": "scout", "tracks": [{"id": "twin-paper", "title": "종이등대", "artist": "가온", "duration_ms": 156000}]}}},
+  {"wait": {"outside": "web:lrclib.net"}},
+  {"wait": {"program": "yt-dlp", "argv_has": ["-x", "https://www.youtube.com/watch?v=twin-paper"], "end": "exit 0"}},
+  {"wait": {"phone": {"type": "music", "action": "play", "track": {"id": "twin-paper", "lyrics": [], "lyrics_late": true, "url": {"$has": "twin-paper.m4a"}}}}, "save": {"token": "track.playlist"}},
+  {"wait": {"stage": {"type": "perform", "track": {"id": "twin-paper", "anew": true, "lyrics_late": true}}}},
+  {"send": {"type": "playback", "playing": true, "position_ms": 500, "track_id": "twin-paper", "playlist": "${token}"}},
+  {"release": "words"},
+  {"wait": {"stage": {"type": "lyrics", "track": {"id": "twin-paper", "lyrics": [{"t_ms": 1000, "text": "종이등대를 접어서"}, {"t_ms": 4500, "text": "작은 물길을 밝혀요"}]}}}},
+  {"wait": {"file": ".local/share/velody/state.json", "json": {"playlist": {"token": "${token}", "tracks": [{"id": "twin-paper"}]}}}}
+ ],
+ "expect": [
+  {"on": "phone", "match": {"type": "music", "action": "play"}, "count": 1},
+  {"on": "stage", "match": ["to_stage", {"type": "perform"}], "count": 1},
+  {"on": "stage", "match": ["to_stage", {"type": "lyrics", "track": {"lyrics_late": true}}], "count": 0}
+ ]}

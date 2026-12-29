@@ -1,0 +1,13 @@
+{"about": "a tap, one sentence, an answer spoken and shown, and the tap ends by itself",
+ "outside": [
+  {"service": "mind", "has": "His words now: 오늘 기분이 어때", "objects": [{"template": "chat"}, {"say": "좋아요. 산책하기 딱 좋은 날이에요."}]}
+ ],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": true}},
+  {"send": {"type": "set_mode", "mode": "tap", "reason": "orb"}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": ["오늘 기분이 어때", 8]},
+  {"wait": {"phone": {"type": "assistant_text"}}},
+  {"wait": {"phone": {"type": "mode", "mode": "idle"}}}
+ ]}

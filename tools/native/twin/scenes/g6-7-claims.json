@@ -1,0 +1,16 @@
+{"about": "wanted by G6 (7): every rewording claims what was not done, so the fixed sentence is said",
+ "outside": [
+  {"service": "mind", "has": "Write only say again", "objects": [{"say": "음악도 껐어요."}]},
+  {"service": "mind", "has": "This has been done", "objects": [{"say": "화면도 치우고 음악도 껐어요."}]},
+  {"service": "mind", "has": "His words now: 화면 치워 줘", "objects": [{"template": "clear"}, {"action": {"do": "clear"}, "say": "화면 치우고 음악도 껐어요."}]}
+ ],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": true}},
+  {"send": {"type": "set_mode", "mode": "continuous", "reason": "orb"}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": ["화면 치워 줘", 8]},
+  {"wait": {"stage": {"type": "clear"}}},
+  {"wait": {"phone": {"type": "assistant_text"}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}}
+ ]}

@@ -1,0 +1,45 @@
+{"about": "Recover three independent app changes at night. Review faults go back to the implementer, a separate ready proposal needs the actual approval button, and an earlier merge of unknown outcome offers only retry or cancel. No publication.",
+ "at": "2027-01-01T01:00:00+09:00",
+ "home": {
+  ".local/state/velody/dev/changes-a.json": {"id": "changes-a", "stage": "implementing", "issue_number": 251, "pr_number": 261, "request": "지도 글자를 키워 줘", "branch": "fixture/map", "worktree": "${home}/map", "reviewed": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "mended": true, "found": ["The walking label clips on a narrow screen."]},
+  "map/.git/info/exclude": "",
+  "map/.velody-result.json": {"ok": true, "pr_number": 261, "summary": "지도 글자를 키웠어요.", "tests": "fixture"},
+  ".local/state/velody/dev/changes-b.json": {"id": "changes-b", "stage": "awaiting_approval", "issue_number": 252, "pr_number": 262, "request": "시계 색 바꾸기", "branch": "fixture/clock", "approval_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "summary": "시계를 파란색으로 바꿨어요."},
+  ".local/state/velody/dev/changes-c.json": {"id": "changes-c", "stage": "applying", "issue_number": 253, "pr_number": 263, "request": "달력 위치 바꾸기", "branch": "fixture/calendar", "approval_head": "cccccccccccccccccccccccccccccccccccccccc", "merge_requested": true, "merge_attempts": 1, "merge_since": 1798732200, "approved_at": 1798732190}
+ },
+ "programs": [
+  {"program": "rex", "argv_has": ["session", "new", "--continue", "@.velody-followup.md"], "stdout": "{}"},
+  {"program": "gh", "argv_has": ["pr", "list"], "exit": 1},
+  {"program": "gh", "argv_has": ["pr", "view"], "exit": 1}
+ ],
+ "outside": [
+  {"service": "chat", "has": "These tasks each made", "text": "{\"groups\":[]}"},
+  {"service": "mind", "has": "The work: 시계 색 바꾸기", "objects": [{"say": "시계 변경을 확인 중이에요."}]}
+ ],
+ "steps": [
+  {"wait": {"program": "rex", "argv_has": ["session", "new", "--continue", "@.velody-followup.md"], "end": "exit 0"}},
+  {"wait": {"file": "map/.velody-followup.md", "text": {"$has": "The walking label clips on a narrow screen."}}},
+  {"wait": {"file": ".local/state/velody/dev/changes-a.json", "json": {"stage": "implementing", "round": 1, "handed": ["The walking label clips on a narrow screen."]}}},
+  {"wait": {"file": ".local/state/velody/dev/changes-c.json", "json": {"stage": "failed", "merge_requested": true, "merge_attempts": 1, "error": {"$has": "다시 시도할지 취소할지"}}}},
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "continuous", "wake": false, "aecho": false, "location": null}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"wait": {"stage": {"type": "card", "card": {"id": "dev-inbox", "text": {"$has": "시계를 파란색으로"}}}}},
+  {"on": "stage", "send": {"type": "support", "device": "Twin 폰", "do": "dev_ask", "value": "changes-b"}},
+  {"wait": {"phone": {"type": "question", "text": {"$has": "시계 색 바꾸기"}, "buttons": [{"label": "바로 적용"}, {"label": "돌려보내기"}]}}, "save": {"approve": "id"}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"clock": 2},
+  {"send": {"type": "answer", "id": "${approve}", "answer": "이 변경을 적용하기"}},
+  {"wait": {"phone": {"type": "question", "done": true, "id": "${approve}"}}},
+  {"wait": {"file": ".local/state/velody/dev/changes-b.json", "json": {"stage": "failed", "approved_at": {"$gt": 0}, "merge_attempts": 0, "error": {"$has": "PR의 상태를 읽지 못했어요"}}}},
+  {"wait": {"phone": {"type": "assistant_text", "delta": {"$has": "시계 변경"}}}},
+  {"wait": {"stage": {"type": "card", "card": {"id": "dev-changes-b", "text": {"$has": "PR의 상태를 읽지 못했어요"}}}}},
+  {"on": "stage", "send": {"type": "support", "device": "Twin 폰", "do": "dev_ask", "value": "changes-c"}},
+  {"wait": {"phone": {"type": "question", "text": {"$has": "달력 위치 바꾸기"}, "buttons": [{"label": "다시 시도"}, {"label": "적용 취소"}]}}, "save": {"unsure": "id"}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"send": {"type": "answer", "id": "${unsure}", "answer": "이 변경을 적용하기"}},
+  {"send": {"type": "ping", "t": 25}},
+  {"wait": {"phone": {"type": "pong", "t": 25}}},
+  {"wait": {"file": ".local/state/velody/dev/changes-c.json", "json": {"stage": "failed", "merge_requested": true, "merge_attempts": 1}}}
+ ],
+ "expect": [{"on": "programs", "match": {"program": "systemd-run"}, "count": 0}]}

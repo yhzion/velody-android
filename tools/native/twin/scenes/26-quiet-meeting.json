@@ -1,0 +1,37 @@
+{"about": "During meeting support the page shows a calculation for overheard speech. A different calculation within the quiet interval stays off screen. Stopping yields the minutes without a single voice frame.",
+ "stage": true,
+ "outside": [
+  {"service": "senses", "has": "", "json": {"speech": 0.96, "singing": 0.01}},
+  {"service": "chat", "has": "You write the minutes", "text": "{\"title\":\"예산 회의\",\"overview\":\"재료와 택배 비용을 검토했습니다.\",\"points\":[\"금요일에 합계를 확인합니다.\"]}"},
+  {"service": "chat", "has": "NEW:\n택배 비용", "text": "{\"card\":{\"kind\":\"number\",\"title\":\"택배 합계\",\"term\":\"택배\",\"sum\":{\"expr\":\"3000*4\",\"unit\":\"원\"}}}"},
+  {"service": "chat", "has": "NEW:\n재료 비용", "text": "{\"card\":{\"kind\":\"number\",\"title\":\"재료 합계\",\"term\":\"재료\",\"sum\":{\"expr\":\"2000*3\",\"unit\":\"원\"}}}"}
+ ],
+ "steps": [
+  {"open": "page", "query": {"device": "Twin 폰"}},
+  {"on": "page", "send": {"type": "hello", "version": "cuestream/1", "device": "Twin 폰", "w": 475, "h": 751, "dpr": 2, "have": {}, "moment": null, "seen": true, "app": false, "onair": false, "postcardMinutes": 0, "safe": {"x": 0, "y": 0, "w": 475, "h": 751}}},
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": false, "aecho": false, "location": null}},
+  {"send": {"type": "ping", "t": 26}},
+  {"wait": {"phone": {"type": "pong", "t": 26}}},
+  {"on": "page", "send": {"type": "support", "do": "on", "value": "예산 회의"}},
+  {"wait": {"phone": {"type": "mode", "mode": "continuous", "reason": "support"}}},
+  {"wait": {"page": {"type": "support", "state": {"on": true, "listening": true, "situation": "meeting"}}}},
+  {"say": ["재료 비용은 한 개에 2000원이고 이번에 3개 사야 하니까 예산에 넣어 주세요", 8]},
+  {"wait": {"outside": "senses"}},
+  {"wait": {"stage": {"type": "card", "card": {"kind": "number", "asked": false, "title": "재료 합계"}}}},
+  {"wait": {"page": {"type": "card", "kind": "number", "asked": false, "form": {"title": "재료 합계", "number": "6,000", "unit": "원"}}}},
+  {"clock": 8},
+  {"say": ["택배 비용은 한 건에 3000원씩 4건으로 잡고 금요일에 합계를 같이 확인하겠습니다", 8]},
+  {"wait": {"outside": "chat", "nth": 2}},
+  {"on": "page", "send": {"type": "support", "do": "summary"}},
+  {"wait": {"page": {"type": "card", "kind": "summary", "form": {"title": "예산 회의", "text": {"$has": "금요일에 합계를 확인합니다"}}}}},
+  {"on": "page", "send": {"type": "support", "do": "off"}},
+  {"wait": {"page": {"type": "support", "state": {"on": false}}}},
+  {"wait": {"page": {"type": "card", "kind": "summary", "form": {"text": {"$has": "재료와 택배"}}}}}
+ ],
+ "expect": [
+  {"on": "phone", "match": {"sound": {"$ne": null}}, "count": 0},
+  {"on": "phone", "match": {"sound of no recording": {"$ne": null}}, "count": 0},
+  {"on": "stage", "match": ["to_stage", {"type": "card", "card": {"asked": false}}], "count": 1},
+  {"on": "page", "match": {"type": "card", "kind": "number"}, "count": 1}
+ ]}

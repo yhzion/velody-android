@@ -1,0 +1,16 @@
+{"about": "he goes on with his sentence before the answer begins: the first request leaves no trace",
+ "outside": [
+  {"service": "mind", "has": "His words now: 부산 날씨 어때 내일", "objects": [{"template": "chat"}, {"say": "내일 부산은 맑아요."}]},
+  {"service": "mind", "has": "His words now: 부산 날씨 어때", "objects": [{"template": "chat"}, {"say": "오늘 부산은 흐려요."}], "hold": "first"}
+ ],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": true}},
+  {"send": {"type": "set_mode", "mode": "tap", "reason": "orb"}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": ["부산 날씨 어때", 6, "내일 것도 알려 줘", 8]},
+  {"wait": {"outside": "mind", "nth": 2}},
+  {"release": "first"},
+  {"wait": {"phone": {"type": "assistant_text"}}},
+  {"wait": {"phone": {"type": "mode", "mode": "idle"}}}
+ ]}

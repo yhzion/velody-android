@@ -1,0 +1,52 @@
+{"about": "A durable podcast order meets a silent queue. The phone withdraws the order. Its retry identifies the job to cancel. A separate news item needs approval, then the gateway reports and acknowledges it.",
+ "at": "2027-01-01T09:00:00+09:00",
+ "home": {".local/share/velody/job-queue.json": {"after": 0, "order_no": 0, "told": {}, "orders": {
+  "g-11111111111111111111111111111111": {"device": "Twin 폰", "title": "아침 팟캐스트", "at": 1798761599, "body": "{\"device\":\"Twin 폰\",\"kind\":\"podcast\",\"title\":\"아침 팟캐스트\",\"match_key\":\"morning\",\"gpu\":0,\"replaces\":[],\"request\":{\"since\":\"2026-12-31\",\"until\":\"2026-12-31\",\"asked\":1798761599}}"}
+ }}},
+ "queue": [
+  {"method": "GET", "path": "/v1/jobs?order_no=0&after=0&episode=", "json": {"jobs": [], "latest_seq": 0}},
+  {"method": "GET", "path": "/v1/news?after=0", "stream": true},
+  {"method": "POST", "path": "/v1/jobs", "silent": true, "once": true},
+  {"method": "POST", "path": "/v1/jobs", "json": {"id": "q-11111111111111111111111111111111"}},
+  {"method": "POST", "path": "/v1/jobs/q-11111111111111111111111111111111/cancel", "json": {"state": "cancelled"}},
+  {"method": "GET", "path": "/v1/jobs/q-11111111111111111111111111111111", "json": {"device": "Twin 폰", "title": "아침 팟캐스트", "id": "q-11111111111111111111111111111111", "order_no": 1, "kind": "podcast", "strict": false, "state": "cancelled", "ended_at": "2027-01-01T09:00:05+09:00", "effects": []}},
+  {"method": "POST", "path": "/v1/jobs/q-11111111111111111111111111111111/told", "json": {}},
+  {"method": "GET", "path": "/v1/jobs/q-22222222222222222222222222222222", "once": true, "json": {"device": "Twin 폰", "title": "목록 정리", "id": "q-22222222222222222222222222222222", "order_no": 2, "kind": "agent", "strict": false, "state": "awaiting_user"}},
+  {"method": "GET", "path": "/v1/jobs/q-22222222222222222222222222222222", "once": true, "json": {"device": "Twin 폰", "title": "목록 정리", "id": "q-22222222222222222222222222222222", "order_no": 2, "kind": "agent", "strict": false, "state": "awaiting_user", "effects": [{"n": 1, "state": "proposed", "payload_text": "목록을 저장할까요?"}]}},
+  {"method": "POST", "path": "/v1/jobs/q-22222222222222222222222222222222/effects/1/approve", "approve": "목록을 저장할까요?", "json": {"state": "queued"}},
+  {"method": "GET", "path": "/v1/jobs/q-22222222222222222222222222222222", "json": {"device": "Twin 폰", "title": "목록 정리", "id": "q-22222222222222222222222222222222", "order_no": 2, "kind": "agent", "strict": false, "state": "succeeded", "ended_at": "2027-01-01T09:00:08+09:00", "result_text": "목록을 저장했어요.", "effects": [{"n": 1, "state": "applied"}]}},
+  {"method": "POST", "path": "/v1/jobs/q-22222222222222222222222222222222/told", "json": {}}
+ ],
+ "outside": [
+  {"service": "mind", "has": "His words now: 팟캐스트 만드는 일 멈춰 줘", "objects": [{"template": "job"}, {"action": {"stop": 1}, "say": "팟캐스트 작업을 멈췄어요."}]},
+  {"service": "mind", "has": "목록을 저장했어요", "objects": [{"say": "목록을 저장했어요."}]}
+ ],
+ "steps": [
+  {"wait": {"queue": {"method": "POST", "path": "/v1/jobs", "verified": true, "body": {"$has": "아침 팟캐스트"}}}},
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "continuous", "wake": false, "aecho": false, "location": null}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": ["팟캐스트 만드는 일 멈춰 줘", 8]},
+  {"wait": {"queue": {"method": "POST", "path": "/v1/jobs", "verified": true, "body": {"$has": "아침 팟캐스트"}}}},
+  {"wait": {"queue": {"method": "POST", "path": "/v1/jobs/q-11111111111111111111111111111111/cancel", "verified": true}}},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "팟캐스트 작업을 멈췄어요. "}}},
+  {"wait": {"queue": {"method": "POST", "path": "/v1/jobs/q-11111111111111111111111111111111/told", "body": {"$has": "cancelled"}}}},
+  {"news": {"id": "q-22222222222222222222222222222222", "seq": 1}},
+  {"wait": {"stage": {"type": "queue", "jobs": [{"s": "ask", "t": "목록 정리", "do": "job_ask", "id": "q-22222222222222222222222222222222"}]}}},
+  {"on": "stage", "send": {"type": "support", "device": "Twin 폰", "do": "job_ask", "value": "q-22222222222222222222222222222222"}},
+  {"wait": {"stage": {"type": "card", "card": {"id": "job-ask", "title": "목록 정리", "text": "목록을 저장할까요?", "buttons": [{"do": "job_answer", "label": "하기"}, {"do": "job_answer", "label": "하지 않기"}]}}}, "save": {"approval": "card.buttons.0.value"}},
+  {"on": "stage", "send": {"type": "support", "device": "Twin 폰", "do": "job_answer", "value": "${approval}"}},
+  {"wait": {"queue": {"method": "POST", "path": "/v1/jobs/q-22222222222222222222222222222222/effects/1/approve", "verified": true, "body": {"$has": "payload_hash"}}}},
+  {"wait": {"stage": {"type": "queue", "jobs": []}}},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "목록을 저장했어요. "}}},
+  {"wait": {"queue": {"method": "POST", "path": "/v1/jobs/q-22222222222222222222222222222222/told", "body": {"$has": "succeeded"}}}},
+  {"wait": {"file": ".local/share/velody/job-queue.json", "json": {"after": 1, "order_no": 2}}}
+ ],
+ "expect": [
+  {"on": "queue", "match": {"unexpected": {"$ne": null}}, "count": 0},
+  {"on": "queue", "match": {"method": "POST", "path": "/v1/jobs"}, "count": 2},
+  {"on": "queue", "match": {"path": {"$has": "/approve"}}, "count": 1},
+  {"on": "queue", "match": {"path": {"$has": "/cancel"}}, "count": 1},
+  {"on": "queue", "match": {"path": {"$has": "/told"}}, "count": 2},
+  {"on": "phone", "match": {"type": "assistant_text", "delta": "목록을 저장했어요. "}, "count": 1}
+ ]}

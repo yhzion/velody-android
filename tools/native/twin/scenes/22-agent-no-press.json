@@ -1,0 +1,35 @@
+{"about": "Recover a booked job. Its next scheduled run must not start a second box. Nobody chooses a format. The job ends while the phone is away, and reports once on return.",
+ "at": "2027-01-01T09:00:00+09:00",
+ "home": {
+  ".local/share/velody/state.json": {"booked": [{"id": "book22", "job": "booked-22", "what": "자료 정리", "order": "자료 정리", "device": "Twin 폰", "remind": false, "tab": false, "agreed": true, "when": {"every": 60}, "spec": {"every": 60, "anchor": 1798761660}, "next": 1798761660}]},
+  ".local/state/velody/jobs/booked-22/job.json": {"id": "booked-22", "order": "자료 정리", "device": "Twin 폰", "at": 1798761590, "launched": true},
+  ".local/state/velody/jobs/booked-22/acts/1/act.json": {"kind": "choose", "question": "어떤 형식으로 정리할까요?", "options": ["표", "목록"]}
+ },
+ "programs": [{"program": "systemctl", "argv_has": ["is-active", "velody-job-booked-22"], "stdout": "active\n"}],
+ "outside": [{"service": "mind", "has": "형식을 고르지 않아 원본을 그대로 뒀어요", "objects": [{"say": "형식을 고르지 않아 원본을 그대로 뒀어요."}]}],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "continuous", "wake": false, "aecho": false, "location": null}},
+  {"wait": {"phone": {"type": "question", "text": {"$has": "어떤 형식"}, "buttons": [{"label": "표", "answer": "1번 고르기"}, {"label": "목록", "answer": "2번 고르기"}]}}, "save": {"question": "id"}},
+  {"wait": {"stage": {"type": "queue", "jobs": [{"id": "booked-22", "s": "ask"}]}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"clock": 260},
+  {"wait": {"phone": {"type": "question", "id": "${question}", "done": true}}},
+  {"wait": {"file": ".local/state/velody/jobs/booked-22/acts/1/done.json", "json": {"ok": false, "text": "보스가 버튼을 누르지 않았다. 하지 않았다"}}},
+  {"wait": {"file": ".local/share/velody/state.json", "json": {"booked": [{"job": "booked-22", "next": 1798765260}]}}},
+  {"close": "phone"},
+  {"wait": {"closed": "phone"}},
+  {"home": {".local/state/velody/jobs/booked-22/out.txt": "형식을 고르지 않아 원본을 그대로 뒀어요.", ".local/state/velody/jobs/booked-22/exit": "0\n"}},
+  {"wait": {"file": ".local/state/velody/jobs/booked-22/job.json", "json": {"state": "done", "told": false}}},
+  {"wait": {"stage": {"type": "queue", "jobs": []}}},
+  {"open": "back"},
+  {"on": "back", "send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": false, "aecho": false, "location": null}},
+  {"wait": {"back": {"type": "assistant_text", "delta": {"$has": "원본을 그대로"}}}},
+  {"wait": {"sound": 3, "on": "back"}},
+  {"wait": {"file": ".local/state/velody/jobs/booked-22/job.json", "json": {"state": "done", "told": true}}}
+ ],
+ "expect": [
+  {"on": "programs", "match": {"program": "systemd-run"}, "count": 0},
+  {"on": "phone", "match": {"type": "assistant_text", "delta": {"$has": "원본을 그대로"}}, "count": 0},
+  {"on": "back", "match": {"type": "assistant_text", "delta": {"$has": "원본을 그대로"}}, "count": 1}
+ ]}

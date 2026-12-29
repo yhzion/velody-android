@@ -1,0 +1,42 @@
+{"about": "Jump past the first reminder, then past a second while the gateway is stopped. The new gateway delivers only the outstanding reminder. Rolling the clock back and forward cannot replay either.",
+ "at": "2027-01-01T09:00:00+09:00",
+ "home": {".local/share/velody/state.json": {"booked": [
+  {"id": "water", "device": "Twin 폰", "remind": true, "what": "화분에 물 주기", "order": "화분에 물 주기", "next": 1798761660, "spec": {"once": 1798761660}, "when": {"time": "09:01"}},
+  {"id": "letter", "device": "Twin 폰", "remind": true, "what": "편지 보내기", "order": "편지 보내기", "next": 1798761900, "spec": {"once": 1798761900}, "when": {"time": "09:05"}}
+ ]}},
+ "outside": [
+  {"service": "mind", "has": "The work: 화분에 물 주기", "objects": [{"say": "화분에 물 줄 시간이에요."}]},
+  {"service": "mind", "has": "The work: 편지 보내기", "objects": [{"say": "편지 보낼 시간이에요."}]}
+ ],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": false, "aecho": false, "location": null}},
+  {"send": {"type": "ping", "t": 1}},
+  {"wait": {"phone": {"type": "pong", "t": 1}}},
+  {"clock": 100},
+  {"wait": {"stage": {"type": "show", "device": "Twin 폰", "data": {"reminder": "화분에 물 주기"}}}},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "화분에 물 줄 시간이에요. "}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"wait": {"file": ".local/share/velody/state.json", "json": {"booked": [{"id": "letter"}]}}},
+  {"stop": "gateway"},
+  {"wait": {"closed": "phone"}},
+  {"clock": 360},
+  {"start": "gateway"},
+  {"wait": {"file": ".local/share/velody/state.json", "json": {"booked": [{"id": "letter"}]}}},
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": false, "aecho": false, "location": null}},
+  {"wait": {"stage": {"type": "show", "device": "Twin 폰", "data": {"reminder": "편지 보내기"}}}},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "편지 보낼 시간이에요. "}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"wait": {"file": ".local/share/velody/state.json", "json": {"booked": []}}},
+  {"clock": -450},
+  {"send": {"type": "ping", "t": 2}},
+  {"wait": {"phone": {"type": "pong", "t": 2}}},
+  {"clock": 520},
+  {"send": {"type": "ping", "t": 3}},
+  {"wait": {"phone": {"type": "pong", "t": 3}}}
+ ],
+ "expect": [
+  {"on": "stage", "match": ["to_stage", {"type": "show", "data": {"reminder": {"$ne": null}}}], "count": 2},
+  {"on": "phone", "match": {"type": "assistant_text"}, "count": 2}
+ ]}

@@ -1,0 +1,42 @@
+{"about": "Resume a saved lesson. Touch Next, try a wrong answer and a right one, then replace the board by speaking a new request. No late lesson line may cover it.",
+ "stage": true,
+ "home": {".local/share/velody/stage/lessons/abcdef27.json": {"ask": "삼각형 넓이", "model": "made-up", "facts": "밑변 4 높이 3", "script": {"title": "삼각형 넓이", "steps": [
+  {"say": "밑변은 4이고 높이는 3이에요.", "board": ["A = point(0, 0)", "B = point(4, 0)", "C = point(0, 3)", "t = polygon(A, B, C)", "label(t, '?')"], "claims": ["length(A, B) == 4"]},
+  {"say": "이 삼각형의 넓이는 얼마일까요?", "board": [], "claims": [], "ask": {"about": "area(t)", "choices": ["12", "6"], "right": "맞아요, 넓이는 6이에요.", "mistakes": [{"answer": "12", "say": "그건 네모의 넓이예요."}], "else": "절반을 생각해 보세요."}},
+  {"say": "밑변과 높이의 곱을 반으로 나눠요.", "board": ["label(t, '6')"], "claims": ["area(t) == 6"]}
+ ]}}},
+ "outside": [
+  {"service": "mind", "has": "His words now: 지금 바다 높이 보여 줘", "objects": [{"template": "chat"}, {"say": "지금은 썰물이에요.", "screen": {"ask": "바다 높이", "data": {"물때": "썰물"}}}]},
+  {"service": "stage", "has": "바다 높이", "text": "<cue id=\"lead\" place=\".1 .2 .8 .3\">지금은 썰물</cue>"}
+ ],
+ "steps": [
+  {"open": "page", "query": {"device": "Twin 폰"}},
+  {"on": "page", "send": {"type": "hello", "version": "cuestream/1", "device": "Twin 폰", "w": 475, "h": 751, "dpr": 2, "have": {}, "moment": null, "seen": true, "app": false, "onair": false, "postcardMinutes": 0, "safe": {"x": 0, "y": 0, "w": 475, "h": 751}}},
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "continuous", "wake": false, "aecho": false, "location": null}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"open": "control", "line": "stage-control"},
+  {"on": "control", "send": {"type": "show", "device": "Twin 폰", "id": "area", "ask": "삼각형 넓이", "lesson": true, "kept": "abcdef27", "before": "", "location": null, "wait": ""}},
+  {"wait": {"control": {"type": "lesson", "id": "area", "key": "abcdef27", "steps": [{"n": 10}, {"n": 20, "ask": ["12", "6"]}, {"n": 30}]}}},
+  {"on": "control", "send": {"type": "begin", "id": "area"}},
+  {"wait": {"control": {"type": "lesson", "id": "area", "began": true}}},
+  {"wait": {"page": {"type": "cue", "xml": {"$has": "id=\"board\""}}}},
+  {"wait": {"page": {"type": "lesson"}}, "save": {"board": "stream"}},
+  {"on": "control", "send": {"type": "saying", "id": "area", "n": 10, "from": 0, "to": 12, "lasts": 2, "wait": 0}},
+  {"wait": {"page": {"type": "saying", "n": 10, "stream": "${board}"}}},
+  {"on": "page", "send": {"type": "steer", "do": "next"}},
+  {"wait": {"control": {"type": "steer", "do": "next", "id": "area"}}},
+  {"on": "control", "send": {"type": "saying", "id": "area", "n": 20, "from": 0, "to": 12, "lasts": 2, "wait": 0}},
+  {"wait": {"page": {"type": "saying", "n": 20, "stream": "${board}"}}},
+  {"on": "control", "send": {"type": "answered", "id": "area", "n": 20, "said": "12"}},
+  {"wait": {"control": {"type": "lesson", "id": "area", "heard": 20, "verdict": "wrong", "steps": [{"say": "그건 네모의 넓이예요."}]}}},
+  {"on": "control", "send": {"type": "answered", "id": "area", "n": 20, "said": "6"}},
+  {"wait": {"control": {"type": "lesson", "id": "area", "verdict": "right", "steps": [{"n": 21, "say": {"$has": "맞아요"}}]}}},
+  {"say": ["지금 바다 높이 보여 줘", 8]},
+  {"wait": {"control": {"type": "lesson", "id": "area", "dropped": true}}},
+  {"wait": {"page": {"type": "cue", "xml": {"$has": "지금은 썰물"}}}},
+  {"on": "control", "send": {"type": "saying", "id": "area", "n": 30, "from": 0, "to": 12, "lasts": 2, "wait": 0}},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "지금은 썰물이에요. "}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}}
+ ],
+ "expect": [{"on": "page", "match": {"type": "saying", "stream": "${board}", "n": 30}, "count": 0}]}

@@ -1,0 +1,26 @@
+{"about": "The anonymous fetch is refused. The next attempt uses only the fixture cookie file and plays the same song once.",
+ "home": {".config/velody/youtube-cookies.txt": "# synthetic fixture only\n"},
+ "programs": [
+  {"program": "yt-dlp", "argv_has": ["--flat-playlist"], "stdout": "{\"entries\":[{\"id\":\"twin-ferry\",\"title\":\"유리나룻배 (Official Audio)\",\"uploader\":\"가온\",\"duration\":170}]}"},
+  {"program": "yt-dlp", "argv_has": ["-x", "--cookies", "https://www.youtube.com/watch?v=twin-ferry"], "after": 1, "files": {".local/share/velody/music/twin-ferry.m4a": "synthetic ferry bytes"}},
+  {"program": "yt-dlp", "argv_has": ["-x", "https://www.youtube.com/watch?v=twin-ferry"], "exit": 1, "stderr": "ERROR: [youtube] Sign in to confirm you're not a bot"}
+ ],
+ "outside": [
+  {"service": "mind", "has": "The facts you asked for", "objects": [{"template": "music"}, {"action": {"do": "play", "songs": [1]}, "say": "유리나룻배예요."}]},
+  {"service": "mind", "has": "His words now: 가온 유리나룻배 틀어 줘", "objects": [{"template": "music", "facts": [{"tool": "songs", "args": {"query": "가온 유리나룻배"}}]}]},
+  {"service": "stage", "has": "He asked for music:", "text": "{\"named\":true,\"count\":1,\"songs\":[{\"title\":\"유리나룻배\",\"artist\":\"가온\"}]}"},
+  {"service": "web:lrclib.net", "json": {"duration": 170, "syncedLyrics": "[00:02.00]은빛 물결을 건너요"}}
+ ],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "continuous", "wake": false, "aecho": false, "location": null}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"send": {"type": "say", "text": "가온 유리나룻배 틀어 줘"}},
+  {"wait": {"stage": {"type": "scout", "tracks": [{"id": "twin-ferry"}]}}},
+  {"wait": {"program": "yt-dlp", "argv_has": ["-x", "https://www.youtube.com/watch?v=twin-ferry"], "end": "exit 1"}},
+  {"wait": {"program": "yt-dlp", "argv_has": ["-x", "--cookies", "https://www.youtube.com/watch?v=twin-ferry"], "end": "exit 0"}},
+  {"wait": {"phone": {"type": "music", "action": "play", "track": {"id": "twin-ferry", "url": {"$has": "twin-ferry.m4a"}}}}},
+  {"wait": {"stage": {"type": "perform", "track": {"id": "twin-ferry", "anew": true}}}},
+  {"wait": {"file": ".local/share/velody/music/twin-ferry.m4a", "text": "synthetic ferry bytes"}}
+ ],
+ "expect": [{"on": "phone", "match": {"type": "music", "action": "play"}, "count": 1}]}

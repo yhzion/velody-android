@@ -1,0 +1,51 @@
+{"about": "Restart while one box is still working and a reminder is pending. The box finishes and the reminder comes due while down. Both are delivered to the same device, neither again after another restart.",
+ "at": "2027-01-01T09:00:00+09:00",
+ "home": {
+  ".local/state/velody/jobs/paper-30/job.json": {"id": "paper-30", "order": "자료 개수 확인", "device": "Twin 폰", "at": 1798761590, "launched": true},
+  ".local/share/velody/state.json": {"booked": [{"id": "train", "device": "Twin 폰", "remind": true, "what": "기차 출발 확인", "order": "기차 출발 확인", "next": 1798761660, "spec": {"once": 1798761660}, "when": {"time": "09:01"}}]}
+ },
+ "programs": [{"program": "systemctl", "argv_has": ["is-active", "velody-job-paper-30"], "stdout": "active\n"}],
+ "outside": [
+  {"service": "mind", "has": "The work: 자료 개수 확인", "objects": [{"say": "자료가 열두 개 있어요."}]},
+  {"service": "mind", "has": "The work: 기차 출발 확인", "objects": [{"say": "기차 출발을 확인할 시간이에요."}]}
+ ],
+ "steps": [
+  {"wait": {"stage": {"type": "queue", "device": "Twin 폰", "jobs": [{"id": "paper-30", "s": "run"}]}}},
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": false, "aecho": false, "location": null}},
+  {"send": {"type": "ping", "t": 1}},
+  {"wait": {"phone": {"type": "pong", "t": 1}}},
+  {"stop": "gateway"},
+  {"wait": {"closed": "phone"}},
+  {"home": {".local/state/velody/jobs/paper-30/out.txt": "자료가 열두 개 있어요.", ".local/state/velody/jobs/paper-30/exit": "0\n"}},
+  {"clock": 90},
+  {"start": "gateway"},
+  {"wait": {"file": ".local/state/velody/jobs/paper-30/job.json", "json": {"state": "done", "result": "자료가 열두 개 있어요.", "told": false}}},
+  {"wait": {"file": ".local/share/velody/state.json", "json": {"booked": [{"id": "train"}]}}},
+  {"open": "back"},
+  {"on": "back", "send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": false, "aecho": false, "location": null}},
+  {"wait": {"back": {"type": "assistant_text", "delta": "자료가 열두 개 있어요. "}}},
+  {"wait": {"file": ".local/state/velody/jobs/paper-30/job.json", "json": {"told": true}}},
+  {"clock": 10},
+  {"wait": {"stage": {"type": "show", "data": {"reminder": "기차 출발 확인"}}}},
+  {"wait": {"back": {"type": "assistant_text", "delta": "기차 출발을 확인할 시간이에요. "}}},
+  {"wait": {"back": {"type": "state", "state": "listening"}}},
+  {"wait": {"file": ".local/share/velody/state.json", "json": {"booked": []}}},
+  {"stop": "gateway"},
+  {"wait": {"closed": "back"}},
+  {"start": "gateway"},
+  {"open": "again"},
+  {"on": "again", "send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": false, "aecho": false, "location": null}},
+  {"on": "again", "send": {"type": "ping", "t": 2}},
+  {"wait": {"again": {"type": "pong", "t": 2}}},
+  {"clock": 120},
+  {"on": "again", "send": {"type": "ping", "t": 3}},
+  {"wait": {"again": {"type": "pong", "t": 3}}},
+  {"wait": {"file": ".local/state/velody/jobs/paper-30/job.json", "json": {"state": "done", "told": true}}}
+ ],
+ "expect": [
+  {"on": "back", "match": {"type": "assistant_text"}, "count": 2},
+  {"on": "again", "match": {"type": "assistant_text"}, "count": 0},
+  {"on": "stage", "match": ["to_stage", {"type": "show", "data": {"reminder": "기차 출발 확인"}}], "count": 1},
+  {"on": "programs", "match": {"program": "systemd-run"}, "count": 0}
+ ]}

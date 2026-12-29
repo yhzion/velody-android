@@ -1,0 +1,28 @@
+{"about": "a model turns the request down (400, 429), its stream is cut, then all providers are down",
+ "outside": [
+  {"service": "mind", "has": "His words now: 첫 번째 이야기", "status": 400, "times": 1},
+  {"service": "mind", "has": "His words now: 첫 번째 이야기", "objects": [{"template": "chat"}, {"say": "첫 번째 답이에요."}]},
+  {"service": "mind", "has": "His words now: 두 번째 이야기", "status": 429, "times": 1},
+  {"service": "mind", "has": "His words now: 두 번째 이야기", "objects": [{"template": "chat"}, {"say": "두 번째 답이에요."}]},
+  {"service": "mind", "has": "His words now: 세 번째 이야기", "objects": [{"template": "chat"}, {"say": "세 번째 답은 중간에 끊겨요. 뒤는 오지 않아요."}], "end": "cut"},
+  {"service": "mind", "has": "His words now: 네 번째 이야기", "status": 503},
+  {"service": "chat", "text": "{}"}
+ ],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": true}},
+  {"send": {"type": "set_mode", "mode": "continuous", "reason": "orb"}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": ["첫 번째 이야기", 8]},
+  {"wait": {"phone": {"type": "assistant_text"}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": [9, "두 번째 이야기", 8]},
+  {"wait": {"phone": {"type": "assistant_text"}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": [9, "세 번째 이야기", 8]},
+  {"wait": {"phone": {"type": "assistant_text"}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": [9, "네 번째 이야기", 8]},
+  {"wait": {"phone": {"type": "assistant_text"}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}}
+ ]}

@@ -1,0 +1,28 @@
+{"about": "The line breaks during a spoken story. A different phone hears nothing. The last sentence and sound reach the returning device.",
+ "outside": [
+  {"service": "mind", "has": "His words now: 옛날 이야기 해 줘", "objects": [{"template": "recall"}, {"say": "옛날에 호랑이가 살았어요. 그런데 어느 날 큰 비가 내렸어요. 그래서 모두 산 위로 올라갔어요."}]}
+ ],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "continuous", "wake": false, "aecho": false, "location": null}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": ["옛날 이야기 해 줘", 8]},
+  {"wait": {"phone": {"type": "assistant_text", "delta": {"$has": "호랑이가"}}}},
+  {"wait": {"sound": 4}},
+  {"cut": "phone"},
+  {"wait": {"closed": "phone"}},
+  {"open": "other"},
+  {"on": "other", "send": {"type": "hello", "device": "다른 폰", "app_version": "twin", "mode": "idle", "wake": false, "aecho": false, "location": null}},
+  {"on": "other", "send": {"type": "ping", "t": 18}},
+  {"wait": {"other": {"type": "pong", "t": 18}}},
+  {"clock": 3},
+  {"open": "back"},
+  {"on": "back", "send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": false, "aecho": false, "location": null}},
+  {"wait": {"back": {"type": "assistant_text", "delta": {"$has": "산 위로 올라갔어요"}}}},
+  {"wait": {"sound": 2, "on": "back"}},
+  {"wait": {"back": {"type": "mode", "mode": "idle"}}}
+ ],
+ "expect": [
+  {"on": "other", "match": {"type": "assistant_text"}, "count": 0},
+  {"on": "back", "match": {"type": "assistant_text", "delta": {"$has": "산 위로 올라갔어요"}}, "count": 1}
+ ]}

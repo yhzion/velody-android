@@ -1,0 +1,26 @@
+{"about": "Music is playing. Even when the ear and mind accept small talk, the gateway stays silent until addressed by name.",
+ "outside": [
+  {"service": "mind", "has": "His words now: 오늘 바람이 참 좋네", "objects": [{"template": "chat"}, {"say": "산책하기 좋겠어요."}]},
+  {"service": "mind", "has": "His words now: 벨로디 오늘 바람이 참 좋네", "objects": [{"template": "chat"}, {"say": "창문을 열어 봐요."}]}
+ ],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "continuous", "wake": false, "aecho": false, "location": null}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"send": {"type": "playback", "playing": true, "position_ms": 6000, "track_id": "twin-local"}},
+  {"send": {"type": "ping", "t": 15}},
+  {"wait": {"phone": {"type": "pong", "t": 15}}},
+  {"say": [75, "오늘 바람이 참 좋네", 8]},
+  {"wait": {"outside": "mind"}},
+  {"say": [10, "벨로디 오늘 바람이 참 좋네", 8]},
+  {"wait": {"outside": "mind", "nth": 2}},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "창문을 열어 봐요. "}}},
+  {"wait": {"sound": 3}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"send": {"type": "playback", "playing": false, "position_ms": 24000, "track_id": "twin-local"}}
+ ],
+ "expect": [
+  {"on": "phone", "match": {"type": "assistant_text"}, "count": 1},
+  {"on": "phone", "match": {"sound": {"$ne": null}}, "count": 1},
+  {"on": "phone", "match": {"sound of no recording": {"$ne": null}}, "count": 0}
+ ]}

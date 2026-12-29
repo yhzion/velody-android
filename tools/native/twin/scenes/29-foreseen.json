@@ -1,0 +1,38 @@
+{"about": "A resting page changes sky as the phone moves. A first screen triggers a prediction. Ask for exactly the announced calculation and check the facts, the screen and the durable use count.",
+ "stage": true,
+ "outside": [
+  {"service": "web:api.open-meteo.com", "has": "latitude=37.5&", "json": {"utc_offset_seconds": 32400, "current": {"weather_code": 0, "wind_speed_10m": 2}}},
+  {"service": "web:api.open-meteo.com", "has": "latitude=37.51&", "json": {"utc_offset_seconds": 32400, "current": {"weather_code": 73, "wind_speed_10m": 4}}},
+  {"service": "web:nominatim.openstreetmap.org", "has": "/reverse", "json": {"address": {"city": "서울"}}},
+  {"service": "web:www.weather.go.kr", "has": "/w/renew2021/rest/main/place-search.do?", "json": []},
+  {"service": "web:map.kakao.com", "has": "areaAddressInfo", "json": {"region": "서울"}},
+  {"service": "foresight", "has": "상자 수", "stream": true, "times": 1, "text": "[{\"wish\":\"box_total\",\"ask\":\"12 곱하기 7은 얼마야\",\"chance\":0.99,\"fresh_minutes\":10}]"},
+  {"service": "foresight", "stream": true, "text": "[]"},
+  {"service": "stage", "has": "Question: \"12 곱하기 7은 얼마야\"", "text": "{\"calc\":[{\"what\":\"전체 개수\",\"expr\":\"12*7\",\"unit\":\"개\"}]}"},
+  {"service": "stage", "has": "12 곱하기 7은 얼마야", "text": "<cue id=\"lead\" place=\".1 .2 .8 .3\">전체 개수는 84개</cue>"},
+  {"service": "stage", "has": "상자 수", "text": "<cue id=\"lead\" place=\".1 .2 .8 .3\">상자는 일곱 줄</cue>"}
+ ],
+ "steps": [
+  {"open": "page", "query": {"device": "Twin 폰"}},
+  {"on": "page", "send": {"type": "hello", "version": "cuestream/1", "device": "Twin 폰", "w": 475, "h": 751, "dpr": 2, "have": {}, "moment": null, "seen": true, "app": false, "onair": false, "postcardMinutes": 0, "safe": {"x": 0, "y": 0, "w": 475, "h": 751}}},
+  {"open": "control", "line": "stage-control"},
+  {"on": "control", "send": {"type": "outside", "device": "Twin 폰", "location": {"lat": 37.5, "lon": 127.0}}},
+  {"wait": {"page": {"type": "outside", "effect": "clear", "wind": 2}}},
+  {"on": "control", "send": {"type": "outside", "device": "Twin 폰", "location": {"lat": 37.51, "lon": 127.0}}},
+  {"wait": {"page": {"type": "outside", "effect": "snow", "wind": 4}}},
+  {"on": "control", "send": {"type": "show", "id": "boxes", "device": "Twin 폰", "ask": "상자 수", "data": {"한 줄": 12, "줄": 7}, "choices": [], "guests": false, "look_up": false, "location": null, "optional": false, "private": false}},
+  {"wait": {"page": {"type": "cue", "xml": {"$has": "상자는 일곱 줄"}}}},
+  {"wait": {"page": {"type": "stream", "state": "end"}}},
+  {"wait": {"control": {"type": "next", "device": "Twin 폰", "asks": ["12 곱하기 7은 얼마야"]}}, "save": {"next": "asks.0"}},
+  {"mark": "prepared", "outside": "stage"},
+  {"on": "control", "send": {"type": "show", "id": "total", "device": "Twin 폰", "ask": "${next}", "data": null, "choices": [], "guests": false, "look_up": true, "location": null, "optional": false, "private": false}},
+  {"wait": {"control": {"type": "facts", "id": "total", "empty": false, "data": {"calculated": [{"what": "전체 개수", "value": "84개"}]}}}},
+  {"wait": {"page": {"type": "say", "text": "${next}"}}},
+  {"wait": {"page": {"type": "cue", "xml": {"$has": "84개"}}}},
+  {"wait": {"file": ".local/share/velody/stage/foresight.json", "json": {"wishes": {"box_total": {"made": 1, "used": 1, "ask": "${next}"}}}}}
+ ],
+ "expect": [
+  {"on": "control", "match": {"type": "facts", "id": "total"}, "count": 1},
+  {"outside": "stage", "after": "prepared", "match": {"method": "POST"}, "count": 1},
+  {"outside": "stage", "after": "prepared", "match": {"body": {"messages": [{"role": "system"}, {"role": "user", "content": {"$has": "Now give it more life and depth"}}]}}, "count": 1}
+ ]}

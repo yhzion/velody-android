@@ -1,0 +1,16 @@
+[
+ {"at": "programs", "do": "once", "reason": "rex is asked every 30 s while the server runs: how often depends on how long the scene took"},
+ {"at": "programs", "do": "sort", "reason": "programs are started by tasks and threads that run side by side"},
+ {"at": "programs\\[\\]\\..*", "do": "sub", "of": "velody-company-[a-z0-9_]{8}", "to": "velody-company-<tmp>", "reason": "a folder made with a random name for each run of the calendar reader"},
+ {"at": "outside\\.probe", "do": "sort", "reason": "the providers are asked side by side, each in a thread"},
+ {"at": "stage", "do": "apart", "of": "\"type\": \"(?:queue|card_away)\"", "reason": "what the queue line says comes from a task of its own, between whatever else is told"},
+ {"at": "outside\\.tts", "do": "sort", "reason": "the next sentence is synthesized ahead while the one before still is, each in a thread: which request arrives first is chance"},
+ {"at": "outside\\.tts", "do": "once", "reason": "a sentence being synthesized ahead is asked for again when she needs it before the first request has answered"},
+ {"at": "stage\\[\\]\\[\\]\\.ttl_s", "do": "round", "reason": "how long a question has left is counted down to the microsecond in which it was asked"},
+ {"at": "outside\\.stage", "do": "sort", "reason": "the stage asks for what it can draw at once and for the answer side by side, each in a thread"},
+ {"at": "files", "do": "rename", "of": "(recordings/.*-\\d{4}-\\d{4})\\d\\d-", "to": "\\1-", "reason": "the stage names a recording after the second in which the answer began"},
+ {"at": "files\\..*recordings/.*", "do": "sub", "of": "\"dt\": [0-9.]+", "to": "\"dt\": 0", "reason": "a recording tells how long after its beginning each message went out"},
+ {"at": "outside\\.stage\\[\\]\\.gave_up", "do": "drop", "reason": "the stage hangs up a call it no longer needs; whether the answer had already been read whole by then is chance"},
+ {"at": "page", "do": "apart", "of": "\"type\": \"outside\"", "reason": "the sky of the resting screen is told to the page by a task of its own, between whatever else is told"},
+ {"at": "outside\\.foresight", "do": "first", "reason": "what he may ask next is foreseen whenever a watched screen rests long enough: after the first time, how often is a matter of time"}
+]
