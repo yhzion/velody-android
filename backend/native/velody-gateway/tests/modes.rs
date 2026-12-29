@@ -31,7 +31,6 @@ use velody_store::memory::Memory;
 
 fn core(change: impl FnOnce(&mut Config), deps: Deps) -> Rc<Core> {
     let mut config = Config::read().expect("a configuration");
-    config.haru = false;
     change(&mut config);
     Core::new(config, Clock::system(), Ids::Random, Chance::Random, deps).expect("a core")
 }

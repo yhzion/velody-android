@@ -217,7 +217,7 @@ pub struct Phone {
     pub vad: VadSegmenter<Frame>,
     pub turn: TurnClock,
     pub last_uplink: f64,
-    /// What Haru is saying, until it is written into the transcript.
+    /// What Haru is saying. Nothing writes it here (there is no Haru session); the side-talk rules read it.
     pub assistant_text: String,
     pub assistant_last_voice: f64,
     pub transcript: Vec<Rc<Line>>,

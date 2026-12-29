@@ -27,7 +27,6 @@ use crate::gateway::Core;
 use crate::handover::{self, Frame, Handed, Sentence, SentenceRef};
 use crate::passed::{Opening, Shows};
 use crate::phone::{Answer, ECHO_TAIL_S, Line, Mode, Phone, PhoneRef, Role, Segment, State as PhoneState, Words};
-use crate::shared::ASSISTANT_TURN_GAP;
 use crate::{haru, line, log, question, side_talk, spawn, speak, support};
 
 /// `TurnClock`: an early stop that no request follows is lifted after this.
@@ -743,22 +742,15 @@ fn advance(phone: &PhoneRef, sentence: &SentenceRef) {
 
 /// Hands the words of `sentence` over, in the place of the request that was made of its beginning.
 fn hand_over(phone: &PhoneRef, sentence: &SentenceRef) {
-    let (text, earlier, stopped, reply, heard_at, began, over_sound) = {
+    let (text, earlier, stopped, reply, began, over_sound) = {
         let mut sentence = sentence.borrow_mut();
         let rule = &mut sentence.rule;
         let text = rule.text();
         let earlier = rule.handed.clone();
         rule.fresh = false;
         let stopped = std::mem::take(&mut rule.stopped);
-        (text, earlier, stopped, std::mem::take(&mut rule.reply), rule.heard_at, rule.began, rule.over_sound)
+        (text, earlier, stopped, std::mem::take(&mut rule.reply), rule.began, rule.over_sound)
     };
-    let before_his = {
-        let phone = phone.borrow();
-        !phone.assistant_text.is_empty() && phone.assistant_last_voice < heard_at
-    };
-    if before_his {
-        haru::flush_assistant_turn(phone); // what Haru had said before he spoke comes before his words
-    }
     let core = core_of(phone);
     let handed = match &earlier {
         Some(earlier) if !stopped => earlier.goes_on(text.clone(), over_sound),
@@ -1322,15 +1314,6 @@ async fn ticker(phone: PhoneRef) -> Result<(), Stop> {
             if silent {
                 support::flush(&phone, false);
             }
-        }
-        let said = {
-            let phone = phone.borrow();
-            !phone.assistant_text.is_empty()
-                && now - phone.assistant_last_voice > ASSISTANT_TURN_GAP
-                && phone.side.open_words(core.clock.mono()).next().is_none()
-        };
-        if said {
-            haru::flush_assistant_turn(&phone);
         }
         let exchange = {
             let phone = phone.borrow();

@@ -5,7 +5,7 @@
 
 It looks at the new code first, in a folder of its own. Then it waits until nobody talks, listens or waits for anything, moves the checkout the services run from, and restarts
 only those whose files have changed, one after another; the phone is back on its line within some seconds and conversation support goes on where it was. When one of them does
-not come back, all of it returns to the version before. The gateway starts this apart from itself (``dev_loop.py``), because it is restarted here, too. While the phone's screen
+not come back, all of it returns to the version before, with the unit files it had, and is checked there, too. The gateway starts this apart from itself (``dev_loop.py``), because it is restarted here, too. While the phone's screen
 is on the slides, the stage is not restarted.
 
 Do not fast-forward the live checkout by hand. Even ``--dry`` takes the lock, fetches main and tags and may load code and build Rust in a temporary worktree.
@@ -16,6 +16,8 @@ What a service runs is not what lies in the folder: somebody may have pulled the
 the folder (``git reflog``) and systemd tell together. Where they cannot tell, the service is restarted.
 Before moving it checks the health and local inputs of services that will not be restarted.
 Before success it checks the loaded commits and health again, even for a duplicate. Exit 2 means the lock was busy, not a successful roll.
+The installed unit files of stage and gateway must be those of the release, too: one that is not, after a roll that was cut off or a pull by hand, is replaced and its
+server restarted, also with ``--back`` and on the way back from a roll that fails. Their drop-ins are left alone.
 
 The job queue comes with the version that has its unit: it is installed and enabled with it, and switched off on the way back to one that has none. Its health and loaded commit are
 checked like the others'; one that was down before and that the new version does not touch is started once more and reported as down, without giving the version up.
@@ -189,16 +191,18 @@ def touched(changed: list[str], starts: dict[str, str], root: Path = SOURCE) -> 
                 found.add(service)
         elif member := rust.get(service):
             crates = path_crates(root, f"{RUST}{member}")
+            if member == "velody-gateway":  # it starts velody-work from its own build folder: a new one reaches it with a restart only
+                crates |= path_crates(root, f"{RUST}velody-work")
             if any(c in WORKSPACE or any(c.startswith(f"{p}/") for p in crates) for c in changed):
                 found.add(service)
-    python = {"velody-stage", "velody-gateway"} - rust.keys()
+    # Stage and gateway read what lies under backend/ (the page, prompts, Python helpers), in whatever language they are written.
     crates = path_crates(root, f"{RUST}velody-native")
     if any(c in WORKSPACE or any(c.startswith(f"{p}/") for p in crates) for c in changed):
-        found |= python
+        found.update(CORE)
     others = {start for service, start in starts.items() if service not in ("velody-gateway", "velody-stage")}
     excluded = ("backend/tests/", RUST, f"{QUEUE_RUST}/", "backend/workers/", *(f"{p}/" for p in queue_crates))
     if own := [c for c in changed if c.startswith("backend/") and not c.startswith(excluded) and c not in others]:
-        found |= python & {"velody-stage"} if all(c.startswith("backend/stage/") for c in own) else python
+        found.update({"velody-stage"} if all(c.startswith("backend/stage/") for c in own) else CORE)
     return [service for service in ORDER if service in found]
 
 
@@ -336,11 +340,48 @@ def units(root: Path) -> dict[str, Path]:
     return {file.stem: file for folder in ("deploy/systemd", "tools/systemd") for file in (root / folder).glob("*.service")}
 
 
+def write_unit(at: Path, text: bytes) -> None:
+    """Replaces an installed unit whole: whoever is cut off meanwhile leaves the old one or the new one. Its drop-ins are not touched."""
+    with tempfile.NamedTemporaryFile(dir=at.parent, prefix=f".{at.name}.", delete=False) as out:
+        temp = Path(out.name)
+        try:
+            out.write(text)
+            out.flush()
+            os.fchmod(out.fileno(), at.stat().st_mode & 0o777)
+            os.fsync(out.fileno())
+            temp.replace(at)
+        finally:
+            temp.unlink(missing_ok=True)
+    sync(at.parent)
+
+
 def put_units(root: Path, changed: list[str]) -> None:
     for file in changed:
         if "systemd/" in file and (root / file).is_file() and (UNITS / Path(file).name).is_file():  # one that is not installed is not wanted here
-            (UNITS / Path(file).name).write_bytes((root / file).read_bytes())
+            write_unit(UNITS / Path(file).name, (root / file).read_bytes())
     run("systemctl", "--user", "daemon-reload")
+
+
+def unit_blob(commit: str, service: str) -> tuple[str, str]:
+    """The file ``commit`` has the unit of ``service`` in, and its blob; ("", "") when it has none. A link is passed over for the file it leads to."""
+    for folder in ("tools/systemd", "deploy/systemd"):
+        file = f"{folder}/{service}.service"
+        mode, _, entry = run("git", "ls-tree", commit, "--", file, cwd=LIVE).partition(" ")
+        if mode.startswith("100"):
+            return file, entry.split()[1]
+    return "", ""
+
+
+def stale_units(commit: str) -> dict[str, str]:
+    """Of stage and gateway, those whose installed unit is not the one ``commit`` has -> the file it has it in. A roll that was cut off or a pull by hand leaves such a
+    unit behind the checkout, and no diff tells of it. Only reads."""
+    stale = {}
+    for service in CORE:
+        file, blob = unit_blob(commit, service)
+        installed = UNITS / f"{service}.service"
+        if file and installed.is_file() and run("git", "hash-object", "--no-filters", "--", str(installed), cwd=LIVE) != blob:
+            stale[service] = file
+    return stale
 
 
 def build_native(root: Path) -> None:
@@ -768,7 +809,11 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
     if old not in (new, back):
         schema(old)
     changed = {commit: paths("git", "diff", "--name-only", "--no-renames", "-z", commit, new) for commit in {old, back, *has.values()} - {""}}
-    services = [service for service, commit in has.items() if not commit or service in touched(changed[commit], starts, LIVE)]
+    stale = stale_units(new)
+    found = {service: (UNITS / f"{service}.service").read_bytes() for service in stale}  # what is installed now
+    services = [service for service, commit in has.items() if not commit or service in stale or service in touched(changed[commit], starts, LIVE)]
+    if behind := [service for service in services if service in stale]:
+        print(f"installed unit differs from that of {new[:12]}, to be replaced and restarted: {', '.join(behind)}", file=sys.stderr, flush=True)
     install = new_queue and not installed
     remove = old_queue and not new_queue and installed
     queue_on = install or QUEUE in has
@@ -795,6 +840,8 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
             return
         if run("git", "rev-parse", "HEAD", cwd=LIVE) != new:
             raise RuntimeError("the live checkout moved during the roll")
+        if behind := stale_units(new):
+            raise RuntimeError(f"the installed unit of {', '.join(behind)} is not the one {new} has")
         dirty = touched(worktree_changes(new), starts, LIVE)
         record, running = moves(), {}
         for service, before in ({**has, QUEUE: ""} if install else has).items():
@@ -838,7 +885,7 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
     loss = ""
     pre_migration: set[Path] = set()
     done: list[str] = []
-    files = sorted({file for some in changed.values() for file in some})
+    files = sorted({file for some in changed.values() for file in some} | set(stale.values()))
 
     def move() -> bool:
         """False when somebody came in between: wait again without leaving the queue stopped."""
@@ -929,6 +976,17 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
         except FAILURES:
             return True  # nobody can tell: it is started once more
 
+    def begun() -> None:
+        """Adds to ``done`` those that were started since the roll looked at them."""
+        done.extend([service for service in services if service not in done and service in since and not (service == QUEUE and remove) and came_back(service)])
+
+    def put_back_units() -> None:
+        put_units(LIVE, [*files, *stale_units(back).values()])
+        if back == new and found:  # the version before has the very units that have just failed: what was installed goes back
+            for service, text in found.items():
+                write_unit(UNITS / f"{service}.service", text)
+            run("systemctl", "--user", "daemon-reload")
+
     def newer_once_stopped() -> bool:
         """Whether the database is past what the version before can read. The queue is stopped first: one just started may not have changed it yet, and no job comes after the look."""
         nonlocal stopped
@@ -963,18 +1021,18 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
             if stopped:
                 attempt(lambda: again(QUEUE), f"{QUEUE}: could not be restarted")
         elif moved and not undo:
-            done.extend([service for service in services if service not in done and service in since and not (service == QUEUE and remove) and came_back(service)])
+            begun()
             if jobs_hold_the_new_database() and stays():
                 problems.append(f"{QUEUE}: a job can run on the new database, so the new version stays")
                 if back != new:
                     attempt(lambda: remember_back(back, new), "the way back could not be noted")
                 return
             attempt(lambda: go_back(back, new), "the checkout could not go back")
-            attempt(lambda: put_units(LIVE, files), "the old units could not be loaded")
-            time.sleep(TICK_S)
+            attempt(put_back_units, "the old units could not be loaded")
+            begun()  # systemd may have started one again before the old units were in place: it runs the new program
             for service in done:
                 if service != QUEUE:
-                    attempt(lambda: run("systemctl", "--user", "restart", service), f"{service} could not be restarted")
+                    attempt(lambda: again(service), f"{service} does not come back")
             if install and not back_queue:
                 attempt(lambda: queue_unit(False), f"{QUEUE}: could not remove the new unit")
             elif queue_on and (stopped or QUEUE in done):

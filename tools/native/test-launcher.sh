@@ -37,7 +37,9 @@ cat > "target/release/$name" <<'PROGRAM'
 printf '%s\0' "$PWD" "$0" "$@" > "$RAN"
 exit 37
 PROGRAM
-if [[ $name == velody-bridge ]]; then cp "target/release/$name" target/release/velody-work; fi
+if [[ $name == velody-bridge ]]; then
+  for also in velody-work velody-gateway velody-stage; do cp "target/release/$name" "target/release/$also"; done
+fi
 if [[ ${CHANGE:-} == "$name" ]]; then printf '// changed\n' >> "${CHANGE_FILE:?}"; fi
 SH
 cat > bin/python3 <<'SH'
@@ -83,6 +85,8 @@ job="$store/${queue:0:16}/velody-queue"
 launch "$bridge" velody-bridge 'a b' '' '*' --queue $'one\ntwo'
 launch "$worker" velody-work dev-review 'the words' 'a tree' abc 'the findings'
 launch "$worker" velody-work model-scout find 'some task' --most 2
+launch "$at/velody-gateway" velody-gateway
+launch "$at/velody-stage" velody-stage
 [[ $("$tools/run.sh" --path velody-work) == "$worker" ]]
 refuse "$tools/run.sh" --path velody-work podcast
 mv "$worker" saved

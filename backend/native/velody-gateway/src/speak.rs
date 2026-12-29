@@ -105,7 +105,6 @@ pub async fn address(phone: &PhoneRef, talk: &Rc<Speech>) -> Result<(), Stop> {
     }
     let lock = phone.borrow().speak_lock.clone();
     let _floor = spawn::wait(lock.enter()).await?;
-    haru::flush_assistant_turn(phone);
     haru::close_haru(phone).await?;
     {
         let mut phone = phone.borrow_mut();
@@ -574,7 +573,6 @@ async fn speak_locked(phone: &PhoneRef, synthesize: &Synthesize, text: &str, the
     let_haru_finish(phone).await?; // his words may be for Haru, who answers them first
     let_boss_finish(phone, f64::INFINITY).await?; // last: from here to the first sound nothing is waited for
     let said = words_begin(phone, text)?;
-    haru::flush_assistant_turn(phone); // Haru's earlier words are recorded before the clip that answers the boss
     let entry = Line::new(Role::Assistant, Words::Spoken(Rc::clone(&said)));
     {
         let mut phone = phone.borrow_mut();

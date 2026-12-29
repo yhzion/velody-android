@@ -45,8 +45,6 @@ pub struct Config {
     pub port: u16,
     /// `VELODY_DEBUG_LOG=1`
     pub debug: bool,
-    /// `VELODY_HARU_WS` is set: he wants a Haru server for conversations, which is not ported.
-    pub haru: bool,
     pub stt_url: String,
     pub tts_url: String,
     /// The model gateway on this machine (`model_choice.py` `BASE_URL`).
@@ -88,6 +86,7 @@ pub enum Wrong {
     NoBackend,
     NotUnicode(&'static str),
     Port(&'static str),
+    Haru,
 }
 
 impl std::fmt::Display for Wrong {
@@ -97,6 +96,9 @@ impl std::fmt::Display for Wrong {
             Self::NoBackend => out.write_str("cannot locate the installed backend"),
             Self::NotUnicode(name) => write!(out, "{name} is not text"),
             Self::Port(name) => write!(out, "{name} is not a port"),
+            Self::Haru => {
+                out.write_str("VELODY_HARU_WS is set, but a Haru conversation server is not ported: unset it, or run the Python gateway")
+            }
         }
     }
 }
@@ -136,6 +138,10 @@ impl Config {
     ///
     /// What Python would not start with.
     pub fn read() -> Result<Self, Wrong> {
+        // `VELODY_HARU_WS` asks for conversations with a Haru server, which are not ported: better no gateway than one that ignores it.
+        if filled("VELODY_HARU_WS")?.is_some() {
+            return Err(Wrong::Haru);
+        }
         let home = std::env::home_dir().ok_or(Wrong::NoHome)?;
         let share = home.join(".local/share/velody");
         let public_host = or("VELODY_PUBLIC_HOST", "100.97.34.29")?;
@@ -156,7 +162,6 @@ impl Config {
             trusted_nets: set("VELODY_TRUSTED_NETS")?,
             port: port("VELODY_GATEWAY_PORT", GATEWAY_PORT)?,
             debug: set("VELODY_DEBUG_LOG")?.as_deref() == Some("1"),
-            haru: filled("VELODY_HARU_WS")?.is_some(),
             stt_url: "http://127.0.0.1:8130/transcribe".to_owned(),
             tts_url: "http://127.0.0.1:18765".to_owned(),
             models_url: "http://127.0.0.1:10100/v1".to_owned(),

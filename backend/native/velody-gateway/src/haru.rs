@@ -1,12 +1,12 @@
 //! G2, the modes of a phone, and of the Haru conversation what runs while no Haru is set (`voice_gateway.py`):
 //! `goes_silent`, `may_speak`, `lyrics_now`, `set_state`, `set_mode`, `mute`, `fall_silent`, `open_haru`, `close_haru`,
-//! `hold_haru`, `rest`, `release_haru`, `addressed`, `distill`, `withhold_haru`, `flush_assistant_turn`,
-//! `end_late_answer`, `steer`, `unsteer`. The state queries of the Python are in `phone`.
+//! `hold_haru`, `rest`, `release_haru`, `addressed`, `distill`, `withhold_haru`, `end_late_answer`, `steer`, `unsteer`.
+//! The state queries of the Python are in `phone`.
 //!
-//! Without `VELODY_HARU_WS` nothing opens a conversation: the mind answers and her words are synthesized. With it,
-//! [`open_haru`] ends the process where the Python opens a session. What only a session reaches is not here:
+//! A Haru conversation server is not ported: the gateway does not start with `VELODY_HARU_WS` set (`config`). Nothing
+//! opens a conversation here: the mind answers and her words are synthesized. What only a session reaches is not here:
 //! `pump`, `play_waiting`, `heard_from_haru`, `next_answer`, `haru_speaks`, `play_haru`, `resume_session`,
-//! `drain_frames`, `transcript_text`, `boss_context`, `steered`, and `build_card`'s call.
+//! `drain_frames`, `transcript_text`, `boss_context`, `steered`, `flush_assistant_turn`, and `build_card`'s call.
 
 use std::rc::Rc;
 
@@ -14,11 +14,11 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use velody_logic::phrases::Patterns;
 use velody_logic::protocol::msg;
-use velody_logic::py::{text, value};
+use velody_logic::py::value;
 use velody_logic::side_talk as rules;
 use velody_logic::sys;
 use velody_logic::voice_gateway::turns::TurnClock;
-use velody_serve::{Stop, Turnstile, not_yet};
+use velody_serve::{Stop, Turnstile};
 
 use crate::passed::Opening;
 use crate::phone::{Line, Mode, Phone, PhoneRef, Role, State as PhoneState, Words};
@@ -55,7 +55,6 @@ pub async fn goes_silent(phone: &PhoneRef) -> Result<(), Stop> {
         speech.stop("support");
     }
     fall_silent(phone);
-    flush_assistant_turn(phone);
     {
         let mut phone = phone.borrow_mut();
         phone.sentence = None;
@@ -273,9 +272,6 @@ pub async fn open_haru(phone: &PhoneRef, opening: Opening) -> Result<(), Stop> {
         if phone.closed {
             return Ok(()); // the phone has gone: nobody would ever close this conversation
         }
-        if phone.core.config.haru && !phone.music_playing() {
-            not_yet("Haru", "open_haru: a session");
-        }
         phone.held = phone.music_playing() || (phone.modes.holding || phone.question_waits()) && !answers;
     }
     if let Some(report) = report {
@@ -324,7 +320,6 @@ pub async fn hold_haru(phone: &PhoneRef) -> Result<(), Stop> {
         phone.held = true;
         phone.modes.holding = true;
     }
-    flush_assistant_turn(phone);
     rest(phone).await
 }
 
@@ -430,15 +425,6 @@ pub async fn distill(phone: &PhoneRef) -> Result<(), Stop> {
 /// waits of Haru's voice is a session's and there is none.
 pub fn withhold_haru(phone: &PhoneRef) {
     phone.borrow_mut().invited_at = f64::NEG_INFINITY;
-}
-
-/// What Haru has said goes into the transcript. Only a session writes [`Phone::assistant_text`].
-pub fn flush_assistant_turn(phone: &PhoneRef) {
-    let mut phone = phone.borrow_mut();
-    let said = std::mem::take(&mut phone.assistant_text);
-    if !phone.said_aside && !text::strip(&said).is_empty() {
-        not_yet("Haru", "flush_assistant_turn: what Haru said");
-    }
 }
 
 /// He has spoken into an answer of Haru's that is late already: the rest of it is stale. Only a session has such an
