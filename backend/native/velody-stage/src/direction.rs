@@ -16,7 +16,7 @@ use crate::config::Config;
 use crate::models::{self, Models};
 use crate::songs;
 use crate::state::Stage;
-use crate::{mount, painter, surfaces};
+use crate::{painter, surfaces};
 use serde_json::Value;
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
@@ -29,6 +29,7 @@ use velody_logic::director::Object;
 use velody_logic::song_space::{self, Plan, Scene, Told};
 use velody_logic::sys;
 use velody_serve::{Cancel, Parts, Stop, Task, until};
+use velody_store::mount;
 use velody_store::tiles::{self, Tiles};
 
 use kit::{Kit, Later, Palate};

@@ -1,13 +1,13 @@
 //! S14, what the stage is to the painter (`painter::studio`): where things are by its configuration, its shared jobs and
 //! the slice's own state. Apart from `painter.rs`, which the world door includes without the stage.
 
-use crate::mount::Nas;
 use crate::painter::{self, Darkroom, Look, Patience, Places, Staged, Studio, Thing, Tile};
 use crate::state::Stage;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use velody_pil::{PilError, darkroom};
+use velody_store::mount::Nas;
 
 /// The darkroom of the stage: `velody-pil`.
 struct Pil;

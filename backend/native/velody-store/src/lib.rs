@@ -13,6 +13,7 @@ pub mod history;
 pub mod means;
 pub mod memory;
 pub mod memory_views;
+pub mod mount;
 pub mod npz;
 pub mod recall;
 pub mod rex_observer;

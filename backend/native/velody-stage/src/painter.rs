@@ -7,7 +7,6 @@
     reason = "the stage has no darkroom yet and S2 and S4 do not order pictures; whoever collects the last of them takes this line away"
 )]
 
-use crate::mount;
 use serde_json::{Map, Value, json};
 use sha1::{Digest, Sha1};
 use std::cell::{OnceCell, RefCell};
@@ -29,6 +28,7 @@ use velody_logic::{sys, vectors};
 use velody_out::net::{Decode, Headers, HttpReq, HttpValue, Method, OutError, http};
 use velody_out::run::{CommandSpec, EnvSpec, HelperAsk, HelperSpec, JsonHelper, OnTimeout, ReplyFraming};
 use velody_serve::{Cancel, Task, TaskSet, Turnstile, until};
+use velody_store::mount;
 
 /// A picture, drawing or thing in 3D that is being made (`painter.painting` and its like): `None` until it is over, then
 /// why it was not made. It leaves the loop: the files' side waits on it.

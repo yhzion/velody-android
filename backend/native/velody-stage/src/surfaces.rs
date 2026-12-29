@@ -1,7 +1,6 @@
 //! S14, surfaces (`surfaces.py`): repeatable patterns for the solid surfaces of the song. The stage lights and colours them.
 //! A tile is painted once and kept; `painter::Studio` paints it, the darkroom makes it repeat without a seam.
 
-use crate::mount;
 use crate::painter::{Fault, Look, Recipe, Studio, aside};
 use std::collections::HashSet;
 use std::io;
@@ -11,6 +10,7 @@ use std::sync::{Arc, LazyLock};
 use velody_logic::py::re::{Flags, Re, ReError};
 use velody_logic::song_space::Plan;
 use velody_logic::sys;
+use velody_store::mount;
 
 /// `tile_index.ROLES`: the parts of a scene that can wear a tile.
 const ROLES: [&str; 4] = ["floor", "body", "trim", "cloth"];

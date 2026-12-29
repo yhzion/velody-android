@@ -45,9 +45,10 @@ fn main() -> ExitCode {
         Some("model-scout") => run(model_scout::main(&rest)),
         Some("podcast") => run(podcast::main(&rest)),
         Some("premium-build") => run(premium_build::main(&rest)),
+        Some("tidy") if rest.is_empty() => velody_work::tidy::main(),
         Some(_) | None => {
             sys::report(format_args!(
-                "velody-work <program> [arguments]; programs: agent-box, agent-inside, dance-sync, dev-review, model-scout, podcast, premium-build"
+                "velody-work <program> [arguments]; programs: agent-box, agent-inside, dance-sync, dev-review, model-scout, podcast, premium-build, tidy"
             ));
             ExitCode::from(2)
         }

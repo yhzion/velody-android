@@ -11,7 +11,7 @@ const DIRECTORY: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::
 
 /// The share that the textures lie on (`CUE_ASSET_MOUNT`, `CUE_ASSET_SOURCE`).
 #[derive(Clone, Debug)]
-pub(crate) struct Nas {
+pub struct Nas {
     pub point: PathBuf,
     pub source: String,
     /// The mounts of this process: `/proc/self/mountinfo`.
@@ -81,7 +81,7 @@ fn mounted(table: &str, id: &str, point: &Path, source: &str) -> bool {
 }
 
 /// The directory of the textures: through the verified mount when they lie on the share.
-pub(crate) fn textures(tiles: &Path, nas: Option<&Nas>) -> io::Result<OwnedFd> {
+pub fn textures(tiles: &Path, nas: Option<&Nas>) -> io::Result<OwnedFd> {
     match nas {
         Some(nas) => verified(tiles, nas),
         None => Ok(openat(CWD, tiles, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?),
@@ -89,7 +89,7 @@ pub(crate) fn textures(tiles: &Path, nas: Option<&Nas>) -> io::Result<OwnedFd> {
 }
 
 /// `tile_index.stamp` of a texture: when it was written, in nanoseconds. `NotFound`: there is no such file, or no file.
-pub(crate) fn stamp(tiles: &Path, nas: Option<&Nas>, name: &str) -> io::Result<i64> {
+pub fn stamp(tiles: &Path, nas: Option<&Nas>, name: &str) -> io::Result<i64> {
     let folder = textures(tiles, nas)?;
     let file = openat(&folder, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?;
     let stat = fstat(&file)?;
@@ -104,7 +104,7 @@ pub(crate) fn stamp(tiles: &Path, nas: Option<&Nas>, name: &str) -> io::Result<i
 }
 
 /// A finished texture onto the share whole or not at all: written beside, synced, renamed (`painter.publish_tile`).
-pub(crate) fn publish(tiles: &Path, nas: &Nas, part: &str, name: &str, bytes: &[u8]) -> io::Result<()> {
+pub fn publish(tiles: &Path, nas: &Nas, part: &str, name: &str, bytes: &[u8]) -> io::Result<()> {
     let folder = textures(tiles, Some(nas))?;
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let mut file = File::from(openat(&folder, part, flags, Mode::RUSR | Mode::WUSR)?);
