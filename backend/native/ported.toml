@@ -99,7 +99,7 @@ file = "backend/stage/premium_scout.py"
 functions = ["_findings", "_shots", "_parts", "_line", "_without", "_stated", "_differ", "_search", "_asks", "_candidate", "discover"]
 
 [agent_acts]
-from = "884ebe6f"
+from = "6b1361da"
 file = "backend/agent_acts.py"
 functions = ["_clean", "_place", "_paper", "_account", "_words", "_tab", "_size", "_is", "_texts", "_files", "_read", "_taken", "question", "_asks", "_ours", "_programs", "freeze_mail", "freeze_telegram", "freeze_command", "freeze_tab_new", "freeze_web", "freeze_choose"]
 outside = ["_attached", "_busy", "_copy", "_entry", "_freeze", "_frozen", "_frozen_copy", "_holds", "_left", "_login_env", "_open_in", "_rename_new", "_same_name", "_sha", "_state", "_sure", "_text", "_within", "do", "do_cal_add", "do_cal_change", "do_cal_delete", "do_command", "do_delete", "do_mac_place", "do_mail", "do_mail_move", "do_move", "do_phone_step", "do_phone_use", "do_place", "do_tab_close", "do_tab_new", "do_tab_say", "do_telegram", "do_web", "freeze", "freeze_cal_add", "freeze_cal_change", "freeze_cal_delete", "freeze_delete", "freeze_mac_place", "freeze_mail_move", "freeze_move", "freeze_phone_step", "freeze_phone_use", "freeze_place", "freeze_tab_close", "freeze_tab_say"]
@@ -149,7 +149,7 @@ file = "backend/speech.py"
 functions = ["_plain", "faults", "likely", "part", "said_by_him"]
 
 [agent_box]
-from = "b37d3f1"
+from = "6b1361da"
 file = "backend/agent_box.py"
 functions = ["reach", "model_request", "_plain", "_message", "_part", "_tool"]
 
@@ -267,13 +267,13 @@ functions = ["search", "span", "_day", "_midnight", "_number"]
 outside = ["read", "_own", "_company"]
 
 [agent_reach]
-from = "6f30b2c"
+from = "6b1361da"
 file = "backend/agent_reach.py"
-functions = ["line", "as_his", "in_home", "seen", "_number_in", "_plain", "mac_path", "_word", "Web._key", "Web._known", "Web.check", "Web.little", "Web._name"]
+functions = ["line", "as_his", "in_home", "seen", "_number_in", "_plain", "mac_path", "_program", "Web._key", "Web._known", "Web.check", "Web.little", "Web._name"]
 outside = ["_public", "_get", "Web.__init__", "Web.search", "Web.open", "run", "rex", "tabs", "mac"]
 
 [company_read]
-from = "6f30b2c"
+from = "6b1361da"
 file = "backend/company_read.py"
 functions = ["why", "moment", "Unread", "_shut", "_parts", "here", "_iso", "_at", "_fits", "who", "plain"]
 outside = ["state", "there", "_note", "look", "ask", "_command", "_run", "_once", "_give", "_take", "_end", "_follow", "events", "_are_private", "mails", "mail"]
@@ -285,7 +285,7 @@ functions = ["gmail", "_who", "_at"]
 outside = ["mails", "mail"]
 
 [mails]
-from = "6f30b2c"
+from = "6b1361da"
 file = "backend/mails.py"
 functions = ["account_of", "movable", "_missed"]
 outside = ["note", "seen", "send", "move"]
@@ -303,13 +303,13 @@ functions = ["_title", "_moment", "_ago"]
 outside = ["_official", "_through_claude", "answer", "_his_yes", "_look", "cards"]
 
 [remote_phone]
-from = "6f30b2c"
+from = "6b1361da"
 file = "backend/remote_phone.py"
 functions = ["named", "step", "_box", "_words", "_touched", "_field", "_shown", "_lines", "_typed", "_risky", "_near"]
 outside = ["adb", "_shell", "connected", "reach", "screen", "judge", "perform"]
 
 [agent_jobs]
-from = "6f30b2c"
+from = "6b1361da"
 file = "backend/agent_jobs.py"
 functions = ["placement_problem"]
 outside = ["_write", "_save", "_systemctl", "_over", "_runs", "_find_strays", "_launch_when_free", "_launch", "load", "_remove", "full", "recent", "start", "_end", "look", "doing", "act", "wanted", "spend", "taken_up", "_came", "once", "settle", "stop", "told", "ask"]
@@ -501,7 +501,7 @@ functions = []
 outside = ["explain"]
 
 [agent_secrets]
-from = "bd18a12"
+from = "6b1361da"
 file = "backend/agent_secrets.py"
 functions = ["_read_out"]
 outside = ["_in_text", "_pdf_text", "_look_through", "_within", "has_secret"]

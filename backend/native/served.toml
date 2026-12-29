@@ -10,12 +10,12 @@ from = "146caf26"
 functions = ["Actions._drain", "Actions.hand", "Actions.remember_played", "Actions.find_songs", "Actions._remind", "Actions._tell_booked", "Actions._booking", "Actions._untold", "Actions.offer_repairs", "Actions._changes_nothing", "Actions._save_later", "Actions.by_button", "Actions.get_ready", "Actions._likely", "Actions.stage_is_back", "Actions._radio", "Actions.check_decision", "Actions._uploads", "Actions.file_task", "Actions.on_next", "Actions._queue_news", "Actions._perform", "Actions._with_recording", "Actions.may_read", "Actions.find", "Actions.find_memories", "Actions._own_card", "Actions._keep_state", "Actions.ordered", "Actions.offer_for", "Actions._queue_work", "Actions._stage_local", "Actions.dev_question", "Actions._look_for_words", "Actions.check_job", "Actions.update", "Actions._queue_hush", "Actions.present", "Actions.teach", "Actions.album", "Actions.look_in_archive", "Actions.check_agent", "Actions._read_picks", "Actions.undecided", "Actions.decide_repair", "Actions.own_question", "Actions.phone_arrived", "Actions._queue", "Actions.unsure_question", "Actions.follow_queue", "Actions.__init__", "Actions._keep", "Actions.with_words", "Actions._search", "Actions._work_line", "Actions.check_memory", "Actions._catch_up", "Actions.coordinate", "Actions.settle_dev", "Actions.floor", "Actions._forget_unfound", "Actions._job_news", "Actions.missed", "Actions._record_told", "Actions.check_later", "Actions._clear_queue_question", "Actions.back", "Actions.speaks", "Actions.agent_prompt", "Actions._forget_dev", "Actions.entrust", "Actions.take_back", "Actions._queue_press", "Actions.place_dev", "Actions.offer", "Actions.look_up_chart", "Actions.keep_playlist", "Actions.reoffer_dev", "Actions.check_dev", "Actions.tell", "Actions._timed", "Actions.corrects", "Actions.check_music", "Actions.find_archive", "Actions.answer_models", "Actions.reads_diary", "Actions.on_song", "Actions.decide_dev", "Actions.on_playback", "Actions.offer_lesson", "Actions._dev_loop", "Actions.keep_lesson", "Actions.ready", "Actions._outside", "load_state", "Actions._do", "Actions.show_decisions", "Actions._read_out", "Actions.reader", "Actions._lay_kept", "Actions._queue_drop", "Actions._his_phone", "Actions._at_hand", "Actions.air", "Actions.answer_connectors", "Actions.continue_local", "Actions._forget_unplayed", "Actions.check_clear", "Actions._queue_command", "Actions.on_hand", "Actions.announce_dev", "Actions.outside", "Actions.check_archive", "Actions.withdraw", "Actions.aside", "Actions.follow", "Actions.settle_unsure", "Actions.on_sing", "Actions.prefetch", "Actions.play", "Actions.think_json", "Actions.show_decision", "Actions.location", "Actions.find_weather", "Actions.agent_asks", "Actions.watch_dev", "Actions._set_asked", "Actions._queue_episode", "Actions.stop_music", "Actions.on_lesson", "Actions._tell_dev", "Actions.on_support", "Actions._fetch_early", "Actions._invalidate", "Actions.deliver", "Actions.decline", "Actions.waiting_change", "Actions.find_schedule", "Actions._all_found", "Actions.keep_time", "Actions.run_due", "Actions.update_question", "Actions._queue_end", "Actions.find_out", "_sync_state_file", "Actions._unbook", "Actions._fill", "Actions._tell_owed", "Actions.no_update", "Actions.check_song", "Actions._which_album", "Actions._start_dev", "Actions.find_tabs", "Actions._apply_dev", "Actions.check_allow", "Actions.alone", "Actions.phone", "Actions._stage_ahead", "Actions._making_podcast", "Actions.place", "Actions._found", "Actions.send", "Actions._recordings", "Actions.carry_out", "Actions.check", "Actions.check_navigate", "Actions._take_the_floor", "Actions._owe", "Actions.in_line", "Actions._run_booked", "Actions._ask_join", "Actions.silence", "Actions.look_over", "Actions.think", "save_state", "Actions.spawn", "Actions.announce", "Actions._let_go", "Actions.curate", "Actions.speak_to", "Actions.sound", "Actions.put", "Actions.lay_news", "Actions._handle", "install", "Actions.unfit_question", "Actions._new_dev", "Actions.show", "Actions.on_user_text", "Actions.song_due", "Actions._unfit", "Actions.polish", "Actions.sky", "Actions._tell_change", "Actions.on_control", "Actions._join_dev", "Actions.begin", "Actions._save_queue_episode", "Actions._hand_in", "Actions.restage", "Actions._prepare", "Actions._ask", "Actions.decide_waiting", "Actions.go_on", "Actions._settled", "Actions.refresh_changes", "Actions._show_work", "Actions.clear_stage"]
 
 ["backend/agent_acts.py"]
-from = "884ebe6f"
-functions = ["_phone_step", "_inside", "_own", "_named"]
+from = "6b1361da"
+functions = ["_phone_step", "_inside", "_own", "_named", "_same_tab", "_Gmail.send"]
 
 ["backend/agent_jobs.py"]
-from = "146caf26"
-functions = ["Job.folder", "Job.memory", "Job.acts_dir", "outcomes", "Job.read", "Job.unit", "Job.waiting"]
+from = "6b1361da"
+functions = ["Job.folder", "Job.memory", "Job.acts_dir", "outcomes", "Job.read", "Job.unit", "Job.waiting", "_end_of"]
 
 ["backend/answer.py"]
 from = "146caf26"
@@ -138,7 +138,7 @@ from = "146caf26"
 functions = ["Gateway.serve", "PhoneSession._stopped", "PhoneSession.window", "make_deps", "PhoneSession.began", "PhoneSession.velody_spoke_around", "PhoneSession.let_boss_finish", "PhoneSession.hearing", "PhoneSession._close_haru_locked", "PhoneSession.goes_silent", "PhoneSession._new_vad", "PhoneSession.report", "PhoneSession.pump", "PhoneSession._speak_locked", "PhoneSession.send_json", "PhoneSession.early_check", "PhoneSession.hold_if_checked", "PhoneSession.comes_and_goes_with_her", "PhoneSession.close_haru", "PhoneSession.play_waiting", "PhoneSession.exchange_over", "PhoneSession.on_answer", "PhoneSession.flush_assistant_turn", "PhoneSession.ack", "PhoneSession.play_haru", "Gateway.operator", "PhoneSession.was_noise", "Gateway.handler", "PhoneSession.question_waits", "PhoneSession.utterance_began", "PhoneSession.open_haru", "PhoneSession.steer", "PhoneSession.on_user_text", "PhoneSession.words_on_their_way", "PhoneSession.set_state", "PhoneSession.closing", "PhoneSession.piece_ends", "PhoneSession.haru_speaks", "PhoneSession.answers_at_once", "PhoneSession.take", "PhoneSession.guarded", "HearingGate.__init__", "PhoneSession.busy", "PhoneSession.send_audio", "PhoneSession.hold_haru", "PhoneSession.release_haru", "PhoneSession.play_clip", "PhoneSession.only_listens", "PhoneSession.take_back", "PhoneSession.piece_begins", "PhoneSession.on_audio", "PhoneSession._spawn", "PhoneSession.quiet", "PhoneSession.play_frame", "PhoneSession.follow", "PhoneSession._sound_ended", "PhoneSession._to_stage", "PhoneSession.sentence_ends", "PhoneSession.keep_said", "Gateway.__init__", "PhoneSession.unheard", "PhoneSession.fall_silent", "PhoneSession.__init__", "PhoneSession.early_watchdog", "PhoneSession.speak", "PhoneSession.let_haru_finish", "PhoneSession.unsettled", "PhoneSession.withhold_haru", "PhoneSession.haru_answers", "PhoneSession.show_said", "PhoneSession.addressed", "PhoneSession.tell_stopped", "PhoneSession.ask", "PhoneSession.address", "main", "PhoneSession.distill", "PhoneSession.resume_session", "PhoneSession.transcript_text", "PhoneSession.close_speech", "PhoneSession.heard_from_haru", "PhoneSession.as_wav", "PhoneSession.boss_context", "PhoneSession.out_of_patience", "PhoneSession._question_expires", "PhoneSession.advance", "load_token", "PhoneSession.set_mode", "PhoneSession.mute_under_question", "PhoneSession.watch_remute", "no_code", "PhoneSession.on_control", "PhoneSession._sound", "PhoneSession.show_polished", "PhoneSession.drain_frames", "PhoneSession.boss_goes_on", "Gateway.process_request", "PhoneSession.track_speech", "PhoneSession.unsteer", "PhoneSession.next_answer", "PhoneSession.rest", "PhoneSession.may_speak", "PhoneSession.still_thinks", "PhoneSession.end_late_answer", "PhoneSession.words_begin", "PhoneSession.hand_over", "PhoneSession.music_reported", "PhoneSession.speaks_to_her", "PhoneSession.approved_aloud", "PhoneSession.music_requested", "PhoneSession.ticker", "PhoneSession.open_sentence", "PhoneSession.lyrics_now", "PhoneSession.act", "PhoneSession.unshow_said", "PhoneSession.stop_clip", "PhoneSession.run", "PhoneSession.mute", "PhoneSession.steered", "PhoneSession.end_question", "PhoneSession.recognise", "PhoneSession.video_reported", "PhoneSession.work_ends", "PhoneSession.music_playing", "PhoneSession.has_guests", "PhoneSession.silent", "PhoneSession.enqueue_segment"]
 
 ["backend/company_read.py"]
-from = "146caf26"
+from = "6b1361da"
 functions = ["Unread.__init__", "_kept_at"]
 
 ["backend/stage/cards.py"]
@@ -166,20 +166,20 @@ from = "3bb60fc0"
 functions = ["_all", "of", "_keep", "add", "forget_looks", "asked", "foreign", "translate", "_rows"]
 
 ["backend/agent_box.py"]
-from = "884ebe6f"
-functions = ["Broker.__init__", "Broker.read", "Broker.has_read", "Broker.propose", "Broker.answered", "Broker.may_search", "Broker.phone", "Broker.look", "Request.log_message", "Request.answer", "Request.do_POST", "Request.think", "settings", "box_of", "no_keyring", "main"]
+from = "6b1361da"
+functions = ["Broker.__init__", "Broker.read", "Broker._left_behind", "Broker.has_read", "Broker._list", "Broker.propose", "Broker.answered", "Broker.may_search", "Broker.phone", "Broker.look", "Broker.handle_error", "Request.log_message", "Request.answer", "Request.do_POST", "Request.think", "settings", "box_of", "no_keyring", "main"]
 
 ["backend/agent_inside.py"]
 from = "884ebe6f"
 functions = ["outside", "carry", "bridge", "main"]
 
 ["backend/agent_reach.py"]
-from = "884ebe6f"
-functions = ["told", "_walk", "_named", "find_files", "bring", "_sizes", "computer", "git_log", "rex_tabs", "rex_tab", "rex_screen", "mac_look", "mac_bring"]
+from = "6b1361da"
+functions = ["told", "_walk", "_named", "find_files", "bring", "_sizes", "computer", "_git", "_holder", "_open", "_readable", "_stores", "git_log", "rex_tabs", "rex_tab", "rex_screen", "mac_look", "mac_bring"]
 
 ["backend/remote_phone.py"]
-from = "884ebe6f"
-functions = ["standing", "_beside", "settle", "devices", "apps", "view"]
+from = "6b1361da"
+functions = ["standing", "_address", "_beside", "settle", "devices", "apps", "view"]
 
 ["backend/stage/group_watch.py"]
 from = "a16678f3"
