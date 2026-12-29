@@ -52,12 +52,12 @@ pub struct HelperAsk {
 pub struct JsonHelper {
     spec: HelperSpec,
     actor: Actor,
-    active: Option<Session>,
+    active: Option<Resident>,
     next_id: u64,
 }
 
 struct Session {
-    process: Resident,
+    _stop: oneshot::Sender<()>,
     read: Lines<ChildStdout>,
     write: ChildStdin,
     outgoing: VecDeque<Frame>,
@@ -67,12 +67,12 @@ struct Session {
 
 struct Resident {
     pid: Option<u32>,
-    stop: oneshot::Sender<()>,
+    session: Option<Session>,
     wait: JoinHandle<Result<(), OutError>>,
 }
 
 impl Resident {
-    fn new(mut process: Process) -> Self {
+    fn new(mut process: Process, read: Lines<ChildStdout>, write: ChildStdin) -> Self {
         let pid = process.pid();
         let (stop, closed) = oneshot::channel();
         let wait = velody_logic::sys::task(async move {
@@ -85,11 +85,12 @@ impl Resident {
             }
             result.map(|_| ())
         });
-        Self { pid, stop, wait }
+        let session = Session { _stop: stop, read, write, outgoing: VecDeque::new(), abandoned: VecDeque::new() };
+        Self { pid, session: Some(session), wait }
     }
 
     async fn close(self) -> Result<(), OutError> {
-        drop(self.stop);
+        drop(self.session);
         self.wait.await.map_err(|e| OutError::Spawn(io::Error::other(e)))?
     }
 }
@@ -124,11 +125,11 @@ impl JsonHelper {
     }
 
     pub fn pid(&self) -> Option<u32> {
-        self.active.as_ref().and_then(|s| s.process.pid)
+        self.active.as_ref().filter(|child| child.session.is_some()).and_then(|child| child.pid)
     }
 
     pub fn alive(&self) -> bool {
-        self.active.as_ref().is_some_and(|s| !s.process.wait.is_finished())
+        self.active.as_ref().is_some_and(|child| child.session.is_some() && !child.wait.is_finished())
     }
 
     pub fn warm(&mut self) -> Result<Option<u32>, OutError> {
@@ -144,15 +145,14 @@ impl JsonHelper {
             let missing = || self.actor.error(OutError::Spawn(io::Error::other("missing helper pipe")));
             let read = Lines::new(process.child.stdout.take().ok_or_else(missing)?, self.spec.max_line_bytes);
             let write = process.child.stdin.take().ok_or_else(missing)?;
-            self.active =
-                Some(Session { process: Resident::new(process), read, write, outgoing: VecDeque::new(), abandoned: VecDeque::new() });
+            self.active = Some(Resident::new(process, read, write));
         }
         Ok(self.pid())
     }
 
     pub async fn close(&mut self) -> Result<(), OutError> {
-        if let Some(session) = self.active.take() {
-            session.end().await.map_err(|e| self.actor.error(e))?;
+        if let Some(child) = self.active.take() {
+            child.close().await.map_err(|e| self.actor.error(e))?;
         }
         Ok(())
     }
@@ -195,14 +195,19 @@ impl JsonHelper {
         }
         if !frames.is_empty() {
             self.warm()?;
-            // A dropped ask drops this session too; it cannot leave a partial write attached to self.
-            let mut session = self.active.take().ok_or_else(|| self.actor.error(OutError::HelperEnded))?;
+            // A cancelled exchange drops its pipes and stop sender. Keep the reaper here so close can still join it.
+            let child = self.active.as_mut().ok_or_else(|| self.actor.error(OutError::HelperEnded))?;
+            let mut session = child.session.take().ok_or_else(|| self.actor.error(OutError::HelperEnded))?;
             session.outgoing.append(&mut frames);
             match session.exchange(framing, self.spec.on_timeout, &mut jobs).await {
-                Ok(true) => self.active = Some(session),
-                Ok(false) => session.end().await.map_err(|e| self.actor.error(e))?,
+                Ok(true) => child.session = Some(session),
+                Ok(false) => {
+                    drop(session);
+                    self.close().await?;
+                }
                 Err(error) => {
-                    if let Err(cleanup) = session.end().await {
+                    drop(session);
+                    if let Err(cleanup) = self.close().await {
                         self.actor.log(cleanup);
                     }
                     return Err(self.actor.error(error));
@@ -214,10 +219,6 @@ impl JsonHelper {
 }
 
 impl Session {
-    async fn end(self) -> Result<(), OutError> {
-        self.process.close().await
-    }
-
     async fn exchange(&mut self, framing: ReplyFraming, on_timeout: OnTimeout, jobs: &mut [Pending<'_>]) -> Result<bool, OutError> {
         while let Some(deadline) = jobs.iter().filter(|job| job.result.is_none()).map(|job| job.deadline).min() {
             tokio::select! {

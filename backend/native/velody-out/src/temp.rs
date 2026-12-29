@@ -17,9 +17,11 @@ fn name(prefix: &str) -> io::Result<String> {
     Ok(prefix.chars().chain(end).collect())
 }
 
-fn made<T>(parent: &Path, prefix: &str, make: impl Fn(&Path) -> io::Result<T>) -> io::Result<(PathBuf, T)> {
+fn made<T>(parent: &Path, prefix: &str, suffix: &str, make: impl Fn(&Path) -> io::Result<T>) -> io::Result<(PathBuf, T)> {
     loop {
-        let path = parent.join(name(prefix)?);
+        let mut leaf = name(prefix)?;
+        leaf.push_str(suffix);
+        let path = parent.join(leaf);
         match make(&path) {
             Ok(made) => return Ok((path, made)),
             Err(wrong) if wrong.kind() == io::ErrorKind::AlreadyExists => {}
@@ -33,7 +35,15 @@ fn made<T>(parent: &Path, prefix: &str, make: impl Fn(&Path) -> io::Result<T>) -
 /// # Errors
 /// When it cannot be made.
 pub fn folder(parent: &Path, prefix: &str) -> io::Result<PathBuf> {
-    Ok(made(parent, prefix, |path| fs::DirBuilder::new().mode(0o700).create(path))?.0)
+    folder_between(parent, prefix, "")
+}
+
+/// A private folder whose suffix identifies the process responsible for cleanup.
+///
+/// # Errors
+/// When the folder cannot be made.
+pub fn folder_between(parent: &Path, prefix: &str, suffix: &str) -> io::Result<PathBuf> {
+    Ok(made(parent, prefix, suffix, |path| fs::DirBuilder::new().mode(0o700).create(path))?.0)
 }
 
 /// `tempfile.TemporaryDirectory`: a folder of its own under `parent` that is gone, with all in it, when this is dropped.
@@ -67,5 +77,5 @@ impl Drop for Scoped {
 /// # Errors
 /// When it cannot be made.
 pub fn file(parent: &Path, prefix: &str) -> io::Result<PathBuf> {
-    Ok(made(parent, prefix, |path| fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path))?.0)
+    Ok(made(parent, prefix, "", |path| fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path))?.0)
 }

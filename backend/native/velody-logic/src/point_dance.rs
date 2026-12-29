@@ -1,6 +1,8 @@
 //! The choreography rules of `backend/stage/point_dance.py`: the names a song goes by, the videos that name its dance, and the
 //! parts of it that are the point. The searches, the files, the videos and the models are the caller's.
 
+pub mod moves;
+
 use crate::music::names::{called, run_of, scripts, tokens};
 use crate::py::re::{Flags, Re, ReError};
 use crate::py::{num, text, value};

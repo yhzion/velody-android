@@ -1441,7 +1441,7 @@ async fn learn_dance(stage: &Rc<RefCell<Stage>>, p: &Shared, cancel: &Cancel) ->
                 (p.rules.track.clone(), p.concept.borrow().sheet.clone())
             };
             if !hands(&stage).is_danced(&stage, &track, &sheet).map_err(NoDance::Stop)? {
-                return Err(NoDance::Unlearned { why: "it is no dance song".to_owned(), again_s: 0.0 });
+                return Err(NoDance::Unlearned("it is no dance song".to_owned()));
             }
             let audio = match track.get("path").filter(|path| value::truthy(path)) {
                 Some(path) => PathBuf::from(value::str(path)),
@@ -1470,7 +1470,7 @@ async fn learn_dance(stage: &Rc<RefCell<Stage>>, p: &Shared, cancel: &Cancel) ->
                 p.borrow_mut().point = Some(point);
                 tell_dance(stage, p, cancel).await?;
             }
-            Err(NoDance::Unlearned { why, .. }) => {
+            Err(NoDance::Unlearned(why)) => {
                 sys::report(format_args!("performance: {title}: no point choreography: {why}"));
                 break;
             }

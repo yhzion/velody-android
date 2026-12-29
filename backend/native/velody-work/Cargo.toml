@@ -27,6 +27,7 @@ toml = { version = "=1.2.3", default-features = false, features = ["std", "parse
 tracing = { version = "=0.1.45", default-features = false, features = ["std"] }
 velody-logic = { path = "../velody-logic", features = ["line"] }
 velody-out = { path = "../velody-out" }
+velody-pil = { path = "../velody-pil" }
 velody-store = { path = "../velody-store" }
 
 [lints]

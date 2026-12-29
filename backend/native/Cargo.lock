@@ -2628,6 +2628,7 @@ dependencies = [
  "velody-pil",
  "velody-serve",
  "velody-store",
+ "velody-work",
 ]
 
 [[package]]
@@ -2669,6 +2670,7 @@ dependencies = [
  "tracing",
  "velody-logic",
  "velody-out",
+ "velody-pil",
  "velody-store",
 ]
 
