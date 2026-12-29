@@ -15,6 +15,7 @@ mod made_up;
 mod mail;
 mod microsoft;
 mod models;
+mod moves;
 mod music;
 #[path = "../../velody-stage/src/painter.rs"]
 mod painter;
@@ -47,6 +48,7 @@ async fn case(slice: &str, case: &Value) -> io::Result<Done> {
     let mut queue = queue::Case::default();
     let models = roles::State::new()?;
     let stage_models = models::State::new();
+    let moves = (slice == "moves").then(moves::State::new);
     let mut songs = music::State::default();
     let heard = made_up::Heard::default();
     let _listening = tracing::subscriber::set_default(heard.clone());
@@ -82,6 +84,10 @@ async fn case(slice: &str, case: &Value) -> io::Result<Done> {
                 None => Value::Null,
             },
             "models" => models::call(&stage_models, name, args).await,
+            "moves" => {
+                let state = moves.as_ref().ok_or_else(|| io::Error::other("missing movement state"))?;
+                Box::pin(moves::call(state, name, args)).await
+            }
             "places" => places::call(&places, name, args).await,
             "web" => web::call(&state, name, args).await,
             "voice" => voice::call(&voice, name, args).await,
@@ -97,6 +103,9 @@ async fn case(slice: &str, case: &Value) -> io::Result<Done> {
         done.results.push(result);
         done.took.push((began.elapsed().as_secs_f64() * 100.0).round() / 100.0);
         stage_models.settle().await;
+        if let Some(moves) = &moves {
+            moves.settle().await;
+        }
         looks.settle().await;
         places.settle().await; // what goes on after the answer is part of what was done
         state.settle().await; // what goes on after the answer is part of what was done

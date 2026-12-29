@@ -7,7 +7,6 @@
  "agent_reach.run",
  "agent_reach.tabs",
  "asset_mount",
- "choreo",
  "common",
  "company_read",
  "coordinator",
@@ -28,12 +27,9 @@
  "private_read",
  "recall",
  "remote_phone",
- "sing_along",
  "solids",
- "song_styles",
  "songs",
  "surfaces",
- "taste",
  "tile_index",
  "type_direction"
 ]
