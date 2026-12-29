@@ -571,3 +571,8 @@ functions = ["unfit", "measured"]
 from = "a16678f3"
 file = "backend/stage/scorebook.py"
 functions = ["_settled", "_sources", "_actors", "_pieces", "_seen", "_bridged", "_fingers", "_bends", "_shots", "compose", "_wave", "reference"]
+
+[align]
+from = "34bb99ba"
+file = "backend/stage/align.py"
+functions = ["spell", "tight", "certainty", "phrase", "rise", "finish", "Ear.singing", "Ear.glide"]
