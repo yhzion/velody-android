@@ -1,0 +1,237 @@
+[[incident]]
+id = "faults-queue-33"
+fixed = "Q3"
+cause = "The recovery read omitted the version fence and deadlines that the scheduler needs to resume timed jobs."
+kind = "lost-state"
+[incident.rust]
+guards = ["cargo:velody-queue::store::reads::guard_recovery::reopened_timed_jobs_keep_their_fences_and_deadlines"]
+marker = "recovered timers carry their versions and deadlines"
+[[incident.rust.replant]]
+file = "backend/queue/src/store/reads.rs"
+old = '''pub struct Timed {
+    pub id: String,
+    pub version: i64,'''
+new = '''pub struct Timed {
+    pub id: String,
+    #[serde(default)]
+    pub version: i64,'''
+[[incident.rust.replant]]
+file = "backend/queue/src/store/reads.rs"
+old = '''    let sql = "SELECT id, version, state, age_deadline, approval_deadline, uncertain_deadline,
+        retry_at FROM jobs'''
+new = '''    let sql = "SELECT id, state, retry_at FROM jobs'''
+
+[[incident]]
+id = "faults-queue-37"
+fixed = "Q3"
+cause = "The job detail projections omitted the job's last code and each attempt's exit code."
+kind = "silent"
+[incident.rust]
+guards = ["cargo:velody-queue::store::reads::guard_recovery::job_detail_keeps_job_and_attempt_codes_after_reopen"]
+marker = "recovered job detail carries job and attempt codes"
+[[incident.rust.replant]]
+file = "backend/queue/src/store/reads.rs"
+old = '''        request, result, result_state, last_code, never_ran, admitted_at, ended_at, told_at,
+        retry_of, replaced_by, version FROM jobs WHERE id = ?1'''
+new = '''        request, result, result_state, never_ran, admitted_at, ended_at, told_at,
+        retry_of, replaced_by, version FROM jobs WHERE id = ?1'''
+[[incident.rust.replant]]
+file = "backend/queue/src/store/reads.rs"
+old = '''        "SELECT n, kind, effect_n, outcome, exit_result, exit_code, exit_status, result,
+         receipt FROM attempts WHERE job = ?1 ORDER BY n",'''
+new = '''        "SELECT n, kind, effect_n, outcome, exit_result, exit_status, result,
+         receipt FROM attempts WHERE job = ?1 ORDER BY n",'''
+
+[[incident]]
+id = "faults-queue-46"
+fixed = "Q4"
+cause = "store-drive --run left the process with exit(0) as soon as SIGTERM closed the database gate, so its runtime and the launcher client that kill_on_drop ends were never dropped."
+kind = "lost-state"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_upkeep::sigterm_ends_store_drive_and_its_launcher_client"]
+marker = "SIGTERM ends the outstanding launcher client"
+[incident.rust.replant]
+file = "backend/queue/src/bin/store-drive.rs"
+old = '''        runtime.shutdown_timeout(left.min(Duration::from_millis(500)));
+        if signalled {
+            sys::exit(0);
+        }'''
+new = '''        if signalled {
+            sys::exit(0);
+        }
+        runtime.shutdown_timeout(left.min(Duration::from_millis(500)));'''
+
+[[incident]]
+id = "faults-queue-78"
+fixed = "Q5"
+cause = "Startup scanned the news table for data it did not need instead of reading only the required metadata and counts."
+kind = "slow"
+[incident.rust]
+unguarded = "Design 4.6 now requires the startup check to deserialize every stored news state and applied value before writing; the resulting full read is intentional and the retention indexes do not eliminate it. A no-scan or wall-clock guard would not distinguish the historical fault."
+
+[[incident]]
+id = "faults-queue-79"
+fixed = "Q10"
+cause = "Prune deleted all eligible rows under one writer lock instead of releasing it between transactions capped at 1000 expired news rows and 200 eligible jobs."
+kind = "stuck"
+[incident.rust]
+guards = ["cargo:velody-queue::keep::guard_upkeep::prune_bounds_each_writer_transaction"]
+marker = "prune commits at most 1000 expired news or 200 eligible jobs per writer batch"
+[[incident.rust.replant]]
+file = "backend/queue/src/keep.rs"
+old = '''                     (SELECT seq FROM news WHERE at <= ?1 LIMIT ?2) RETURNING seq",
+                )?;
+                let mut rows = stmt.query(rusqlite::params![&news_cutoff, NEWS_BATCH])?;'''
+new = '''                     (SELECT seq FROM news WHERE at <= ?1) RETURNING seq",
+                )?;
+                let mut rows = stmt.query([&news_cutoff])?;'''
+[[incident.rust.replant]]
+file = "backend/queue/src/keep.rs"
+old = '''                    ORDER BY j.id LIMIT ?2";
+                let mut stmt = tx.prepare(sql)?;
+                let rows =
+                    stmt.query_map(rusqlite::params![&job_cutoff, JOB_BATCH], |r| r.get(0))?;'''
+new = '''                    ORDER BY j.id";
+                let mut stmt = tx.prepare(sql)?;
+                let rows = stmt.query_map([&job_cutoff], |r| r.get(0))?;'''
+
+[[incident]]
+id = "faults-queue-81"
+fixed = "Q10"
+cause = "A merge deleted the attempt rows, so their folders were never swept."
+kind = "unbounded"
+[incident.rust]
+guards = ["cargo:velody-queue::keep::tests::sweep_removes_unnamed_live_attempts_and_orphan_folders"]
+marker = "an unnamed attempt at or below the high-water goes"
+[incident.rust.replant]
+file = "backend/queue/src/keep.rs"
+old = 'None => n <= job.current_attempt,'
+new = 'None => n == 0 && n <= job.current_attempt,'
+
+[[incident]]
+id = "faults-queue-82"
+fixed = "Q10"
+cause = "Retention let future-dated files take the slot needed by the newest usable backup after the clock moved back."
+kind = "lost-state"
+[incident.rust]
+guards = ["cargo:velody-queue::backup::tests::eight_future_stamps_cannot_evict_a_fresh_or_newly_due_copy"]
+marker = "retention keeps a usable daily copy despite future stamps"
+[incident.rust.replant]
+file = "backend/queue/src/backup.rs"
+old = '            let newest = group.iter().rposition(|copy| copy.stamp <= now);'
+new = '            let newest = group.iter().rposition(|copy| copy.stamp <= now.max(copy.stamp));'
+
+[[incident]]
+id = "faults-queue-84"
+fixed = "Q10"
+cause = "Store-drive checked for a daily backup before serving without a health gate and could publish a copy that SQLite could read but the queue could not."
+kind = "outside"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_upkeep::store_drive_never_publishes_a_copy_of_an_invalid_store"]
+marker = "store-drive does not publish a copy of a corrupt store"
+[[incident.rust.replant]]
+file = "backend/queue/src/bin/store-drive.rs"
+old = '    let guard = runtime.enter();'
+new = '''    if let Err(err) = velody_queue::backup::check(&storage.db_path, &storage.backups_dir, || true, |_| {}) {
+        velody_queue::sys::report(format_args!("pre-serve backup: {err}"));
+    }
+    let guard = runtime.enter();'''
+[[incident.rust.replant]]
+file = "backend/queue/src/backup.rs"
+old = '        crate::store::check(&check_conn, version)?;'
+new = '''        if prefix == MIGRATION {
+            crate::store::check(&check_conn, version)?;
+        }'''
+
+[[incident]]
+id = "faults-queue-86"
+fixed = "Q10"
+cause = "Without a shared directory lock, a migration backup could interfere with daily backup scratch files before publication."
+kind = "order"
+[incident.rust]
+guards = ["cargo:velody-queue::backup::tests::migration_cannot_discard_an_in_progress_daily_copy"]
+marker = "a migration cannot race daily scratch cleanup"
+[incident.rust.replant]
+file = "backend/queue/src/backup.rs"
+old = '''        dir.file().try_lock().map_err(|err| match err {
+            fs::TryLockError::WouldBlock => DbError::CopyRefused("another copy is in progress"),
+            fs::TryLockError::Error(e) => at(e),
+        })?;
+'''
+new = ''
+
+[[incident]]
+id = "faults-queue-87"
+fixed = "Q10"
+cause = "Backup directory checks and opening followed the runtime backups symlink, allowing publication in its target outside the queue home."
+kind = "outside"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_upkeep::a_runtime_backup_link_does_not_send_copies_outside_home"]
+marker = "a backup directory link is refused without writing to its target"
+[[incident.rust.replant]]
+file = "backend/queue/src/backup.rs"
+old = '    let named = fs::symlink_metadata(path).map_err(at)?;'
+new = '    let named = fs::metadata(path).map_err(at)?;'
+[[incident.rust.replant]]
+file = "backend/queue/src/backup.rs"
+old = '        let dir = Directory::open(path).map_err(|e| {'
+new = '        let dir = Directory::open(&fs::canonicalize(path).map_err(at)?).map_err(|e| {'
+
+[[incident]]
+id = "faults-queue-88"
+fixed = "Q10"
+cause = "Backup and aside name parsers cut UTF-8 strings at an unchecked byte boundary."
+kind = "stuck"
+[incident.rust]
+guards = ["clippy:string_slice"]
+[[incident.rust.replant]]
+file = "backend/queue/src/backup.rs"
+old = '    let stamp = parse_stamp(body.get(..15)?)?;'
+new = '    let stamp = parse_stamp(&body[..15])?;'
+[[incident.rust.replant]]
+file = "backend/queue/src/keep.rs"
+old = '    let stamp = backup::parse_stamp(rest.get(..15)?)?;'
+new = '    let stamp = backup::parse_stamp(&rest[..15])?;'
+
+[[incident]]
+id = "faults-queue-89"
+fixed = "Q10"
+cause = "Pruning still dropped the job row after an unsuccessful work-folder removal, and later sweeps never retried work folders without a job row."
+kind = "unbounded"
+[incident.rust]
+guards = ["cargo:velody-queue::keep::tests::sweep_removes_unnamed_live_attempts_and_orphan_folders"]
+marker = "an orphan job folder goes"
+[incident.rust.replant]
+file = "backend/queue/src/keep.rs"
+old = 'job.map_or_else(|| job_name(name), |j| is_terminal(&j.state))'
+new = 'job.is_some_and(|j| is_terminal(&j.state))'
+
+[[incident]]
+id = "faults-queue-90"
+fixed = "Q10"
+cause = "The loss update used a stale cleanup selection without rechecking whether the user had since been told."
+kind = "order"
+[incident.rust]
+guards = ["cargo:velody-queue::keep::guard_upkeep::strict_loss_rechecks_whether_each_result_was_told"]
+marker = "a strict result told after selection cannot be marked lost"
+[incident.rust.replant]
+file = "backend/queue/src/keep.rs"
+old = '''                 WHERE id = ?1 AND result_state = 'strict' AND told_at IS NULL",'''
+new = '''                 WHERE id = ?1 AND result_state = 'strict'",'''
+
+[[incident]]
+id = "faults-queue-91"
+fixed = "Q10"
+cause = "Upkeep ignored the restore-pending flag and could maintain the restored database before the first reconciliation snapshot."
+kind = "silent"
+[incident.rust]
+guards = ["cargo:velody-queue::keep::tests::upkeep_is_paused_while_restore_reconciliation_stands"]
+marker = "upkeep leaves expired news alone during restore reconciliation"
+[incident.rust.replant]
+file = "backend/queue/src/keep.rs"
+old = '''        if paused(&run) {
+            crate::sys::sleep(Duration::from_millis(200));
+            continue;
+        }
+'''
+new = ''

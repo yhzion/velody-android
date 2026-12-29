@@ -1,0 +1,121 @@
+[[incident]]
+id = "faults-rest-22"
+fixed = "W3"
+cause = "The HTTP client put every Location without a scheme behind the folder of the URL it had asked instead of resolving it as a reference, so one that is only a query (or names another host) led to the wrong address."
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:velody-bridge::health::guard_health::redirect_targets_are_resolved_as_urllib_resolves_them"]
+marker = "a redirect is resolved as urljoin resolves it, and a loop ends in false"
+[incident.rust.replant]
+file = "backend/native/velody-out/src/net/wire.rs"
+old = 'req.url.join(&plain_bytes(&location))'
+new = '''match req.url.path().rsplit_once('/') {
+            _ if location.contains("://") => Url::parse(&location),
+            Some((folder, _)) if !location.starts_with('/') => Url::parse(&format!("{}{folder}/{location}", &req.url[..url::Position::BeforePath])),
+            _ => Url::parse(&format!("{}{location}", &req.url[..url::Position::BeforePath])),
+        }'''
+
+[[incident]]
+id = "faults-rest-23"
+fixed = "W3"
+cause = "One deadline covered the complete redirect chain instead of applying independently to each read."
+kind = "slow"
+[incident.rust]
+guards = ["cargo:velody-bridge::health::guard_health::each_read_gets_its_own_two_seconds"]
+marker = "each read of a probe has its own two seconds, so three 0.8 s hops are up"
+[incident.rust.replant]
+file = "backend/native/velody-bridge/src/health.rs"
+old = '    http(HttpReq { read_mode: ReadMode::Head, ..req }).await.is_ok()'
+new = '''    timeout(Duration::from_secs_f64(PROBE_SECONDS), http(HttpReq { read_mode: ReadMode::Head, ..req }))
+        .await
+        .is_ok_and(|result| result.is_ok())'''
+
+[[incident]]
+id = "faults-rest-24"
+fixed = "W3"
+cause = "The rex probe discarded both pipes without decoding their contents, so successful exit masked undecodable output."
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:velody-bridge::health::guard_health::rex_output_that_is_not_utf8_is_a_failed_probe"]
+marker = "rex output that is not text is a failed probe"
+[incident.rust.replant]
+file = "backend/native/velody-bridge/src/health.rs"
+old = '''        match std::str::from_utf8(&pending) {
+            Ok(_) => pending.clear(),
+            // A character cut by the read boundary waits for the rest.
+            Err(error) if error.error_len().is_none() => drop(pending.drain(..error.valid_up_to())),
+            Err(error) => return Err(io::Error::other(error)),
+        }'''
+new = '        pending.clear();'
+
+[[incident]]
+id = "faults-rest-25"
+fixed = "W3"
+cause = "The PATH lookup required a regular file with any execute bit instead of using real-ID execute access and excluding only directories."
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:velody-bridge::health::guard_health::which_follows_the_path_as_shutil_does"]
+marker = "the first PATH entry the user may execute and that is not a directory is chosen, as shutil.which chooses it"
+[incident.rust.replant]
+file = "backend/native/velody-bridge/src/health.rs"
+old = '        .find(|at| access(at, AccessFlags::F_OK | AccessFlags::X_OK).is_ok() && !at.is_dir())'
+new = '''        .find(|at| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(at).is_ok_and(|kind| kind.is_file() && kind.permissions().mode() & 0o111 != 0)
+        })'''
+
+[[incident]]
+id = "faults-rest-27"
+fixed = "W3"
+cause = "The model choice was parsed into serde_json numbers and emitted with serde_json's number spelling instead of Python's JSON semantics."
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:velody-logic::py::json::guard_json::models_json_is_read_and_written_as_python_does"]
+marker = "models.json is read and written as Python's json does"
+[incident.rust.replant]
+file = "backend/native/velody-logic/src/py/json.rs"
+old = '''    match number {
+        JsonNumber::Integer(value) => out.push_str(value),
+        JsonNumber::Float(value) if value.is_nan() => out.push_str("NaN"),
+        JsonNumber::Float(value) if value.is_infinite() => {
+            out.push_str(if value.is_sign_negative() { "-Infinity" } else { "Infinity" });
+        }
+        JsonNumber::Float(value) => out.push_str(&num::float_str(*value)),
+    }'''
+new = '''    match number {
+        JsonNumber::Integer(value) => {
+            let value = serde_json::from_str::<serde_json::Value>(value).unwrap_or(serde_json::Value::Null);
+            out.push_str(&value.to_string());
+        }
+        JsonNumber::Float(value) => out.push_str(&serde_json::to_string(value).unwrap_or_default()),
+    }'''
+
+[[incident]]
+id = "faults-rest-30"
+fixed = "W3"
+cause = "The home lookup treated a present empty HOME as unset and substituted the password-entry home."
+kind = "outside"
+[incident.rust]
+guards = ["cargo:velody-bridge::health::guard_health::an_empty_home_is_the_root_folder"]
+marker = "HOME is taken as it stands, so an empty HOME is the root folder"
+[incident.rust.replant]
+file = "backend/native/velody-bridge/src/health.rs"
+old = '''    match home {
+        Some(home) if home.is_empty() => PathBuf::from("/"),
+        Some(home) => PathBuf::from(home),
+        None => std::env::home_dir().unwrap_or_default(),
+    }'''
+new = '    std::env::home_dir().unwrap_or_default()'
+
+[[incident]]
+id = "faults-rest-31"
+fixed = "W3"
+cause = "The probe connected to the target directly without selecting a route from the proxy environment."
+kind = "outside"
+[incident.rust]
+guards = ["cargo:velody-bridge::health::guard_health::http_proxy_and_no_proxy_decide_the_route"]
+marker = "the probes go through HTTP_PROXY unless no_proxy or the CGI rule sends them direct"
+[incident.rust.replant]
+file = "backend/native/velody-bridge/src/health.rs"
+old = 'use_proxy: true,'
+new = 'use_proxy: false,'

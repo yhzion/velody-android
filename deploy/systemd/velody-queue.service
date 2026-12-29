@@ -1,0 +1,26 @@
+[Unit]
+Description=Velody job queue (127.0.0.1:8123)
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment=PATH=%h/.local/bin:%h/bin:%h/.deno/bin:/usr/local/bin:/usr/bin:/bin
+Environment=VELODY_QUEUE_LAUNCHER=%h/yhzion/velody-android/tools/native/run.sh
+ExecStart=%h/yhzion/velody-android/tools/native/run.sh velody-queue
+Restart=on-failure
+RestartSec=2
+RestartSteps=5
+RestartMaxDelaySec=60
+RestartPreventExitStatus=2 3 4 5
+TimeoutStopSec=15
+UMask=0077
+LimitCORE=0
+CPUWeight=50
+TasksMax=256
+MemoryHigh=384M
+MemoryMax=512M
+MemorySwapMax=0
+
+[Install]
+WantedBy=default.target

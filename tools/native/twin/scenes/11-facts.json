@@ -1,0 +1,26 @@
+{"about": "a question that needs facts: the waiting word, then the answer; a look-up slower than its limit",
+ "outside": [
+  {"service": "mind", "has": "The facts you asked for", "objects": [{"template": "research"}, {"say": "서울 남산은 높이가 이백칠십 미터예요."}], "times": 1},
+  {"service": "mind", "has": "His words now: 남산 높이가 어떻게 돼", "objects": [{"template": "research", "facts": [{"tool": "look_up", "args": {"question": "남산의 높이"}}], "wait": "남산을 찾아볼게요."}]},
+  {"service": "mind", "has": "The facts you asked for", "objects": [{"template": "research"}, {"say": "지금은 찾지 못했어요."}]},
+  {"service": "mind", "has": "His words now: 한라산 높이가 어떻게 돼", "objects": [{"template": "research", "facts": [{"tool": "look_up", "args": {"question": "한라산의 높이"}}], "wait": "한라산을 찾아볼게요."}]}
+ ],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": true}},
+  {"send": {"type": "set_mode", "mode": "continuous", "reason": "orb"}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": ["남산 높이가 어떻게 돼", 8]},
+  {"wait": {"stage": {"type": "show", "look_up": true}}, "save": {"moment": "id"}},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "남산을 찾아볼게요. "}}},
+  {"send": {"type": "facts", "id": "${moment}", "data": {"남산": "높이 270.85 m"}, "empty": false}, "on": "stage"},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "서울 남산은 높이가 이백칠십 미터예요. "}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": [75, "한라산 높이가 어떻게 돼", 8]},
+  {"wait": {"stage": {"type": "show", "look_up": true}}},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "한라산을 찾아볼게요. "}}},
+  {"wait": {"phone": {"type": "state", "state": "thinking"}}},
+  {"clock": 26},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "지금은 찾지 못했어요. "}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}}
+ ]}

@@ -1,0 +1,71 @@
+{
+ "cover": {
+  "kind": 1,
+  "at": 0,
+  "body": "03f406405644313a302c302c353030302c3230322c3332303b000000016764002a0000000168ee3c80"
+ },
+ "opened": {
+  "kind": 1,
+  "at": 20,
+  "body": "05a006405644313a302c312c393030302c3235302c3230303b000000016764002a0000000168ee3c80"
+ },
+ "turned": {
+  "kind": 1,
+  "at": 30,
+  "body": "064005a05644313a312c312c3235302c313030302c3230303b000000016764002a0000000168ee3c80"
+ },
+ "tune": {
+  "kind": 4,
+  "at": 0,
+  "body": "1190"
+ },
+ "whole": {
+  "kind": 2,
+  "at": 0,
+  "body": "0000000165888400"
+ },
+ "part": {
+  "kind": 3,
+  "at": 1,
+  "body": "00000001419a0210"
+ },
+ "sound": {
+  "kind": 5,
+  "at": 2,
+  "body": "210049900219002380"
+ },
+ "on": {
+  "type": "state",
+  "on": true
+ },
+ "off": {
+  "type": "state",
+  "on": false
+ },
+ "loud": {
+  "type": "quiet",
+  "on": false,
+  "at": 1
+ },
+ "quiet": {
+  "type": "quiet",
+  "on": true,
+  "at": 7
+ },
+ "quietover": {
+  "type": "quiet",
+  "on": false,
+  "at": 7
+ },
+ "wanted": {
+  "type": "wanted",
+  "on": true
+ },
+ "unwanted": {
+  "type": "wanted",
+  "on": false
+ },
+ "key": {
+  "type": "key"
+ }
+}

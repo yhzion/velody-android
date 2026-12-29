@@ -93,6 +93,8 @@
                       "dev_join",
                       "dev_list",
                       "dev_next",
+                      "job_ask",
+                      "job_answer",
                       "leave",
                       "off",
                       "open",
@@ -1228,8 +1230,8 @@
             "properties": {
               "do": {
                 "type": "string",
-                "enum": ["dev_list", "dev_work"],
-                "description": "Absent on ordinary jobs. App changes open decisions or a read-only work list."
+                "enum": ["dev_list", "dev_work", "job_ask", "job_answer"],
+                "description": "Absent on ordinary jobs. An asking queue job opens a decision; app changes open decisions or a read-only work list."
               },
               "id": {
                 "type": "string"

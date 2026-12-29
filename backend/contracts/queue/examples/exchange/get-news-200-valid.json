@@ -1,0 +1,19 @@
+{
+ "request": {
+  "method": "GET",
+  "path": "/v1/news",
+  "query": {
+   "after": "0"
+  },
+  "headers": {},
+  "body": {}
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "Content-Type": "text/event-stream",
+   "X-Velody-Proof": "abababababababababababababababababababababababababababababababab"
+  },
+  "body": "data: {\"seq\": 1, \"id\": \"q-00000000000000000000000000000001\", \"state\": \"queued\", \"at\": \"2026-12-27T09:00:00Z\", \"applied\": []}"
+ }
+}

@@ -1,0 +1,34 @@
+[package]
+name = "velody-world-door"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "What reaches outside, asked case by case by the judge in its sealed world. Never installed."
+publish = false
+
+[[bin]]
+name = "velody-world-door"
+path = "src/main.rs"
+
+[dependencies]
+rustix = { version = "=1.1.7", default-features = false, features = ["std", "process", "fs"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+sha1 = "=0.11.0"
+sha2 = "=0.11.3"
+tokio = { version = "=1.55.0", default-features = false, features = ["rt", "net", "time", "io-util", "process", "sync", "test-util"] }
+tokio-util = { version = "=0.7.20", features = ["rt"] }
+tracing = { version = "=0.1.45", default-features = false, features = ["std"] }
+velody-logic = { path = "../velody-logic", features = ["line"] }
+velody-pil = { path = "../velody-pil" }
+base64 = "=0.22.1"
+regex = "=1.13.2"
+velody-out = { path = "../velody-out" }
+velody-serve = { path = "../velody-serve" }
+velody-store = { path = "../velody-store" }
+
+[dev-dependencies]
+toml = { version = "=1.2.3", default-features = false, features = ["std", "parse", "serde"] }
+
+[lints]
+workspace = true

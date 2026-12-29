@@ -1,0 +1,21 @@
+{"about": "wanted by G12 (1): two questions of one utterance stand one after the other",
+ "outside": [
+  {"service": "mind", "has": "His words now: 점심이랑 저녁 정해 줘", "objects": [{"requests": 2, "template": "chat"}, {"say": "점심부터 골라요.", "question": {"text": "점심은 뭐로 할까요?", "buttons": [{"label": "국수", "answer": "국수"}, {"label": "밥", "answer": "밥"}]}}, {"template": "chat"}, {"say": "저녁도 골라요.", "question": {"text": "저녁은 뭐로 할까요?", "buttons": [{"label": "죽", "answer": "죽"}, {"label": "빵", "answer": "빵"}]}}]},
+  {"service": "mind", "has": "His words now: 국수", "objects": [{"template": "chat"}, {"say": "국수 좋지요."}]},
+  {"service": "mind", "has": "His words now: 죽", "objects": [{"template": "chat"}, {"say": "죽도 좋지요."}]}
+ ],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": true}},
+  {"send": {"type": "set_mode", "mode": "continuous", "reason": "orb"}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": ["점심이랑 저녁 정해 줘", 8]},
+  {"wait": {"phone": {"type": "question", "text": "점심은 뭐로 할까요?"}}, "save": {"lunch": "id"}},
+  {"clock": 2},
+  {"send": {"type": "answer", "id": "${lunch}", "answer": "국수"}},
+  {"wait": {"phone": {"type": "question", "text": "저녁은 뭐로 할까요?"}}, "save": {"dinner": "id"}},
+  {"clock": 2},
+  {"send": {"type": "answer", "id": "${dinner}", "answer": "죽"}},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "죽도 좋지요. "}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}}
+ ]}

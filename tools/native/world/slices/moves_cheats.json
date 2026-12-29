@@ -1,0 +1,26 @@
+[
+  {
+    "file": "backend/native/velody-stage/src/direction/choreo.rs",
+    "old": "chosen.contains_key(\"styles\") && chosen.contains_key(\"hook\")",
+    "new": "chosen.contains_key(\"styles\")",
+    "name": "a choreography without a hook is taken"
+  },
+  {
+    "file": "backend/native/velody-stage/src/direction/sing_along.rs",
+    "old": "Some(second) if second.sing == Some(false) || fits(&second)? => Some(second),",
+    "new": "Some(second) => Some(second),",
+    "name": "a second choice is taken although it has no room"
+  },
+  {
+    "file": "backend/native/velody-stage/src/direction/taste.rs",
+    "old": "let inside = if singing.is_some() {",
+    "new": "let inside = if false {",
+    "name": "a song that is being sung is heard from inside"
+  },
+  {
+    "file": "backend/native/velody-logic/src/song_styles.rs",
+    "old": "had.remove(0);",
+    "new": "had.pop();",
+    "name": "the newest song is forgotten first"
+  }
+]

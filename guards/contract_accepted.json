@@ -1,0 +1,9 @@
+{
+  "baseline": "v1.2.61",
+  "why": "Accepted by the owner on 2026-12-30 (#467): job_ask and job_answer are new values of `do` for the questions of the job queue. The page of v1.2.61 sends back whatever `do` a row has, and its gateway only logs a value it does not know. Only the new gateway makes such rows.",
+  "examples": {
+    "new:stage-control/examples/stage-to-gateway/support-valid-job-answer.json": "/do",
+    "new:stage-control/examples/stage-to-gateway/support-valid-job-ask.json": "/do",
+    "new:stage-page/examples/stage-to-page/queue-valid-job-ask.json": "/jobs/0/do"
+  }
+}

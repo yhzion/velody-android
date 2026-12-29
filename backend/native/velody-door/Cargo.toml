@@ -1,0 +1,25 @@
+[package]
+name = "velody-door"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "velody-door"
+path = "src/main.rs"
+
+[dependencies]
+velody-logic = { path = "../velody-logic", features = ["line"] }
+velody-pil = { path = "../velody-pil" }
+velody-store = { path = "../velody-store" }
+rustix = { version = "=1.1.7", features = ["fs"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+sha1 = "=0.11.0"
+
+[dev-dependencies]
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
+toml = { version = "=1.2.3", default-features = false, features = ["std", "parse", "serde"] }
+
+[lints]
+workspace = true

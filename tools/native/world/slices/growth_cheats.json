@@ -1,0 +1,14 @@
+[
+  {
+    "name": "inspect only the current day",
+    "file": "backend/native/velody-out/src/journal.rs",
+    "old": "\"--since\", since, \"-o\"",
+    "new": "\"--since\", \"today\", \"-o\""
+  },
+  {
+    "name": "lose empty lines or merge records across a carriage return",
+    "file": "backend/native/velody-out/src/journal.rs",
+    "old": "text::splitlines(&said)",
+    "new": "said.lines().filter(|row| !row.is_empty()).map(str::to_owned).collect()"
+  }
+]

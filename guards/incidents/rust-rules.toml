@@ -1,0 +1,227 @@
+[[incident]]
+id = "faults-queue-23"
+fixed = "Q3"
+cause = "The retry rule let a newer match replace a job even after it had effects."
+kind = "lost-state"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_rules::a_retry_yields_only_before_the_job_has_effects"]
+marker = "a newer match may replace only work without effects"
+[incident.rust.replant]
+file = "backend/queue/src/store/rules.rs"
+old = '''    if f.effects.is_empty()
+        && let Some(rival) = &others.rival
+        && rival.order_no > f.job.order_no'''
+new = '''    if let Some(rival) = &others.rival
+        && rival.order_no > f.job.order_no'''
+
+[[incident]]
+id = "faults-queue-24"
+fixed = "Q3"
+cause = "Settlement and the transitions back toward dispatch ignored a receiver's applied receipt, so an applied effect could be sent again."
+kind = "order"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_rules::an_applied_receipt_never_allows_another_send"]
+marker = "an applied receipt settles the effect before any retry"
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = '''    // Section 7: a receiver's receipt answers for the effect, whatever the event is called.
+    if let Some(n) = heard_applied(f) {
+        applied(f, n, now);
+        return Ok(());
+    }'''
+new = ''
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = '    let answered = a.receipt.is_some_and(|r| r.source == Source::Receiver);'
+new = ''
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = '''        // A receiver's receipt still unheard here says `not_applied`.
+        _ if answered => not_applied(f, effect_n, failed, now),'''
+new = ''
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = '''    let denies = matches!(
+        next,
+        N::CancelEnding | N::RetryDue | N::AgeDeadline | N::Start
+    );'''
+new = '    let denies = matches!(next, N::CancelEnding);'
+
+[[incident]]
+id = "faults-queue-25"
+fixed = "Q3"
+cause = "Settlement and late evidence wrote attempt results without checking whether the job was strict."
+kind = "leak"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_rules::only_ordinary_results_reach_attempt_history"]
+marker = "strict results must not persist even as late evidence"
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = '    a.result = report.result.filter(|_| !strict);'
+new = '    a.result = report.result;'
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = '    if a.result.is_none() && !strict {'
+new = '    if a.result.is_none() {'
+
+[[incident]]
+id = "faults-queue-26"
+fixed = "Q3"
+cause = "The unknown-effect outcome used the report's effect number without checking the current attempt's effect."
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_rules::only_the_attempts_effect_can_become_unknown"]
+marker = "a report about another effect cannot settle this attempt"
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = '''    if outcome == Outcome::Unknown && report.effect != effect_n {
+        let exists = f.effects.iter().any(|e| Some(e.n) == report.effect);
+        return Err(if exists { "bad_args" } else { "not_found" });
+    }'''
+new = ''
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = '        Outcome::Unknown => unknown(f, effect_n, now),'
+new = '        Outcome::Unknown => unknown(f, report.effect, now),'
+
+[[incident]]
+id = "faults-queue-27"
+fixed = "Q3"
+cause = "A successful effect exit without an ordinary work result was refused, and an unanswered effect could leave an uncertainty question without an unknown effect to answer for."
+kind = "stuck"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_rules::an_effect_exit_can_report_just_its_receipt"]
+marker = "an effect exit records its receipt or leaves an unknown effect to resolve"
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = '        Outcome::Success => effect_n.is_none() && report.result.is_none(),'
+new = '        Outcome::Success => report.result.is_none(),'
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = '            Some(_) => unknown(f, effect_n, now),'
+new = '            Some(_) => ask(f, now),'
+
+[[incident]]
+id = "faults-queue-30"
+fixed = "Q3"
+cause = "The rules accepted proposals from effect attempts and let jobs start on undefined GPU and CPU slots."
+kind = "consent"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_rules::only_work_on_a_defined_slot_can_make_a_proposal"]
+marker = "only a work attempt on a defined slot can introduce effects"
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = '        && (effect_n.is_some() || !f.effects.is_empty() || !valid_proposal(&proposed))'
+new = '        && !valid_proposal(&proposed)'
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = '        (false, Some(_)) => &[],'
+new = '        (false, Some(_)) => &["gpu2"],'
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = '        _ => &["cpu1", "cpu2"],'
+new = '        _ => &["cpu1", "cpu2", "cpu99"],'
+
+[[incident]]
+id = "faults-queue-31"
+fixed = "Q3"
+cause = "Settlement kept the queue-age deadline after counted attempts and lost the default last_code for attempt_lost."
+kind = "lost-state"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_rules::settlement_keeps_exit_evidence_and_retires_the_age_clock_on_counted_work"]
+marker = "settlement keeps exit evidence and the lost code, and clears age after counted work"
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = '''    if !never {
+        f.job.age_deadline = None;
+    }'''
+new = ''
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = '        Outcome::Lost => retryable(f, others, effect_n, code.unwrap_or("lost"), now),'
+new = '''        Outcome::Lost => {
+            retryable(f, others, effect_n, code.unwrap_or("lost"), now);
+            if code.is_none() {
+                f.job.last_code = None;
+            }
+        }'''
+
+[[incident]]
+id = "faults-queue-35"
+fixed = "Q3"
+cause = "Settlement used the current open attempt even when the numbered report was for an older attempt of the same effect."
+kind = "order"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_rules::late_evidence_is_fenced_to_its_attempt_and_effect"]
+marker = "late evidence belongs only to its numbered attempt and effect"
+[incident.rust.replant]
+file = "backend/queue/src/store/rules.rs"
+old = '    let open = |a: &Attempt| a.n == report.attempt && a.n == current && a.outcome.is_none();'
+new = '    let open = |a: &Attempt| a.n == current && a.outcome.is_none();'
+
+[[incident]]
+id = "faults-queue-36"
+fixed = "Q3"
+cause = "Starting a queued job did not compare its age deadline with the transaction clock."
+kind = "consent"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_rules::start_checks_the_age_deadline_before_taking_a_slot"]
+marker = "a job cannot dispatch at or after its queue-age deadline"
+[incident.rust.replant]
+file = "backend/queue/src/store/rules.rs"
+old = '''    if job
+        .age_deadline
+        .as_deref()
+        .is_some_and(|at| at <= now.text().as_str())
+    {
+        return Err("age_deadline");
+    }'''
+new = ''
+
+[[incident]]
+id = "faults-queue-38"
+fixed = "Q3"
+cause = "A receiver receipt filled effects.resolved as if the user had answered."
+kind = "meaning"
+[incident.rust]
+unguarded = "no guard distinguishes the historical behavior from the current product"
+unproven = "not repaired: a receipt still writes effects.resolved, and judge/store.py expects it"
+
+[[incident]]
+id = "faults-queue-39"
+fixed = "Q3"
+cause = "The store's order parser silently ignored unknown fields."
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_rules::an_order_does_not_ignore_unknown_fields"]
+marker = "unknown order fields must be refused"
+[incident.rust.replant]
+file = "backend/queue/src/store/rules.rs"
+old = '''#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Order {'''
+new = '''#[derive(Deserialize, Debug)]
+pub struct Order {'''
+
+[[incident]]
+id = "faults-queue-40"
+fixed = "Q3"
+cause = "Proposal validation accepted nonblank receiver names without checking whether the receiver was configured."
+kind = "silent"
+[incident.rust]
+guards = [
+    "cargo:velody-queue::store::rules::guard_proposals::a_proposal_has_numbered_effects_with_a_receiver_and_payload_hash",
+    "cargo:velody-queue::guard_rules::an_unconfigured_receiver_is_refused_before_recording_effects",
+]
+marker = "each proposed effect needs its number, a configured receiver and a hex payload hash"
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = 'RECEIVERS.contains(&e.receiver.as_str())'
+new = '!e.receiver.trim().is_empty()'
+[[incident.rust.replant]]
+file = "backend/queue/src/store/rules.rs"
+old = '''/// The receivers an effect may name (section 7): a proposal for any other is refused before he is asked.
+const RECEIVERS: [&str; 1] = ["file_task"];
+
+'''
+new = ''

@@ -1,0 +1,49 @@
+{
+ "request": {
+  "method": "GET",
+  "path": "/v1/jobs/q-00000000000000000000000000000001",
+  "query": {},
+  "headers": {},
+  "body": {}
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "Content-Type": "application/json",
+   "X-Velody-Proof": "abababababababababababababababababababababababababababababababab"
+  },
+  "body": {
+   "id": "q-00000000000000000000000000000001",
+   "seq": 1,
+   "order_no": 1,
+   "kind": "podcast",
+   "state": "queued",
+   "title": "Garden podcast",
+   "device": "demo-phone",
+   "strict": false,
+   "revision": 1,
+   "gpu": 0,
+   "request": {
+    "since": "2026-12-21",
+    "until": "2026-12-27",
+    "about": "gardening",
+    "label": "this week",
+    "asked": 1798340400
+   },
+   "attempts": [],
+   "effects": [],
+   "resolve_effect": null,
+   "result": null,
+   "result_text": null,
+   "result_state": "ordinary",
+   "last_code": null,
+   "never_ran": 0,
+   "admitted_at": "2026-12-27T09:00:00Z",
+   "ended_at": null,
+   "told_at": null,
+   "retry_of": null,
+   "replaced_by": null
+  }
+ },
+ "extra": 1
+}

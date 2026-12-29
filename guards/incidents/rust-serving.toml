@@ -1,0 +1,140 @@
+[[incident]]
+id = "faults-queue-01"
+fixed = "Q2"
+cause = "no permit gated accept, so every idle unauthenticated socket was held with its buffer until the file descriptors ran out"
+kind = "unbounded"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_serving::unauthenticated_sockets_never_exceed_the_connection_bound"]
+marker = "the service holds at most 100 sockets"
+[incident.rust.replant]
+file = "backend/queue/src/http/limits.rs"
+old = "pub(crate) const MAX_CONNECTIONS: usize = 100;"
+new = "pub(crate) const MAX_CONNECTIONS: usize = 100_000;"
+
+[[incident]]
+id = "faults-queue-02"
+fixed = "Q2"
+cause = "the first body was read before the signature was checked with no deadline of its own, so one slow unauthenticated body held the stop until the drain bound"
+kind = "stuck"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_serving::a_slow_unauthenticated_body_does_not_hold_the_stop"]
+marker = "the stop does not wait for a slow unauthenticated body"
+[incident.rust.replant]
+file = "backend/queue/src/http/limits.rs"
+old = '''    let until = first_deadline.unwrap_or_else(|| {
+        Instant::now()
+            .checked_add(BODY_WAIT)
+            .unwrap_or_else(Instant::now)
+    });'''
+new = '''    let until = if first_deadline.is_some() {
+        Instant::now()
+            .checked_add(Duration::from_secs(3600))
+            .unwrap_or_else(Instant::now)
+    } else {
+        Instant::now()
+            .checked_add(BODY_WAIT)
+            .unwrap_or_else(Instant::now)
+    };'''
+
+[[incident]]
+id = "faults-queue-13"
+fixed = "Q2"
+cause = "serve sets no limit on the number of headers, so hyper's default of 100 answers an empty 431 before the application can give its JSON refusal"
+kind = "silent"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_serving::many_short_headers_reach_the_service"]
+marker = "a head of many short headers gets the service's own answer"
+[incident.rust.replant]
+file = "backend/queue/src/server.rs"
+old = "                            .max_headers(2048)\n"
+new = ""
+
+[[incident]]
+id = "faults-queue-15"
+fixed = "Q2"
+cause = "no mask was set anywhere although the design promises 0077, so what a worker made under an inherited mask of 000 could be read by everybody"
+kind = "leak"
+[incident.rust]
+guards = ["cargo:velody-queue::launch::tests::every_unit_starts_with_the_private_mask"]
+marker = "a unit makes its files under the mask 0077"
+[incident.rust.replant]
+file = "backend/queue/src/launch.rs"
+old = '''        "UMask=0077".to_owned(),
+'''
+new = ''
+
+[[incident]]
+id = "faults-queue-19"
+fixed = "Q2"
+cause = "the log subscriber reported its own write failures through eprintln, so a stderr that took no byte (EPIPE or a full disk) panicked the service with exit 101 instead of dropping the line"
+kind = "stuck"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_serving::a_failed_log_write_does_not_end_the_service"]
+marker = "a failed log write does not end the service"
+[incident.rust.replant]
+file = "backend/queue/src/main.rs"
+old = ".log_internal_errors(false)"
+new = ".log_internal_errors(true)"
+
+[[incident]]
+id = "faults-queue-63"
+fixed = "Q5"
+cause = "a body frame that the HTTP library refuses by itself was answered with its bare status line instead of the service's JSON error"
+kind = "silent"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_serving::every_refusal_the_service_sends_is_its_json_error"]
+unproven = "hyper answers this framing itself, before any code of ours runs, with a bare 400: there is no line of ours to put back. Two different Content-Length headers still get that answer, against 9.2."
+
+[[incident]]
+id = "faults-queue-64"
+fixed = "Q5"
+cause = "open connections were drained for 10 s of their own, so with one open the stop outlasted the 10 s of 9.6 and the service was killed"
+kind = "slow"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_running::the_http_drain_uses_the_signal_deadline_not_a_fresh_budget"]
+marker = "an already spent budget must not start a fresh drain"
+[[incident.rust.replant]]
+file = "backend/queue/src/server.rs"
+old = 'DRAIN_BOUND: Duration = Duration::from_secs(9)'
+new = 'DRAIN_BOUND: Duration = Duration::from_secs(10)'
+[[incident.rust.replant]]
+file = "backend/queue/src/server.rs"
+old = 'deadline = Some((drain.min(Instant::from_std(stop_at)), stop_at));'
+new = 'deadline = Some((drain, stop_at));'
+
+[[incident]]
+id = "faults-queue-65"
+fixed = "Q5"
+cause = "an unauthenticated socket kept its permit for the 5 s of the header timeout, so a signed call behind a full set of them waited beyond the bound of 9.1"
+kind = "unbounded"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_serving::a_signed_call_is_answered_while_unauthenticated_sockets_fill_the_bound"]
+marker = "a signed call is answered within the bound while unauthenticated sockets fill the connection bound"
+[incident.rust.replant]
+file = "backend/queue/src/server.rs"
+old = 'PRE_AUTH_WAIT: Duration = Duration::from_millis(1500)'
+new = 'PRE_AUTH_WAIT: Duration = Duration::from_secs(5)'
+
+[[incident]]
+id = "faults-queue-70"
+fixed = "Q5"
+cause = "a second parser beside the HTTP library read a chunk size of 33,000 zeros differently, so the request was served 200 and the rest of the connection was read as the next one"
+kind = "order"
+[incident.rust]
+guards = ["cargo:velody-queue::shutdown::hyper_frames_each_request_on_a_signed_connection"]
+unproven = "The scan of our own that framed 33,000 zeros differently from hyper is deleted; hyper alone frames the bytes now."
+
+[[incident]]
+id = "faults-queue-71"
+fixed = "Q5"
+cause = "the head limit counted only the header lines, so a request line of 32 KiB passed while a smaller set of headers was refused"
+kind = "unbounded"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_requests::the_request_line_spends_the_head_budget"]
+marker = "the head budget includes the request line"
+[incident.rust.replant]
+file = "backend/queue/src/http/limits.rs"
+old = '''    let mut bytes = parts.method.as_str().len();
+    bytes = bytes.saturating_add(target.len());
+    bytes = bytes.saturating_add("  HTTP/1.1\r\n\r\n".len());'''
+new = "    let mut bytes = 0usize;"

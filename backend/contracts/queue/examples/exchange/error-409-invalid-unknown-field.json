@@ -1,0 +1,37 @@
+{
+ "request": {
+  "method": "POST",
+  "path": "/v1/jobs",
+  "query": {},
+  "headers": {
+   "Idempotency-Key": "k-made-up"
+  },
+  "body": {
+   "kind": "podcast",
+   "request": {
+    "since": "2026-12-21",
+    "until": "2026-12-27",
+    "about": "gardening",
+    "label": "this week",
+    "asked": 1798340400
+   },
+   "title": "Garden podcast",
+   "device": "demo-phone",
+   "gpu": 0,
+   "match_key": "podcast:demo-phone",
+   "replaces": []
+  }
+ },
+ "response": {
+  "status": 409,
+  "headers": {
+   "Content-Type": "application/json",
+   "X-Velody-Proof": "abababababababababababababababababababababababababababababababab"
+  },
+  "body": {
+   "error": "idempotency_conflict",
+   "message": "the key was used for another body"
+  }
+ },
+ "extra": 1
+}

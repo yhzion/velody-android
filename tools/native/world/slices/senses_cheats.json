@@ -1,0 +1,32 @@
+[
+  {
+    "name": "a wrong timeout: the place is listened to a second longer",
+    "file": "backend/native/velody-out/src/voice.rs",
+    "old": "const SOUND_S: f64 = 4.0;",
+    "new": "const SOUND_S: f64 = 5.0;"
+  },
+  {
+    "name": "a byte order mark is refused",
+    "file": "backend/native/velody-logic/src/senses.rs",
+    "old": "serde_json::from_slice(answer.strip_prefix(b\"\\xef\\xbb\\xbf\").unwrap_or(answer))",
+    "new": "serde_json::from_slice(answer)"
+  },
+  {
+    "name": "a share that is no number counts as none",
+    "file": "backend/native/velody-logic/src/senses.rs",
+    "old": "value::number(&share).map(|share| (name, share))",
+    "new": "value::number(&share).or(Some(0.0)).map(|share| (name, share))"
+  },
+  {
+    "name": "a body cut short lets the letters do",
+    "file": "backend/native/velody-out/src/voice.rs",
+    "old": "Self::Net(why) => !why.body_cut(),",
+    "new": "Self::Net(_) => true,"
+  },
+  {
+    "name": "padding in the middle ends the vectors",
+    "file": "backend/native/velody-logic/src/senses.rs",
+    "old": "} else if byte == b'=' {\n            pads = pads.saturating_add(1);",
+    "new": "} else if byte == b'=' {\n            pads = pads.saturating_add(1);\n            if pads > 1 { break; }"
+  }
+]

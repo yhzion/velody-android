@@ -1,0 +1,1 @@
+{"type":"card","device":"test-phone","card":{"id":"job-ask","kind":"repair","at":1234567890,"title":"A decision","text":"Apply the proposed change?","asked":true,"buttons":[{"label":"No","do":"job_answer","value":"no:q-00000000000000000000000000000001:1"}]}}

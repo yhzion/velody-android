@@ -1,0 +1,20 @@
+{
+ "request": {
+  "method": "GET",
+  "path": "/v1/nothing",
+  "query": {},
+  "headers": {},
+  "body": {}
+ },
+ "response": {
+  "status": 404,
+  "headers": {
+   "Content-Type": "application/json",
+   "X-Velody-Proof": "abababababababababababababababababababababababababababababababab"
+  },
+  "body": {
+   "error": "not_found",
+   "message": "no such job or operation"
+  }
+ }
+}

@@ -23,18 +23,44 @@ type Row = [f64; MOST];
 /// The columns that the page sees, in this order; `column` gives the address of each.
 #[repr(C)]
 struct World {
-    x: Row, y: Row, a: Row, vx: Row, vy: Row, w: Row, im: Row, ii: Row,
-    reach: Row, bounce: Row, grip: Row, drag: Row, gx: Row, gy: Row, wx: Row, wy: Row,
-    px: Row, py: Row, pull: Row, level: Row, still: Row, used: Row, tie: Row, tie_length: Row,
+    x: Row,
+    y: Row,
+    a: Row,
+    vx: Row,
+    vy: Row,
+    w: Row,
+    im: Row,
+    ii: Row,
+    reach: Row,
+    bounce: Row,
+    grip: Row,
+    drag: Row,
+    gx: Row,
+    gy: Row,
+    wx: Row,
+    wy: Row,
+    px: Row,
+    py: Row,
+    pull: Row,
+    level: Row,
+    still: Row,
+    used: Row,
+    tie: Row,
+    tie_length: Row,
     hulls: Row,
-    edges: [f64; 4], // floor, top, left, right; NaN where there is none
+    edges: [f64; 4],          // floor, top, left, right; NaN where there is none
     boxes: [[f64; BOXES]; 6], // x y w h vx vy
     balls: [[f64; BALLS]; 5], // x y r vx vy
     shape: [f64; HULLS * CORNERS * 2], // the page writes the hulls of a new body here
     corners: [f64; HULLS],
     // and what is only for this module
     n: [usize; MOST * HULLS],
-    lx: [f64; ALL], ly: [f64; ALL], qx: [f64; ALL], qy: [f64; ALL], nx: [f64; ALL], ny: [f64; ALL],
+    lx: [f64; ALL],
+    ly: [f64; ALL],
+    qx: [f64; ALL],
+    qy: [f64; ALL],
+    nx: [f64; ALL],
+    ny: [f64; ALL],
     touches: [Touch; CONTACTS],
     touching: usize,
     nboxes: usize,
@@ -44,17 +70,46 @@ struct World {
 
 #[derive(Clone, Copy)]
 struct Touch {
-    a: usize, b: usize, // b is NOBODY for what does not give way
-    x: f64, y: f64, nx: f64, ny: f64, depth: f64, vx: f64, vy: f64,
-    jn: f64, jt: f64, mn: f64, mt: f64, bias: f64, mu: f64,
+    a: usize,
+    b: usize, // b is NOBODY for what does not give way
+    x: f64,
+    y: f64,
+    nx: f64,
+    ny: f64,
+    depth: f64,
+    vx: f64,
+    vy: f64,
+    jn: f64,
+    jt: f64,
+    mn: f64,
+    mt: f64,
+    bias: f64,
+    mu: f64,
 }
 const NOBODY: usize = usize::MAX;
-const NONE: Touch = Touch { a: 0, b: NOBODY, x: 0., y: 0., nx: 0., ny: 0., depth: 0., vx: 0., vy: 0., jn: 0., jt: 0., mn: 0., mt: 0., bias: 0., mu: 0. };
+const NONE: Touch = Touch {
+    a: 0,
+    b: NOBODY,
+    x: 0.,
+    y: 0.,
+    nx: 0.,
+    ny: 0.,
+    depth: 0.,
+    vx: 0.,
+    vy: 0.,
+    jn: 0.,
+    jt: 0.,
+    mn: 0.,
+    mt: 0.,
+    bias: 0.,
+    mu: 0.,
+};
 
 struct Only(UnsafeCell<World>);
-// A page has one thread for this module.
+// SAFETY: a page has one thread for this module; no exported function runs beside another.
 unsafe impl Sync for Only {}
 // Every column is a number, and a world of zeros is an empty one; `clear` sets what is not zero.
+// SAFETY: numbers only, and all of them zero is the empty state.
 static WORLD: Only = Only(UnsafeCell::new(unsafe { core::mem::zeroed() }));
 
 fn world() -> &'static mut World {
@@ -88,13 +143,20 @@ pub extern "C" fn clear() {
 #[unsafe(no_mangle)]
 pub extern "C" fn add(count: usize, x: f64, y: f64, a: f64, density: f64) -> i32 {
     let w = world();
-    let Some(i) = w.used.iter().position(|&u| u == 0.) else { return -1 };
+    let Some(i) = w.used.iter().position(|&u| u == 0.) else {
+        return -1;
+    };
     let (mut mass, mut inertia, mut reach) = (0., 0., 1f64);
     let count = count.min(HULLS);
     for h in 0..count {
         let s = &w.shape[h * CORNERS * 2..][..CORNERS * 2];
         let n = (w.corners[h] as usize).min(CORNERS);
-        let turned: f64 = (0..n).map(|k| { let q = (k + 1) % n; s[k * 2] * s[q * 2 + 1] - s[q * 2] * s[k * 2 + 1] }).sum();
+        let turned: f64 = (0..n)
+            .map(|k| {
+                let q = (k + 1) % n;
+                s[k * 2] * s[q * 2 + 1] - s[q * 2] * s[k * 2 + 1]
+            })
+            .sum();
         let at = (i * HULLS + h) * CORNERS;
         w.n[i * HULLS + h] = n;
         for k in 0..n {
@@ -112,7 +174,9 @@ pub extern "C" fn add(count: usize, x: f64, y: f64, a: f64, density: f64) -> i32
     (w.vx[i], w.vy[i], w.w[i], w.still[i]) = (0., 0., 0., 0.);
     (w.im[i], w.ii[i], w.reach[i]) = (1. / mass.max(1.), 1. / inertia.max(1.), reach);
     (w.bounce[i], w.grip[i], w.drag[i]) = (0.2, 0.5, 0.1);
-    (w.gx[i], w.gy[i], w.wx[i], w.wy[i], w.pull[i], w.level[i], w.tie[i]) = (0., 2400., 0., 0., 0., f64::INFINITY, -1.);
+    (
+        w.gx[i], w.gy[i], w.wx[i], w.wy[i], w.pull[i], w.level[i], w.tie[i],
+    ) = (0., 2400., 0., 0., 0., f64::INFINITY, -1.);
     w.place(i);
     i as i32
 }
@@ -168,10 +232,35 @@ impl World {
     }
 
     /// The normal points from a to b.
-    #[allow(clippy::too_many_arguments)]
-    fn touch(&mut self, a: usize, b: usize, x: f64, y: f64, nx: f64, ny: f64, depth: f64, vx: f64, vy: f64) {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "numbers of one touch, called in the innermost loop"
+    )]
+    fn touch(
+        &mut self,
+        a: usize,
+        b: usize,
+        x: f64,
+        y: f64,
+        nx: f64,
+        ny: f64,
+        depth: f64,
+        vx: f64,
+        vy: f64,
+    ) {
         if self.touching < CONTACTS {
-            self.touches[self.touching] = Touch { a, b, x, y, nx, ny, depth, vx, vy, ..NONE };
+            self.touches[self.touching] = Touch {
+                a,
+                b,
+                x,
+                y,
+                nx,
+                ny,
+                depth,
+                vx,
+                vy,
+                ..NONE
+            };
             self.touching += 1;
         }
     }
@@ -207,12 +296,23 @@ impl World {
         if db > 0. {
             return;
         }
-        let ((a, na, b, nb, e), first, second) = if db > da + 0.4 { ((b, nb, a, na, eb), j, i) } else { ((a, na, b, nb, ea), i, j) };
+        let ((a, na, b, nb, e), first, second) = if db > da + 0.4 {
+            ((b, nb, a, na, eb), j, i)
+        } else {
+            ((a, na, b, nb, ea), i, j)
+        };
         let (rx, ry) = (self.nx[e], self.ny[e]);
-        let far = (b..b + nb).min_by(|&p, &q| (self.nx[p] * rx + self.ny[p] * ry).total_cmp(&(self.nx[q] * rx + self.ny[q] * ry))).unwrap_or(b); // the edge that faces it
+        let far = (b..b + nb)
+            .min_by(|&p, &q| {
+                (self.nx[p] * rx + self.ny[p] * ry).total_cmp(&(self.nx[q] * rx + self.ny[q] * ry))
+            })
+            .unwrap_or(b); // the edge that faces it
         let (e2, far2) = (a + (e - a + 1) % na, b + (far - b + 1) % nb);
         let (tx, ty) = (-ry, rx);
-        let (lo, hi) = (self.qx[e] * tx + self.qy[e] * ty, self.qx[e2] * tx + self.qy[e2] * ty);
+        let (lo, hi) = (
+            self.qx[e] * tx + self.qy[e] * ty,
+            self.qx[e2] * tx + self.qy[e2] * ty,
+        );
         let (from, to) = (lo.min(hi), lo.max(hi));
         let (mut p, mut q) = ((self.qx[far], self.qy[far]), (self.qx[far2], self.qy[far2]));
         let (mut t1, mut t2) = (p.0 * tx + p.1 * ty, q.0 * tx + q.1 * ty);
@@ -249,7 +349,8 @@ impl World {
                 let n = self.n[i * HULLS + h];
                 self.wall(i, at, n, edges[0], 1., 0., -1.);
                 self.wall(i, at, n, edges[1], -1., 0., 1.);
-                if self.wx[i] == 0. { // the wind blows things out of the picture
+                if self.wx[i] == 0. {
+                    // the wind blows things out of the picture
                     self.wall(i, at, n, edges[2], -1., 1., 0.);
                     self.wall(i, at, n, edges[3], 1., -1., 0.);
                 }
@@ -278,13 +379,18 @@ impl World {
     }
 
     /// An edge of the world; `side` is 1 when what is beyond it is larger.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "numbers of one touch, called in the innermost loop"
+    )]
     fn wall(&mut self, i: usize, at: usize, n: usize, limit: f64, side: f64, ix: f64, iy: f64) {
         if limit.is_nan() {
             return;
         }
         let upright = iy == 0.;
-        if ((if upright { self.x[i] } else { self.y[i] }) + side * self.reach[i] - limit) * side < 0. {
+        if ((if upright { self.x[i] } else { self.y[i] }) + side * self.reach[i] - limit) * side
+            < 0.
+        {
             return;
         }
         for k in at..at + n {
@@ -298,17 +404,29 @@ impl World {
     /// A box that stands or moves by itself: a word that is being read.
     fn block(&mut self, i: usize, at: usize, n: usize, k: usize) {
         let [x, y, w, h, vx, vy] = core::array::from_fn(|c| self.boxes[c][k]);
-        if (self.x[i] - x).abs() > w / 2. + self.reach[i] || (self.y[i] - y).abs() > h / 2. + self.reach[i] {
+        if (self.x[i] - x).abs() > w / 2. + self.reach[i]
+            || (self.y[i] - y).abs() > h / 2. + self.reach[i]
+        {
             return;
         }
-        let (mut x0, mut x1, mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+        let (mut x0, mut x1, mut y0, mut y1) = (
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        );
         for q in at..at + n {
             x0 = x0.min(self.qx[q]);
             x1 = x1.max(self.qx[q]);
             y0 = y0.min(self.qy[q]);
             y1 = y1.max(self.qy[q]);
         }
-        let sides = [x0 - (x + w / 2.), x - w / 2. - x1, y0 - (y + h / 2.), y - h / 2. - y1]; // it is right, left, below, above
+        let sides = [
+            x0 - (x + w / 2.),
+            x - w / 2. - x1,
+            y0 - (y + h / 2.),
+            y - h / 2. - y1,
+        ]; // it is right, left, below, above
         let mut side = 0;
         for q in 0..4 {
             if sides[q] > 0. {
@@ -318,7 +436,12 @@ impl World {
                 side = q;
             }
         }
-        if (at..at + n).any(|q| (x - self.qx[q]) * self.nx[q] + (y - self.qy[q]) * self.ny[q] - self.nx[q].abs() * w / 2. - self.ny[q].abs() * h / 2. > 0.) {
+        if (at..at + n).any(|q| {
+            (x - self.qx[q]) * self.nx[q] + (y - self.qy[q]) * self.ny[q]
+                - self.nx[q].abs() * w / 2.
+                - self.ny[q].abs() * h / 2.
+                > 0.
+        }) {
             return;
         }
         let (mx, my) = [(-1., 0.), (1., 0.), (0., -1.), (0., 1.)][side];
@@ -354,11 +477,13 @@ impl World {
         }
         let f = at + (e - at + 1) % n;
         let (ex, ey) = (self.qx[f] - self.qx[e], self.qy[f] - self.qy[e]);
-        let t = (((x - self.qx[e]) * ex + (y - self.qy[e]) * ey) / (ex * ex + ey * ey).max(1e-9)).clamp(0., 1.);
+        let t = (((x - self.qx[e]) * ex + (y - self.qy[e]) * ey) / (ex * ex + ey * ey).max(1e-9))
+            .clamp(0., 1.);
         let (cx, cy) = (self.qx[e] + ex * t, self.qy[e] + ey * t);
         let (mx, my) = (x - cx, y - cy);
         let l = mx.hypot(my).max(1e-9);
-        if best <= 0. { // she stands in the middle of it
+        if best <= 0. {
+            // she stands in the middle of it
             self.touch(i, NOBODY, cx, cy, self.nx[e], self.ny[e], r - best, vx, vy);
         } else if l <= r {
             self.touch(i, NOBODY, cx, cy, mx / l, my / l, r - l, vx, vy);
@@ -443,7 +568,10 @@ impl World {
             let p = t.a;
             let (rax, ray) = (t.x - self.x[p], t.y - self.y[p]);
             let (can, cat) = (rax * t.ny - ray * t.nx, rax * t.nx + ray * t.ny);
-            let (mut kn, mut kt) = (self.im[p] + self.ii[p] * can * can, self.im[p] + self.ii[p] * cat * cat);
+            let (mut kn, mut kt) = (
+                self.im[p] + self.ii[p] * can * can,
+                self.im[p] + self.ii[p] * cat * cat,
+            );
             let (mut ox, mut oy, mut e, mut mu) = (t.vx, t.vy, self.bounce[p], self.grip[p]);
             if t.b != NOBODY {
                 let q = t.b;
@@ -456,8 +584,10 @@ impl World {
                 mu = (mu * self.grip[q]).sqrt();
             }
             (t.mn, t.mt, t.mu) = (1. / kn, 1. / kt, mu);
-            let near = (ox - self.vx[p] + self.w[p] * ray) * t.nx + (oy - self.vy[p] - self.w[p] * rax) * t.ny; // below zero they come closer
-            t.bias = ((t.depth - SLOP).max(0.) * 0.22 / TICK).min(900.) + if near < -90. { -near * e } else { 0. };
+            let near = (ox - self.vx[p] + self.w[p] * ray) * t.nx
+                + (oy - self.vy[p] - self.w[p] * rax) * t.ny; // below zero they come closer
+            t.bias = ((t.depth - SLOP).max(0.) * 0.22 / TICK).min(900.)
+                + if near < -90. { -near * e } else { 0. };
             self.touches[k] = t;
         }
     }
@@ -479,10 +609,14 @@ impl World {
         }
         let n = i as f64;
         let (wx, wy) = (self.wx[i], self.wy[i]);
-        if wx != 0. || wy != 0. { // gusts that differ from place to place
-            let g = 0.55 + 0.45 * (time * 1.7 + x * 0.004).sin() + 0.35 * (time * 3.1 + y * 0.011 + n).sin();
+        if wx != 0. || wy != 0. {
+            // gusts that differ from place to place
+            let g = 0.55
+                + 0.45 * (time * 1.7 + x * 0.004).sin()
+                + 0.35 * (time * 3.1 + y * 0.011 + n).sin();
             ax += (wx * g - self.vx[i]) * 1.6;
-            ay += (wy * g - self.vy[i]) * 1.2 + (time * 2.3 + n * 1.9 + x * 0.006).sin() * wx.abs() * 0.5;
+            ay += (wy * g - self.vy[i]) * 1.2
+                + (time * 2.3 + n * 1.9 + x * 0.006).sin() * wx.abs() * 0.5;
             self.w[i] += (time * 2.9 + n * 2.4).sin() * wx.abs() * 0.012 * dt;
         }
         let k = (-d * dt).exp();
@@ -505,7 +639,10 @@ impl World {
             (rbx, rby) = (t.x - self.x[q], t.y - self.y[q]);
             (ox, oy) = (self.vx[q] - self.w[q] * rby, self.vy[q] + self.w[q] * rbx);
         }
-        let (dx, dy) = (ox - self.vx[p] + self.w[p] * ray, oy - self.vy[p] - self.w[p] * rax);
+        let (dx, dy) = (
+            ox - self.vx[p] + self.w[p] * ray,
+            oy - self.vy[p] - self.w[p] * rax,
+        );
         let was = t.jn;
         t.jn = (was + (t.bias - (dx * t.nx + dy * t.ny)) * t.mn).max(0.);
         let jn = t.jn - was;

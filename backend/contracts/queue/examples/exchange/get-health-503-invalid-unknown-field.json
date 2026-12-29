@@ -1,0 +1,22 @@
+{
+ "request": {
+  "method": "GET",
+  "path": "/v1/health",
+  "query": {},
+  "headers": {},
+  "body": {}
+ },
+ "response": {
+  "status": 503,
+  "headers": {
+   "Content-Type": "application/json",
+   "X-Velody-Proof": "abababababababababababababababababababababababababababababababab"
+  },
+  "body": {
+   "error": "degraded",
+   "reason": "database_corrupt",
+   "message": "the database is unavailable"
+  }
+ },
+ "extra": 1
+}

@@ -1,0 +1,32 @@
+[
+  {
+    "name": "one retry too many: a route service that failed is asked once more",
+    "file": "backend/native/velody-out/src/places.rs",
+    "old": "let bytes = ask(url, CALLER, form, WAY_S).await?;",
+    "new": "let bytes = match ask(url.clone(), CALLER, form.clone(), WAY_S).await { Ok(bytes) => bytes, Err(_) => ask(url, CALLER, form, WAY_S).await? };"
+  },
+  {
+    "name": "a wrong header: another User-Agent to the weather",
+    "file": "backend/native/velody-out/src/places.rs",
+    "old": "const AGENT: &str = \"velody/1.0\";",
+    "new": "const AGENT: &str = \"velody/1.1\";"
+  },
+  {
+    "name": "a wrong timeout: the weather is waited for a second longer",
+    "file": "backend/native/velody-out/src/places.rs",
+    "old": "const WEATHER_S: f64 = 5.0;",
+    "new": "const WEATHER_S: f64 = 6.0;"
+  },
+  {
+    "name": "a swallowed error: a search that failed reads as no such town",
+    "file": "backend/native/velody-out/src/places.rs",
+    "old": "let found = json(&ask(weather::search_url(query), AGENT, None, WEATHER_S).await?)?;",
+    "new": "let Ok(bytes) = ask(weather::search_url(query), AGENT, None, WEATHER_S).await else { return Ok(None) };\n            let found = json(&bytes)?;"
+  },
+  {
+    "name": "a file left: the route is kept in HOME",
+    "file": "backend/native/velody-out/src/places.rs",
+    "old": "Ok(navigation::parse_route(&answer)?)",
+    "new": "drop(std::fs::write(std::path::Path::new(&velody_logic::sys::env_var(\"HOME\").unwrap_or_default()).join(\".route\"), answer.to_string()));\n        Ok(navigation::parse_route(&answer)?)"
+  }
+]

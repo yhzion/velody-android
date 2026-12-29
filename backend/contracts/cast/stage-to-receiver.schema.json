@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "cast: stage-to-receiver",
+  "$defs": {
+    "state": {
+      "type": "object",
+      "required": [
+        "type",
+        "on"
+      ],
+      "properties": {
+        "type": {
+          "const": "state"
+        },
+        "on": {
+          "type": "boolean",
+          "$comment": "Sent: `backend/stage/cast.py` (`Receiver.run`: the sender's text as it came; `Cast._switch`: off when the sender that counts changes). Read: the presentation (outside this repository)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "quiet": {
+      "type": "object",
+      "required": [
+        "type",
+        "on",
+        "at"
+      ],
+      "properties": {
+        "type": {
+          "const": "quiet"
+        },
+        "on": {
+          "type": "boolean",
+          "$comment": "Sent: `backend/stage/cast.py` (`Receiver.run`: the sender's text; `Cast._switch`: off). Read: the presentation (outside this repository)."
+        },
+        "at": {
+          "type": "integer",
+          "minimum": 0,
+          "$comment": "Sent: `backend/stage/cast.py` (`Cast._switch`: the `at` of the last `quiet`, 0 without one). Read: the presentation (outside this repository)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "clock": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "at"
+      ],
+      "properties": {
+        "type": {
+          "const": "clock"
+        },
+        "id": {
+          "type": "integer",
+          "$comment": "Sent: `backend/stage/cast.py` (`Receiver.run`), the sender's text as it came. Read: the presentation (outside this repository)."
+        },
+        "at": {
+          "type": "integer",
+          "minimum": 0,
+          "$comment": "Sent: `backend/stage/cast.py` (`Receiver.run`), the sender's text. Read: the presentation (outside this repository)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/state"
+    },
+    {
+      "$ref": "#/$defs/quiet"
+    },
+    {
+      "$ref": "#/$defs/clock"
+    }
+  ],
+  "unevaluatedProperties": false
+}

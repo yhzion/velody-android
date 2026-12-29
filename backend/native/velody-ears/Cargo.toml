@@ -1,0 +1,25 @@
+[package]
+name = "velody-ears"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Programs that listen with a trained model: what he says, and what a song does over time."
+publish = false
+
+[dependencies]
+http-body-util = "=0.1.5"
+hyper = { version = "=1.13.1", default-features = false, features = ["http1", "server"] }
+libloading = "=0.8.9"
+rustix = { version = "=1.1.7", default-features = false, features = ["std", "event", "stdio"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip", "preserve_order"] }
+tokenizers = { version = "=0.23.2", default-features = false, features = ["onig"] }
+tokio = { version = "=1.55.0", default-features = false, features = ["rt", "io-util", "net", "signal", "sync", "time"] }
+velody-logic = { path = "../velody-logic", features = ["line"] }
+velody-out = { path = "../velody-out" }
+
+[dev-dependencies]
+base64 = "=0.22.1"
+
+[lints]
+workspace = true

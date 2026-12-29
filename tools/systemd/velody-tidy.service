@@ -3,7 +3,7 @@ Description=Velody tidying: pictures, spaces and song audio a day after they wer
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 %h/yhzion/velody-android/tools/stage/tidy.py
+ExecStart=%h/yhzion/velody-android/tools/native/run.sh velody-work tidy
 Nice=19
 IOSchedulingClass=idle
 CPUWeight=idle

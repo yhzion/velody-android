@@ -27,6 +27,7 @@ jobs:
       general: ${{ steps.general.outcome }}
       selection: ${{ steps.scope.outputs.selection }}
       prove: ${{ steps.scope.outputs.prove }}
+      rust: ${{ steps.scope.outputs.rust }}
       app: ${{ steps.scope.outputs.app }}
     steps:
       - name: Checkout
@@ -62,6 +63,10 @@ jobs:
     timeout-minutes: 30
     outputs:
       native: ${{ steps.native.outcome }}
+      judges: ${{ steps.judges.outcome }}
+      queue_programs: ${{ steps.queue_programs.outcome }}
+      queue: ${{ steps.queue.outcome }}
+      screen_core: ${{ steps.screen_core.outcome }}
       backend: ${{ steps.backend.outcome }}
       syntax: ${{ steps.syntax.outcome }}
       checker: ${{ steps.checker.outcome }}
@@ -105,13 +110,43 @@ jobs:
           cd ../..
           tools/native/build.sh
 
+      - name: Native service and outbound judges
+        id: judges
+        timeout-minutes: 15
+        shell: bash
+        working-directory: backend/native
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p velody-bridge -p velody-stage -p velody-out --bins --features velody-stage/test-hooks
+          envdir=$(mktemp -d /var/tmp/native-judge.XXXXXXXX)
+          trap 'rm -rf -- "$envdir"' EXIT
+          uv venv --python /usr/bin/python3 --system-site-packages "$envdir/venv"
+          export VELODY_JUDGE_PYTHON="$envdir/venv/bin/python"
+          uv pip install --python "$VELODY_JUDGE_PYTHON" --only-binary :all: 'pillow==13.0.0' 'fonttools==4.68.0'
+          python3 -IB tests/judge/run.py
+          # What the Rust asks of the outside, against the kept cases in a sealed world; a runner that cannot seal fails here.
+          python3 -IB ../../tools/native/world/check.py
+
+      - name: Queue service, the two programs
+        id: queue_programs
+        # The backend tests play the queue's conversations against these programs.
+        shell: bash
+        working-directory: backend/queue
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo build --locked --bins
+
       - name: Backend unit tests
         id: backend
+        env:
+          CONTRACT_PLAY_NO_SKIP: "1"  # the queue is built above: a skip is a failure
         shell: bash
         run: |
           set -euo pipefail
           cd backend
-          python3 -m py_compile *.py $(git ls-files 'stage/*.py' '../tools/*.py')
+          python3 -m py_compile *.py $(git ls-files 'stage/*.py' 'workers/*.py' '../tools/*.py')
           python3 tests/run.py
 
       - name: Web and tool scripts, syntax
@@ -135,7 +170,7 @@ jobs:
           set -euo pipefail
           cd backend/contracts/checker
           cargo fmt --check
-          cargo clippy --locked -- -D warnings
+          cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
           rm -rf target
 
@@ -160,6 +195,34 @@ jobs:
         id: android
         shell: bash
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon --console=plain
+
+      - name: Queue service
+        id: queue
+        shell: bash
+        working-directory: backend/queue
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          start=$(date +%s)
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --release --locked --bins
+          python3 tests/judge/run.py
+          echo "Queue service took $(($(date +%s) - start))s"
+
+      - name: Song screen core, the Rust module
+        id: screen_core
+        shell: bash
+        working-directory: backend/stage/core
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
 
       - name: Generate the contract field lists
         id: fields
@@ -218,6 +281,53 @@ jobs:
           path: ${{ runner.temp }}/prove.log
           if-no-files-found: error
 
+  # The 126 faults that were found while the backend moved to Rust: at least 114 of them have to be stopped when they are really put back.
+  prove-rust:
+    needs: guards
+    if: needs.guards.outputs.rust == 'true'
+    outputs:
+      replay: ${{ steps.replay.outcome }}
+    runs-on: [self-hosted, linux, x64, velody]
+    timeout-minutes: 60  # the proof ends itself after 40, so that its verdict is still written
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Add Cargo to PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Put the Rust failures back (offline, with no live services)
+        id: replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          for workspace in backend/queue backend/native backend/contracts/checker; do
+            cargo fetch --locked --manifest-path "$workspace/Cargo.toml"  # the proof itself has no network
+          done
+          tools/native/build.sh
+          report_dir="$RUNNER_TEMP/rust-proof"
+          rm -rf -- "$report_dir"
+          mkdir -p "$report_dir"
+          moved=0
+          python3 -B guards/prove.py --moved --report "$report_dir/python.json" || moved=$?
+          proof=0
+          python3 -B guards/prove.py --rust --report "$report_dir/rust.json" || proof=$?
+          verdict=0
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          python3 -B guards/prove.py --judge "$report_dir/rust.json" "$report_dir/python.json" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || verdict=$?
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          if [ "$verdict" -ne 0 ]; then exit "$verdict"; fi
+          exit "$((proof || moved))"
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.replay.outcome != 'skipped'
+        with:
+          name: prove-rust-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rust-proof/
+          if-no-files-found: error
+
   prove_app:
     # A failing Gradle run proves nothing unless the unchanged app passed first.
     needs: [guards, test]
@@ -251,7 +361,7 @@ jobs:
           if-no-files-found: error
 
   evidence:
-    needs: [guards, test, prove, prove_app]
+    needs: [guards, test, prove, prove-rust, prove_app]
     if: always()
     runs-on: [self-hosted, linux, x64, velody]
     timeout-minutes: 5
@@ -269,7 +379,9 @@ jobs:
             "### CI: \(.event) at `\(.head)`",
             "Base: `\(if .base == "" then "none" else .base end)` (\($g.selection)); general guards: **\($g.general)**; tests: **\($j.test.result)**",
             "- Native: **\($t.native)**; backend: **\($t.backend)**; syntax: **\($t.syntax)**; contract checker: **\($t.checker)**",
+            "- Native judges: **\($t.judges)**; queue programs: **\($t.queue_programs)**; queue service: **\($t.queue)**; song screen core: **\($t.screen_core)**",
             "- Non-app proof (selected: \($g.prove)): **\($j.prove.result)**",
+            "- Rust proof (selected: \($g.rust)): **\($j["prove-rust"].result)**",
             "- Android tests, lint and build: **\($t.android)**; app proof (selected: \($g.app)): **\($j.prove_app.result)**",
             "- Examples: **\($t.examples)**; fields: **\($t.fields)**",
             "- Compatibility check: **\($t.compat)**; release \($t.tag) `\($t.revision)`: **\($t.release)**; fixture: **\($t.fixture)**"
@@ -291,8 +403,9 @@ jobs:
             .jobs as $j | $j.guards.outputs as $g | $j.test.outputs as $t |
             $j.guards.result == "success" and $g.general == "success" and
             $t.native == "success" and $t.backend == "success" and $t.syntax == "success" and $t.checker == "success" and
+            $t.judges == "success" and $t.queue_programs == "success" and $t.queue == "success" and $t.screen_core == "success" and
             $j.test.result == "success" and $t.android == "success" and $t.examples == "success" and $t.fields == "success" and
             $t.compat == "success" and ($t.tag | length) > 0 and ($t.revision | length) > 0 and
             (($t.release == "success" and $t.fixture == "skipped") or ($t.release == "skipped" and $t.fixture == "success")) and
-            proof($g.prove; $j.prove) and proof($g.app; $j.prove_app)
+            proof($g.prove; $j.prove) and proof($g.rust; $j["prove-rust"]) and proof($g.app; $j.prove_app)
           ' "$RUNNER_TEMP/results.json"

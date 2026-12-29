@@ -1,0 +1,30 @@
+{"about": "with the stage: a second question before the first is drawn, side by side, then a third takes its place",
+ "stage": true,
+ "outside": [
+  {"service": "mind", "has": "His words now: 남산 높이 알려 줘", "objects": [{"template": "chat"}, {"say": "남산이에요.", "screen": {"ask": "남산 높이", "data": {"높이": "270미터"}}}]},
+  {"service": "mind", "has": "His words now: 한라산 높이 알려 줘", "objects": [{"template": "chat"}, {"say": "한라산이에요.", "screen": {"ask": "한라산 높이", "data": {"높이": "1947미터"}}}]},
+  {"service": "mind", "has": "His words now: 백두산 높이 알려 줘", "objects": [{"template": "chat"}, {"say": "백두산이에요.", "screen": {"ask": "백두산 높이", "data": {"높이": "2744미터"}}}]},
+  {"service": "stage", "has": "남산 높이", "hold": "first", "text": "<cue id=\"lead\" place=\".1 .2 .8 .3\">남산은 270미터</cue>"},
+  {"service": "stage", "has": "한라산 높이", "text": "<cue id=\"lead\" place=\".1 .2 .8 .3\">한라산은 1947미터</cue>"},
+  {"service": "stage", "has": "백두산 높이", "text": "<cue id=\"lead\" place=\".1 .2 .8 .3\">백두산은 2744미터</cue>"}
+ ],
+ "steps": [
+  {"open": "page", "query": {"device": "Twin 폰"}},
+  {"send": {"type": "hello", "version": "cuestream/1", "device": "Twin 폰", "w": 475, "h": 751, "dpr": 2, "have": {}, "moment": null, "seen": true, "app": false, "onair": false, "postcardMinutes": 0, "safe": {"x": 0, "y": 0, "w": 475, "h": 751}}, "on": "page"},
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": true}},
+  {"send": {"type": "set_mode", "mode": "continuous", "reason": "orb"}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": ["남산 높이 알려 줘", 8]},
+  {"wait": {"outside": "stage", "nth": 2}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": [9, "한라산 높이 알려 줘", 8]},
+  {"wait": {"page": {"type": "stream", "state": "end"}}},
+  {"release": "first"},
+  {"wait": {"page": {"type": "stream", "state": "end"}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": [9, "백두산 높이 알려 줘", 8]},
+  {"wait": {"page": {"type": "cue", "xml": {"$has": "2744"}}}},
+  {"wait": {"page": {"type": "stream", "state": "end"}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}}
+ ]}

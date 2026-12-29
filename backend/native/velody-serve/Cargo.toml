@@ -1,0 +1,25 @@
+[package]
+name = "velody-serve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The kit both servers stand on: tasks of the loop thread, cancel, turns, queues and the clock."
+publish = false
+
+[dependencies]
+base64 = "=0.22.1"
+sha1 = "=0.11.0"
+tokio-tungstenite = { version = "=0.30.0", default-features = false }
+futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
+getrandom = "=0.4.4"
+rustix = { version = "=1.1.7", default-features = false, features = ["std", "time"] }
+tokio = { version = "=1.55.0", default-features = false, features = ["io-util", "rt", "sync", "time"] }
+tokio-util = { version = "=0.7.20", default-features = false }
+tracing = { version = "=0.1.45", default-features = false, features = ["std"] }
+velody-logic = { path = "../velody-logic", features = ["line"] }
+
+[dev-dependencies]
+tokio = { version = "=1.55.0", default-features = false, features = ["io-util", "macros", "net", "rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true

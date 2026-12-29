@@ -1,0 +1,19 @@
+{"about": "wanted by G7 (4), scene 18 of the plan: the phone loses its line during an answer and comes back; what it did not hear finds it",
+ "outside": [
+  {"service": "mind", "has": "His words now: 옛날 이야기 해 줘", "objects": [{"template": "recall"}, {"say": "옛날에 호랑이가 살았어요. 그런데 어느 날 큰 비가 내렸어요. 그래서 모두 산 위로 올라갔어요."}]}
+ ],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": true}},
+  {"send": {"type": "set_mode", "mode": "continuous", "reason": "orb"}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": ["옛날 이야기 해 줘", 8]},
+  {"wait": {"sound": 4}},
+  {"cut": "phone"},
+  {"wait": {"closed": "phone"}},
+  {"clock": 3},
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": true}},
+  {"wait": {"phone": {"type": "assistant_text"}}},
+  {"wait": {"phone": {"type": "mode", "mode": "idle"}}}
+ ]}

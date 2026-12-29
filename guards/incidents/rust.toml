@@ -1,0 +1,77 @@
+[[incident]]
+id = "faults-queue-80"
+fixed = "0c928f8"
+cause = "the daily copy copied raw WAL pages, so a published backup remained in WAL mode and needed sidecars even for read-only use"
+kind = "lost-state"
+[incident.rust]
+guards = ["cargo:velody-queue::backup::tests::a_copy_is_vacuum_into_rollback_mode_without_sidecars"]
+marker = "the copy must be rollback mode"
+[incident.rust.replant]
+file = "backend/queue/src/backup.rs"
+old = '''        let part_text = part.to_str().ok_or_else(|| {
+            DbError::Io(
+                part.clone(),
+                io::Error::new(io::ErrorKind::InvalidInput, "backup path is not UTF-8"),
+            )
+        })?;
+        conn.execute("VACUUM INTO ?1", [part_text])?;'''
+new = '''        let mut dest = Connection::open(&part)?;
+        dest.execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;")?;
+        {
+            use rusqlite::backup::{Backup, StepResult};
+            let backup = Backup::new(conn, &mut dest)?;
+            while !matches!(backup.step(-1)?, StepResult::Done) {}
+        }
+        drop(dest);'''
+
+[[incident]]
+id = "faults-rest-19"
+fixed = "a1950a4"
+cause = "the bridge counted a successful child exit while its detached pipe drains were still waiting for EOF, so a grandchild holding the pipes made the probe report success early (bridge review 1A, not blocking)"
+kind = "stuck"
+[incident.rust]
+guards = ["rustc:let_underscore_drop"]
+[incident.rust.replant]
+file = "backend/native/velody-bridge/src/health.rs"
+old = '        tokio::try_join!(drain(child.0.stdout.take()), drain(child.0.stderr.take()))?;'
+new = '''        let _ = tokio::spawn(drain(child.0.stdout.take()));
+        let _ = tokio::spawn(drain(child.0.stderr.take()));'''
+
+[[incident]]
+id = "faults-queue-83"
+fixed = "0c928f8"
+cause = "a pending checkpoint did not look at the state of the queue, so it could still truncate the WAL of a degraded or stopping database"
+kind = "lost-state"
+[incident.rust]
+guards = ["cargo:velody-queue::keep::tests::checkpoint_never_touches_a_degraded_or_stopped_database"]
+marker = "a refused checkpoint leaves the WAL alone"
+[incident.rust.replant]
+file = "backend/queue/src/keep.rs"
+old = '    if run.stopping() || run.degraded() || run.degrades() != degrades {'
+new = '    if run.degrades() != degrades {'
+
+[[incident]]
+id = "faults-queue-03"
+fixed = "26586c2"
+cause = "ignoring the boot ID write let startup report success when the write failed"
+kind = "silent"
+[incident.rust]
+guards = ["rustc:unused_must_use"]
+[incident.rust.replant]
+file = "backend/queue/src/db.rs"
+old = '''        [boot.trim()],
+    )?;'''
+new = '''        [boot.trim()],
+    );'''
+
+[[incident]]
+id = "faults-queue-22"
+fixed = "ffb020f"
+cause = "expecting a free backup name panicked when all 1000 names for a second were taken"
+kind = "stuck"
+[incident.rust]
+guards = ["clippy:expect_used"]
+[incident.rust.replant]
+file = "backend/queue/src/backup.rs"
+old = '    let name = free_name(folder, &format!("{prefix}{}", stamp_text(now)))?;'
+new = '    let name = free_name(folder, &format!("{prefix}{}", stamp_text(now))).expect("free backup name");'

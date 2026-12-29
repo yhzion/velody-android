@@ -8,7 +8,7 @@ The ledger in ``state_dir`` is the one list of this work. What is added to a tas
 conversation, worktree and pull request; a tab whose program has ended is closed; and every open pull
 request of a task is watched (``coordinator.py`` decides which task a request belongs to).
 
-Before he is asked about a change, reviewers of another model family look for faults in it (``dev_review.py``), and its implementer mends them once.
+Before he is asked about a change, reviewers of another model family look for faults in it (``velody-work dev-review``), and its implementer mends them once.
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -43,7 +42,7 @@ DEFAULT_STATE_DIR = "~/.local/state/velody/dev"
 
 TERMINAL_STAGES = ("released", "failed", "closed")  # "closed": he sent it back, or its pull request was settled outside this loop
 UNDECIDED = ("awaiting_approval", "failed")
-REVIEWERS = Path(__file__).with_name("dev_review.py")
+NATIVE = Path(__file__).resolve().parents[1] / "tools/native/run.sh"
 WORDS, FAULTS = ".velody-review.md", ".velody-faults.json"  # in the worktree of a review: what he asked for, and what was found
 UNSURE_S = 300.0  # so long GitHub is asked what has come of a merge before he is asked what to do
 REFUSED = re.compile(r"not mergeable|merge conflict|cannot be cleanly created|branch was modified|head changed|required status|protected branch|review is required|"
@@ -186,8 +185,9 @@ If assigning a part, give its owner only the files, prohibitions and necessary e
 0. Decide first where it belongs. What can be done on the server (`backend/`, the page in `backend/stage/web`) is done there: it reaches the phone
    by itself. The app is changed only when the phone itself must do something new.
    When the wish needs an ability Velody does not have (to recognise, to make, to understand something), look for an open model before you write
-   one line for it: `python3 backend/model_scout.py find "<what it must do, in English>" --task <pipeline tag>`. Take recent ones, try the best two
-   or three on real examples, and write the numbers into the PR. `python3 backend/model_scout.py bring OWNER/NAME` downloads one; pin its revision.
+   one line for it. If the worker is not built for this worktree, run `PATH="$HOME/.cargo/bin:$PATH" tools/native/build.sh` first.
+   Run `tools/native/run.sh velody-work model-scout find "<what it must do, in English>" --task <pipeline tag>`. Take recent ones, try the best two
+   or three on real examples, and write the numbers into the PR. `tools/native/run.sh velody-work model-scout bring OWNER/NAME` downloads one; pin its revision.
    A model runs in a service of its own as `tools/senses/server.py` does, and everything goes on without it. Songs, voices and pictures of real
    people are never imitated. If nothing fits, say in the PR what you looked at.
 1. Implement what the boss asked for test-first: write the failing test, then the code.
@@ -963,8 +963,9 @@ class DevLoop:
                         "--cwd",
                         str(tree),
                         "--",
-                        sys.executable,
-                        str(REVIEWERS),
+                        str(NATIVE),
+                        "velody-work",
+                        "dev-review",
                         str(tree / WORDS),
                         str(tree),
                         head,

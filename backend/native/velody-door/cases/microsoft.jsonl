@@ -1,0 +1,46 @@
+{"call":"microsoft._name","args":[{"$str":"h.eyJwcmVmZXJyZWRfdXNlcm5hbWUiOiA1fQ.s"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"5"}}
+{"call":"microsoft._name","args":[{"$str":""}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._utc","args":[{"$datetime":"2026-10-03T00:30:00"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"2026-10-02T15:30:00Z"}}
+{"call":"microsoft._at","args":[{"$dict":[[{"$str":"receivedDateTime"},{"$str":"2026-10-03T05:05:06Z"}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"2026-10-03T14:05:06+09:00"}}
+{"call":"microsoft._at","args":[{"$dict":[[{"$str":"receivedDateTime"},{"$str":""}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"ValueError"}}
+{"call":"microsoft._whom","args":[{"$none":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._whom","args":[{"$dict":[]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._name","args":[{"$str":"h.eyJwcmVmZXJyZWRfdXNlcm5hbWUiOiAiYm9zc0BleGFtcGxlLmNvbSJ9.s"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"boss@example.com"}}
+{"call":"microsoft._name","args":[{"$str":"h.eyJwcmVmZXJyZWRfdXNlcm5hbWUiOiAiYSdiXG7igItjIHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eCJ9.s"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"a’b c xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"}}
+{"call":"microsoft._name","args":[{"$str":"h.eyJwcmVmZXJyZWRfdXNlcm5hbWUiOiAiIn0.s"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._name","args":[{"$str":"h.eyJwcmVmZXJyZWRfdXNlcm5hbWUiOiBudWxsfQ.s"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._name","args":[{"$str":"h.e30.s"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._name","args":[{"$str":"h.W10.s"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._name","args":[{"$str":"h.Ingi.s"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._name","args":[{"$str":"h.__4.s"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._name","args":[{"$str":"h.77u_eyJwcmVmZXJyZWRfdXNlcm5hbWUiOiJib20ifQ.s"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"bom"}}
+{"call":"microsoft._name","args":[{"$str":"h.eyJwcmVmZXJyZWRfdXNlcm5hbWUiOiAi6rCA64KY64ukPj9-In0.s"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"가나다>?~"}}
+{"call":"microsoft._name","args":[{"$str":"one"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._name","args":[{"$str":"a.b"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._name","args":[{"$str":"a..c"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._name","args":[{"$str":"a.!!!!.c"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._name","args":[{"$str":"a.e30.c"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._name","args":[{"$str":"a.e30=.c"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._name","args":[{"$str":"a.e30==.c"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._name","args":[{"$str":"a.e3.c"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._name","args":[{"$str":"a.é.c"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._name","args":[{"$str":"a.e30=junk.c"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._name","args":[{"$str":"a.e+0/.c"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._utc","args":[{"$datetime":"2026-10-03T14:05:06+09:00"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"2026-10-03T05:05:06Z"}}
+{"call":"microsoft._utc","args":[{"$datetime":"2026-12-31T23:59:59-05:00"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"2027-01-01T04:59:59Z"}}
+{"call":"microsoft._utc","args":[{"$datetime":"2026-10-03T14:05:06.123456+00:00"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"2026-10-03T14:05:06Z"}}
+{"call":"microsoft._at","args":[{"$dict":[[{"$str":"receivedDateTime"},{"$str":"2026-10-03T23:30:00+00:00"}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"2026-10-04T08:30:00+09:00"}}
+{"call":"microsoft._at","args":[{"$dict":[[{"$str":"receivedDateTime"},{"$str":"2026-10-03T14:05:06.5+02:00"}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"2026-10-03T21:05:06.500000+09:00"}}
+{"call":"microsoft._at","args":[{"$dict":[[{"$str":"receivedDateTime"},{"$str":"x"}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"ValueError"}}
+{"call":"microsoft._whom","args":[{"$dict":[[{"$str":"emailAddress"},{"$none":true}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._whom","args":[{"$dict":[[{"$str":"emailAddress"},{"$dict":[]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"microsoft._whom","args":[{"$dict":[[{"$str":"emailAddress"},{"$dict":[[{"$str":"name"},{"$str":"김"}],[{"$str":"address"},{"$str":"k@x.kr"}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"김 <k@x.kr>"}}
+{"call":"microsoft._whom","args":[{"$dict":[[{"$str":"emailAddress"},{"$dict":[[{"$str":"name"},{"$str":"k@x.kr"}],[{"$str":"address"},{"$str":"k@x.kr"}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"k@x.kr"}}
+{"call":"microsoft._whom","args":[{"$dict":[[{"$str":"emailAddress"},{"$dict":[[{"$str":"address"},{"$str":"/O=EXCH/ou=1"}],[{"$str":"name"},{"$str":"박"}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"박"}}
+{"call":"microsoft._whom","args":[{"$dict":[[{"$str":"emailAddress"},{"$dict":[[{"$str":"name"},{"$none":true}],[{"$str":"address"},{"$str":"a@b"}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"a@b"}}
+{"call":"microsoft._whom","args":[{"$dict":[[{"$str":"emailAddress"},{"$dict":[[{"$str":"name"},{"$str":"n"}],[{"$str":"address"},{"$none":true}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"n"}}
+{"call":"microsoft._whom","args":[{"$dict":[[{"$str":"emailAddress"},{"$dict":[[{"$str":"name"},{"$str":"n"}],[{"$str":"address"},{"$str":"a"}],[{"$str":"other"},{"$int":1}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"n <a>"}}
+{"call":"microsoft._utc","args":[{"$datetime":"2026-12-27T22:24:03.922695+09:00"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"2026-12-27T13:24:03Z"}}
+{"call":"microsoft._utc","args":[{"$datetime":"2026-12-27T22:19:41.570528+09:00"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"2026-12-27T13:19:41Z"}}
+{"call":"microsoft._utc","args":[{"$datetime":"2026-12-27T22:24:17.035698+09:00"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"2026-12-27T13:24:17Z"}}
+{"call":"microsoft._utc","args":[{"$datetime":"2026-12-27T22:19:54.723995+09:00"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"2026-12-27T13:19:54Z"}}

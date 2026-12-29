@@ -1,0 +1,323 @@
+[[incident]]
+id = "faults-queue-07"
+fixed = "Q2"
+cause = "auth.rs read the first X-Velody-Time, X-Velody-Nonce and Authorization header without looking for a second one, and server.rs routed on the first Host header alone"
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_requests::duplicate_signed_headers_and_hosts_are_refused"]
+marker = "duplicate request headers are refused"
+[[incident.rust.replant]]
+file = "backend/queue/src/auth.rs"
+old = '''fn header_value<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next()?.to_str().ok()?;
+    if values.next().is_some() {
+        return None;
+    }
+    Some(first)
+}'''
+new = '''fn header_value<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
+    let first = headers.get_all(name).iter().next()?.to_str().ok()?;
+    Some(first)
+}'''
+[[incident.rust.replant]]
+file = "backend/queue/src/server.rs"
+old = '''    let mut hosts = parts.headers.get_all(header::HOST).iter();
+    let host = hosts.next().and_then(|v| v.to_str().ok());
+    let mut response = if hosts.next().is_some()
+        || !["127.0.0.1", "localhost"]'''
+new = '''    let host = parts.headers
+        .get_all(header::HOST)
+        .iter()
+        .next()
+        .and_then(|v| v.to_str().ok());
+    let mut response = if !["127.0.0.1", "localhost"]'''
+
+[[incident]]
+id = "faults-queue-08"
+fixed = "Q2"
+cause = "the first draft counted only the header fields toward the 8 KiB head cap and did not bound hyper's read buffer, so a request line of up to 64 KiB was served"
+kind = "unbounded"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_requests::a_request_line_above_the_read_buffer_is_never_served"]
+marker = "a request line above the read buffer is not served"
+[[incident.rust.replant]]
+file = "backend/queue/src/server.rs"
+old = "                            .max_buf_size(32 * 1024)\n"
+new = ""
+[[incident.rust.replant]]
+file = "backend/queue/src/http/limits.rs"
+old = '''    let mut bytes = parts.method.as_str().len();
+    bytes = bytes.saturating_add(target.len());
+    bytes = bytes.saturating_add("  HTTP/1.1\r\n\r\n".len());'''
+new = '''    let mut bytes = 0usize;'''
+
+[[incident]]
+id = "faults-queue-09"
+fixed = "Q2"
+cause = "limits.rs turned every error of the body stream, a broken or short chunked frame included, into body_too_large instead of bad_request"
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_requests::a_broken_body_is_not_an_oversized_body"]
+marker = "malformed framing and an oversized body have different refusals"
+[incident.rust.replant]
+file = "backend/queue/src/http/limits.rs"
+old = '''            let frame = frame.map_err(|error| {
+                tracing::debug!("body framing: {error}");
+                BAD_REQUEST
+            })?;'''
+new = '''            let frame = frame.map_err(|error| {
+                tracing::debug!("body framing: {error}");
+                BODY_LARGE
+            })?;'''
+
+[[incident]]
+id = "faults-queue-10"
+fixed = "Q2"
+cause = "server.rs polled the request body before it looked for credentials, so hyper sent 100 Continue to an unsigned caller that asked for it"
+kind = "consent"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_requests::no_continue_is_sent_before_the_signature_and_length_checks"]
+marker = "a refusal does not invite the body"
+[incident.rust.replant]
+file = "backend/queue/src/server.rs"
+old = '''    let Some(credentials) = credentials(&parts.headers) else {
+        return unsigned(limits::BAD_TOKEN);
+    };
+    let bytes = match limits::body(Body::new(body), first_deadline).await {
+        Ok(bytes) => bytes,
+        Err(error) => return unsigned(error),
+    };'''
+new = '''    let bytes = match limits::body(Body::new(body), first_deadline).await {
+        Ok(bytes) => bytes,
+        Err(error) => return unsigned(error),
+    };
+    let Some(credentials) = credentials(&parts.headers) else {
+        return unsigned(limits::BAD_TOKEN);
+    };'''
+
+[[incident]]
+id = "faults-queue-11"
+fixed = "Q2"
+cause = "server.rs checked the signature against the path alone and never looked at a scheme or authority in the request target, so an absolute URI naming another authority was served"
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_requests::only_the_origin_form_reaches_the_router"]
+marker = "an absolute-form target is refused rather than routed by its path"
+[[incident.rust.replant]]
+file = "backend/queue/src/server.rs"
+old = '''    if parts.uri.scheme().is_some() || parts.uri.authority().is_some() {
+        return unsigned(limits::BAD_TOKEN);
+    }
+'''
+new = ''
+[[incident.rust.replant]]
+file = "backend/queue/src/server.rs"
+old = '''    let target = parts.uri.to_string();
+'''
+new = '''    let target = parts.uri.path_and_query().map_or("/", |p| p.as_str()).to_owned();
+'''
+
+[[incident]]
+id = "faults-queue-12"
+fixed = "Q2"
+cause = "auth.rs stripped a leading plus from X-Velody-Time before the digits-only check, so a signed time the format forbids was accepted"
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_requests::a_time_header_is_plain_decimal_seconds"]
+marker = "a time header is plain decimal seconds"
+[incident.rust.replant]
+file = "backend/queue/src/auth.rs"
+old = '''        || !time.bytes().all(|b| b.is_ascii_digit())'''
+new = '''        || !time.strip_prefix('+').unwrap_or(time).bytes().all(|b| b.is_ascii_digit())'''
+
+[[incident]]
+id = "faults-queue-17"
+fixed = "Q2"
+cause = "server.rs answered an unsigned 401 or 413 without Connection: close, so unauthenticated keep-alive sockets held their permits and reset the header timeout"
+kind = "stuck"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_requests::an_unsigned_refusal_does_not_keep_its_connection"]
+marker = "an unsigned refusal closes its connection"
+[incident.rust.replant]
+file = "backend/queue/src/server.rs"
+old = '''    let mut response = error.into_response();
+    response
+        .headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    response'''
+new = '''    error.into_response()'''
+
+[[incident]]
+id = "faults-queue-21"
+fixed = "Q2"
+cause = "auth.rs kept every nonce whose validity was still in the future after the clock stepped back, so an hour-ahead entry held the last place and fresh signed calls collided for an hour"
+kind = "stuck"
+[incident.rust]
+guards = ["cargo:velody-queue::auth::tests::clock_gone_back_drops_nonces_that_cannot_be_replayed"]
+marker = "the hour-ahead nonce gave its place"
+[incident.rust.replant]
+file = "backend/queue/src/auth.rs"
+old = '''        if self.entries.len() >= self.capacity {
+            // The request time was one window before its expiry. Give up only a
+            // nonce whose request is more than one window ahead of the clock now.
+            let latest = now.saturating_add(WINDOW_SECS.saturating_mul(2));'''
+new = '''        if self.entries.len() > self.capacity {
+            // The request time was one window before its expiry. Give up only a
+            // nonce whose request is more than one window ahead of the clock now.
+            let latest = now.saturating_add(WINDOW_SECS.saturating_mul(2));'''
+
+[[incident]]
+id = "faults-queue-68"
+fixed = "Q5"
+cause = "http/job.rs answered 500 for a payload that is a link, a folder, a pipe, too long or not UTF-8 instead of showing the effect without it"
+kind = "stuck"
+[incident.rust]
+guards = ["cargo:velody-queue::http::job::guard_records::only_regular_bounded_payloads_are_records"]
+marker = "unusable payloads are absent rather than errors"
+[[incident.rust.replant]]
+file = "backend/queue/src/http/job.rs"
+old = 'Ok(md) if !record(&md) => return Ok(None),'
+new = 'Ok(md) if !record(&md) => return Err(INTERNAL),'
+[[incident.rust.replant]]
+file = "backend/queue/src/http/job.rs"
+old = '    Ok(String::from_utf8(bytes).ok())'
+new = '    String::from_utf8(bytes).map(Some).map_err(|_| INTERNAL)'
+
+[[incident]]
+id = "faults-queue-72"
+fixed = "Q5"
+cause = "a time outside the window was refused before the signature was looked at, so a forged request learned from its answer (401 instead of the one for its malformed body) where the clock of the service stands"
+kind = "leak"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_requests::every_credential_failure_has_the_same_refusal"]
+marker = "credential refusals do not tell the clock window apart"
+[incident.rust.replant]
+file = "backend/queue/src/auth.rs"
+old = '''    let time_secs: i64 = time.parse().ok()?;
+'''
+new = '''    let time_secs: i64 = time.parse().ok()?;
+    if now_secs().abs_diff(time_secs) > WINDOW_SECS as u64 {
+        return None;
+    }
+'''
+
+[[incident]]
+id = "faults-queue-73"
+fixed = "Q5"
+cause = "auth.rs decoded uppercase hex in a signature and parsed a time with leading zeros, so one signed call had several spellings"
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_requests::signed_credentials_have_one_spelling"]
+marker = "signed credentials have one spelling"
+[incident.rust.replant]
+file = "backend/queue/src/auth.rs"
+old = '''        || sig.bytes().any(|b| b.is_ascii_uppercase())
+        || (time.starts_with('0') && time != "0")
+'''
+new = ''
+
+[[incident]]
+id = "faults-queue-74"
+fixed = "Q5"
+cause = "server.rs recorded the nonce before it looked at the stopping flag, so every request answered 503 stopping spent its nonce"
+kind = "order"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_requests::stopping_does_not_spend_a_nonce"]
+marker = "stopping does not spend a nonce"
+[incident.rust.replant]
+file = "backend/queue/src/server.rs"
+old = '''    if nonce.spent(&cache) {
+        return Err(AdmissionRefusal::BadToken);
+    }
+    if app.runner.stopping() {
+        return Err(AdmissionRefusal::Stopping);
+    }
+    if !nonce.admit(&mut cache) {
+        return Err(AdmissionRefusal::BadToken);
+    }'''
+new = '''    if nonce.spent(&cache) {
+        return Err(AdmissionRefusal::BadToken);
+    }
+    if !nonce.admit(&mut cache) {
+        return Err(AdmissionRefusal::BadToken);
+    }
+    if app.runner.stopping() {
+        return Err(AdmissionRefusal::Stopping);
+    }'''
+
+[[incident]]
+id = "faults-queue-75"
+fixed = "Q5"
+cause = "every wake was queued for each news reader, which looked at them before its beat and its socket and read the database once for each, so a storm of wakes silenced the beat and held the place of a reader that had gone"
+kind = "stuck"
+[incident.rust]
+guards = ["cargo:velody-queue::http::news::guard_streams::a_storm_of_wakes_starves_no_beat"]
+marker = "every reader beats while the wakes do not stop"
+[[incident.rust.replant]]
+file = "backend/queue/src/sched.rs"
+old = '''    pub(crate) news: watch::Sender<u64>,
+'''
+new = '''    pub(crate) news: watch::Sender<u64>,
+    pub(crate) wakes: tokio::sync::broadcast::Sender<()>,
+'''
+[[incident.rust.replant]]
+file = "backend/queue/src/sched.rs"
+old = '''            news: watch::channel(0).0,
+'''
+new = '''            news: watch::channel(0).0,
+            wakes: tokio::sync::broadcast::channel(256).0,
+'''
+[[incident.rust.replant]]
+file = "backend/queue/src/sched.rs"
+old = '''    pub(crate) fn tell(&self) {
+'''
+new = '''    pub(crate) fn tell(&self) {
+        drop(self.wakes.send(()));
+'''
+[[incident.rust.replant]]
+file = "backend/queue/src/http/news.rs"
+old = 'use tokio::sync::watch::Receiver;'
+new = 'use tokio::sync::broadcast::Receiver;'
+[[incident.rust.replant]]
+file = "backend/queue/src/http/news.rs"
+old = 'let woke = runner.news.subscribe();'
+new = 'let woke = runner.wakes.subscribe();'
+[[incident.rust.replant]]
+file = "backend/queue/src/http/news.rs"
+old = 'mut woke: Receiver<u64>,'
+new = 'mut woke: Receiver<()>,'
+[[incident.rust.replant]]
+file = "backend/queue/src/http/news.rs"
+old = '''        // Marked as seen before the file is read: a wake that comes during the read is kept.
+        woke.borrow_and_update();
+'''
+new = ''
+[[incident.rust.replant]]
+file = "backend/queue/src/http/news.rs"
+old = '''                biased;
+                // The socket is gone: the place goes back at once, not at the next beat.
+'''
+new = '''                biased;
+                _ = woke.recv() => {}
+                // The socket is gone: the place goes back at once, not at the next beat.
+'''
+[[incident.rust.replant]]
+file = "backend/queue/src/http/news.rs"
+old = '''                // A wake says "look" (9.4): many that came are one, and the file is the truth.
+                _ = woke.changed() => {}
+'''
+new = ''
+
+[[incident]]
+id = "faults-queue-76"
+fixed = "Q5"
+cause = "http/news.rs served the rows it read without comparing the number of the degrading with the one the stream began under, so a full disk that came and went while the reader was parked left the stream open"
+kind = "lost-state"
+[incident.rust]
+guards = ["cargo:velody-queue::http::news::guard_streams::a_stream_of_a_former_era_ends_with_bye"]
+marker = "a stream of a former era ends with bye"
+[incident.rust.replant]
+file = "backend/queue/src/http/news.rs"
+old = '''            Ok(Ok((now, Some(rows)))) if now == era => rows,'''
+new = '''            Ok(Ok((_, Some(rows)))) => rows,'''

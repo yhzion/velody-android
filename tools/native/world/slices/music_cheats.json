@@ -1,0 +1,44 @@
+[
+  {
+    "name": "two who ask for one song fetch it twice",
+    "file": "backend/native/velody-out/src/music/fetch.rs",
+    "old": "                fetching.insert(key.clone(), done.clone());\n",
+    "new": ""
+  },
+  {
+    "name": "his Mac is asked for every refused song",
+    "file": "backend/native/velody-out/src/music/fetch.rs",
+    "old": "asked.is_none_or(|at| at.elapsed() >= REFRESH)",
+    "new": "asked.is_none_or(|_| true)"
+  },
+  {
+    "name": "what yt-dlp says of the cookie file is repeated",
+    "file": "backend/native/velody-out/src/music/fetch.rs",
+    "old": "let shown = if signed { pick::without_cookies(said) } else { said.to_owned() };",
+    "new": "let shown = if signed && said.is_empty() { pick::without_cookies(said) } else { said.to_owned() };"
+  },
+  {
+    "name": "the newest recordings are trimmed first",
+    "file": "backend/native/velody-out/src/music/fetch.rs",
+    "old": "entries.sort_by_key(|(written, ..)| *written);",
+    "new": "entries.sort_by_key(|(written, ..)| Reverse(*written));"
+  },
+  {
+    "name": "what YouTube has refused is asked a second way",
+    "file": "backend/native/velody-out/src/music/fetch.rs",
+    "old": "            Err(why) => return Err(why),\n        }\n        let url",
+    "new": "            Err(why) => tracing::warn!(\"{why}\"),\n        }\n        let url"
+  },
+  {
+    "name": "a late store is waited for longer",
+    "file": "backend/native/velody-out/src/music/lyrics.rs",
+    "old": "const SOURCES: Duration = Duration::from_secs(4);",
+    "new": "const SOURCES: Duration = Duration::from_secs(6);"
+  },
+  {
+    "name": "a helper that answers garbage is not given up",
+    "file": "backend/native/velody-out/src/run/shared.rs",
+    "old": "Heard::Deaf => listening = false,\n                    Heard::Broken => break,",
+    "new": "Heard::Deaf => listening = false,\n                    Heard::Broken => listening = false,"
+  }
+]

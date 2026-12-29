@@ -1,0 +1,19 @@
+{
+ "job": "q-00000000000000000000000000000001",
+ "attempt": 1,
+ "kind": "podcast",
+ "strict": false,
+ "request": {
+  "since": "2026-12-21",
+  "until": "2026-12-27",
+  "about": "gardening",
+  "label": "this week",
+  "asked": 1798340400
+ },
+ "title": "Garden podcast",
+ "revision": 1,
+ "gpu": 0,
+ "episode_dir": "/made/up/podcasts",
+ "payload_dir": "/made/up/work/a1",
+ "result_dir": null
+}

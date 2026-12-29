@@ -4,7 +4,8 @@
 
 They wait far more than they reckon: one after another they take 19 minutes, on the same machine. What a part that failed has said
 is shown whole. Ends with 1 when one failed, was killed, took too long, had no test, or left one out that belongs to this machine:
-a test that is skipped tells nothing, and the browser's path had only to change for every test of the page to be skipped in green."""
+a test that is skipped tells nothing, and the browser's path had only to change for every test of the page to be skipped in green.
+One left out for want of what is not on this machine is named in the summary, its module and what it lacked."""
 
 import os
 import re
@@ -20,7 +21,17 @@ HERE = Path(__file__).resolve().parent
 AT_ONCE = int(os.environ.get("VELODY_TESTS_AT_ONCE", "10"))
 PATIENCE_S = 900.0
 A_PART = 20  # tests of one file that share a process
-MAY_BE_LEFT_OUT = re.compile(r"VELODY_LIVE_HARU|/tmp/haru-user\.wav")  # it needs a model that is not running, and says so
+NOT_BUILT = "the queue is not built: backend/queue/target/debug/velody-queue (cargo build --locked --bins in backend/queue)"
+
+
+def may_be_left_out() -> re.Pattern:
+    """The rows of LEFT OUT that tell why: a skip tells nothing, but these are no failure of this machine -- a test that needs
+    a model that is not running, and the queue's conversations where its two programs are not built. ci.yml builds them first and
+    says CONTRACT_PLAY_NO_SKIP=1: there a skip is a failure, here too."""
+    return re.compile(r"VELODY_LIVE_HARU|/tmp/haru-user\.wav" + ("" if os.environ.get("CONTRACT_PLAY_NO_SKIP") == "1" else "|" + re.escape(NOT_BUILT)))
+
+
+MAY_BE_LEFT_OUT = may_be_left_out()
 
 
 def of_file(name: str) -> list[list[unittest.TestCase]]:
@@ -67,8 +78,9 @@ def parts_of(file: Path) -> int:
     return max(1, min(len(re.findall(r"^class \w+\(.*Test", text, re.MULTILINE)), len(re.findall(r"^    (?:async )?def test_", text, re.MULTILINE)) // A_PART))
 
 
-def run(file: Path, nth: int, parts: int) -> tuple[str, float, int, str, list[str]]:
-    """(name, seconds, tests, what is wrong with it: empty when nothing is, excuses of the contracts that this part had no use for)"""
+def run(file: Path, nth: int, parts: int) -> tuple[str, float, int, str, list[str], list[str]]:
+    """(name, seconds, tests, what is wrong with it: empty when nothing is, excuses of the contracts that this part had no use for,
+    the LEFT OUT rows that tell why: what this machine lacks)"""
     began = time.monotonic()
     try:
         done = subprocess.run([sys.executable, str(HERE / "run.py"), "--part", file.stem, str(nth), str(parts)], cwd=HERE.parent,
@@ -78,26 +90,31 @@ def run(file: Path, nth: int, parts: int) -> tuple[str, float, int, str, list[st
         said, code = (exc.stdout or b"").decode(errors="replace"), "none: it took too long"
     ran = re.findall(r"^Ran (\d+) tests? in", said, re.MULTILINE)
     count = int(ran[-1]) if ran else 0
-    left_out = [row for row in re.findall(r"^LEFT OUT .*", said, re.MULTILINE) if not MAY_BE_LEFT_OUT.search(row)]
+    rows = re.findall(r"^LEFT OUT .*", said, re.MULTILINE)
+    lacked = [row for row in rows if MAY_BE_LEFT_OUT.search(row)]
+    left_out = len(rows) - len(lacked)
     fine = code == 0 and count and not left_out
-    return file.stem + (f" {nth + 1}/{parts}" if parts > 1 else ""), time.monotonic() - began, count, "" if fine else f"{said}\nexit code {code}, {count} tests, {len(left_out)} left out", re.findall(r"^UNUSED EXCUSE (.*)", said, re.MULTILINE)
+    return file.stem + (f" {nth + 1}/{parts}" if parts > 1 else ""), time.monotonic() - began, count, "" if fine else f"{said}\nexit code {code}, {count} tests, {left_out} left out", re.findall(r"^UNUSED EXCUSE (.*)", said, re.MULTILINE), lacked
 
 
 def main(names: list[str]) -> int:
     files = [HERE / f"{name.removesuffix('.py')}.py" for name in names] or list(HERE.glob("test_*.py"))
     files.sort(key=lambda f: -f.stat().st_size)  # the long ones first, so that nobody waits for one of them at the end
-    began, tests, failed, unused = time.monotonic(), 0, [], Counter()
+    began, tests, failed, unused, missing = time.monotonic(), 0, [], Counter(), Counter()
     with ThreadPoolExecutor(AT_ONCE) as pool:
         jobs = [pool.submit(run, f, nth, parts) for f in files for parts in [parts_of(f)] for nth in range(parts)]
-        for name, took, count, wrong, excuses in (job.result() for job in as_completed(jobs)):
+        for name, took, count, wrong, excuses, lacked in (job.result() for job in as_completed(jobs)):
             tests += count
             unused.update((name.split()[0], excuse) for excuse in excuses)
+            missing.update((name.split()[0], row.split(": ", 1)[1]) for row in lacked)
             if wrong:
                 failed.append(name)
             print(f"{'FAILED' if wrong else 'ok':6} {name:38} {count:4} tests {took:6.1f} s" + (f"\n{wrong}" if wrong else ""), flush=True)
     for (name, excuse), times in unused.items():
         if times == parts_of(HERE / f"{name}.py"):
             print(f"contract excuse hint: {excuse} matched nothing in {name} -- it may be stale or too wide")
+    for (name, why), times in sorted(missing.items()):
+        print(f"left out {name}: {times} test{'s' if times > 1 else ''} -- {why}")
     print(f"\nRan {tests} tests of {len(files)} files in {time.monotonic() - began:.0f} s: " + (f"FAILED in {', '.join(sorted(failed))}" if failed else "OK"))
     return bool(failed)
 

@@ -1,0 +1,30 @@
+{"about": "the ear is slow, the ear is down, the recogniser returns nothing or fails",
+ "outside": [
+  {"service": "ear", "has": "마지막 말: 그래 그거 좋다", "how": "late", "after": 1.5},
+  {"service": "ear", "has": "마지막 말: 아 배고프다 정말", "status": 500},
+  {"service": "stt", "has": "들리지 않는 말", "status": 500},
+  {"service": "mind", "has": "His words now: 오늘 뭐 해", "objects": [{"template": "chat"}, {"say": "같이 놀아요."}]},
+  {"service": "mind", "has": "His words now: 그래 그거 좋다", "objects": [{"template": "chat"}, {"say": "좋지요."}]},
+  {"service": "mind", "has": "His words now: 아 배고프다 정말", "objects": [{"template": "chat"}, {"say": "뭐 좀 드세요."}]}
+ ],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": true}},
+  {"send": {"type": "set_mode", "mode": "continuous", "reason": "orb"}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": ["오늘 뭐 해", 8]},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "같이 놀아요. "}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": [75, "그래 그거 좋다", 8]},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "좋지요. "}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": [75, "아 배고프다 정말", 8]},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "뭐 좀 드세요. "}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": [9, "", 8]},
+  {"wait": {"outside": "stt", "nth": 4}},
+  {"say": [9, "들리지 않는 말", 8]},
+  {"wait": {"outside": "stt", "nth": 5}},
+  {"send": {"type": "ping", "t": 7}},
+  {"wait": {"phone": {"type": "pong", "t": 7}}}
+ ]}

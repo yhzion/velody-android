@@ -78,7 +78,7 @@ Velody filters out singing from songs playing on the phone by matching what it h
 | `backend/stage/web/cards.js`, `records.js` | Displays cards, the switch, and the records screen |
 | `backend/senses.py`, `tools/senses/server.py` | Provides `velody-senses`, the service that distinguishes sounds and meanings |
 | `backend/recall.py` | Retrieves past conversations |
-| `backend/model_scout.py` | Finds and downloads models from Hugging Face |
+| `tools/native/run.sh velody-work model-scout` | Finds and downloads models from Hugging Face |
 | `backend/growth.py` | Tracks card preferences and Velody's recurring mistakes. Reviews logs nightly and asks in a card whether to fix a mistake at most once during the day |
 | `deploy/roll.py` | Switches the server to a new version when no one is using it |
 

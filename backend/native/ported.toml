@@ -1,0 +1,603 @@
+[phrases]
+from = "16a8d92"
+functions = ["in_3d", "takes_back", "normalize", "match_wake", "called", "without_call", "asks", "requests", "needs_checking", "complete", "withdraws", "without_fillers", "leans", "nth_choice", "is_hallucination", "_is_session_instruction", "_strip_address", "_stop_core", "strip_wake", "match_stop", "hour_ko", "spoken", "sentences", "breaths", "so_far", "brief", "not_yet_said", "another", "_value", "numbers_in", "misquotes"]
+
+[figures]
+through = "Figure.run" # what a figure is made of is asked by drawing whole figures
+from = "d846337"
+file = "backend/stage/figures.py"
+functions = ["alike", "_placed", "_direction", "_dot", "_cross", "_area", "_ears", "_shared", "_centroid", "_angle", "_on", "_inside", "_number", "_point", "_plain", "width_of", "_crosses", "_meets", "_round", "_path", "_head", "_bounds", "_way", "_extent", "_around", "_beside", "_within", "_own", "_look", "_filled", "words", "_lines", "draw", "Figure.add", "Figure.value", "Figure.part_of", "Figure.label_of", "Figure.seen", "Figure.measures", "Figure.numbers", "Figure.told", "Figure.do_point", "Figure.do_mid", "Figure.do_between", "Figure.do_foot", "Figure.do_on", "Figure.do_turn", "Figure.do_shift", "Figure.do_mirror", "Figure.do_center", "Figure.do_meet", "Figure.do_corner", "Figure.do_dot", "Figure.do_segment", "Figure.do_line", "Figure.do_parallel", "Figure.do_perpendicular", "Figure.do_polygon", "Figure.do_square", "Figure.do_regular", "Figure.do_circle", "Figure.do_circumcircle", "Figure.do_arc", "Figure.do_sector", "Figure.do_half", "Figure.do_angle", "Figure.do_right", "Figure.do_tiles", "Figure.do_cells", "Figure.do_mark", "Figure.do_cross", "Figure.do_box", "Figure.do_arrow", "Figure.do_bar", "Figure.do_label", "Figure.do_scene", "Figure.do_hide", "Figure.do_move", "Figure.do_copy", "Figure.do_repeat", "Figure.do_fly", "Figure.do_run", "Figure.do_length", "Figure.do_area", "Figure.do_around", "Figure.do_degrees", "Figure.do_radius", "Figure.do_is_parallel", "Figure.do_is_on", "Figure.do_cell", "Figure.do_count", "Figure.do_height", "Figure.do_fills", "Figure.do_round", "Figure.do_sqrt", "Figure.do_log2", "Figure.do_ceil"]
+
+[cues]
+from = "6f30b2c"
+file = "backend/stage/cues.py"
+functions = ["CueParser.__init__", "CueParser.feed", "attr", "with_attr", "words", "lines", "outline", "box", "spot", "into", "within", "touch", "yield_room", "free_room", "share"]
+
+[roles]
+from = "b37d3f1"
+functions = ["extract_json_object", "_effort", "_skips_thought", "RoleError.__init__", "_asks_again"]
+outside = ["load_roles", "_reason_for", "call_role", "_insisting", "_connect", "_pieces", "stream_role"]
+
+[consent]
+from = "b37d3f1"
+functions = ["_syllable", "infinitive", "_finished", "named", "_acts", "_glued", "known", "known_chart", "searched", "looks_up", "only_a_thing", "harmless", "button_only", "asks", "wonders", "held_back", "several", "_all_of_it", "agrees", "refuses", "approves_aloud", "quotes_approval", "forbids", "_telling", "points", "names_something", "names_object", "names_all", "says_all", "strange", "_sounds_like", "parts", "requests_in", "_leaves_clear", "about_tabs", "_pieces", "handed_on", "_names", "names_tab", "same_words", "closes", "own_search", "same_search", "own_words", "_mended", "clause_of", "weigh", "_same", "_remembered"]
+
+[booked]
+from = "b37d3f1"
+file = "backend/booked.py"
+functions = ["_minutes", "_clock", "_date", "_days", "read", "moved", "alike", "next_after", "_day", "_hour", "_span", "moment", "said"]
+
+[type_direction]
+from = "b37d3f1"
+file = "backend/stage/type_direction.py"
+functions = ["letters_line", "faces", "is_typed", "typed", "_attributes", "as_text", "key_word", "phrases", "verse", "title", "below", "_latin"]
+outside = ["ready", "outlines"]
+
+[charts]
+from = "b37d3f1"
+file = "backend/stage/charts.py"
+functions = ["said", "of", "_skies", "_row", "_day", "_moment", "_hours", "_weather", "_week", "_won", "_called", "_money", "_sources", "_compared", "_bars", "ticks", "at_foot", "_wide", "cue", "_text", "_rule", "_panel", "_line", "_columns", "_bar_rows", "words", "_open_end", "_is", "_degrees", "_clock", "_sky_words", "_price_words", "asks_for_one", "_attrs", "_nodes", "fake", "_unfilled", "typeset", "_bold"]
+
+[weather]
+from = "b37d3f1"
+file = "backend/weather.py"
+functions = ["condition_from_code", "_forecast_url", "_as_float", "_wind_to_ms", "_hour_label", "day_offsets", "_falls", "_reverse_url", "by_hour"]
+outside = ["current", "forecast", "place_name", "_town", "find_place", "air", "look", "_http_get_json"]
+
+[prompts]
+from = "b37d3f1"
+file = "backend/stage/prompts.py"
+functions = ["fonts_block", "system_prompt", "_json", "safe_size", "screen_note", "size_of", "_drawable", "_road", "_turns", "drawn", "_named", "_standing", "is_look", "looked_up", "_said", "_choices", "_before", "light_prompt", "names_prompt", "opening_prompt", "more_prompt", "_days", "_day", "entries", "one_day", "day_cue", "figure", "credit", "thing_figure", "shown", "thing_cue", "the_map", "map_cues", "thing_brief", "_whole", "hand_prompt", "richer_prompt", "revise_prompt", "unify", "composition", "neighbours"]
+
+[song_library]
+from = "b37d3f1"
+file = "backend/stage/song_library.py"
+functions = ["_number", "remember", "_said", "_is_of", "recognised", "_whole", "_bare", "alike", "_names", "offered", "keep_release", "version", "_song", "lines", "release", "_is_cover", "dance", "recording", "_open", "_or", "_same", "_found", "_entered", "_track", "_stamp", "_spans", "index_dance", "webp", "entry", "_patiently", "find_release", "without_album"]
+
+[song_space]
+from = "b37d3f1"
+file = "backend/stage/song_space.py"
+functions = ["hooks", "scenes_of", "journey_prompt", "_spans", "_word_parts", "_stunt", "_moment", "read_journey", "scene_prompt", "_named", "_word", "light_of", "part", "_matter", "_centred", "_sets", "read_scene", "_thing_in", "_ink", "_rows", "_chroma", "looks_of", "_looks_by_video", "_against", "_looks_by_sheet", "_mood", "_mixed", "_dressed", "whole", "_measure", "_dry", "_under_the_sky_of", "_turned", "_opened", "_flat", "_hls", "_apart", "_part", "_towards", "_call", "_hero", "_song_places", "by_rule", "_letters", "stuff_of", "_from_journey", "colours", "_hue"]
+outside = ["chain", "write", "described"]
+
+[atmosphere]
+from = "b37d3f1"
+file = "backend/stage/atmosphere.py"
+functions = ["read", "theme", "light"]
+
+[sing_along]
+from = "b37d3f1"
+file = "backend/stage/sing_along.py"
+functions = ["bare", "_letters", "_voices", "_mean", "Ground.__init__", "Ground.loud", "Ground.voiced", "Ground.before", "Ground.after", "Ground.on", "need", "question", "_with_rests", "_roomy", "read", "_part", "_turn", "_between", "_moment", "fit", "cues", "asked", "told"]
+outside = ["choose", "_asked"]
+
+[lookup]
+from = "1d0dc5ff"
+file = "backend/stage/lookup.py"
+functions = ["_adds_up", "_age", "_ahead", "_amounts", "_coin", "_count", "_credit", "_discreet", "_figures", "_full", "_gist", "_grounded", "_kakao_grid", "_km", "_kst", "_number", "_pages", "_passages", "_plain", "_plan", "_rate", "_said", "_shaped", "_site", "_speaks_of", "_still_meant", "_videos_in", "_year_named", "calculate", "lunar", "made_of", "named", "solid", "sources", "whereabouts"]
+outside = ["remembered", "_Stranger.connect", "_Strangers.http_open", "_Strangers.https_open", "_fetch", "_json", "_query", "_article", "wikipedia", "_search", "_naver", "_read", "news", "_said"]
+
+[editions]
+from = "b37d3f1"
+file = "backend/stage/editions.py"
+functions = ["_alike", "_blockers", "_check", "_fields", "_gaps", "_inside", "_json", "_lacking", "_listed", "_one_of", "_rows", "_sha", "_strict", "_text", "_unpacked", "_window", "approve", "digest", "playable", "roles", "save", "_open", "renderer", "_rules", "_bytes", "_numbers", "_angles", "_compared_with_itself", "_bind", "_current", "_standing", "load", "missing", "review"]
+
+[lesson]
+from = "6f30b2c"
+file = "backend/stage/lesson.py"
+functions = ["Lecture.__init__", "Lecture._question", "Script.__init__", "Script._check", "Script._work_out", "Script.agrees", "Script.branches", "Script.mistakes", "Script.told", "Script.without", "_words", "_worth", "author", "beside", "board_size", "cues", "keep", "kept", "line", "numbers", "opening", "place_of", "sides", "sums_wrong"]
+
+[navigation]
+from = "6f30b2c"
+file = "backend/navigation.py"
+functions = ["between", "_turn", "parse_route", "spoken_distance", "spoken_duration", "_by", "_order", "Guide.__init__", "Guide.update", "Guide._snap", "Guide._window", "Guide._closest", "Guide._point", "Guide._bearing", "Trip.other_way", "Navigator._in_car", "Navigator._drives", "Navigator.about", "Navigator.stop", "Navigator.phone_arrived"]
+outside = ["_get", "fetch", "_around", "_nominatim", "_tagged", "destination"]
+
+[premium_build]
+from = "b37d3f1"
+file = "backend/stage/premium_build.py"
+functions = ["_text", "_home", "_check_calibration"]
+outside = ["_inside", "_no_number", "read", "_write", "_keep", "_kept", "_asked", "_loaded", "_sources", "_build", "prepare", "review"]
+
+[podcast_worker]
+from = "2da72c03"
+file = "backend/workers/podcast.py"
+retired = "6dfb175ab9e9031ad983f8d622572b3692c19a49"
+functions = []
+outside = ["write", "read", "is_script", "material", "disk_full", "make", "tell_disk_full", "main"]
+
+[premium_scout]
+from = "b37d3f1"
+file = "backend/stage/premium_scout.py"
+functions = ["_findings", "_shots", "_parts", "_line", "_without", "_stated", "_differ", "_search", "_asks", "_candidate", "discover"]
+
+[agent_acts]
+from = "6b1361da"
+file = "backend/agent_acts.py"
+functions = ["_clean", "_place", "_paper", "_account", "_words", "_tab", "_size", "_is", "_texts", "_files", "_read", "_taken", "question", "_asks", "_ours", "_programs", "freeze_mail", "freeze_telegram", "freeze_command", "freeze_tab_new", "freeze_web", "freeze_choose"]
+outside = ["_attached", "_busy", "_copy", "_entry", "_freeze", "_frozen", "_frozen_copy", "_holds", "_left", "_login_env", "_open_in", "_rename_new", "_same_name", "_sha", "_state", "_sure", "_text", "_within", "do", "do_cal_add", "do_cal_change", "do_cal_delete", "do_command", "do_delete", "do_mac_place", "do_mail", "do_mail_move", "do_move", "do_phone_step", "do_phone_use", "do_place", "do_tab_close", "do_tab_new", "do_tab_say", "do_telegram", "do_web", "freeze", "freeze_cal_add", "freeze_cal_change", "freeze_cal_delete", "freeze_delete", "freeze_mac_place", "freeze_mail_move", "freeze_move", "freeze_phone_step", "freeze_phone_use", "freeze_place", "freeze_tab_close", "freeze_tab_say"]
+
+[song_styles]
+from = "b37d3f1"
+file = "backend/stage/song_styles.py"
+functions = ["wished"]
+outside = ["choose"]
+
+[song_concept]
+from = "b37d3f1"
+file = "backend/stage/song_concept.py"
+functions = ["Evidence.report", "_evenly", "_named", "_official", "_published", "_sure", "_usable", "decent", "english", "read_sheet"]
+outside = ["Evidence.add", "_json", "_picture", "_shop", "_on_genius", "_genius_cover", "_annotated", "_artist", "_looked_at", "_article", "_wiki", "_video", "_about", "_comments", "_frames", "_stills", "look_up", "_chosen", "_url", "_question", "draw_up", "_keep_artwork", "_keep_tone", "_hues", "chapters", "course", "sleeve", "kept_sleeve", "_show_sleeve", "_sleeve_file", "coming_sleeve", "_find_sleeve", "Concept.__init__", "Concept._find", "Concept._grow", "Look.__init__", "Look.style", "Look.asked", "Look.genre", "Look.restyle", "Look.sheet"]
+
+[music]
+from = "b37d3f1"
+file = "backend/music.py"
+functions = ["_agreed", "_agreement", "_apart", "_bare", "_build_queries", "_called", "_clean_artist", "_clean_title", "_english_mood", "_fits", "_is_lyrics_boilerplate", "_lrclib_get_url", "_lyric", "_lyric_candidates", "_lyrics_from_reference", "_lyrics_search_queries", "_lyrics_search_query", "_majority", "_named_alike", "_native", "_netscape", "_normalize_title", "_otherwise", "_overlap", "_plain_lyric_lines", "_rank_entry", "_romanised", "_run_of", "_scripts", "_sound", "_thumbnail", "_to_track", "_tokens", "_web_lyric_identity", "fitting", "is_single_song", "parse_lrc", "sung"]
+outside = ["_ytdlp_bin", "_run_ytdlp", "_told_apart", "refused", "_parse_entries", "search", "playlist", "album", "recording", "under_the_name", "_trim_cache", "here", "_fetch_recording", "refresh_cookies_from_mac", "_sign_ins", "_ways", "prepare", "Helper.__init__", "Helper._start", "Helper.warm", "Helper.ask", "Helper._let_go", "Helper._read", "_lyrics_fetch", "_search_reference", "_search_lyrics", "_read_lyrics", "_lrclib", "_store", "_web", "_video", "lyrics", "other_lyrics"]
+
+[cards]
+from = "b37d3f1"
+file = "backend/stage/cards.py"
+functions = ["Popup.form", "_json", "_kept", "_words", "formed", "life", "plain", "said_in", "with_photo", "with_room", "worked_out"]
+
+[access]
+from = "b37d3f1"
+file = "backend/access.py"
+functions = ["load", "trusted"]
+
+[rex_observer]
+from = "b37d3f1"
+file = "backend/rex_observer.py"
+functions = ["_clean_title", "_clip", "_combine_state", "_drop_secret_lines", "_has_secret", "_message_text", "_one_line", "_parse_ms_ts", "_parse_ts", "_query_tokens", "_safe_name", "_safe_text", "_summarize_tool_call", "_ends_with_question", "_doc_body_first_line", "RexObserver._events_from_row", "RexObserver._flow_payload", "RexObserver._flow_event_text", "RexObserver._flow_ts", "RexObserver._format_tab_document", "_read_json", "_default_rex", "_default_llm", "RexObserver.__init__", "RexObserver._connect", "RexObserver._db", "RexObserver._init_db", "RexObserver._trim_timeline", "RexObserver._rex_json", "RexObserver._read_briefing", "RexObserver._block_info", "RexObserver._collect_live", "RexObserver._snapshot_for_monitor", "RexObserver._capture_shell", "RexObserver._ingest_session_file", "RexObserver._flow_summary_path", "RexObserver._ingest_flow", "RexObserver._observe_omp", "RexObserver.observe_once", "RexObserver._close_gone_tabs", "RexObserver._refresh_shell_tabs", "RexObserver.tab_brief", "RexObserver.waiting_decisions", "RexObserver.tab_document"]
+
+[model_choice]
+from = "6f30b2c"
+file = "backend/model_choice.py"
+functions = ["_text", "shaped", "_can_talk", "_provider", "_standing", "readable", "_spell", "_moment", "offered", "pool", "_sheet"]
+outside = ["post", "ask", "answer", "catalog", "_fetch_models", "_resting", "current", "chosen", "choose", "_unfit", "_why"]
+
+[speech]
+from = "b37d3f1"
+file = "backend/speech.py"
+functions = ["_plain", "faults", "likely", "part", "said_by_him"]
+
+[agent_box]
+from = "6b1361da"
+file = "backend/agent_box.py"
+functions = ["reach", "model_request", "_plain", "_message", "_part", "_tool"]
+
+[eyes]
+from = "b37d3f1"
+file = "backend/stage/eyes.py"
+functions = ["place", "_own", "_covers", "Tracks.update", "Tracks._oncoming", "_frame"]
+outside = ["ask"]
+
+[calendars]
+from = "b37d3f1"
+file = "backend/calendars.py"
+functions = ["_own", "told", "at_of", "when", "span", "told_at", "stamp", "_ms", "_go", "entry"]
+outside = ["readable", "entries", "busy", "_raw", "put", "change", "rid", "_mark"]
+
+[company_calendar]
+from = "b37d3f1"
+file = "backend/company_calendar.py"
+functions = ["Diary.forget", "Diary._age", "days_of", "_plain", "_spoken", "edges", "look", "_spans_of", "_here", "entries", "on_days", "_read", "_Entry._until", "_Entry.starts"]
+outside = ["there", "address", "_Straight.redirect_request", "fetch", "Diary.__init__", "Diary.there", "Diary.warm", "Diary.look", "Diary._spans", "Diary._read", "Diary._copy", "_read_days", "_zones", "_Entry.__init__", "_Entry.text", "_Entry._zone", "_Entry._own", "_Entry._lasts", "_Entry.here", "_Entry.stands_for", "_Entry.told", "checked"]
+
+[side_talk]
+from = "b37d3f1"
+file = "backend/side_talk.py"
+functions = ["_sounds", "sung", "Words.weak", "SideTalk.begins", "SideTalk.held", "SideTalk.one_request", "SideTalk.plays", "SideTalk.to_sing", "SideTalk.evidence", "SideTalk._weigh", "SideTalk._no_ear", "SideTalk._refuse", "SideTalk._told", "SideTalk.counts", "SideTalk.holds", "SideTalk.weighing", "SideTalk.others_talk", "SideTalk.last_words", "SideTalk.turned_to_her", "SideTalk.vouches", "SideTalk._vouched", "SideTalk._believe", "SideTalk._invite", "SideTalk.undecided", "SideTalk.open_words", "SideTalk.hears", "SideTalk.handed_over", "SideTalk.taken_back", "SideTalk._forget", "SideTalk.done_with", "SideTalk._hers", "SideTalk._goes_on_about", "SideTalk.judged", "SideTalk._for_her"]
+
+[voice_gateway]
+from = "b37d3f1"
+file = "backend/voice_gateway.py"
+functions = ["rms", "wav_bytes", "without_velody_words", "build_card", "VadSegmenter.__init__", "VadSegmenter.threshold", "VadSegmenter.quiet", "VadSegmenter.begins", "VadSegmenter.feed", "VadSegmenter.flush", "HearingGate.noise_floor", "HearingGate.threshold", "HearingGate.set_floor", "HearingGate.feed", "TurnClock.user_voice", "TurnClock.assistant_voice", "TurnClock.finished"]
+outside = ["overhear", "stt_transcribe", "tts_synthesize"]
+
+[answer]
+from = "146caf26"
+file = "backend/answer.py"
+functions = ["system", "ObjectReader.feed", "ObjectReader.inside", "as_said", "merged", "history", "as_facts", "situation", "declines", "read_question", "promises", "weighty", "turn_over", "deed", "claims_done", "unbacked", "misstates", "first_sentence", "Voice._spoken", "Voice.begun", "Voice.whole", "Voice.add", "Voice.close", "Voice.drop", "Answer._left_open", "Answer._ends", "Answer._say_to_mind", "Answer._thinks", "Answer._reads_on", "Answer._talks", "Answer._refuse", "Answer._speak"]
+
+[actions]
+from = "146caf26"
+file = "backend/actions.py"
+functions = ["as_done", "came_of", "night", "first_asks", "by_word", "pressed_for", "barred", "youtube_refusal", "_norm", "title_in", "heard_as", "clear_wish", "picked", "_bare", "song_button", "song_name", "_pill", "queue_of", "Actions.confides_mail", "Actions.confides", "Actions.holds_his", "Actions.about_his", "Actions.forget_private", "Actions.without", "Actions.adds", "Actions.replaces", "Actions.asks_her", "Actions.live", "Actions.wanted", "Actions.supersede", "Actions.drop_unfinished", "Actions.drop", "Actions.jobs_in_view", "Actions.keep", "Actions.names", "Actions.meant", "Actions.tab_names", "Actions.own", "Actions.wish", "Actions.decide", "Actions.repeats", "Actions.echoes", "Actions.names_change", "Actions.to_read", "Actions.picked", "Actions.live_offers", "Actions.booked_in_view", "Actions._numbered", "Actions._booked_words", "Actions.last_songs", "Actions.once_more", "Actions.decisions", "Actions.change_pills", "Actions._work"]
+
+[director]
+from = "b37d3f1"
+file = "backend/stage/director.py"
+functions = ["known", "says", "_large", "on_screen", "how_it_went", "by_address", "welcome", "locate", "policy", "Session.shape", "Session.snapshot", "Session.air", "Session.looked_at", "Session._pin", "Session.keep_question", "Session.question", "Session.over", "Session.busy", "Session.singing", "Session.watched", "Session.nearby", "Session.outside", "Session.performing", "Session._placed"]
+
+[performance]
+from = "b37d3f1"
+file = "backend/stage/performance.py"
+functions = ["Performance.learn", "Performance.take", "Performance._reword", "Performance._divide", "Performance._parts", "Performance._colours", "Performance._next", "Performance.wish", "Performance.now", "Performance.clock", "Performance._cues", "Performance.away"]
+
+[foresight]
+from = "b37d3f1"
+file = "backend/stage/foresight.py"
+functions = ["sky", "describe", "effect", "_here", "region", "shape", "_said", "Prepared.fits", "Store.world", "Store.worth", "Store._end", "Store.tidy", "Store.answered"]
+
+[cast]
+from = "b37d3f1"
+file = "backend/stage/cast.py"
+functions = ["Receiver.put", "Cast._forget", "Cast._keep", "Cast._take", "Cast._tell_receivers"]
+
+[handover]
+from = "b37d3f1"
+file = "backend/handover.py"
+functions = ["Said.heard", "Said.given", "Said.give", "Sentence.text", "Sentence.open", "Sentence.answered", "Sentence._cut", "Sentence.stop", "Sentence.closes", "Handed.all_words", "Handed.answers", "Handed.speaks", "Handed.settle", "Handed.withdraw", "alike", "_heard_as", "amended"]
+
+[paper]
+from = "6f30b2c"
+file = "backend/stage/paper.py"
+functions = ["_cut", "_plain", "_markdown", "_separated", "_part", "_numbered", "_said", "_paragraphs", "_drawn", "_text", "_word", "_sheets", "_slides"]
+outside = ["prune", "cleanup", "shown"]
+
+[stage_link]
+from = "b37d3f1"
+file = "backend/stage_link.py"
+functions = ["StageLink._send", "StageLink._settle", "StageLink._lost", "StageLink.begin", "StageLink.saying", "StageLink.said", "StageLink.answered", "StageLink.thought", "StageLink.facts", "StageLink.outside", "StageLink.perform", "StageLink.prepare", "StageLink.scout", "StageLink.lyrics", "StageLink.support", "StageLink.queue", "StageLink.card", "StageLink.card_away", "StageLink.navigation", "StageLink.clear"]
+
+[streams]
+from = "b37d3f1"
+file = "backend/stage/streams.py"
+functions = ["Stream.prompt", "Stream._emit", "Answer._charted", "Answer._main", "Answer._choose", "Answer._words_at", "Answer._space", "Answer._places", "Answer._light_here", "Answer._compose", "Answer._say_exactly", "Answer._chart_up", "Answer._lay_ground", "Answer._put_up", "Answer._make_richer", "Answer._name", "Answer._show", "Answer.see", "Answer.add", "Answer.wanted", "Answer.change"]
+
+[memory]
+from = "b37d3f1"
+file = "backend/memory.py"
+functions = ["_extract_terms", "is_secret", "_clean_term", "_detect_correction", "_parse_json_object", "_fit_lines", "period", "_day_and_time", "_talks", "Memory.hush", "Memory.record", "Memory.learn_correction", "Memory.detect_correction", "Memory.distill", "Memory.recent_transcript", "Memory.mark_suggestion", "Memory.keep_task", "Memory.__init__", "Memory._connect", "Memory._init_db", "Memory.apply_corrections", "Memory.card_context", "Memory.agent_context", "Memory.pending_suggestions", "Memory.archive", "Memory.kept", "Memory.kept_file", "Memory.fresh", "Memory.look", "Memory.export", "Memory.forget"]
+
+[recall]
+from = "b37d3f1"
+file = "backend/recall.py"
+functions = ["talks", "heard", "_pairs", "_plain", "by_letters", "Recall.__init__", "Recall._rows", "Recall._vectors", "Recall.find"]
+outside = ["Recall.pieces"]
+
+[point_dance]
+from = "b37d3f1"
+file = "backend/stage/point_dance.py"
+functions = ["_file", "_name", "_stands", "_also_called", "known", "not_yet", "danced", "is_danced", "hooks", "_apart", "_rank", "_theirs", "_failed", "_agreed", "_middle", "_within", "_besides"]
+
+[support]
+from = "6f30b2c"
+file = "backend/support.py"
+functions = ["wish", "occasion", "asks", "situation_in", "from_song", "recited", "parsed", "clock", "kind_named", "notes_of", "Support._shaped", "Support._held_back", "Support._due", "Support._view"]
+
+[dev_loop]
+from = "8aa689473ef6bb0d6d3925b2ac0c7c32880b9d30"
+file = "backend/dev_loop.py"
+functions = ["_slug", "_detail", "_clamp_summary", "_in_words", "build_brief", "build_followup", "DevLoop.broken", "DevLoop.pr_files", "DevLoop._account", "DevLoop._came_to_nothing"]
+outside = ["_subprocess_runner", "_exclude_path", "copy_sdk_path", "copy_native", "_default_rex", "DevLoop.__init__", "DevLoop._task_path", "DevLoop._save", "DevLoop._load_file", "DevLoop.load", "DevLoop.all", "DevLoop.active", "DevLoop.ask", "DevLoop.take", "DevLoop._fail", "DevLoop._write_brief_and_exclude", "DevLoop._exclude", "DevLoop.start", "DevLoop._held", "DevLoop._begin", "DevLoop._label", "DevLoop._launch", "DevLoop.follow_up", "DevLoop.resume", "DevLoop._tabs", "DevLoop._processes", "DevLoop._exited", "DevLoop.close_tabs", "DevLoop.tidy", "DevLoop.open_tasks", "DevLoop.set_twins", "DevLoop.reopen", "DevLoop.open_prs", "DevLoop.undecided", "DevLoop._view", "DevLoop._pr", "DevLoop._matches", "DevLoop._look", "DevLoop._wait", "DevLoop._rests", "DevLoop._learn", "DevLoop._unsure", "DevLoop.retry", "DevLoop.cancel", "DevLoop.reconcile", "DevLoop.refresh", "DevLoop.repair", "DevLoop._implementer_state", "DevLoop._over", "DevLoop.poll", "DevLoop._review_label", "DevLoop.review_tree", "DevLoop._drop_review_tree", "DevLoop._review", "DevLoop._review_over", "DevLoop._heard", "DevLoop._put_to_him", "DevLoop._ci_checks", "DevLoop._wait_for_ci", "DevLoop._send_back", "DevLoop.approve", "DevLoop._merge", "DevLoop.release_status", "DevLoop._cleanup_released", "DevLoop.reject"]
+
+[private_read]
+from = "6f30b2c"
+file = "backend/private_read.py"
+functions = ["search", "span", "_day", "_midnight", "_number"]
+outside = ["read", "_own", "_company"]
+
+[agent_reach]
+from = "6b1361da"
+file = "backend/agent_reach.py"
+functions = ["line", "as_his", "in_home", "seen", "_number_in", "_plain", "mac_path", "_program", "Web._key", "Web._known", "Web.check", "Web.little", "Web._name"]
+outside = ["_public", "_get", "Web.__init__", "Web.search", "Web.open", "run", "rex", "tabs", "mac"]
+
+[company_read]
+from = "1d0dc5ff"
+file = "backend/company_read.py"
+functions = ["why", "moment", "Unread", "_shut", "_parts", "here", "_iso", "_at", "_fits", "who", "plain"]
+outside = ["state", "there", "_note", "look", "ask", "_command", "_run", "_once", "_give", "_take", "_end", "_follow", "events", "_are_private", "mails", "mail"]
+
+[google_read]
+from = "6f30b2c"
+file = "backend/google_read.py"
+functions = ["gmail", "_who", "_at"]
+outside = ["mails", "mail"]
+
+[mails]
+from = "6b1361da"
+file = "backend/mails.py"
+functions = ["account_of", "movable", "_missed"]
+outside = ["note", "seen", "send", "move"]
+
+[microsoft]
+from = "6f30b2c"
+file = "backend/microsoft.py"
+functions = ["_name", "_utc", "_at", "_whom"]
+outside = ["Trouble.__init__", "NotSignedIn.__init__", "_Denied.__init__", "_signed_out", "app", "_alone", "_kept", "_keep", "_end", "state", "account", "reads", "lapsed", "missing", "forget", "begin", "waits", "finish", "check", "admin_link", "_denied", "_tokens", "_renew", "_token", "_is_over", "_Stays.redirect_request", "_get", "_all", "events", "mails", "mail"]
+
+[connectors]
+from = "6f30b2c"
+file = "backend/connectors.py"
+functions = ["_title", "_moment", "_ago"]
+outside = ["_official", "_through_claude", "answer", "_his_yes", "_look", "cards"]
+
+[remote_phone]
+from = "6b1361da"
+file = "backend/remote_phone.py"
+functions = ["named", "step", "_box", "_words", "_touched", "_field", "_shown", "_lines", "_typed", "_risky", "_near"]
+outside = ["adb", "_shell", "connected", "reach", "screen", "judge", "perform"]
+
+[agent_jobs]
+from = "6b1361da"
+file = "backend/agent_jobs.py"
+functions = ["placement_problem"]
+outside = ["_write", "_save", "_systemctl", "_over", "_runs", "_find_strays", "_launch_when_free", "_launch", "load", "_remove", "full", "recent", "start", "_end", "look", "doing", "act", "wanted", "spend", "taken_up", "_came", "once", "settle", "stop", "told", "ask"]
+
+[coordinator]
+from = "6f30b2c"
+file = "backend/coordinator.py"
+functions = ["_listed", "line", "proposal", "twins_of", "what_is_left", "card_text"]
+outside = ["route", "twins"]
+
+[means]
+from = "6f30b2c"
+file = "backend/means.py"
+functions = ["switched", "private", "for_mind", "missing", "for_agent", "_settings", "allowed", "allow", "switch", "reads_company", "asked_before"]
+
+[teaching]
+from = "6f30b2c"
+file = "backend/teaching.py"
+functions = ["onset", "Teaching.steer"]
+
+[scripture]
+from = "6f30b2c"
+file = "backend/scripture.py"
+functions = ["number", "Passage.name", "passages", "verses", "hymn"]
+outside = ["_bible"]
+
+[pr_refresh]
+from = "6f30b2c"
+file = "backend/pr_refresh.py"
+functions = ["_main_side", "_sections", "change_log", "ledger", "_version", "_next"]
+outside = ["_git", "_release", "_check", "_resolve", "refresh"]
+
+[dev_review]
+from = "6f30b2c"
+file = "backend/dev_review.py"
+retired = "a5ba435ad81b82af8fd00ffd7a611d0bab776dbc"
+functions = ["faults_in"]
+outside = ["shut_in", "_stop", "review"]
+
+[dev_delivery]
+from = "6f30b2c"
+file = "backend/dev_delivery.py"
+functions = ["Publications.records", "Publications.blocked", "Publications.reserve", "Publications.mark", "Delivery._remote", "Delivery._public", "Delivery._finished"]
+outside = ["Publications.turn", "Publications._save", "Delivery.__init__", "Delivery._run", "Delivery._git", "Delivery._publish", "Delivery.publish", "Delivery.app", "Delivery._receipt", "Delivery.rollout", "Delivery._safe_tree", "Delivery.cleanup"]
+
+[model_scout]
+from = "6f30b2c"
+file = "backend/model_scout.py"
+retired = "a5ba435ad81b82af8fd00ffd7a611d0bab776dbc"
+functions = ["judged"]
+outside = ["_get", "room", "find", "bring", "main"]
+
+[podcast]
+from = "80a736e3" # rewritten for the queue (#335); `_material` reads the same
+file = "backend/podcast.py"
+retired = "6dfb175ab9e9031ad983f8d622572b3692c19a49"
+functions = ["_material"]
+outside = ["script", "speak", "encode"]
+
+[job_queue]
+from = "80a736e"
+file = "backend/job_queue.py"
+functions = ["queue_key", "sign", "_prove", "_encode", "_counter", "_epoch", "_valid_order", "_secret", "JobQueue._noted", "JobQueue.taken_back", "JobQueue.jobs", "JobQueue.pending", "JobQueue.waits", "JobQueue.making", "JobQueue.unseen", "JobQueue.pills", "JobQueue._summary"]
+outside = ["_key", "_port", "health", "_load", "_save", "JobQueue._exchange", "JobQueue._connect", "JobQueue._call", "JobQueue._keep", "JobQueue._map"]
+
+[podcast_media]
+from = "6f30b2c"
+file = "backend/podcast_media.py"
+functions = ["_sign", "episode_file", "authorized_file"]
+outside = ["signing_key", "playback_url"]
+
+[haru_realtime]
+from = "6f30b2c"
+file = "backend/haru_realtime.py"
+functions = ["render_card", "f32_to_pcm16", "wav_data_uri", "_error_message", "_error_code"]
+
+[growth]
+from = "6f30b2c"
+file = "backend/growth.py"
+functions = ["habits", "told", "errors", "Repairs.__init__", "Repairs._open", "Repairs.propose", "Repairs.next", "Repairs.decided", "look"]
+outside = ["journal"]
+retired_functions = { errors = "a9f2bcb704d3d950e46bf867690089604556c49c", journal = "a9f2bcb704d3d950e46bf867690089604556c49c", look = "a9f2bcb704d3d950e46bf867690089604556c49c" }
+
+[support_store]
+from = "6f30b2c"
+file = "backend/support_store.py"
+functions = ["Store.__init__", "Store._open", "Store.mode", "Store.set_mode", "Store.begin", "Store.open_record", "Store.unfinished", "Store.line", "Store.place", "Store.card", "Store.drawn", "Store.withdraw", "Store.outcome", "Store.outcomes", "Store.end", "Store.summarise", "Store.lines", "Store.record", "Store.records", "Store.day", "Store.keep_day", "Store.newer_lines", "Store.forget", "Store._head"]
+
+[context_monitor]
+from = "6f30b2c"
+file = "backend/context_monitor.py"
+functions = ["_clean", "_doc_text", "ContextMonitor.__init__", "ContextMonitor._connect", "ContextMonitor._db", "ContextMonitor._init_db", "ContextMonitor.capture_once", "ContextMonitor.compact_once", "ContextMonitor._build_doc", "ContextMonitor.status", "ContextMonitor.doc", "ContextMonitor.brief_lines"]
+
+[tile_index]
+from = "2c8c815"
+file = "backend/stage/tile_index.py"
+functions = ["_open", "stamp", "remember", "_bundled", "_files", "_inventory", "catalogue", "review"]
+outside = ["opened_tile", "classify"]
+
+[glyphs]
+from = "2c8c815"
+file = "backend/stage/glyphs.py"
+functions = ["_faces", "_all_faces", "_font", "_spare", "_drawing", "_flat", "_clean", "_area", "_inside", "Blob.__init__", "_blobs", "_gap", "_jamo_parts", "_parts", "_hull", "_numbers", "_db"]
+outside = ["weight_of", "jamo", "draw", "letters", "Blob.cut"]
+
+[senses]
+from = "b37d3f1"
+file = "backend/senses.py"
+functions = []
+outside = ["_post", "sound", "mean"]
+
+[protocol]
+from = "6f30b2c"
+file = "backend/protocol.py"
+functions = ["msg", "Pressed.__new__"]
+
+[models]
+from = "1a9223f"
+file = "backend/stage/models.py"
+functions = ["provider", "line_up"]
+outside = ["Refused.__init__", "rest", "Gate.__init__", "Gate.enter", "Gate.admit", "Gate.leave", "gate", "promoted", "stream_model", "complete", "_Voice.__init__", "_Voice._run", "_Voice.give_way", "_Voice.close", "speak"]
+
+[company]
+from = "bd18a12"
+file = "backend/company.py"
+functions = []
+outside = ["way", "look", "reads", "consents", "quick", "_by", "events", "mails", "mail"]
+
+[skeleton]
+from = "6f30b2c"
+file = "backend/stage/skeleton.py"
+functions = ["_filled", "_fingers", "_sides", "between", "body", "frame", "joined", "keypoints", "matrices", "pieces", "places", "soft", "turned", "unit", "vectors"]
+
+[motion]
+from = "6f30b2c"
+file = "backend/stage/motion.py"
+functions = ["_arm", "_facing", "_hits", "_joints", "_louder", "bends", "cut", "fingers", "her", "moments", "pack", "pack_bends", "pack_fingers", "poses", "rotations", "smooth", "unit", "unpack", "whole"]
+
+[dance_sync]
+from = "6f30b2c"
+file = "backend/stage/dance_sync.py"
+functions = ["_halved", "_judged", "_motion", "_music", "_places", "_seen", "_smooth", "bands", "between", "heard", "later", "lay", "learn", "over", "print_of", "refined"]
+
+[dance_review]
+from = "b37d3f1"
+file = "backend/stage/dance_review.py"
+functions = ["compare", "_score", "_section", "_cuts", "_get", "_table", "_array", "_is_frame", "_angle", "_turn", "_runs", "_match", "_changes", "_Report.__init__", "_Report.at", "_Report.limits", "_Report.slack", "_Report.issue", "_Report.unusable", "_Report.measure", "_Report.times", "_Report.finish", "_soles", "_actor", "_check_cast", "_drift", "_together", "_feet", "_directions", "_gesture", "_dancer", "_pair", "_dance", "_pictures", "_movement", "_camera"]
+
+[solids]
+from = "b37d3f1"
+file = "backend/stage/solids.py"
+functions = ["node", "cutting", "shaping"]
+outside = ["call", "run", "person", "order", "job", "cut_out", "make", "fetch"]
+
+[vectors]
+from = "b37d3f1"
+file = "backend/stage/vectors.py"
+functions = ["named", "drawing_key"]
+outside = ["trace", "order_drawings", "job"]
+
+[painter]
+from = "b37d3f1"
+file = "backend/stage/painter.py"
+functions = []
+outside = ["node", "painter", "order", "result", "develop", "warm", "sized", "seed", "paint_like", "paint", "publish_tile", "cut", "ask", "named", "picture", "edit", "order_pictures", "survey", "job"]
+
+[surfaces]
+from = "b37d3f1"
+file = "backend/stage/surfaces.py"
+functions = []
+outside = ["generate", "_prepare", "_order", "dress"]
+
+[maps]
+from = "b37d3f1"
+file = "backend/stage/maps.py"
+functions = []
+outside = ["paint", "_tile"]
+
+[asset_mount]
+from = "b37d3f1"
+file = "backend/stage/asset_mount.py"
+functions = []
+outside = ["mount_id", "directory"]
+
+[common]
+from = "b37d3f1"
+file = "backend/stage/common.py"
+functions = []
+outside = ["texture_directory"]
+
+[agent_explain]
+from = "bd18a12"
+file = "backend/agent_explain.py"
+functions = []
+outside = ["explain"]
+
+[agent_secrets]
+from = "1d0dc5ff"
+file = "backend/agent_secrets.py"
+functions = ["_read_out"]
+outside = ["_in_text", "_pdf_text", "_look_through", "_within", "has_secret"]
+
+[formation]
+from = "6f30b2c"
+file = "backend/stage/formation.py"
+functions = ["_runs", "_spans", "_between", "_share", "_project", "_rays", "_floor", "_views", "_held", "_homography", "_start", "_refined", "_fitted", "_checked", "_tall", "_placed", "_merged", "_motion", "_late", "_in_time", "_filled", "_bodies", "_absent", "_quarrels", "_camera", "recover", "_Clip.note", "_Clip._frame", "_Clip._middle", "_Clip._cut", "_Clip._suspect", "_Clip._sample", "_Clip.held", "_Clip._person", "_Clip.untangle", "_Clip.settle", "_Clip.see", "_Clip.forget", "_Clip.calibrate", "_Clip._marks", "_Clip.fit", "_Clip.place"]
+
+[choreo]
+from = "b37d3f1"
+file = "backend/stage/choreo.py"
+functions = ["_song", "_told", "by_rule", "made", "read"]
+outside = ["plan"]
+
+[taste]
+from = "b37d3f1"
+file = "backend/stage/taste.py"
+functions = ["_mean", "_voice", "genres", "record", "tongue"]
+outside = ["_heard", "of"]
+
+[song_acting]
+from = "b37d3f1"
+file = "backend/stage/song_acting.py"
+functions = ["_object", "feelings"]
+
+[finder]
+from = "1d0dc5ff"
+file = "backend/stage/finder.py"
+functions = []
+outside = ["_outside", "_Http.__init__", "_Https.__init__", "_HttpHandler.http_open", "_HttpsHandler.https_open", "fetch", "store", "program", "node", "ask_json", "_objaverse_shard", "_objaverse", "_nasa", "_smithsonian", "_polyhaven", "_khronos", "_pokemon", "artwork", "prepare_tools", "prepare", "sheet", "ask", "_ask", "words_of", "candidates", "also_called", "split_glb", "join_glb", "bring", "lighten", "turned", "Studio.__init__", "Studio.close", "Studio.call", "Studio.run", "Studio.open", "Studio._open", "Studio.warm", "Studio.shot", "known", "opened", "small", "arrived", "make", "same_thing", "vet", "keep_solid", "pick", "search", "remember", "solid", "alike", "lead", "illustrations", "commons", "pokemon", "naver", "web", "keep_photo", "twins", "overprinted", "photos", "memes"]
+
+[photo_choice]
+from = "1d0dc5ff"
+file = "backend/stage/photo_choice.py"
+functions = []
+outside = ["_post", "_marks", "_start", "_release_when_idle", "product_marks"]
+
+[catalog]
+from = "3ea10a6"
+file = "backend/stage/catalog.py"
+functions = ["_key", "members"]
+outside = ["groups", "_group", "_rows", "_songs", "_told", "wanted"]
+
+[stage_shots]
+from = "3ea10a6"
+file = "backend/stage/stage_shots.py"
+functions = ["_swings", "_phrases", "_framed", "_changes", "record", "camera", "framing", "subject"]
+
+[postcard]
+from = "b37d3f1"
+file = "backend/stage/postcard.py"
+functions = []
+outside = ["mat", "endless", "compose"]
+
+[songs]
+from = "3ea10a62"
+file = "backend/stage/songs.py"
+functions = ["_known", "_doubted", "_refused", "_likeliest", "_said", "unheard", "written_lines", "_confirmed"]
+outside = ["Resident.__init__", "Resident.wake", "Resident._listen", "Resident.ask", "Ear.__init__", "Ear.hear", "hear", "_listened", "_glided", "_kept", "_keep", "_tell", "_hear", "write_song", "new_track", "record", "sing", "_singer"]
+
+[group_watch]
+from = "a16678f3"
+file = "backend/stage/group_watch.py"
+functions = ["lens", "doubted", "shots", "ways", "measured", "contained"]
+
+[dance_judge]
+from = "a1c30f85"
+file = "backend/stage/dance_judge.py"
+functions = ["unfit", "measured"]
+
+[scorebook]
+from = "a16678f3"
+file = "backend/stage/scorebook.py"
+functions = ["_settled", "_sources", "_actors", "_pieces", "_seen", "_bridged", "_fingers", "_bends", "_shots", "compose", "_wave", "reference"]
+
+[align]
+from = "34bb99ba"
+file = "backend/stage/align.py"
+functions = ["spell", "tight", "certainty", "phrase", "rise", "finish", "Ear.singing", "Ear.glide"]

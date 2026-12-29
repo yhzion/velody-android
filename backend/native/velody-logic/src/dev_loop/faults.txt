@@ -1,0 +1,10 @@
+
+
+Reviewers who did not write your change looked for faults in it. What they have named:
+
+{found}
+
+---
+
+They can be wrong. Run what each of them has run. What is real and belongs to what the boss asked for you mend, test-first; everything else you leave as it is. {second}
+Nothing of these texts goes into a commit, the pull request or an issue: the repository is public, and they may quote his words.

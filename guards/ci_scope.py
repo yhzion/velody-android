@@ -21,6 +21,8 @@ COMMON = ("guards/", ".github/workflows/ci.yml", "CHANGELOG.md")
 PROVE = ("backend/tests/", "ruff.toml", "pyrightconfig.json", ".basedpyright/")
 APP = ("app/", "gradle/", "gradlew", "gradlew.bat", "gradle.properties", "build.gradle.kts", "settings.gradle.kts")
 APP_GUARDS = ("app:", "lint:")
+# The Rust proof also answers for the crates and the contracts. A change of the changelog alone does not ask for it.
+RUST = ("guards/", ".github/workflows/ci.yml", "backend/queue/", "backend/native/", "backend/contracts/", "backend/velody_native.py", "backend/tests/")
 
 
 def outputs(**values: str) -> None:
@@ -47,24 +49,46 @@ def changed(root: Path, base: str) -> list[str] | None:
 
 def targets(entries: list[dict], app: bool) -> list[dict]:
     # prove.py --app selects entries whose guards are ALL app or lint, not every replant of a Kotlin file.
-    return [e for e in entries if e.get("guards") and prove.replants(e) and app == all(g.startswith(APP_GUARDS) for g in e["guards"])]
+    halves = (ledger.other_half(e, ROOT) for e in entries)
+    return [e for e in halves if e["guards"] and prove.replants(e) and app == all(g.startswith(APP_GUARDS) for g in e["guards"])]
+
+
+def rust_targets(entries: list[dict]) -> list[tuple[dict, list[dict]]]:
+    """What prove-rust puts back, each with its replants: the Rust halves (--rust) and the historical faults whose rule lives in Python now (--moved)."""
+    found = []
+    for e in entries:
+        if e.get("no_failure") or not ledger.is_rust(e):
+            continue
+        if ledger.rust_guards(e):
+            items = ledger.rust_replants(e)
+        else:
+            half = ledger.other_half(e, ROOT)
+            items = prove.replants(half) if e.get("id") in ledger.RUST_HISTORY and half["guards"] else []
+        if items:
+            found.append((e, items))
+    return found
 
 
 def plan(entries: list[dict], event: str, paths: list[str] | None) -> dict:
+    """Which proofs a change asks for: ``prove``, ``rust`` and ``app``, each a job of ci.yml."""
     reason = "manual run" if event == "workflow_dispatch" else "base unavailable" if paths is None else "changed paths"
     result: dict = {"event": event, "selection": reason, "changed": paths, "not_replayed": {}}
-    for name, app in (("prove", False), ("app", True)):
-        cases = targets(entries, app)
-        files = {r["file"] for e in cases for r in prove.replants(e)}
-        triggers = COMMON + (APP if app else PROVE)
+    for name, app in (("prove", False), ("rust", False), ("app", True)):
+        if name == "rust":
+            rust = rust_targets(entries)
+            cases, files, triggers = [e for e, _ in rust], {r["file"] for _, items in rust for r in items}, RUST
+        else:
+            cases = targets(entries, app)
+            files, triggers = {r["file"] for e in cases for r in prove.replants(e)}, COMMON + (APP if app else PROVE)
         directories = tuple(t for t in triggers if t.endswith("/"))
         matched = [p for p in paths or [] if p in files or p in triggers or p.startswith(directories)]
         result[name] = {"selected": event == "workflow_dispatch" or paths is None or bool(matched), "matched": matched, "targets": {e["at"]: e["fixed"] for e in cases}}
     for e in entries:
-        if not e.get("guards") or not prove.replants(e):
+        if e["at"] in result["prove"]["targets"]:
+            if omitted := [g for g in e["guards"] if g.startswith(APP_GUARDS)]:
+                result["not_replayed"][e["at"]] = {"fixed": e["fixed"], "mixed_entry_omits": omitted}
+        elif e["at"] not in result["app"]["targets"] and e["at"] not in result["rust"]["targets"]:
             result["not_replayed"][e["at"]] = {k: e[k] for k in ("fixed", "no_failure", "unguarded", "unproven") if k in e}
-        elif e["at"] in result["prove"]["targets"] and (omitted := [g for g in e["guards"] if g.startswith(APP_GUARDS)]):
-            result["not_replayed"][e["at"]] = {"fixed": e["fixed"], "mixed_entry_omits": omitted}
     return result
 
 
@@ -123,6 +147,19 @@ def previous(root: Path, folder: Path) -> tuple[str, str, Path | None]:
     raise ValueError("no previous release tag in the history; cannot establish compatibility")
 
 
+def accepted(rows: list[tuple], tag: str, listed: Path) -> list[tuple]:
+    """The breaks the owner took knowingly, for one release as the older side: named example by example, with the very place that breaks.
+    With any other release the list says nothing, and an entry that does not break as listed fails the check."""
+    if not listed.is_file() or (kept := json.loads(listed.read_text()))["baseline"] != tag:
+        return rows
+    left, said = dict(kept["examples"]), []
+    for status, path, reasons in rows:
+        if status == "FAIL" and reasons == [left.get(path)]:
+            status, reasons = "ok", [f"{left.pop(path)}: breaks with {tag}, accepted in {listed.name}"]
+        said.append((status, path, reasons))
+    return said + [("FAIL", path, [f"{listed.name} accepts {where}, which does not break"]) for path, where in left.items()]
+
+
 def compat(root: Path) -> int:
     from contracts import check
 
@@ -141,7 +178,8 @@ def compat(root: Path) -> int:
             path = f"{line}/{direction}.schema.json"
             status = "included" if (old / path).is_file() else "skipped: absent from baseline"
             print(f"{path} ({spec['kind']}, older: {spec['older']}): {status}")
-        return check.main(["check.py", "compat", str(old), str(contracts), str(contracts)])
+        rows = check.compat_mode(old, contracts, contracts)
+        return check.report(accepted(rows, tag, root / "guards/contract_accepted.json"))
 
 
 def main(args: list[str]) -> int:
@@ -150,7 +188,7 @@ def main(args: list[str]) -> int:
             event, base = os.environ["GITHUB_EVENT_NAME"], os.environ.get("CI_BASE", "")
             scope = plan(ledger.incidents(), event, changed(ROOT, base))
             print(json.dumps({"base": base or None, "head": git(ROOT, "rev-parse", "HEAD").strip(), **scope}, indent=2, ensure_ascii=False))
-            outputs(selection=scope["selection"], prove=json.dumps(scope["prove"]["selected"]), app=json.dumps(scope["app"]["selected"]))
+            outputs(selection=scope["selection"], **{name: json.dumps(scope[name]["selected"]) for name in ("prove", "rust", "app")})
         case ["require", ("prove" | "app") as mode, path]:
             require_red(targets(ledger.incidents(), mode == "app"), Path(path).read_text())
         case ["fields"]:

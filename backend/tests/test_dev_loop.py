@@ -234,6 +234,8 @@ class HappyPathTest(unittest.TestCase):
             "test-first",
             "./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain",
             "python3 backend/tests/run.py",
+            "tools/native/run.sh velody-work model-scout find",
+            "tools/native/run.sh velody-work model-scout bring",
             "VELODY_VERSION_NAME",
             "VELODY_VERSION_CODE",
             "CHANGELOG",
@@ -1292,9 +1294,11 @@ class CoordinatedTaskTest(unittest.TestCase):
         argv = self.reviews()[0]
         self.assertEqual(argv[3], "벨로디 검토 #9")
         self.assertIn("review-9", argv[argv.index("--cwd") + 1])
-        self.assertIn("seen", argv, "exactly the commit that would be applied")
+        tree = self.loop.review_tree(task)
+        launch = Path(__file__).resolve().parents[2] / "tools/native/run.sh"
+        self.assertEqual(argv[argv.index("--") + 1 :], [str(launch), "velody-work", "dev-review", str(tree / ".velody-review.md"), str(tree), "seen", str(tree / ".velody-faults.json")])
         self.assertIn(["git", "-C", str(self.checkout), "worktree", "add", "--detach", str(self.loop.review_tree(task)), "seen"], self.runner.args())
-        self.tab_of("벨로디 검토 #9", {"child": {"name": "python3"}, "foreground": {"name": "python3"}})
+        self.tab_of("벨로디 검토 #9", {"child": {"name": "velody-work"}, "foreground": {"name": "velody-work"}})
         self.assertEqual((self.loop.poll(task).stage, len(self.reviews())), ("reviewing", 1))
         self.assertIn(task.id, [t.id for t in self.loop.open_tasks({})], "his words may still belong to it")
 

@@ -1,0 +1,3042 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "queue: exchange",
+ "$comment": "Made up. The words: docs/job-queue.md 9.1, 9.2, 9.4.",
+ "$defs": {
+  "get-health-200": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "const": "GET"
+      },
+      "path": {
+       "const": "/v1/health"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 200
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "latest_seq",
+        "schema",
+        "status",
+        "unfinished"
+       ],
+       "properties": {
+        "status": {
+         "const": "ok"
+        },
+        "schema": {
+         "const": 1
+        },
+        "latest_seq": {
+         "type": "integer",
+         "minimum": 0
+        },
+        "unfinished": {
+         "type": "integer",
+         "minimum": 0
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "get-health-503": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "const": "GET"
+      },
+      "path": {
+       "const": "/v1/health"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 503
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "description": "degraded names why, one of the reasons of 4.6; stopping and busy carry no reason (backend/queue/src/http/mod.rs, `Failure`)",
+       "oneOf": [
+        {
+         "type": "object",
+         "required": [
+          "error",
+          "reason",
+          "message"
+         ],
+         "properties": {
+          "error": {
+           "const": "degraded"
+          },
+          "reason": {
+           "enum": [
+            "database_corrupt",
+            "disk_full"
+           ]
+          },
+          "message": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 200
+          }
+         },
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "required": [
+          "error",
+          "message"
+         ],
+         "properties": {
+          "error": {
+           "enum": [
+            "stopping",
+            "busy"
+           ]
+          },
+          "message": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 200
+          }
+         },
+         "additionalProperties": false
+        }
+       ]
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "post-jobs-201": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "const": "POST"
+      },
+      "path": {
+       "const": "/v1/jobs"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 201
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "id",
+        "merged",
+        "replaced"
+       ],
+       "properties": {
+        "id": {
+         "type": "string",
+         "pattern": "^q-[0-9a-f]{32}$"
+        },
+        "merged": {
+         "const": false
+        },
+        "replaced": {
+         "type": "array",
+         "items": {
+          "type": "string",
+          "pattern": "^q-[0-9a-f]{32}$"
+         },
+         "uniqueItems": true
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "post-jobs-200": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "const": "POST"
+      },
+      "path": {
+       "const": "/v1/jobs"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 200
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "id",
+        "merged",
+        "replaced"
+       ],
+       "properties": {
+        "id": {
+         "type": "string",
+         "pattern": "^q-[0-9a-f]{32}$"
+        },
+        "merged": {
+         "type": "boolean"
+        },
+        "replaced": {
+         "type": "array",
+         "items": {
+          "type": "string",
+          "pattern": "^q-[0-9a-f]{32}$"
+         },
+         "uniqueItems": true
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "get-jobs-200": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "const": "GET"
+      },
+      "path": {
+       "const": "/v1/jobs"
+      },
+      "query": {
+       "type": "object",
+       "required": [
+        "after",
+        "order_no"
+       ],
+       "properties": {
+        "order_no": {
+         "type": "string",
+         "pattern": "^[0-9]+$"
+        },
+        "after": {
+         "type": "string",
+         "pattern": "^[0-9]+$"
+        },
+        "episode": {
+         "anyOf": [
+          {
+           "const": ""
+          },
+          {
+           "pattern": "^velody-pod-[0-9a-f]{32}$"
+          }
+         ],
+         "description": "left out or empty when the gateway has no saved episode; sent as the query parameter episode="
+        }
+       },
+       "additionalProperties": false
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 200
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "jobs",
+        "latest_seq"
+       ],
+       "properties": {
+        "latest_seq": {
+         "type": "integer",
+         "minimum": 0
+        },
+        "jobs": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "required": [
+           "id",
+           "seq",
+           "order_no",
+           "kind",
+           "state",
+           "title",
+           "device",
+           "strict",
+           "s"
+          ],
+          "properties": {
+           "id": {
+            "type": "string",
+            "pattern": "^q-[0-9a-f]{32}$"
+           },
+           "seq": {
+            "type": "integer",
+            "minimum": 0
+           },
+           "order_no": {
+            "type": "integer",
+            "minimum": 0
+           },
+           "kind": {
+            "type": "string"
+           },
+           "state": {
+            "enum": [
+             "queued",
+             "starting",
+             "running",
+             "awaiting_user",
+             "retry_wait",
+             "cancelling",
+             "uncertain",
+             "succeeded",
+             "failed",
+             "cancelled",
+             "declined",
+             "unanswered",
+             "expired",
+             "replaced",
+             "unknown"
+            ]
+           },
+           "title": {
+            "type": "string",
+            "maxLength": 16
+           },
+           "device": {
+            "type": "string"
+           },
+           "strict": {
+            "type": "boolean"
+           },
+           "s": {
+            "enum": [
+             "ask",
+             "run",
+             "wait",
+             null
+            ]
+           }
+          },
+          "additionalProperties": false
+         }
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "get-job-200": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/jobs/q-[0-9a-f]{32}$"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 200
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "admitted_at",
+        "attempts",
+        "device",
+        "effects",
+        "ended_at",
+        "gpu",
+        "id",
+        "kind",
+        "last_code",
+        "never_ran",
+        "order_no",
+        "replaced_by",
+        "request",
+        "resolve_effect",
+        "result",
+        "result_state",
+        "result_text",
+        "retry_of",
+        "revision",
+        "seq",
+        "state",
+        "strict",
+        "title",
+        "told_at"
+       ],
+       "properties": {
+        "id": {
+         "type": "string",
+         "pattern": "^q-[0-9a-f]{32}$"
+        },
+        "seq": {
+         "type": "integer",
+         "minimum": 0
+        },
+        "order_no": {
+         "type": "integer",
+         "minimum": 0
+        },
+        "kind": {
+         "type": "string"
+        },
+        "state": {
+         "enum": [
+          "queued",
+          "starting",
+          "running",
+          "awaiting_user",
+          "retry_wait",
+          "cancelling",
+          "uncertain",
+          "succeeded",
+          "failed",
+          "cancelled",
+          "declined",
+          "unanswered",
+          "expired",
+          "replaced",
+          "unknown"
+         ]
+        },
+        "title": {
+         "type": "string",
+         "maxLength": 16
+        },
+        "device": {
+         "type": "string"
+        },
+        "strict": {
+         "type": "boolean"
+        },
+        "revision": {
+         "type": "integer",
+         "minimum": 1
+        },
+        "gpu": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        },
+        "request": {
+         "type": "object"
+        },
+        "attempts": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "required": [
+           "effect_n",
+           "exit_code",
+           "exit_result",
+           "exit_status",
+           "kind",
+           "n",
+           "outcome",
+           "receipt",
+           "result"
+          ],
+          "properties": {
+           "n": {
+            "type": "integer",
+            "minimum": 1
+           },
+           "kind": {
+            "type": "string"
+           },
+           "effect_n": {
+            "type": [
+             "integer",
+             "null"
+            ]
+           },
+           "outcome": {
+            "type": [
+             "string",
+             "null"
+            ]
+           },
+           "exit_result": {
+            "type": [
+             "string",
+             "null"
+            ]
+           },
+           "exit_code": {
+            "type": [
+             "string",
+             "null"
+            ]
+           },
+           "exit_status": {
+            "type": [
+             "string",
+             "null"
+            ]
+           },
+           "result": {},
+           "receipt": {
+            "type": [
+             "object",
+             "null"
+            ]
+           }
+          },
+          "additionalProperties": false
+         }
+        },
+        "effects": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "required": [
+           "keyed",
+           "n",
+           "payload_hash",
+           "payload_text",
+           "receiver",
+           "resolved",
+           "state"
+          ],
+          "properties": {
+           "n": {
+            "type": "integer",
+            "minimum": 1
+           },
+           "state": {
+            "type": "string"
+           },
+           "receiver": {
+            "type": "string"
+           },
+           "keyed": {
+            "type": "boolean"
+           },
+           "payload_hash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+           },
+           "payload_text": {
+            "type": [
+             "string",
+             "null"
+            ]
+           },
+           "resolved": {
+            "type": [
+             "string",
+             "null"
+            ]
+           }
+          },
+          "additionalProperties": false
+         }
+        },
+        "resolve_effect": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        },
+        "result": {},
+        "result_text": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "result_state": {
+         "enum": [
+          "ordinary",
+          "strict",
+          "lost"
+         ]
+        },
+        "last_code": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "never_ran": {
+         "type": "integer",
+         "minimum": 0
+        },
+        "admitted_at": {
+         "type": "string"
+        },
+        "ended_at": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "told_at": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "retry_of": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "pattern": "^q-[0-9a-f]{32}$"
+        },
+        "replaced_by": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "pattern": "^q-[0-9a-f]{32}$"
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "post-cancel-200": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/jobs/q-[0-9a-f]{32}/cancel$"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 200
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "id",
+        "state"
+       ],
+       "properties": {
+        "id": {
+         "type": "string",
+         "pattern": "^q-[0-9a-f]{32}$"
+        },
+        "state": {
+         "enum": [
+          "cancelled",
+          "cancelling",
+          "uncertain",
+          "succeeded"
+         ]
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "post-retry-201": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/jobs/q-[0-9a-f]{32}/retry$"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 201
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "id",
+        "retry_of"
+       ],
+       "properties": {
+        "id": {
+         "type": "string",
+         "pattern": "^q-[0-9a-f]{32}$"
+        },
+        "retry_of": {
+         "type": "string",
+         "pattern": "^q-[0-9a-f]{32}$"
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "post-retry-200": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/jobs/q-[0-9a-f]{32}/retry$"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 200
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "id",
+        "retry_of"
+       ],
+       "properties": {
+        "id": {
+         "type": "string",
+         "pattern": "^q-[0-9a-f]{32}$"
+        },
+        "retry_of": {
+         "type": "string",
+         "pattern": "^q-[0-9a-f]{32}$"
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "post-approve-200": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/jobs/q-[0-9a-f]{32}/effects/[0-9]{1,9}/approve$"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 200
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "description": "a recorded approval answers queued (7), or failed when the bytes of the payload are missing or changed (payload_lost, backend/queue/src/store/rules.rs (`approve`)) and `already` false; an effect approved already answers true with the job as it stands, in any of its states (backend/queue/src/http/job.rs, `Changed`)",
+       "oneOf": [
+        {
+         "type": "object",
+         "required": [
+          "effect",
+          "id",
+          "state",
+          "already"
+         ],
+         "properties": {
+          "id": {
+           "type": "string",
+           "pattern": "^q-[0-9a-f]{32}$"
+          },
+          "state": {
+           "enum": [
+            "queued",
+            "starting",
+            "running",
+            "awaiting_user",
+            "retry_wait",
+            "cancelling",
+            "uncertain",
+            "succeeded",
+            "failed",
+            "cancelled",
+            "declined",
+            "unanswered",
+            "expired",
+            "replaced",
+            "unknown"
+           ]
+          },
+          "effect": {
+           "type": "integer",
+           "minimum": 1
+          },
+          "already": {
+           "const": true
+          }
+         },
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "required": [
+          "already",
+          "effect",
+          "id",
+          "state"
+         ],
+         "properties": {
+          "id": {
+           "type": "string",
+           "pattern": "^q-[0-9a-f]{32}$"
+          },
+          "state": {
+           "enum": [
+            "queued",
+            "failed"
+           ]
+          },
+          "effect": {
+           "type": "integer",
+           "minimum": 1
+          },
+          "already": {
+           "const": false
+          }
+         },
+         "additionalProperties": false
+        }
+       ]
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "post-decline-200": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/jobs/q-[0-9a-f]{32}/effects/[0-9]{1,9}/decline$"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 200
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "already",
+        "id",
+        "state"
+       ],
+       "properties": {
+        "id": {
+         "type": "string",
+         "pattern": "^q-[0-9a-f]{32}$"
+        },
+        "state": {
+         "const": "declined"
+        },
+        "already": {
+         "type": "boolean"
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "post-resolve-200": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/jobs/q-[0-9a-f]{32}/resolve$"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 200
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "description": "a recorded answer ends the question (7) -- applied gives succeeded, cancelled or awaiting_user for a later proposal (the applied rule), not_applied failed, dismiss unknown, and either uncertain under the ending rule while another effect may have been sent (backend/queue/src/store/rules.rs (`resolve`)) -- and `already` false; an answer on record answers true with the job as it stands, in any of its states (backend/queue/src/http/job.rs, `Changed`)",
+       "oneOf": [
+        {
+         "type": "object",
+         "required": [
+          "already",
+          "id",
+          "state"
+         ],
+         "properties": {
+          "id": {
+           "type": "string",
+           "pattern": "^q-[0-9a-f]{32}$"
+          },
+          "state": {
+           "enum": [
+            "queued",
+            "starting",
+            "running",
+            "awaiting_user",
+            "retry_wait",
+            "cancelling",
+            "uncertain",
+            "succeeded",
+            "failed",
+            "cancelled",
+            "declined",
+            "unanswered",
+            "expired",
+            "replaced",
+            "unknown"
+           ]
+          },
+          "already": {
+           "const": true
+          }
+         },
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "required": [
+          "already",
+          "id",
+          "state"
+         ],
+         "properties": {
+          "id": {
+           "type": "string",
+           "pattern": "^q-[0-9a-f]{32}$"
+          },
+          "state": {
+           "enum": [
+            "awaiting_user",
+            "cancelled",
+            "failed",
+            "succeeded",
+            "uncertain",
+            "unknown"
+           ]
+          },
+          "already": {
+           "const": false
+          }
+         },
+         "additionalProperties": false
+        }
+       ]
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "post-told-200": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/jobs/q-[0-9a-f]{32}/told$"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 200
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "already",
+        "id",
+        "told"
+       ],
+       "properties": {
+        "id": {
+         "type": "string",
+         "pattern": "^q-[0-9a-f]{32}$"
+        },
+        "told": {
+         "const": true
+        },
+        "already": {
+         "type": "boolean"
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "get-news-200": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "const": "GET"
+      },
+      "path": {
+       "const": "/v1/news"
+      },
+      "query": {
+       "type": "object",
+       "required": [
+        "after"
+       ],
+       "properties": {
+        "after": {
+         "type": "string",
+         "pattern": "^[0-9]+$"
+        }
+       },
+       "additionalProperties": false
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 200
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "string",
+       "description": "one line of the stream (9.4): a `data:` frame holding one row of news -- seq, the job, its state, the time and the numbers of the effects applied, in that order (backend/queue/src/store/reads.rs, `News`); its quotes are matched by `.`, as the grammar of a pattern has none, and the list is taken between its brackets -- `: beat` every 3 s, or `: bye`, the last frame where it can be written",
+       "anyOf": [
+        {
+         "pattern": "^data: \\{.seq.: ?[0-9]+, ?.id.: ?.q-[0-9a-f]{32}., ?.state.: ?.[a-z_]{4,14}., ?.at.: ?.[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z., ?.applied.: ?\\[.*\\]\\}$"
+        },
+        {
+         "const": ": beat"
+        },
+        {
+         "const": ": bye"
+        }
+       ]
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "get-news-410": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "const": "GET"
+      },
+      "path": {
+       "const": "/v1/news"
+      },
+      "query": {
+       "type": "object",
+       "properties": {
+        "after": {
+         "type": "string",
+         "pattern": "^[0-9]+$",
+         "description": "may be left out: a missing cursor is gone (9.4); one that is no number is 422 invalid"
+        }
+       },
+       "additionalProperties": false
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 410
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "error",
+        "jobs",
+        "latest_seq",
+        "message"
+       ],
+       "properties": {
+        "error": {
+         "const": "gone"
+        },
+        "message": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 200
+        },
+        "latest_seq": {
+         "type": "integer",
+         "minimum": 0
+        },
+        "jobs": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "required": [
+           "id",
+           "seq",
+           "order_no",
+           "kind",
+           "state",
+           "title",
+           "device",
+           "strict",
+           "s"
+          ],
+          "properties": {
+           "id": {
+            "type": "string",
+            "pattern": "^q-[0-9a-f]{32}$"
+           },
+           "seq": {
+            "type": "integer",
+            "minimum": 0
+           },
+           "order_no": {
+            "type": "integer",
+            "minimum": 0
+           },
+           "kind": {
+            "type": "string"
+           },
+           "state": {
+            "enum": [
+             "queued",
+             "starting",
+             "running",
+             "awaiting_user",
+             "retry_wait",
+             "cancelling",
+             "uncertain",
+             "succeeded",
+             "failed",
+             "cancelled",
+             "declined",
+             "unanswered",
+             "expired",
+             "replaced",
+             "unknown"
+            ]
+           },
+           "title": {
+            "type": "string",
+            "maxLength": 16
+           },
+           "device": {
+            "type": "string"
+           },
+           "strict": {
+            "type": "boolean"
+           },
+           "s": {
+            "enum": [
+             "ask",
+             "run",
+             "wait",
+             null
+            ]
+           }
+          },
+          "additionalProperties": false
+         }
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "error-400": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/.*$"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "oneOf": [
+      {
+       "description": "bad_json is answered by the service once the signature was accepted, and carries `X-Velody-Proof` (9.1)",
+       "required": [
+        "status",
+        "headers",
+        "body"
+       ],
+       "properties": {
+        "status": {
+         "const": 400
+        },
+        "headers": {
+         "type": "object",
+         "required": [
+          "Content-Type",
+          "X-Velody-Proof"
+         ],
+         "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+        },
+        "body": {
+         "type": "object",
+         "required": [
+          "error",
+          "message"
+         ],
+         "properties": {
+          "error": {
+           "const": "bad_json"
+          },
+          "message": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 200
+          }
+         },
+         "additionalProperties": false
+        }
+       },
+       "additionalProperties": false
+      },
+      {
+       "description": "bad_request is answered before the signature is looked at, the framing of the body being broken (backend/queue/src/http/limits.rs (`body`)), and carries no `X-Velody-Proof`",
+       "required": [
+        "status",
+        "headers",
+        "body"
+       ],
+       "properties": {
+        "status": {
+         "const": 400
+        },
+        "headers": {
+         "type": "object",
+         "required": [
+          "Content-Type"
+         ],
+         "not": {
+          "required": [
+           "X-Velody-Proof"
+          ]
+         },
+         "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+        },
+        "body": {
+         "type": "object",
+         "required": [
+          "error",
+          "message"
+         ],
+         "properties": {
+          "error": {
+           "const": "bad_request"
+          },
+          "message": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 200
+          }
+         },
+         "additionalProperties": false
+        }
+       },
+       "additionalProperties": false
+      }
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "error-401": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/.*$"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 401
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type"
+       ],
+       "not": {
+        "required": [
+         "X-Velody-Proof"
+        ]
+       },
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection). No `X-Velody-Proof`: the signature was refused, and only an accepted one is answered with it (9.1, backend/queue/src/server.rs (`handle`))"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "error",
+        "message"
+       ],
+       "properties": {
+        "error": {
+         "const": "bad_token"
+        },
+        "message": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 200
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "error-403": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/.*$"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 403
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "error",
+        "message"
+       ],
+       "properties": {
+        "error": {
+         "enum": [
+          "bad_host",
+          "bad_origin"
+         ]
+        },
+        "message": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 200
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "error-404": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/.*$"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 404
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "error",
+        "message"
+       ],
+       "properties": {
+        "error": {
+         "const": "not_found"
+        },
+        "message": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 200
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "error-405": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/.*$"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 405
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "error",
+        "message"
+       ],
+       "properties": {
+        "error": {
+         "const": "method_not_allowed"
+        },
+        "message": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 200
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "error-408": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/.*$"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 408
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type"
+       ],
+       "not": {
+        "required": [
+         "X-Velody-Proof"
+        ]
+       },
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection). No `X-Velody-Proof`: the body is waited for before the signature is looked at (9.1)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "error",
+        "message"
+       ],
+       "properties": {
+        "error": {
+         "const": "body_timeout"
+        },
+        "message": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 200
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "error-409": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/.*$"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 409
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "error",
+        "message"
+       ],
+       "properties": {
+        "error": {
+         "enum": [
+          "idempotency_conflict",
+          "terminal",
+          "uncertain",
+          "not_retryable",
+          "retry_conflict",
+          "not_awaiting",
+          "hash_mismatch",
+          "contradiction",
+          "not_uncertain",
+          "not_terminal",
+          "stale"
+         ]
+        },
+        "message": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 200
+        },
+        "state": {
+         "enum": [
+          "queued",
+          "starting",
+          "running",
+          "awaiting_user",
+          "retry_wait",
+          "cancelling",
+          "uncertain",
+          "succeeded",
+          "failed",
+          "cancelled",
+          "declined",
+          "unanswered",
+          "expired",
+          "replaced",
+          "unknown"
+         ],
+         "description": "present only when the 409 is about a job: its state when refused, so that a caller whose answer was lost knows how it ended (9.2)"
+        },
+        "last_code": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "description": "present only when the 409 is about a job: the job's last_code, null when none"
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "error-413": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/.*$"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 413
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type"
+       ],
+       "not": {
+        "required": [
+         "X-Velody-Proof"
+        ]
+       },
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection). No `X-Velody-Proof`: the size of the head and of the body is judged before the signature is looked at (9.1)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "error",
+        "message"
+       ],
+       "properties": {
+        "error": {
+         "enum": [
+          "body_too_large",
+          "headers_too_large"
+         ]
+        },
+        "message": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 200
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "error-422": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/.*$"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 422
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "error",
+        "message"
+       ],
+       "properties": {
+        "error": {
+         "const": "invalid"
+        },
+        "message": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 200
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "error-429": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/.*$"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 429
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "error",
+        "message"
+       ],
+       "properties": {
+        "error": {
+         "const": "queue_full"
+        },
+        "message": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 200
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "error-500": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/.*$"
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 500
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "required": [
+        "error",
+        "message"
+       ],
+       "properties": {
+        "error": {
+         "const": "internal"
+        },
+        "message": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 200
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  },
+  "error-503": {
+   "type": "object",
+   "required": [
+    "request",
+    "response"
+   ],
+   "properties": {
+    "request": {
+     "type": "object",
+     "required": [
+      "method",
+      "path",
+      "query",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "method": {
+       "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "HEAD"
+       ]
+      },
+      "path": {
+       "type": "string",
+       "pattern": "^/v1/.*$",
+       "description": "any path of the interface while degraded or busy (4.6); health has its own $def",
+       "not": {
+        "const": "/v1/health"
+       }
+      },
+      "query": {
+       "type": "object"
+      },
+      "headers": {
+       "type": "object"
+      },
+      "body": {}
+     },
+     "additionalProperties": false
+    },
+    "response": {
+     "type": "object",
+     "required": [
+      "status",
+      "headers",
+      "body"
+     ],
+     "properties": {
+      "status": {
+       "const": 503
+      },
+      "headers": {
+       "type": "object",
+       "required": [
+        "Content-Type",
+        "X-Velody-Proof"
+       ],
+       "description": "an open map, as the bridge's: what a caller needs is required; others may come (Transfer-Encoding, Connection)"
+      },
+      "body": {
+       "type": "object",
+       "description": "degraded names why, one of the reasons of 4.6; the others carry no reason (backend/queue/src/http/mod.rs, `Failure`)",
+       "oneOf": [
+        {
+         "type": "object",
+         "required": [
+          "error",
+          "reason",
+          "message"
+         ],
+         "properties": {
+          "error": {
+           "const": "degraded"
+          },
+          "reason": {
+           "enum": [
+            "database_corrupt",
+            "disk_full"
+           ]
+          },
+          "message": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 200
+          }
+         },
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "required": [
+          "error",
+          "message"
+         ],
+         "properties": {
+          "error": {
+           "enum": [
+            "snapshot_required",
+            "too_many_streams",
+            "stopping",
+            "busy"
+           ]
+          },
+          "message": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 200
+          }
+         },
+         "additionalProperties": false
+        }
+       ]
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ "oneOf": [
+  {
+   "$ref": "#/$defs/get-health-200"
+  },
+  {
+   "$ref": "#/$defs/get-health-503"
+  },
+  {
+   "$ref": "#/$defs/post-jobs-201"
+  },
+  {
+   "$ref": "#/$defs/post-jobs-200"
+  },
+  {
+   "$ref": "#/$defs/get-jobs-200"
+  },
+  {
+   "$ref": "#/$defs/get-job-200"
+  },
+  {
+   "$ref": "#/$defs/post-cancel-200"
+  },
+  {
+   "$ref": "#/$defs/post-retry-201"
+  },
+  {
+   "$ref": "#/$defs/post-retry-200"
+  },
+  {
+   "$ref": "#/$defs/post-approve-200"
+  },
+  {
+   "$ref": "#/$defs/post-decline-200"
+  },
+  {
+   "$ref": "#/$defs/post-resolve-200"
+  },
+  {
+   "$ref": "#/$defs/post-told-200"
+  },
+  {
+   "$ref": "#/$defs/get-news-200"
+  },
+  {
+   "$ref": "#/$defs/get-news-410"
+  },
+  {
+   "$ref": "#/$defs/error-400"
+  },
+  {
+   "$ref": "#/$defs/error-401"
+  },
+  {
+   "$ref": "#/$defs/error-403"
+  },
+  {
+   "$ref": "#/$defs/error-404"
+  },
+  {
+   "$ref": "#/$defs/error-405"
+  },
+  {
+   "$ref": "#/$defs/error-408"
+  },
+  {
+   "$ref": "#/$defs/error-409"
+  },
+  {
+   "$ref": "#/$defs/error-413"
+  },
+  {
+   "$ref": "#/$defs/error-422"
+  },
+  {
+   "$ref": "#/$defs/error-429"
+  },
+  {
+   "$ref": "#/$defs/error-500"
+  },
+  {
+   "$ref": "#/$defs/error-503"
+  }
+ ],
+ "unevaluatedProperties": false
+}

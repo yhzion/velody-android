@@ -1,0 +1,38 @@
+[
+  {
+    "name": "no lock: two that renew at once both spend the refresh token",
+    "file": "backend/native/velody-out/src/microsoft.rs",
+    "old": "held.lock()?;",
+    "new": ""
+  },
+  {
+    "name": "the token file may be read by others",
+    "file": "backend/native/velody-out/src/microsoft.rs",
+    "old": ".create_new(true).mode(0o600)",
+    "new": ".create_new(true).mode(0o644)"
+  },
+  {
+    "name": "Graph is waited for longer than the calendar's patience",
+    "file": "backend/native/velody-out/src/microsoft/graph.rs",
+    "old": "const CALENDAR_PATIENCE_S: f64 = 3.0;",
+    "new": "const CALENDAR_PATIENCE_S: f64 = 30.0;"
+  },
+  {
+    "name": "a redirect of Graph is followed",
+    "file": "backend/native/velody-out/src/microsoft/graph.rs",
+    "old": "redirects: Redirects::None,",
+    "new": "redirects: Redirects::Urllib,"
+  },
+  {
+    "name": "a token is renewed later",
+    "file": "backend/native/velody-out/src/microsoft/sign_in.rs",
+    "old": "const EARLY_S: f64 = 120.0;",
+    "new": "const EARLY_S: f64 = 110.0;"
+  },
+  {
+    "name": "the token stands in a log line",
+    "file": "backend/native/velody-out/src/microsoft/graph.rs",
+    "old": "tracing::warn!(\"graph: HTTP {status}\");",
+    "new": "tracing::warn!(\"graph: HTTP {status} {}\", token.expose_secret());"
+  }
+]

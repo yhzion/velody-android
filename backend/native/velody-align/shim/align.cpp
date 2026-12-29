@@ -1,0 +1,130 @@
+// The model operations of stage/align.py. All tensors stay on CPU. Rust owns the input and output buffers.
+#include <torch/script.h>
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+using at::Tensor;
+using torch::jit::Module;
+constexpr int64_t rate = 44100;
+
+Module load(const std::string& dir, const char* file) {
+    auto model = torch::jit::load(dir + file, at::kCPU);
+    model.eval();
+    return model;
+}
+
+struct Ear {
+    Module unmix, phones, resample;
+
+    explicit Ear(const std::string& dir)
+        : unmix(load(dir, "/demucs.pt")), phones(load(dir, "/mms.pt")), resample(load(dir, "/resample.pt")) {}
+};
+
+// The extra window at an exact multiple matters: MMS normalizes the whole batch together.
+Tensor pieces(const Tensor& x, int64_t size, int64_t edge) {
+    return at::constant_pad_nd(x, {edge, edge + size - x.size(-1) % size})
+        .unfold(-1, size + 2 * edge, size).movedim(-2, 0);
+}
+
+Tensor isolate(Ear& ear, const Tensor& mix) {
+    constexpr int64_t edge = rate, size = 10 * rate;
+    auto scale = mix.std() + 1e-9;
+    std::vector<Tensor> voice;
+    for (const auto& batch : pieces(mix / scale, size, edge).split(3)) {
+        auto stems = ear.unmix.forward({batch}).toTensor();
+        TORCH_CHECK(stems.sizes() == at::IntArrayRef({batch.size(0), 4, 2, size + 2 * edge}), "unexpected Demucs output");
+        voice.push_back(stems.select(1, 3).narrow(2, edge, size).clone());
+    }
+    auto joined = at::cat(voice).movedim(0, 1).reshape({2, -1}).narrow(1, 0, mix.size(1));
+    return (joined * scale).mean(0);
+}
+
+// MMS_FA emits 1199 steps per 24 seconds. Ear.letters discards round(1199 / 12)
+// steps on the left and keeps round(1199 / 1.2) steps for each 20 second window.
+constexpr int64_t keep = 999;
+constexpr double step = 20.0 / keep;
+
+Tensor letters(Ear& ear, const Tensor& sound) {
+    auto x = ear.resample.forward({sound}).toTensor();
+    TORCH_CHECK(x.dim() == 1, "expected mono 16 kHz sound");
+    auto w = pieces(x, 16000 * 20, 16000 * 2);
+    w = w / (w.std({1}, true, true) + 1e-4);
+    std::vector<Tensor> parts;
+    for (const auto& batch : w.split(3)) {
+        auto p = ear.phones.forward({batch}).toTensor();
+        TORCH_CHECK(p.sizes() == at::IntArrayRef({batch.size(0), 1199, 28}), "unexpected MMS_FA output");
+        parts.push_back(p);
+    }
+    auto frames = static_cast<int64_t>(x.size(0) / 16000.0 / step);
+    return at::cat(parts).to(at::kFloat).narrow(1, 100, keep).reshape({-1, 28}).slice(0, 0, frames);
+}
+
+struct Error {
+    char message[1024];
+};
+
+template<class F>
+bool attempt(Error* error, F call) noexcept {
+    try {
+        at::NoGradGuard guard;
+        call();
+        return true;
+    } catch (const std::exception& e) {
+        std::snprintf(error->message, sizeof(error->message), "%s", e.what());
+    } catch (...) {
+        std::snprintf(error->message, sizeof(error->message), "unknown libtorch exception");
+    }
+    return false;
+}
+
+// from_blob only takes mutable pointers. The views never escape and no operation mutates them.
+Tensor samples(const float* data, int64_t count) {
+    return at::from_blob(const_cast<float*>(data), {count}, at::kFloat);
+}
+} // namespace
+
+#define API extern "C" __attribute__((visibility("default")))
+
+API Ear* velody_align_load(const char* dir, Error* error) noexcept {
+    Ear* model = nullptr;
+    attempt(error, [&] { model = new Ear(dir); });
+    return model;
+}
+
+API void velody_align_free(Ear* model) noexcept {
+    delete model;
+}
+
+API bool velody_align_isolate(Ear* model, const float* stereo, size_t frames, float* out, Error* error) noexcept {
+    return attempt(error, [&] {
+        auto mix = samples(stereo, frames * 2).reshape({-1, 2}).t();
+        auto voice = isolate(*model, mix).contiguous();
+        std::memcpy(out, voice.const_data_ptr<float>(), frames * sizeof(float));
+    });
+}
+
+API bool velody_align_sounds(Ear* model, const float* voice, const float* mix, size_t count,
+                            float* out, size_t capacity, size_t* frames, double* seconds, Error* error) noexcept {
+    return attempt(error, [&] {
+        auto a = letters(*model, samples(voice, count));
+        auto b = letters(*model, samples(mix, count));
+        auto p = at::constant_pad_nd(at::maximum(a, b), {0, 1}); // The last column is '*'.
+        TORCH_CHECK(static_cast<size_t>(p.numel()) <= capacity, "too many letter scores");
+        *frames = p.size(0);
+        *seconds = step;
+        if (*frames) std::memcpy(out, p.contiguous().const_data_ptr<float>(), p.numel() * sizeof(float));
+    });
+}
+
+// Called after the timing code has hushed the log scores.
+API bool velody_align_exp(const float* log, size_t count, float* prob, float* unlikely, Error* error) noexcept {
+    return attempt(error, [&] {
+        auto out = at::from_blob(prob, {static_cast<int64_t>(count)}, at::kFloat);
+        at::exp_out(out, samples(log, count));
+        *unlikely = at::full({1}, -7.0, at::kFloat).exp().item<float>();
+    });
+}

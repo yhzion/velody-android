@@ -1,0 +1,311 @@
+[[incident]]
+id = "faults-rest-01"
+fixed = "C1"
+cause = "The old pattern ban enumerated lookaround spellings but omitted negative lookahead `(?!`."
+kind = "meaning"
+guards = ["test:test_contract_rules.LintTest.test_a_pattern_has_no_lookaround_or_group"]
+[incident.rust]
+unguarded = "The Rust checker no longer lints patterns."
+unproven = "No Rust code lints a pattern: the rule is bad_pattern in backend/contracts/check.py, where the Python half lets a negative lookahead through (historical case C1/make2/cases.py pattern-neg-lookahead)."
+[incident.replant]
+file = "backend/contracts/check.py"
+old = 'def bad_pattern(p): return not GRAMMAR.fullmatch(p)'
+new = 'def bad_pattern(p): return not (GRAMMAR.fullmatch(p) or re.fullmatch(r"\^\(\?![^()]*\).*\$", p))'
+
+[[incident]]
+id = "faults-rest-02"
+fixed = "C1"
+cause = "Binary compatibility checked frame alignment without requiring the binary descriptor to be preserved on both sides."
+kind = "meaning"
+guards = ["test:test_contract_rules.CompatTest.test_a_released_binary_descriptor_stays_on_both_sides"]
+[incident.rust]
+unguarded = "Rust examples validate a single schema, not a released/new pair."
+unproven = "No Rust mode compares a released schema with a new one: the rule is compat_mode in backend/contracts/check.py, where the Python half drops the demand that the binary descriptor stands on both sides (historical case compat-binary-gone)."
+[incident.replant]
+file = "backend/contracts/check.py"
+old = 'if not same(osch.get("binary"), nsch.get("binary"), False):'
+new = 'if "binary" in osch and "binary" in nsch and not same(osch["binary"], nsch["binary"], False):'
+
+[[incident]]
+id = "faults-rest-03"
+fixed = "C1"
+cause = "Two manifest reads reported the same unreadable lines.json twice."
+kind = "flaky"
+[incident.rust]
+guards = ["cargo:checker::tests::malformed_manifest_has_one_failure_row"]
+marker = "malformed lines.json gets one failure row"
+[incident.rust.replant]
+file = "backend/contracts/checker/src/main.rs"
+old = '        Err(reasons) => return vec![("FAIL", "lines.json".into(), reasons)],'
+new = '''        Err(reasons) => {
+            let mut rows = vec![("FAIL", "lines.json".into(), reasons)];
+            if let Err(why) = read(&root.join("lines.json")) {
+                rows.push(("FAIL", "lines.json".into(), vec![why]));
+            }
+            return rows;
+        }'''
+
+[[incident]]
+id = "faults-rest-04"
+fixed = "C1"
+cause = "An empty manifest could yield no directions, no verdicts, and a successful exit."
+kind = "silent"
+[incident.rust]
+guards = ["cargo:checker::tests::contracts_without_directions_cannot_pass"]
+marker = "a contract with no directions must report a manifest failure"
+[incident.rust.replant]
+file = "backend/contracts/checker/src/main.rs"
+old = '    let Some(lines) = v.as_object().filter(|m| !m.is_empty()) else {'
+new = '    let Some(lines) = v.as_object() else {'
+
+[[incident]]
+id = "faults-rest-05"
+fixed = "C1"
+cause = "The old explanation selected a bridge definition by response status, which does not identify the request route."
+kind = "meaning"
+guards = ["test:test_contract_rules.ExamplesTest.test_a_refused_exchange_is_explained_by_its_own_route"]
+[incident.rust]
+unguarded = "Rust example diagnostics receive the definition name from the filename and do not perform bridge route selection."
+unproven = "No Rust diagnostic selects a bridge route: explained in backend/contracts/check.py explains by the $def the file names, and the Python half there selects by the response status (historical case sessions-200-reason)."
+[incident.replant]
+file = "backend/contracts/check.py"
+old = 'if name is None: return False, first_reason(errors)'
+new = '''if name is None: return False, first_reason(errors)
+        name = {200: "health", 404: "not_found"}.get(nav(inst, "response", "status"), next(iter(sorted(defs_of(schema))), name))'''
+
+[[incident]]
+id = "faults-rest-06"
+fixed = "C1"
+cause = "A missing definition was used without checking that its name exists, so one unknown example ended the whole run instead of a verdict."
+kind = "stuck"
+[incident.rust]
+guards = ["cargo:checker::tests::unknown_example_definition_gets_a_failure_row"]
+marker = "an unknown example definition must be reported without panicking"
+[incident.rust.replant]
+file = "backend/contracts/checker/src/main.rs"
+old = '        if !defs.contains_key(name) {'
+new = '        if !defs[name].is_object() {'
+
+[[incident]]
+id = "faults-rest-07"
+fixed = "C1"
+cause = "A successful fallback definition check overrode the whole schema's refusal when two oneOf branches matched."
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:checker::tests::a_matching_definition_cannot_override_one_of"]
+marker = "!accepted"
+[incident.rust.replant]
+file = "backend/contracts/checker/src/main.rs"
+old = '    (false, if errors.is_empty() { "several shapes accept it".into() } else { first_reason(errors) })'
+new = '''    if errors.is_empty() { (true, String::new()) } else { (false, first_reason(errors)) }'''
+
+[[incident]]
+id = "faults-rest-08"
+fixed = "C1"
+cause = "The message-type bypass was used for bridge additions instead of looking for a released definition pinning the request route."
+kind = "meaning"
+guards = ["test:test_contract_rules.CompatTest.test_a_new_route_or_type_is_free"]
+[incident.rust]
+unguarded = "Rust does not play exchanges against the released schema or lint schemas under rules/."
+unproven = "No Rust mode plays an exchange against a released schema or lints under rules/: play_exchange and lint_mode in backend/contracts/check.py hold both rules, and the Python half judges a free route by the first released $def (historical cases compat-new-route-free and rules-bridge-kind)."
+[incident.replant]
+file = "backend/contracts/check.py"
+old = 'pinned = pinning_defs(target, v)'
+new = 'pinned = pinning_defs(target, v) or sorted(defs_of(target))[:1]'
+
+[[incident]]
+id = "faults-rest-09"
+fixed = "C1"
+cause = "The old checker read JSON schema files without recognizing that an array or scalar is not a schema object under the contract."
+kind = "silent"
+guards = ["test:test_contract_rules.CompatTest.test_a_released_non_object_schema_fails"]
+[incident.rust]
+unguarded = "The Rust checker no longer checks compatibility; the example loader already rejects non-objects at the $schema check."
+[incident.replant]
+file = "backend/contracts/check.py"
+old = 'return False, None, "not an object"'
+new = 'return True, {}, ""'
+
+[[incident]]
+id = "faults-rest-10"
+fixed = "C1"
+cause = "The old Rust filename parser accepted empty components and saw the bare valid suffix before checking for a qualified valid name."
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:checker::tests::example_names_follow_the_shared_grammar"]
+marker = "example filenames must follow the shared grammar"
+[incident.rust.replant]
+file = "backend/contracts/checker/src/main.rs"
+old = '''    for (sep, kind) in [("-invalid-", "invalid"), ("-valid-", "valid")] {
+        if let Some(i) = stem.find(sep) {
+            let (name, rest) = stem.split_at(i);
+            return if !name.is_empty() && rest.strip_prefix(sep).is_some_and(|r| !r.is_empty()) { Some((kind, name, fmt)) } else { None };
+        }
+    }
+    match stem.strip_suffix("-valid") {
+        Some(name) if !name.is_empty() => Some(("valid", name, fmt)),
+        _ => None,
+    }'''
+new = '''    if let Some((name, _)) = stem.split_once("-invalid-") {
+        return Some(("invalid", name, fmt));
+    }
+    if let Some(name) = stem.strip_suffix("-valid") {
+        return Some(("valid", name, fmt));
+    }
+    stem.split_once("-valid-").map(|(name, _)| ("valid", name, fmt))'''
+
+[[incident]]
+id = "faults-rest-11"
+fixed = "C1"
+cause = "A schema traversal omitted unevaluatedProperties under object nodes."
+kind = "meaning"
+guards = ["test:test_contract_rules.LintTest.test_a_condition_under_if_is_neither_closed_nor_described"]
+[incident.rust]
+unguarded = "The Rust checker no longer lints schemas; compiling a schema with jsonschema does not exercise the lint walk."
+[incident.replant]
+file = "backend/contracts/check.py"
+old = '"additionalProperties", "unevaluatedProperties") if isinstance'
+new = '"additionalProperties") if isinstance'
+
+[[incident]]
+id = "faults-rest-12"
+fixed = "C1"
+cause = "Lint required additionalProperties on property tests inside conditionals as if those tests described complete objects."
+kind = "meaning"
+guards = ["test:test_contract_rules.LintTest.test_a_condition_under_if_is_neither_closed_nor_described"]
+[incident.rust]
+unguarded = "Rust does not lint conditional schema syntax."
+unproven = "No Rust code lints a condition: walk_check in backend/contracts/check.py exempts the subtree of if, and the Python half demands its closure again (historical case if-properties-refused)."
+[incident.replant]
+file = "backend/contracts/check.py"
+old = 'if "properties" in node and not cond:'
+new = 'if "properties" in node:'
+
+[[incident]]
+id = "faults-rest-13"
+fixed = "C1"
+cause = "The compatibility relaxation walked object fields but missed schema nodes under array applicators and in schema lists."
+kind = "meaning"
+guards = ["test:test_contract_rules.CompatTest.test_the_loosening_reaches_array_elements"]
+[incident.rust]
+unguarded = "Rust does not relax schemas for compatibility playback."
+unproven = "No Rust mode relaxes a schema: lenient in backend/contracts/check.py reaches array and list subschemas, and the Python half skips what stands under them (historical case 2A-4-lenient-into-oneof)."
+[incident.replant]
+file = "backend/contracts/check.py"
+old = 'for _, node, _ in list(walk_nodes(s)):'
+new = '''for at, node, _ in list(walk_nodes(s)):
+        if any(key in at.split("/") for key in ("items", "prefixItems", "oneOf", "anyOf", "allOf")): continue'''
+
+[[incident]]
+id = "faults-rest-14"
+fixed = "C1"
+cause = "Lint checked descriptions for presence rather than truthiness, accepting an empty description."
+kind = "meaning"
+guards = ["test:test_contract_rules.LintTest.test_an_optional_field_says_what_happens_without_it"]
+[incident.rust]
+unguarded = "Rust does not lint documentation fields."
+unproven = "No Rust code lints documentation: walk_check in backend/contracts/check.py asks a truthy description, and the Python half asks only that one is present (historical case 2A-5-description-empty)."
+[incident.replant]
+file = "backend/contracts/check.py"
+old = 'and node["properties"][n].get("description"))]'
+new = 'and "description" in node["properties"][n])]'
+
+[[incident]]
+id = "faults-rest-15"
+fixed = "C1"
+cause = "Rust compat counted equal-valued JSON integer and float fields as descriptor changes, even though compatibility is about numeric value, not edit count."
+kind = "meaning"
+guards = ["test:test_contract_rules.CompatTest.test_a_released_binary_descriptor_stays_on_both_sides"]
+[incident.rust]
+unguarded = "The Rust checker no longer checks compatibility; numeric edit counts in example comparisons follow a different rule."
+[incident.replant]
+file = "backend/contracts/check.py"
+old = 'nsch.get("binary"), False)'
+new = 'nsch.get("binary"))'
+
+[[incident]]
+id = "faults-rest-16"
+fixed = "C1"
+cause = "Stringifying pinned constants conflated numeric and boolean values with their string spellings."
+kind = "meaning"
+guards = ["test:test_contract_rules.CompatTest.test_a_const_of_another_type_pins_no_string"]
+[incident.rust]
+unguarded = "Rust does not compare pinned route values."
+unproven = "No Rust code pins a route: pinned_value in backend/contracts/check.py compares JSON values, and the Python half compares their string spellings (historical case 2A-9, pin-const-number)."
+[incident.replant]
+file = "backend/contracts/check.py"
+old = 'if "const" in node: return node["const"] == value'
+new = 'if "const" in node: return str(node["const"]) == str(value)'
+
+[[incident]]
+id = "faults-rest-17"
+fixed = "C1"
+cause = "The old local-reference rule allowed an empty name after #/$defs/."
+kind = "meaning"
+guards = ["test:test_contract_rules.LintTest.test_a_ref_names_a_def_and_not_an_empty_one"]
+[incident.rust]
+unguarded = "Rust compiles schemas but does not implement the contract-specific lint grammar for local references."
+unproven = "No Rust code lints references: walk_check in backend/contracts/check.py asks at least one character after #/$defs/, and the Python half asks none (historical case 2A-10-empty-def-name)."
+[incident.replant]
+file = "backend/contracts/check.py"
+old = 're.fullmatch(r"#/\$defs/[A-Za-z0-9_-]+", v)'
+new = 're.fullmatch(r"#/\$defs/[A-Za-z0-9_-]*", v)'
+
+[[incident]]
+id = "faults-rest-33"
+fixed = "W3"
+cause = "The secret-pattern case class omitted dotless i and applying case folding to the preceding word class changed the Python boundary."
+kind = "consent"
+[incident.rust]
+guards = ["cargo:velody-logic::memory::tests::secret_patterns_keep_python_case_and_word_boundaries"]
+marker = "secret patterns must preserve Python Unicode case and word boundaries"
+[[incident.rust.replant]]
+file = "backend/native/velody-logic/src/memory.rs"
+old = 'const I: &str = "iİı";'
+new = 'const I: &str = "iİ";'
+[[incident.rust.replant]]
+file = "backend/native/velody-logic/src/memory.rs"
+old = '            format!(r"{BEFORE}(?i:xox[a-z0-9{I}-]{{2,}})"),'
+new = '            format!(r"(?i:{BEFORE}xox[a-z0-9{I}-]{{2,}})"),'
+[[incident.rust.replant]]
+file = "backend/native/velody-logic/src/memory.rs"
+old = '{BEFORE}(?i:password|passwd|'
+new = '(?i){BEFORE}(?:password|passwd|'
+
+[[incident]]
+id = "faults-rest-34"
+fixed = "W3"
+cause = "The old Rust source ID walk followed directory symlinks, mishandled target paths, and encoded non-UTF-8 paths lossily."
+kind = "meaning"
+guards = ["test:test_contract_rules.SourceIdTest.test_what_changes_the_source_id"]
+[incident.rust]
+unguarded = "The Rust source ID implementation was removed."
+unproven = "No Rust code computes the source ID: id_of in backend/velody_native.py walks, and the Python half follows links, takes target and spells a name that is not UTF-8 lossily."
+[[incident.replant]]
+file = "backend/velody_native.py"
+old = "src.walk(follow_symlinks=False)"
+new = "src.walk(follow_symlinks=True)"
+[[incident.replant]]
+file = "backend/velody_native.py"
+old = 'children[:] = [child for child in children if child != "target"]'
+new = "children[:] = children"
+[[incident.replant]]
+file = "backend/velody_native.py"
+old = 'if name.endswith(".rs"))'
+new = 'if name.endswith(".rs") or name == "target")'
+[[incident.replant]]
+file = "backend/velody_native.py"
+old = "digest.update(os.fsencode(path.relative_to(folder)))"
+new = 'digest.update(os.fsencode(path.relative_to(folder)).decode("utf-8", "replace").encode())'
+
+[[incident]]
+id = "faults-rest-35"
+fixed = "W3"
+cause = "The old hallucination digit predicate used the broader Rust numeric class instead of Python's digit class."
+kind = "meaning"
+[incident.rust]
+guards = ["clippy:disallowed_methods"]
+[incident.rust.replant]
+file = "backend/native/velody-logic/src/phrases.rs"
+old = '        let digit_count = n.chars().filter(|c| text::is_digit(*c)).count();'
+new = '        let digit_count = n.chars().filter(|c| c.is_numeric()).count();'

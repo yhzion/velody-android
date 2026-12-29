@@ -1,0 +1,288 @@
+[[incident]]
+id = "faults-queue-04"
+fixed = "Q2"
+cause = "startup checked the structure of an old database only after it had copied and migrated it, so a source it then refused as corrupt was already changed and published as a backup"
+kind = "lost-state"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_storage::corrupt_sources_are_refused_before_storage_changes"]
+marker = "corrupt sources must not be backed up or changed"
+[[incident.rust.replant]]
+file = "backend/queue/src/db.rs"
+old = '''        let check: String = one(&conn, "PRAGMA quick_check")?;
+        if check != "ok" {
+            return Err(DbError::Corrupt(format!("quick_check says {check}")));
+        }
+'''
+new = ''
+[[incident.rust.replant]]
+file = "backend/queue/src/db.rs"
+old = '''        migrate(&mut conn)?;
+    }
+    Ok(conn)
+'''
+new = '''        migrate(&mut conn)?;
+    }
+    let check: String = one(&conn, "PRAGMA quick_check")?;
+    if check != "ok" {
+        return Err(DbError::Corrupt(format!("quick_check says {check}")));
+    }
+    Ok(conn)
+'''
+
+[[incident]]
+id = "faults-queue-05"
+fixed = "Q2"
+cause = "The opening sorted only SQLite's own disk-full codes as a full disk, so an ENOSPC while the pre-migration copy was created degraded a healthy database as corrupt."
+kind = "order"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_storage::a_pre_migration_copy_is_whole_uniquely_named_and_enospc_is_disk_full"]
+marker = "backup ENOSPC must preserve the source and report disk_full"
+[incident.rust.replant]
+file = "backend/queue/src/db.rs"
+old = '        DbError::Io(_, err) if err.raw_os_error() == Some(ENOSPC) => disk_full,'
+new = '        DbError::Io(_, err) if err.raw_os_error() == Some(ENOSPC) => DegradedReason::DatabaseCorrupt,'
+
+[[incident]]
+id = "faults-queue-06"
+fixed = "Q2"
+cause = "The storage entries were judged through symbolic links and the files were opened without O_NOFOLLOW, so a link's target outside the data dir was opened, created or chmodded."
+kind = "outside"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_storage::queue_storage_names_never_authorize_link_targets"]
+marker = "queue storage links must be rejected without touching targets"
+[[incident.rust.replant]]
+file = "backend/queue/src/db.rs"
+old = '''    match fs::symlink_metadata(path) {
+        Ok(md) if md.is_symlink() => Err(DbError::Symlink(path.to_owned())),'''
+new = '''    match fs::metadata(path) {
+        Ok(md) if md.is_symlink() => Err(DbError::Symlink(path.to_owned())),'''
+[[incident.rust.replant]]
+file = "backend/queue/src/db.rs"
+old = '''        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(path)'''
+new = '''        .custom_flags(O_NONBLOCK)
+        .open(path)'''
+[[incident.rust.replant]]
+file = "backend/queue/src/db.rs"
+old = '    options.mode(0o600).custom_flags(O_NOFOLLOW | O_NONBLOCK);'
+new = '    options.mode(0o600).custom_flags(O_NONBLOCK);'
+
+[[incident]]
+id = "faults-queue-14"
+fixed = "Q2"
+cause = "An invalid UTF-8 port was treated as unset, silently selecting the default listening port."
+kind = "silent"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_storage::a_non_unicode_port_is_a_configuration_error"]
+marker = "a non-Unicode port must exit 2 with a safe diagnostic"
+[incident.rust.replant]
+file = "backend/queue/src/config.rs"
+old = '            Err(env::VarError::NotUnicode(_)) => Err(ConfigError::BadPort("not UTF-8".into()))?,'
+new = '            Err(env::VarError::NotUnicode(_)) => DEFAULT_PORT,'
+
+[[incident]]
+id = "faults-queue-16"
+fixed = "Q2"
+cause = "The error of an unusable storage entry named the parent folder instead of the entry that could not be used."
+kind = "silent"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_storage::startup_names_the_unusable_storage_entry"]
+marker = "storage diagnostics must identify the entry and the cause"
+[incident.rust.replant]
+file = "backend/queue/src/db.rs"
+old = '''        Ok(_) => Err(DbError::Io(
+            path.to_owned(),
+            std::io::Error::other("wrong storage entry type"),
+        )),'''
+new = '''        Ok(_) => Err(DbError::Io(
+            path.parent().unwrap_or(path).to_owned(),
+            std::io::Error::other("wrong storage entry type"),
+        )),'''
+
+[[incident]]
+id = "faults-queue-18"
+fixed = "Q2"
+cause = "Startup read the schema through a read-only connection first, and a read-only connection cannot play back a hot rollback journal."
+kind = "stuck"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_storage::startup_rolls_back_a_hot_journal"]
+marker = "a hot rollback journal must not brick startup"
+[incident.rust.replant]
+file = "backend/queue/src/db.rs"
+old = '    let mut conn = connect(db_path)?;'
+new = '''    if len > 0 && beside(db_path, "-journal").exists() {
+        let probe = crate::db::connect(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        probe.busy_timeout(BUSY_TIMEOUT)?;
+        schema_version(&probe)?;
+    }
+    let mut conn = connect(db_path)?;'''
+
+[[incident]]
+id = "faults-queue-20"
+fixed = "Q2"
+cause = "The schema version was read only through a connection, so a future-version database in WAL mode gained its sidecars before the start refused it."
+kind = "outside"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_storage::a_future_wal_header_is_refused_without_sidecars"]
+marker = "refusing a future schema must leave the WAL file set untouched"
+[incident.rust.replant]
+file = "backend/queue/src/db.rs"
+old = '''        let bytes = [head[60], head[61], head[62], head[63]];
+        let version = i64::from(i32::from_be_bytes(bytes));
+        if version > SCHEMA_VERSION {
+            return Err(DbError::FutureSchema(version, SCHEMA_VERSION));
+        }
+'''
+new = ""
+
+[[incident]]
+id = "faults-queue-28"
+fixed = "Q3"
+cause = "The opening trusted the schema version of the current schema without reading the queue's own records, so unreadable state was served as healthy and written over."
+kind = "lost-state"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_storage::unreadable_queue_records_never_pass_health"]
+marker = "unreadable queue state must serve degraded without a database write"
+[incident.rust.replant]
+file = "backend/queue/src/db.rs"
+old = '''        store::check(&conn, version)?;
+        if version < SCHEMA_VERSION {'''
+new = '''        if version < SCHEMA_VERSION {
+            store::check(&conn, version)?;'''
+
+[[incident]]
+id = "faults-queue-41"
+fixed = "Q4"
+cause = "The runtime path accepted a private prefix without a private home, allowing a test to use the live socket."
+kind = "outside"
+[incident.rust]
+guards = ["cargo:velody-queue::config::tests::a_home_and_a_prefix_of_ones_own_come_together_and_the_socket_fits"]
+marker = 'matches!(refused, Err(ConfigError::HalfOwn))'
+[incident.rust.replant]
+file = "backend/queue/src/config.rs"
+old = '    prefix.check_own_home(own_home)?;'
+new = ''
+
+[[incident]]
+id = "faults-queue-47"
+fixed = "Q4"
+cause = "Validating the unit prefix length alone let an overlong Unix socket path get as far as bind."
+kind = "silent"
+[incident.rust]
+guards = ["cargo:velody-queue::config::tests::a_home_and_a_prefix_of_ones_own_come_together_and_the_socket_fits"]
+marker = 'matches!(refused, Err(ConfigError::SocketTooLong(_)))'
+[incident.rust.replant]
+file = "backend/queue/src/config.rs"
+old = '''    let socket = folder.join(helpers::SOCKET);
+    if socket.as_os_str().len() >= SUN_PATH {
+        return Err(ConfigError::SocketTooLong(socket));
+    }
+    Ok(folder)'''
+new = '    Ok(folder)'
+
+[[incident]]
+id = "faults-queue-55"
+fixed = "Q4"
+cause = "SQLite can lose the underlying ENOSPC when creating WAL sidecars, and treating the resulting open error as fatal stopped the service instead of degrading it."
+kind = "stuck"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_storage::wal_sidecar_open_errors_distinguish_full_disk_from_permissions"]
+marker = "only ENOSPC during sidecar creation must keep startup degraded"
+[incident.rust.replant]
+file = "backend/queue/src/db.rs"
+old = '''            Fault::Other
+                if matches!(sql.sqlite_error_code(), Some(CannotOpen | ReadOnly))
+                    && degraded::probe(
+                        db_path.parent().unwrap_or(Path::new(".")),
+                        "probe-open",
+                    )
+                    .is_err_and(|e| e.raw_os_error() == Some(ENOSPC)) =>
+            {
+                disk_full
+            }
+'''
+new = ''
+
+[[incident]]
+id = "faults-queue-60"
+fixed = "Q4"
+cause = "recovery and settling wrote their probe under one name, so each could remove or be blocked by the other's probe in flight"
+kind = "order"
+[incident.rust]
+guards = ["cargo:velody-queue::degraded::guard_storage::recovery_does_not_share_settling_probe_names"]
+marker = "recovery must leave the settling probes alone"
+[[incident.rust.replant]]
+file = "backend/queue/src/degraded.rs"
+old = 'SETTLE_PROBE: &str = "probe-settle"'
+new = 'SETTLE_PROBE: &str = "probe"'
+[[incident.rust.replant]]
+file = "backend/queue/src/degraded.rs"
+old = 'RECOVERY_PROBE: &str = "probe-recovery"'
+new = 'RECOVERY_PROBE: &str = "probe"'
+
+[[incident]]
+id = "faults-queue-61"
+fixed = "Q4"
+cause = "the watcher opened and published the recovered database without looking at the stopping flag, so a recovery that ended during a shutdown opened the queue again"
+kind = "order"
+[incident.rust]
+guards = ["cargo:velody-queue::degraded::guard_storage::shutdown_during_recovery_never_publishes_ready"]
+marker = "shutdown must win over publishing a recovered database"
+[[incident.rust.replant]]
+file = "backend/queue/src/degraded.rs"
+old = '''            if stopping.load(Ordering::SeqCst) {
+                return;
+            }
+            match reopen_database('''
+new = '            match reopen_database('
+[[incident.rust.replant]]
+file = "backend/queue/src/degraded.rs"
+old = '''                    let ready = matches!(found, Database::Ready(_));
+                    if stopping.load(Ordering::SeqCst) {
+                        return;
+                    }
+'''
+new = '''                    let ready = matches!(found, Database::Ready(_));
+'''
+[[incident.rust.replant]]
+file = "backend/queue/src/degraded.rs"
+old = '''                    let mut db = lock();
+                    if stopping.load(Ordering::SeqCst) {
+                        return;
+                    }
+'''
+new = '''                    let mut db = lock();
+'''
+
+[[incident]]
+id = "faults-queue-62"
+fixed = "Q4"
+cause = "The SQLite IOERR family was treated as disk full even when an extended code identified a failed page read."
+kind = "meaning"
+[incident.rust]
+guards = ["cargo:velody-queue::db::guard_storage::opening_distinguishes_unreadable_pages_from_full_writes"]
+marker = "unreadable pages must not take the disk_full recovery path"
+[incident.rust.replant]
+file = "backend/queue/src/db.rs"
+old = '''            ffi::SQLITE_ERROR
+            | ffi::SQLITE_IOERR_READ
+            | ffi::SQLITE_IOERR_SHORT_READ
+            | ffi::SQLITE_IOERR_IN_PAGE => return Fault::Corrupt,'''
+new = '''            ffi::SQLITE_ERROR => return Fault::Corrupt,'''
+
+[[incident]]
+id = "faults-queue-66"
+fixed = "Q5"
+cause = "The disk-full watcher reopened through the opening's create path, so a missing or empty database file was made into a fresh, empty queue instead of being refused."
+kind = "lost-state"
+[incident.rust]
+guards = ["cargo:velody-queue::degraded::guard_storage::disk_full_recovery_never_initializes_lost_storage"]
+marker = "disk-full recovery must not replace lost storage with an empty queue"
+[incident.rust.replant]
+file = "backend/queue/src/db.rs"
+old = '''        Opening::Recheck(recheck),
+        connect_queue,'''
+new = '''        Opening::Recheck(match recheck {
+            Recheck::Existing | Recheck::Initialize => Recheck::Initialize,
+        }),
+        connect_queue,'''

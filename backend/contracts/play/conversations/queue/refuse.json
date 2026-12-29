@@ -1,0 +1,143 @@
+{
+ "guards": "Wrong input is refused with a reason and changes nothing: an unknown kind, a key of another shape, a body that is no JSON, no signature (9.1, 9.2).",
+ "line": "queue",
+ "steps": [
+  {
+   "send": {
+    "method": "GET",
+    "path": "/v1/jobs?order_no=0&after=0&episode="
+   }
+  },
+  {
+   "expect": {
+    "status": 200
+   }
+  },
+  {
+   "send": {
+    "method": "POST",
+    "path": "/v1/jobs",
+    "headers": {
+     "Idempotency-Key": "k-refuse"
+    },
+    "body": {
+     "kind": "podcats",
+     "request": {
+      "since": "2026-12-21",
+      "until": "2026-12-27",
+      "about": "gardening",
+      "label": "this week"
+     },
+     "title": "Garden podcast",
+     "device": "demo-phone",
+     "gpu": 0,
+     "match_key": "podcast-hand-in",
+     "replaces": []
+    }
+   }
+  },
+  {
+   "expect": {
+    "status": 422,
+    "body": {
+     "error": "invalid"
+    }
+   }
+  },
+  {
+   "send": {
+    "method": "POST",
+    "path": "/v1/jobs",
+    "headers": {
+     "Idempotency-Key": "not allowed"
+    },
+    "body": {
+     "kind": "podcast",
+     "request": {
+      "since": "2026-12-21",
+      "until": "2026-12-27",
+      "about": "gardening",
+      "label": "this week"
+     },
+     "title": "Garden podcast",
+     "device": "demo-phone",
+     "gpu": 0,
+     "match_key": "podcast-refuse",
+     "replaces": []
+    }
+   }
+  },
+  {
+   "expect": {
+    "status": 422,
+    "body": {
+     "error": "invalid"
+    }
+   }
+  },
+  {
+   "send": {
+    "method": "POST",
+    "path": "/v1/jobs",
+    "headers": {
+     "Idempotency-Key": "k-refuse"
+    },
+    "body": "{not json"
+   }
+  },
+  {
+   "expect": {
+    "status": 400,
+    "body": {
+     "error": "bad_json"
+    }
+   }
+  },
+  {
+   "send": {
+    "method": "POST",
+    "path": "/v1/jobs",
+    "headers": {
+     "Idempotency-Key": "k-refuse"
+    },
+    "body": {
+     "kind": "podcast",
+     "request": {
+      "since": "2026-12-21",
+      "until": "2026-12-27",
+      "about": "gardening",
+      "label": "this week"
+     },
+     "title": "Garden podcast",
+     "device": "demo-phone",
+     "gpu": 0,
+     "match_key": "podcast-refuse",
+     "replaces": []
+    },
+    "signed": false
+   }
+  },
+  {
+   "expect": {
+    "status": 401,
+    "body": {
+     "error": "bad_token"
+    }
+   }
+  },
+  {
+   "send": {
+    "method": "GET",
+    "path": "/v1/jobs?order_no=0&after=0&episode="
+   }
+  },
+  {
+   "expect": {
+    "status": 200,
+    "body": {
+     "jobs": []
+    }
+   }
+  }
+ ]
+}

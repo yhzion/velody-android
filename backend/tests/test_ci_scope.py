@@ -49,6 +49,22 @@ class ScopeTest(unittest.TestCase):
                 plan = ci_scope.plan(self.entries, event, paths)
                 self.assertEqual((plan["prove"]["selected"], plan["app"]["selected"]), selected)
 
+    def test_rust_contracts_and_the_queue_ask_for_the_rust_proof(self):
+        for path in ("backend/queue/src/db.rs", "backend/native/velody-bridge/src/http.rs", "backend/contracts/queue/x.schema.json", "backend/velody_native.py", "backend/tests/test_x.py"):
+            with self.subTest(path):
+                self.assertTrue(ci_scope.plan(self.entries, "pull_request", [path])["rust"]["selected"])
+        for event, paths, selected in (("push", [], False), ("push", None, True), ("workflow_dispatch", [], True), ("pull_request", ["CHANGELOG.md", "backend/actions.py"], False)):
+            with self.subTest(event=event, paths=paths):
+                self.assertEqual(ci_scope.plan(self.entries, event, paths)["rust"]["selected"], selected)
+
+    def test_a_rust_half_is_listed_for_the_rust_proof_and_not_as_left_out(self):
+        rust = {"at": "r#1", "fixed": "1.0.3", "rust": {"guards": ["cargo:velody-queue::a"], "replant": {"file": "backend/queue/src/a.rs", "old": "a", "new": "b"}}}
+        # The same list as prove.py's: what is checked by a Rust guard alone is not asked of the Python proof.
+        alone = {"at": "r#2", "fixed": "1.0.4", "guards": ["cargo:velody-queue::b"], "replant": {"file": "backend/queue/src/b.rs", "old": "a", "new": "b"}}
+        plan = ci_scope.plan([rust, alone], "pull_request", ["backend/queue/src/a.rs"])
+        self.assertEqual(plan["rust"]["targets"], {"r#1": "1.0.3", "r#2": "1.0.4"})
+        self.assertEqual((plan["prove"]["targets"], plan["app"]["targets"], plan["not_replayed"]), ({}, {}, {}))
+
     def test_a_count_cannot_stand_in_for_the_expected_incidents(self):
         cases = [{"at": "a#1"}, {"at": "a#2"}]
         first = "red    a#1            0.1 s  a cause\n"
@@ -129,6 +145,31 @@ class ContractTest(unittest.TestCase):
         self.assertIn(f"revision={previous}", self.output.read_text().splitlines())
         self.assertIn("FAIL released:phone/examples/phone-to-gateway/hello-valid.json", report.getvalue())
         self.assertIn("FAIL new:phone/examples/gateway-to-phone/state-valid-new-value.json", report.getvalue())
+
+    def test_an_accepted_break_counts_for_one_release_and_one_place_only(self):
+        self.install("released")
+        self.release("v1.0.0")
+        shutil.rmtree(self.contracts / "phone")
+        self.install("breaking")
+        self.release("v1.0.1")
+        with redirect_stdout(io.StringIO()) as before:
+            self.assertEqual(ci_scope.compat(self.root), 1)
+        lines = before.getvalue().splitlines()
+        broken = {line.removeprefix("FAIL "): lines[i + 1].strip() for i, line in enumerate(lines) if line.startswith("FAIL ")}
+        example = "new:phone/examples/gateway-to-phone/state-valid-new-value.json"
+        listed = self.root / "guards/contract_accepted.json"
+        listed.parent.mkdir()
+
+        def failures(baseline: str, examples: dict[str, str]) -> set[str]:
+            listed.write_text(json.dumps({"baseline": baseline, "examples": examples}))
+            with redirect_stdout(io.StringIO()) as report:
+                self.assertEqual(ci_scope.compat(self.root), 1)
+            return {line.removeprefix("FAIL ") for line in report.getvalue().splitlines() if line.startswith("FAIL ")}
+
+        self.assertEqual(failures("v1.0.0", {example: broken[example]}), broken.keys() - {example})
+        self.assertEqual(failures("v0.9.0", {example: broken[example]}), set(broken), "another release is the older side")
+        self.assertEqual(failures("v1.0.0", {example: "/elsewhere"}), set(broken), "it breaks at another place than was accepted")
+        self.assertEqual(failures("v1.0.0", {"new:gone.json": "/do"}), {*broken, "new:gone.json"}, "an entry that breaks nothing")
 
     def test_renaming_a_test_out_of_the_directory_still_selects_proof(self):
         before = self.root / "backend/tests/test_x.py"

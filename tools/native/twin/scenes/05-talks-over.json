@@ -1,0 +1,16 @@
+{"about": "he talks over her: the sentence is cut, what was heard is kept and the new words are answered",
+ "outside": [
+  {"service": "mind", "has": "His words now: 긴 얘기 해 줘", "objects": [{"template": "chat"}, {"say": "옛날에 깊고깊은산골짜기외딴마을어느오두막집에나이가아주아주많은할머니한분이혼자서살고계셨는데말이에요 정말이에요."}]},
+  {"service": "mind", "has": "His words now: 아니 내일 날씨 알려 줘", "objects": [{"template": "chat"}, {"say": "내일은 맑아요."}]}
+ ],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": true, "aecho": true}},
+  {"send": {"type": "set_mode", "mode": "continuous", "reason": "orb"}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": ["긴 얘기 해 줘", 8]},
+  {"wait": {"sound": 16}},
+  {"say": [{"words": "아니 내일 날씨 알려 줘", "frames": 8}, 8]},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "내일은 맑아요. "}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}}
+ ]}

@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "cast: stage-to-sender",
+  "$defs": {
+    "wanted": {
+      "type": "object",
+      "required": [
+        "type",
+        "on"
+      ],
+      "properties": {
+        "type": {
+          "const": "wanted"
+        },
+        "on": {
+          "type": "boolean",
+          "$comment": "Sent: `backend/stage/cast.py` (`Cast._tell_wanted`). Read: `app/src/main/java/io/github/yhzion/velody/cast/CastCodec.kt` (`parse`), `app/src/main/java/io/github/yhzion/velody/cast/Caster.kt` (`order`)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "hears": {
+      "type": "object",
+      "required": [
+        "type",
+        "on",
+        "delayMs"
+      ],
+      "properties": {
+        "type": {
+          "const": "hears"
+        },
+        "on": {
+          "type": "boolean",
+          "$comment": "Sent: `backend/stage/cast.py` (`Cast._ask`: the receiver's text as it came; `Cast.watch_side`: off when the newest receiver goes). Read: `app/src/main/java/io/github/yhzion/velody/cast/CastCodec.kt` (`parse`), `app/src/main/java/io/github/yhzion/velody/cast/Caster.kt` (`order`)."
+        },
+        "delayMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000,
+          "$comment": "Sent: `backend/stage/cast.py` (`Cast._ask`; `Cast.watch_side`: 0). Read: `app/src/main/java/io/github/yhzion/velody/cast/CastCodec.kt` (`parse`), `app/src/main/java/io/github/yhzion/velody/cast/Caster.kt` (`order`)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "key": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "key",
+          "$comment": "Sent: `backend/stage/cast.py` (`Cast._switch`, `Cast.watch_side`; `Cast._ask`: a receiver's). Read: `app/src/main/java/io/github/yhzion/velody/cast/CastCodec.kt` (`parse`), `app/src/main/java/io/github/yhzion/velody/cast/Caster.kt` (`order`)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "clock": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "clock"
+        },
+        "id": {
+          "type": "integer",
+          "$comment": "Sent: `backend/stage/cast.py` (`Cast._ask`), the receiver's text as it came. Read: `app/src/main/java/io/github/yhzion/velody/cast/CastCodec.kt` (`parse`), `app/src/main/java/io/github/yhzion/velody/cast/Caster.kt` (`order`)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/wanted"
+    },
+    {
+      "$ref": "#/$defs/hears"
+    },
+    {
+      "$ref": "#/$defs/key"
+    },
+    {
+      "$ref": "#/$defs/clock"
+    }
+  ],
+  "unevaluatedProperties": false
+}

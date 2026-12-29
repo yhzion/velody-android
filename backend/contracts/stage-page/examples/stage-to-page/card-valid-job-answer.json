@@ -1,0 +1,1 @@
+{"type":"card","id":"job-ask","kind":"repair","age":0,"life":null,"pending":false,"asked":true,"form":{"form":"note","title":"A decision","text":"Apply the proposed change?","buttons":[{"label":"No","do":"job_answer","value":"no:q-00000000000000000000000000000001:1"}]}}

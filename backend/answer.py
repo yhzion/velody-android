@@ -280,6 +280,7 @@ class Turn:
     ended: float = 0.0  # when the answer was over
     choices: str = ""  # what it offered to choose from
     jobs: list = field(default_factory=list)  # the agent's jobs, as the mind was shown them
+    queued: list[dict] = field(default_factory=list)  # queue jobs numbered immediately after the agent jobs
     booked: list = field(default_factory=list)  # the ids of what is booked for later, as the mind numbers it
     reply_to: str = ""  # the question of Velody's that this answers
     later: str = ""  # what is true of what was carried out, though the mind could not know it when it wrote its say: he hears it now
@@ -1350,7 +1351,7 @@ def first_sentence(say: str) -> str:
     return next(iter(phrases.sentences(say)), "")
 
 
-async def said_by(roles, messages: list[dict], thinks: bool = False) -> str:
+async def said_by(roles, messages: list[dict], thinks: bool = False, *, private_log: bool = False) -> str:
     """What one call of the mind says; "" when it breaks off or says nothing."""
     words = ""
     try:
@@ -1360,25 +1361,25 @@ async def said_by(roles, messages: list[dict], thinks: bool = False) -> str:
                 if key == "say" and complete and isinstance(value, str):
                     words = value
     except Exception as exc:
-        log.warning("nothing could be worded: %s", exc)
+        log.warning("nothing could be worded: %s", type(exc).__name__ if private_log else exc)
         return ""
     return words
 
 
 async def tell_about(actions, session, about: str, facts: Any, note: str = "", plain: str = "", keep: bool = True, asks: bool = True,
-                     quiet: Callable[[], bool] | None = None) -> bool:
-    return (await told_about(actions, session, about, facts, note, plain, keep, asks, quiet))[0]
+                     quiet: Callable[[], bool] | None = None, *, private_log: bool = False) -> bool:
+    return (await told_about(actions, session, about, facts, note, plain, keep, asks, quiet, private_log=private_log))[0]
 
 
 async def told_about(actions, session, about: str, facts: Any, note: str = "", plain: str = "", keep: bool = True, asks: bool = True,
-                     quiet: Callable[[], bool] | None = None) -> tuple[bool, str]:
+                     quiet: Callable[[], bool] | None = None, *, private_log: bool = False) -> tuple[bool, str]:
     """News about something the boss asked for earlier, worded by the model. ``plain`` is said when no model answers.
     ``asks``: it may end in a question. Returns False when the phone went away before all of it was said (with ``keep`` the rest is told when it
     is back) or ``quiet`` has stopped it, and the last sentence."""
     voice = Voice(actions, session, passing=False, keep=keep, quiet=quiet)
     turn = Turn(turns=merged(session.transcript), heard="")
     text = situation(turn, {}).rsplit("\n", 1)[0] + "\n\n" + EVENT.format(ask=about, facts=as_facts(facts), note=note)
-    said = await said_by(actions.roles, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}])
+    said = await said_by(actions.roles, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}], private_log=private_log)
     sentences = [s for s in phrases.sentences(said or plain) if asks or not s.endswith("?")] or phrases.sentences(plain)
     for sentence in [s for s in sentences if not promises(s)] or sentences:
         voice.add(sentence)

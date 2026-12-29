@@ -1,0 +1,56 @@
+[
+ {
+  "name": "a quote is waited for longer",
+  "file": "backend/native/velody-stage/src/lookup/sources.rs",
+  "old": "house.clock.mono() + 2.5;",
+  "new": "house.clock.mono() + 3.5;"
+ },
+ {
+  "name": "the weather service is asked for places far away",
+  "file": "backend/native/velody-stage/src/lookup/sources.rs",
+  "old": "*far <= 6.0",
+  "new": "*far <= 600.0"
+ },
+ {
+  "name": "one more of the next hours",
+  "file": "backend/native/velody-stage/src/lookup/sources.rs",
+  "old": "hours.iter().take(18)",
+  "new": "hours.iter().take(19)"
+ },
+ {
+  "name": "answers are waited for longer",
+  "file": "backend/native/velody-stage/src/lookup/look.rs",
+  "old": "const DEADLINE: f64 = 7.0;",
+  "new": "const DEADLINE: f64 = 8.0;"
+ },
+ {
+  "name": "a photo is waited for longer",
+  "file": "backend/native/velody-stage/src/lookup/look.rs",
+  "old": "const PHOTO_PATIENCE: f64 = 8.0;",
+  "new": "const PHOTO_PATIENCE: f64 = 9.0;"
+ },
+ {
+  "name": "a publisher of another page is kept",
+  "file": "backend/native/velody-stage/src/lookup/look.rs",
+  "old": "if cited.contains(&true_to) { by } else { \"\" };",
+  "new": "by;"
+ },
+ {
+  "name": "what is his goes out",
+  "file": "backend/native/velody-stage/src/lookup/look.rs",
+  "old": "let plan = discreet(wish, &ask, &have)?;",
+  "new": "let plan = wish;"
+ },
+ {
+  "name": "what is done is still pending",
+  "file": "backend/native/velody-stage/src/lookup/look.rs",
+  "old": ".filter(|w| !w.done && !w.label.is_empty())",
+  "new": ".filter(|w| !w.label.is_empty())"
+ },
+ {
+  "name": "the digest is told otherwise",
+  "file": "backend/native/velody-logic/src/lookup/digest.txt",
+  "old": "Leave out advertising.",
+  "new": "Leave out nothing."
+ }
+]

@@ -1,0 +1,20 @@
+{
+ "request": {
+  "method": "GET",
+  "path": "/v1/health",
+  "query": {},
+  "headers": {},
+  "body": {}
+ },
+ "response": {
+  "status": 401,
+  "headers": {
+   "Content-Type": "application/json",
+   "X-Velody-Proof": "abababababababababababababababababababababababababababababababab"
+  },
+  "body": {
+   "error": "bad_token",
+   "message": "missing, malformed, stale, repeated or wrong signature"
+  }
+ }
+}

@@ -1,0 +1,19 @@
+{"about": "talk between other people in an open talk: nothing is done; then words for her are answered",
+ "outside": [
+  {"service": "ear", "has": "마지막 말: 민수야 점심 뭐 먹을래", "text": "0"},
+  {"service": "mind", "has": "His words now: 벨로디 지금 몇 시야", "objects": [{"template": "time"}, {"say": "지금은 오후 두 시예요."}]},
+  {"service": "mind", "has": "His words now: 민수야 점심 뭐 먹을래", "objects": [{"template": "none"}]}
+ ],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": true}},
+  {"send": {"type": "set_mode", "mode": "continuous", "reason": "wake"}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"wait": {"phone": {"type": "state", "state": "speaking"}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": [75, "민수야 점심 뭐 먹을래", 8]},
+  {"wait": {"outside": "mind", "nth": 1}},
+  {"say": [9, "벨로디 지금 몇 시야", 8]},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "지금은 오후 두 시예요. "}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}}
+ ]}

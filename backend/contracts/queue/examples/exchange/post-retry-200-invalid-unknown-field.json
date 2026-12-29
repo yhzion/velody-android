@@ -1,0 +1,21 @@
+{
+ "request": {
+  "method": "POST",
+  "path": "/v1/jobs/q-00000000000000000000000000000001/retry",
+  "query": {},
+  "headers": {},
+  "body": {}
+ },
+ "response": {
+  "status": 200,
+  "headers": {
+   "Content-Type": "application/json",
+   "X-Velody-Proof": "abababababababababababababababababababababababababababababababab"
+  },
+  "body": {
+   "id": "q-00000000000000000000000000000002",
+   "retry_of": "q-00000000000000000000000000000001"
+  }
+ },
+ "extra": 1
+}

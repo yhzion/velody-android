@@ -1,0 +1,38 @@
+[
+  {
+    "name": "the published copy is fresh for longer",
+    "file": "backend/native/velody-out/src/calendar/diary.rs",
+    "old": "from_secs(300);",
+    "new": "from_secs(310);"
+  },
+  {
+    "name": "the last copy is told for less long",
+    "file": "backend/native/velody-out/src/calendar/diary.rs",
+    "old": "from_secs(6 * 3600);",
+    "new": "from_secs(5 * 3600);"
+  },
+  {
+    "name": "an address file that others of his group can read is used",
+    "file": "backend/native/velody-out/src/calendar/diary.rs",
+    "old": "if shared != 0 {",
+    "new": "if shared & 0o007 != 0 {"
+  },
+  {
+    "name": "led away from https",
+    "file": "backend/native/velody-out/src/calendar/diary.rs",
+    "old": "redirects: Redirects::HttpsOnly,",
+    "new": "redirects: Redirects::Urllib,"
+  },
+  {
+    "name": "the address stands in a log line",
+    "file": "backend/native/velody-out/src/calendar/diary.rs",
+    "old": "tracing::warn!(\"not fetched: {why}\");",
+    "new": "tracing::warn!(\"not fetched: {why} {}\", url.expose_secret());"
+  },
+  {
+    "name": "a cancelled entry of Google is told",
+    "file": "backend/native/velody-out/src/calendar/both.rs",
+    "old": "Some(\"cancelled\")",
+    "new": "Some(\"canceled\")"
+  }
+]

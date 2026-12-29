@@ -1,0 +1,190 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "queue-worker: worker to queue (result, proposal, receipt, failure, exit)",
+ "$comment": "Made up. The words: docs/job-queue.md 4.1, 4.2, 7, 8.1, 8.3; the fields are those launch.rs writes and settle.rs reads.",
+ "$defs": {
+  "result": {
+   "type": "object",
+   "required": [
+    "artist",
+    "duration_ms",
+    "id",
+    "title",
+    "topics"
+   ],
+   "properties": {
+    "id": {
+     "type": "string",
+     "pattern": "^velody-pod-[0-9a-f]{32}$"
+    },
+    "title": {
+     "type": "string",
+     "maxLength": 60
+    },
+    "artist": {
+     "type": "string"
+    },
+    "duration_ms": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "topics": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "result-strict": {
+   "type": "object",
+   "required": [
+    "location"
+   ],
+   "properties": {
+    "location": {
+     "const": "tmpfs"
+    }
+   },
+   "additionalProperties": false
+  },
+  "proposal": {
+   "type": "object",
+   "required": [
+    "effects"
+   ],
+   "properties": {
+    "effects": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "type": "object",
+      "required": [
+       "keyed",
+       "n",
+       "payload_hash",
+       "receiver"
+      ],
+      "properties": {
+       "n": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "payload_hash": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+       },
+       "receiver": {
+        "type": "string"
+       },
+       "keyed": {
+        "type": "boolean"
+       }
+      },
+      "additionalProperties": false
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "receipt": {
+   "type": "object",
+   "required": [
+    "n",
+    "source",
+    "state"
+   ],
+   "properties": {
+    "n": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "state": {
+     "enum": [
+      "applied",
+      "not_applied"
+     ]
+    },
+    "source": {
+     "enum": [
+      "receiver",
+      "local"
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "failure": {
+   "type": "object",
+   "required": [
+    "code"
+   ],
+   "properties": {
+    "code": {
+     "enum": [
+      "no_lines",
+      "writer_failed",
+      "voices_failed",
+      "ffmpeg_failed",
+      "nothing_to_tell",
+      "payload_changed",
+      "payload_lost",
+      "disk_full"
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "exit": {
+   "type": "object",
+   "required": [
+    "code",
+    "result",
+    "status"
+   ],
+   "properties": {
+    "result": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "code": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "status": {
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ "oneOf": [
+  {
+   "$ref": "#/$defs/result"
+  },
+  {
+   "$ref": "#/$defs/result-strict"
+  },
+  {
+   "$ref": "#/$defs/proposal"
+  },
+  {
+   "$ref": "#/$defs/receipt"
+  },
+  {
+   "$ref": "#/$defs/failure"
+  },
+  {
+   "$ref": "#/$defs/exit"
+  }
+ ],
+ "unevaluatedProperties": false
+}

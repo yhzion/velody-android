@@ -716,6 +716,8 @@
             "dev_list",
             "dev_next",
             "dev_work",
+            "job_ask",
+            "job_answer",
             "hint",
             "leave",
             "nav_mode",

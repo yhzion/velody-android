@@ -13,6 +13,7 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from jsonschema import Draft202012Validator
 
@@ -26,6 +27,10 @@ for _p in (str(BACKEND), str(BACKEND / "stage")):
 _spec = importlib.util.spec_from_file_location("contract_check_watch", ROOT / "backend/contracts/check.py")
 check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check)
+
+_spec = importlib.util.spec_from_file_location("cast_frames_watch", ROOT / "backend/contracts/cast/frames.py")
+frames = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(frames)
 
 TEST = ""  # test file stem, set by run.py before the suite runs
 INSTALLED = False
@@ -98,6 +103,31 @@ def judge(line, direction, place, inst):
         _record(line, direction, place, inst, path)
 
 
+def judge_text(line, direction, place, text):
+    """A message as it goes on the wire."""
+    try:
+        judge(line, direction, place, json.loads(text))
+    except (ValueError, TypeError):
+        _record(line, direction, place, None, "/type")
+
+
+def judge_exchange(line, direction, place, name, exchange):
+    """A request and its answer against the $def `name`."""
+    for path in _paths(_validator(line, direction, name).iter_errors(exchange)):
+        _record(line, direction, place, exchange, path, name)
+
+
+def judge_frame(place, frame, handed_on):
+    """A binary frame that a receiver of the cast is given: its head, and that it is one that came in, unopened."""
+    if frames.head(frame):
+        path = "/head"
+    elif not handed_on:
+        path = "/body"
+    else:
+        return
+    _record("cast", "stage-to-receiver", place, None, path, frames.NAMES.get(frame[0] if frame else 0, "frame"))
+
+
 def _record(line, direction, place, inst, path, name=None):
     if name is None:
         name = inst.get("type") if isinstance(inst, dict) else "?"
@@ -115,30 +145,6 @@ def see(name):
     return f'see backend/contracts/{name}.schema.json and "How to change" in backend/contracts/README.md'
 
 
-def _judge_exchange(self, code, obj):
-    """Handler._send: judge the JSON exchange against its $def by method, path, status; the server goes on whatever the watch does."""
-    name = None
-    try:
-        method, path = self.command, self.path
-        if method == "GET" and path == "/health" and code == 200:
-            name = "get-health-200"
-        elif method == "GET" and code == 404:
-            name = "get-404"
-        elif method == "POST" and code == 404:
-            name = "post-404"
-        else:
-            return  # media exchanges go out through media_route, not _send
-        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        inst = {"request": {"headers": dict(self.headers), "method": method, "path": path},
-                "response": {"body": obj, "status": code,
-                             "headers": {"Content-Type": "application/json; charset=utf-8",
-                                         "Content-Length": str(len(body)), "Connection": "close"}}}
-        for p in _paths(_validator("bridge", "exchange", name).iter_errors(inst)):
-            _record("bridge", "exchange", "Handler._send", inst, p, name)
-    except Exception as error:
-        _record("watch", "error", f"Handler._send ({check.one_line(error)})", None, "/watch", "contract_watch")
-
-
 def install():
     global INSTALLED
     if INSTALLED:
@@ -148,7 +154,6 @@ def install():
     import test_stage_sandbox  # noqa: F401 (first: the stage gets an empty home and not the live one)
     import voice_gateway
     import director
-    import server
 
     orig_msg = protocol.msg
 
@@ -215,13 +220,51 @@ def install():
 
     director.Session._tell_watchers = tell_watchers
 
-    orig_handler_send = server.Handler._send
+    cast = director.cast
+    taken = set()  # every binary frame the stage was given: what it hands on is one of them
 
-    def handler_send(self, code, obj):
-        _judge_exchange(self, code, obj)
-        return orig_handler_send(self, code, obj)
+    orig_take = cast.Cast._take
 
-    server.Handler._send = handler_send
+    def take(self, raw):
+        if isinstance(raw, bytes):
+            taken.add(raw)
+        return orig_take(self, raw)
+
+    cast.Cast._take = take
+
+    orig_put = cast.Receiver.put
+
+    def put(self, m, key=""):
+        if isinstance(m, bytes):
+            judge_frame("Receiver.put", m, m in taken)
+        else:
+            judge_text("cast", "stage-to-receiver", "Receiver.put", m)
+        return orig_put(self, m, key)
+
+    cast.Receiver.put = put
+
+    orig_cast_send = cast.Sender.send
+
+    async def cast_send(self, m):
+        judge_text("cast", "stage-to-sender", "Sender.send", m)
+        return await orig_cast_send(self, m)
+
+    cast.Sender.send = cast_send
+
+    orig_request = director.process_request
+
+    async def process_request(connection, request):
+        answer = await orig_request(connection, request)
+        if urlsplit(request.path).path == "/casting" and answer is not None and answer.status_code != 403:  # 403 says nothing of a cast
+            try:
+                body = json.loads(answer.body)
+            except ValueError:
+                body = None
+            judge_exchange("cast", "casting", "director.process_request", "get-casting-200",
+                           {"request": {"method": "GET", "path": "/casting"}, "response": {"status": answer.status_code, "body": body}})
+        return answer
+
+    director.process_request = process_request
     INSTALLED = True
 
 

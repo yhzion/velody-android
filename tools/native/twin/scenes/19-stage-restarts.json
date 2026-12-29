@@ -1,0 +1,24 @@
+{"about": "with the stage: it restarts while the gateway runs; what was asked of it longer ago than the fresh time is dropped",
+ "stage": true,
+ "outside": [
+  {"service": "mind", "has": "His words now: 남산 높이 알려 줘", "objects": [{"template": "chat"}, {"say": "남산이에요.", "screen": {"ask": "남산 높이", "data": {"높이": "270미터"}}}]},
+  {"service": "mind", "has": "His words now: 한라산 높이 알려 줘", "objects": [{"template": "chat"}, {"say": "한라산이에요.", "screen": {"ask": "한라산 높이", "data": {"높이": "1947미터"}}}]},
+  {"service": "stage", "has": "한라산 높이", "text": "<cue id=\"lead\" place=\".1 .2 .8 .3\">한라산은 1947미터</cue>"}
+ ],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": true}},
+  {"send": {"type": "set_mode", "mode": "continuous", "reason": "orb"}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"stop": "stage"},
+  {"say": ["남산 높이 알려 줘", 8]},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "남산이에요. "}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"clock": 6},
+  {"start": "stage"},
+  {"wait": {"stage": {"type": "outside"}}},
+  {"say": [9, "한라산 높이 알려 줘", 8]},
+  {"wait": {"stage": {"type": "show", "ask": "한라산 높이"}}},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "한라산이에요. "}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}}
+ ]}

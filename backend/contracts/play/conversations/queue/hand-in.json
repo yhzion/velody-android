@@ -1,0 +1,104 @@
+{
+ "guards": "A new order is admitted once: 201 with merged false, and the same key with the same body answers 200 with the same id (section 1).",
+ "line": "queue",
+ "steps": [
+  {
+   "send": {
+    "method": "GET",
+    "path": "/v1/jobs?order_no=0&after=0&episode="
+   }
+  },
+  {
+   "expect": {
+    "status": 200,
+    "body": {
+     "jobs": []
+    }
+   }
+  },
+  {
+   "send": {
+    "method": "POST",
+    "path": "/v1/jobs",
+    "headers": {
+     "Idempotency-Key": "k-hand-in"
+    },
+    "body": {
+     "kind": "podcast",
+     "request": {
+      "since": "2026-12-21",
+      "until": "2026-12-27",
+      "about": "gardening",
+      "label": "this week"
+     },
+     "title": "Garden podcast",
+     "device": "demo-phone",
+     "gpu": 0,
+     "match_key": "podcast-hand-in",
+     "replaces": []
+    }
+   }
+  },
+  {
+   "expect": {
+    "status": 201,
+    "body": {
+     "merged": false,
+     "replaced": []
+    }
+   },
+   "save": {
+    "id": "body.id"
+   }
+  },
+  {
+   "send": {
+    "method": "POST",
+    "path": "/v1/jobs",
+    "headers": {
+     "Idempotency-Key": "k-hand-in"
+    },
+    "body": {
+     "kind": "podcast",
+     "request": {
+      "since": "2026-12-21",
+      "until": "2026-12-27",
+      "about": "gardening",
+      "label": "this week"
+     },
+     "title": "Garden podcast",
+     "device": "demo-phone",
+     "gpu": 0,
+     "match_key": "podcast-hand-in",
+     "replaces": []
+    }
+   }
+  },
+  {
+   "expect": {
+    "status": 200,
+    "body": {
+     "id": "${id}",
+     "merged": false
+    }
+   }
+  },
+  {
+   "send": {
+    "method": "GET",
+    "path": "/v1/jobs/${id}"
+   }
+  },
+  {
+   "expect": {
+    "status": 200,
+    "body": {
+     "id": "${id}",
+     "state": "queued",
+     "attempts": [],
+     "effects": []
+    }
+   }
+  }
+ ]
+}

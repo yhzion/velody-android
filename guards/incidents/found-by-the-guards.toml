@@ -5,11 +5,12 @@ fixed = "1.2.44"
 says = "앱 수정을 제안할 때 세지 않던 오류"
 cause = "growth.py knew an error by the word Error in its name; eleven SignInRequired in a week were not counted, so she never offered to repair them"
 kind = "silent"
-guards = ["test:test_support.GrowthTest.test_an_error_counts_whatever_it_is_called"]
+guards = ["cargo:velody-logic::growth::tests::an_error_counts_whatever_it_is_called"]
+marker = "exception name lost"
 [incident.replant]
-file = "backend/growth.py"
-old = '''([A-Za-z_]\w*)(?=:|\s*$)")'''
-new = '''(\w*(?:Error|Exception|Timeout|Refused|Unfit)\w*)\b")'''
+file = "backend/native/velody-logic/src/growth.rs"
+old = '''let kind = re!(r"(?:\w+\.)*([A-Za-z_]\w*)(?=:|\s*$)");'''
+new = '''let kind = re!(r"(?:\w+\.)*(\w*(?:Error|Exception|Timeout|Refused|Unfit)\w*)\b");'''
 
 [[incident]]
 fixed = "1.2.44"

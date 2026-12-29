@@ -1,0 +1,56 @@
+[
+  {
+    "name": "a second connection: the order does not go where the proof was given",
+    "file": "backend/native/velody-out/src/queue/wire.rs",
+    "old": "let mut line = Line::connect(port, token).await.map_err(|why| Lost { sent: false, why })?;\n",
+    "new": "drop(Line::connect(port, token).await.map_err(|why| Lost { sent: false, why })?);\n    let mut line = Line::open(port, token, CONNECT).await.map_err(|why| Lost { sent: false, why })?;\n"
+  },
+  {
+    "name": "an answer without the proof is taken",
+    "file": "backend/native/velody-out/src/queue/wire.rs",
+    "old": "if !mac::same(shown, proof) {",
+    "new": "if !shown.is_empty() && !mac::same(shown, proof) {"
+  },
+  {
+    "name": "an outcome that is not known is told as not sent",
+    "file": "backend/native/velody-out/src/queue/wire.rs",
+    "old": "sent = true;\n            self.stream.write_all",
+    "new": "self.stream.write_all"
+  },
+  {
+    "name": "a wrong time limit: the queue is waited for a second longer",
+    "file": "backend/native/velody-out/src/queue/wire.rs",
+    "old": "const EXCHANGE: Duration = Duration::from_secs(2);",
+    "new": "const EXCHANGE: Duration = Duration::from_secs(3);"
+  },
+  {
+    "name": "a write in place: the outbox is cut by a crash",
+    "file": "backend/native/velody-out/src/queue/desk.rs",
+    "old": "sys::replace_file(path, 0o600, data.encode().as_bytes())",
+    "new": "std::fs::File::create(path).and_then(|mut file| std::io::Write::write_all(&mut file, data.encode().as_bytes()))"
+  },
+  {
+    "name": "a bad file is read as fresh and not set aside",
+    "file": "backend/native/velody-out/src/queue/desk.rs",
+    "old": "sys::rename_file(path, &path.with_extension(\"bad\"))?;\n",
+    "new": ""
+  },
+  {
+    "name": "the file is written with spaces",
+    "file": "backend/native/velody-logic/src/job_queue.rs",
+    "old": "num::json_dumps(row, false, true, false)",
+    "new": "num::json_dumps(row, false, false, false)"
+  },
+  {
+    "name": "an order never sent stays in the file when he has taken it back",
+    "file": "backend/native/velody-logic/src/job_queue.rs",
+    "old": "if table == Table::Orders {",
+    "new": "if table == Table::Told {"
+  },
+  {
+    "name": "a link holds for an hour less",
+    "file": "backend/native/velody-logic/src/podcast_media.rs",
+    "old": "const LIFETIME_S: u64 = 2 * 3600;",
+    "new": "const LIFETIME_S: u64 = 3600;"
+  }
+]

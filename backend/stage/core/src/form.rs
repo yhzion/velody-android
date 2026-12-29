@@ -9,9 +9,9 @@ const FAR: f32 = 1e10;
 const PULL: f32 = 1.85; // a cell goes further than to where it belongs, so that the whole settles sooner
 
 struct Work {
-    cover: [f32; ALL], // 0..1 per cell
+    cover: [f32; ALL],                // 0..1 per cell
     form: [[f32; 2]; ALL + 2 * GRID], // distance and height; a row of nothing before and after, because a drawing may reach the end of the grid
-    outline: [[f32; 2]; ALL], // what she looks like at this moment, on her way to a form
+    outline: [[f32; 2]; ALL],         // what she looks like at this moment, on her way to a form
     speed: [[f32; 2]; ALL],
     out: [f32; ALL],
     inn: [f32; ALL],
@@ -19,8 +19,9 @@ struct Work {
 }
 
 struct Only(UnsafeCell<Work>);
-// A page has one thread for its instance.
+// SAFETY: a page has one thread for its instance; no exported function runs beside another.
 unsafe impl Sync for Only {}
+// SAFETY: numbers only, and all of them zero is the empty state.
 static WORK: Only = Only(UnsafeCell::new(unsafe { core::mem::zeroed() }));
 
 fn work() -> &'static mut Work {
@@ -106,8 +107,24 @@ pub extern "C" fn take_form() -> f64 {
     let w = work();
     for ((&a, out), inn) in w.cover.iter().zip(&mut w.out).zip(&mut w.inn) {
         let e = (0.5 - a) * (0.5 - a);
-        *out = if a >= 0.99 { 0. } else if a <= 0.01 { FAR } else if a < 0.5 { e } else { 0. };
-        *inn = if a >= 0.99 { FAR } else if a <= 0.01 { 0. } else if a > 0.5 { e } else { 0. };
+        *out = if a >= 0.99 {
+            0.
+        } else if a <= 0.01 {
+            FAR
+        } else if a < 0.5 {
+            e
+        } else {
+            0.
+        };
+        *inn = if a >= 0.99 {
+            FAR
+        } else if a <= 0.01 {
+            0.
+        } else if a > 0.5 {
+            e
+        } else {
+            0.
+        };
     }
     distances(&mut w.out);
     distances(&mut w.inn);
@@ -120,7 +137,11 @@ pub extern "C" fn take_form() -> f64 {
     }
     for cell in form {
         let d = cell[0] / deepest;
-        cell[1] = if d > 0. { 1. - (1. - d) * (1. - d) } else { d * 2. };
+        cell[1] = if d > 0. {
+            1. - (1. - d) * (1. - d)
+        } else {
+            d * 2.
+        };
     }
     deepest as f64
 }
@@ -185,7 +206,13 @@ pub extern "C" fn flow(pull: f64, keep: f64, h: f64) -> f64 {
     let (pull, keep, h) = (pull as f32, keep as f32, h as f32);
     let to = w.form[GRID..GRID + ALL].as_flattened();
     let mut still = [0f32; 4];
-    for ((at, v), to) in w.outline.as_flattened_mut().chunks_exact_mut(4).zip(w.speed.as_flattened_mut().chunks_exact_mut(4)).zip(to.chunks_exact(4)) {
+    for ((at, v), to) in w
+        .outline
+        .as_flattened_mut()
+        .chunks_exact_mut(4)
+        .zip(w.speed.as_flattened_mut().chunks_exact_mut(4))
+        .zip(to.chunks_exact(4))
+    {
         for k in 0..4 {
             v[k] = (v[k] + (to[k] - at[k]) * pull) * keep;
             at[k] += v[k] * h;

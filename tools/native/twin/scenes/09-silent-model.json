@@ -1,0 +1,14 @@
+{"about": "a model is silent: after the wait the next one is asked, and what the first would have said is dropped",
+ "outside": [
+  {"service": "mind", "has": "His words now: 안녕 벨로디", "model": "datamaker/bunker-flash", "how": "silent", "objects": [{"template": "chat"}, {"say": "늦은 답이에요."}]},
+  {"service": "mind", "has": "His words now: 안녕 벨로디", "objects": [{"template": "chat"}, {"say": "반가워요."}]}
+ ],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "idle", "wake": true}},
+  {"send": {"type": "set_mode", "mode": "continuous", "reason": "orb"}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"say": ["안녕 벨로디", 8]},
+  {"wait": {"phone": {"type": "assistant_text", "delta": "반가워요. "}}, "within": 45},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}}
+ ]}

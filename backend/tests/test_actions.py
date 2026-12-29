@@ -8,7 +8,6 @@ import tempfile
 import threading
 import time
 import unittest
-from collections import Counter
 from datetime import date, datetime
 from functools import cached_property, partial
 from pathlib import Path
@@ -19,7 +18,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import actions
 import answer
-import growth
 import company_read
 import handover
 import means
@@ -32,6 +30,7 @@ import roles as role_pool
 import teaching
 import weather as weather_mod
 from actions import Actions
+from test_native_growth import repairs_for
 from waits import settled
 
 
@@ -2921,7 +2920,7 @@ class MusicTest(ActionsCase):
                 helper.ask.side_effect = real_music.MusicError("the yt-dlp helper is gone")
                 run(flow())
             log = "\n".join(logged.output)
-            self.assertEqual(growth.errors("velody-gateway", log.splitlines()), Counter(), log)
+            self.assertEqual(repairs_for(log), [], log)
             self.assertNotIn("Traceback", log)
             self.assertEqual(log.count("fetch of vid0aaaa failed"), 2, "why it could not be had is still written down")
             self.assertEqual(a.stage.of("prepare") + a.stage.of("perform"), [])

@@ -1,0 +1,124 @@
+{
+ "guards": "Whoever follows and loses the line misses no news: he comes back by the handshake and streams from its latest_seq (9.4).",
+ "line": "queue",
+ "steps": [
+  {
+   "send": {
+    "method": "GET",
+    "path": "/v1/jobs?order_no=0&after=0&episode="
+   }
+  },
+  {
+   "expect": {
+    "status": 200,
+    "body": {
+     "jobs": []
+    }
+   }
+  },
+  {
+   "send": {
+    "method": "POST",
+    "path": "/v1/jobs",
+    "headers": {
+     "Idempotency-Key": "k-lose"
+    },
+    "body": {
+     "kind": "podcast",
+     "request": {
+      "since": "2026-12-21",
+      "until": "2026-12-27",
+      "about": "gardening",
+      "label": "this week"
+     },
+     "title": "Garden podcast",
+     "device": "demo-phone",
+     "gpu": 0,
+     "match_key": "podcast-lose",
+     "replaces": []
+    }
+   }
+  },
+  {
+   "expect": {
+    "status": 201
+   },
+   "save": {
+    "id": "body.id"
+   }
+  },
+  {
+   "send": {
+    "method": "GET",
+    "path": "/v1/news?after=0",
+    "stream": true
+   }
+  },
+  {
+   "expect": {
+    "status": 200,
+    "frames": [
+     {
+      "id": "${id}",
+      "state": "queued",
+      "applied": []
+     }
+    ]
+   }
+  },
+  {
+   "drop": true
+  },
+  {
+   "send": {
+    "method": "GET",
+    "path": "/v1/jobs?order_no=0&after=0&episode="
+   }
+  },
+  {
+   "expect": {
+    "status": 200
+   },
+   "save": {
+    "latest": "body.latest_seq"
+   }
+  },
+  {
+   "send": {
+    "method": "GET",
+    "path": "/v1/news?after=${latest}",
+    "stream": true
+   }
+  },
+  {
+   "expect": {
+    "status": 200
+   }
+  },
+  {
+   "send": {
+    "method": "POST",
+    "path": "/v1/jobs/${id}/cancel"
+   }
+  },
+  {
+   "expect": {
+    "status": 200,
+    "body": {
+     "state": "cancelled"
+    }
+   }
+  },
+  {
+   "expect": {
+    "frames": [
+     {
+      "id": "${id}",
+      "state": "cancelled"
+     }
+    ],
+    "within": 2000
+   }
+  }
+ ]
+}

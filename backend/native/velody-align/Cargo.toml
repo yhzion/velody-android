@@ -1,0 +1,13 @@
+[package]
+name = "velody-align"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native CPU inference for the singing voice and letter scores."
+publish = false
+
+[dependencies]
+libloading = "=0.8.9"
+
+[lints]
+workspace = true

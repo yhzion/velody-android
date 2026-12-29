@@ -1,0 +1,1 @@
+{"type":"queue","device":"test-phone","jobs":[{"id":"q-00000000000000000000000000000001","t":"A decision","s":"ask","p":true,"do":"job_ask"}]}

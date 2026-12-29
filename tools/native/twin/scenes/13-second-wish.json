@@ -1,0 +1,40 @@
+{"about": "Ask for a second song while the first fetch is in flight. The first file still reaches the cache. Only the newer song plays and takes the stage.",
+ "programs": [
+  {"program": "yt-dlp", "argv_has": ["ytsearch8:가온 잉크구름"], "stdout": "{\"entries\":[{\"id\":\"twin-cloud\",\"title\":\"잉크구름 (Official Audio)\",\"uploader\":\"가온\",\"duration\":159}]}"},
+  {"program": "yt-dlp", "argv_has": ["ytsearch8:가온 석양우체국"], "stdout": "{\"entries\":[{\"id\":\"twin-post\",\"title\":\"석양우체국 (Official Audio)\",\"uploader\":\"가온\",\"duration\":162}]}"},
+  {"program": "yt-dlp", "argv_has": ["--flat-playlist"], "stdout": "{\"entries\":[]}"},
+  {"program": "yt-dlp", "argv_has": ["-x", "https://www.youtube.com/watch?v=twin-cloud"], "after": 9, "files": {".local/share/velody/music/twin-cloud.m4a": "synthetic cloud bytes"}},
+  {"program": "yt-dlp", "argv_has": ["-x", "https://www.youtube.com/watch?v=twin-post"], "after": 1, "files": {".local/share/velody/music/twin-post.m4a": "synthetic post bytes"}}
+ ],
+ "outside": [
+  {"service": "mind", "has": "The facts you asked for", "objects": [{"template": "music"}, {"action": {"do": "play", "songs": [1]}, "say": "네."}]},
+  {"service": "mind", "has": "His words now: 가온 잉크구름 틀어 줘", "objects": [{"template": "music", "facts": [{"tool": "songs", "args": {"query": "가온 잉크구름"}}]}]},
+  {"service": "mind", "has": "His words now: 가온 석양우체국 틀어 줘", "objects": [{"template": "music", "facts": [{"tool": "songs", "args": {"query": "가온 석양우체국"}}]}]},
+  {"service": "stage", "has": "in short: 가온 잉크구름", "text": "{\"named\":true,\"count\":1,\"songs\":[{\"title\":\"잉크구름\",\"artist\":\"가온\"}]}"},
+  {"service": "stage", "has": "in short: 가온 석양우체국", "text": "{\"named\":true,\"count\":1,\"songs\":[{\"title\":\"석양우체국\",\"artist\":\"가온\"}]}"},
+  {"service": "web:lrclib.net", "json": {"syncedLyrics": "[00:02.00]한 장을 띄웁니다"}}
+ ],
+ "steps": [
+  {"open": "phone"},
+  {"send": {"type": "hello", "device": "Twin 폰", "app_version": "twin", "mode": "continuous", "wake": false, "aecho": false, "location": null}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"send": {"type": "say", "text": "가온 잉크구름 틀어 줘"}},
+  {"wait": {"stage": {"type": "scout", "tracks": [{"id": "twin-cloud"}]}}},
+  {"wait": {"program": "yt-dlp", "argv_has": ["-x", "https://www.youtube.com/watch?v=twin-cloud"]}},
+  {"wait": {"turn": {"role": "assistant", "text": "네."}}},
+  {"send": {"type": "say", "text": "가온 석양우체국 틀어 줘"}},
+  {"wait": {"stage": {"type": "scout", "tracks": [{"id": "twin-post"}]}}},
+  {"wait": {"phone": {"type": "music", "action": "play", "track": {"id": "twin-post", "title": "석양우체국"}}}},
+  {"wait": {"stage": {"type": "perform", "track": {"id": "twin-post", "anew": true}}}},
+  {"wait": {"program": "yt-dlp", "argv_has": ["-x", "https://www.youtube.com/watch?v=twin-cloud"], "end": "exit 0"}},
+  {"wait": {"file": ".local/share/velody/music/twin-cloud.m4a", "text": "synthetic cloud bytes"}},
+  {"wait": {"file": ".local/share/velody/state.json", "json": {"playlist": {"tracks": [{"id": "twin-post"}]}}}},
+  {"wait": {"phone": {"type": "state", "state": "listening"}}},
+  {"send": {"type": "ping", "t": 13}},
+  {"wait": {"phone": {"type": "pong", "t": 13}}}
+ ],
+ "expect": [
+  {"on": "phone", "match": {"type": "music", "action": "play"}, "count": 1},
+  {"on": "stage", "match": ["to_stage", {"type": "perform"}], "count": 1},
+  {"on": "stage", "match": ["to_stage", {"type": "prepare", "track": {"id": "twin-cloud"}}], "count": 0}
+ ]}

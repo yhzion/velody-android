@@ -1,0 +1,20 @@
+[
+  {
+    "name": "sends twice: a mail by the connector goes out two times",
+    "file": "backend/native/velody-out/src/mail.rs",
+    "old": "    pub async fn send(&self, account: Account, letter: Letter<'_>) -> Result<(), Error> {\n",
+    "new": "    pub async fn send(&self, account: Account, letter: Letter<'_>) -> Result<(), Error> {\n        if let Account::Company = account {\n            self.connector.ask(\"outlook_send_mail\", vec![Value::Null]).await?;\n        }\n"
+  },
+  {
+    "name": "more mails to one call of the trash than the connector takes",
+    "file": "backend/native/velody-out/src/mail.rs",
+    "old": "theirs.chunks(50)",
+    "new": "theirs.chunks(100)"
+  },
+  {
+    "name": "an id with space around it is not found",
+    "file": "backend/native/velody-out/src/mail.rs",
+    "old": ".get(text::strip(&id)).cloned();",
+    "new": ".get(id.as_str()).cloned();"
+  }
+]

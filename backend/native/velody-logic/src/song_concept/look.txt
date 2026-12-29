@@ -1,0 +1,14 @@
+WRONG: numbers of the pictures that are not of this song or artist, or none
+GENRE: one of {GENRES}
+ARTWORK: two numbers of pictures that carry the look, each with "empty" or "people": empty ones first, in which no part of anybody is seen
+PALETTE: five hex colours of the covers, or of the video if the covers are plain, the one that covers most first
+COLOURS: the same five in words
+INK: one hex colour for lettering that is clear on the first
+PAINT: up to 24 words: what kind of image the artwork is, technique, light, texture, era; no lens, no subject, no names
+OPENING: one large empty place or object of this world to begin with, not in the video or on the cover; a street or building with its country and decade
+STUFF: colour, material and finish of small cut-out things, up to 8 words
+LIGHT: the time of day or night in which the song is set, where the light comes from, how high the horizon lies: the same in every scene, up to 10 words, no lens
+TYPE: lettering that belongs to it: family, weight, spacing, attitude
+SONG: what the cover of the song shows, or: not found
+ALBUM: what the cover of the album shows, or: not found
+ARTIST: the artist's look in this era: garments, accessories, colours and materials as things, or: not found

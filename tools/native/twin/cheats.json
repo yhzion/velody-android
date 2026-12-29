@@ -1,0 +1,16 @@
+[
+ {"name": "an answer said twice", "scene": "2", "file": "voice_gateway.py",
+  "old": "        pieces = phrases.breaths(text)\n", "new": "        pieces = phrases.breaths(text) * 2\n"},
+ {"name": "a message after the end", "scene": "2", "file": "voice_gateway.py",
+  "old": "                await self.set_mode(\"idle\", \"turn_end\")\n", "new": "                await self.set_mode(\"idle\", \"turn_end\")\n                await self.send_json(msg(\"mode\", mode=\"idle\", reason=\"turn_end\"))\n"},
+ {"name": "a lost word at an interruption", "scene": "5", "file": "handover.py",
+  "old": "        return f\"{self.before} {phrases.so_far(self.piece, self.share)}\".strip()\n", "new": "        return self.before\n"},
+ {"name": "a file not written", "scene": "2", "file": "voice_gateway.py",
+  "old": "                self.deps.memory.record(\"assistant\", text, self.id)\n        if then_idle and not cut:\n", "new": "                pass\n        if then_idle and not cut:\n"},
+ {"name": "a wait doubled", "scene": "1", "file": "voice_gateway.py",
+  "old": "TAP_NO_SPEECH_SECONDS = 10.0\n", "new": "TAP_NO_SPEECH_SECONDS = 20.0\n"},
+ {"name": "a withdrawn request stays in the conversation", "scene": "3", "file": "voice_gateway.py",
+  "old": "            self.transcript[:] = [line for line in self.transcript if line is not handed.line]\n", "new": "            pass\n"},
+ {"name": "a model that turned a request down is not rested", "scene": "10", "file": "roles.py",
+  "old": "                if isinstance(exc, OSError) and not wrong_request:\n                    _resting[model] = time.monotonic() + REST_S\n", "new": ""}
+]

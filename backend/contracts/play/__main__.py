@@ -2,38 +2,49 @@
 
     python3 backend/contracts/play ADDRESS LINE CONVERSATION.json [--token T]
 
+On the cast line a link also sends and takes binary frames (README.md, `Cast`).
+
 Exit 0: PASS. Exit 1: one FAIL line. Exit 2: the conversation or the call is wrong. A step `restart` prints the line
 `restart` and goes on when a line comes in on stdin: the caller has then restarted the server at the address.
 """
 import argparse
 import asyncio
+import hashlib
+import hmac
 import http.client
 import json
 import os
 import re
+import runpy
 import signal
+import socket
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import websockets
 from jsonschema import Draft202012Validator
 
 CONTRACTS = Path(__file__).resolve().parent.parent
-PATHS = {"phone": "/v1/voice", "stage-control": "/control", "stage-page": "/ws"}
+PATHS = {"phone": "/v1/voice", "stage-control": "/control", "stage-page": "/ws", "cast": "/cast"}
 FILES = {"phone": ("phone/phone-to-gateway", "phone/gateway-to-phone"),
          "stage-control": ("stage-control/gateway-to-stage", "stage-control/stage-to-gateway"),
-         "stage-page": ("stage-page/page-to-stage", "stage-page/stage-to-page")}
-SERVER_OF = {"phone": "gateway", "stage-control": "stage", "stage-page": "stage", "bridge": "bridge"}
+         "stage-page": ("stage-page/page-to-stage", "stage-page/stage-to-page"),
+         "cast/sender": ("cast/sender-to-stage", "cast/stage-to-sender"),
+         "cast/receiver": ("cast/receiver-to-stage", "cast/stage-to-receiver")}
+SERVER_OF = {"phone": "gateway", "stage-control": "stage", "stage-page": "stage", "cast": "stage", "bridge": "bridge", "queue": "queue"}
+ENDS = ("sender", "receiver")  # of a link of the cast line, which has three ends: the stage is the server
 # the verb of a step -> what may stand beside it, besides `on`
-VERBS = {"send": {"with", "times"}, "raw": set(), "expect": {"with", "within", "may", "save", "times"},
+VERBS = {"send": {"with", "times", "seen"}, "raw": set(), "stall": set(), "resume": set(), "expect": {"with", "within", "may", "save", "times"},
          "all": {"with", "within", "may", "save", "is", "some", "standing"}, "drop": {"may"}, "return": set(), "restart": set()}
 TOP = {"guards", "line", "links", "messages", "alone", "steps"}
-LINK = {"line", "query", "token", "origin", "host", "path", "status", "closed"}
+LINK = {"line", "end", "query", "token", "origin", "host", "path", "status", "closed"}
 WITHIN, QUIET, TAIL = 3000, 0.6, 0.4
 LIMIT, PATIENCE = 2**22, 60  # bytes of an answer or of all that comes on a line; seconds of a conversation
+PICTURES = 2**26  # bytes of all that comes on a line of the cast, which carries pictures
 VARIABLE = re.compile(r"\$\{(\w+)(\.max)?\}")
 THING = re.compile(r"""<cue\b[^>]*?\sid=(["'])(.*?)\1""")
 
@@ -64,6 +75,8 @@ def load(file):
     for name, link in links.items():
         if set(link) - LINK or SERVER_OF.get(link.get("line")) != SERVER_OF[document["line"]]:
             raise Broken(f"link {name}: unknown key, or a line of another server")
+        if link.get("end") not in (ENDS if link["line"] == "cast" else (None,)):
+            raise Broken(f"link {name}: a link of the cast says its `end`, {ENDS}, and no other does")
     links = {name: {**link, "may": shared(link["line"]).get("may", [])} for name, link in links.items()}
 
     def written(ref, changes):
@@ -84,6 +97,8 @@ def load(file):
             raise Broken(f"step {n}: within above 5000")
         if step.get("times", 1) < 1:
             raise Broken(f"step {n}: times below 1")
+        if "seen" in step and step["seen"] not in links:
+            raise Broken(f"step {n}: `seen` names a link")
         if verb in ("send", "expect") and isinstance(step[verb], list):
             if changes or "save" in step:
                 raise Broken(f"step {n}: `with` and `save` name one message")
@@ -123,6 +138,8 @@ def matches(want, got):
     if isinstance(want, dict):
         if "$gt" in want:
             return number(got) and got > want["$gt"]
+        if "$lt" in want:
+            return number(got) and got < want["$lt"]
         if "$ne" in want:
             return got != want["$ne"]
         if "$has" in want:
@@ -144,10 +161,14 @@ class Link:
         self.name, self.line, self.spec, self.address = name, spec["line"], spec, address
         self.ws, self.queue, self.reader, self.held = None, asyncio.Queue(), None, None  # guard: no-bound: it lives as long as one conversation of a file, and size and LIMIT end that
         self.sent, self.got = {}, {}  # the last message of each type on the present connection
+        self.flowing = asyncio.Event()  # cleared while it takes nothing (`stall`)
+        if self.line == "cast":
+            self.frames = runpy.run_path(str(CONTRACTS / "cast" / "frames.py"))
         self.query = dict(spec.get("query", {}))
         if spec.get("token") is not False and (given := spec.get("token", token)):
             self.query["token"] = given
-        out, back = FILES[self.line]
+        self.end = spec.get("end")
+        out, back = FILES[f"{self.line}/{self.end}" if self.end else self.line]
         self.out, self.back = validator(out), validator(back)
 
     async def open(self, known):
@@ -157,8 +178,11 @@ class Link:
         if name := self.spec.get("host"):  # the server is called by another name than the one it is reached at
             host, port = self.address.rsplit(":", 1)
             url, to = f"ws://{name}:{port}{path}", {"host": host, "port": int(port)}
+        if self.end:  # a receiver that stalls is to be felt by the server, not piled up here
+            to["max_queue"] = 4
         self.ws = await websockets.connect(url, origin=fill(self.spec.get("origin"), known), proxy=None,
                                            max_size=LIMIT, open_timeout=5, **to)
+        self.flowing.set()
         self.queue, self.held, self.sent, self.got = asyncio.Queue(), None, {}, {}  # guard: no-bound: it lives as long as one conversation of a file, and size and LIMIT end that
         self.reader = asyncio.create_task(self.read(self.ws, self.queue))
 
@@ -166,11 +190,17 @@ class Link:
         clock, size = asyncio.get_running_loop().time, 0
         try:
             async for raw in ws:
+                await self.flowing.wait()
                 await asyncio.sleep(0)  # a server that floods keeps no step waiting: each message is taken as it comes
                 size += len(raw)
-                if size > LIMIT:
-                    queue.put_nowait((None, f"more than {LIMIT} bytes on one line", clock()))
+                if size > (limit := PICTURES if self.end else LIMIT):
+                    queue.put_nowait((None, f"more than {limit} bytes on one line", clock()))
                     return
+                if isinstance(raw, bytes) and self.end == "receiver":
+                    why = self.frames["whole"](raw)
+                    frame = {"kind": raw[0] if raw else 0, "at": int.from_bytes(raw[1:9]), "size": len(raw) - 9, "body": raw[9:73].hex()}
+                    queue.put_nowait((frame, f"not a frame of the cast: {why}: {said(frame, 200)}" if why else "", clock()))
+                    continue
                 if isinstance(raw, bytes):
                     queue.put_nowait((None, "a binary frame" + (" of odd length" if len(raw) % 2 else ""), clock()))
                     continue
@@ -185,17 +215,34 @@ class Link:
         queue.put_nowait((None, "the line closed", clock()))
 
     async def send(self, messages):
+        data = []
         for message in messages:
+            if self.end == "sender" and "kind" in message:  # a binary frame: `body` in hex, then so many `zeros`
+                frame = bytes([message["kind"]]) + message["at"].to_bytes(8, "big") + bytes.fromhex(message.get("body", "")) + bytes(message.get("zeros", 0))
+                if why := self.frames["whole"](frame):
+                    raise Broken(f"not a frame of the cast: {why}: {said(message)}")
+                data.append(frame)
+                continue
             if next(iter(self.out.iter_errors(message)), None):
                 raise Broken(f"not a message of {self.line}: {said(message)}")
             self.sent[message["type"]] = message
-        texts = [json.dumps(message, ensure_ascii=False) for message in messages]
-        if len(texts) == 1:
-            await self.ws.send(texts[0])
+            data.append(json.dumps(message, ensure_ascii=False))
+        assert self.ws is not None, "a step on a line that is not open was refused before"
+        if len(data) == 1:
+            await self.ws.send(data[0])
         else:  # in one write, so that the server finds them all there at once
-            for text in texts:
-                self.ws.protocol.send_text(text.encode())
+            for one in data:
+                if isinstance(one, str):
+                    self.ws.protocol.send_text(one.encode())
+                else:
+                    self.ws.protocol.send_binary(one)
             self.ws.transport.write(b"".join(self.ws.protocol.data_to_send()))
+
+    def stall(self):
+        """Its reader takes nothing more and its socket holds little: what the server sends waits at the server."""
+        assert self.ws is not None, "a step on a line that is not open was refused before"
+        self.ws.transport.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2**16)
+        self.flowing.clear()
 
     def idle(self, message):
         """Whether it changes nothing for the client, by a rule under ``may`` in the messages file of the line."""
@@ -206,7 +253,7 @@ class Link:
                 continue
             if "same" not in rule:
                 return True
-            last = self.got.get(message["type"], rule.get("unsaid", {}))  # what the client has now
+            last = self.got.get(message.get("type"), rule.get("unsaid", {}))  # what the client has now
             if all(field in last and last[field] == message.get(field) for field in rule["same"]):
                 return True
         return False
@@ -215,7 +262,7 @@ class Link:
         message, error, came = item
         idle = not error and self.idle(message)
         if not error:
-            self.got[message["type"]] = message
+            self.got[message.get("type")] = message
         return message, error, came, idle
 
     async def next(self, seconds):
@@ -364,6 +411,197 @@ def bridge(document, address, known):
             raise Failed(f"step {n}: {what}; got {said(got)}")
 
 
+def queue(document, address, known, token):
+    """A conversation of the signed line `queue` (docs/job-queue.md 9.1): every `send` carries the time, a fresh
+    nonce and the signature over method, path with query, time, nonce and body hash; every answer to a signed
+    call its `X-Velody-Proof`, and every answer is held to `queue/exchange.schema.json` as a bridge's is (of an
+    open stream: its head with its first frame, then each line of it). `stream: true` keeps the answer open and `frames` asks
+    for its `data:` frames in order; `drop` cuts the stream; `restart` goes on when a line comes in on stdin."""
+    key = hmac.new(token.strip().encode(), b"velody-queue-key-v1", hashlib.sha256).digest()
+    schema = validator("queue/exchange")
+
+    def proof(nonce):
+        return hmac.new(key, ("velody-queue-answer-v1\n" + nonce).encode(), hashlib.sha256).hexdigest()
+
+    def hold(request, got, at):
+        """The exchange of one answer against the contract; `got` is what a `$def` sees of the answer."""
+        if next(iter(schema.iter_errors({"request": request, "response": got})), None):
+            raise Failed(f"{at}: expected an answer of the contract; got {said(got)}")
+
+    stream, send, got = None, None, None
+    for n, step in enumerate(document["steps"], 1):
+        known["at"] = f"step {n}"
+        if "restart" in step:
+            if stream:
+                stream.cut()
+                stream = None
+            print("restart", flush=True)
+            if not sys.stdin.readline():
+                raise Failed(f"step {n}: expected the server restarted; got no word of it on stdin")
+            continue
+        if "drop" in step:
+            if stream is None:
+                raise Broken(f"step {n}: no stream is open")
+            stream.cut()
+            stream = None
+            continue
+        if "send" in step:
+            filled = fill(step["send"], known)
+            if not isinstance(filled, dict):
+                raise Broken(f"step {n}: the send is no object")
+            send = {"headers": {}, **filled}
+            body = send.get("body")
+            data = b"" if body is None else body.encode() if isinstance(body, str) else json.dumps(body).encode()
+            nonce, t = uuid.uuid4().hex, str(int(time.time()))
+            text = "\n".join(["velody-queue-request-v1", send["method"], send["path"], t, nonce, hashlib.sha256(data).hexdigest()])
+            signed = send.get("signed", True)
+            sign = {"X-Velody-Nonce": nonce, "Content-Length": str(len(data)),
+                    "Authorization": "Velody-Queue " + (hmac.new(key, text.encode(), hashlib.sha256).hexdigest() if signed else "0" * 64)}
+            if signed:
+                sign["X-Velody-Time"] = t
+            send["headers"] = {**send["headers"], **sign}
+            send["body"] = data
+            parts = urlsplit(send["path"])
+            request = {"method": send["method"], "path": parts.path, "headers": send["headers"], "body": body if body is not None else {},
+                       "query": {k: v[0] for k, v in parse_qs(parts.query, keep_blank_values=True).items()}}
+            at = f"step {n}"
+            if send.get("stream"):
+                stream = QueueStream(address, send, check=lambda answer, text, request=request, at=at: hold(
+                    request, {"status": answer.status, "headers": answer.head, "body": text}, at))
+                got = {"status": stream.status, "headers": stream.headers, "body": stream.body}
+                if stream.status == 200 and stream.headers.get("x-velody-proof") != proof(nonce):
+                    raise Failed(f"step {n}: the stream's headers carry no proof")
+            else:
+                got = answered(address, send, step.get("within", WITHIN) / 1000)
+                if isinstance(got, str):
+                    raise Failed(f"step {n}: got {got}")
+                if signed and got["headers"].get("X-Velody-Proof") != proof(nonce):
+                    raise Failed(f"step {n}: no proof on {got['status']} to {send['method']} {send['path']}")
+                hold(request, got, at)
+            continue
+        if not isinstance(send, dict):
+            raise Broken(f"step {n}: nothing was sent before it")
+        want = fill(step["expect"], known)
+        if not isinstance(want, dict):
+            raise Broken(f"step {n}: the expect is no object")
+        frames = want.get("frames")
+        if frames is not None:
+            if stream is None or stream.status != 200:
+                raise Failed(f"step {n}: expected frames; got no open stream")
+            left, end, kind = list(frames), time.monotonic() + step.get("within", WITHIN) / 1000, "eof"
+            while left and time.monotonic() < end:
+                kind, item = stream.next(max(0.01, end - time.monotonic()))
+                if kind == "data" and matches(fill(left[0], known), item):
+                    left.pop(0)
+                elif kind in ("eof", "bad", "timeout"):
+                    break
+            if left:
+                raise Failed(f"step {n}: expected frames {said(left)}; got {kind}")
+            continue
+        what = f"expected {said(want)} to {send['method']} {send['path']}"
+        if got is None:
+            raise Broken(f"step {n}: nothing was sent before it")
+        for name, field in step.get("save", {}).items():
+            if field.startswith("body.") and isinstance(got["body"], dict) and field[5:] in got["body"]:
+                known[name] = got["body"][field[5:]]
+            elif field in got:
+                known[name] = got[field]
+            else:
+                raise Failed(f"step {n}: save {field}; got {said(got)}")
+        want = {k: v for k, v in want.items() if k not in ("save", "frames", "within", "may")}
+        if not matches(want, got):
+            raise Failed(f"step {n}: {what}; got {said(got)}")
+    if stream:
+        stream.cut()
+
+
+class QueueStream:
+    """The answer to a signed `stream: true` send. `getresponse()` returns when the head is there, the
+    socket's timeout bounds every read and `readline()` gives the lines of the chunked body as they come.
+    Kept here is only the reading of `data:`, `: beat` and `: bye` lines. `check(answer, text)`, if given,
+    holds to the contract a refused stream's whole body, and an open one's head with its first frame as
+    that is read here, then every line of it: a stream dropped unread has been held too."""
+
+    def __init__(self, address, request, check=None):
+        host, port = address.rsplit(":", 1)
+        self.conn = http.client.HTTPConnection(host, int(port), timeout=10)
+        self.conn.connect()  # the socket is taken before the request: http.client lets go of it the moment the answer says `Connection: close`
+        assert self.conn.sock is not None
+        self.sock = self.conn.sock
+        self.conn.request(request["method"], request["path"], body=request["body"], headers=request["headers"])
+        response = self.conn.getresponse()
+        self.status = response.status
+        self.lines = response
+        self.headers = {k.lower(): v.lower() for k, v in response.getheaders()}
+        self.head = {"-".join(p.capitalize() for p in k.split("-")): v for k, v in response.getheaders()}
+        self.check = check
+        self.first = None
+        if self.status == 200:
+            # The head is held with the first frame: a beat comes within 3 s (9.4), and the socket's own patience
+            # bounds the wait. `next()` gives that frame back first.
+            self.first = self.read(self.conn.timeout)
+            if self.first[0] in ("eof", "timeout"):
+                self.cut()
+                raise Failed(f"the open stream gave no frame in {self.conn.timeout:g} s: {self.first[0]}")
+            self.body = b""
+        else:  # a refused stream is an ordinary answer: read it whole, give the line back
+            raw = response.read()
+            try:
+                self.body = json.loads(raw) if self.headers.get("content-type", "").startswith("application/json") else raw.decode("latin-1")
+            except ValueError:
+                self.body = raw.decode("latin-1", "replace")
+            self.cut()
+            if self.check:
+                self.check(self, self.body)
+
+    def read(self, timeout):
+        """('data', obj) | ('beat', None) | ('bye', None) | ('eof' | 'timeout' | 'bad', None): the next frame. Every line
+        that says something is held to the contract first; a line of another kind is passed over."""
+        end = time.monotonic() + timeout
+        while True:
+            self.sock.settimeout(max(0.01, end - time.monotonic()))
+            try:
+                line = self.lines.readline()
+            except (socket.timeout, TimeoutError):
+                return "timeout", None
+            except OSError:
+                return "eof", None
+            if not line:
+                return "eof", None
+            if not line.strip():
+                continue
+            if self.check:
+                self.check(self, line.decode("latin-1").rstrip("\r\n"))
+            if line.startswith(b"data:"):
+                try:
+                    return "data", json.loads(line[5:].strip())
+                except ValueError:
+                    return "bad", line[:100]
+            if line.startswith(b":"):
+                return ("bye" if b"bye" in line else "beat"), None
+
+    def next(self, timeout):
+        """The next frame (`read` says the kinds), the one read with the head first."""
+        if self.first is not None:
+            first, self.first = self.first, None
+            return first
+        return self.read(timeout)
+
+    def cut(self):
+        """The end of the line as the other side sees it: the response goes, and under it the socket.
+        The answer said `Connection: close`, so `conn.close()` alone lets go of nothing: the response's
+        file still holds the socket, and the beats of the stream would keep coming."""
+        self.lines.close()
+        self.sock.close()
+
+
+def witnessed(message) -> object:
+    """What another link expects of a message that was sent: a frame is known by its kind and time."""
+    if "kind" not in message:
+        return message
+    return {name: value for name, value in message.items() if name in ("kind", "at")}
+
+
 async def play(document, links, address, token, known):
     lines = {name: Link(name, spec, address, token) for name, spec in links.items()}
     for link in lines.values():
@@ -395,7 +633,17 @@ async def play(document, links, address, token, known):
             raise Broken(f"{at}: the line is not open")
         if "send" in step:
             each = step["send"] if isinstance(step["send"], list) else [step["send"]]
-            await link.send([fill(message, {**known, "n": i}) for i in times for message in each])
+            messages = [fill(message, {**known, "n": i}) for i in times for message in each]
+            if "seen" not in step:
+                await link.send(messages)
+                continue
+            for message in messages:  # one at a time: the next when the other link has this one, so that it never falls behind
+                await link.send([message])
+                await expect(lines[step["seen"]], {"expect": witnessed(message)}, known, at)
+        elif "stall" in step:
+            link.stall()
+        elif "resume" in step:
+            link.flowing.set()
         elif "raw" in step:  # sent as is: a text, or so many bytes of silence
             raw = step["raw"]
             await link.ws.send(bytes(raw) if number(raw) else fill(raw, known))
@@ -424,13 +672,16 @@ def main():
     parser.add_argument("line")
     parser.add_argument("conversation", type=Path)
     parser.add_argument("--token", default="")
+    parser.add_argument("--known", action="append", default=[], metavar="NAME=VALUE",
+                        help="a fact of the run beside run and address, as a job id or a payload hash")
     args = parser.parse_args()
     name = args.conversation.stem
     try:
         document, links = load(args.conversation)
         if document["line"] != args.line:
             raise Broken(f"{name} is a conversation of {document['line']}")
-        known = {"run": uuid.uuid4().hex[:10], "address": args.address}
+        known = {"run": uuid.uuid4().hex[:10], "address": args.address,
+                 **{k: v for k, _, v in (item.partition("=") for item in args.known)}}
 
         def late(*_):  # whatever hangs, a blocked write or a server without end: the conversation is over
             print(f"FAIL {name} {known.get('at', 'step 0')}: expected the conversation over within {PATIENCE} s; got no end of it", flush=True)
@@ -439,6 +690,8 @@ def main():
         signal.alarm(PATIENCE)
         if args.line == "bridge":
             bridge(document, args.address, known)
+        elif args.line == "queue":
+            queue(document, args.address, known, args.token)
         else:
             asyncio.run(play(document, links, args.address, args.token, known))
     except Failed as failed:

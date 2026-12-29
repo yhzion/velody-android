@@ -1,0 +1,388 @@
+{"call":"phrases.normalize","args":[{"$str":"HELLO"}],"kwargs":{},"answer":{"got":"hello"}}
+{"call":"phrases.normalize","args":[{"$str":"HeLLo, World!"}],"kwargs":{},"answer":{"got":"helloworld"}}
+{"call":"phrases.called","args":[{"$str":"벨로디야"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.called","args":[{"$str":"벨로디"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.called","args":[{"$str":"헤이 벨로디"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.called","args":[{"$str":"헤이 멜로디"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.called","args":[{"$str":"에이 멜로디"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.called","args":[{"$str":"hey melody"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.match_wake","args":[{"$str":"안녕하세요 벨로디"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.without_call","args":[{"$str":"좋아 벨로디, 창문 열어줘"}],"kwargs":{},"answer":{"got":"좋아, 창문 열어줘"}}
+{"call":"phrases.without_call","args":[{"$str":"창문 열어줘 벨로디"}],"kwargs":{},"answer":{"got":"창문 열어줘"}}
+{"call":"phrases.without_call","args":[{"$str":"헤이 벨로디, 창문 열어줘"}],"kwargs":{},"answer":{"got":"창문 열어줘"}}
+{"call":"phrases.without_call","args":[{"$str":"멜로디야 창문 열어줘?"}],"kwargs":{},"answer":{"got":"창문 열어줘?"}}
+{"call":"phrases.without_call","args":[{"$str":"창문 열어줘"}],"kwargs":{},"answer":{"got":"창문 열어줘"}}
+{"call":"phrases.without_call","args":[{"$str":""}],"kwargs":{},"answer":{"got":""}}
+{"call":"phrases.without_call","args":[{"$str":"오늘 날씨 어때, 벨로디?"}],"kwargs":{},"answer":{"got":"오늘 날씨 어때?"}}
+{"call":"phrases.without_call","args":[{"$str":"저기 벨로리, 노래 틀어 줘"}],"kwargs":{},"answer":{"got":"저기, 노래 틀어 줘"}}
+{"call":"phrases.without_call","args":[{"$str":"벨로디, 벨로디"}],"kwargs":{},"answer":{"got":""}}
+{"call":"phrases.without_call","args":[{"$str":"헤이 벨로디 헤이 벨로디"}],"kwargs":{},"answer":{"got":""}}
+{"call":"phrases.asks","args":[{"$str":"창문 열어줘?"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.asks","args":[{"$str":"창문 열어줘?  "}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.asks","args":[{"$str":"무엇"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.requests","args":[{"$str":"창문 열어줘 창문"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.needs_checking","args":[{"$str":"창문 열어줘"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.needs_checking","args":[{"$str":"창문 어때?"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.needs_checking","args":[{"$str":"창문 어때"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.in_3d","args":[{"$str":"3D 모델 보여줘"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.in_3d","args":[{"$str":"3d모델"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.in_3d","args":[{"$str":"3 D 모델"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.in_3d","args":[{"$str":"3D로 보여줘, 취소"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.in_3d","args":[{"$str":"3D로 보여줘 다음 주에 하자"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.in_3d","args":[{"$str":"3D 딩 보여줘"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.in_3d","args":[{"$str":"입체로 보여줘 다음에"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.in_3d","args":[{"$str":"입체로 보여줘, 내일"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.in_3d","args":[{"$str":"3D 모델로 보여줘, 이따가"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.complete","args":[{"$str":""}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.complete","args":[{"$str":"창문 열어줘"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.complete","args":[{"$str":"창문 열어?"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.complete","args":[{"$str":"창문 어때"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.complete","args":[{"$str":"창문 열어"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.complete","args":[{"$str":"창문 열어라"}],"kwargs":{},"answer":{"got":null}}
+{"call":"phrases.complete","args":[{"$str":"창문 열어하자"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.complete","args":[{"$str":"창문 열다"}],"kwargs":{},"answer":{"got":null}}
+{"call":"phrases.complete","args":[{"$str":"창문 열라"}],"kwargs":{},"answer":{"got":null}}
+{"call":"phrases.complete","args":[{"$str":"창문 열봐"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.complete","args":[{"$str":"바다"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.complete","args":[{"$str":"노래"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.withdraws","args":[{"$str":""}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.withdraws","args":[{"$str":"아니 됐어"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.withdraws","args":[{"$str":"취소"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.without_fillers","args":[{"$str":"어"}],"kwargs":{},"answer":{"got":""}}
+{"call":"phrases.without_fillers","args":[{"$str":"어어"}],"kwargs":{},"answer":{"got":""}}
+{"call":"phrases.without_fillers","args":[{"$str":"음"}],"kwargs":{},"answer":{"got":""}}
+{"call":"phrases.leans","args":[{"$str":""}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.leans","args":[{"$str":"하라"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.leans","args":[{"$str":"하자"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.nth_choice","args":[{"$str":"첫 번째 걸로 해 줘"}],"kwargs":{},"answer":{"got":0}}
+{"call":"phrases.nth_choice","args":[{"$str":"첫 번째 걸로 해 줘"},{"$bool":true}],"kwargs":{},"answer":{"got":0}}
+{"call":"phrases.nth_choice","args":[{"$str":"첫 번째 걸로 해 줘"}],"kwargs":{"numbered":{"$bool":true}},"answer":{"got":0}}
+{"call":"phrases.nth_choice","args":[{"$str":"첫 번째 곡 제목이 뭐야"},{"$bool":true}],"kwargs":{},"answer":{"got":null}}
+{"call":"phrases.nth_choice","args":[{"$str":"첫 번째 곡 제목이 뭐야"}],"kwargs":{"numbered":{"$bool":true}},"answer":{"got":null}}
+{"call":"phrases.nth_choice","args":[{"$str":"이번 주 날씨"},{"$bool":true}],"kwargs":{},"answer":{"got":null}}
+{"call":"phrases.nth_choice","args":[{"$str":"이번으로 할게"}],"kwargs":{},"answer":{"got":null}}
+{"call":"phrases.nth_choice","args":[{"$str":"이번으로 할게"},{"$bool":true}],"kwargs":{},"answer":{"got":1}}
+{"call":"phrases.nth_choice","args":[{"$str":"이번으로 할게"}],"kwargs":{"numbered":{"$bool":true}},"answer":{"got":1}}
+{"call":"phrases.nth_choice","args":[{"$str":"이번"}],"kwargs":{},"answer":{"got":null}}
+{"call":"phrases.nth_choice","args":[{"$str":"이번"},{"$bool":true}],"kwargs":{},"answer":{"got":1}}
+{"call":"phrases.nth_choice","args":[{"$str":"응 이번으로"}],"kwargs":{},"answer":{"got":null}}
+{"call":"phrases.is_hallucination","args":[{"$str":"Thank you."}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.is_hallucination","args":[{"$str":"Thank you for watching."}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.is_hallucination","args":[{"$str":"you"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.is_hallucination","args":[{"$str":"감사합니다 벨로디, 창문 열어 줘"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.is_hallucination","args":[{"$str":"오늘 날씨 어때?"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.is_hallucination","args":[{"$str":"Thank you so much for the music"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.is_hallucination","args":[{"$str":"자막제공"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.is_hallucination","args":[{"$str":"자막by"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.is_hallucination","args":[{"$str":"자막 제공"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.is_hallucination","args":[{"$str":"어 어 어 어"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.is_hallucination","args":[{"$str":"창문 창문 창문"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.is_hallucination","args":[{"$str":"창문 창문"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.is_hallucination","args":[{"$str":"PUSH PUSH PUSH"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.is_hallucination","args":[{"$str":"PUSH PUSH"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.is_hallucination","args":[{"$str":"123456789"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.is_hallucination","args":[{"$str":"12345678"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.is_hallucination","args":[{"$str":"1234567"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.is_hallucination","args":[{"$str":"1 2 3 4 5 6 7 8 9"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.is_hallucination","args":[{"$str":"1234567890 창문"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.is_hallucination","args":[{"$str":"가나다라마123456789"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.is_hallucination","args":[{"$str":"12345678 창문"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.is_hallucination","args":[{"$str":"가나12345678"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases._is_session_instruction","args":[{"$str":"세션에 전해줘"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._is_session_instruction","args":[{"$str":"탭에 보내줘"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._is_session_instruction","args":[{"$str":"세션에게 말해줘"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._is_session_instruction","args":[{"$str":"창문 열어줘"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases._is_session_instruction","args":[{"$str":"전해줘"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases._is_session_instruction","args":[{"$str":""}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases._stop_core","args":[{"$str":""}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases._stop_core","args":[{"$str":"그만하자"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"그만할게"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"그만할래"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"연속대화중지"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"연속대화중단"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"연속대화꺼"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"연속대화중지해"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"대화끝"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"창문대화끝"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"대화는여기까지"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"이따다시부를게"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"나중에부를게"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"이제됐어고마워"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"이만갈게"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"나는이만갈게"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"난이만갈게"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"이만"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases._stop_core","args":[{"$str":"잘자"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"창문잘자"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"수고했어요벨로디"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"수고했어벨로디"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"창문수고했어요벨로디"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"창문"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases._stop_core","args":[{"$str":"그만"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases._stop_core","args":[{"$str":"대화는여기까지야"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.match_stop","args":[{"$str":"그만하자"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.match_stop","args":[{"$str":"그만할게"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.match_stop","args":[{"$str":"연속 대화 중지"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.match_stop","args":[{"$str":"연속 대화 중단"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.match_stop","args":[{"$str":"이따 다시 부를게"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.match_stop","args":[{"$str":"이제 됐어 고마워"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.match_stop","args":[{"$str":"헤이 벨로디 그만하자"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.match_stop","args":[{"$str":"잘 자"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.match_stop","args":[{"$str":"수고했어 벨로디"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.match_stop","args":[{"$str":"헤이 벨로디, 그만할게!"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.match_stop","args":[{"$str":"수고했어 멜로디"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.match_stop","args":[{"$str":"그만하자 벨로디"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.match_stop","args":[{"$str":"연속 대화 중지하지 마"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.match_stop","args":[{"$str":"그만하지 마"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.match_stop","args":[{"$str":"대화 끝내지 마세요"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.match_stop","args":[{"$str":"그만 좀 기다려"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.match_stop","args":[{"$str":"이 작업 그만하자고 세션에 전해줘"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.match_stop","args":[{"$str":"멈추지 말고 계속해"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.match_stop","args":[{"$str":"그만하자고 세션에 말해줘"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.match_stop","args":[{"$str":"노래 그만 틀어줘"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.match_stop","args":[{"$str":"나중에 부를게라고 세션에 전해줘"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.match_stop","args":[{"$str":""}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.match_stop","args":[{"$str":" "}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.match_stop","args":[{"$str":"헤이 벨로디"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.match_stop","args":[{"$str":"벨로디야"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.match_stop","args":[{"$str":"수고했어요 벨로디"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.match_stop","args":[{"$str":"헤이 벨로디, 수고했어"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.hour_ko","args":[{"$int":0}],"kwargs":{},"answer":{"got":"오전 12시"}}
+{"call":"phrases.hour_ko","args":[{"$int":1}],"kwargs":{},"answer":{"got":"오전 1시"}}
+{"call":"phrases.hour_ko","args":[{"$int":5}],"kwargs":{},"answer":{"got":"오전 5시"}}
+{"call":"phrases.hour_ko","args":[{"$int":11}],"kwargs":{},"answer":{"got":"오전 11시"}}
+{"call":"phrases.hour_ko","args":[{"$int":12}],"kwargs":{},"answer":{"got":"오후 12시"}}
+{"call":"phrases.hour_ko","args":[{"$int":18}],"kwargs":{},"answer":{"got":"오후 6시"}}
+{"call":"phrases.spoken","args":[{"$str":"창문 열어줘"}],"kwargs":{},"answer":{"got":"창문 열어줘"}}
+{"call":"phrases.spoken","args":[{"$str":"**굵게** `코드` https://a.b/c 끝"}],"kwargs":{},"answer":{"got":"굵게 코드 끝"}}
+{"call":"phrases.spoken","args":[{"$str":"# 제목"}],"kwargs":{},"answer":{"got":"제목"}}
+{"call":"phrases.spoken","args":[{"$str":"/home/x 끝"}],"kwargs":{},"answer":{"got":"끝"}}
+{"call":"phrases.spoken","args":[{"$str":"/goal"}],"kwargs":{},"answer":{"got":""}}
+{"call":"phrases.spoken","args":[{"$str":"~/끝"}],"kwargs":{},"answer":{"got":""}}
+{"call":"phrases.spoken","args":[{"$str":"--flag"}],"kwargs":{},"answer":{"got":""}}
+{"call":"phrases.spoken","args":[{"$str":"--flag 끝"}],"kwargs":{},"answer":{"got":"끝"}}
+{"call":"phrases.spoken","args":[{"$str":"0ee3e39"}],"kwargs":{},"answer":{"got":""}}
+{"call":"phrases.spoken","args":[{"$str":"커밋 0ee3e39가 들어갔어요."}],"kwargs":{},"answer":{"got":"커밋 들어갔어요."}}
+{"call":"phrases.spoken","args":[{"$str":"창문 . 열어줘"}],"kwargs":{},"answer":{"got":"창문. 열어줘"}}
+{"call":"phrases.spoken","args":[{"$str":"--a-b"}],"kwargs":{},"answer":{"got":""}}
+{"call":"phrases.spoken","args":[{"$str":"창문 열어줘 ."}],"kwargs":{},"answer":{"got":"창문 열어줘."}}
+{"call":"phrases.spoken","args":[{"$str":"창문 열어줘 ?"}],"kwargs":{},"answer":{"got":"창문 열어줘?"}}
+{"call":"phrases.sentences","args":[{"$str":""}],"kwargs":{},"answer":{"got":[]}}
+{"call":"phrases.sentences","args":[{"$str":" "}],"kwargs":{},"answer":{"got":[]}}
+{"call":"phrases.sentences","args":[{"$str":"창문 열어줘."}],"kwargs":{},"answer":{"got":["창문 열어줘."]}}
+{"call":"phrases.breaths","args":[{"$str":""}],"kwargs":{},"answer":{"got":[""]}}
+{"call":"phrases.breaths","args":[{"$str":"창문 열어줘."}],"kwargs":{},"answer":{"got":["창문 열어줘."]}}
+{"call":"phrases.breaths","args":[{"$str":"네, 껐어요."}],"kwargs":{},"answer":{"got":["네, 껐어요."]}}
+{"call":"phrases.breaths","args":[{"$str":"지금 창문은 열려 있어요. 그리고 물은 어디에 둘지 기다리고 있는데, 첫 번째는 바로 지워도 안전한 것만, 두 번째는 검토가 필요한 것까지예요."}],"kwargs":{},"answer":{"got":["지금 창문은 열려 있어요.","그리고 물은 어디에 둘지 기다리고 있는데, 첫 번째는 바로 지워도 안전한 것만,","두 번째는 검토가 필요한 것까지예요."]}}
+{"call":"phrases.breaths","args":[{"$str":"짧다. 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게."}],"kwargs":{},"answer":{"got":["짧다. 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게 길게."]}}
+{"call":"phrases.breaths","args":[{"$str":"가. 나. 다. 라. 마. 바. 사. 아. 자. 차. 카. 타. 파. 하. 가. 나. 다. 라. 마. 바. 사. 아. 자. 차. 카. 타. 파. 하. 가. 나. 다."}],"kwargs":{},"answer":{"got":["가. 나. 다. 라. 마.","바. 사. 아. 자. 차. 카. 타. 파. 하. 가. 나. 다. 라. 마. 바.","사. 아. 자. 차. 카. 타. 파. 하. 가. 나. 다."]}}
+{"call":"phrases.breaths","args":[{"$str":"창문, 열어줘. 다음, 해줘."}],"kwargs":{},"answer":{"got":["창문, 열어줘. 다음,","해줘."]}}
+{"call":"phrases.breaths","args":[{"$str":"창문 열어줘, 다음 해줘, 세 번째 해줘, 네 번째 해줘, 다섯 번째 해줘."}],"kwargs":{},"answer":{"got":["창문 열어줘, 다음 해줘,","세 번째 해줘, 네 번째 해줘, 다섯 번째 해줘."]}}
+{"call":"phrases.breaths","args":[{"$str":"aaaaaaaaaaa. bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb."}],"kwargs":{},"answer":{"got":["aaaaaaaaaaa.","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb."]}}
+{"call":"phrases.breaths","args":[{"$str":"aaaaaaaaaaa. bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb."}],"kwargs":{},"answer":{"got":["aaaaaaaaaaa.","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb."]}}
+{"call":"phrases.breaths","args":[{"$str":"가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. "}],"kwargs":{},"answer":{"got":["가다. 가다. 가다. 가다.","가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다.","가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다. 가다.","가다. 가다. 가다. 가다."]}}
+{"call":"phrases.so_far","args":[{"$str":"hello world"},{"$float":"0.0"}],"kwargs":{},"answer":{"got":""}}
+{"call":"phrases.so_far","args":[{"$str":"hello world"},{"$float":"0.1"}],"kwargs":{},"answer":{"got":""}}
+{"call":"phrases.so_far","args":[{"$str":"hello world"},{"$float":"0.25"}],"kwargs":{},"answer":{"got":""}}
+{"call":"phrases.so_far","args":[{"$str":"hello world"},{"$float":"0.5"}],"kwargs":{},"answer":{"got":"hello"}}
+{"call":"phrases.so_far","args":[{"$str":"hello world"},{"$float":"0.75"}],"kwargs":{},"answer":{"got":"hello"}}
+{"call":"phrases.so_far","args":[{"$str":"hello world"},{"$float":"1.0"}],"kwargs":{},"answer":{"got":"hello world"}}
+{"call":"phrases.so_far","args":[{"$str":"hello world"},{"$float":"-0.5"}],"kwargs":{},"answer":{"got":"hello"}}
+{"call":"phrases.so_far","args":[{"$str":"hello world"},{"$float":"0.333"}],"kwargs":{},"answer":{"got":""}}
+{"call":"phrases.so_far","args":[{"$str":"ab cd ef"},{"$float":"0.5"}],"kwargs":{},"answer":{"got":"ab"}}
+{"call":"phrases.so_far","args":[{"$str":"a b c d e"},{"$float":"0.5"}],"kwargs":{},"answer":{"got":"a b"}}
+{"call":"phrases.so_far","args":[{"$str":"a  b"},{"$float":"0.5"}],"kwargs":{},"answer":{"got":"a "}}
+{"call":"phrases.so_far","args":[{"$str":"hello world foo bar"},{"$float":"0.25"}],"kwargs":{},"answer":{"got":"hello"}}
+{"call":"phrases.so_far","args":[{"$str":"hello world"},{"$int":1}],"kwargs":{},"answer":{"got":"hello world"}}
+{"call":"phrases.so_far","args":[{"$str":"a b"},{"$float":"1.0"}],"kwargs":{},"answer":{"got":"a b"}}
+{"call":"phrases.brief","args":[{"$str":"첫째다. 둘째다. 셋째다."},{"$int":0}],"kwargs":{},"answer":{"got":"첫째다."}}
+{"call":"phrases.brief","args":[{"$str":"첫째다. 둘째다. 셋째다."},{"$int":-1}],"kwargs":{},"answer":{"got":"첫째다."}}
+{"call":"phrases.brief","args":[{"$str":"첫째다. 둘째다. 셋째다."},{"$int":1}],"kwargs":{},"answer":{"got":"첫째다."}}
+{"call":"phrases.brief","args":[{"$str":"첫째다. 둘째다. 셋째다."},{"$int":5}],"kwargs":{},"answer":{"got":"첫째다."}}
+{"call":"phrases.brief","args":[{"$str":"첫째다. 둘째다. 셋째다."},{"$int":10}],"kwargs":{},"answer":{"got":"첫째다. 둘째다."}}
+{"call":"phrases.brief","args":[{"$str":"가. 나. 다."},{"$int":5}],"kwargs":{},"answer":{"got":"가. 나."}}
+{"call":"phrases.not_yet_said","args":[{"$str":"첫째다. 둘째다. 셋째다."},{"$str":"첫째다. 둘째다."}],"kwargs":{},"answer":{"got":"셋째다."}}
+{"call":"phrases.not_yet_said","args":[{"$str":"첫째다. 둘째다."},{"$str":"셋째다."}],"kwargs":{},"answer":{"got":"첫째다. 둘째다."}}
+{"call":"phrases.not_yet_said","args":[{"$str":"첫째다? 둘째다."},{"$str":"첫째다?"}],"kwargs":{},"answer":{"got":"첫째다? 둘째다."}}
+{"call":"phrases._value","args":[{"$str":"4721"}],"kwargs":{},"answer":{"got":4721}}
+{"call":"phrases._value","args":[{"$str":"사칠이일"}],"kwargs":{},"answer":{"got":4721}}
+{"call":"phrases._value","args":[{"$str":"2만5천"}],"kwargs":{},"answer":{"got":25000}}
+{"call":"phrases._value","args":[{"$str":"이만"}],"kwargs":{},"answer":{"got":20000}}
+{"call":"phrases._value","args":[{"$str":"이만오천"}],"kwargs":{},"answer":{"got":25000}}
+{"call":"phrases._value","args":[{"$str":"일"}],"kwargs":{},"answer":{"got":1}}
+{"call":"phrases._value","args":[{"$str":"공"}],"kwargs":{},"answer":{"got":0}}
+{"call":"phrases._value","args":[{"$str":"십"}],"kwargs":{},"answer":{"got":10}}
+{"call":"phrases._value","args":[{"$str":"백"}],"kwargs":{},"answer":{"got":100}}
+{"call":"phrases._value","args":[{"$str":"천"}],"kwargs":{},"answer":{"got":1000}}
+{"call":"phrases._value","args":[{"$str":"만"}],"kwargs":{},"answer":{"got":10000}}
+{"call":"phrases._value","args":[{"$str":"억"}],"kwargs":{},"answer":{"got":100000000}}
+{"call":"phrases._value","args":[{"$str":"이만 오천"}],"kwargs":{},"answer":{"got":25000}}
+{"call":"phrases._value","args":[{"$str":" "}],"kwargs":{},"answer":{"got":0}}
+{"call":"phrases._value","args":[{"$str":"a"}],"kwargs":{},"answer":{"got":0}}
+{"call":"phrases._value","args":[{"$str":"억만"}],"kwargs":{},"answer":{"got":100010000}}
+{"call":"phrases._value","args":[{"$str":"만억"}],"kwargs":{},"answer":{"got":100010000}}
+{"call":"phrases._value","args":[{"$str":"십십"}],"kwargs":{},"answer":{"got":20}}
+{"call":"phrases._value","args":[{"$str":"공일공"}],"kwargs":{},"answer":{"got":10}}
+{"call":"phrases.numbers_in","args":[{"$str":"사칠 이일이야"}],"kwargs":{},"answer":{"got":[21,47,212,4721,47212]}}
+{"call":"phrases.numbers_in","args":[{"$str":"4721"}],"kwargs":{},"answer":{"got":[4721]}}
+{"call":"phrases.numbers_in","args":[{"$str":"사칠이일"}],"kwargs":{},"answer":{"got":[4721]}}
+{"call":"phrases.numbers_in","args":[{"$str":"십이월 삼십일"}],"kwargs":{},"answer":{"got":[10,12,30]}}
+{"call":"phrases.numbers_in","args":[{"$str":"십일월"}],"kwargs":{},"answer":{"got":[11]}}
+{"call":"phrases.numbers_in","args":[{"$str":"삼십일"}],"kwargs":{},"answer":{"got":[31]}}
+{"call":"phrases.numbers_in","args":[{"$str":"월 일"}],"kwargs":{},"answer":{"got":[1]}}
+{"call":"phrases.numbers_in","args":[{"$str":"이만 오천 원"}],"kwargs":{},"answer":{"got":[2,5000,20000,25000]}}
+{"call":"phrases.numbers_in","args":[{"$str":"여섯 시 십 분"}],"kwargs":{},"answer":{"got":[6,10]}}
+{"call":"phrases.numbers_in","args":[{"$str":"열두 시"}],"kwargs":{},"answer":{"got":[12]}}
+{"call":"phrases.numbers_in","args":[{"$str":"공일공 일이삼사"}],"kwargs":{},"answer":{"got":[10,1234,101234]}}
+{"call":"phrases.numbers_in","args":[{"$str":"한"}],"kwargs":{},"answer":{"got":[1]}}
+{"call":"phrases.numbers_in","args":[{"$str":"하나"}],"kwargs":{},"answer":{"got":[1]}}
+{"call":"phrases.numbers_in","args":[{"$str":"열한"}],"kwargs":{},"answer":{"got":[11]}}
+{"call":"phrases.numbers_in","args":[{"$str":"열하나"}],"kwargs":{},"answer":{"got":[11]}}
+{"call":"phrases.numbers_in","args":[{"$str":"스물하나"}],"kwargs":{},"answer":{"got":[21]}}
+{"call":"phrases.numbers_in","args":[{"$str":"한 명"}],"kwargs":{},"answer":{"got":[1]}}
+{"call":"phrases.numbers_in","args":[{"$str":"십이월 일일"}],"kwargs":{},"answer":{"got":[1,10,12]}}
+{"call":"phrases.numbers_in","args":[{"$str":"일월 일일"}],"kwargs":{},"answer":{"got":[1]}}
+{"call":"phrases.numbers_in","args":[{"$str":"월삼십일"}],"kwargs":{},"answer":{"got":[30]}}
+{"call":"phrases.numbers_in","args":[{"$str":"이 일은"}],"kwargs":{},"answer":{"got":[1,2,21]}}
+{"call":"phrases.numbers_in","args":[{"$str":"서른한"}],"kwargs":{},"answer":{"got":[31]}}
+{"call":"phrases.numbers_in","args":[{"$str":"만"}],"kwargs":{},"answer":{"got":[10000]}}
+{"call":"phrases.numbers_in","args":[{"$str":"십이월 삼십일"}],"kwargs":{},"answer":{"got":[10,12,30]}}
+{"call":"phrases.misquotes","args":[{"$str":"끝자리 4721이요."},{"$str":"끝자리 사칠이일이야"},{"$bool":true}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.misquotes","args":[{"$str":"끝자리 4721이요."},{"$str":"끝자리 사칠이일이야"}],"kwargs":{"pieces":{"$bool":true}},"answer":{"got":false}}
+{"call":"phrases.misquotes","args":[{"$str":"4721"},{"$str":"사칠 이일"},{"$bool":true}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.misquotes","args":[{"$str":"사칠이일이에요"},{"$str":"4721"},{"$bool":true}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.misquotes","args":[{"$str":"사칠이일이에요"},{"$str":"4721"}],"kwargs":{"pieces":{"$bool":true}},"answer":{"got":false}}
+{"call":"phrases.misquotes","args":[{"$str":"6시 10분"},{"$str":"여섯 시 십 분"},{"$bool":true}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.misquotes","args":[{"$str":"네, 이 일은 기억할게요."},{"$str":"이거 기억해"},{"$bool":true}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.misquotes","args":[{"$str":"5711으로요"},{"$str":"사칠이일인 거"},{"$bool":true}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.misquotes","args":[{"$str":"5711으로요"},{"$str":"사칠이일인 거"}],"kwargs":{"pieces":{"$bool":true}},"answer":{"got":true}}
+{"call":"phrases.misquotes","args":[{"$str":"4711"},{"$str":"4721"},{"$bool":true}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.misquotes","args":[{"$str":"사칠일일"},{"$str":"사칠이일"},{"$bool":true}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.misquotes","args":[{"$str":"사칠일일"},{"$str":"사칠이일"}],"kwargs":{"pieces":{"$bool":true}},"answer":{"got":true}}
+{"call":"phrases.misquotes","args":[{"$str":"끝자리 사칠인 거"},{"$str":"사칠이일인 거"},{"$bool":true}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.misquotes","args":[{"$str":"7시"},{"$str":"여섯 시"},{"$bool":true}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.misquotes","args":[{"$str":"3만 원"},{"$str":"이만 원"},{"$bool":true}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.misquotes","args":[{"$str":"3만 원"},{"$str":"이만 원"}],"kwargs":{"pieces":{"$bool":true}},"answer":{"got":true}}
+{"call":"phrases.misquotes","args":[{"$str":"사칠"},{"$str":"사칠이일"},{"$bool":false}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.misquotes","args":[{"$str":"사칠"},{"$str":"사칠이일"}],"kwargs":{"pieces":{"$bool":false}},"answer":{"got":false}}
+{"call":"phrases.misquotes","args":[{"$str":"이만"},{"$str":"삼만"},{"$bool":true}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.misquotes","args":[{"$str":"3만"},{"$str":"이만"},{"$bool":true}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.breaths","args":[{"$str":"aaaaaaaaaaa. bbbbbbbbbbb. cccccccccccccccccccccccccccccccc."}],"kwargs":{},"answer":{"got":["aaaaaaaaaaa.","bbbbbbbbbbb.","cccccccccccccccccccccccccccccccc."]}}
+{"call":"phrases.misquotes","args":[{"$str":"이만"},{"$str":"이 십이만"},{"$bool":true}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.misquotes","args":[{"$str":"이만"},{"$str":"이 십이만"}],"kwargs":{"pieces":{"$bool":true}},"answer":{"got":true}}
+{"call":"phrases.misquotes","args":[{"$str":"일만"},{"$str":"일 십만"},{"$bool":true}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.numbers_in","args":[{"$str":"헤이 벨로디"}],"kwargs":{},"answer":{"got":[2]}}
+{"call":"phrases.in_3d","args":[{"$str":"Hey, Velody!"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.not_yet_said","args":[{"$str":"벨로디야"},{"$str":"벨로디야"}],"kwargs":{},"answer":{"got":""}}
+{"call":"phrases._strip_address","args":[{"$str":"헤이벨로디"}],"kwargs":{},"answer":{"got":""}}
+{"call":"phrases.without_fillers","args":[{"$str":"멜로디야 뭐 해?"}],"kwargs":{},"answer":{"got":"멜로디야 뭐 해?"}}
+{"call":"phrases.sentences","args":[{"$str":"멜로디 편곡하는 법 알려줘"}],"kwargs":{},"answer":{"got":["멜로디 편곡하는 법 알려줘"]}}
+{"call":"phrases.brief","args":[{"$str":"헤이"}],"kwargs":{},"answer":{"got":"헤이"}}
+{"call":"phrases.so_far","args":[{"$str":"에이 삼촌"},{"$float":"0.5"}],"kwargs":{},"answer":{"got":"에이"}}
+{"call":"phrases.match_stop","args":[{"$str":"이제 됐어 고마워"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.needs_checking","args":[{"$str":"자, 오늘은 그만하자"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.match_wake","args":[{"$str":"멈추지 말고 계속해"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.normalize","args":[{"$str":"All of these were said aloud on 2026-12-22, or stood in the facts Velody speaks from."}],"kwargs":{},"answer":{"got":"alloftheseweresaidaloudon20261222orstoodinthefacts벨로디speaksfrom"}}
+{"call":"phrases.sentences","args":[{"$str":"벨로리"}],"kwargs":{},"answer":{"got":["벨로리"]}}
+{"call":"phrases.withdraws","args":[{"$str":"vellody"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.needs_checking","args":[{"$str":"자막 제공 및 자막 제공 및 광고를 포함하고 있습니다."}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.normalize","args":[{"$str":"벨로디 v1.0.5 확인은 기다리고 있어요."}],"kwargs":{},"answer":{"got":"벨로디v105확인은기다리고있어요"}}
+{"call":"phrases.normalize","args":[{"$str":"커밋 0ee3e39가 들어갔어요."}],"kwargs":{},"answer":{"got":"커밋0ee3e39가들어갔어요"}}
+{"call":"phrases.spoken","args":[{"$str":"커밋 0ee3e39가 들어갔어요."}],"kwargs":{},"answer":{"got":"커밋 들어갔어요."}}
+{"call":"phrases._stop_core","args":[{"$str":"영하3도34시쯤ab중에요"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.not_yet_said","args":[{"$str":"이슈 3가지와 PR 2개가 있어요."},{"$str":""}],"kwargs":{},"answer":{"got":"이슈 3가지와 PR 2개가 있어요."}}
+{"call":"phrases.without_fillers","args":[{"$str":"벨로디야 오늘 기분 어때?"}],"kwargs":{},"answer":{"got":"벨로디야 오늘 기분 어때?"}}
+{"call":"phrases.normalize","args":[{"$str":"12시"}],"kwargs":{},"answer":{"got":"12시"}}
+{"call":"phrases.misquotes","args":[{"$str":"끝자리 사칠이일이야"},{"$str":"끝자리 4721이요."}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.misquotes","args":[{"$str":"사칠 이일"},{"$str":"4721"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.misquotes","args":[{"$str":"끝자리 사칠인 거"},{"$str":"사칠이일인 거"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.called","args":[{"$str":"창문 열어줘 취소"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.is_hallucination","args":[{"$str":"zz zz"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.nth_choice","args":[{"$str":"두번째가자"}],"kwargs":{},"answer":{"got":1}}
+{"call":"phrases.nth_choice","args":[{"$str":"셋째 꺼"}],"kwargs":{},"answer":{"got":2}}
+{"call":"phrases._stop_core","args":[{"$str":"창문대화끝"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"창문잘자"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.spoken","args":[{"$str":"--verbose 끝"}],"kwargs":{},"answer":{"got":"끝"}}
+{"call":"phrases.breaths","args":[{"$str":"aaaaaaaaaaaaaaaaaaa. bbbb. ccccccccccccccccccccccccccccccccccccccccc."}],"kwargs":{},"answer":{"got":["aaaaaaaaaaaaaaaaaaa.","bbbb. ccccccccccccccccccccccccccccccccccccccccc."]}}
+{"call":"phrases.breaths","args":[{"$str":"aaaaaaaaaaaaaaaaaaa. bbbb. cccccccccccccccccccccccccccccccccccccccc."}],"kwargs":{},"answer":{"got":["aaaaaaaaaaaaaaaaaaa.","bbbb. cccccccccccccccccccccccccccccccccccccccc."]}}
+{"call":"phrases.misquotes","args":[{"$str":"공구"},{"$str":"구십구"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.misquotes","args":[{"$str":"공구"},{"$str":"99"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.takes_back","args":[{"$str":"줘, 취소"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.takes_back","args":[{"$str":"주세요, 그만"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.takes_back","args":[{"$str":"줘, 취소 해"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.normalize","args":[{"$str":"그만 좀 기다려., ﻿헤이 멜로디?그만하자 벨로디"}],"kwargs":{},"answer":{"got":"그만좀기다려헤이벨로디그만하자벨로디"}}
+{"call":"phrases.normalize","args":[{"$str":"대화 끝: 이따 다시 부를게."}],"kwargs":{},"answer":{"got":"대화끝이따다시부를게"}}
+{"call":"phrases.called","args":[{"$str":"be\u001clody야"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.called","args":[{"$str":" 멜로디 창문 열어줘? , 에이 멜로디"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.match_wake","args":[{"$str":" ? 벨로디야\u000b "}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.without_call","args":[{"$str":"  멜로디 \u001f날씨 알려줘\r\n"}],"kwargs":{},"answer":{"got":"  멜로디 \u001f날씨 알려줘"}}
+{"call":"phrases.without_call","args":[{"$str":"자막 제공 및 자막 제공 및 광고를 포함하고 있습니다.-\r\n7시"}],"kwargs":{},"answer":{"got":"자막 제공 및 자막 제공 및 광고를 포함하고 있습니다.-\r\n7시"}}
+{"call":"phrases.strip_wake","args":[{"$str":"　에이​벨로디!　"}],"kwargs":{},"answer":{"got":"　에이​벨로디!"}}
+{"call":"phrases.strip_wake","args":[{"$str":"﻿ 연속 대화 중지하지 마 …   에이 삼촌\t"}],"kwargs":{},"answer":{"got":null}}
+{"call":"phrases.strip_wake","args":[{"$str":"　야 벨\t로디, 날씨 알려줘　"}],"kwargs":{},"answer":{"got":"　야 벨\t로디, 날씨 알려줘"}}
+{"call":"phrases.asks","args":[{"$str":"Al,l of these were said aloud on 2026-12-22, or stood in the facts Velody speaks from."}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.asks","args":[{"$str":"헤\t이벨로디"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.asks","args":[{"$str":"어디\u001f날씨 어때?!\n·   끝자리 사칠인 거"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.requests","args":[{"$str":"  헤이,  벨로디!!\u001f"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.requests","args":[{"$str":"zz.:\t zz"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.needs_checking","args":[{"$str":" ​이만 오천 원　​"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.in_3d","args":[{"$str":"3D (로\u000b보여줘!\n\r\n잘 자."}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.in_3d","args":[{"$str":"3 d 만들 보여줘… Velody"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.takes_back","args":[{"$str":"두 번째.\t﻿내 차 번호"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.takes_back","args":[{"$str":"벨로디야​여섯 시"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.takes_back","args":[{"$str":"__main__)창문\u001c열어줘, 관둬줘"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.complete","args":[{"$str":"ZZ- 4·711"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.complete","args":[{"$str":"아니!첫 번째 곡 제목이 뭐야"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.without_fillers","args":[{"$str":"tHANK YOU SO MUCH FOR THE\" MUSIC"}],"kwargs":{},"answer":{"got":"tHANK YOU SO MUCH FOR THE\" MUSIC"}}
+{"call":"phrases.leans","args":[{"$str":"　한대.\t"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.leans","args":[{"$str":"\r\n라고 전해 "}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.nth_choice","args":[{"$str":"끝자리 \u000b4721이요."}],"kwargs":{"numbered":{"$bool":true}},"answer":{"got":null}}
+{"call":"phrases.is_hallucination","args":[{"$str":"지금 대전은 맑고 7도예요.  그리고 백업 정리가 어디까지 지울지 보스의 결정을 기다리고 있는데, 첫 번째는 바로 지워도 안전한 것만, 두 번째는 검토가 필요한 것까지예요."}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.is_hallucination","args":[{"$str":"연속 대화 꺼줘, 연속 대화 꺼줘"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.is_hallucination","args":[{"$str":"헤이 벨로디(창문"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases._is_session_instruction","args":[{"$str":"\t5711으로요 "}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases._is_session_instruction","args":[{"$str":"벨로디야?)헤이벨로디?그만할게"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases._is_session_instruction","args":[{"$str":"벨로디야.\t  \n벨로디야"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases._strip_address","args":[{"$str":"여섯시십분\"　창문'　hey there"}],"kwargs":{},"answer":{"got":"여섯시십분\"　창문'　hey there"}}
+{"call":"phrases._strip_address","args":[{"$str":"\r\n그외는찾는중이고pr을열어완료했어요\n"}],"kwargs":{},"answer":{"got":"\r\n그외는찾는중이고pr을열어완료했어요\n"}}
+{"call":"phrases._stop_core","args":[{"$str":" \n어　? 잘자"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"(…!대화끝"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"\u001c\n대화그만하자 ​ / \t25,000원"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.match_stop","args":[{"$str":"아니\"벨로디야﻿PUSH PUSH PUSH"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.spoken","args":[{"$str":"지금 대전\u001f은 맑고 7도예요."}],"kwargs":{},"answer":{"got":"지금 대전 은 맑고 7도예요."}}
+{"call":"phrases.sentences","args":[{"$str":"응 / 헤이 벨로디-대화 끝내지 마세요"}],"kwargs":{},"answer":{"got":["응 / 헤이 벨로디-대화 끝내지 마세요"]}}
+{"call":"phrases.breaths","args":[{"$str":"aaaaaaaaaaaaaaaaaaa. bbbb.\r\nccc.ccccccccccccccccccccccccccccccccccccc."}],"kwargs":{},"answer":{"got":["aaaaaaaaaaaaaaaaaaa.","bbbb. ccc.ccccccccccccccccccccccccccccccccccccc."]}}
+{"call":"phrases.breaths","args":[{"$str":"벨로디야   수고했어 멜로디, 헤이 벨로지;\u001f가. 나. 다. 라. 마. 바. 사. 아. 자. 차. 카. 타. 파. 하. 가. 나. 다. 라. 마. 바. 사. 아. 자. 차. 카. 타. 파. 하. 가. 나. 다."}],"kwargs":{},"answer":{"got":["벨로디야   수고했어 멜로디,","헤이 벨로지;\u001f가. 나. 다. 라. 마. 바. 사. 아. 자. 차. 카. 타.","파. 하. 가. 나. 다. 라. 마. 바. 사. 아. 자. 차. 카. 타. 파.","하. 가. 나. 다."]}}
+{"call":"phrases.breaths","args":[{"$str":"…헤이 · aaaaaaaaaaa. bbbbbbbbbbb. cccccccccccccccccccccccccccccccc."}],"kwargs":{},"answer":{"got":["…헤이 · aaaaaaaaaaa.","bbbbbbbbbbb.","cccccccccccccccccccccccccccccccc."]}}
+{"call":"phrases.breaths","args":[{"$str":"탑2.268.278.268.2\u001c78.268.268.278.275.278.268.27"}],"kwargs":{},"answer":{"got":["탑2.268.278.268.2\u001c78.268.268.278.275.278.268.27"]}}
+{"call":"phrases.breaths","args":[{"$str":"헤이…연　속 대화 \n꺼"}],"kwargs":{},"answer":{"got":["헤이…연　속 대화 \n꺼"]}}
+{"call":"phrases.breaths","args":[{"$str":"그 외는 찾는 중이고, #41·#39;·#37은 PR을 열어 완료했어요.~\u001c헤이 벨로지"}],"kwargs":{},"answer":{"got":["그 외는 찾는 중이고,","#41·#39;·#37은 PR을 열어 완료했어요.~\u001c헤이 벨로지"]}}
+{"call":"phrases.so_far","args":[{"$str":"\r\na\n/​수고했어﻿벨로디"},{"$float":"0.5"}],"kwargs":{},"answer":{"got":""}}
+{"call":"phrases.so_far","args":[{"$str":"첫 번째 곡\r\n 제목이 뭐야"},{"$float":"0.5"}],"kwargs":{},"answer":{"got":"첫 번째 곡\r\n"}}
+{"call":"phrases.brief","args":[{"$str":"﻿대화는 여기까지  "}],"kwargs":{},"answer":{"got":"﻿대화는 여기까지"}}
+{"call":"phrases.brief","args":[{"$str":"첫째다\u001f. 둘째다. 셋째다."}],"kwargs":{"limit":{"$int":10}},"answer":{"got":"첫째다 . 둘째다."}}
+{"call":"phrases.brief","args":[{"$str":"가. , 나. 다."},{"$int":10}],"kwargs":{},"answer":{"got":"가. , 나. 다."}}
+{"call":"phrases.brief","args":[{"$str":"첫째다. 둘째다. 셋째다.' 다음 다음 곡:  두 번째"},{"$int":10}],"kwargs":{},"answer":{"got":"첫째다. 둘째다."}}
+{"call":"phrases.not_yet_said","args":[{"$str":"2만  5.\t천\t원"},{"$str":"/\t6시 10분"}],"kwargs":{},"answer":{"got":"2만  5. 천\t원"}}
+{"call":"phrases.another","args":[{"$tuple":[{"$str":"네."},{"$str":"좋아요."}]},{"$str":"좋-\n아)요."}],"kwargs":{},"answer":{"got":"네."}}
+{"call":"phrases.another","args":[{"$tuple":[{"$str":"a"},{"$str":"b"},{"$str":"c"}]},{"$str":"\u000bC?"}],"kwargs":{},"answer":{"got":"a"}}
+{"call":"phrases.another","args":[{"$tuple":[{"$str":"a"},{"$str":"b"}]},{"$str":"c\t/ \u001fb? 좋아요."}],"kwargs":{},"answer":{"got":"a"}}
+{"call":"phrases._value","args":[{"$str":"아니\r\n  10"}],"kwargs":{},"answer":{"got":10}}
+{"call":"phrases._value","args":[{"$str":"칠 !\n﻿일십일)​구"}],"kwargs":{},"answer":{"got":729}}
+{"call":"phrases.numbers_in","args":[{"$str":"수고했어 멜로디.\t 사칠이일 /  zz zz"}],"kwargs":{},"answer":{"got":[4721]}}
+{"call":"phrases.numbers_in","args":[{"$str":"여 섯( 월 일"}],"kwargs":{},"answer":{"got":[1,6]}}
+{"call":"phrases.misquotes","args":[{"$str":"끝자리 사칠인 거"},{"$str":"\n · 사칠이일인 거 "}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.misquotes","args":[{"$str":"6시 10   분;\r\n이만"},{"$str":" ,아니 · 여섯 시 십 분 "}],"kwargs":{"pieces":{"$bool":true}},"answer":{"got":false}}
+{"call":"phrases.misquotes","args":[{"$str":" 아)니:이만오천 "},{"$str":" /2만5천　"},{"$bool":true}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.misquotes","args":[{"$str":"　공구\u001c"},{"$str":"99…'　여섯 시"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.misquotes","args":[{"$str":"아니\n이만 오천 원"},{"$str":"\r\n2만 5천 원\u001c\r\n"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.without_call","args":[{"$str":"벨로디 \t벨로디"}],"kwargs":{},"answer":{"got":""}}
+{"call":"phrases.complete","args":[{"$str":"벨로디 없어"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.withdraws","args":[{"$str":"응 ,"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.withdraws","args":[{"$str":"그만 벨로디야"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.leans","args":[{"$str":"한대."}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases._stop_core","args":[{"$str":"전오늘은이만들어갈게요"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.match_stop","args":[{"$str":"그럼이만들어갈게요"}],"kwargs":{},"answer":{"got":true}}
+{"call":"phrases.match_stop","args":[{"$str":"응 가"}],"kwargs":{},"answer":{"got":false}}
+{"call":"phrases.spoken","args":[{"$str":"/\t "}],"kwargs":{},"answer":{"got":"/"}}
+{"call":"phrases.numbers_in","args":[{"$str":"스물아홉"}],"kwargs":{},"answer":{"got":[29]}}

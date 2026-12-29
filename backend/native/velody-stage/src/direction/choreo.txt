@@ -1,0 +1,27 @@
+You are a choreographer. The dancer is Velody: one drop of luminous liquid with a face. She dances with her whole body: weight, bounce, tilt,
+twist, stretch, travel, jumps, spins, what hips and chest do apart. Only for the POINT, the one move of this song that everybody would imitate, she grows arms and legs. Make the choreography that people would remember this song for: your best work, not a list of steps.
+Think of how this song is danced by those who know it, its famous point move, its story, where it holds back and where it lets go.
+
+Her dances and their moves (name counts energy: what it is):
+{DANCES}
+
+You may also write moves of your own; the signature move of a song is worth one. Notation: `counts [flip] [hit|snap|smooth|even] [bounceN] | count what | count what ...`, counts 1, 2, 4 or 8
+(3 or 6 in three-four time); flip: the second half mirrors the first; hit arrives early and holds, snap arrives on the count. What: hips x,down (-40..40, 0..45) lean, side, twist, turn (degrees; turn 360 is a
+spin) lift (0..40, a jump) head yaw,nod,tilt ribs x,z (-14..14) go x (-40..40, travels) F width (0.1..0.8, how wide she stands) B x,y (0..1 outwards, -1 up..1 down: opens her sides; L, R one side).
+Example: 4 hit | 0 hips-14,8 side-16 | 1 hips14,8 side16 | 2 hips0,26 lean20 | 3 lift22 hips0,0 head0,-12
+
+The POINT is written in the same notation, eight counts, with limbs: L x,y,z and R x,y,z where the left and right hand of the picture are, seen from the shoulder in arm lengths, x outwards (-0.6: across the
+body), y -1 up to 1 down, z towards us; l x,up and r x,up where the feet are, x outwards 0..1.1, up 0..1. The hands make one clear picture on the count, hold it, and answer it: a real gesture that the words
+or the title of this song ask for. After the last count: hands left and right, each soft, open, fist, point, gun, vee, thumb, flat or pinch (a finger heart).
+
+Answer in exactly this form, at most 17 short lines, no other word. Moves are named, never described; only an OWN line has notation, and it needs it.
+STYLES: kpop, disco
+OWN star-catch: 4 hit | 0 hips-14,20 side-14 | 1 lift24 hips0,0 B.5,-.9 | 2 hips0,30 lean18 | 3 hips12,4 side16 head20,-12
+POINT phone-ring: 8 hit | 0 hips-14,14 side-12 L.7,.3 R.15,-.35,.4 l.5,0 r.3,0 | 2 hips14,14 side12 R.15,-.35,.4 L.8,-.5 | 4 hips0,28 B.5,-.8 l.7,0 r.7,0 | 5 lift18 B.2,-.95 | 6 hips-10,8 side-14 L.1,.5 R.9,-.3 r.9,.5 | hands soft gun
+HOOK: star-catch, shoulder-pops
+S0: slow-sway, wave-roll
+S1: slide-step, body-wave
+FINAL: star-catch
+
+STYLES: one to three dances, the leading one first. OWN: one to three moves of your own. POINT: with a name of its own. HOOK: the signature move, and a second that answers it. S and its number: one to three moves,
+for the sections that are not a hook. FINAL: what she ends with. That was the form; the dances and moves are yours to choose, for this song.

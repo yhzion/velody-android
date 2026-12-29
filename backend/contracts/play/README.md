@@ -9,7 +9,7 @@ What a conversation asks is promised by a schema or by the README of the line. T
 Keys of a file: `guards` (one sentence), `line`, `steps`, and if needed `links`, `messages`, `alone`.
 
 - `messages`: named messages, read first from `conversations/<line>.messages.json` and then from the file. Where a step takes a message, a name may stand, with `with` to change single fields of it.
-- `links`: name → `line`, `query`, `token` (`false`, or another than the given one), `origin`, `host` (the name in the address), `path`, `status` (the opening must be answered with it: a number, or `{"$gt": n}`), `closed` (opens at its first `return`). Without `links` there is one, named as the line.
+- `links`: name → `line`, `end` (of the `cast` line alone: `sender` or `receiver`), `query`, `token` (`false`, or another than the given one), `origin`, `host` (the name in the address), `path`, `status` (the opening must be answered with it: a number, or `{"$gt": n}`), `closed` (opens at its first `return`). Without `links` there is one, named as the line.
 - `alone`: the server must serve nothing else meanwhile.
 
 A file checks something: it has a step `expect` or `all`, or a link with `status`, and no `expect` or `all` is empty.
@@ -22,12 +22,21 @@ A step is one of these, with `on` to name the link:
 | `raw` | a text sent as it is, or a number of zero bytes sent as audio |
 | `expect` | a message with the fields named, or a list of them in any order; `within` (ms, 3000, at most 5000), `save` (name → field), `times` expects it so many times, `${n}` counting |
 | `all` | every message like this one, at least one, until another comes or 600 ms pass, all of them `within`; `save` keeps the list, `is` (field → list) asks for exactly these values, `some` asks one of them to be like this too, `standing` keeps of the cues of one stream with one `id` only the last |
+| `stall`, `resume` | the link takes nothing more, so that what the server sends waits at the server, and takes again |
 | `drop`, `return` | the line is cut without a close frame, and opened again |
 | `restart` | the runner prints `restart`; the caller restarts the server and writes a line to stdin. Every line is dropped before |
 
+`seen` beside `send` names a link: the messages go one at a time, each when that link has the one before.
+
 `may` beside `expect`, `all` or `drop` lists messages that may come meanwhile. What may always come, because it changes nothing for the client, stands once per line under `may` in `conversations/<line>.messages.json`: `like` is the message, `same` the fields that must equal those of the last message of this type on this connection (`unsaid`: what the client has before any), `sent` what the link must have sent last of that type, `before` a type that must not have come yet. It takes nothing from a step: what a step asks is taken by the step, and `all` counts what is like its message. The README of the line says why each may come.
 
-Values: `${run}` (new each run), `${address}`, `${name}` of a saved value, `${name.max}` of a saved list; `{"$gt": n}`, `{"$ne": v}`, `{"$has": text}`. A written object is matched in part: what it does not name may be there. Numbers are compared by value. Of a bridge answer the header names are compared as written `Like-This`, whatever case the server sends; their values as sent. Every message that comes is held to its schema and must be taken by a step or by `may`, else the run fails, also at a `drop` and 400 ms after the last step. A bridge conversation has `send` (`method`, `path`, `headers`) and after each its `expect` (`status`, `headers`, `body`).
+Values: `${run}` (new each run), `${address}`, `${name}` of a saved value, `${name.max}` of a saved list, and what the caller hands the runner as `--known NAME=VALUE`; `{"$gt": n}`, `{"$lt": n}`, `{"$ne": v}`, `{"$has": text}`. A written object is matched in part: what it does not name may be there. Numbers are compared by value. Of a bridge answer the header names are compared as written `Like-This`, whatever case the server sends; their values as sent. Every message that comes is held to its schema and must be taken by a step or by `may`, else the run fails, also at a `drop` and 400 ms after the last step. A bridge conversation has `send` (`method`, `path`, `headers`) and after each its `expect` (`status`, `headers`, `body`).
+
+A conversation of `queue` (docs/job-queue.md 9.1) is one signed exchange per step pair: its `send` (`method`, `path` with query, `headers`, `body`, `signed` false to send none, `stream` true for `GET /v1/news`) is signed by the runner with the time, a fresh nonce and `Authorization: Velody-Queue <hex>` under the token, and its answer must carry the `X-Velody-Proof` of that nonce and fit `queue/exchange.schema.json` (of an open stream: every line of it). A `stream` send keeps its answer open; an `expect` with `frames` (a list, in order) takes that stream's `data:` frames and ignores `: beat`s; `drop` cuts the stream. `save` names a field of the answer (`body.id`) or of the answer as a whole (`status`).
+
+## Cast
+
+A conversation of `cast` declares its links, each with its `end`; the stage is the server, and the query names the device (`device`, and `tool` for a tool) or whom to watch (`watch`). Beside texts a sender `send`s binary frames and a receiver `expect`s them: `{"kind": 1 to 5, "at": time}`, with `body` as hex and, when sent, `zeros` bytes after it. Every frame, sent or received, is held to `../cast/frames.py`. A received frame also has `size`, the bytes of its content, and its `body` is the first 64 of them. A line with an `end` takes 64 MiB, for the pictures.
 
 ## Two lines, one order
 

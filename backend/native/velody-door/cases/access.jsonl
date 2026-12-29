@@ -1,0 +1,12 @@
+{"call":"access.trusted","args":[{"$str":"127.0.0.1"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":false}}
+{"call":"access.trusted","args":[{"$str":"::1"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":false}}
+{"call":"access.trusted","args":[{"$str":"::ffff:100.64.1.2"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":false}}
+{"call":"access.trusted","args":[{"$str":"192.0.2.9"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":false}}
+{"call":"access.trusted","args":[{"$str":"2001:db8::1"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":false}}
+{"call":"access.trusted","args":[{"$str":"100.64.1.1"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":false}}
+{"call":"access.trusted","args":[{"$str":"100.64.1.3"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":false}}
+{"call":"access.trusted","args":[{"$str":""}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":false}}
+{"call":"access.trusted","args":[{"$none":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":false}}
+{"call":"access.trusted","args":[{"$str":"not an address"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":false}}
+{"call":"access.trusted","args":[{"$str":"127.0.0.2"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":false}}
+{"call":"access.trusted","args":[{"$str":"::ffff:127.0.0.1"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":false}}

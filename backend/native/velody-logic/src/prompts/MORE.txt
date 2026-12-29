@@ -1,0 +1,1 @@
+{ASIDE}Then two cues <cue op="next" ask="..."></cue>: what he will probably say to you next, in his own short Korean words.

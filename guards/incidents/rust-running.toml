@@ -1,0 +1,38 @@
+[[incident]]
+id = "faults-queue-67"
+fixed = "Q5"
+cause = "health took the one database mutex like any other call, so a write that blocked held health still for as long as the write lasted"
+kind = "stuck"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_running::health_answers_while_a_write_holds_the_database"]
+marker = "health answers within two seconds while a write is open"
+[incident.rust.replant]
+file = "backend/queue/src/http/mod.rs"
+old = '''    if path != "/v1/health" || *method != Method::GET {
+        storage(app, None, |_| Ok(()))?;
+    }'''
+new = '''    storage(app, None, |_| Ok(()))?;'''
+
+[[incident]]
+id = "faults-queue-85"
+fixed = "Q10"
+cause = "the upkeep thread was detached: a stop neither cut the daily copy being made nor waited for the thread, so the process ended mid-copy and left the .part in backups/"
+kind = "lost-state"
+[incident.rust]
+guards = ["cargo:velody-queue::guard_running::a_stop_cuts_the_daily_copy_and_leaves_no_part"]
+marker = "a stop cuts the daily copy and leaves no .part in backups"
+[[incident.rust.replant]]
+file = "backend/queue/src/sched.rs"
+old = '        self.cut_copy();'
+new = '''        if !self.stopping() {
+            self.cut_copy();
+        }'''
+[[incident.rust.replant]]
+file = "backend/queue/src/sched.rs"
+old = '''        if let Some((thread, ended)) = upkeep {
+            let left = deadline.saturating_duration_since(Instant::now());
+            Self::join_within(thread, ended, left.min(UPKEEP_BOUND));
+        }'''
+new = '''        if let Some((thread, ended)) = upkeep {
+            Self::join_within(thread, ended, Duration::ZERO.min(UPKEEP_BOUND));
+        }'''

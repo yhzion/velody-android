@@ -42,7 +42,7 @@ In 1.1, the screen has no cards or fixed layouts. The language model writes a ne
 | Tap a date under "Conversation support" → "History" | Combines the day's Conversation support transcripts into a [daily summary](docs/conversation-support.md#records-and-summaries) of what happened. You can also tap an entry for that day to read the conversation word for word |
 | "보관함 보여 줘", "지난주에 맡긴 일 보여 줘" | Shows the conversations and assigned tasks that Velody saved automatically and summarizes them aloud |
 | Tap the Archive icon in the upper-right corner | Browse Tasks and Conversations or search by keyword. Tap a document saved by a task to read it right away. A badge on the icon shows the number of newly completed tasks |
-| "어제 얘기한 거 팟캐스트로 만들어 줘" | Turns material from Archive into a podcast featuring two voices in conversation and plays it for you |
+| "어제 얘기한 거 팟캐스트로 만들어 줘" | Turns material from Archive into a podcast featuring two voices in conversation and plays it for you. The queue makes it: you see it on the screen, it carries on after a restart, and "그만해" stops it. If you have since played or stopped something else, or it is more than 30 minutes late, Velody only tells you it is ready |
 | "지난번 회의에서 가격을 얼마로 정했지?" | Searches past conversations and meeting records for passages that match your question in meaning and uses them to answer |
 | "내일 아침 9시에 서버 상태 확인해 줘", "30분 뒤에 약 먹으라고 알려 줘", "평일 6시마다 퇴근하라고 해 줘" | Schedules your request. At the set time, an agent performs the task or Velody gives you a reminder. You can also schedule repeats at specific times on a given date or at regular intervals. Ask "예약해 둔 거 뭐 있어?" to see what's scheduled, then change the time or cancel by voice. These aren't phone alarms and won't wake you up |
 | "지금 내가 결정해야 하는 거 있어?" | Checks work sessions and explains in plain language what you need to decide |
@@ -102,8 +102,10 @@ flowchart LR
 
 ### 1. Workstation
 
+The bridge, the job queue, and parts of the backend are written in Rust. Install Rust with [rustup](https://rustup.rs/) first; `tools/native/build.sh` builds them.
+
 ```bash
-deploy/install-services.sh              # Voice: install and restart the gateway, bridge, and transcriber
+deploy/install-services.sh              # Voice: build the Rust parts, then install and restart the gateway, bridge, job queue, and transcriber
 tools/senses/install.sh                 # Audio and memory: install two models and Bible text without starting services
 tools/stage/install.sh                  # Stage: install directories, fonts, and service files without starting services
 tools/solids/install.sh                 # Image to 3D: install the model (10 GB) and service files without starting services
@@ -116,6 +118,7 @@ python3 tools/stage/health.py           # Check which services respond
 | `velody-gateway` | `0.0.0.0:8121` | Voice connection to the phone |
 | `velody-stage` | `0.0.0.0:8122` | Generates visuals for the screen |
 | `velody-bridge` | `0.0.0.0:8120` | Health checks and music files |
+| `velody-queue` | `127.0.0.1:8123` | Job queue |
 | `velody-stt` | `127.0.0.1:8130` | Speech transcription (faster-whisper) |
 | `velody-senses` | `127.0.0.1:8131` | Identifies sounds (PE-A-Frame) and compares the meaning of texts (EmbeddingGemma 2) |
 | `velody-images` | `127.0.0.1:8188` | Generates images (FLUX.2-klein-4B) and cutouts with ComfyUI |
@@ -138,6 +141,13 @@ Optional gateway settings (service environment variables):
 
 - `VELODY_HARU_WS`: Server address for Haru, the full-duplex voice model. If unset, the mind model writes the reply and TTS reads it aloud.
 - `VELODY_RAON_URL`: The `/v1/chat/completions` URL of the local Raon server. If set, Raon writes quick replies. The mind model handles replies that require more thought and takes over if Raon fails. Off by default (#198).
+
+`velody-queue.service` runs the job queue on `127.0.0.1:8123`. To take it away, run `systemctl --user disable --now velody-queue`. After a plain `stop`, the next rollout turns it back on. The jobs you gave it stay on disk.
+
+To go back to the previous server version, run `python3 deploy/roll.py --back`. If the queue's storage format has changed, it waits until no job can run, then restores the backup. It stops if jobs were added or changed state after that backup. To set those jobs aside and go back anyway, add `--drop-newer`. On a version without this command, follow the [manual restore procedure](docs/job-queue.md#10-storage).
+
+- Queue memory at rest: about 9 MiB.
+- Queue memory with 1,000 jobs waiting: about 11 MiB (measured by putting them in an isolated database and reading the list once).
 
 ### 2. Phone
 
@@ -221,6 +231,8 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 | `backend/booked.py` | Task schedules: how to store one-time runs and recurrences by interval, weekday, or date, calculate the next run, and describe schedules in words |
 | `backend/consent.py`, `phrases.py` | Shared rules for deciding whether instructions and approvals came directly from the Boss, plus wake phrases and speech cleanup |
 | `backend/protocol.py` | Messages between the phone and the gateway |
+| `backend/queue/`, `job_queue.py` | The job queue service (Rust) and the gateway's side of it ([design](docs/job-queue.md)) |
+| `backend/native/` | Rust: the bridge (health and music files on 8120) and the parts of the backend that have been ported |
 | `backend/roles.py`, `model_roles.json`, `model_choice.py` | Models and fallback order for each role, and the Boss's model selections |
 | `backend/memory.py` | Conversation history, facts, a correction dictionary, and speaking style (SQLite) |
 | `backend/agent_jobs.py`, `agent_system_prompt.md`, `agent_private_prompt.md` | The Boss's assistant agent: a separate run for each task and rules for carrying out tasks |
@@ -235,7 +247,7 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 | `backend/connectors.py` | The list of connections shown under Connections in the app's Settings (add new ones here) and their status |
 | `backend/company_calendar.py` | Reads out the work calendar one day at a time using only event titles, locations, and times. If no account is connected, reads the calendar published by Outlook (ICS) |
 | `backend/rex_observer.py`, `context_monitor.py`, `dev_loop.py` | Work session monitoring and the voice-driven development loop |
-| `backend/dev_review.py` | Two on-premises model reviewers look for defects in changes before the Boss is asked for approval. They don't sign off on changes, and their findings stay on this computer |
+| `tools/native/run.sh velody-work dev-review` | Two reviewers look for defects in changes before the Boss is asked for approval. They don't sign off on changes, and their findings stay on this computer |
 | `backend/coordinator.py` | The coordinator decides whether to add a request to a task in progress or start a new task, and gathers tasks awaiting a decision |
 | `backend/pr_refresh.py` | Merges main into open PRs without calling a model if only version numbers and the changelog conflict. Leaves code conflicts untouched |
 | `backend/stage/director.py`, `streams.py`, `prompts.py`, `cues.py` | The stream that generates the display, prompts, cue parsing, and the server |
@@ -262,6 +274,7 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 
 ```bash
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
+tools/native/build.sh        # the Rust parts, which the backend tests need
 python3 backend/tests/run.py
 ```
 

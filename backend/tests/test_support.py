@@ -4,7 +4,6 @@ import sys
 import tempfile
 import time
 import unittest
-from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -693,29 +692,15 @@ class ScriptureTest(unittest.TestCase):
 
 
 class GrowthTest(unittest.TestCase):
-    LOG = ["2026-12-25 10:00:01 velody.actions ERROR 김 대리 메일 failed", "Traceback (most recent call last):", '  File "/home/x/yhzion/velody-android/backend/actions.py", line 12, in find', "    work()",
-           '  File "/usr/lib/python3.14/json/decoder.py", line 3, in decode', "json.decoder.JSONDecodeError: 김 대리에게 보낼 말: line 1", "INFO fine"]
-
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.repairs = growth.Repairs(Path(folder.name) / "growth.json")
 
-    def test_a_mistake_is_named_by_its_place_and_never_by_words_that_may_be_his(self):
-        self.assertEqual(growth.errors("velody-gateway", self.LOG * 3), Counter({"velody-gateway: JSONDecodeError in backend/actions.py, find": 3}))
-
-    def test_an_error_counts_whatever_it_is_called(self):
-        place = ["Traceback (most recent call last):", '  File "/home/x/yhzion/velody-android/backend/music.py", line 12, in ask', "    work()"]
-        for said in ("music.SignInRequired: 김 대리의 노래", "websockets.exceptions.InvalidUpgrade: 김 대리", "KeyboardInterrupt", "app.Gone"):
-            name = said.partition(":")[0].rpartition(".")[2]
-            self.assertEqual(growth.errors("s", [*place, said]), Counter({f"s: {name} in backend/music.py, ask": 1}))
-
-    def test_what_happens_in_code_of_others_is_not_hers_to_repair(self):
-        self.assertEqual(growth.errors("s", ["Traceback (most recent call last):", '  File "/usr/lib/python3.14/x.py", line 3, in y', "EOFError: z"]), Counter())
-
     def test_it_is_laid_ready_once_and_asked_once_a_day(self):
+        mistake = "velody-gateway: JSONDecodeError in backend/actions.py, find"
         for day in range(3):
-            growth.look(self.repairs, ("velody-gateway",), lambda service: self.LOG * 4, 1e9 + day * 86400)
+            self.assertEqual(self.repairs.propose(mistake, "?", mistake, 1e9 + day * 86400), day == 0)
         self.repairs.propose("another", "?", "!", 1e9)
         first = self.repairs.next(1e9)
         self.assertIn("JSONDecodeError in backend/actions.py, find", first["order"])
@@ -762,9 +747,6 @@ class GrowthTest(unittest.TestCase):
             self.repairs.propose("x", "?", "repair it")
             asyncio.run(flow(press))
             self.assertEqual(started, orders)
-
-    def test_rare_mistakes_are_left_alone(self):
-        self.assertEqual(growth.look(self.repairs, ("velody-gateway",), lambda service: self.LOG * 2, 1e9), [])
 
 
 if __name__ == "__main__":

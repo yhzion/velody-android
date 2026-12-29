@@ -1,0 +1,97 @@
+{
+ "guards": "Cancel of a waiting job ends it at once; a repeat is refused terminal (9.3).",
+ "line": "queue",
+ "steps": [
+  {
+   "send": {
+    "method": "GET",
+    "path": "/v1/jobs?order_no=0&after=0&episode="
+   }
+  },
+  {
+   "expect": {
+    "status": 200
+   }
+  },
+  {
+   "send": {
+    "method": "POST",
+    "path": "/v1/jobs",
+    "headers": {
+     "Idempotency-Key": "k-cancel"
+    },
+    "body": {
+     "kind": "podcast",
+     "request": {
+      "since": "2026-12-21",
+      "until": "2026-12-27",
+      "about": "gardening",
+      "label": "this week"
+     },
+     "title": "Garden podcast",
+     "device": "demo-phone",
+     "gpu": 0,
+     "match_key": "podcast-cancel",
+     "replaces": []
+    }
+   }
+  },
+  {
+   "expect": {
+    "status": 201
+   },
+   "save": {
+    "id": "body.id"
+   }
+  },
+  {
+   "send": {
+    "method": "POST",
+    "path": "/v1/jobs/${id}/cancel"
+   }
+  },
+  {
+   "expect": {
+    "status": 200,
+    "body": {
+     "id": "${id}",
+     "state": "cancelled"
+    }
+   }
+  },
+  {
+   "send": {
+    "method": "POST",
+    "path": "/v1/jobs/${id}/cancel"
+   }
+  },
+  {
+   "expect": {
+    "status": 409,
+    "body": {
+     "error": "terminal"
+    }
+   }
+  },
+  {
+   "send": {
+    "method": "GET",
+    "path": "/v1/jobs?order_no=0&after=0&episode="
+   }
+  },
+  {
+   "expect": {
+    "status": 200,
+    "body": {
+     "jobs": [
+      {
+       "id": "${id}",
+       "state": "cancelled",
+       "s": null
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

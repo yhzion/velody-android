@@ -1,0 +1,32 @@
+{"call":"connectors._title","args":[{"$str":"mail"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"email"}}
+{"call":"connectors._ago","args":[{"$float":"1791003906.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Just read"}}
+{"call":"connectors._moment","args":[{"$float":"0.0"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Jan 1, 1970, 9:00 AM"}}
+{"call":"connectors._ago","args":[{"$float":"1791003846.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Last read 1 min ago"}}
+{"call":"connectors._ago","args":[{"$float":"1791000306.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Last read Oct 3, 1:05 PM"}}
+{"call":"connectors._ago","args":[{"$float":"1e+20"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Just read"}}
+{"call":"connectors._moment","args":[{"$float":"1e+20"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"OverflowError"}}
+{"call":"connectors._title","args":[{"$str":""}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"KeyError"}}
+{"call":"connectors._ago","args":[{"$float":"0.0"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Not read yet"}}
+{"call":"connectors._title","args":[{"$str":"calendar"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"calendar"}}
+{"call":"connectors._moment","args":[{"$float":"1791003906.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Oct 3, 2:05 PM"}}
+{"call":"connectors._ago","args":[{"$float":"1791003847.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Just read"}}
+{"call":"connectors._moment","args":[{"$float":"1791003847.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Oct 3, 2:04 PM"}}
+{"call":"connectors._moment","args":[{"$float":"1791003846.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Oct 3, 2:04 PM"}}
+{"call":"connectors._ago","args":[{"$float":"1791000246.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Last read Oct 3, 1:04 PM"}}
+{"call":"connectors._moment","args":[{"$float":"1791000246.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Oct 3, 1:04 PM"}}
+{"call":"connectors._ago","args":[{"$float":"1791000307.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Last read 59 min ago"}}
+{"call":"connectors._moment","args":[{"$float":"1791000307.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Oct 3, 1:05 PM"}}
+{"call":"connectors._moment","args":[{"$float":"1791000306.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Oct 3, 1:05 PM"}}
+{"call":"connectors._ago","args":[{"$float":"1790831106.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Last read Oct 1, 2:05 PM"}}
+{"call":"connectors._moment","args":[{"$float":"1790831106.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Oct 1, 2:05 PM"}}
+{"call":"connectors._ago","args":[{"$float":"1756443906.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Last read Aug 29, 2025, 2:05 PM"}}
+{"call":"connectors._moment","args":[{"$float":"1756443906.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Aug 29, 2025, 2:05 PM"}}
+{"call":"connectors._ago","args":[{"$float":"1791004006.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Just read"}}
+{"call":"connectors._moment","args":[{"$float":"1791004006.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Oct 3, 2:06 PM"}}
+{"call":"connectors._ago","args":[{"$float":"1816923906.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Just read"}}
+{"call":"connectors._moment","args":[{"$float":"1816923906.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Jul 30, 2027, 2:05 PM"}}
+{"call":"connectors._ago","args":[{"$float":"1700000000.0"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Last read Nov 15, 2023, 7:13 AM"}}
+{"call":"connectors._moment","args":[{"$float":"1700000000.0"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Nov 15, 2023, 7:13 AM"}}
+{"call":"connectors._ago","args":[{"$float":"-5.0"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Last read Jan 1, 1970, 8:59 AM"}}
+{"call":"connectors._moment","args":[{"$float":"-5.0"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"Jan 1, 1970, 8:59 AM"}}
+{"call":"connectors._title","args":[{"$str":"x"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"KeyError"}}

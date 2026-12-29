@@ -3,7 +3,7 @@ Description=Velody looks at her own mistakes and proposes to repair the frequent
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 %h/yhzion/velody-android/backend/growth.py
+ExecStart=%h/yhzion/velody-android/tools/native/run.sh velody-work growth
 Nice=19
 IOSchedulingClass=idle
 CPUWeight=idle

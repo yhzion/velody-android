@@ -1,0 +1,222 @@
+//! Her ears, her voice and her senses, asked as `stt_transcribe`, `overhear` and `tts_synthesize` of `voice_gateway.py` and
+//! `senses.py` ask them. What is asked and what the answers mean stands in `velody_logic::{voice_gateway::services, senses}`.
+//! The full-duplex conversation with Haru is not here: its line is `net::haru_open`.
+
+use crate::{
+    behind::Behind,
+    net::{self, Headers, HttpReq, Method, OutError},
+};
+use std::{
+    collections::HashMap,
+    fmt,
+    sync::{Arc, Mutex, PoisonError},
+};
+use velody_logic::senses::{self, DIM, Unreadable};
+use velody_logic::sys;
+use velody_logic::voice_gateway::services::{self, SOUNDS_KEPT, Unusable};
+
+const EAR: &str = "http://127.0.0.1:8130/transcribe";
+const SYNTHESIS: &str = "http://127.0.0.1:18765";
+const SENSES: &str = "http://127.0.0.1:8131";
+// How long each may stay silent, in seconds.
+const EAR_S: f64 = 30.0;
+const SYNTH_S: f64 = 60.0;
+const FETCH_S: f64 = 30.0;
+const SOUND_S: f64 = 4.0;
+const JSON: Option<&str> = Some("application/json");
+
+/// A GET without a body, a POST with one.
+async fn ask(url: String, body: Option<Vec<u8>>, kind: Option<&str>, timeout_s: f64) -> Result<Vec<u8>, OutError> {
+    let mut headers = Headers::default();
+    if let Some(kind) = kind {
+        headers.set("Content-Type", kind);
+    }
+    let method = if body.is_some() { Method::Post } else { Method::Get };
+    net::http_bytes(HttpReq { url: url.into(), method, headers, body, timeout_s, error_body: false, ..HttpReq::default() }).await
+}
+
+/// Why nothing was heard or said.
+#[derive(Debug)]
+pub enum VoiceError {
+    /// The service was not reached, was too slow or refused.
+    Net(OutError),
+    Answer(Unusable),
+    /// The asking ended without telling how.
+    Lost,
+}
+
+impl fmt::Display for VoiceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Net(why) => write!(f, "{why}"),
+            Self::Answer(why) => write!(f, "{why}"),
+            Self::Lost => f.write_str("the asking was lost"),
+        }
+    }
+}
+
+impl std::error::Error for VoiceError {}
+
+impl From<OutError> for VoiceError {
+    fn from(error: OutError) -> Self {
+        Self::Net(error)
+    }
+}
+
+impl From<Unusable> for VoiceError {
+    fn from(error: Unusable) -> Self {
+        Self::Answer(error)
+    }
+}
+
+/// Her ears and her voice. The sounds she has made are kept here by their words.
+#[derive(Default)]
+pub struct Voice {
+    sounds: Mutex<HashMap<String, Arc<Vec<f32>>>>,
+    behind: Behind,
+}
+
+impl Voice {
+    /// What is said in a WAV file.
+    pub async fn transcribe(&self, wav: &[u8]) -> Result<String, VoiceError> {
+        self.ear(services::ear_request(wav, None)).await
+    }
+
+    /// What is said around him: with the names and terms that are likely to occur, and without a trace in the log of the recogniser.
+    pub async fn overhear(&self, wav: &[u8], words: &str) -> Result<String, VoiceError> {
+        self.ear(services::ear_request(wav, Some(words))).await
+    }
+
+    async fn ear(&self, body: String) -> Result<String, VoiceError> {
+        let heard = self.behind.start(async move {
+            let answer = ask(EAR.into(), Some(body.into_bytes()), JSON, EAR_S).await?;
+            Ok::<_, VoiceError>(services::heard(&answer)?)
+        });
+        heard.await.unwrap_or(Err(VoiceError::Lost))
+    }
+
+    /// `text` in the voice of Haru's reference, at 24 kHz. A sound is kept once somebody has waited for it to its end.
+    pub async fn synthesize(&self, text: &str) -> Result<Arc<Vec<f32>>, VoiceError> {
+        if let Some(sound) = self.kept(text) {
+            return Ok(sound);
+        }
+        let body = services::synth_request(text).into_bytes();
+        let made = self.behind.start(async move {
+            let answer = ask(format!("{SYNTHESIS}/synth"), Some(body), JSON, SYNTH_S).await?;
+            let file = ask(services::sound_address(SYNTHESIS, &answer)?, None, None, FETCH_S).await?;
+            Ok::<_, VoiceError>(Arc::new(services::spoken(&file)?))
+        });
+        let sound = made.await.unwrap_or(Err(VoiceError::Lost))?;
+        self.keep(text, Arc::clone(&sound));
+        Ok(sound)
+    }
+
+    fn kept(&self, text: &str) -> Option<Arc<Vec<f32>>> {
+        self.sounds.lock().unwrap_or_else(PoisonError::into_inner).get(text).cloned()
+    }
+
+    fn keep(&self, text: &str, sound: Arc<Vec<f32>>) {
+        let mut sounds = self.sounds.lock().unwrap_or_else(PoisonError::into_inner);
+        if sounds.len() > SOUNDS_KEPT {
+            sounds.clear();
+        }
+        sounds.insert(text.to_owned(), sound);
+        drop(sounds);
+    }
+
+    /// Waits for what is still being asked.
+    pub async fn settle(&self) {
+        self.behind.settle().await;
+    }
+}
+
+/// Why the senses could not tell.
+#[derive(Debug)]
+pub enum SensesError {
+    Net(OutError),
+    Answer(Unreadable),
+    /// The asking ended without telling how.
+    Lost,
+}
+
+impl SensesError {
+    /// Whether whoever searches by meaning goes on with the letters: the Python caught `OSError`, `ValueError` and `KeyError`, and
+    /// a body cut short is none of them.
+    pub fn letters_must_do(&self) -> bool {
+        match self {
+            Self::Net(why) => !why.body_cut(),
+            Self::Answer(why) => why.letters_must_do(),
+            Self::Lost => false,
+        }
+    }
+}
+
+impl fmt::Display for SensesError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Net(why) => write!(f, "{why}"),
+            Self::Answer(why) => write!(f, "{why}"),
+            Self::Lost => f.write_str("the asking was lost"),
+        }
+    }
+}
+
+impl std::error::Error for SensesError {}
+
+impl From<OutError> for SensesError {
+    fn from(error: OutError) -> Self {
+        Self::Net(error)
+    }
+}
+
+impl From<Unreadable> for SensesError {
+    fn from(error: Unreadable) -> Self {
+        Self::Answer(error)
+    }
+}
+
+/// The line to the senses. They may be away: whoever asks must go on without an answer.
+pub struct Senses {
+    url: String,
+    behind: Behind,
+}
+
+impl Senses {
+    /// At `VELODY_SENSES`, or where the service of this machine listens.
+    pub fn from_env() -> Self {
+        Self::at(sys::env_var("VELODY_SENSES").unwrap_or_else(|_absent| SENSES.into()))
+    }
+
+    pub fn at(url: String) -> Self {
+        Self { url, behind: Behind::default() }
+    }
+
+    async fn post<T: Send + 'static>(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        within: f64,
+        read: fn(&[u8]) -> Result<T, Unreadable>,
+    ) -> Result<T, SensesError> {
+        let url = format!("{}{path}", self.url);
+        let told = self.behind.start(async move { Ok::<_, SensesError>(read(&ask(url, Some(body), None, within).await?)?) });
+        told.await.unwrap_or(Err(SensesError::Lost))
+    }
+
+    /// The share of `audio` (24 kHz, -1..1) in which each kind of sound can be heard: "speech", "singing", "music", "hymn",
+    /// "sermon", "meeting", "chat", "crowd", "car".
+    pub async fn sound(&self, audio: &[f32]) -> Result<Vec<(String, f64)>, SensesError> {
+        self.post("/sound", senses::sound_request(audio), SOUND_S, senses::sounds).await
+    }
+
+    /// One row for each text; the more two rows point the same way, the closer their meaning. A question is read otherwise than
+    /// what may answer it.
+    pub async fn mean(&self, texts: &[&str], question: bool, within: f64) -> Result<Vec<[f32; DIM]>, SensesError> {
+        self.post("/mean", senses::mean_request(texts, question).into_bytes(), within, senses::vectors).await
+    }
+
+    /// Waits for what is still being asked.
+    pub async fn settle(&self) {
+        self.behind.settle().await;
+    }
+}

@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "cast: casting",
+  "$defs": {
+    "get-casting-200": {
+      "type": "object",
+      "required": [
+        "request",
+        "response"
+      ],
+      "properties": {
+        "request": {
+          "type": "object",
+          "required": [
+            "method",
+            "path"
+          ],
+          "properties": {
+            "method": {
+              "const": "GET"
+            },
+            "path": {
+              "const": "/casting"
+            }
+          },
+          "additionalProperties": false
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "status",
+            "body"
+          ],
+          "properties": {
+            "status": {
+              "const": 200
+            },
+            "body": {
+              "type": "object",
+              "required": [
+                "casting"
+              ],
+              "properties": {
+                "casting": {
+                  "type": "boolean",
+                  "$comment": "Sent: `backend/stage/director.py` (`process_request`), from `backend/stage/cast.py` (`under_way`). Read: `deploy/roll.py` (`casting`)."
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/get-casting-200"
+    }
+  ],
+  "unevaluatedProperties": false
+}

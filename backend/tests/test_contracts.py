@@ -24,8 +24,12 @@ import contract_messages
 _spec = importlib.util.spec_from_file_location("contract_check", ROOT / "backend/contracts/check.py")
 check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check)
+_spec = importlib.util.spec_from_file_location("cast_frames", ROOT / "backend/contracts/cast/frames.py")
+frames = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(frames)
 
 K = "app/src/main/java/io/github/yhzion/velody"
+CAST = "backend/stage/cast.py"  # its own line: not one of STAGE_FILES
 # A new file of backend/stage/ that speaks to a page or to the gateway is added here.
 STAGE_FILES = ["backend/stage/director.py", "backend/stage/cards.py",
                "backend/stage/lesson.py", "backend/stage/performance.py"]
@@ -54,6 +58,10 @@ SCANS = {
     "page-to-app": [
         ("backend/stage/web/**/*.js", r"tell\(\{\s*type:\s*'([A-Za-z_]+)'", 1),
     ],
+    "sender-to-stage": [(K + "/cast/CastCodec.kt", r'\{"type":"([a-z]+)"', 1)],
+    "stage-to-sender": [(CAST, r'\.send\(json\.dumps\(\{"type": "([a-z]+)', 1)],
+    "stage-to-receiver": [(CAST, r'_tell_receivers\(json\.dumps\(\{"type": "([a-z]+)', 1)],
+    "receiver-to-stage": [],  # the receiver is the presentation, outside this repository
     "app-to-page": [
         (K + "/ui/**/*.kt", r'put\("type", "([a-z]+)"', 1),
         (K + "/ui/**/*.kt", r'\.tell\("([a-z]+)"', 1),
@@ -66,6 +74,11 @@ EXCEPTIONS = {
     ("page-to-stage", "rest"): "no page sender; stage keeps a branch that clears the screen",
     ("stage-to-page", "models"): "no stage sender in this tree",
     ("app-to-page", "postcard"): "nobody in this tree sends it; the page reads it",
+    ("receiver-to-stage", "hears"): "the presentation sends it, outside this repository",
+    ("receiver-to-stage", "key"): "the presentation sends it, outside this repository",
+    ("receiver-to-stage", "clock"): "the presentation sends it, outside this repository",
+    ("stage-to-sender", "clock"): "cast.py hands on a receiver's text as it came",
+    ("stage-to-receiver", "clock"): "cast.py hands on the sender's text as it came",
 }
 
 
@@ -94,37 +107,100 @@ def _found(direction):
                 out.update(m.group(grp) for m in re.finditer(rx, text))
     return out
 
+BRIDGE = tuple(f"backend/native/velody-bridge/src/{name}.rs" for name in ("http", "media", "health"))  # the bridge is the Rust program
+
+# How the bridge spells what it answers with: hyper's names for the methods and the statuses, and its paths.
+BRIDGE_ANSWERS = {"Method::GET": "GET", "Method::POST": "POST", '"/health"': "/health", '"/media/"': "/media/",
+                  "StatusCode::OK": "200", "StatusCode::PARTIAL_CONTENT": "206", "StatusCode::NOT_FOUND": "404",
+                  "StatusCode::NOT_IMPLEMENTED": "501"}
+
 def _exchange_found():
-    text = "\n".join((ROOT / p).read_text(errors="replace") for p in ("backend/server.py", "backend/media_route.py"))
-    methods = {"GET" if "def do_GET" in text else "", "POST" if "def do_POST" in text else ""}
-    paths = {"/health" if 'self.path == "/health"' in text else "", "/media/" if '"/media/"' in text else ""}
-    codes = set(re.findall(r"_send\(\s*(\d{3})", text))
-    for args in re.findall(r"send_response\(([^)]*)\)", text):
-        codes.update(re.findall(r"\d{3}", args))
-    return methods, paths, codes
+    text = "\n".join((ROOT / p).read_text(errors="replace") for p in BRIDGE)
+    return {want for spelled, want in BRIDGE_ANSWERS.items() if spelled in text}  # what the sources really answer with
 
 def _exchange_check(schema):
-    methods, paths, codes = _exchange_found()
+    found = _exchange_found()
     bad = []
     for name in check.defs_of(schema):
         m, rest = name.split("-", 1)
         code = rest.rsplit("-", 1)[-1]
-        if m.upper() not in methods or code not in codes:
-            bad.append(f"bridge/exchange {name}: no {m.upper()} site answering {code} in server.py or media_route.py")
-        if rest.startswith("health") and "/health" not in paths:
-            bad.append(f"bridge/exchange {name}: no /health site in server.py or media_route.py")
-        if rest.startswith("media") and "/media/" not in paths:
-            bad.append(f"bridge/exchange {name}: no /media/ site in server.py or media_route.py")
+        if m.upper() not in found or code not in found:
+            bad.append(f"bridge/exchange {name}: no {m.upper()} site answering {code} in the bridge's Rust sources")
+        if rest.startswith("health") and "/health" not in found:
+            bad.append(f"bridge/exchange {name}: no /health site in the bridge's Rust sources")
+        if rest.startswith("media") and "/media/" not in found:
+            bad.append(f"bridge/exchange {name}: no /media/ site in the bridge's Rust sources")
+    return bad
+
+def _errors_of(d):
+    """The error names a $def answers with: of every branch its response or its body has."""
+    names = []
+    response = d.get("properties", {}).get("response", {})
+    for answer in response.get("oneOf") or [response]:
+        body = answer.get("properties", {}).get("body", {})
+        for branch in body.get("oneOf") or [body]:
+            err = branch.get("properties", {}).get("error")
+            names += [err["const"]] if isinstance(err, dict) and "const" in err else err.get("enum", []) if isinstance(err, dict) else []
+    return names
+
+def _queue_error_names(schema):
+    """error name -> the $defs whose body answers with it, of every error body in the schema."""
+    names = {}
+    for def_name, d in sorted(check.defs_of(schema).items()):
+        for name in dict.fromkeys(_errors_of(d)):
+            names.setdefault(name, []).append(def_name)
+    return names
+
+def _queue_check(schema):
+    """The queue's Rust against its exchange schema: every `Failure::new(status, "name")` stands in the
+    $def of its status, every error name of the schema is written in the Rust sources, and every
+    operation's path stands in the router of backend/queue/src/http."""
+    sources = "\n".join(p.read_text(errors="replace") for p in sorted((ROOT / "backend/queue/src").rglob("*.rs")))
+    failures = set((int(m[1]), m[2]) for m in re.finditer(r'Failure::new\(\s*(\d{3}),\s*"([a-z_]+)"', sources))
+    bad = []
+    for status, name in sorted(failures):
+        if name not in _errors_of(check.defs_of(schema).get(f"error-{status}") or {}):
+            bad.append(f"queue/exchange error-{status}: the service answers {name} (Failure::new in the Rust sources) but the $def does not name it")
+    for name, defs in sorted(_queue_error_names(schema).items()):
+        if f'"{name}"' not in sources:
+            bad.append(f"queue/exchange {', '.join(defs)}: {name} is named by the schema but stands in no Rust source")
+    router = "\n".join(p.read_text(errors="replace") for p in sorted((ROOT / "backend/queue/src/http").glob("*.rs")))
+    for def_name, d in sorted(check.defs_of(schema).items()):
+        if def_name.startswith("error-"):
+            continue
+        path = d["properties"]["request"]["properties"]["path"].get("const") or d["properties"]["request"]["properties"]["path"].get("pattern")
+        if not path.startswith("^"):  # a whole route: the router matches it literally
+            if f'"{path}"' not in router:
+                bad.append(f"queue/exchange {def_name}: no route {path} in backend/queue/src/http")
+            continue
+        words = [s for s in path.strip("^$").split("/") if s][3:]
+        if not words:  # the job itself: the router strips "/v1/jobs/" and inspects
+            if '"/v1/jobs/"' not in router or "inspect(" not in router:
+                bad.append(f"queue/exchange {def_name}: no job route in backend/queue/src/http")
+            continue
+        for word in (w for w in words if not w.startswith("[")):  # the action of one: cancel, effects, approve
+            if f'"{word}"' not in router:
+                bad.append(f"queue/exchange {def_name}: no route {word} under /v1/jobs/ in backend/queue/src/http")
     return bad
 
 class StaticTest(unittest.TestCase):
+    def test_queue_schema_names_what_the_service_answers(self):
+        bad = _queue_check(_load("queue", "exchange"))
+        self.assertEqual([], bad)
+
     def test_every_sender_type_has_a_def_and_every_def_has_a_sender(self):
         bad = []
-        for line, direction, _spec in _dirs():
+        for line, direction, spec in _dirs():
             schema = _load(line, direction)
             defs = set(check.defs_of(schema))
-            if direction == "exchange":
+            kind = spec.get("kind")
+            if kind == "exchange":
+                if line != "bridge":  # the queue's senders are Rust, which this test of the Python, Kotlin and JavaScript sources does not read;
+                    # the cast's one route is judged while the tests of the stage ask it (contract_watch)
+                    continue
                 bad += _exchange_check(schema)
+                continue
+            if kind != "messages":  # files: the contents are written and read by the queue's Rust and by the worker program
                 continue
             found = _found(direction)
             for name in sorted(found - defs):
@@ -157,6 +233,24 @@ class MessagesTest(unittest.TestCase):
         for refusal in report.refusals:
             print(refusal)  # whole, whatever the test summary does with long lines
         self.assertEqual([], bad)
+
+
+class FramesTest(unittest.TestCase):
+    """The examples of the cast's binary frames, which check.py does not read, against contracts/cast/frames.py."""
+
+    def test_every_kind_has_frames_that_are_taken_and_refused(self):
+        folder = ROOT / "backend/contracts/cast/frames"
+        seen = set()
+        for path in sorted(folder.iterdir()):
+            name, kind = path.name.removesuffix(".bin").split("-")[:2]
+            with self.subTest(path.name):
+                data = path.read_bytes()
+                why = frames.whole(data)
+                self.assertEqual(kind == "valid", not why, why)
+                if kind == "valid":
+                    self.assertEqual(frames.NAMES[data[0]], name)
+            seen.add((name, kind))
+        self.assertEqual({(n, k) for n in frames.NAMES.values() for k in ("valid", "invalid")}, seen)
 
 
 class CheckerTest(unittest.TestCase):

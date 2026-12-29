@@ -9,10 +9,13 @@ The schemas in this directory decide what each side may send. When prose differs
 | phone | 8121, `/v1/voice` | `phone/gateway-to-phone.schema.json`, `phone/phone-to-gateway.schema.json` | App: `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt`; gateway: `backend/voice_gateway.py` | phone |
 | stage-control | 8122, `/control` | `stage-control/gateway-to-stage.schema.json`, `stage-control/stage-to-gateway.schema.json` | Gateway: `backend/stage_link.py`; stage: `backend/stage/director.py` | gateway |
 | stage-page | 8122, `/ws` | `stage-page/page-to-stage.schema.json`, `stage-page/stage-to-page.schema.json` | Page: `backend/stage/web/stage.js`; stage: `backend/stage/director.py` | page |
-| bridge | 8120, HTTP | `bridge/exchange.schema.json` | Bridge: `backend/server.py`; caller: the client | client |
+| bridge | 8120, HTTP | `bridge/exchange.schema.json` | Bridge: `backend/native/velody-bridge/src/http.rs`; caller: the client | client |
+| queue | 8123, HTTP | `queue/exchange.schema.json` | Caller: `backend/` (the gateway); queue: `backend/queue/` | gateway |
+| queue-worker | the attempt folder's files | `queue-worker/order.schema.json`, `queue-worker/records.schema.json` | Queue: `backend/queue/src/launch.rs`, `backend/queue/src/settle.rs`; worker: the program of the kind | worker |
+| cast | 8122, `/cast` and `GET /casting` | `cast/sender-to-stage.schema.json`, `cast/stage-to-sender.schema.json`, `cast/receiver-to-stage.schema.json`, `cast/stage-to-receiver.schema.json`, `cast/casting.schema.json` | App: `app/src/main/java/io/github/yhzion/velody/cast/CastCodec.kt`; stage: `backend/stage/cast.py`; receiver: the presentation, outside this repository | client (the phone or the receiver) |
 | page-app | inside the app, `window.velody` and `velodyNative` | `page-app/page-to-app.schema.json`, `page-app/app-to-page.schema.json` | Page: `backend/stage/web/stage.js`; app: `app/src/main/java/io/github/yhzion/velody/ui/StageLink.kt` | app |
 
-The README of each line says who may open it, in what order messages come, who sends and reads each one, what happens when it breaks, and where the two ends differ today. The cast (`backend/stage/cast.py`) relays the phone's screen and sound to the stage app on its own line; it has no contract yet (#359). The camera on a way (`backend/stage/eyes.py`, `/eyes`) is a line of binary frames from the app to the stage, with no contract either: each is 4 bytes big-endian length, a JSON head `{"focal","turn"}` and a JPEG.
+The README of each line says who may open it, in what order messages come, who sends and reads each one, what happens when it breaks, and where the two ends differ today. The camera on a way (`backend/stage/eyes.py`, `/eyes`) is a line of binary frames from the app to the stage, with no contract either: each is 4 bytes big-endian length, a JSON head `{"focal","turn"}` and a JPEG.
 
 ## Field lists
 
@@ -20,7 +23,7 @@ Run `python3 guards/ci_scope.py fields` from the repository root for the Markdow
 
 ## Form
 
-JSON Schema 2020-12, one file per direction. A message is one `$def`: `type: object`, `properties.type.const`, `required`, `additionalProperties: false`. The root is `oneOf` of `{"$ref": "#/$defs/NAME"}`, each `$def` once, under `unevaluatedProperties: false`. A bridge route contracts a request and its response as one exchange document. Every object that has `properties` is closed with `additionalProperties: false`, at any depth; an object without `properties` is a map and stays open; under `if` a node with `properties` is neither closed nor described, for a condition describes no object. `$ref` stays in its file and out of a circle. `format` is not used. A `pattern` is `^`, then pieces, then `$`: a piece is a letter, a digit, one of `/ _ - : ,` or a blank, a backslash before one of `. / - + * ? ( ) [ ] { } | ^ $`, a dot, or a class `[...]` or `[^...]` of letters, digits, ranges of small letters, of capitals or of digits and `/ _ . :`, with `-` only last; after a piece at most one of `+ * ?`, `{n}` or `{n,m}` with n and m under 10000. No group and no alternation, which `enum` says, and `multipleOf` takes a whole number: `lint` refuses every other form, for the two validators read those differently. A union of shapes under one `type` is written with `oneOf` over lists of `required`, without `properties` inside, for example `{"oneOf": [{"required": ["on"]}, {"required": ["do"]}]}`. `binary` stands only at the root of a direction schema. `msg` puts `type` first (`backend/protocol.py:110-111` (`msg`)).
+JSON Schema 2020-12, one file per direction. A message is one `$def`: `type: object`, `properties.type.const`, `required`, `additionalProperties: false`. The root is `oneOf` of `{"$ref": "#/$defs/NAME"}`, each `$def` once, under `unevaluatedProperties: false`. A bridge or queue route contracts a request and its response as one exchange document. A direction of the kind `files` contracts the contents of files: its `$defs` are those contents, each an object without a `type`. Every object that has `properties` is closed with `additionalProperties: false`, at any depth; an object without `properties` is a map and stays open; under `if` a node with `properties` is neither closed nor described, for a condition describes no object. `$ref` stays in its file and out of a circle. `format` is not used. A `pattern` is `^`, then pieces, then `$`: a piece is a letter, a digit, one of `/ _ - : ,` or a blank, a backslash before one of `. / - + * ? ( ) [ ] { } | ^ $`, a dot, or a class `[...]` or `[^...]` of letters, digits, ranges of small letters, of capitals or of digits and `/ _ . :`, with `-` only last; after a piece at most one of `+ * ?`, `{n}` or `{n,m}` with n and m under 10000. No group and no alternation, which `enum` says, and `multipleOf` takes a whole number: `lint` refuses every other form, for the two validators read those differently. A union of shapes under one `type` is written with `oneOf` over lists of `required`, without `properties` inside, for example `{"oneOf": [{"required": ["on"]}, {"required": ["do"]}]}`. `binary` stands only at the root of a direction schema. `msg` puts `type` first (`backend/protocol.py:110-111` (`msg`)).
 
 Keywords: `$schema` `$comment` `title` `description` `default` `type` `properties` `required` `additionalProperties` `items` `prefixItems` `minItems` `maxItems` `uniqueItems` `enum` `const` `oneOf` `anyOf` `allOf` `not` `if` `then` `else` `minimum` `maximum` `exclusiveMinimum` `exclusiveMaximum` `multipleOf` `minLength` `maxLength` `pattern` `minProperties` `contains` `propertyNames` `dependentRequired` `$defs` `$ref` `unevaluatedProperties`
 
@@ -30,17 +33,21 @@ Keywords: `$schema` `$comment` `title` `description` `default` `type` `propertie
 
 ## Binary audio
 
+The frames of the `cast` line are pictures and sound of another form; `cast/README.md` says them byte by byte. The rest of this section is about the phone line.
+
 PCM16 little-endian, mono, 24 kHz, both ways: phone to gateway (`backend/protocol.py:11-12` (`protocol`)) and gateway to phone (`backend/protocol.py:46` (`protocol`)). A direction schema states it in a root keyword `binary`, which `common/binary.schema.json` contracts. A frame holds a whole number of samples: that is the only property of a frame the tools check. They cannot check the sample rate, the channel count or the sample values of a frame. An odd frame today: from the phone it ends the session (`backend/voice_gateway.py:2190-2191` (`PhoneSession.run`)), through `backend/voice_gateway.py:1315` (`PhoneSession.on_audio`) and `backend/haru_realtime.py:58-59` (`pcm16_to_f32`); to the phone the app ignores the last byte (`app/src/main/java/io/github/yhzion/velody/voice/AudioMath.kt:80-90` (`AudioMath.bytesToShorts`)) and drops a frame under 2 bytes (`app/src/main/java/io/github/yhzion/velody/voice/DuplexAudio.kt:949-956` (`DuplexAudio.feedPlayback`)).
 
 ## An older side with a newer one
 
-Who lags stands in `lines.json`. The phone on `phone` is updated by hand and says its version in `hello` (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:47` (`WireCodec.hello`)), which nothing reads. The gateway on `stage-control` and the client on `bridge` lag because a roll restarts the bridge, then the stage, then the gateway (`deploy/roll.py:29` (`ORDER`)). The page on `stage-page` loads new files only when nobody would notice (`backend/stage/web/stage.js:2908-2912` (`compare`)).
+Who lags stands in `lines.json`. The phone on `phone` is updated by hand and says its version in `hello` (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:47` (`WireCodec.hello`)), which nothing reads. The gateway on `stage-control` and `queue` and the client on `bridge` lag because a roll restarts the bridge, then the queue, then the stage, then the gateway (`deploy/roll.py:64` (`ORDER`)). The page on `stage-page` loads new files only when nobody would notice (`backend/stage/web/stage.js:2908-2912` (`compare`)).
 
 Free: a new `type` or route; a new optional field; a new field the sender always sends, where the older side receives. Breaking: a `type`, field or route gone or renamed; a field's type changed; a new value of a closed set (the app shows IDLE for a value it does not know: `app/src/main/java/io/github/yhzion/velody/voice/Contract.kt:16-22` (`VoiceState.of`)); a changed meaning; a field the receiver now requires, where the older side sends. Nothing is gated today: `app_version` is described at `backend/protocol.py:13` (`protocol`) and nothing reads it. A gated change needs code and a test of its own.
 
+The owner can accept a break that harms nobody. `guards/contract_accepted.json` names the release it is accepted for, each example and the place that breaks, and why; `ci_scope.py compat` then reports it as accepted. The list says nothing once a later release is the older side, and an entry that does not break as listed fails the check. Only the owner adds to it.
+
 ## Limits
 
-The largest message of each line: 8121 is 4 MiB (`backend/voice_gateway.py:2262-2263` (`Gateway.serve`)); 8122 is 4 MiB (`backend/stage/director.py:1254-1258` (`main`)); the gateway's client on `/control` takes 16 MiB (`backend/stage_link.py:222-226` (`StageLink._run`)); the bridge reads no POST body above 1 MiB (`backend/server.py:124-126` (`Handler.do_POST`)). A valid example stays under the limit of its line.
+The largest message of each line: 8121 is 4 MiB (`backend/voice_gateway.py:2262-2263` (`Gateway.serve`)); 8122 is 4 MiB (`backend/stage/director.py:1254-1258` (`main`)); the gateway's client on `/control` takes 16 MiB (`backend/stage_link.py:222-226` (`StageLink._run`)); the bridge reads no POST body above 1 MiB (`backend/native/velody-bridge/src/http.rs`, `answer`). A valid example stays under the limit of its line.
 
 ## Examples
 
@@ -64,7 +71,7 @@ Python: `python3 backend/contracts/check.py examples`, `python3 backend/contract
 
 ## Play
 
-`play/` holds conversations that are played to a server at an address, the same to the Python server and to the one that shall replace it: `python3 backend/contracts/play ADDRESS LINE FILE --token T`. They ask for what a schema cannot say: order, answers, what a returning line is told. `backend/tests/test_contract_play.py` plays them all to the Python servers. `play/README.md` has the form and what a server must be started with.
+`play/` holds conversations that are played to a server at an address, the same to the current server and to the one that shall replace it: `python3 backend/contracts/play ADDRESS LINE FILE --token T`. They ask for what a schema cannot say: order, answers, what a returning line is told. `backend/tests/test_contract_play.py` plays them to the Python gateway and stage, the Rust bridge and the queue. `play/README.md` has the form and what a server must be started with.
 
 ## How to change
 
@@ -82,7 +89,7 @@ Python: `python3 backend/contracts/check.py examples`, `python3 backend/contract
 | Choice | Why |
 |---|---|
 | JSON Schema 2020-12 (chosen) | The root `unevaluatedProperties` sees through `oneOf` and `$ref`. Measured 2026-12-27: in draft 07 a root `additionalProperties: false` rejects a valid message. |
-| OpenAPI 3.1 | Not taken (2026-12-27). It contracts HTTP operations; the phone and stage lines are WebSocket messages, not HTTP. The bridge route alone is HTTP, and an exchange document covers it. |
+| OpenAPI 3.1 | Not taken (2026-12-27). It contracts HTTP operations; the phone and stage lines are WebSocket messages, not HTTP. The bridge and queue routes alone are HTTP, and exchange documents cover them. |
 | A binary interface language (Protocol Buffers) | Not taken (2026-12-27). The code sends JSON text frames and PCM frames only; no binary interface language is used in `backend` or `app`. |
 | Types of one language | Not taken (2026-12-27). The receivers are Kotlin and JavaScript as well as Python and Rust; one language's types would not check the others. |
 | Today's prose in `protocol.py` | Not taken (2026-12-27). Prose is not machine-checkable; the tools cannot refuse a message from a paragraph. |

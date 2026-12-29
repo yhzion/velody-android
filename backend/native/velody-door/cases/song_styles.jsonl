@@ -1,0 +1,40 @@
+{"call":"song_styles.wished","args":[{"$list":[]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":[null,[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"스크린 인쇄 하지 마"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":[null,["screen print"]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"graffiti not manga"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["graffiti",["black-and-white manga"]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"black and white film"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["black-and-white film photograph",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"수채화로 해줘"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["watercolour",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"수채화 말고 유화로"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["oil painting",["watercolour"]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"흑백 만화로 그려 줘"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["black-and-white manga",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"만화 느낌, 근데 흑백 만화는 싫어"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["cartoon",["black-and-white manga"]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"not a cartoon please"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":[null,["cartoon"]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"without any pop art, use oil painting"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["oil painting",["pop art"]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"no big cartoon"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":[null,["cartoon"]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"픽셀 아트"},{"$str":"픽셀 말고"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":[null,["pixel art"]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"픽셀 말고"},{"$str":"픽셀"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["pixel art",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"앨범 아트워크처럼"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["album artwork",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"album artwork instead of clay"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["album artwork",["3D clay"]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"굵은 선 카툰"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["bold line cartoon",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"지브리 애니메이션 배경"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["cel animation",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"80년대 애니메이션"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["1980s anime",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"애니처럼"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["cel animation",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"셀 애니"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["cel animation",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"흑백 필름 사진"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["black-and-white film photograph",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"필름 사진 말고 흑백 사진"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["black-and-white film photograph",["film photograph"]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"그냥 예쁘게"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":[null,[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"low-poly 3D"},{"$str":"로우폴리 그만"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":[null,["low-poly 3D"]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"LOW.POLY"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["low-poly 3D",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"종이 느낌 없이, 크레용"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["crayon",["paper cut-out"]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"인상파 유화"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["impressionist oil",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"유화 인상주의"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["oil painting",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"Y2K, 세기말"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["Y2K graphics",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"사실적으로, 추상은 아니야"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["realism",["abstract"]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"민화 빼고 수묵"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["ink wash",["Korean folk painting"]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"스테인드글라스"},{"$str":"동화책 수채화"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["storybook watercolour",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"ink line, ink wash"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["ink wash",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"instead of the old retro look, stained glass"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["stained glass",["retro poster"]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"수채화, 조금만 쓰고 말고"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["watercolour",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"not really very much cartoon"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["cartoon",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"우키요에 목판"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["woodblock print",[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"reality"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":[null,[]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"표현주의 싫고 초현실"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["surrealism",["expressionism"]]}}
+{"call":"song_styles.wished","args":[{"$list":[{"$str":"art deco아르데코"}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["art deco",[]]}}

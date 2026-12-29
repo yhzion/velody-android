@@ -171,3 +171,6 @@ The conversations in `play/` hold a server to these.
 - A card the page puts away or has read is told to the gateway as `support` with `do` `card_away` or `card_read` and the card's id as `value`: the gateway lays some cards again after a restart, and none he is done with (`backend/stage/cards.py:383` (`touched`), `backend/actions.py:3091-3094` (`on_support`)).
 - A `support` from a page goes to every control line that is open (`backend/stage/director.py:320` (`tell`)).
 - No page of a browser gets the control line, under no spelling of its path: `/%63ontrol` opens no line for it either. The stage compares the path as it stands, without decoding it (`backend/stage/director.py:1052` (`ws_handler`), `backend/stage/director.py:1127` (`welcome`)); today it answers that spelling 404.
+
+Asking queue pills and decision rows use `job_ask`; decision buttons use
+`job_answer`. A pill opens a question, never approves it.

@@ -1,0 +1,158 @@
+[
+  {
+    "name": "another writer stands in",
+    "file": "backend/native/velody-stage/src/direction/space.rs",
+    "old": "const SPARE: &str = \"anthropic/claude-sonnet-5-6\";",
+    "new": "const SPARE: &str = \"anthropic/claude-opus-5-6\";"
+  },
+  {
+    "name": "two seconds more for the writing",
+    "file": "backend/native/velody-stage/src/direction/space.rs",
+    "old": "const WRITER_S: f64 = 150.0;",
+    "new": "const WRITER_S: f64 = 152.0;"
+  },
+  {
+    "name": "nine scenes at once",
+    "file": "backend/native/velody-stage/src/direction/space.rs",
+    "old": "const SIDE_BY_SIDE: usize = 8;",
+    "new": "const SIDE_BY_SIDE: usize = 9;"
+  },
+  {
+    "name": "a shorter answer is allowed",
+    "file": "backend/native/velody-stage/src/direction/space.rs",
+    "old": "14000, Some(\"none\")",
+    "new": "13000, Some(\"none\")"
+  },
+  {
+    "name": "an answer of blanks counts",
+    "file": "backend/native/velody-stage/src/direction/space.rs",
+    "old": "if text::strip(&said).is_empty() {",
+    "new": "if said.is_empty() {"
+  },
+  {
+    "name": "colours stay settled although he wishes",
+    "file": "backend/native/velody-stage/src/direction/space.rs",
+    "old": ".is_empty())) && wishes.is_empty();",
+    "new": ".is_empty()));"
+  },
+  {
+    "name": "the genre keeps its capitals",
+    "file": "backend/native/velody-stage/src/direction/space.rs",
+    "old": "let genre = text::lower(sheet.get(\"GENRE\").and_then(|genre| genre.split(' ').next()).unwrap_or(\"\"));",
+    "new": "let genre = sheet.get(\"GENRE\").and_then(|genre| genre.split(' ').next()).unwrap_or(\"\").to_owned();"
+  },
+  {
+    "name": "no new time for the scenes",
+    "file": "backend/native/velody-stage/src/direction/space.rs",
+    "old": "limit.at = desk.clock.mono() + WRITER_S;",
+    "new": ""
+  },
+  {
+    "name": "two scenes with one hero",
+    "file": "backend/native/velody-stage/src/direction/space.rs",
+    "old": "more.hero = None;",
+    "new": ""
+  },
+  {
+    "name": "the director's stunt is lost to the hand's",
+    "file": "backend/native/velody-stage/src/direction/space.rs",
+    "old": "(more.stunt, more.accent) = (None, None);",
+    "new": ""
+  },
+  {
+    "name": "a light nobody knows is a day",
+    "file": "backend/native/velody-stage/src/direction/space.rs",
+    "old": "look.day = day.or(look.day);",
+    "new": "look.day = day.or(Some(true));"
+  },
+  {
+    "name": "nobody is told to stop",
+    "file": "backend/native/velody-stage/src/direction/space.rs",
+    "old": "let _finally = stop.clone().drop_guard();",
+    "new": "let _finally = stop.clone();"
+  },
+  {
+    "name": "the scenes wait for nobody",
+    "file": "backend/native/velody-stage/src/direction/space.rs",
+    "old": "tell.send(Ok(scenes)).await.is_ok() && tell.reserve().await.is_ok()",
+    "new": "tell.send(Ok(scenes)).await.is_ok()"
+  },
+  {
+    "name": "the story in lines",
+    "file": "backend/native/velody-stage/src/direction/space.rs",
+    "old": ".collect::<Vec<_>>().join(\" \");\n    let Ok(library)",
+    "new": ".collect::<Vec<_>>().join(\"\\n\");\n    let Ok(library)"
+  },
+  {
+    "name": "another seed for a scene",
+    "file": "backend/native/velody-stage/src/direction/space.rs",
+    "old": "seed.get(k.saturating_add(5) % 20)",
+    "new": "seed.get(k.saturating_add(4) % 20)"
+  },
+  {
+    "name": "a stunt of standing still stays",
+    "file": "backend/native/velody-logic/src/song_space.rs",
+    "old": "is_none_or(|stunt| stunt == \"still\")",
+    "new": "is_none_or(|stunt| stunt.is_empty())"
+  },
+  {
+    "name": "the floor looks one scene back",
+    "file": "backend/native/velody-logic/src/song_space.rs",
+    "old": ".skip(out.len().saturating_sub(2))",
+    "new": ".skip(out.len().saturating_sub(1))"
+  },
+  {
+    "name": "the sky comes through the wrong link",
+    "file": "backend/native/velody-logic/src/song_space.rs",
+    "old": "&& linked_on(before)? == Some(\"onto\")",
+    "new": "&& linked_on(before)? == Some(\"into\")"
+  },
+  {
+    "name": "one comes out of a thing as onto it",
+    "file": "backend/native/velody-logic/src/song_space.rs",
+    "old": "let entry = if link == \"out\" {",
+    "new": "let entry = if link == \"lift\" {"
+  },
+  {
+    "name": "things of the scenery are offered",
+    "file": "backend/native/velody-logic/src/song_space.rs",
+    "old": ".filter(|(name, (_, words))| !words.is_empty() || !stock.scenery.contains(name))",
+    "new": ".filter(|_| true)"
+  },
+  {
+    "name": "an empty set takes the director's",
+    "file": "backend/native/velody-logic/src/song_space.rs",
+    "old": "take(&mut self.set, more.set, |v| !v.is_empty());",
+    "new": "take(&mut self.set, more.set, |_| true);"
+  },
+  {
+    "name": "night is not looked at",
+    "file": "backend/native/velody-stage/src/direction/postcard.rs",
+    "old": "_ if night => (ON_MOON, \"high\"),",
+    "new": "_ if !night => (ON_MOON, \"high\"),"
+  },
+  {
+    "name": "a longer description",
+    "file": "backend/native/velody-stage/src/direction/postcard.rs",
+    "old": ".take(900)",
+    "new": ".take(901)"
+  },
+  {
+    "name": "only blanks are trimmed",
+    "file": "backend/native/velody-stage/src/direction/postcard.rs",
+    "old": "text::rstrip_of(&words, \" .\")",
+    "new": "text::rstrip_of(&words, \" \")"
+  },
+  {
+    "name": "she sits on the left",
+    "file": "backend/native/velody-stage/src/direction/postcard.rs",
+    "old": "if attr(\"side\")?.as_deref() == Some(\"left\") { \"left\" } else { \"right\" }",
+    "new": "if attr(\"side\")?.as_deref() == Some(\"right\") { \"right\" } else { \"left\" }"
+  },
+  {
+    "name": "a word of the director is another",
+    "file": "backend/native/velody-stage/src/direction/stock.rs",
+    "old": "One story with one rule",
+    "new": "One story with a rule"
+  }
+]

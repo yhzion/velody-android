@@ -1,6 +1,6 @@
 [Unit]
 Description=Velody voice gateway (phone <-> voice, intents, memory on 0.0.0.0:8121)
-After=network-online.target velody-stt.service tts-serve.service
+After=network-online.target velody-stt.service tts-serve.service velody-queue.service
 Wants=network-online.target velody-stt.service velody-bridge.service
 
 [Service]
@@ -8,7 +8,8 @@ Type=simple
 WorkingDirectory=%h/yhzion/velody-android/backend
 Environment=PYTHONUNBUFFERED=1
 Environment=PATH=%h/.local/bin:%h/bin:%h/.deno/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/usr/bin/python3 %h/yhzion/velody-android/backend/voice_gateway.py
+# tools/native/build.sh builds it; the Python server it replaces: deploy/README.md. The helpers it starts read PYTHONUNBUFFERED.
+ExecStart=%h/yhzion/velody-android/tools/native/run.sh velody-gateway
 Restart=on-failure
 RestartSec=3
 

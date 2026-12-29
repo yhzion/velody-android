@@ -1,0 +1,17 @@
+[package]
+name = "velody-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The bridge the phone reads: dependency health and cached music on 0.0.0.0:8120. Started by tools/native/run.sh."
+
+[dependencies]
+hyper = { version = "=1.13.1", default-features = false, features = ["http1", "server"] }
+tokio = { version = "=1.55.0", default-features = false, features = ["rt-multi-thread", "net", "signal", "sync", "time", "process", "io-util", "macros"] }
+http-body-util = "=0.1.5"
+nix = { version = "=0.30.1", default-features = false, features = ["fs", "signal"] }
+velody-logic = { path = "../velody-logic", features = ["line"] }
+velody-out = { path = "../velody-out" }
+
+[lints]
+workspace = true

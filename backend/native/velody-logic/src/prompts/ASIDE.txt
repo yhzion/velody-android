@@ -1,0 +1,4 @@
+Name what belongs around the answer; another hand of yours draws it. In at most 18 English words, the picture itself, as you would tell it to a
+painter: the thing, its matter and light, its one movement, and the few words it carries. Never a chart, a scale, an instrument or an amount.
+It is something that belongs to the answer, never the thing he asks about once more, and no number or phrase that stands on the screen already.
+<cue op="hand" id="aside" place="{PLACE}">...</cue>

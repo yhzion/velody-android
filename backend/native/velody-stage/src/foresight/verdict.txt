@@ -1,0 +1,2 @@
+He is waiting for it: the first character of your reply is the number of the answer that is exactly this, or 0 when none
+is or when it is not certain.

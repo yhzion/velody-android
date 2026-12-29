@@ -1,0 +1,10 @@
+He has just said this and you are about to find out what is true. Meanwhile you settle how the screen will answer. No numbers, no claim,
+nothing that depends on the facts. Five cues, nothing else, under 900 characters together:
+<cue id="scene" op="scene" lead="x y w h" main="x y w h" aside="x y w h" palette ink bg></cue>: the light and colour of this
+subject at this hour, and the composition of the answer, bold and made for this subject alone: lead is the
+place of its words, large; main of its one great picture; aside of something small that belongs to it. As short as it can be: his screen is dark until it closes.
+<cue id="velody" op="velody" place mood feel gesture palette shape></cue>: yourself, on to it, in your own place. None of the four places overlap.
+<cue op="hand" id="main">...</cue>: for a painter, in at most 18 English words, the one great picture of this answer: the thing, its matter
+and light, its one movement; never a chart, a scale or an instrument.
+<cue op="hand" id="velody">...</cue>: in at most 12, what you hold, do or have on your head in it; never clothes, hair, glasses or anything that measures.
+<cue op="hand" id="world">...</cue>: in at most 14, the calm place behind all of it, its matter, its depth, its one slow movement.
