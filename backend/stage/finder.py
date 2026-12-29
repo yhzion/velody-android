@@ -46,6 +46,7 @@ from websockets.sync.client import connect
 
 import model_choice
 import painter
+import photo_choice
 from common import DATA, MATERIALS, WEB
 from models import API_KEY, CHAT_URL, EFFORT, provider
 from spared import spared
@@ -936,17 +937,25 @@ def twins(one: Image.Image, other: Image.Image) -> bool:
     return len(set(prints[0])) > 1 < len(set(prints[1])) and statistics.correlation(*prints) > 0.75
 
 
-def overprinted(pictures: list[Image.Image]) -> set[int]:
+def overprinted(pictures: list[Image.Image], *, product: bool = False) -> set[int]:
     """The numbers of the pictures that carry somebody's mark; too small to be read on the first sheet."""
-    said = ask('Numbered pictures. On which of them has a publisher, agency, shop or photographer laid lettering, a logo or a watermark over the picture, even a small '
-               'or pale one in a corner? Signs and writing that belong to the scene or the thing itself do not count. JSON only: {"marked": [numbers]}, or {"marked": []}.',
-               sheet(pictures, 3, 480), 2.5)
-    return {i for i in said["marked"] if isinstance(i, int)}
+    board = sheet(pictures, 3, 480)
+
+    def ordinary() -> set[int]:
+        said = ask('Numbered pictures. On which of them has a publisher, agency, shop or photographer laid lettering, a logo or a watermark over the picture, even a small '
+                   'or pale one in a corner? Signs and writing that belong to the scene or the thing itself do not count. JSON only: {"marked": [numbers]}, or {"marked": []}.',
+                   board, photo_choice.PATIENCE)
+        if product and os.environ.get("VELODY_CLEF_PHOTOS_TOKEN_FILE") and (not isinstance(said["marked"], list) or not all(type(i) is int and 1 <= i <= len(pictures) for i in said["marked"])):
+            raise ValueError("invalid watermark numbers")
+        return {i for i in said["marked"] if isinstance(i, int)}
+
+    return photo_choice.product_marks(board, len(pictures), ordinary) if product else ordinary()
 
 
-def photos(name_en: str, name_ko: str = "", n: int = 3, free: bool = True) -> list[dict]:
+def photos(name_en: str, name_ko: str = "", n: int = 3, free: bool = True, *, product: bool = False) -> list[dict]:
     """True pictures of exactly this thing, the one that shows it best first. Empty rather than a guess.
-    `free`: without their background, unless that is part of what is shown."""
+    `free`: without their background, unless that is part of what is shown.
+    `product`: only the shopping lookup may request a second opinion on public thumbnails."""
     t0 = time.monotonic()
     asked = [helpers.submit(pokemon, name_en, name_ko)]
     for lang, name in (("en", name_en), ("ko", name_ko)):
@@ -999,7 +1008,10 @@ def photos(name_en: str, name_ko: str = "", n: int = 3, free: bool = True) -> li
         return []
     doubtful = [i for i, (p, _) in enumerate(best, 1) if p["source"] not in CLEAN]
     try:
-        marked = {doubtful[i - 1] for i in overprinted([best[i - 1][1] for i in doubtful]) if 0 < i <= len(doubtful)} if doubtful else set()
+        marked = set()
+        if doubtful:
+            flagged = overprinted([best[i - 1][1] for i in doubtful], product=product and doubtful[0] == 1)
+            marked = {doubtful[i - 1] for i in flagged if 0 < i <= len(doubtful)}
     except Exception as exc:  # noqa: BLE001  the encyclopedia's pictures need no such look
         log.warning("nobody could look for marks on the photos of %s: %s", name_en, repr(exc)[:160])
         marked = set(doubtful)
