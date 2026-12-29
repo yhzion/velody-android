@@ -101,7 +101,7 @@ def described(spec):
         try:
             async for journey, made in song_space.described(*args, **words):
                 yields.append(item(copy.deepcopy(journey), copy.deepcopy(made)))
-        except Exception:  # noqa: BLE001
+        except OSError, ValueError, KeyError, IndexError, TypeError, ZeroDivisionError:
             raised = "raised"
         return {"yields": yields, "raised": raised}
 
@@ -191,7 +191,7 @@ def course(spec):
                     await asyncio.sleep(spec.get("consumer", 0.0))
         except asyncio.CancelledError:
             return "cancelled"
-        except Exception:  # noqa: BLE001
+        except OSError, ValueError, KeyError, IndexError, TypeError, ZeroDivisionError:
             return "raised"
         return "done"
 

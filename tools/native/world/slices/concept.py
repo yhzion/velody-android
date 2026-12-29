@@ -258,7 +258,7 @@ def call(name, args, kwargs):
         for job in jobs:
             try:
                 out.append(name_of(job))
-            except Exception:  # noqa: BLE001
+            except OSError, ValueError, TypeError, KeyError:
                 out.append("failed")
         return out
     if name == "forget":
