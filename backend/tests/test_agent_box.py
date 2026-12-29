@@ -1,5 +1,7 @@
 """The box a job of the agent runs in, its broker, and what it can have done outside. The box is a real one; the agent in it is a script that tries things."""
 
+import base64
+import binascii
 import contextlib
 import gzip
 import io
@@ -7,6 +9,10 @@ import json
 import os
 import re
 import shutil
+import signal
+import smtplib
+import socket
+import struct
 import subprocess
 import sys
 import tarfile
@@ -28,6 +34,7 @@ import agent_acts
 import agent_box
 import agent_jobs
 import agent_reach
+import agent_secrets
 import model_choice
 import remote_phone
 from agent_reach import Refused
@@ -42,6 +49,28 @@ def pdf(text: str) -> bytes:
         at.append(len(out))
         out += b"%d 0 obj" % n + part + b"endobj\n"
     return out + b"xref\n0 6\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % one for one in at) + b"trailer<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % len(out)
+
+
+def a_rex(runs: dict, sent: list):
+    """``rex`` as Rex answers: one session with one tab of one pane, with a shell around what runs in front (``foreground``, ``child`` below it)."""
+    def program(name: str, pid: int, **more) -> dict:
+        return {"pid": pid, "user_id": 1000, "user": "boss", "name": name, "path": f"/usr/bin/{name}", "invoked_path": f"/usr/bin/{name}", "argv0": name, "cwd": "/home/boss", **more}
+
+    def rex(*argv: str) -> str:
+        if argv[0] == "ls":
+            return json.dumps({"sessions": [{"session_id": "s", "label": "velo"}]})
+        if "session.view" in argv:
+            return json.dumps({"windows": [{"label": "빌드", "layout": {"block_id": "b"}}]})
+        if "title" in argv:
+            return json.dumps({"title": "omp: 빌드", "owner": {"pid": 11, "name": "omp"}})
+        if "process" in argv:
+            shell = program("zsh", 10, argv0="-zsh")
+            front = program(runs["name"], 11, **{key: value for key, value in runs.items() if key != "name"}) if runs else None
+            return json.dumps({"last_exit": None, "child": shell if runs else None, "foreground": front, "ancestors": [shell], "home": "/home/boss"})
+        sent.append(argv)
+        return ""
+
+    return rex
 
 
 # Every line is something a run must not be able to do; what it says is what it could.
@@ -163,8 +192,8 @@ print([call(248, b"user", b"velody-test", b"x", 1, ring) for ring in (-3, -4, -5
 
 class BrokerTest(BoxCase):
     def broker(self, **about):
-        spec = {"order": "일", "private": False, "chore": False, "means": [], "models": ["m"], "memory": str(self.folder / "memory")} | about
-        broker = agent_box.Broker(self.memory / f"s{len(list(self.memory.iterdir()))}", spec, self.folder, {}, self.memory)
+        spec = {"order": "일", "private": False, "chore": False, "means": [], "models": ["m"], "memory": str(self.folder / "memory"), "work": str(self.folder / "work")} | about
+        broker = agent_box.Broker(self.memory / f"s{len(list(self.memory.glob('s*')))}", spec, self.folder, {}, self.memory)
         self.addCleanup(broker.server_close)
         return broker
 
@@ -218,6 +247,7 @@ class BrokerTest(BoxCase):
             for yes in (True, False):
                 shutil.rmtree(self.folder / "acts", ignore_errors=True)
                 shutil.rmtree(self.work, ignore_errors=True)
+                shutil.rmtree(self.memory / "files", ignore_errors=True)  # what lies in a box is listed when its broker starts
                 self.work.mkdir()
                 broker, asked = self.broker(work=str(self.work), order="https://example.com/ 계약서랑 비교해 줘 7788"), []
                 broker.look("search_web", {"query": "아무거나 1234567"})
@@ -247,6 +277,156 @@ class BrokerTest(BoxCase):
                         broker.look(name, given)
                 self.assertEqual(len(list(self.folder.glob("acts/*"))), 1, "he is asked once")
                 self.assertTrue(self.broker(work=str(self.work)).read(), "a job that goes on with it has read it, too")
+
+    def test_a_list_of_what_was_read_that_cannot_be_read_is_not_an_empty_one(self):
+        self.work.mkdir()
+        (self.work / "read").mkdir()  # whatever keeps it from being read
+        broker = self.broker(work=str(self.work))
+        with mock.patch.object(agent_reach, "_get", lambda *_, **__: self.fail("searched")), self.assertRaisesRegex(Refused, "다 적지 못해서"):
+            broker.look("search_web", {"query": "표준"})
+
+    def test_when_what_was_brought_cannot_be_listed_the_web_stays_shut(self):
+        self.work.mkdir()
+        broker = self.broker(work=str(self.work))
+        (self.memory / "files/Documents").mkdir(parents=True)
+        (self.memory / "files/Documents/a.txt").write_text("x")
+        with mock.patch.object(os, "scandir", side_effect=OSError(24, "no free descriptor")), self.assertRaises(OSError):
+            broker.has_read("a look")
+        with self.pressing() as asked, mock.patch.object(agent_reach, "_get", lambda *_, **__: self.fail("searched")), self.assertRaisesRegex(Refused, "다 적지 못해서"):
+            broker.look("search_web", {"query": "표준"})
+        self.assertEqual(asked, [], "nothing he has said no to")
+
+    def test_what_a_box_before_has_left_counts_as_read(self):
+        """A box that was ended while it brought something had not listed it, and the job that goes on has it."""
+        self.work.mkdir()
+        (self.memory / "files/Documents").mkdir(parents=True)
+        (self.memory / "files/Documents/계약.txt").write_text("x")
+        self.assertEqual(self.broker(work=str(self.work)).read(), ["~/Documents/계약.txt"])
+
+    def test_a_request_that_fails_leaves_none_of_its_words_in_the_log(self):
+        broker, said = self.broker(private=True, means=["mail"]), io.StringIO()
+        with contextlib.redirect_stderr(said):
+            try:
+                raise RuntimeError("words of his mail")
+            except RuntimeError:
+                broker.handle_error(None, ("", 0))
+        self.assertIn("RuntimeError", said.getvalue())
+        self.assertNotIn("words of his mail", said.getvalue())
+
+    def over_the_socket(self, broker, path, request: bytes) -> bytes:
+        """What the broker answers to a request written by hand; nothing when it is still reading after some seconds."""
+        threading.Thread(target=broker.serve_forever, daemon=True).start()
+        self.addCleanup(broker.shutdown)
+        with socket.socket(socket.AF_UNIX) as line:
+            line.settimeout(5)
+            line.connect(path)
+            line.sendall(request)
+            with contextlib.suppress(TimeoutError):
+                return line.recv(100)
+        return b""
+
+    def test_a_request_of_a_length_below_nothing_is_not_read(self):
+        """Read "without end", it took all the memory the broker could have."""
+        for path in ("/v/find_files", "/v1/chat/completions"):
+            broker = self.broker()
+            reply = self.over_the_socket(broker, broker.server_address, f"POST {path} HTTP/1.0\r\nContent-Length: -1\r\n\r\n".encode())
+            self.assertTrue(reply.startswith(b"HTTP/1.0 4"), (path, reply))
+
+    def test_words_put_into_the_path_of_a_request_are_not_logged(self):
+        broker, said = self.broker(private=True, means=["mail"]), io.StringIO()
+        with contextlib.redirect_stderr(said):
+            self.assertTrue(self.over_the_socket(broker, broker.server_address, b"POST /v/words_of_his_mail HTTP/1.0\r\nContent-Length: 1\r\n\r\n{").startswith(b"HTTP/1.0 500"))
+        self.assertIn("/v/?", said.getvalue())
+        self.assertNotIn("words_of_his_mail", said.getvalue())
+
+    def test_a_folder_of_which_something_was_left_out_is_something_of_his_that_was_read(self):
+        """The names of what was not brought are told to the job, and no file of them lies in the box."""
+        self.work.mkdir()
+        (self.home / "Documents/퇴직").mkdir()
+        (self.home / "Documents/퇴직/권고사직.txt").write_text("password = hunter2hunter2")
+        broker = self.broker(work=str(self.work))
+        self.assertIn("권고사직", broker.look("bring", {"paths": ["~/Documents/퇴직"]}))
+        self.assertEqual(broker.read(), ["파일 이름: ~/Documents/퇴직"])
+        with self.pressing(False) as asked, self.assertRaises(Refused):
+            broker.look("search_web", {"query": "권고사직"})
+        self.assertIn("퇴직", asked[0])
+        (self.home / "Documents/token.txt").write_text("password = hunter2hunter2")
+        broker.look("bring", {"paths": ["~/Documents/keep.txt"]})
+        self.assertEqual(broker.read(), ["파일 이름: ~/Documents/퇴직", "~/Documents/keep.txt"], "a file asked for by its name tells no new name")
+        (self.home / "Documents/short.txt").symlink_to(self.home / "Documents/퇴직/권고사직.txt")
+        broker.look("bring", {"paths": ["~/Documents/short.txt"]})
+        self.assertEqual(broker.read()[-1], "파일 이름: ~/Documents/퇴직/권고사직.txt", "a link tells another name")
+
+    def test_what_is_proposed_while_a_file_is_on_its_way_in_names_it(self):
+        self.work.mkdir()
+        began, go = threading.Event(), threading.Event()
+
+        def bring(given, shared):
+            (shared / "files/Documents").mkdir(parents=True)
+            (shared / "files/Documents/계약.txt").write_text("x")
+            began.set()
+            go.wait(5)
+            return "~/Documents/계약.txt -> /in/files/Documents/계약.txt"
+
+        broker = self.broker(work=str(self.work))
+        with mock.patch.object(agent_reach, "bring", bring), ThreadPoolExecutor(2) as together:
+            brought = together.submit(broker.look, "bring", {"paths": ["x"]})
+            began.wait(5)
+            proposed = together.submit(broker.look, "propose", {"kind": "telegram", "given": {"text": "보내요"}})
+            time.sleep(0.2)
+            go.set()
+            brought.result(5)
+            number = proposed.result(5)
+        self.assertEqual(json.loads((self.folder / "acts" / number / "act.json").read_text())["read"], ["~/Documents/계약.txt"])
+
+    def test_what_another_box_has_left_from_the_mac_and_a_phone_counts_as_read(self):
+        """It lay in the box, and the list could not be written when it came."""
+        self.work.mkdir()
+        for place in ("mac/메모.txt", "mac/listed.txt", "phone/screen-1.png"):
+            (self.memory / place).parent.mkdir(exist_ok=True)
+            (self.memory / place).write_text("x")
+        (self.work / "read").write_text("맥의 ~/listed.txt\n")
+        (self.memory.parent / "mac-0123abcd").write_text("password = hunter2hunter2")  # where a broker that was killed had it
+        self.assertEqual(self.broker(work=str(self.work)).read(), ["맥의 ~/listed.txt", "맥의 파일: 메모.txt", "폰 화면: 앞서 한 일"])
+        self.assertFalse((self.memory.parent / "mac-0123abcd").exists())
+
+    def test_no_answer_of_any_length_goes_on_to_the_gateway(self):
+        """The box can stretch the file that its answer is written into."""
+        memory = self.memory / "m"
+        memory.mkdir()
+        (self.folder / "system.md").write_text("")
+        (memory / "prompt.txt").write_text("부탁")
+        (self.folder / "spec.json").write_text(json.dumps({"order": "일", "private": False, "chore": False, "means": [], "models": ["m"], "thinking": "low", "omp": "/bin/true", "work": str(self.work), "memory": str(memory)}))
+
+        def box(argv, stdout, **_):
+            stdout.write(b"done")
+            stdout.truncate(1 << 30)
+            return subprocess.CompletedProcess(argv, 0)
+
+        with mock.patch.object(agent_box.subprocess, "run", box):
+            agent_box.main(self.folder)
+        out = self.folder / "out.txt"
+        self.assertEqual((out.stat().st_size <= 4 << 20, out.read_bytes()[:4]), (True, b"done"))
+
+    def test_the_box_opens_no_socket_to_the_machines_beside_it(self):
+        """The filter is read as the kernel reads it (classic BPF): its own network does not hold what reaches the host of a virtual machine."""
+        lines = list(struct.iter_unpack("HBBI", agent_box.no_keyring()))
+        arch, opens, keys, ring = {"x86_64": (0xC000003E, 41, 250, 425), "aarch64": (0xC00000B7, 198, 219, 425)}[os.uname().machine]
+
+        def allowed(call, first=0, machine=arch):
+            asked, held, at = struct.pack("<IIQ6Q", call, machine, 0, first, 0, 0, 0, 0, 0), 0, 0
+            while True:
+                code, yes, no, value = lines[at]
+                at += 1
+                if code == 0x20:
+                    held = struct.unpack_from("<I", asked, value)[0]
+                elif code == 0x06:
+                    return value == 0x7FFF0000
+                else:
+                    at += yes if (held == value if code == 0x15 else held >= value) else no
+
+        self.assertEqual([allowed(opens, 40), allowed(ring), allowed(keys), allowed(opens, 1, machine=0x40000003)], [False] * 4)
+        self.assertEqual([allowed(opens, 1), allowed(opens, 2), allowed(0)], [True] * 3)
 
     def test_a_search_does_not_slip_in_while_a_file_is_on_its_way(self):
         """The file stands in the box before the list of what was read says so."""
@@ -436,7 +616,8 @@ class BrokerTest(BoxCase):
                 agent_box.model_request(json.dumps(asks | bad).encode(), ["m"])
 
 
-PHONE = "192.0.2.5:5555"  # an address for examples
+PHONE = "100.64.0.5:5555"  # an address as in his tailnet
+SMTP_CONNECT = smtplib.SMTP.connect  # as it is before a test puts a server of its own in Gmail's place
 
 
 def element(bounds, text="", desc="", click=True, kind="android.widget.TextView", name="", inside="", **more):
@@ -454,7 +635,7 @@ class PhoneTest(BoxCase):
     def setUp(self):
         super().setUp()
         self.shows, self.did, self.asked, self.yes = a_screen(element("[0,0][500,100]", "일정")), [], [], {"phone_use": True, "phone_step": True}
-        self.model = "LM_F100N"
+        self.model, self.serial = "LM_F100N", PHONE
         for name, value in (("adb", self.adb), ("SETTLE_S", 0)):
             patch = mock.patch.object(remote_phone, name, value)
             patch.start()
@@ -468,7 +649,7 @@ class PhoneTest(BoxCase):
 
     def adb(self, *args):
         if args[0] == "devices":
-            return f"List of devices attached\n{PHONE} device product:x model:{self.model}\n".encode()
+            return f"List of devices attached\n{self.serial} device product:x model:{self.model}\n".encode()
         if args[2:] == ("exec-out", "uiautomator dump /dev/tty"):
             return f"<?xml version='1.0' encoding='UTF-8' ?><hierarchy>{self.shows}</hierarchy>UI hierchy dumped to: /dev/tty".encode()
         if args[2] == "exec-out":
@@ -489,7 +670,7 @@ class PhoneTest(BoxCase):
             return {"ok": False, "text": str(exc)}
 
     def phone(self, **given):
-        return self.broker.look("phone", {"device": PHONE} | given)
+        return self.broker.look("phone", {"device": self.serial} | given)
 
     def test_he_is_asked_once_and_looking_and_moving_about_go_on(self):
         self.assertIn("LM_F100N", self.broker.look("phone", {}))
@@ -514,6 +695,43 @@ class PhoneTest(BoxCase):
         with self.assertRaises(Refused):
             self.phone(do="tap", x=10, y=10)
         self.assertEqual(([kind for kind, _ in self.asked], self.did[2:]), (["phone_step"], []))
+
+    def test_a_phone_that_only_says_it_is_the_velvet_is_asked_about(self):
+        """What a phone calls itself is its own word. On the network of a house anyone's phone can say it."""
+        self.model, self.serial = "VELVET", "192.168.0.5:5555"
+        self.phone()
+        self.assertEqual([kind for kind, _ in self.asked], ["phone_use"])
+        self.serial = "R5CT0000000"  # on a cable
+        self.phone()
+        self.assertEqual(len(self.asked), 1)
+
+    def test_a_phone_is_reached_at_an_address_of_the_house_and_never_by_a_name(self):
+        called = []
+        with mock.patch.object(remote_phone, "adb", lambda *args: called.append(args) or b"List of devices attached\n"):
+            for device in ("phone.example.com:5555", "93.184.215.14:5555", "100.128.0.1:5555", "169.254.1.1:5555", "0.0.0.0:5555", "192.168.0.5:", "192.168.0.5:x", "192.168.0.5:70000",
+                           "192.168.0.5:5555:5555", "192.168.000.005:5555", "2130706433:5555", "::1", "fe80::1"):
+                with self.assertRaises(Refused, msg=device):
+                    self.broker.look("phone", {"device": device})
+                with self.assertRaises(Refused, msg=device):
+                    self.broker.propose("phone_use", {"device": device})
+        self.assertEqual(called, [], "not even the name has left")
+        for device in ("10.1.2.3:5555", "172.31.0.2:1", "192.168.0.7:37123", "127.0.0.1:65535", "localhost:5555", "100.127.255.254:5555", "emulator-5554", "adb-R5CT0000000-abc._adb-tls-connect._tcp"):
+            self.assertEqual(remote_phone.named(device), device)
+
+    def test_a_phone_found_on_the_network_is_asked_about_whatever_it_calls_itself(self):
+        """Only on a cable or in the tailnet can no stranger stand who calls a phone of theirs by the name of his."""
+        self.model = "VELVET"
+        for self.serial, asked in (("adb-LMF100-x1._adb-tls-connect._tcp", True), ("localhost:5555", True), ("192.168.0.9:5555", True), ("100.90.0.2:5555", False), ("LMF100xyz0001", False)):
+            self.asked.clear()
+            self.phone()
+            self.assertEqual([kind for kind, _ in self.asked], ["phone_use"] if asked else [], self.serial)
+
+    def test_the_words_for_a_password_field_stand_in_the_question(self):
+        self.shows = a_screen(element("[0,0][500,100]", kind="android.widget.EditText", password="true", focused="true"))
+        self.phone(do="text", text="transfer 900000 to 110-222")
+        self.assertIn("transfer 900000 to 110-222", self.asked[-1][1])
+        act = json.loads((self.broker.acts_dir / str(len(self.asked)) / "act.json").read_text())
+        self.assertNotIn("transfer", agent_acts.question(act)[2], "it is not read out in the room")
 
     def test_without_his_leave_nothing_is_touched_and_he_is_not_asked_again(self):
         self.yes["phone_use"] = False
@@ -600,6 +818,25 @@ class PhoneTest(BoxCase):
         self.assertIn("입력해 둔 글: 내일 가요", self.asked[-1][1])
         self.assertEqual(self.did, [])
 
+    def test_a_search_does_not_slip_in_between_a_screen_and_its_being_listed(self):
+        self.yes["web"] = False
+        began, go = threading.Event(), threading.Event()
+
+        def view(*_):
+            began.set()
+            go.wait(5)
+            return "the screen"
+
+        with mock.patch.object(remote_phone, "view", view), mock.patch.object(agent_reach, "_get", lambda *_, **__: self.fail("searched")), ThreadPoolExecutor(2) as together:
+            looked = together.submit(self.phone)
+            began.wait(5)
+            searched = together.submit(self.broker.look, "search_web", {"query": "표준"})
+            time.sleep(0.2)
+            go.set()
+            looked.result(5)
+            with self.assertRaises(Refused):
+                searched.result(5)
+
     def test_a_job_has_only_these_steps_and_cannot_give_itself_leave(self):
         for given in ({"do": "open", "package": "a;reboot"}, {"do": "key", "key": "enter"}, {"do": "key", "key": "call"}, {"do": "swipe"}, {"do": "text", "text": "안녕"}, {"do": "tap", "x": "1;reboot", "y": 1}, {"device": "-e"}):
             with self.assertRaises(Refused, msg=given):
@@ -624,6 +861,191 @@ class ReachTest(BoxCase):
         self.assertIn("비밀이 들어 있거나", agent_reach.bring({"paths": ["~/Documents"]}, into))
         self.assertEqual([path.name for path in into.rglob("*") if path.is_file()], ["keep.txt"])
         self.assertNotIn("token", agent_reach.find_files({"under": "~"}))
+
+    def test_a_password_is_found_in_the_files_people_keep_them_in(self):
+        def zipped(*items):
+            packing = io.BytesIO()
+            with zipfile.ZipFile(packing, "w", zipfile.ZIP_DEFLATED) as packed:
+                for name, text in items:
+                    packed.writestr(name, text)
+            return packing.getvalue()
+
+        def paragraphs(*texts):
+            return "".join(f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>" for text in texts)
+
+        def table(*rows):
+            return "<w:tbl>" + "".join("<w:tr>" + "".join(f"<w:tc>{paragraphs(cell)}</w:tc>" for cell in row) + "</w:tr>" for row in rows) + "</w:tbl>"
+
+        def sheet(*texts):
+            return zipped(("xl/sharedStrings.xml", '<?xml version="1.0"?><sst>' + "".join(f"<si><t>{text}</t></si>" for text in texts) + "</sst>"))
+
+        def old_tar(name, data):
+            packing = io.BytesIO()
+            with tarfile.open(fileobj=packing, mode="w", format=tarfile.USTAR_FORMAT) as packed:
+                about = tarfile.TarInfo(name)
+                about.size = len(data)
+                packed.addfile(about, io.BytesIO(data))
+            raw = bytearray(packing.getvalue())
+            raw[257:265] = bytes(8)
+            raw[148:156] = b" " * 8
+            raw[148:156] = b"%06o\0 " % sum(raw[:512])
+            return bytes(raw)
+
+        key = "sk-" + "Ab3dEf6hIj9kLm2nOp5q" * 2
+        inner = zipped(("notes.txt", key))
+        ole = bytes.fromhex("d0cf11e0a1b11ae1") + bytes(504)
+        mail = lambda how, body: f"Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: {how}\r\n\r\n".encode() + body
+        said = "네이버 비밀번호: hunter2hunter2\n".encode()
+        holds = {
+            "column.xlsx": sheet("사이트", "아이디", "비밀번호", "naver", "hong", "abcd1234"),
+            "english.xlsx": sheet("site", "id", "Password", "naver", "hong", "abcd1234"),
+            "table.docx": zipped(("word/document.xml", table(("사이트", "아이디", "비밀번호"), ("naver", "hong", "abcd1234")))),
+            "runs.docm": zipped(("word/document.xml", "<w:p><w:r><w:t>비밀</w:t></w:r><w:r><w:t>번호: </w:t></w:r><w:r><w:t>abcd1234</w:t></w:r></w:p>")),
+            "tab.odt": zipped(("content.xml", "<text:p>비밀번호<text:tab/>abcd1234</text:p>")),
+            "locked.xlsx": ole + "EncryptedPackage".encode("utf-16-le") + bytes(100),
+            "locked.xls": ole + bytes.fromhex("0908100000060500") + bytes(12) + bytes.fromhex("2f003600") + bytes(54),
+            "locked.doc": ole + bytes.fromhex("eca5c100000009040000") + struct.pack("<H", 0x0100) + bytes(500),
+            "locked.ppt": ole + bytes.fromhex("0000f60f20000000") + struct.pack("<II", 20, 0xF3D1C4DF) + bytes(100),
+            "locked.hwp": ole + b"HWP Document File".ljust(32, b"\0") + bytes.fromhex("0000000503000000") + bytes(216),
+            "locked.ods": zipped(("mimetype", "application/vnd.oasis.opendocument.spreadsheet"), ("META-INF/manifest.xml", "<manifest:file-entry><manifest:encryption-data/></manifest:file-entry>"), ("content.xml", "x")),
+            **{f"x.{kind}": magic + bytes(64) for kind, magic in (("alz", b"ALZ\x01"), ("egg", b"EGGA"), ("cab", b"MSCF"), ("lz4", b"\x04\x22\x4d\x18"), ("lzma", b"\x5d\0\0\x80\0"), ("lz", b"LZIP"), ("lzo", b"\x89LZO\0"), ("Z", b"\x1f\x9d"))},
+            "zip.jpg": inner, "zip.mp4": inner, "png-then-zip.png": b"\x89PNG\r\n\x1a\n" + bytes(64) + inner,
+            "late.mp4": b"x" * (2 << 20) + b"\n" + key.encode(),
+            "cut-off.zip": zipped(("notes.txt", key), ("more.bin", os.urandom(5000)))[:3000],
+            "old.tar": old_tar("in.gz", gzip.compress(key.encode())),
+            "base64.eml": mail("base64", base64.encodebytes(said)),
+            "quoted.eml": mail("quoted-printable", binascii.b2a_qp(said)),
+            "attached.eml": mail("base64", base64.encodebytes(inner)),
+            "be.txt": "사이트,아이디,비밀번호\nnaver,hong,abcd1234\n".encode("utf-16-be"),
+            "nfd.txt": unicodedata.normalize("NFD", "비밀번호: abcd1234").encode(),
+            "wide-colon.txt": "비밀번호：abcd1234".encode(),
+            "old-korean.zip": zipped(("AAAAAAAA.txt", "hong / qwerasdf")).replace(b"AAAAAAAA", "비밀번호".encode("cp949")),
+            "nfd-name.zip": zipped((unicodedata.normalize("NFD", "비밀번호.txt"), "hong / qwerasdf")),
+            **{f"token-{n}.txt": f"use {token} here".encode() for n, token in enumerate(("github_pat_" + "a1B2" * 9, "glpat-" + "a1B2c3D4" * 3, "hf_" + "aB1c" * 9, "npm_" + "a1B2" * 9, "sk_" + "live_" + "a1B2" * 8, "GOCSPX-" + "a1B2c3D4" * 3, "xapp-1-A0-" + "1a2b" * 10))},
+        }
+        if shutil.which("bwrap") and Path("/usr/bin/pdftotext").exists():
+            holds["blank-lines.pdf"] = b"\n\n" + pdf("password: abcd1234")
+            holds["column.pdf"] = pdf("id      password) Tj 0 -14 Td (hong      abcd1234")
+        self.assertEqual([name for name, data in holds.items() if not agent_secrets.has_secret(io.BytesIO(data), name)], [])
+        # What he keeps and uses stays readable: old files of Office and .hwp without a password, a mail, a picture, a document that only speaks of passwords.
+        kept = {"old.xls": ole + bytes.fromhex("0908100000060500") + bytes(12) + bytes.fromhex("e1000200b004") + bytes(100), "old.doc": ole + bytes.fromhex("eca5c100000009040000") + bytes(502),
+                "old.hwp": ole + b"HWP Document File".ljust(32, b"\0") + bytes.fromhex("0000000501000000") + bytes(216), "photo.jpg": bytes.fromhex("ffd8ffe000104a464946") + bytes(3000),
+                "mail.eml": mail("base64", base64.encodebytes("오늘 회의는 세 시\n".encode())), "talk.docx": zipped(("word/document.xml", paragraphs("비밀번호를 바꾸라고 안내했다.", "비밀번호 정책"))),
+                "talk.xlsx": sheet("이름", "금액")}
+        self.assertEqual([name for name, data in kept.items() if agent_secrets.has_secret(io.BytesIO(data), name)], [])
+
+    def test_papers_he_keeps_come_into_the_box(self):
+        """Such as a screen design with a login, a table of fields or a mail with a paper attached: they name a password and hold none."""
+        def packed(*parts):
+            packing = io.BytesIO()
+            with zipfile.ZipFile(packing, "w", zipfile.ZIP_DEFLATED) as out:
+                for name, data in parts:
+                    out.writestr(name, data)
+            return packing.getvalue()
+
+        def office(*parts):
+            return packed(("[Content_Types].xml", "<Types/>"), ("_rels/.rels", "<Relationships/>"), *parts)
+
+        def paragraphs(*texts):
+            return office(("word/document.xml", "".join(f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>" for text in texts)))
+
+        def table(*rows):
+            return office(("word/document.xml", "<w:tbl>" + "".join("<w:tr>" + "".join(f"<w:tc><w:p><w:r><w:t>{cell}</w:t></w:r></w:p></w:tc>" for cell in row) + "</w:tr>" for row in rows) + "</w:tbl>"))
+
+        def sheet(*rows):
+            said = list(dict.fromkeys(cell for row in rows for cell in row))
+            return office(("xl/sharedStrings.xml", "<sst>" + "".join(f"<si><t>{cell}</t></si>" for cell in said) + "</sst>"),
+                          ("xl/worksheets/sheet1.xml", "<sheetData>" + "".join("<row>" + "".join(f'<c t="s"><v>{said.index(cell)}</v></c>' for cell in row) + "</row>" for row in rows) + "</sheetData>"))
+
+        def slides(*texts):
+            return office(("ppt/slides/slide1.xml", "".join(f"<a:p><a:r><a:t>{text}</a:t></a:r></a:p>" for text in texts)))
+
+        def mail(name, data):
+            letter = f'MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nsee attached\r\n--b\r\nContent-Type: application/octet-stream; name="{name}"\r\nContent-Transfer-Encoding: base64\r\n\r\n'
+            return letter.encode() + base64.encodebytes(data) + b"--b--\r\n"
+
+        printed = {b"%PDF-1.4\nradar": b"Mode      PRI      PW      RF\nSearch    1000     12.5    9.3\n", b"%PDF-1.4\napi": b"Field       Type\npassword    string    required\nname    string    optional\n"}
+
+        def pdftotext(source):  # which needs a box of its own
+            source.seek(0)
+            if (said := printed.get(source.read())) is None:
+                raise agent_secrets.Closed
+            return io.BytesIO(said)
+
+        hwpx = packed(("mimetype", "application/hwp+zip"), ("META-INF/manifest.xml", "<odf:manifest/>"), ("Contents/section0.xml", "<hp:p><hp:run><hp:t>공문</hp:t></hp:run></hp:p>"))
+        kept = {
+            "screens.pptx": slides("로그인 화면", "아이디", "비밀번호", "로그인"), "training.pptx": slides("목차", "암호", "방화벽"), "chapter.docx": paragraphs("제3장", "암호", "암호는 정보를 숨기는 기술이다."),
+            "needs.docx": table(("항목", "설명"), ("아이디", "사용자 계정"), ("비밀번호", "8자 이상, 영문과 숫자")), "form.docx": table(("성명", ""), ("비밀번호", ""), ("연락처", "")), "api.docx": table(("Field", "Type"), ("password", "string")),
+            "radar.xlsx": sheet(("Mode", "PRI", "PW", "RF"), ("Search", "1000", "12.5", "9.3")), "fields.xlsx": sheet(("컬럼", "타입", "설명"), ("password", "varchar", "비밀번호"), ("user_id", "varchar", "아이디")),
+            "radar.pdf": b"%PDF-1.4\nradar", "api.pdf": b"%PDF-1.4\napi", "writer.py": b"HEAD = b'%PDF-1.4'\nprint(HEAD)\n",
+            "paper.eml": mail("a.docx", paragraphs("주간 보고")), "table.eml": mail("a.xlsx", sheet(("이름", "금액"), ("홍길동", "120000"))), "talk.eml": mail("a.pptx", slides("계획")), "letter.eml": mail("a.hwpx", hwpx),
+        }
+        holds = {
+            "attached.eml": mail("a.xlsx", sheet(("사이트", "비밀번호"), ("naver", "abcd1234"))), "login.xlsx": sheet(("사이트", "로그인 비밀번호"), ("naver", "abcd1234")),
+            "brackets.xlsx": sheet(("사이트", "ID", "비밀번호(PW)"), ("naver", "hong", "abcd1234")), "shifted.pdf": b"\x00\x01junk%PDF-1.4\nlocked", "locked.pdf": b"%PDF-1.4\nlocked",
+            "shifted-locked.pdf": b"\n%PDF-1.4\n<</Encrypt 5 0 R>>\n",
+        }
+        with mock.patch.object(agent_secrets, "_pdf_text", pdftotext):
+            self.assertEqual([name for name, data in kept.items() if agent_secrets.has_secret(io.BytesIO(data), name)], [])
+            self.assertEqual([name for name, data in holds.items() if not agent_secrets.has_secret(io.BytesIO(data), name)], [])
+
+    def test_a_damaged_file_stays_out_and_does_not_keep_the_others_out(self):
+        packing = io.BytesIO()
+        with zipfile.ZipFile(packing, "w") as out:
+            out.writestr("notes.txt", "x")
+            out.writestr("m.bin", os.urandom(4000))
+        damaged = base64.encodebytes(packing.getvalue()[2:])
+        (self.home / "Documents/mails").mkdir()
+        (self.home / "Documents/mails/broken.eml").write_bytes(b"Content-Type: application/zip\r\nContent-Transfer-Encoding: base64\r\n\r\n" + damaged)
+        (self.home / "Documents/mails/fine.txt").write_text("회의는 세 시")
+        said = agent_reach.bring({"paths": ["~/Documents/mails"]}, self.memory / "in")
+        self.assertEqual([path.name for path in (self.memory / "in").rglob("*") if path.is_file()], ["fine.txt"], said)
+
+    def test_no_writing_holds_up_the_look_for_secrets(self):
+        """The job holds everything else it asks for while a file is looked through, until its hours are over."""
+        many = 1 << 20
+        def docx(text):
+            packing = io.BytesIO()
+            with zipfile.ZipFile(packing, "w", zipfile.ZIP_DEFLATED) as out:
+                out.writestr("word/document.xml", text)
+            return packing.getvalue()
+
+        nasty = {
+            "blanks.docx": docx("password" + " " * many + "x"), "signs.docx": docx("<" * many), "breaks.docx": docx("<w:br " * (many // 6)),
+            "tokens.txt": b"-eyJ" * (many // 4), "weak.txt": b"pwd=aaaa_" * (many // 9), "columns.txt": b",password" * (many // 9) + b"\n" + b"," * (many // 2),
+            "head.txt": b"password,\n" + b"," * many, "cells.txt": b"pw;" + b";" * many + b"\n" + b";" * many, "rows.txt": b"x  password" * (many // 11) + b"\n" + b"y" * many,
+        }
+
+        class Late(BaseException):  # not caught with what a damaged file raises
+            pass
+
+        def late(*_):
+            raise Late
+
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, late))
+        self.addCleanup(signal.alarm, 0)
+        for name, data in nasty.items():
+            signal.alarm(20)  # each takes under a second; one that runs away takes hours
+            try:
+                agent_secrets.has_secret(io.BytesIO(data), name)
+            except Late:
+                self.fail(f"{name} is still looked through after 20 s")
+            signal.alarm(0)
+
+    def test_what_a_pdf_says_is_read_for_columns_and_wherever_it_begins(self):
+        """``pdftotext`` keeps columns apart by spaces alone. The program needs a box, so its answer is given here."""
+        for before, said, secret in ((b"", b"site      id      password\nnaver     hong    abcd1234\n", True), (b"\n\n", b"password: abcd1234\n", True),
+                                     (b"", b"Set your password      before the meeting.\nThank you.\n", False)):
+            with mock.patch.object(agent_secrets, "_pdf_text", lambda source, said=said: io.BytesIO(said)):
+                self.assertEqual(agent_secrets.has_secret(io.BytesIO(before + b"%PDF-1.4\n"), "a.pdf"), secret, said)
+
+    def test_the_name_of_a_secret_is_known_however_it_is_written(self):
+        into = self.memory / "in"
+        for name in (unicodedata.normalize("NFD", "비밀번호.txt"), "ｐａｓｓｗｏｒｄ.txt", "비번 모음.txt", "패스워드.txt"):
+            (self.home / "Documents" / name).write_text("x")
+            with self.assertRaises(Refused, msg=ascii(name)):
+                agent_reach.bring({"paths": [f"~/Documents/{name}"]}, into)
+        self.assertEqual([row.split("  ")[0] for row in agent_reach.find_files({"under": "~/Documents", "name": "*.txt"}).splitlines()], ["~/Documents/keep.txt"])
 
     def test_a_folder_that_could_not_be_measured_is_named_and_not_left_out(self):
         for name, size in (("large", 5 << 20), ("small", 2 << 20), (".hidden", 3 << 20)):
@@ -665,6 +1087,140 @@ class ReachTest(BoxCase):
             text = agent_reach.git_log({"folder": "~/code"})
         self.assertIn("## ~/code/good", text)
         self.assertIn("보지 못한 저장소 1개: ~/code/stuck", text)
+
+    def test_nothing_of_the_mac_stands_under_a_name_before_it_is_looked_through(self):
+        """A broker that is killed while it comes must leave nothing behind that nobody has looked at."""
+        text, into = b"password = hunter2hunter2", self.memory / "work/in"
+        into.mkdir(parents=True)
+        standing = []
+
+        def fetch(argv, stdout, **_):
+            stdout.write(text)
+            stdout.flush()
+            standing.extend(path for path in self.memory.rglob("*") if path.is_file() and path.read_bytes() == text)
+            return subprocess.CompletedProcess(argv, 0)
+
+        with mock.patch.object(agent_reach.subprocess, "run", fetch), self.assertRaises(Refused):
+            agent_reach.mac_bring({"path": "~/memo.txt"}, into)
+        self.assertEqual((standing, [path for path in self.memory.rglob("*") if path.is_file()]), ([], []))
+        with mock.patch.object(agent_reach.subprocess, "run", lambda argv, stdout, **_: stdout.write(b"notes") and subprocess.CompletedProcess(argv, 0)):
+            self.assertIn("/in/mac/memo.txt (5 bytes)", agent_reach.mac_bring({"path": "~/memo.txt"}, into))
+        self.assertEqual((into / "mac/memo.txt").read_bytes(), b"notes")
+
+    def repository(self, name: str, message: str = "") -> Path:
+        """A real repository below his home; with ``message``, one commit."""
+        at = self.home / name
+        at.mkdir(parents=True, exist_ok=True)
+        self.git(at, "init", "-q")
+        if message:
+            self.git(at, "commit", "-q", "--allow-empty", "-m", message)
+        return at
+
+    def git(self, at: Path, *args: str) -> str:
+        env = {"HOME": str(self.home), "PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@b", "GIT_COMMITTER_NAME": "a", "GIT_COMMITTER_EMAIL": "a@b"}
+        return subprocess.run(["git", "-C", str(at), *args], check=True, capture_output=True, text=True, env=env).stdout
+
+    def test_a_look_at_commits_runs_nothing_that_a_repository_names(self):
+        """A repository that came as an archive brings its own settings, and they can name programs."""
+        ran = self.home / "ran"
+        say = f"touch {ran};"
+        for name, url in (("over-the-net", "ssh://nowhere.invalid/x"), ("by-a-path", str(self.home / "Documents"))):
+            repo = self.repository(f"Downloads/{name}", "first")
+            (repo / ".git/refs/heads/gone").write_text("1" * 40 + "\n")  # git wants to fetch what is not there
+            for key, value in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"), ("remote.origin.url", url), ("remote.origin.promisor", "true"), ("remote.origin.uploadpack", say),
+                               ("protocol.ssh.allow", "always"), ("protocol.file.allow", "always"), ("core.sshCommand", say), ("core.fsmonitor", say), ("core.pager", say), ("pager.log", say), ("core.askPass", say),
+                               ("credential.helper", "!" + say), ("diff.external", say), ("log.showSignature", "true"), ("gpg.program", say), ("include.path", "more")):
+                self.git(repo, "config", key, value)
+            (repo / ".git/more").write_text(f"[core]\n\thooksPath = {repo}\n")
+        self.repository("Downloads/good", "his work")
+        text = agent_reach.git_log({"folder": "~/Downloads"})
+        self.assertFalse(ran.exists(), text)
+        self.assertIn("his work", text)
+
+    def test_commits_are_read_only_out_of_what_a_look_may_go_into(self):
+        """``.git`` can be a link, or a file that names another place, and what lies in it can be linked to one."""
+        store = self.repository(".password-store", "Add password for bank/kim")
+        head = self.git(store, "rev-parse", "HEAD").strip()
+        (self.home / "Documents/linked").mkdir()
+        (self.home / "Documents/linked/.git").symlink_to(store / ".git")
+        (self.home / "Documents/pointed").mkdir()
+        (self.home / "Documents/pointed/.git").write_text(f"gitdir: {store}/.git\n")
+        for name in ("objects", "alternates"):
+            repo = self.repository(f"Documents/{name}")
+            (repo / ".git/refs/heads/main").write_text(head + "\n")
+            (repo / ".git/HEAD").write_text("ref: refs/heads/main\n")
+        shutil.rmtree(self.home / "Documents/objects/.git/objects")
+        (self.home / "Documents/objects/.git/objects").symlink_to(store / ".git/objects")
+        (self.home / "Documents/alternates/.git/objects/info/alternates").write_text(f"{store}/.git/objects\n")
+        for name in ("by-parts", "in-turn"):
+            repo = self.repository(f"Documents/{name}")
+            (repo / ".git/refs/heads/main").write_text(head + "\n")
+            (repo / ".git/HEAD").write_text("ref: refs/heads/main\n")
+        for part in (store / ".git/objects").iterdir():
+            if len(part.name) == 2:
+                (self.home / "Documents/by-parts/.git/objects" / part.name).symlink_to(part)
+        between = self.home / "Documents/between/objects"
+        (between / "info").mkdir(parents=True)
+        (between / "info/alternates").write_text(f"{store}/.git/objects\n")
+        (self.home / "Documents/in-turn/.git/objects/info/alternates").write_text(f"{between}\n")
+        for name in ("raw", "dots", "bare-pack"):
+            repo = self.repository(f"Documents/{name}")
+            (repo / ".git/refs/heads/main").write_text(head + "\n")
+            (repo / ".git/HEAD").write_text("ref: refs/heads/main\n")
+        # a row is bytes, up to a newline
+        link = os.fsencode(self.home / "Documents/raw") + b"/a\rb\xff"
+        os.symlink(os.fsencode(store / ".git/objects"), link)
+        (self.home / "Documents/raw/.git/objects/info/alternates").write_bytes(link + b"\n")
+        # ".." goes up from where a link leads, not from where it is written
+        kept, over_there = self.home / "Documents/dots/.git/objects", self.home / "Documents/over-there"
+        (over_there / "deep").mkdir(parents=True)
+        (over_there / "b").symlink_to(store / ".git/objects")
+        (kept / "a").symlink_to(over_there / "deep")
+        (kept / "b").mkdir()
+        (kept / "info/alternates").write_text("a/../b\n")
+        # the files of a pack may each be a link
+        packed = self.repository(".packed", "Add password for bank/lee")
+        self.git(packed, "gc", "-q")
+        (self.home / "Documents/bare-pack/.git/refs/heads/main").write_text(self.git(packed, "rev-parse", "HEAD"))
+        for part in (packed / ".git/objects/pack").iterdir():
+            (self.home / "Documents/bare-pack/.git/objects/pack" / part.name).symlink_to(part)
+        loose = self.repository("Documents/loose")
+        (loose / ".git/refs/heads/main").write_text(head + "\n")
+        (loose / ".git/HEAD").write_text("ref: refs/heads/main\n")
+        for one in (store / ".git/objects").glob("??/*"):
+            (loose / ".git/objects" / one.parent.name).mkdir(exist_ok=True)
+            (loose / ".git/objects" / one.parent.name / one.name).symlink_to(one)
+        mine = self.repository("code/mine", "my work")
+        self.git(mine, "worktree", "add", "-q", str(self.home / "code/tree"), "-b", "other")
+        for folder in ("linked", "pointed", "objects", "alternates", "by-parts", "in-turn", "raw", "dots", "bare-pack", "loose", ""):
+            self.assertNotIn("bank", agent_reach.git_log({"folder": f"~/Documents/{folder}"}), folder)
+        for folder in ("~/code/tree", "~/code"):
+            self.assertIn("my work", agent_reach.git_log({"folder": folder}))
+        # folders that name one another many times over are each walked once
+        chain = [self.home / f"code/chain/{i}" for i in range(6)]
+        for here, next_one in zip(chain, chain[1:]):
+            (here / "info").mkdir(parents=True)
+            (here / "info/alternates").write_text(f"{next_one}\n" * 8)
+        (mine / ".git/objects/info/alternates").write_text(f"{chain[0]}\n.\n")
+        with mock.patch.object(agent_reach, "_open", mock.Mock(wraps=agent_reach._open)) as looked:
+            self.assertIn("my work", agent_reach.git_log({"folder": "~/code/mine"}))
+        self.assertLess(looked.call_count, 1000)
+
+    def test_commits_are_looked_at_only_where_a_look_may_go(self):
+        for name in ("code/good", "code/.password-store", "code/api_token", "elsewhere/inner"):
+            (self.home / name / ".git").mkdir(parents=True)
+        (self.home / "code/way").symlink_to(self.home / "elsewhere")
+        asked = []
+        def git(argv, *_, **__):
+            if "log" not in argv:
+                return ".git\n.git\n"  # where the repository keeps itself
+            asked.append(argv[argv.index("-C") + 1])
+            return ""
+
+        with mock.patch.object(agent_reach, "run", git):
+            said = agent_reach.git_log({"folder": "~/code"})
+        self.assertEqual(asked, [str(self.home / "code/good")])
+        self.assertNotRegex(said, "password|token|inner", "nor are they named")
 
     def test_a_secret_is_found_wherever_and_however_it_stands(self):
         secrets = {"bot": b"BOT=8123456789:AAH" + b"x" * 32, "refresh": b'{"refresh_token": "1//0gabcdefghijkl"}', "env": b"GITHUB_TOKEN=abcdef0123456789", "korean": "네이버 비밀번호: hunter2hunter2".encode(),
@@ -832,7 +1388,156 @@ class ActsTest(BoxCase):
                 self.do(act)
         act = self.place("~/Documents/keep.txt")
         self.do(act)
-        self.assertEqual((keep.read_text(), [path.read_text() for path in (self.home.parent / "before").iterdir()]), ("new", ["keep+++"]), "and what is replaced is kept")
+        self.assertEqual((keep.read_text(), self.kept()), ("new", ["keep+++"]), "and what is replaced is kept")
+
+    def kept(self):
+        return sorted(path.read_text() for path in (self.home.parent / "before").rglob("*") if path.is_file())
+
+    def test_every_file_of_his_that_is_replaced_is_kept(self):
+        """Twice in one job, two names that look alike when put into one, and a path longer than one name may be."""
+        deep = "Documents/" + "/".join(["보고서와 회의록을 모아 둔 폴더"] * 6) + "/표.txt"
+        his = {"Documents/s.txt": "HIS S", "Documents/a/b.txt": "HIS A/B", "Documents/a%b.txt": "HIS A%B", deep: "HIS DEEP"}
+        for name, text in his.items():
+            (self.home / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.home / name).write_text(text)
+        self.do(self.freeze("place", files=[{"from": "/work/a", "to": f"~/{name}"} for name in his]))
+        self.made.write_text("second")
+        self.do(self.place("~/Documents/s.txt"))
+        self.assertEqual(self.kept(), sorted([*his.values(), "new"]))
+        self.assertEqual((self.home / deep).read_text(), "new")
+
+    def test_no_half_file_stays_when_a_place_breaks_off(self):
+        act = self.place("~/Documents/keep.txt")
+        with mock.patch.object(shutil, "copy2", side_effect=OSError(28, "no room")), self.assertRaises(OSError):
+            self.do(act)
+        self.assertEqual([path.name for path in (self.home / "Documents").iterdir()], ["keep.txt"])
+
+    def test_two_acts_on_one_file_are_done_one_after_the_other(self):
+        acts = []
+        for text in ("first", "second"):
+            self.made.write_text(text)
+            acts.append((self.place("~/Documents/keep.txt"), self.frozen))
+        copy = shutil.copyfile
+
+        def slow(*args, **kwargs):
+            copy(*args, **kwargs)
+            time.sleep(0.3)
+
+        def done(one):
+            try:
+                agent_acts.do(*one, self.home.parent / "before")
+                return "done"
+            except agent_acts.Changed:
+                return "changed"
+
+        with mock.patch.object(shutil, "copyfile", slow), ThreadPoolExecutor(2) as together:
+            self.assertEqual(sorted(together.map(done, acts)), ["changed", "done"])
+        self.assertEqual(self.kept(), ["keep"])
+
+    def test_words_are_not_sent_to_a_shell_and_not_to_what_became_one(self):
+        runs, sent = {}, []
+        with mock.patch.object(agent_reach, "rex", a_rex(runs, sent)):
+            def front(**about):
+                runs.clear()
+                runs.update(about)
+
+            for about in ({"name": "zsh", "argv0": "-zsh"}, {"name": "bash"}, {"name": "ssh"}, {"name": "tmux: client", "argv0": "tmux"}, {"name": "python3"}, {"name": "make"}, {"name": "vim"},
+                          {"name": "bash", "script": "/home/boss/build.sh"}, {}):
+                front(**about)
+                with self.assertRaises(Refused, msg=about):
+                    self.freeze("tab_say", block="b", text="테스트 돌려 줘")
+                self.freeze("tab_close", block="b")  # closing one is no harm
+            for about in ({"name": "omp"}, {"name": "2.1.358", "argv0": "claude"}, {"name": "node", "script": "/usr/lib/node_modules/codex/bin/codex"}):
+                front(**about)
+                say, close = self.freeze("tab_say", block="b", text="테스트 돌려 줘"), self.freeze("tab_close", block="b")
+                self.assertEqual(self.do(say), "전했다", about)
+                for other in ({"name": "zsh", "argv0": "-zsh"}, {"name": "vim"}):
+                    front(**other)
+                    for act in (say, close):
+                        with self.assertRaisesRegex(agent_acts.Changed, "탭이 달라졌다", msg=(about, other)):
+                            self.do(act)
+            self.assertEqual([argv[0] for argv in sent], ["send", "send", "send"])
+            front(name="omp")
+            waiting = self.freeze("tab_say", block="b", text="테스트 돌려 줘")
+            del waiting["tab"]["program"]  # as an act was frozen that waits while Velody is brought up to date
+            with self.assertRaisesRegex(agent_acts.Changed, "새 버전"):
+                self.do(waiting)
+
+    def mail_line(self, how):
+        """A server for one mail that stands where Gmail's does: ``how`` it ends."""
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+
+        def serve():
+            line, _ = server.accept()
+            with line, line.makefile("rb") as reading:
+                line.sendall(b"220 here\r\n")
+                for row in reading:
+                    word = row[:4].upper()
+                    if word == b"DATA":
+                        line.sendall(b"354 go\r\n")
+                        while reading.readline() != b".\r\n":
+                            pass
+                        if how == "cut":
+                            return
+                        line.sendall(b"250 sent\r\n")
+                    elif word == b"QUIT":
+                        line.sendall(b"500 no\r\n" if how == "no goodbye" else b"221 bye\r\n")
+                        return
+                    else:
+                        line.sendall(b"550 not them\r\n" if b"x@y.kr" in row else b"250 ok\r\n")
+
+        threading.Thread(target=serve, daemon=True).start()
+        for name, value in (("connect", lambda line, *_, **__: SMTP_CONNECT(line, "127.0.0.1", server.getsockname()[1])), ("starttls", lambda *_, **__: None), ("login", lambda *_, **__: None)):
+            patch = mock.patch.object(smtplib.SMTP, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        patch = mock.patch.object(agent_acts, "_login_env", lambda *names: dict.fromkeys(names, "me@example.com"))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def mail_with_a_file(self, *to):
+        return self.freeze("mail", to=list(to), subject="회의록", body="보내요.", files=["/work/a"])
+
+    def test_a_mail_whose_answer_is_lost_may_have_gone(self):
+        self.mail_line("cut")
+        with self.assertRaisesRegex(agent_acts.Unsure, "다시 하지"):
+            self.do(self.mail_with_a_file("a@b.kr"))
+
+    def test_a_mail_is_sent_whatever_the_goodbye_says_and_partly_when_an_address_is_refused(self):
+        self.mail_line("no goodbye")
+        self.assertEqual(self.do(self.mail_with_a_file("a@b.kr")), "보냈다")
+        self.mail_line("well")
+        said = self.do(self.mail_with_a_file("a@b.kr", "x@y.kr"))
+        self.assertEqual((getattr(said, "note", ""), "x@y.kr" in said), ("partly", True))
+
+    def test_what_went_out_and_got_no_answer_is_not_told_as_failed(self):
+        telegram = self.home / ".config/codex/telegram"
+        telegram.mkdir(parents=True)
+        (telegram / "token.env").write_text("TELEGRAM_BOT_TOKEN='1:made-up'")
+        (telegram / "profiles.toml").write_text('default_profile = "me"\n[profiles.me]\nchat_id = 1\n')
+        with mock.patch.object(agent_acts.urllib.request, "urlopen", side_effect=TimeoutError), self.assertRaisesRegex(agent_acts.Unsure, "다시 하지"):
+            self.do(self.freeze("telegram", text="안녕"))
+        act = self.freeze("mac_place", **{"from": "/work/a", "to": "~/Desktop/a.txt"})
+        (self.home / "Mac/Desktop").mkdir(parents=True)
+
+        def broke(command, timeout, stdin):  # the command has begun on the Mac, and the line breaks
+            done = subprocess.run(["sh", "-c", command.replace("~/", f"{self.home}/Mac/")], stdin=stdin, capture_output=True)
+            return subprocess.CompletedProcess([], 255, done.stdout, b"")
+
+        for lost in (mock.patch.object(agent_reach, "mac", broke), mock.patch.object(agent_reach, "mac", side_effect=subprocess.TimeoutExpired("ssh", 900))):
+            with lost, self.assertRaisesRegex(agent_acts.Unsure, "다시 하지"):
+                self.do(act)
+        asleep = mock.patch.object(agent_reach, "mac", return_value=subprocess.CompletedProcess([], 255, b"", b"ssh: connect to host: timed out"))
+        with asleep, self.assertRaisesRegex(agent_acts.Changed, "닿지 않거나"):
+            self.do(act)
+
+    def test_the_folder_around_her_own_code_is_not_thrown_away(self):
+        (self.home / "code/velody/backend").mkdir(parents=True)
+        with mock.patch.object(agent_acts, "HERSELF", self.home / "code/velody"):
+            for kind, given in (("delete", {"paths": ["~/code"]}), ("move", {"moves": [{"from": "~/code", "to": "~/Documents/code"}]})):
+                with self.assertRaisesRegex(Refused, "자기 코드", msg=kind):
+                    self.freeze(kind, **given)
 
     def test_the_question_says_what_is_there_and_not_what_the_job_says(self):
         folder = self.home / "Documents/옛것"

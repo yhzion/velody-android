@@ -43,8 +43,16 @@ struct Asking {
     shown: Vec<String>,
     /// What each of it held when it was last looked at.
     known: HashMap<String, Held>,
-    asked: bool,
-    forbidden: bool,
+    permission: Permission,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Permission {
+    #[default]
+    Unasked,
+    Granted,
+    Denied,
+    Unlisted,
 }
 
 /// What a thing he has read held.
@@ -333,7 +341,7 @@ impl Broker {
     fn list_left_over(&self) -> io::Result<()> {
         let mut asking = self.asking.try_lock().map_err(|why| io::Error::other(why.to_string()))?;
         if self.has_read(&mut asking, String::new(), Held::Names).and_then(|()| self.left_behind(&mut asking)).is_err() {
-            asking.forbidden = true;
+            asking.permission = Permission::Unlisted;
         }
         Ok(())
     }
@@ -416,7 +424,7 @@ impl Broker {
     fn has_read(&self, asking: &mut Asking, seen: String, holds: Held) -> Result<(), Fail> {
         let listed = self.list(asking, seen, holds);
         if listed.is_err() {
-            asking.forbidden = true;
+            asking.permission = Permission::Unlisted;
         }
         listed
     }
@@ -506,21 +514,26 @@ impl Broker {
     #[expect(clippy::significant_drop_tightening, reason = "nothing is read into the box while he is asked")]
     async fn may_search(&self, name: &str, given: &Map<String, Value>) -> Result<(), Fail> {
         let mut asking = self.asking.lock().await;
+        if asking.permission == Permission::Unlisted {
+            return Err(refused("이 일이 보스의 무엇을 읽었는지 다 적지 못해서, 인터넷을 써도 되는지 물을 수 없다. 찾지 않고 끝낸다"));
+        }
         let read = self.read()?;
         let new: Vec<String> = read.iter().filter(|one| !asking.shown.contains(one)).cloned().collect();
-        if !asking.forbidden && !new.is_empty() {
+        if asking.permission != Permission::Denied && !new.is_empty() {
             self.web.little()?;
             self.web.check(name, given)?;
             let (searches, pages) = self.web.left();
             let text = given.get(if name == "search_web" { "query" } else { "url" }).unwrap_or(&Value::Null);
-            let about = json!({"what": name, "text": text, "searches": searches, "pages": pages, "more": asking.asked});
+            let more = asking.permission == Permission::Granted;
+            let about = json!({"what": name, "text": text, "searches": searches, "pages": pages, "more": more});
             let mut listed = new;
             listed.extend(read.iter().filter(|one| asking.shown.contains(one)).cloned());
             let number = self.propose("web", &about, Some(listed)).await?;
             let agreed = Self::agreed(&self.answered(number).await?)?;
-            (asking.asked, asking.forbidden, asking.shown) = (true, !agreed, read);
+            asking.permission = if agreed { Permission::Granted } else { Permission::Denied };
+            asking.shown = read;
         }
-        if asking.forbidden {
+        if asking.permission == Permission::Denied {
             return Err(refused("보스의 파일을 읽은 일이라 인터넷을 써도 되는지 물었는데 보스가 허락하지 않았다. 찾지 않고 끝낸다"));
         }
         Ok(())

@@ -21,8 +21,8 @@ pub enum Error {
     /// The connector of his Claude account, or the published address: words for the mind, holding nothing of what has come and no
     /// address.
     Unread(String),
-    /// What `Connector::ask` gives for a tool that changes something, when it is known to have changed nothing: refused before
-    /// anything was asked, or the connector is gone, signed out or spent. Every other `Unread` of such a tool leaves it open.
+    /// What `Connector::ask` gives for a tool that changes something, when it is known that nothing was asked of it. Every other
+    /// `Unread` of such a tool leaves it open: his quota or sign-in can end after it has been asked, too.
     Undone(String),
     /// What the agent wrote cannot be put into a calendar; the words are for it.
     Refused(String),

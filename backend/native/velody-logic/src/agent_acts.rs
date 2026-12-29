@@ -158,7 +158,7 @@ impl Paths<'_> {
         if name.starts_with('.') || secret_name(&name)? {
             return Err(refuse("숨은 파일이나 비밀은 다룰 수 없다"));
         }
-        if place.starts_with(self.code) {
+        if place.starts_with(self.code) || self.code.starts_with(&place) {
             return Err(refuse(
                 "벨로디가 지금 돌고 있는 자기 코드라 여기서 바꿀 수 없다. 만든 것은 ~/Documents/벨로디/에 놓고, 벨로디 앱을 고치는 일로 따로 부탁해 달라고 보스에게 말한다",
             ));
@@ -264,9 +264,20 @@ pub fn account(said: &str, key: &str) -> Result<Account, Error> {
 pub struct Tab {
     block: String,
     session_id: String,
+    /// What runs there; a frozen act of before does not say.
+    #[serde(default)]
+    program: String,
     session: String,
     tab: String,
     title: String,
+}
+impl Tab {
+    /// Whether what is typed at what runs there is taken as words. In any other program it may run as a command: at once in a shell or over
+    /// ssh, and in a program that does not read what is typed when the shell behind it does.
+    pub fn takes_words(&self) -> bool {
+        const AGENTS: [&str; 7] = ["omp", "claude", "codex", "opencode", "gemini", "agy", "pi"];
+        AGENTS.contains(&self.program.as_str())
+    }
 }
 pub fn tab(block: &str, tabs: std::io::Result<Vec<Tab>>) -> Result<Tab, Error> {
     let mut t =
@@ -537,6 +548,7 @@ struct PhoneStep {
     action: String,
     x: Option<i64>,
     y: Option<i64>,
+    text: Option<String>,
 }
 #[derive(Deserialize)]
 struct Touches {
@@ -844,6 +856,9 @@ impl Paths<'_> {
                 };
                 let prefix = format!("{name}에서 {asked}");
                 let mut shown = prefix.clone();
+                if step.action == "text" {
+                    shown.push_str(&format!("\n넣을 글: {}", step.text.as_deref().ok_or(Error::Key)?));
+                }
                 if !touches.app.is_empty() {
                     shown.push_str(&format!("\n앱: {}", touches.app));
                 }

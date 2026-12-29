@@ -170,7 +170,10 @@ impl Reach {
                 for (slot, method) in about.iter_mut().zip(["title", "process"]) {
                     let answer = self.rex(&["block", "call", "-s", id, "-b", block, method, "{}"]).await.and_then(|said| loaded(&said));
                     match answer {
-                        Ok(said) => slot.1 = agent_reach::word(&said),
+                        Ok(said) if method == "process" => slot.1 = agent_reach::program(&said),
+                        Ok(said) => {
+                            slot.1 = said.get("title").filter(|title| value::truthy(title)).map_or_else(String::new, value::str);
+                        }
                         Err(Error::Refused(_) | Error::Failed("JSONDecodeError")) => {}
                         Err(other) => return Err(other),
                     }

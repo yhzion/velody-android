@@ -735,33 +735,37 @@ pub(super) fn do_place(places: &Places, act: &Value, folder: &Path, before: &Pat
         frozen(file, folder)?;
     }
     let id = text_field(act, "id")?;
-    let mark: String = id.chars().take(8).collect();
     let mut placed = Vec::new();
     for file in files {
         let target = PathBuf::from(text_field(file, "to")?);
         let parent = target.parent().ok_or_else(type_error)?;
         fs::create_dir_all(parent)?;
-        let name: String = target.file_name().map_or_else(String::new, readable).chars().take(80).collect();
-        let fresh = parent.join(format!(".{name}.{mark}"));
-        fs::copy(folder.join(text_field(file, "file")?), &fresh)?;
-        if value::truthy(field(file, "over")?) {
-            let below = target.strip_prefix(&places.home).map_err(|_outside| Error::Failed("ValueError"))?;
-            let kept = before.join(OsString::from_vec(
-                below.as_os_str().as_bytes().iter().map(|byte| if *byte == b'/' { b'%' } else { *byte }).collect(),
-            ));
-            fs::DirBuilder::new().recursive(true).mode(0o700).create(before)?;
-            copy_kept(&target, &kept)?;
-            fs::set_permissions(&fresh, fs::metadata(&target)?.permissions())?;
-            sys::rename_file(&fresh, &target)?;
-        } else {
-            let renamed = rename_new(&fresh, &target);
-            if let Err(why) = fs::remove_file(&fresh)
-                && why.kind() != io::ErrorKind::NotFound
-            {
-                return Err(why.into());
+        // not after the name of the file, which may leave no room for more
+        let fresh = parent.join(format!(".velody-{id}"));
+        let put = (|| -> Result<()> {
+            // not `fs::copy`, which would hand on that nobody may write the frozen file
+            io::copy(&mut File::open(folder.join(text_field(file, "file")?))?, &mut File::create(&fresh)?)?;
+            if value::truthy(field(file, "over")?) {
+                let below = target.strip_prefix(&places.home).map_err(|_outside| Error::Failed("ValueError"))?;
+                // by the act (its number in the job) and by its own path: an act before may have replaced the same file, and a path
+                // put into one name can be another file's, or too long
+                let kept = before.join(folder.file_name().ok_or_else(type_error)?).join(below);
+                fs::DirBuilder::new().recursive(true).mode(0o700).create(before)?;
+                fs::create_dir_all(kept.parent().ok_or_else(type_error)?)?;
+                copy_kept(&target, &kept)?;
+                fs::set_permissions(&fresh, fs::metadata(&target)?.permissions())?;
+                sys::rename_file(&fresh, &target)?;
+            } else {
+                rename_new(&fresh, &target)?;
             }
-            renamed?;
+            Ok(())
+        })();
+        if let Err(why) = fs::remove_file(&fresh)
+            && why.kind() != io::ErrorKind::NotFound
+        {
+            return Err(why.into());
         }
+        put?;
         placed.push(told(&target, places)?);
     }
     Ok(Done { text: format!("놓았다: {}", placed.join(", ")), short: None })

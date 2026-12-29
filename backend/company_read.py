@@ -180,7 +180,7 @@ def ask(tool: str, inputs: list[dict]) -> list[list[dict]]:
     of = next(of for of, prefix in PREFIX.items() if tool.startswith(prefix))
     last = state(of)
     if last["state"] in (SIGNED_OUT, GONE, SPENT, AWAY) and time.time() < last["at"] + RESTS_S[last["state"]]:
-        raise Unread(last["state"], last["until"], of=of)
+        raise Unread(last["state"], last["until"], of=of, undone=True)
     started = time.monotonic()
     try:
         found = _run(tool, inputs)
@@ -221,7 +221,7 @@ def _run(tool: str, inputs: list[dict] | None) -> list[list[dict]]:
             _denied.update(exc.args[0])
         except Unread as exc:  # it says of which connector it speaks
             raise Unread(exc.state, exc.until, of=of, undone=exc.undone) from None
-    raise Unread(AWAY, of=of)
+    raise Unread(AWAY, of=of, undone=True)  # it has ended each time before anything was asked
 
 
 class _More(Exception):
@@ -247,7 +247,7 @@ def _once(tool: str, inputs: list[dict] | None) -> list[list[dict]]:
         return _follow(lines, tool, inputs)
     except OSError as exc:
         log.warning("claude does not start: %s", type(exc).__name__)
-        raise Unread(GONE) from None
+        raise Unread(GONE, undone=run is None) from None
     finally:
         threading.Thread(target=_end, args=(run, folder)).start()  # nobody waits for that
 
@@ -292,7 +292,7 @@ def _follow(lines: queue.Queue, tool: str, inputs: list[dict] | None) -> list[li
             raise Unread(AWAY) from None
         if row is None:
             log.warning("claude ended without an answer")
-            raise Unread(SPENT, spent) if spent else Unread(AWAY)
+            raise Unread(SPENT, spent, undone=not asked) if spent else Unread(AWAY)
         try:
             event = json.loads(row)
             kind = event["type"]
@@ -302,7 +302,7 @@ def _follow(lines: queue.Queue, tool: str, inputs: list[dict] | None) -> list[li
             stands = {server.get("name"): server.get("status") for server in event.get("mcp_servers") or ()}
             if tool not in event["tools"]:
                 log.warning("no connector: %s", stands.get(next(name for name, prefix in PREFIX.items() if tool.startswith(prefix))))
-                raise Unread(GONE if stands else SIGNED_OUT)
+                raise Unread(GONE if stands else SIGNED_OUT, undone=True)
             if more := set(event["tools"]) - {tool}:
                 raise _More(more)
             if inputs is None:
@@ -313,7 +313,7 @@ def _follow(lines: queue.Queue, tool: str, inputs: list[dict] | None) -> list[li
         elif kind == "assistant":
             if event.get("error"):
                 log.warning("claude says no: %.40s", event["error"])
-                raise Unread({"authentication_failed": SIGNED_OUT, "oauth_org_not_allowed": SIGNED_OUT, "rate_limit": SPENT, "billing_error": SPENT}.get(event["error"], AWAY), spent)
+                raise Unread({"authentication_failed": SIGNED_OUT, "oauth_org_not_allowed": SIGNED_OUT, "rate_limit": SPENT, "billing_error": SPENT}.get(event["error"], AWAY), spent, undone=not asked)
             for part in event["message"]["content"]:
                 if part.get("type") == "tool_use":
                     if part.get("name") != tool or part.get("input") not in inputs:
@@ -329,7 +329,7 @@ def _follow(lines: queue.Queue, tool: str, inputs: list[dict] | None) -> list[li
                         if isinstance(said, list):
                             said = " ".join(one.get("text", "") for one in said if isinstance(one, dict))
                         if "needs to be connected in claude.ai" in str(said):  # the connector is on the account and is not connected: nobody can use it
-                            raise Unread(GONE)
+                            raise Unread(GONE, undone=len(inputs or ()) == 1)  # of several, another may have been done
                         log.warning("the tool has failed")
                         raise Unread("")
                     found[inputs.index(asked[part["tool_use_id"]])] = _parts(part.get("content"))
@@ -337,7 +337,7 @@ def _follow(lines: queue.Queue, tool: str, inputs: list[dict] | None) -> list[li
                 return [found[n] for n in range(len(inputs))]
         elif kind == "result":
             log.warning("claude is done and has not asked: %.40s", event.get("subtype"))
-            raise Unread(SPENT, spent) if spent else Unread(AWAY)
+            raise Unread(SPENT, spent, undone=not asked) if spent else Unread(AWAY, undone=not asked)
 
 
 def _parts(content) -> list[dict]:

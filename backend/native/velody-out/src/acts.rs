@@ -14,7 +14,7 @@ use crate::owned::Owned;
 use crate::phone::Phones;
 use crate::queue::uuid4_hex;
 use crate::reach::{self, Reach};
-use crate::run::StdinSpec;
+use crate::run::{OutputData, StdinSpec};
 use files::{field, list_field, text_field};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -172,6 +172,8 @@ pub struct Acts<C> {
     freezing: tokio::sync::Mutex<()>,
     /// Acts that are under way.
     begun: Owned,
+    /// One act at a time changes his files: of two on one file both would say they are done, and one text would be gone.
+    changing: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Slow work on files, away from the thread that answers.
@@ -265,6 +267,7 @@ impl<C: Connector> Acts<C> {
             allowed,
             freezing: tokio::sync::Mutex::new(()),
             begun: Owned::default(),
+            changing: Arc::default(),
         }
     }
 
@@ -340,7 +343,14 @@ impl<C: Connector> Acts<C> {
             "mail_move" => self.mail_move(given)?,
             "command" => object(rules::command(given)?)?,
             "tab_say" => {
-                let tab = object(self.tab(given.get("block")).await?)?;
+                let tab = self.tab(given.get("block")).await?;
+                if !tab.takes_words() {
+                    return Err(Error::Refused(
+                        "그 탭에는 omp 같은 에이전트가 떠 있지 않아서, 거기에 쓰는 말이 명령이 될 수 있다. 명령은 command로 제안한다"
+                            .to_owned(),
+                    ));
+                }
+                let tab = object(tab)?;
                 let body = rules::words(&rules::given_text(given.get("text")), "전할 말", 600)?.to_owned();
                 pairs([("tab", tab.into()), ("body", body.into())])
             }
@@ -519,15 +529,28 @@ impl<C: Connector> Acts<C> {
     /// Does a frozen act; `before` keeps what it replaces.
     pub async fn perform(&self, act: &Value, folder: &Path, before: &Path) -> Result<Done, Error> {
         let kind = field(act, "kind").map_err(Error::from)?.as_str().ok_or(Error::Failed("KeyError"))?;
+        // held until the work is done: it goes with the work, which goes on when nobody waits for it any more
+        let changing = match kind {
+            "place" | "move" | "delete" => Some(Arc::clone(&self.changing).lock_owned().await),
+            _ => None,
+        };
         match kind {
             "place" => {
                 let (places, act) = (Arc::clone(&self.places), act.clone());
                 let (folder, before) = (folder.to_path_buf(), before.to_path_buf());
-                aside(move || files::do_place(&places, &act, &folder, &before)).await
+                aside(move || {
+                    let _one = changing;
+                    files::do_place(&places, &act, &folder, &before)
+                })
+                .await
             }
             "move" => {
                 let (places, act) = (Arc::clone(&self.places), act.clone());
-                aside(move || files::do_move(&places, &act)).await
+                aside(move || {
+                    let _one = changing;
+                    files::do_move(&places, &act)
+                })
+                .await
             }
             "delete" => self.delete(act).await,
             "cal_add" => self.do_cal_add(act).await,
@@ -553,18 +576,14 @@ impl<C: Connector> Acts<C> {
             "phone_step" => self.phone_step(act).await,
             "tab_say" => {
                 let tab = field(act, "tab").map_err(Error::from)?;
-                let block = field(tab, "block").map_err(Error::from)?;
-                let now = object(self.tab(Some(block)).await?)?;
-                if now.get("session_id") != Some(field(tab, "session_id").map_err(Error::from)?) {
-                    return Err(Error::Changed("탭이 달라졌다".to_owned()));
-                }
+                self.same_tab(tab).await?;
                 let (session, block) = (said(tab, "session_id")?, said(tab, "block")?);
                 self.reach.rex(&["send", "-s", &session, "-b", &block, "--submit", "--", &said(act, "body")?]).await?;
                 done("전했다")
             }
             "tab_close" => {
                 let tab = field(act, "tab").map_err(Error::from)?;
-                self.tab(Some(field(tab, "block").map_err(Error::from)?)).await?;
+                self.same_tab(tab).await?;
                 let (session, block) = (said(tab, "session_id")?, said(tab, "block")?);
                 self.reach.rex(&["block", "close", "-s", &session, &block]).await?;
                 done("닫았다")
@@ -582,6 +601,19 @@ impl<C: Connector> Acts<C> {
             }
             _ => Err(Error::Failed("KeyError")),
         }
+    }
+
+    /// The tab he was asked about, with the same program in it: what it was told or is closed for may be gone, and a shell be left.
+    async fn same_tab(&self, was: &Value) -> Result<(), Error> {
+        // frozen before the program in a tab was looked at
+        if was.is_object() && was.get("program").is_none() {
+            return Err(Error::Changed("벨로디가 새 버전으로 바뀌기 전에 물은 것이라 하지 않았다. 다시 제안한다".to_owned()));
+        }
+        let now = object(self.tab(Some(field(was, "block").map_err(Error::from)?)).await?)?;
+        if now.get("session_id") != Some(field(was, "session_id").map_err(Error::from)?) || now.get("program") != was.get("program") {
+            return Err(Error::Changed("탭이 달라졌다".to_owned()));
+        }
+        Ok(())
     }
 
     async fn delete(&self, act: &Value) -> Result<Done, Error> {
@@ -663,7 +695,23 @@ impl<C: Connector> Acts<C> {
         let folder = folder.to_path_buf();
         let source = aside(move || files::frozen(&file, &folder)).await?;
         let target = mac_path(text_field(act, "to").map_err(Error::from)?)?;
-        let ran = self.reach.mac(&format!("set -C; cat > {target}"), Duration::from_secs(900), StdinSpec::File(source)).await?;
+        let lost = || {
+            Error::Unsure(
+                "맥에 닿지 않았거나 도중에 줄이 끊겼다. 파일이 놓였는지 모른다. 반만 놓였을 수도 있다. 다시 하지 말고, 보스에게 맥에서 확인해 달라고 한다"
+                    .to_owned(),
+            )
+        };
+        let ran =
+            match self.reach.mac(&format!("set -C; echo began; cat > {target}"), Duration::from_secs(900), StdinSpec::File(source)).await {
+                Err(reach::Error::Failed("TimeoutExpired")) => return Err(lost()),
+                ran => ran?,
+            };
+        // ssh's own: the line broke. Without that word the Mac was never reached
+        if ran.exit.python_rc() == 255
+            && matches!(&ran.stdout, Some(OutputData::Bytes(said) | OutputData::OsBytes(said)) if said.starts_with(b"began"))
+        {
+            return Err(lost());
+        }
         if !ran.exit.ok() {
             return Err(Error::Changed("맥에 닿지 않거나 그 자리에 이미 파일이 있다".to_owned()));
         }

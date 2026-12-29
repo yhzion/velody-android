@@ -165,9 +165,24 @@ fn may_read(home: &Path, place: &Path) -> bool {
     open(home, &holder)
 }
 
-/// Where git looks for what a repository keeps: the folder of its objects, what is linked in it and in its packs, and the folders
-/// that `info/alternates` names, which may name more in turn. Each is judged before anything is read of it, at its true place:
-/// git follows a link before it goes up from it.
+/// A single object may be a link, too: those in the folder `part` of a store, when it is one of the folders of two letters that
+/// hold them.
+fn may_read_loose(home: &Path, part: &Path) -> std::io::Result<bool> {
+    if part.file_name().is_none_or(|name| name.len() != 2) || !part.is_dir() {
+        return Ok(true);
+    }
+    for entry in fs::read_dir(part)? {
+        let entry = entry?;
+        if entry.file_type()?.is_symlink() && !may_read(home, &entry.path()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Where git looks for what a repository keeps: the folder of its objects, what is linked in it, in its packs and among its single
+/// objects, and the folders that `info/alternates` names, which may name more in turn. Each is judged before anything is read
+/// of it, at its true place: git follows a link before it goes up from it.
 fn may_read_stores(home: &Path, objects: PathBuf) -> std::io::Result<bool> {
     let absent = |why: std::io::Error| if why.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(why) };
     let mut left = vec![(objects, 0_u32)];
@@ -184,7 +199,8 @@ fn may_read_stores(home: &Path, objects: PathBuf) -> std::io::Result<bool> {
             match fs::read_dir(&folder) {
                 Ok(found) => {
                     for entry in found {
-                        if !may_read(home, &entry?.path()) {
+                        let path = entry?.path();
+                        if !may_read(home, &path) || folder == kept && !may_read_loose(home, &path)? {
                             return Ok(false);
                         }
                     }

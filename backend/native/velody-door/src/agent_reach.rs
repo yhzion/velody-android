@@ -40,7 +40,7 @@ pub(crate) fn call(name: &str, args: &Args) -> Asked {
         "_number_in" => answer(reach::number_in(&args.text(0, "query")?, &args.text(1, "said")?, now(args)?.date().year())),
         "_plain" => answer(reach::plain_page(&args.text(0, "page")?)),
         "mac_path" => answer(reach::mac_path(&said(args, 0, "path")?)),
-        "_word" => got(reach::word(raw(args.json_keys()?, 0, "said")?)),
+        "_program" => got(reach::program(raw(args.json_keys()?, 0, "said")?)),
         "Web._key" => answer(reach::key(&args.text(0, "url")?)),
         "Web._known" => answer(web()?.known(&map(args, 1, "given")?)),
         "Web.check" => answer(web()?.check(&args.text(1, "name")?, &map(args, 2, "given")?)),

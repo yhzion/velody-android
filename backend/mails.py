@@ -57,10 +57,15 @@ def move(ids: list[str], to: str) -> int:
         tool, more = {"trash": ("trash_thread", {}), "spam": ("mark_thread_spam", {}), "archive": ("unlabel_thread", {"labelIds": ["INBOX"]})}[to]
         cr.ask(cr.OF_GMAIL + tool, [{"threadId": id, **more} for id in own])
     if theirs:
-        if to == "trash":
-            parts = cr.ask(cr.OF_SERVER + cr.BIN, [{"messageIds": theirs[n:n + 50]} for n in range(0, len(theirs), 50)])
-        else:
-            parts = cr.ask(cr.OF_SERVER + cr.FILE, [{"messageIds": theirs[n:n + 5], "moveToFolderId": to} for n in range(0, len(theirs), 5)])
+        try:
+            if to == "trash":
+                parts = cr.ask(cr.OF_SERVER + cr.BIN, [{"messageIds": theirs[n:n + 50]} for n in range(0, len(theirs), 50)])
+            else:
+                parts = cr.ask(cr.OF_SERVER + cr.FILE, [{"messageIds": theirs[n:n + 5], "moveToFolderId": to} for n in range(0, len(theirs), 5)])
+        except cr.Unread as exc:
+            if not (own and exc.undone):
+                raise
+            return len(theirs)  # those of the other account have been moved: "nothing was done" would be wrong
         return _missed(parts, len(theirs))
     return 0
 

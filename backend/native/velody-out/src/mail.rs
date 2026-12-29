@@ -113,8 +113,12 @@ impl<C: Connector> Mails<C> {
                 )
             }
         };
-        let parts = self.connector.ask(&format!("{OF_SERVER}{tool}"), asked).await?;
         let count = i64::try_from(theirs.len()).unwrap_or(i64::MAX);
+        let parts = match self.connector.ask(&format!("{OF_SERVER}{tool}"), asked).await {
+            // those of the other account have been moved: "nothing was done" would be wrong
+            Err(Error::Undone(_)) if !own.is_empty() => return Ok(count),
+            parts => parts?,
+        };
         missed(parts.iter().flatten(), count).map_err(|why| match why {
             Raised::Python(kind) => Error::Failed(kind),
             Raised::Ours(_, words) => Error::Refused(words),

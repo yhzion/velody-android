@@ -14,6 +14,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use velody_logic::agent_acts::{NOBODY_KNOWS, Short};
 use velody_logic::mails::Account;
 use velody_logic::py::{
     re::{Flags, Re},
@@ -81,12 +82,12 @@ pub(super) async fn mail<C: Connector>(acts: &Acts<C>, act: &Value, folder: &Pat
         timeout_s: 60.0,
     })
     .await
-    .map_err(|why| Error::Failed(why.raised))?;
+    .map_err(|why| if why.unanswered { Error::Unsure(NOBODY_KNOWS.to_owned()) } else { Error::Failed(why.raised) })?;
     if refused.is_empty() {
         return done("보냈다");
     }
     let refused: Vec<&str> = refused.iter().map(|(address, _)| address.as_str()).collect();
-    done(format!("보냈다. 받지 않은 주소: {}", refused.join(", ")))
+    Ok(Done { text: format!("보냈다. 받지 않은 주소: {}", refused.join(", ")), short: Some(Short::Partly) })
 }
 
 /// The bot's token and the chat that is his, as the settings of his coding tools keep them.
@@ -112,27 +113,6 @@ fn bot(places: &Places) -> Result<(String, String), Error> {
         toml::Value::Array(_) | toml::Value::Table(_) => return Err(Error::Failed("TypeError")),
     };
     Ok((token, chat))
-}
-
-/// Its address holds the token, so a failure is named by its kind alone.
-fn unreached(why: &OutError) -> Error {
-    Error::Telegram(match why {
-        OutError::HttpStatus { .. } => "HTTPError",
-        OutError::Timeout(_) => "TimeoutError",
-        OutError::Incomplete(_) => "RemoteDisconnected",
-        // the exchange broke off once the line stood
-        OutError::Network(words) if words == "HTTP exchange failed" => "ConnectionResetError",
-        OutError::Refused(_)
-        | OutError::ModelRefused { .. }
-        | OutError::Declined(_)
-        | OutError::CutShort(_)
-        | OutError::HaruError { .. }
-        | OutError::Forbidden(_)
-        | OutError::TooLarge(_)
-        | OutError::Tls(_)
-        | OutError::Decode(_)
-        | OutError::Network(_) => "URLError",
-    })
 }
 
 pub(super) async fn telegram(places: &Arc<Places>, act: &Value, folder: &Path) -> Result<Done, Error> {
@@ -174,9 +154,10 @@ pub(super) async fn telegram(places: &Arc<Places>, act: &Value, folder: &Path) -
             ..HttpReq::default()
         };
         request.headers.set("Content-Type", format!("multipart/form-data; boundary={edge}"));
+        // Its address holds the token: no word of a failure goes on. Unless it has said no, nobody knows whether it has gone.
         net::http(request).await.map_err(|why| {
-            // the body of a redirect is read before it is followed: cut there, urllib raises what is no OSError
-            if why.body_cut() { Error::Failed("IncompleteRead") } else { unreached(&why) }
+            let said_no = matches!(why, OutError::HttpStatus { status, .. } if status < 500);
+            if said_no { Error::Telegram("HTTPError") } else { Error::Unsure(NOBODY_KNOWS.to_owned()) }
         })?;
     }
     done("보냈다")

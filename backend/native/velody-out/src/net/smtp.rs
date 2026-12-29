@@ -6,9 +6,10 @@ use super::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use lettre::{
     Message,
+    address::Envelope,
     message::{
         Attachment as MimeAttachment, Mailbox, MultiPart, SinglePart,
-        header::{ContentTransferEncoding, ContentType},
+        header::{ContentTransferEncoding, ContentType, HeaderName, HeaderValue},
     },
 };
 use tokio::io::{AsyncWriteExt, BufReader};
@@ -17,6 +18,8 @@ use tokio::io::{AsyncWriteExt, BufReader};
 #[derive(Debug)]
 pub struct SmtpError {
     pub raised: &'static str,
+    /// The mail itself had been sent off and no answer to it came: nobody knows whether it has gone.
+    pub unanswered: bool,
     pub why: OutError,
 }
 
@@ -29,7 +32,7 @@ impl std::fmt::Display for SmtpError {
 impl std::error::Error for SmtpError {}
 
 fn raise(raised: &'static str, why: &str) -> SmtpError {
-    SmtpError { raised, why: OutError::Network(why.to_owned()) }
+    SmtpError { raised, unanswered: false, why: OutError::Network(why.to_owned()) }
 }
 
 pub struct Attachment {
@@ -71,15 +74,16 @@ fn message(req: &mut SmtpReq) -> Result<Message, OutError> {
     safe_field(&req.subject)?;
     safe_field(&req.message_id)?;
     let mut builder = Message::builder().from(mailbox(&req.from)?).subject(&req.subject).message_id(Some(req.message_id.clone()));
-    for addr in &req.to {
-        builder = builder.to(mailbox(addr)?);
+    for (name, people) in [("To", &req.to), ("Cc", &req.cc)] {
+        people.iter().try_for_each(|one| safe_field(one))?;
+        if !people.is_empty() {
+            let name = HeaderName::new_from_ascii(name.to_owned()).map_err(|_why| invalid())?;
+            builder = builder.raw_header(HeaderValue::new(name, people.join(", ")));
+        }
     }
-    for addr in &req.cc {
-        builder = builder.cc(mailbox(addr)?);
-    }
-    for addr in &req.bcc {
-        builder = builder.bcc(mailbox(addr)?);
-    }
+    // the addresses of the line are given by `send`; `lettre` only wants that there are some
+    let from = mailbox(&req.from)?.email;
+    builder = builder.envelope(Envelope::new(Some(from.clone()), vec![from]).map_err(|_why| invalid())?);
     let body =
         SinglePart::builder().header(ContentType::TEXT_PLAIN).header(ContentTransferEncoding::Base64).body(std::mem::take(&mut req.body));
     if req.attachments.is_empty() {
@@ -173,7 +177,7 @@ impl Smtp {
         };
         if let Err(why) = written.await {
             self.line = None;
-            return Err(SmtpError { raised: "SMTPServerDisconnected", why: io_error(why) });
+            return Err(SmtpError { raised: "SMTPServerDisconnected", unanswered: false, why: io_error(why) });
         }
         Ok(())
     }
@@ -187,7 +191,7 @@ impl Smtp {
                 Ok(response) => response,
                 Err(why) => {
                     self.line = None;
-                    return Err(SmtpError { raised: "SMTPServerDisconnected", why });
+                    return Err(SmtpError { raised: "SMTPServerDisconnected", unanswered: false, why });
                 }
             };
             let text = String::from_utf8_lossy(response.get(4..).unwrap_or_default());
@@ -222,18 +226,22 @@ impl Smtp {
 
     async fn secure(&mut self, host: &str, budget: Budget) -> Result<(), SmtpError> {
         if !self.hello().await?.starttls {
-            return Err(SmtpError { raised: "SMTPNotSupportedError", why: OutError::Tls("SMTP server does not offer STARTTLS".into()) });
+            return Err(SmtpError {
+                raised: "SMTPNotSupportedError",
+                unanswered: false,
+                why: OutError::Tls("SMTP server does not offer STARTTLS".into()),
+            });
         }
         if self.command("STARTTLS\r\n").await?.code != 220 {
             return Err(raise("SMTPResponseException", "STARTTLS was refused"));
         }
         let reader = self.line.take().ok_or_else(closed)?;
         if !reader.buffer().is_empty() {
-            return Err(SmtpError { raised: "SSLError", why: OutError::Tls("unexpected bytes before STARTTLS".into()) });
+            return Err(SmtpError { raised: "SSLError", unanswered: false, why: OutError::Tls("unexpected bytes before STARTTLS".into()) });
         }
         let line = connect::tls(reader.into_inner().into_inner(), host, budget).await.map_err(|why| {
             let raised = if why.to_string().contains("certificate") { "SSLCertVerificationError" } else { "SSLError" };
-            SmtpError { raised, why }
+            SmtpError { raised, unanswered: false, why }
         })?;
         *self = Self::new(line, budget);
         Ok(())
@@ -297,7 +305,7 @@ impl Smtp {
         if utf8 && !features.smtputf8 {
             return Err(raise("SMTPNotSupportedError", "SMTP server does not offer SMTPUTF8"));
         }
-        let data = message(req).map_err(|why| SmtpError { raised: "ValueError", why })?.formatted();
+        let data = message(req).map_err(|why| SmtpError { raised: "ValueError", unanswered: false, why })?.formatted();
         let mut options = if features.size { format!(" size={}", data.len()) } else { String::new() };
         if utf8 {
             options.push_str(" SMTPUTF8 BODY=8BITMIME");
@@ -340,8 +348,13 @@ impl Smtp {
             stuffed.extend_from_slice(b"\r\n");
         }
         stuffed.extend_from_slice(b".\r\n");
-        self.write(&stuffed).await?;
-        let code = self.reply().await?.code;
+        let lost = |why: SmtpError| SmtpError { unanswered: true, ..why };
+        self.write(&stuffed).await.map_err(lost)?;
+        let code = self.reply().await.map_err(lost)?.code;
+        // an answer that cannot be read is none
+        if code < 0 {
+            return Err(lost(raise("SMTPDataError", "the answer to the mail could not be read")));
+        }
         if code != 250 {
             return Err(self.refused(code, "SMTPDataError").await);
         }
@@ -382,7 +395,7 @@ fn unreached(why: OutError) -> SmtpError {
             }
         }
     };
-    SmtpError { raised, why }
+    SmtpError { raised, unanswered: false, why }
 }
 
 /// One mail over one line, as `smtplib` sends it with `starttls`, `login` and `send_message`: the addresses it has not taken,
@@ -395,12 +408,11 @@ pub async fn smtp_send(mut req: SmtpReq) -> Result<Vec<(String, u16)>, SmtpError
         return Err(raise("SMTPConnectError", "the server did not greet"));
     }
     let sent = smtp.session(&mut req, budget).await;
-    // as leaving Python's `with` does, whatever happened
+    // as leaving Python's `with` does, whatever happened; what becomes of the goodbye changes nothing of whether the mail has gone
     if smtp.line.is_some()
-        && let Ok(quit) = smtp.command("QUIT\r\n").await
-        && quit.code != 221
+        && let Err(why) = smtp.command("QUIT\r\n").await
     {
-        return Err(raise("SMTPResponseException", "QUIT was refused"));
+        tracing::debug!("QUIT: {}", why.raised);
     }
     sent
 }

@@ -37,7 +37,7 @@ def _next(key):
         raise company_read.Unread(text="nothing is scripted")
     answer = answers.pop(0) if len(answers) > 1 else answers[0]
     if isinstance(answer, dict) and "unread" in answer:
-        raise company_read.Unread(text=answer["unread"])
+        raise company_read.Unread(state=answer.get("state", ""), text=answer["unread"], undone=answer.get("undone") is True)
     return json.loads(json.dumps(answer))
 
 

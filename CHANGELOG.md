@@ -14,6 +14,36 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 - Podcasts are now made in the queue. You can see on the screen that one is being made, and it carries on after a restart or an interruption without writing the script or recording finished lines again. If the queue can't be reached, Velody says it will make the podcast once it's connected.
 - If a podcast has been finished for more than 30 minutes by the time Velody can tell you, it only says the podcast is ready and doesn't start it by itself.
 
+### Fixed
+
+- A job of the agent can now only take files from its own working area into a proposal.
+- A job of the agent connects to phones only inside your own networks, and asks you before it uses one that only calls itself a phone you have already allowed.
+- Velody keeps more files with passwords or keys away from jobs, such as password tables in documents, locked files, mail attachments and archives it cannot open.
+- Files named like passwords are recognised however their names are stored, for example when they come from a Mac.
+- Every file of yours that a job replaces is now kept, also when it is replaced more than once, and a change that fails leaves no unfinished file behind.
+- Velody no longer says something was not done when part of it was done, or when it may have gone through.
+- Before Velody types into what may be a password field, the question now shows you the words.
+- Words meant for a tab are typed only where an agent such as omp is running, not into a command shell or another program, and nothing is sent or closed when the program in the tab has changed since you agreed.
+- A mail, Telegram message or file for your Mac that got no answer is reported as possibly sent, and a mail with a refused address as only partly sent.
+- A job can no longer move or throw away a folder that holds Velody's own program.
+- Changes that jobs make to your files at the same moment are done one after the other, so that none is lost.
+- A job's look at your work history no longer goes into hidden or secret folders, or through links.
+- If Velody can't tell what of yours a job has read, it does not use the web for that job.
+- A job that goes on with an interrupted one counts what already lies in its box as read, so you are asked before it uses the web.
+- A search can no longer go out while a phone screen is being read and is not yet counted as read.
+- A request of a job that fails no longer writes its words into the system log.
+- A job's box can no longer open connections to the machines beside this one.
+- Looking at what was done in your projects can no longer run a program that a folder you received names.
+- A job's look at your work history stays out of hidden and secret folders, however a folder leads there.
+- When a job is told names of files it could not take, that counts as read, so you are asked before it uses the web.
+- A mail or message proposed while a file is still coming in now says that the job has read it.
+- An answer of a job that is far too long is cut short, so that it cannot use up the computer's memory.
+- What a stopped job had brought from your Mac or a phone counts as read for the job that goes on.
+- A failed request of a job that reads your mail or calendar leaves none of its words in the system log.
+- A file from your Mac is not kept on this computer before it has been checked, also when the job is stopped midway.
+- A broken request from a job can no longer use up the computer's memory.
+- A file with unusual content can no longer stall a job while it is checked for passwords.
+
 ## [1.2.59] - 2026-12-29
 
 ### Fixed

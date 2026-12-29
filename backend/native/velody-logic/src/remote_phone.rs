@@ -187,15 +187,19 @@ pub fn step(given: &Map<String, Value>) -> Result<Step> {
 pub fn named(device: &str) -> Result<&str> {
     let near = !device.contains(':') || address(device).is_some();
     if re!(r"(?a)[A-Za-z0-9][\w.:-]{0,63}").fullmatch(device)?.is_none() || !near {
-        return Err(refused("device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다"));
+        return Err(refused(
+            "device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다. 컴퓨터 이름에 port를 붙인 것은 localhost 말고는 쓸 수 없다",
+        ));
     }
     Ok(device)
 }
 
 /// Whether this is a phone he has let every job at beforehand. The model is the phone's own word: it counts only where no
-/// stranger can stand, on a cable or in his tailnet.
+/// stranger can stand, on a cable or in his tailnet. What adb has found by itself on the network has no address for a name
+/// (`adb-..._adb-tls-connect._tcp`).
 pub fn standing(serial: &str, model: Option<&str>) -> bool {
-    let trusted = !serial.contains(':') || address(serial).is_some_and(tailnet);
+    let cable = !serial.contains([':', '.']);
+    let trusted = cable || address(serial).is_some_and(tailnet);
     trusted && model.is_some_and(|model| STANDING.contains(&model))
 }
 
@@ -210,7 +214,8 @@ fn tailnet(at: Ipv4Addr) -> bool {
 /// and the name that is asked for, would leave the house.
 fn address(device: &str) -> Option<Ipv4Addr> {
     let (host, port) = device.split_once(':')?;
-    let at: Ipv4Addr = host.parse().ok()?;
+    // this machine's own name for itself
+    let at: Ipv4Addr = if host == "localhost" { Ipv4Addr::LOCALHOST } else { host.parse().ok()? };
     let port_fits =
         (1..=5).contains(&port.len()) && port.bytes().all(|digit| digit.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|port| port > 0);
     (port_fits && (at.is_private() || at.is_loopback() || tailnet(at))).then_some(at)

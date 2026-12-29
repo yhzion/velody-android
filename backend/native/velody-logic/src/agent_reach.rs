@@ -61,9 +61,11 @@ pub fn told(path: &Path, home: &Path) -> Result<String> {
     Ok(format!("~/{}", below.display()))
 }
 
-/// Whether a name says that what it holds is a secret, as `agent_secrets.NAME_RE` has it.
+/// Whether this is called like a secret (`agent_secrets.secret_name`), in whatever letters the name is written: a Mac takes
+/// 비밀번호 apart, and there are wide letters.
 pub fn secret_name(name: &str) -> Result<bool> {
-    Ok(re!(include_str!("agent_acts/secret.regex").trim_ascii_end()).search(name)?.is_some())
+    let name = text::normalize("NFKC", name).map_err(|_unknown| Raised::Python("ValueError"))?;
+    Ok(re!(include_str!("agent_acts/secret.regex").trim_ascii_end()).search(&name)?.is_some())
 }
 
 /// Hidden files hold what programs keep for themselves: keys, tokens, cookies, settings. None of it is ever looked into; nor is what is
@@ -176,21 +178,15 @@ pub fn mac_path(path: &str) -> Result<String> {
     Ok(format!("~/{}", text::shell_quote(below)))
 }
 
-/// The name in whatever shape Rex answers.
-pub fn word(said: &Value) -> String {
-    match said {
-        Value::Object(map) => {
-            let found = ["title", "command", "name", "argv", "process"].iter().find_map(|key| map.get(*key).filter(|v| value::truthy(v)));
-            match found {
-                Some(found @ (Value::Object(_) | Value::Array(_))) => word(found),
-                Some(found) => value::str(found),
-                None => String::new(),
-            }
-        }
-        Value::Array(words) => words.iter().map(value::str).collect::<Vec<_>>().join(" "),
-        said if value::truthy(said) => value::str(said),
-        _ => String::new(),
-    }
+/// The name of what runs in front in a tab, out of Rex's answer about its `process`: of `foreground`, else of `child`, the script it runs,
+/// else what it calls itself, else its name. "" when the answer does not say.
+pub fn program(said: &Value) -> String {
+    let runs = said.get("foreground").filter(|runs| value::truthy(runs)).or_else(|| said.get("child"));
+    let named = runs.and_then(|runs| {
+        ["script", "argv0", "name"].iter().find_map(|key| runs.get(*key).and_then(Value::as_str).filter(|named| !named.is_empty()))
+    });
+    let last = named.unwrap_or_default().rsplit('/').find(|part| !part.is_empty() && *part != ".").unwrap_or_default();
+    last.trim_start_matches('-').to_owned()
 }
 
 /// The addresses in a text.

@@ -275,6 +275,13 @@ def _end(job: Job, state: str, result: str = "") -> None:
     log.info("job %s %s after %.0fs%s", job.id, state, job.ended - job.at, " (private)" if job.private else "")
 
 
+def _end_of(path: Path, most: int) -> str:
+    """The end of a file that the box can write to, however long it has made it."""
+    with open(path, "rb") as file:
+        file.seek(max(0, os.fstat(file.fileno()).st_size - 4 * most))
+        return file.read(4 * most).decode("utf-8", "replace")[-most:]
+
+
 def look(job: Job) -> Job:
     """Bring ``job`` up to date: whether it has ended, and what it wants to have done."""
     with _lock:
@@ -294,7 +301,7 @@ def look(job: Job) -> Job:
                 result = ((job.memory if job.private else job.folder) / "out.txt").read_text(errors="replace").strip()
             if code != "0" or not result:
                 with contextlib.suppress(OSError):
-                    log.warning("job %s ended with %s: %s", job.id, code, "" if job.private or job.read else (job.folder / "err.txt").read_text(errors="replace")[-300:])
+                    log.warning("job %s ended with %s: %s", job.id, code, "" if job.private or job.read else _end_of(job.folder / "err.txt", 300))
             _end(job, "done" if code == "0" and result else "failed", result)
             return job
         if not alive:

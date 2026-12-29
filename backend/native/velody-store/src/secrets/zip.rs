@@ -295,6 +295,13 @@ impl Entry {
         self.flags & 1 != 0
     }
 
+    /// The bytes of a name that the directory does not call UTF-8, to the first NUL.
+    pub(super) fn bytes(&self) -> Option<Vec<u8>> {
+        // beyond ASCII, `named` keeps a byte as U+E000 and the byte
+        (self.flags & 0x800 == 0)
+            .then(|| self.written.chars().take_while(|c| *c != '\0').filter_map(|c| u8::try_from(u32::from(c) & 0xff).ok()).collect())
+    }
+
     /// Where the packed bytes begin, after a header of its own that names the same member.
     fn data(&self, source: &mut dyn Source) -> Looked<u64> {
         let head = read_at(source, self.at, 30)?;
@@ -335,7 +342,7 @@ impl Entry {
                     _ => return Err(Closed),
                 };
                 let room = self.size.min(look.left.saturating_add(1));
-                let said = program.run(look.runtime, &mut Cursor::new(input), room)?.0;
+                let (said, _) = program.run(look.runtime, &mut Cursor::new(input), room)?.ok_or(Closed)?;
                 into.put(look, &said)?;
             }
         }

@@ -1,5 +1,5 @@
-{"call":"remote_phone.named","args":[{"$str":""}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다"}}
-{"call":"remote_phone.named","args":[{"$str":"a_b.c:d-e"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다"}}
+{"call":"remote_phone.named","args":[{"$str":""}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다. 컴퓨터 이름에 port를 붙인 것은 localhost 말고는 쓸 수 없다"}}
+{"call":"remote_phone.named","args":[{"$str":"a_b.c:d-e"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다. 컴퓨터 이름에 port를 붙인 것은 localhost 말고는 쓸 수 없다"}}
 {"call":"remote_phone.step","args":[{"$dict":[]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":{"do":"look"}}}
 {"call":"remote_phone.step","args":[{"$dict":[[{"$str":"do"},{"$int":5}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"do는 look, apps, open(package), tap(x, y), scroll(direction: up, down), key(back, home, recents, wake), text(영문과 기호 200자까지) 가운데 하나다"}}
 {"call":"remote_phone.step","args":[{"$dict":[[{"$str":"do"},{"$str":"open"}],[{"$str":"package"},{"$str":"com.example.app"}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":{"do":"open","package":"com.example.app"}}}
@@ -29,12 +29,12 @@
 {"call":"remote_phone._near","args":[{"$tuple":[0,20,10,31]},{"$tuple":[0,0,10,14]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":false}}
 {"call":"remote_phone.named","args":[{"$str":"emulator-5554"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"emulator-5554"}}
 {"call":"remote_phone.named","args":[{"$str":"192.168.0.2:5555"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"192.168.0.2:5555"}}
-{"call":"remote_phone.named","args":[{"$str":"-s"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다"}}
-{"call":"remote_phone.named","args":[{"$str":"a b"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다"}}
-{"call":"remote_phone.named","args":[{"$str":"한글"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다"}}
+{"call":"remote_phone.named","args":[{"$str":"-s"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다. 컴퓨터 이름에 port를 붙인 것은 localhost 말고는 쓸 수 없다"}}
+{"call":"remote_phone.named","args":[{"$str":"a b"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다. 컴퓨터 이름에 port를 붙인 것은 localhost 말고는 쓸 수 없다"}}
+{"call":"remote_phone.named","args":[{"$str":"한글"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다. 컴퓨터 이름에 port를 붙인 것은 localhost 말고는 쓸 수 없다"}}
 {"call":"remote_phone.named","args":[{"$str":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}}
-{"call":"remote_phone.named","args":[{"$str":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다"}}
-{"call":"remote_phone.named","args":[{"$none":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다"}}
+{"call":"remote_phone.named","args":[{"$str":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다. 컴퓨터 이름에 port를 붙인 것은 localhost 말고는 쓸 수 없다"}}
+{"call":"remote_phone.named","args":[{"$none":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다. 컴퓨터 이름에 port를 붙인 것은 localhost 말고는 쓸 수 없다"}}
 {"call":"remote_phone.step","args":[{"$dict":[[{"$str":"do"},{"$str":"apps"}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":{"do":"apps"}}}
 {"call":"remote_phone.step","args":[{"$dict":[[{"$str":"do"},{"$none":true}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":{"do":"look"}}}
 {"call":"remote_phone.step","args":[{"$dict":[[{"$str":"do"},{"$str":"open"}],[{"$str":"package"},{"$str":"nodots"}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"do는 look, apps, open(package), tap(x, y), scroll(direction: up, down), key(back, home, recents, wake), text(영문과 기호 200자까지) 가운데 하나다"}}
@@ -167,8 +167,8 @@
 {"call":"remote_phone._near","args":[{"$tuple":[0,0,10,10]},{"$tuple":[0,16,10,20]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":false}}
 {"call":"remote_phone._near","args":[{"$tuple":[0,0,10,10]},{"$tuple":[20,20,30,30]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":false}}
 {"call":"remote_phone._near","args":[{"$tuple":[20,0,30,10]},{"$tuple":[0,0,16,10]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":true}}
-{"call":"remote_phone.named","args":[{"$str":"192.0.2.5:5555"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다"}}
-{"call":"remote_phone.named","args":[{"$str":"-e"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다"}}
+{"call":"remote_phone.named","args":[{"$str":"192.0.2.5:5555"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다. 컴퓨터 이름에 port를 붙인 것은 localhost 말고는 쓸 수 없다"}}
+{"call":"remote_phone.named","args":[{"$str":"-e"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다. 컴퓨터 이름에 port를 붙인 것은 localhost 말고는 쓸 수 없다"}}
 {"call":"remote_phone.step","args":[{"$dict":[[{"$str":"device"},{"$str":"192.0.2.5:5555"}],[{"$str":"picture"},{"$bool":true}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":{"do":"look"}}}
 {"call":"remote_phone.step","args":[{"$dict":[[{"$str":"do"},{"$str":"tap"}],[{"$str":"x"},{"$int":10}],[{"$str":"y"},{"$int":10}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":{"do":"tap","x":10,"y":10}}}
 {"call":"remote_phone.step","args":[{"$dict":[[{"$str":"device"},{"$str":"192.0.2.5:5555"}],[{"$str":"do"},{"$str":"text"}],[{"$str":"text"},{"$str":"안녕"}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"do는 look, apps, open(package), tap(x, y), scroll(direction: up, down), key(back, home, recents, wake), text(영문과 기호 200자까지) 가운데 하나다"}}

@@ -23,7 +23,28 @@
 {"call":"agent_reach.mac_path","args":[{"$str":"a//b"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"맥의 그곳은 볼 수 없다"}}
 {"call":"agent_reach.mac_path","args":[{"$str":"~/token"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"맥의 그곳은 볼 수 없다"}}
 {"call":"agent_reach.mac_path","args":[{"$str":"~/a/"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"~/a"}}
-{"call":"agent_reach._word","args":[{"$int":0}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"agent_reach._program","args":[{"$none":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"agent_reach._program","args":[{"$str":"x"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"agent_reach._program","args":[{"$int":5}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"agent_reach._program","args":[{"$list":[]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"agent_reach._program","args":[{"$bool":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"agent_reach._program","args":[{"$dict":[]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"agent_reach._program","args":[{"$dict":[[{"$str":"foreground"},{"$dict":[[{"$str":"name"},{"$str":"omp"}],[{"$str":"argv0"},{"$str":"omp"}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"omp"}}
+{"call":"agent_reach._program","args":[{"$dict":[[{"$str":"foreground"},{"$dict":[[{"$str":"name"},{"$str":"zsh"}],[{"$str":"argv0"},{"$str":"-zsh"}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"zsh"}}
+{"call":"agent_reach._program","args":[{"$dict":[[{"$str":"child"},{"$dict":[[{"$str":"name"},{"$str":"bash"}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"bash"}}
+{"call":"agent_reach._program","args":[{"$dict":[[{"$str":"foreground"},{"$dict":[]}],[{"$str":"child"},{"$dict":[[{"$str":"name"},{"$str":"fish"}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"fish"}}
+{"call":"agent_reach._program","args":[{"$dict":[[{"$str":"foreground"},{"$none":true}],[{"$str":"child"},{"$none":true}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"agent_reach._program","args":[{"$dict":[[{"$str":"foreground"},{"$dict":[[{"$str":"name"},{"$str":"bash"}],[{"$str":"argv0"},{"$str":"bash"}],[{"$str":"script"},{"$str":"/home/x/build.sh"}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"build.sh"}}
+{"call":"agent_reach._program","args":[{"$dict":[[{"$str":"foreground"},{"$dict":[[{"$str":"name"},{"$str":"node"}],[{"$str":"script"},{"$str":"/usr/lib/node_modules/.bin/claude"}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"claude"}}
+{"call":"agent_reach._program","args":[{"$dict":[[{"$str":"foreground"},{"$dict":[[{"$str":"name"},{"$str":"2.1.358"}],[{"$str":"argv0"},{"$str":"/opt/claude"}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"claude"}}
+{"call":"agent_reach._program","args":[{"$dict":[[{"$str":"foreground"},{"$dict":[[{"$str":"name"},{"$str":"tmux: client"}],[{"$str":"argv0"},{"$str":"tmux"}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"tmux"}}
+{"call":"agent_reach._program","args":[{"$dict":[[{"$str":"foreground"},{"$dict":[[{"$str":"argv0"},{"$str":""}],[{"$str":"name"},{"$str":"vim"}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"vim"}}
+{"call":"agent_reach._program","args":[{"$dict":[[{"$str":"foreground"},{"$dict":[[{"$str":"argv0"},{"$int":5}],[{"$str":"name"},{"$str":"omp"}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"omp"}}
+{"call":"agent_reach._program","args":[{"$dict":[[{"$str":"foreground"},{"$str":"omp"}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"agent_reach._program","args":[{"$dict":[[{"$str":"foreground"},{"$dict":[[{"$str":"argv0"},{"$str":"a/b/."}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"b"}}
+{"call":"agent_reach._program","args":[{"$dict":[[{"$str":"foreground"},{"$dict":[[{"$str":"argv0"},{"$str":"a/.."}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":".."}}
+{"call":"agent_reach._program","args":[{"$dict":[[{"$str":"foreground"},{"$dict":[[{"$str":"argv0"},{"$str":"/"}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"agent_reach._program","args":[{"$dict":[[{"$str":"title"},{"$str":"omp"}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
 {"call":"agent_reach.Web._key","args":[{"$str":""}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
 {"call":"agent_reach.Web._key","args":[{"$str":"http://h]/#"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"ValueError"}}
 {"call":"agent_reach.Web._known","args":[{"$object":"Web","fields":{"named":{"http://a.com/x":"http://a.com/x/"},"said":"보세요 http://s.com/1. 그리고 https://t.com/a#b 끝","number":0,"pages":40,"searches":40,"shy":false}},{"$dict":[[{"$str":"url"},{"$str":"http://a.com/x"}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"http://a.com/x/"}}
@@ -104,23 +125,6 @@
 {"call":"agent_reach.mac_path","args":[{"$str":"~/ｌibrary"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"raises":"Refused","text":"맥의 그곳은 볼 수 없다"}}
 {"call":"agent_reach.mac_path","args":[{"$str":"한글/파일.txt"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"~/'한글/파일.txt'"}}
 {"call":"agent_reach.mac_path","args":[{"$str":"a;rm -rf"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"~/'a;rm -rf'"}}
-{"call":"agent_reach._word","args":[{"$str":"x"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"x"}}
-{"call":"agent_reach._word","args":[{"$str":""}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
-{"call":"agent_reach._word","args":[{"$none":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
-{"call":"agent_reach._word","args":[{"$int":5}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"5"}}
-{"call":"agent_reach._word","args":[{"$bool":true}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"True"}}
-{"call":"agent_reach._word","args":[{"$list":[]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
-{"call":"agent_reach._word","args":[{"$list":[{"$str":"a"},{"$int":1},{"$none":true}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"a 1 None"}}
-{"call":"agent_reach._word","args":[{"$dict":[]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
-{"call":"agent_reach._word","args":[{"$dict":[[{"$str":"title"},{"$str":"t"}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"t"}}
-{"call":"agent_reach._word","args":[{"$dict":[[{"$str":"title"},{"$str":""}],[{"$str":"command"},{"$str":"c"}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"c"}}
-{"call":"agent_reach._word","args":[{"$dict":[[{"$str":"argv"},{"$list":[{"$str":"omp"},{"$str":"-p"}]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"omp -p"}}
-{"call":"agent_reach._word","args":[{"$dict":[[{"$str":"process"},{"$dict":[[{"$str":"name"},{"$str":"n"}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"n"}}
-{"call":"agent_reach._word","args":[{"$dict":[[{"$str":"name"},{"$dict":[[{"$str":"x"},{"$int":1}]]}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
-{"call":"agent_reach._word","args":[{"$dict":[[{"$str":"other"},{"$str":"o"}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
-{"call":"agent_reach._word","args":[{"$dict":[[{"$str":"command"},{"$int":3}]]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"3"}}
-{"call":"agent_reach._word","args":[{"$list":[{"$str":"x"},{"$list":[{"$str":"y"}]}]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"x ['y']"}}
-{"call":"agent_reach._word","args":[{"$float":"1.5"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"1.5"}}
 {"call":"agent_reach.Web._key","args":[{"$str":"  http://a.com/x/ "}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"http://a.com/x"}}
 {"call":"agent_reach.Web._key","args":[{"$str":"http://a.com/x#frag"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"http://a.com/x"}}
 {"call":"agent_reach.Web._key","args":[{"$str":"HTTP://A.com/#f"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"http://A.com"}}

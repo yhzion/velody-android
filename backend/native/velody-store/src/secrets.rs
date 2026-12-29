@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 use tokio::runtime::Handle;
 use velody_logic::agent_reach::secret_name;
-use velody_logic::agent_secrets::in_text;
+use velody_logic::agent_secrets::{base64_line, cp949, from_base64, from_quoted_printable, in_text, locked};
 use velody_logic::py::text;
 use velody_out::run::{self, CollectSpec, CommandSpec, OutputData, StdinSpec};
 
@@ -19,7 +19,29 @@ use velody_out::run::{self, CollectSpec, CommandSpec, OutputData, StdinSpec};
 const SEALED: [&str; 14] =
     [".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".mp3", ".m4a", ".flac", ".wav", ".mp4", ".mkv", ".mov", ".gguf"];
 const SEALED_WEIGHTS: &str = ".safetensors";
-const OFFICE: [&str; 7] = [".docx", ".xlsx", ".pptx", ".hwpx", ".odt", ".ods", ".odp"];
+const OFFICE: [&str; 22] = [
+    ".docx", ".xlsx", ".pptx", ".docm", ".xlsm", ".pptm", ".dotx", ".dotm", ".xltx", ".xltm", ".potx", ".potm", ".ppsx", ".ppsm", ".hwpx",
+    ".odt", ".ods", ".odp", ".odg", ".ott", ".ots", ".otp",
+];
+/// What is attached to a mail, and often its words, stand in it packed for their way.
+const MAIL: [&str; 4] = [".eml", ".emlx", ".mht", ".mhtml"];
+/// Packed in a way that is not read here: 7z, rar, zstd, alz, egg, cab, lz4, lzip, lzop, lzma, compress.
+const CLOSED: [&[u8]; 12] = [
+    b"7z\xbc\xaf",
+    b"Rar!",
+    b"\x28\xb5\x2f\xfd",
+    b"ALZ\x01",
+    b"EGGA",
+    b"MSCF",
+    b"\x04\x22\x4d\x18",
+    b"\x02\x21\x4c\x18",
+    b"LZIP",
+    b"\x89LZO\0",
+    b"\x5d\0\0",
+    b"\x1f\x9d",
+];
+/// Old Office files and .hwp, and every new Office file under a password.
+const OLE: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
 /// So much is unpacked to be looked through, and so deep.
 const UNPACKED: u64 = 256 << 20;
 const DEPTH: u32 = 3;
@@ -102,8 +124,8 @@ impl Program {
         Self { argv: argv.map(str::to_owned).into() }
     }
 
-    /// What it writes of `input`, and whether it ended well and said nothing against it.
-    fn run(&self, runtime: &Handle, input: &mut dyn Source, room: u64) -> Looked<(Vec<u8>, bool)> {
+    /// What it writes of `input`, and whether it said nothing against it; nothing when it ended badly. `Closed` when it could not be run.
+    fn run(&self, runtime: &Handle, input: &mut dyn Source, room: u64) -> Looked<Option<(Vec<u8>, bool)>> {
         let mut copy = tempfile::NamedTempFile::new()?;
         io::copy(input, &mut copy)?;
         let spec = CollectSpec {
@@ -120,15 +142,15 @@ impl Program {
             None => Vec::new(),
         };
         if !done.exit.ok() {
-            return Err(Closed);
+            return Ok(None);
         }
         let quiet = bytes(done.stderr).is_empty();
-        Ok((bytes(done.stdout), quiet))
+        Ok(Some((bytes(done.stdout), quiet)))
     }
 }
 
-/// What a PDF says. The program that reads it out gets a box of its own with nothing in it but the document.
-fn pdf_text(runtime: &Handle, source: &mut dyn Source) -> Looked<Vec<u8>> {
+/// What a PDF says, nothing when the program cannot read it. That program gets a box of its own with nothing in it but the document.
+fn pdf_text(runtime: &Handle, source: &mut dyn Source) -> Looked<Option<Vec<u8>>> {
     let program = Program::new([
         "bwrap",
         "--unshare-all",
@@ -168,9 +190,34 @@ fn pdf_text(runtime: &Handle, source: &mut dyn Source) -> Looked<Vec<u8>> {
         "cat > /tmp/in.pdf && ulimit -v 4000000 && exec /usr/bin/pdftotext -q -layout /tmp/in.pdf - | head -c 50000000",
     ]);
     source.seek(SeekFrom::Start(0))?;
-    match program.run(runtime, source, 50_000_000)? {
-        (said, true) => Ok(said),
-        (_, false) => Err(Closed),
+    Ok(program.run(runtime, source, 50_000_000)?.and_then(|(said, quiet)| quiet.then_some(said)))
+}
+
+/// Whether this reads as text to its end: UTF-8 with no zero byte and nothing locked, as a program is that only writes files of a kind.
+fn plain_text(source: &mut dyn Source) -> Looked<bool> {
+    const LOCK: &[u8] = b"/Encrypt";
+    source.seek(SeekFrom::Start(0))?;
+    let mut held = Vec::new();
+    loop {
+        let before = held.len();
+        if Read::take(&mut *source, 1 << 20).read_to_end(&mut held)? == 0 {
+            // The overlap for LOCK may contain complete characters. Only a cut character is invalid at EOF.
+            return Ok(std::str::from_utf8(&held).is_ok());
+        }
+        if held.get(before..).unwrap_or_default().contains(&0) || held.windows(LOCK.len()).any(|at| at == LOCK) {
+            return Ok(false);
+        }
+        // the whole signs are done with; a sign that is cut, and the end where the word could begin, go on to the next piece
+        let whole = match std::str::from_utf8(&held) {
+            Ok(said) => said.len(),
+            Err(why) if why.error_len().is_none() => why.valid_up_to(),
+            Err(_) => return Ok(false),
+        };
+        let mut done = whole.saturating_sub(LOCK.len());
+        while done > 0 && held.get(done).is_some_and(|byte| byte & 0xc0 == 0x80) {
+            done = done.saturating_sub(1);
+        }
+        held.drain(..done);
     }
 }
 
@@ -192,6 +239,23 @@ fn stem(name: &str) -> &str {
     }
 }
 
+/// A tar; one of the old kind says what it is only by the sum over its first head.
+fn is_tar(head: &[u8]) -> bool {
+    if head.get(257..262) == Some(b"ustar") {
+        return true;
+    }
+    let Some((first, field)) = head.get(..512).zip(head.get(148..156)) else { return false };
+    let said: Vec<u8> =
+        field.iter().copied().skip_while(|byte| matches!(byte, b' ' | 0)).take_while(|byte| !matches!(byte, b' ' | 0)).collect();
+    let summed =
+        first.iter().enumerate().map(|(at, byte)| if (148..156).contains(&at) { u64::from(b' ') } else { u64::from(*byte) }).sum::<u64>();
+    std::str::from_utf8(&said)
+        .ok()
+        .filter(|said| said.bytes().all(|byte| matches!(byte, b'0'..=b'7')))
+        .and_then(|said| u64::from_str_radix(said, 8).ok())
+        == Some(summed)
+}
+
 /// Whether a part of this path is hidden or called like a secret.
 fn telling(name: &str) -> Looked<bool> {
     for part in name.split('/').filter(|part| !part.is_empty() && *part != ".") {
@@ -210,29 +274,30 @@ struct Look<'a> {
 }
 
 impl Look<'_> {
-    fn text(source: &mut dyn Source, sealed: bool, office: bool) -> Looked<bool> {
+    fn text(source: &mut dyn Source, sealed: bool, office: bool, columns: bool) -> Looked<bool> {
         let mut source = source;
-        Ok(in_text(&mut source, sealed, office)?)
+        Ok(in_text(&mut source, sealed, office, columns)?)
     }
 
     /// Whether there is a secret in a file of this name, or in what is packed in it.
     fn through(&mut self, source: &mut dyn Source, name: &str, depth: u32, office: bool) -> Looked<bool> {
         let kind = suffix(name);
-        let sealed = SEALED.contains(&kind.as_str()) || kind == SEALED_WEIGHTS;
         source.seek(SeekFrom::Start(0))?;
-        let mut head = Vec::with_capacity(262);
-        Read::take(&mut *source, 262).read_to_end(&mut head)?;
+        let mut head = Vec::with_capacity(1024);
+        Read::take(&mut *source, 1024).read_to_end(&mut head)?;
         source.seek(SeekFrom::Start(0))?;
-        if [&b"7z\xbc\xaf"[..], b"Rar!", b"\x28\xb5\x2f\xfd"].iter().any(|sign| head.starts_with(sign)) {
+        if CLOSED.iter().any(|sign| head.starts_with(sign)) || head.starts_with(OLE) && locked(&mut &mut *source)? {
             return Err(Closed);
         }
-        if Self::text(source, sealed, office)? {
+        source.seek(SeekFrom::Start(0))?;
+        // Only what begins as such a file does is a picture or a sound, whose head alone is looked at: a text of such a name is read to its end.
+        let sealed = (SEALED.contains(&kind.as_str()) || kind == SEALED_WEIGHTS) && head.contains(&0) && !head.starts_with(b"PK");
+        if Self::text(source, sealed, office, false)? {
             return Ok(true);
         }
         source.seek(SeekFrom::Start(0))?;
-        if head.starts_with(b"%PDF-") {
-            let said = pdf_text(self.runtime, source)?;
-            return Self::text(&mut Cursor::new(said), false, false);
+        if MAIL.contains(&kind.as_str()) {
+            return self.mail(source, depth);
         }
         if head.starts_with(b"\x1f\x8b") {
             return self.gzip(source, name, depth);
@@ -243,13 +308,59 @@ impl Look<'_> {
         if head.starts_with(b"\xfd7zXZ") {
             return self.program(source, name, depth, Program::new(["xz", "-dc"]));
         }
-        if head.get(257..).is_some_and(|sign| sign == b"ustar") {
+        if is_tar(&head) {
             return self.tar(source, depth);
         }
-        if !sealed && zip::is_zip(source) {
-            return self.zip(source, OFFICE.contains(&kind.as_str()), depth);
+        // `pdftotext` reads one that does not begin with this, too. A plain text that only names it, a program that writes such files for
+        // instance, is none.
+        if head.windows(5).any(|at| at == b"%PDF-") && !head.starts_with(b"PK") {
+            match pdf_text(self.runtime, source)? {
+                Some(said) => {
+                    if Self::text(&mut Cursor::new(said), false, false, true)? {
+                        return Ok(true);
+                    }
+                }
+                None if head.starts_with(b"%PDF-") || !plain_text(source)? => return Err(Closed),
+                None => {}
+            }
+        }
+        if zip::is_zip(source) {
+            return self.zip(source, &kind, depth);
+        }
+        // a zip without its end: its first files can still be got out
+        if head.starts_with(b"PK\x03\x04") {
+            return Err(Closed);
         }
         Ok(false)
+    }
+
+    /// Each thing that is packed into a mail, and its words as they read.
+    fn mail(&mut self, source: &mut dyn Source, depth: u32) -> Looked<bool> {
+        Self::deeper(depth)?;
+        let mut rows = BufReader::new(source);
+        let (mut row, mut words, mut block) = (Vec::new(), Vec::new(), Vec::new());
+        loop {
+            row.clear();
+            let more = rows.read_until(b'\n', &mut row)? > 0;
+            from_quoted_printable(&row, &mut words);
+            if let Some(line) = base64_line(&row) {
+                block.extend_from_slice(line);
+                if !line.ends_with(b"=") {
+                    continue;
+                }
+            }
+            if !block.is_empty() {
+                let held = from_base64(&block).ok_or(Closed)?;
+                block.clear();
+                if self.member("", false, depth, |look, copy| look.unpack(&mut held.as_slice(), copy))? {
+                    return Ok(true);
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        self.member("", false, depth, |look, copy| look.unpack(&mut words.as_slice(), copy))
     }
 
     /// A member of a packed file: by its name, unless it is a part of an Office document, then by what `write` takes out of it.
@@ -315,7 +426,7 @@ impl Look<'_> {
     fn program(&mut self, source: &mut dyn Source, name: &str, depth: u32, program: Program) -> Looked<bool> {
         Self::deeper(depth)?;
         self.member(stem(name), false, depth, |look, copy| {
-            let (said, _) = program.run(look.runtime, source, look.left.saturating_add(1))?;
+            let (said, _) = program.run(look.runtime, source, look.left.saturating_add(1))?.ok_or(Closed)?;
             look.take(said.len())?;
             Ok(copy.write_all(&said)?)
         })
@@ -342,10 +453,33 @@ impl Look<'_> {
         Ok(false)
     }
 
-    fn zip(&mut self, source: &mut dyn Source, office: bool, depth: u32) -> Looked<bool> {
+    fn zip(&mut self, source: &mut dyn Source, kind: &str, depth: u32) -> Looked<bool> {
         let entries = zip::entries(source)?;
         if entries.iter().any(|entry| entry.encrypted()) {
             return Err(Closed);
+        }
+        // a locked file of LibreOffice or Hancom says it here
+        for entry in entries.iter().filter(|entry| entry.name == "META-INF/manifest.xml") {
+            let (mut copy, left) = (Spool::new(), self.left);
+            entry.copy(source, self, &mut copy)?;
+            self.left = left;
+            copy.seek(SeekFrom::Start(0))?;
+            let mut said = Vec::new();
+            Read::take(&mut copy, 1 << 20).read_to_end(&mut said)?;
+            if said.windows(15).any(|at| at == b"encryption-data") {
+                return Err(Closed);
+            }
+        }
+        // what is attached to a mail has no name here
+        let office = OFFICE.contains(&kind)
+            || kind.is_empty() && entries.iter().any(|entry| matches!(entry.name.as_str(), "[Content_Types].xml" | "mimetype"));
+        // A zip of a Korean Windows names its files in cp949 and says nothing of it.
+        if !office {
+            for raw in entries.iter().filter(|entry| !entry.name.ends_with('/')).filter_map(zip::Entry::bytes) {
+                if telling(&cp949(&raw, true))? {
+                    return Ok(true);
+                }
+            }
         }
         Self::deeper(depth)?;
         for entry in entries.iter().filter(|entry| !entry.name.ends_with('/')) {
@@ -364,4 +498,40 @@ pub fn has_secret(source: &mut (impl Read + Seek), name: impl AsRef<Path>, runti
     let name = name.as_ref().to_string_lossy();
     let mut look = Look { runtime, left: UNPACKED };
     look.through(source, &name, 0, false).unwrap_or(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pdf_reference_is_plain_text_only_with_complete_unlocked_utf8() {
+        for (writing, want) in [
+            (b"".as_slice(), true),
+            (b"%", true),
+            (b"print('%PDF-')", true),
+            ("문서 %PDF-".as_bytes(), true),
+            (b"note %PDF- /Encrypt", false),
+            (b"note %PDF-\0", false),
+            (b"note %PDF-\xff", false),
+            (b"note %PDF-\xe2\x82", false),
+        ] {
+            assert!(matches!(plain_text(&mut Cursor::new(writing)), Ok(found) if found == want), "{writing:?}");
+        }
+    }
+
+    #[test]
+    fn plain_documents_pass_but_confidential_or_unreadable_ones_do_not() -> io::Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        for (name, writing, want) in [
+            ("notes.txt", "회의 일정 안내".as_bytes(), false),
+            ("notes.txt", "비밀번호: abcd1234".as_bytes(), true),
+            ("form.csv", b"name,password\n", false),
+            ("form.csv", b"name,password\nexample,1234\n", true),
+            ("broken.zip", b"PK\x03\x04", true),
+        ] {
+            assert_eq!(has_secret(&mut Cursor::new(writing), name, runtime.handle()), want, "{name}");
+        }
+        Ok(())
+    }
 }

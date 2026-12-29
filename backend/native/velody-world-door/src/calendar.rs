@@ -32,6 +32,7 @@ impl Script {
             return Err(Error::Unread("nothing is scripted".into()));
         };
         match answer.get("unread").and_then(Value::as_str) {
+            Some(words) if answer.get("undone").and_then(Value::as_bool) == Some(true) => Err(Error::Undone(words.into())),
             Some(words) => Err(Error::Unread(words.into())),
             None => Ok(answer),
         }

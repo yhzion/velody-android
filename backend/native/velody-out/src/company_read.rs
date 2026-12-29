@@ -122,8 +122,7 @@ impl Unread {
         let Ok(words) = rules::unread(self.state, self.until, Some(self.of), self.text, sys::wall_secs()) else {
             return Error::Failed("ValueError");
         };
-        let not_done = self.undone || matches!(self.state, Some(State::Gone | State::SignedOut | State::Spent));
-        if not_done && tool.and_then(rules::changes) == Some(true) { Error::Undone(words) } else { Error::Unread(words) }
+        if self.undone && tool.and_then(rules::changes) == Some(true) { Error::Undone(words) } else { Error::Unread(words) }
     }
 }
 
@@ -300,7 +299,8 @@ impl ClaudeCode {
             let at = last.get("at").and_then(value::number).ok_or(Error::Failed("KeyError"))?;
             if sys::wall_secs() < at + rests(state) {
                 let until = last.get("until").and_then(value::number).ok_or(Error::Failed("KeyError"))?;
-                return Err(Unread { until, ..Unread::of(of, Some(state)) }.told(Some(tool)));
+                // nothing is asked while it rests
+                return Err(Unread { until, undone: true, ..Unread::of(of, Some(state)) }.told(Some(tool)));
             }
         }
         let started = Instant::now();
@@ -334,7 +334,8 @@ impl ClaudeCode {
                 found => return found,
             }
         }
-        Err(Unread::of(of, Some(State::Away)).into())
+        // it was never asked: every run has ended before it began
+        Err(Unread { undone: true, ..Unread::of(of, Some(State::Away)) }.into())
     }
 
     /// One turn, one tool, and the hook that lets it be called only with an input of the file `asked`: what the model writes
@@ -423,7 +424,7 @@ impl ClaudeCode {
             Err(why) => {
                 tracing::warn!(target: LOG, "claude does not start: {}", why.name());
                 self.end(None, folder);
-                Err(Unread::of(of, Some(State::Gone)).into())
+                Err(Unread { undone: true, ..Unread::of(of, Some(State::Gone)) }.into())
             }
         }
     }
@@ -663,7 +664,6 @@ impl ClaudeCode {
 /// `claude`'s stream, until the tool has answered every input, or it is known that it will not.
 async fn follow(run: &mut Following, tool: &str, of: Of, inputs: Option<&[Value]>) -> Result<Vec<Vec<Map<String, Value>>>, Wrong> {
     let shape = || Wrong::Failed("TypeError");
-    let unread = |state| Wrong::from(Unread::of(of, state));
     let until = Instant::now().checked_add(LIMIT).ok_or(Wrong::Failed("OverflowError"))?;
     // the calls it has made, by their id, and what each was called with
     let mut asked: Vec<(Value, Value)> = Vec::new();
@@ -673,12 +673,15 @@ async fn follow(run: &mut Following, tool: &str, of: Of, inputs: Option<&[Value]
         let row = match timeout_at(until, run.line()).await {
             Err(_elapsed) => {
                 tracing::warn!(target: LOG, "no answer in {}s", LIMIT.as_secs());
-                return Err(unread(Some(State::Away)));
+                // it may have been asked
+                return Err(Unread::of(of, Some(State::Away)).into());
             }
             Ok(Ok(Some(row))) => row,
             Ok(Ok(None) | Err(_)) => {
                 tracing::warn!(target: LOG, "claude ended without an answer");
-                return Err(spent_or_away(of, spent));
+                // spent, and nothing asked yet: his quota has stopped it; else it may have been asked
+                let why = spent_or_away(of, spent);
+                return Err(Unread { undone: why.state == Some(State::Spent) && asked.is_empty(), ..why }.into());
             }
         };
         let Ok(Value::Object(event)) = serde_json::from_slice::<Value>(&row) else { continue };
@@ -698,7 +701,8 @@ async fn follow(run: &mut Following, tool: &str, of: Of, inputs: Option<&[Value]
             if !tools.iter().any(|one| one.as_str() == Some(tool)) {
                 let status = stands.get(of.server()).map_or_else(|| "None".to_owned(), |status| value::str(status));
                 tracing::warn!(target: LOG, "no connector: {status}");
-                return Err(unread(Some(if servers { State::Gone } else { State::SignedOut })));
+                let state = if servers { State::Gone } else { State::SignedOut };
+                return Err(Unread { undone: true, ..Unread::of(of, Some(state)) }.into());
             }
             let mut more = BTreeSet::new();
             for one in tools.iter().filter(|one| one.as_str() != Some(tool)) {
@@ -736,7 +740,7 @@ async fn follow(run: &mut Following, tool: &str, of: Of, inputs: Option<&[Value]
                     },
                     Value::Null | Value::Bool(_) | Value::Number(_) => State::Away,
                 };
-                return Err(Unread { until: spent, ..Unread::of(of, Some(state)) }.into());
+                return Err(Unread { until: spent, undone: asked.is_empty(), ..Unread::of(of, Some(state)) }.into());
             }
             for part in content(&event)? {
                 let part = part.as_object().ok_or(Wrong::Failed("AttributeError"))?;
@@ -768,7 +772,9 @@ async fn follow(run: &mut Following, tool: &str, of: Of, inputs: Option<&[Value]
                 let id = part.get("tool_use_id").unwrap_or(&Value::Null);
                 let Some((_, input)) = asked.iter().find(|(known, _)| known == id) else { continue };
                 if part.get("is_error").is_some_and(value::truthy) {
-                    return Err(failed(part.get("content"), of)?.into());
+                    // refused before it was done; of several, another may have been done
+                    let only = inputs.is_some_and(|inputs| inputs.len() == 1);
+                    return Err(failed(part.get("content"), of, only)?.into());
                 }
                 let inputs = inputs.ok_or_else(shape)?;
                 let at = inputs.iter().position(|one| value::equal(one, input)).ok_or(Wrong::Failed("ValueError"))?;
@@ -780,14 +786,14 @@ async fn follow(run: &mut Following, tool: &str, of: Of, inputs: Option<&[Value]
         } else if kind == "result" {
             let subtype = event.get("subtype").map_or_else(|| "None".to_owned(), value::str);
             tracing::warn!(target: LOG, "claude is done and has not asked: {}", text::slice_chars(&subtype, None, Some(40)));
-            return Err(spent_or_away(of, spent));
+            return Err(Unread { undone: asked.is_empty(), ..spent_or_away(of, spent) }.into());
         }
     }
 }
 
-fn spent_or_away(of: Of, spent: f64) -> Wrong {
+fn spent_or_away(of: Of, spent: f64) -> Unread {
     let state = if spent == 0.0 { State::Away } else { State::Spent };
-    Unread { until: spent, ..Unread::of(of, Some(state)) }.into()
+    Unread { until: spent, ..Unread::of(of, Some(state)) }
 }
 
 /// `event["message"]["content"]`, to be gone through.
@@ -805,7 +811,7 @@ fn content(event: &Map<String, Value>) -> Result<&[Value], Wrong> {
 }
 
 /// What an answer that says it has failed means; its words are not kept.
-fn failed(content: Option<&Value>, of: Of) -> Result<Unread, Wrong> {
+fn failed(content: Option<&Value>, of: Of, only: bool) -> Result<Unread, Wrong> {
     let said = match content {
         Some(Value::Array(parts)) => {
             let mut texts = Vec::new();
@@ -819,7 +825,7 @@ fn failed(content: Option<&Value>, of: Of) -> Result<Unread, Wrong> {
     };
     // the connector is on the account and is not connected: nobody can use it
     if said.contains("needs to be connected in claude.ai") {
-        return Ok(Unread::of(of, Some(State::Gone)));
+        return Ok(Unread { undone: only, ..Unread::of(of, Some(State::Gone)) });
     }
     tracing::warn!(target: LOG, "the tool has failed");
     Ok(Unread::of(of, None))

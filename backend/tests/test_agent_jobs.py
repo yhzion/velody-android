@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import time
 import unittest
 from pathlib import Path
@@ -81,6 +82,22 @@ class AgentJobsTest(JobsCase):
             leave(job)
             self.alive = "inactive"
             self.assertEqual(agent_jobs.look(job).state, "failed")
+
+    def test_of_what_a_failed_run_wrote_as_errors_only_the_end_is_read(self):
+        """The box can stretch that file, and the gateway has no limit of memory."""
+        job = agent_jobs.start("일", "부탁")
+        with open(job.folder / "err.txt", "wb") as err:
+            err.truncate(64 << 20)
+            err.seek(0, 2)
+            err.write(b"the reason at its end")
+        self.alive = "inactive"
+        self.left(job, code="1")
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        with self.assertLogs(level="WARNING") as said:
+            self.assertEqual(agent_jobs.look(job).state, "failed")
+        self.assertLess(tracemalloc.get_traced_memory()[1], 8 << 20)
+        self.assertIn("the reason at its end", said.output[0])
 
     def test_what_it_proposes_waits_through_a_restart_and_is_done_at_most_once(self):
         job = agent_jobs.start("일", "부탁")
