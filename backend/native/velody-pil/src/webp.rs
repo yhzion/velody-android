@@ -114,14 +114,20 @@ impl Drop for Work {
 
 /// `save(.., "WEBP", quality=quality, exact=exact)` of an `RGB` or `RGBA` picture, lossy, method 4.
 pub(crate) fn write(pic: &Picture, quality: f32, exact: bool) -> Result<Vec<u8>> {
+    encode(pic, quality, exact, false)
+}
+
+pub(crate) fn encode(pic: &Picture, quality: f32, exact: bool, lossless: bool) -> Result<Vec<u8>> {
     let bands = match pic.mode {
         Mode::RGB => 3,
         Mode::RGBA => 4,
+        Mode::L if lossless => 1,
         Mode::L => return Err(PilError::BadMode),
     };
     let width = i32::try_from(pic.width).map_err(|_error| PilError::TooLarge)?;
     let height = i32::try_from(pic.height).map_err(|_error| PilError::TooLarge)?;
     let mut config = sys::WebPConfig::new().map_err(|()| PilError::Encode)?;
+    config.lossless = i32::from(lossless);
     config.quality = quality;
     config.alpha_quality = 100;
     config.method = 4;
@@ -147,8 +153,12 @@ pub(crate) fn write(pic: &Picture, quality: f32, exact: bool) -> Result<Vec<u8>>
     let argb = unsafe { std::slice::from_raw_parts_mut(work.picture.argb, stride * pic.height as usize) };
     for (to, from) in argb.chunks_exact_mut(stride).zip(pic.data.chunks_exact(pic.stride())) {
         for (to, from) in to.iter_mut().zip(from.chunks_exact(bands)) {
-            let alpha = if bands == 4 { from[3] } else { 255 };
-            *to = u32::from_be_bytes([alpha, from[0], from[1], from[2]]);
+            *to = match *from {
+                [grey] => u32::from_be_bytes([255, grey, grey, grey]),
+                [r, g, b] => u32::from_be_bytes([255, r, g, b]),
+                [r, g, b, a] => u32::from_be_bytes([a, r, g, b]),
+                _ => return Err(PilError::BadMode),
+            };
         }
     }
     work.picture.writer = Some(sys::WebPMemoryWrite);
