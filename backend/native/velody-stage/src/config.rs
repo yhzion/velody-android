@@ -63,6 +63,10 @@ impl Config {
 
     /// The configuration of the boss whose home is `home`; nothing is made.
     pub(crate) fn at(home: &Path) -> io::Result<Self> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stage");
+        #[cfg(not(any(test, feature = "test-hooks")))]
+        let scripts = sys::backend()?.join("stage");
         let share = home.join(".local/share/velody");
         let settings = home.join(".config/velody");
         let data = env_path("CUE_DATA").unwrap_or_else(|| share.join("stage"));
@@ -82,8 +86,8 @@ impl Config {
         });
         Ok(Self {
             port,
-            web: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stage/web"),
-            scripts: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stage"),
+            web: scripts.join("web"),
+            scripts,
             materials: data.join("materials"),
             recordings: data.join("recordings"),
             tiles: nas.as_ref().map_or_else(|| data.join("tiles"), |mount| mount.directory.clone()),

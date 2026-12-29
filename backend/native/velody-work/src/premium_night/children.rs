@@ -16,7 +16,7 @@ pub struct Watcher {
 
 impl Watcher {
     fn installed() -> std::io::Result<Self> {
-        let scripts = crate::backend()?.join("stage");
+        let scripts = sys::backend()?.join("stage");
         let home = std::env::var_os("VELODY_DANCE").map_or_else(|| sys::home_dir().join(".local/share/velody/dance"), PathBuf::from);
         let card = sys::env_var("VELODY_DANCE_GPU").unwrap_or_else(|_unset| "0".into());
         Ok(Self { home, scripts, card })

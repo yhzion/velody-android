@@ -401,7 +401,7 @@ impl Store {
         let all = json!({"worlds": worlds, "wishes": wishes, "asked": self.rules.asked, "kept": kept});
         // No room on the disk: he still gets his answer.
         if let Err(why) = sys::replace_file_unsynced(&self.path, 0o666, num::json_dumps(&all, false, false, false).as_bytes()) {
-            sys::report(format_args!("foresight: not saved: {why}"));
+            tracing::warn!(target: "foresight", "not saved: {why}");
         }
     }
 
@@ -474,7 +474,7 @@ async fn keep(
         Err(Unseen::Raised(why)) => return Err(why),
         Err(Unseen::Away(kind)) => {
             let what = name.split_whitespace().next().unwrap_or_default();
-            sys::report(format_args!("foresight: {what} unavailable: {kind}"));
+            tracing::warn!(target: "foresight", "{what} unavailable: {kind}");
             (if lasts >= DAY { held } else { Value::Null }, now + lasts.min(10.0 * MINUTE))
         }
     };
@@ -726,7 +726,7 @@ async fn imagine(
     let stream = stream.borrow();
     if !stream.out.stop.is_cancelled() {
         shared.store()?.spoiled = clock.wall();
-        sys::report(format_args!("foresight: no landscape: {}", stream.out.error.as_deref().unwrap_or("missing picture")));
+        tracing::warn!(target: "foresight", "no landscape: {}", stream.out.error.as_deref().unwrap_or("missing picture"));
     }
     Ok(None)
 }
@@ -748,7 +748,7 @@ async fn develop(stage: &Rc<RefCell<Stage>>, shared: &Shared, world: &World, can
             let painted = done.is_ok_and(|done| matches!(done, Some(Ok(()))));
             // The painter may be busy or offline.
             if !painted {
-                sys::report(format_args!("foresight: world without {key} yet"));
+                tracing::info!(target: "foresight", "world without {key} yet");
                 return Ok(false);
             }
         }
@@ -958,7 +958,7 @@ async fn foresee(
         guess.get("ask")?;
         guess.get("chance")?;
     }
-    sys::report(format_args!("foresight: {} foreseen", ranked.len()));
+    tracing::info!(target: "foresight", "{} foreseen", ranked.len());
     let mut new = 0;
     let location = screen.nearby.as_ref().and_then(Value::as_object);
     let spot = rules::here(location).map_err(wrong)?;
@@ -1086,7 +1086,7 @@ async fn same(
     let chosen = match outside.fast() {
         Ok(chosen) => chosen,
         Err(why) => {
-            sys::report(format_args!("foresight: match: {}", words_of(&why)));
+            tracing::warn!(target: "foresight", "match: {}", words_of(&why));
             return Ok(0);
         }
     };
@@ -1119,7 +1119,7 @@ async fn same(
         }
     };
     late.cancel();
-    sys::report(format_args!("foresight: match: {why}"));
+    tracing::warn!(target: "foresight", "match: {why}");
     Ok(0)
 }
 
@@ -1255,7 +1255,7 @@ async fn again(step: Result<(), Stop>, sooner: &Event, clock: &Clock, cancel: &C
     match step {
         Ok(()) => {}
         Err(Stop::Cancelled) => return Err(Stop::Cancelled),
-        Err(Stop::Failed(why)) => sys::report(format_args!("foresight: background: {why}")),
+        Err(Stop::Failed(why)) => tracing::error!(target: "foresight", "background: {why}"),
     }
     if let Ok(woken) = clock.timeout(MINUTE, until(cancel, sooner.wait())).await {
         woken?;

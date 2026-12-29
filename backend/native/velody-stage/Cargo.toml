@@ -24,6 +24,7 @@ sha2 = "=0.11.3"
 subtle = "=2.6.1"
 tempfile = "3"
 tokio = { version = "=1.55.0", default-features = false, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = { version = "=0.1.45", default-features = false, features = ["std"] }
 ureq = { version = "=3.6.1", default-features = false, features = ["native-tls-no-default"] }
 serde_json = { version = "=1.0.157", features = ["float_roundtrip", "preserve_order"] } # a dict keeps the order its keys came in
 velody-logic = { path = "../velody-logic", features = ["line"] }

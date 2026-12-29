@@ -23,6 +23,7 @@ mod cancel;
 mod chance;
 mod clock;
 pub mod handshake;
+pub mod journal;
 mod not_yet;
 mod queue;
 pub mod socket;

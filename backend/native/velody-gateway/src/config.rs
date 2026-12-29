@@ -3,7 +3,7 @@
 //! Haru's (`VELODY_ROLLOVER_FRAMES`, his voice file) and Raon's (`VELODY_RAON_URL`) come with them.
 
 use std::env::VarError;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use velody_logic::sys;
 use velody_out::run::ResolveSpec;
@@ -85,6 +85,7 @@ pub struct Config {
 #[derive(Debug)]
 pub enum Wrong {
     NoHome,
+    NoBackend,
     NotUnicode(&'static str),
     Port(&'static str),
 }
@@ -93,6 +94,7 @@ impl std::fmt::Display for Wrong {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoHome => out.write_str("there is no home folder"),
+            Self::NoBackend => out.write_str("cannot locate the installed backend"),
             Self::NotUnicode(name) => write!(out, "{name} is not text"),
             Self::Port(name) => write!(out, "{name} is not a port"),
         }
@@ -140,7 +142,7 @@ impl Config {
         let podcast_origin = filled("CUE_URL")?.unwrap_or_else(|| format!("http://{public_host}:8122"));
         let runtime = set("XDG_RUNTIME_DIR")?.unwrap_or_else(|| format!("/run/user/{}", rustix::process::getuid().as_raw()));
         Ok(Self {
-            backend: Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+            backend: sys::backend().map_err(|_why| Wrong::NoBackend)?,
             media_dir: share.join("music"),
             state_file: share.join("state.json"),
             means_file: set("VELODY_MEANS_FILE")?.map_or_else(|| home.join(".config/velody/means.json"), PathBuf::from),

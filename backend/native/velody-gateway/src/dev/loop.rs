@@ -16,7 +16,6 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use velody_logic::dev_loop::{self as rules, PullRequest, Task as Brief, Turn};
-use velody_logic::model_choice;
 use velody_logic::py::{os, text, value};
 use velody_logic::sys;
 use velody_out::run::{NotRun, TextRun};
@@ -28,8 +27,6 @@ use crate::gateway::Core;
 use crate::shared::{REVIEW_FILES, UNDECIDED};
 
 const DEFAULT_REPO: &str = "yhzion/velody-android";
-const DEFAULT_CHECKOUT: &str = "/home/feel_so_good/yhzion/velody-android";
-const DEFAULT_WT_ROOT: &str = "/home/feel_so_good/yhzion/velody-wt";
 /// Under the home folder.
 const DEFAULT_STATE_DIR: &str = ".local/state/velody/dev";
 /// "closed": he sent it back, or its pull request was settled outside this loop.
@@ -304,8 +301,8 @@ impl Places {
     pub fn of(config: &Config) -> Self {
         Self {
             state_dir: config.home.join(DEFAULT_STATE_DIR),
-            checkout: DEFAULT_CHECKOUT.into(),
-            wt_root: DEFAULT_WT_ROOT.into(),
+            checkout: config.home.join(DEFAULT_REPO),
+            wt_root: config.home.join("yhzion/velody-wt"),
             repo: DEFAULT_REPO.to_owned(),
             ci_timeout: 600.0,
             ci_poll_interval: 10.0,
@@ -779,26 +776,9 @@ impl DevLoop {
         format!("벨로디 개발 #{}", rules::issue(task.issue_number))
     }
 
-    /// The model that writes the app (`model_choice.chosen("app")`).
-    fn app_model(&self) -> Result<String, Stop> {
-        let path = self.core.config.home.join(".config/velody/models.json");
-        let stored = match fs::read(&path) {
-            Ok(bytes) => {
-                let said = String::from_utf8(bytes).map_err(|wrong| failed(os::not_utf8(wrong.as_bytes())))?;
-                let stored: Value = serde_json::from_str(&said)
-                    .map_err(|wrong| failed(velody_logic::py::json::loads_error(&said).unwrap_or_else(|| wrong.to_string())))?;
-                let Value::Object(stored) = stored else { return Err(raised("the models file holds no object")) };
-                stored
-            }
-            Err(wrong) if wrong.kind() == io::ErrorKind::NotFound => Map::new(),
-            Err(wrong) => return Err(failed(os::error(&wrong, &path))),
-        };
-        model_choice::current(stored).get("app").map(value::str).ok_or_else(|| raised("no model for app"))
-    }
-
     async fn launch(&self, mut task: DevTask, brief: &str, more: &[&str]) -> Result<DevTask, Stop> {
         let label = self.label(&task);
-        let model = format!("opencodex/{}", self.app_model()?);
+        let model = format!("opencodex/{}", self.core.models.chosen("app")?);
         let brief = format!("@{brief}");
         let argv: Vec<&str> = ["rex", "session", "new", &label, "--json", "--keep-open", "--cwd", &task.worktree, "--", "omp", "-p"]
             .into_iter()

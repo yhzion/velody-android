@@ -124,3 +124,87 @@ async fn the_loop_goes_on_while_a_folder_is_cleared_away() {
     assert!(between, "nobody had a turn before the folder was gone");
     assert!(!left, "the folder is still there");
 }
+
+/// A job is run by the worker of the gateway's own release, never a program on PATH or a link into another release.
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_runs_in_the_same_release_as_its_gateway() -> Result<(), Box<dyn std::error::Error>> {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use velody_gateway::passed::JobHow;
+    use velody_logic::sys;
+    use velody_out::run::{CollectSpec, CommandSpec, Decode, EnvSpec, collect};
+
+    let exe = std::env::current_exe()?;
+    if exe.file_name().is_some_and(|name| name == "job-test") {
+        let config = Config::read()?;
+        assert_eq!(std::env::var_os("PATH"), Some(config.home.join("bin").into_os_string()));
+        assert_eq!(config.backend, config.home.join("backend"));
+        let core = Core::new(config, Clock::system(), Ids::Random, Chance::Random, Deps::default())?;
+        let worker = exe.with_file_name("velody-work");
+        return LocalSet::new()
+            .run_until(async {
+                let job = agent_jobs::start(&core, "record", "sample", JobHow::default()).await.expect("start the job");
+                agent_jobs::look(&core, &job).await.expect("read the result");
+                assert_eq!(job.borrow().state, "done");
+                assert_eq!(job.borrow().result, "sample");
+                fs::remove_file(&worker)?;
+                let missing = agent_jobs::start(&core, "missing", "second", JobHow::default()).await.expect("record the missing worker");
+                assert_eq!(missing.borrow().state, "failed");
+                symlink(core.config.home.join("bin/velody-work"), &worker)?;
+                let linked = agent_jobs::start(&core, "linked", "third", JobHow::default()).await.expect("record the linked worker");
+                assert_eq!(linked.borrow().state, "failed");
+                assert_eq!(fs::read_to_string(core.config.home.join("launches"))?, "started\n");
+                Ok(())
+            })
+            .await;
+    }
+    let home = std::env::temp_dir().join(format!("job-launch-{}", std::process::id()));
+    fs::create_dir(&home)?;
+    let bin = home.join("bin");
+    let release = home.join("backend/.native/release");
+    fs::create_dir_all(&bin)?;
+    fs::create_dir_all(&release)?;
+    let run = release.join("job-test");
+    fs::copy(exe, &run)?;
+    sys::replace_file(&home.join("backend/agent_system_prompt.md"), 0o600, b"fixture")?;
+    sys::replace_file(&bin.join("systemctl"), 0o700, b"#!/bin/sh\nexit 0\n")?;
+    sys::replace_file(
+        &bin.join("systemd-run"),
+        0o700,
+        br#"#!/bin/sh
+set -eu
+echo started >> "$HOME/launches"
+while [ "$#" -gt 3 ]; do shift; done
+exec "$@"
+"#,
+    )?;
+    sys::replace_file(&bin.join("velody-work"), 0o700, b"#!/bin/sh\nexit 1\n")?;
+    sys::replace_file(
+        &release.join("velody-work"),
+        0o700,
+        br#"#!/bin/sh
+set -eu
+[ "$1" = agent-box ]
+printf '%s' "$(/usr/bin/cat "$XDG_RUNTIME_DIR/velody-jobs/${2##*/}/prompt.txt")" > "$2/out.txt"
+echo 0 > "$2/exit"
+"#,
+    )?;
+    let done = collect(&CollectSpec {
+        command: CommandSpec {
+            argv: vec![run.into(), "--exact".into(), "a_job_runs_in_the_same_release_as_its_gateway".into()],
+            env: EnvSpec::ClearWith(
+                [("PATH".into(), bin.into()), ("HOME".into(), home.clone().into()), ("XDG_RUNTIME_DIR".into(), home.join("run").into())]
+                    .into(),
+            ),
+            ..CommandSpec::default()
+        },
+        decode: Decode::Utf8Strict,
+        timeout: Some(Duration::from_secs(15)),
+        ..CollectSpec::default()
+    })
+    .await?;
+    let launched = home.join("launches").is_file();
+    fs::remove_dir_all(home)?;
+    assert!(done.exit.ok() && launched, "{:?} {:?}", done.stdout, done.stderr);
+    Ok(())
+}

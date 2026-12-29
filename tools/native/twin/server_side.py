@@ -38,7 +38,7 @@ from services import Twin, asked, tone  # noqa: E402
 from side import left_behind  # noqa: E402  (the world's)
 from world import OUTSIDE  # noqa: E402  # pyright: ignore[reportAttributeAccessIssue] - world.py, not the folder of that name
 
-PYTHON = os.environ.get("VELODY_JUDGE_PYTHON", "/usr/bin/python3")  # the servers': the stage needs Pillow, as CI's judge venv has it
+STAGE_PYTHON = os.environ.get("VELODY_JUDGE_PYTHON", "/usr/bin/python3")  # the stage needs Pillow
 GATEWAY, STAGE, TAP = 8121, 8122, 8124
 TOKEN = "twin-token"
 WHEN = "2026-12-22T14:00:00+09:00"  # every run begins at the same hour of the same day, so that what is said of the time is the same
@@ -169,7 +169,10 @@ class World:
     def command(self, name: str) -> list[str]:
         if name in self.rust:
             return [str(self.room / f"velody-{name}")]
-        return [PYTHON, "-B", str(self.backend / {"stage": "stage/director.py", "gateway": "voice_gateway.py"}[name])]
+        if name == "stage":
+            return [STAGE_PYTHON, "-B", str(self.backend / "stage/director.py")]
+        # The gateway passes its own executable to the connector hook. Run it as its service does.
+        return ["/usr/bin/python3", "-B", str(self.backend / "voice_gateway.py")]
 
     def alive(self) -> None:
         for name, process in self.servers.items():

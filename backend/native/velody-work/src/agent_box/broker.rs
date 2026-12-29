@@ -249,15 +249,7 @@ fn walk(top: &Path, each: &mut dyn FnMut(&Path) -> io::Result<()>) -> io::Result
 }
 
 impl Broker {
-    pub(super) fn new(
-        spec: &Spec,
-        folder: &Path,
-        work: &Path,
-        shared: &Path,
-        own: Option<&(PathBuf, PathBuf)>,
-        home: &Path,
-        proxy: u16,
-    ) -> io::Result<Self> {
+    pub(super) fn new(spec: &Spec, folder: &Path, work: &Path, parts: &super::Parts<'_>, home: &Path, proxy: u16) -> io::Result<Self> {
         let memory = super::path(&spec.memory);
         let acts_dir = if spec.private { memory.join("acts") } else { folder.join("acts") };
         let job = if spec.private {
@@ -267,10 +259,11 @@ impl Broker {
         } else {
             Job::Open
         };
+        let shared = parts.shared;
         let mut boxes = HashMap::from([("in".to_owned(), shared.to_path_buf())]);
-        if let Some((work, session)) = own {
-            boxes.insert("work".to_owned(), work.clone());
-            boxes.insert("session".to_owned(), session.clone());
+        if let Some((work, session)) = parts.work.zip(parts.session) {
+            boxes.insert("work".to_owned(), work.to_path_buf());
+            boxes.insert("session".to_owned(), session.to_path_buf());
         }
         let state =
             |name: &str, file: &str| sys::env_var(name).map_or_else(|_unset| home.join(".local/state/velody").join(file), PathBuf::from);
@@ -286,8 +279,7 @@ impl Broker {
         let run = sys::env_var("XDG_RUNTIME_DIR")
             .map_or_else(|_unset| PathBuf::from(format!("/run/user/{}", rustix::process::getuid().as_raw())), PathBuf::from)
             .join("velody-jobs");
-        let backend = Path::new(super::CRATE).ancestors().nth(2).unwrap_or(Path::new(super::CRATE));
-        let code = backend.parent().unwrap_or(backend).to_path_buf();
+        let code = parts.backend.parent().ok_or_else(|| io::Error::other("backend without a checkout"))?.to_path_buf();
         let means = sys::env_var("VELODY_MEANS_FILE").map_or_else(|_unset| home.join(".config/velody/means.json"), PathBuf::from);
         let allowed = Box::new(move |calendar| {
             let settings = Settings { path: &means };

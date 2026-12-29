@@ -33,8 +33,6 @@ use velody_logic::model_choice::GLIMMER;
 use velody_logic::sys;
 use velody_out::run::{CollectSpec, CommandSpec, Decode, SandboxSpec, StderrSpec, StdinSpec, StdoutSpec, run_sandbox};
 
-/// The crate's folder, two below the folder of the Python, whose files the box is given.
-const CRATE: &str = env!("CARGO_MANIFEST_DIR");
 /// Of `/etc`, what a program may need to run at all.
 const ETC: [&str; 9] =
     ["ld.so.cache", "localtime", "fonts", "alternatives", "mime.types", "magic", "ImageMagick-7", "python3", "papersize"];
@@ -100,12 +98,12 @@ struct Parts<'a> {
     work: Option<&'a Path>,
     session: Option<&'a Path>,
     /// and what it may only read.
+    backend: &'a Path,
     shared: &'a Path,
 }
 
 /// The box, from nothing up.
 fn box_of(spec: &Spec, parts: &Parts, reach: &[&str], home: &Path, program: &Path) -> Vec<OsString> {
-    let backend = Path::new(CRATE).ancestors().nth(2).unwrap_or(Path::new(CRATE));
     let mut args: Vec<OsString> = Vec::new();
     let mut add = |words: &[&dyn AsRef<std::ffi::OsStr>]| args.extend(words.iter().map(|word| word.as_ref().to_owned()));
     for word in [
@@ -167,7 +165,7 @@ fn box_of(spec: &Spec, parts: &Parts, reach: &[&str], home: &Path, program: &Pat
         &program,
         &"/opt/velody/velody-work",
         &"--ro-bind",
-        &backend.join("agent_tools.mjs"),
+        &parts.backend.join("agent_tools.mjs"),
         &"/opt/velody/agent_tools.mjs",
     ]);
     for name in ["system.md", "models.yml", "config.yml"] {
@@ -264,22 +262,22 @@ fn run(folder: &Path) -> io::Result<()> {
     }
     fs::copy(folder.join("system.md"), given.join("system.md"))?;
     let program = std::env::current_exe()?;
+    let backend = sys::backend()?;
     let home = sys::home_dir();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let done = runtime.block_on(async {
         let listener = tokio::net::UnixListener::bind(&socket)?;
-        let broker = Arc::new(Broker::new(&spec, folder, &work, &shared, own.as_ref(), &home, proxy)?);
-        let claude = broker.claude();
-        let box_args = {
-            let parts = Parts {
-                given: &given,
-                socket: &socket,
-                work: own.as_ref().map(|(work, _)| work.as_path()),
-                session: own.as_ref().map(|(_, session)| session.as_path()),
-                shared: &shared,
-            };
-            box_of(&spec, &parts, &broker.reach(), &home, &program)
+        let parts = Parts {
+            given: &given,
+            socket: &socket,
+            work: own.as_ref().map(|(work, _)| work.as_path()),
+            session: own.as_ref().map(|(_, session)| session.as_path()),
+            shared: &shared,
+            backend: &backend,
         };
+        let broker = Arc::new(Broker::new(&spec, folder, &work, &parts, &home, proxy)?);
+        let claude = broker.claude();
+        let box_args = box_of(&spec, &parts, &broker.reach(), &home, &program);
         let serving = sys::task(broker::serve(broker, listener));
         let mut inner: Vec<OsString> = Vec::new();
         inner.extend(["/opt/velody/velody-work", "agent-inside"].map(OsString::from));

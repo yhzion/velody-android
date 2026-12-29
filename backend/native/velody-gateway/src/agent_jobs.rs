@@ -61,9 +61,6 @@ const ALIVE_EVERY_S: f64 = 5.0;
 /// Others wait while systemd is asked, so it is not given long.
 const SYSTEMCTL_S: u64 = 5;
 const SYSTEMD_RUN_S: u64 = 20;
-/// The box is still today's Python program: the interpreter the gateway runs under, and the program in the backend
-/// folder. It is given the folder of the job. What takes its place (W1) is named here.
-const BOX: [&str; 2] = ["/usr/bin/python3", "agent_box.py"];
 /// What of the gateway's surroundings a run is given.
 const GIVEN: [&str; 10] = [
     "PATH",
@@ -698,11 +695,16 @@ async fn launch_when_free(core: &Core, job: &JobRef) -> Result<(), Stop> {
 
 /// Starts the run; whether systemd has taken it.
 async fn launch(core: &Core, id: &str) -> Result<bool, Stop> {
+    // Pin the worker to this gateway even if a different release is staged while a job waits.
+    let worker = std::env::current_exe()?.with_file_name("velody-work");
+    if !worker.symlink_metadata().is_ok_and(|file| file.is_file() && file.len() > 0 && file.permissions().mode() & 0o111 != 0) {
+        return Ok(false);
+    }
     let here = std::fs::canonicalize(&core.config.backend).unwrap_or_else(|_| core.config.backend.clone());
     let mut argv: Vec<OsString> = ["systemd-run", "--user", "--collect", "--quiet", "--unit"].into_iter().map(OsString::from).collect();
     argv.push(unit(id).into());
     argv.push("--working-directory".into());
-    argv.push(here.clone().into());
+    argv.push(here.into());
     let longest = format!("RuntimeMaxSec={LONGEST_S}");
     for limit in [longest.as_str(), "UMask=0077", "MemoryMax=12G", "MemorySwapMax=0", "TasksMax=1024", "LimitFSIZE=8G", "CPUWeight=30"] {
         argv.push("-p".into());
@@ -718,9 +720,8 @@ async fn launch(core: &Core, id: &str) -> Result<bool, Stop> {
             argv.push(given);
         }
     }
-    let [interpreter, program] = BOX;
-    argv.push(interpreter.into());
-    argv.push(here.join(program).into());
+    argv.push(worker.into());
+    argv.push("agent-box".into());
     argv.push(folder(core, id).into());
     Ok(run(argv, SYSTEMD_RUN_S, "systemd-run").await?.is_some_and(|(ok, _)| ok))
 }

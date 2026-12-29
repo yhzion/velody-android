@@ -521,7 +521,7 @@ impl Models {
 
     fn asked_last(&self, model: &str, seconds: f64, why: &dyn fmt::Display) {
         self.tables.0.tables.borrow_mut().resting.insert(model.to_owned(), self.clock.mono() + seconds);
-        sys::report(format_args!("models: {model} rests for {seconds:.0}s: {why}"));
+        tracing::warn!(target: "models", "{model} rests for {seconds:.0}s: {why:.160}");
     }
 
     /// `asyncio.wait_for(asyncio.to_thread(stream_model, ..), seconds)` with its `stop` set afterwards: one model, one

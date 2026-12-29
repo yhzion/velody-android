@@ -14,7 +14,7 @@ const CHILD: &str = "VELODY_TEST_FAULTS";
 
 #[expect(clippy::panic, reason = "a panic is one of the faults that are looked for")]
 fn fail_in_every_way() -> Result<(), Box<dyn std::error::Error>> {
-    log::init(false)?;
+    velody_serve::journal::init(false)?;
     let runtime = tokio::runtime::Builder::new_current_thread().build()?;
     LocalSet::new().block_on(&runtime, async {
         let tasks = Tasks::new(&Cancel::new());

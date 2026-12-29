@@ -61,7 +61,7 @@ def rust_of(options: argparse.Namespace) -> list[str]:
     return ["gateway"] * options.rust + ["stage"] * options.rust_stage
 
 
-def build(room: Path, rust: list[str]) -> None:
+def build(room: Path, rust: list[str], installed: Path) -> None:
     """What needs the machine: the made-up clock, and the programs the servers under test are made of."""
     subprocess.run(
         ["cc", "-shared", "-fPIC", "-O2", str(WORLD / "clock.c"), "-o", str(room / "clock.so"), "-ldl", "-pthread"],
@@ -75,19 +75,26 @@ def build(room: Path, rust: list[str]) -> None:
             (room / "tools" / tool).symlink_to(found)
     loader = [sys.executable, "-B", str(BACKEND / "velody_native.py")]
     about = subprocess.run(loader, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=60).stdout.strip()
-    if not (BACKEND / ".native" / about[:16] / "velody_native.abi3.so").is_file():
+    release = BACKEND / ".native" / about[:16]
+    if not (release / "velody_native.abi3.so").is_file() or ("gateway" in rust and not (release / "velody-work").is_file()):
         subprocess.run([str(TREE / "tools/native/build.sh")], stdin=subprocess.DEVNULL, check=True, timeout=1800)
+    if "gateway" in rust:
+        shutil.copy(release / "velody-work", installed / "velody-work")
     native = BACKEND / "native"
     for server in rust:
         subprocess.run(["cargo", "build", "--release", "--locked", "-p", f"velody-{server}"], cwd=native, stdin=subprocess.DEVNULL, check=True, timeout=1800)
-        shutil.copy(Path(os.environ.get("CARGO_TARGET_DIR", native / "target")) / f"release/velody-{server}", room / f"velody-{server}")
+        target = native / os.environ.get("CARGO_TARGET_DIR", "target")
+        program = installed / f"velody-{server}"
+        shutil.copy(target / "release" / program.name, program)
+        (room / program.name).symlink_to(program)
 
 
 def outside_the_seal(options: argparse.Namespace, words: list[str]) -> int:
     namespaces()
-    with tempfile.TemporaryDirectory(prefix="twin.", dir="/tmp") as name:
+    # Keep one immutable copy per run, under backend like an installed program even with an external Cargo target.
+    with tempfile.TemporaryDirectory(prefix="twin.", dir="/tmp") as name, tempfile.TemporaryDirectory(prefix=".twin.", dir=BACKEND) as installed:
         room = Path(name)
-        build(room, rust_of(options))
+        build(room, rust_of(options), Path(installed))
         env = {"PATH": "/usr/bin:/usr/sbin:/bin", "LANG": "C.UTF-8", "TMPDIR": name, "PYTHONDONTWRITEBYTECODE": "1"}
         env |= {key: value for key, value in os.environ.items() if key == "VELODY_JUDGE_PYTHON"}
         inside = [*SEAL, PYTHON, "-B", str(Path(__file__).resolve()), "--sealed", name, *words]

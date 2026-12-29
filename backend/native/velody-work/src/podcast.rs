@@ -144,7 +144,7 @@ async fn write_script<E>(
 }
 
 async fn script(script_at: &Path, request: &Value) -> Result<Value, End> {
-    let backend = velody_work::backend()?;
+    let backend = sys::backend()?;
     let database = std::env::var_os("VELODY_MEMORY_DB")
         .filter(|path| !path.is_empty())
         .map_or_else(|| sys::home_dir().join(".local/share/velody/memory.db"), PathBuf::from);
@@ -177,7 +177,7 @@ async fn record(script: &Value, job_folder: &Path, made_at: &Path, out: &Path) -
     let home = sys::home_dir();
     let python = std::env::var_os("VELODY_PODCAST_PYTHON").map_or_else(|| home.join("yhzion/tts-serve/.venv/bin/python"), PathBuf::from);
     let gpu = std::env::var_os("VELODY_PODCAST_GPU").map_or_else(|| "0".to_owned(), |gpu| gpu.to_string_lossy().into_owned());
-    let program = velody_work::backend()?.parent().ok_or(End::Other)?.join("tools/podcast/voices.py");
+    let program = sys::backend()?.parent().ok_or(End::Other)?.join("tools/podcast/voices.py");
     let voices = Voices { python: &python, gpu: &gpu, program: &program };
     let folder = temp::Scoped::new(&std::env::temp_dir(), "tmp")?;
     let spoken = folder.path().join("episode.wav");

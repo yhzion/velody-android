@@ -84,11 +84,12 @@ fn files_runtime() -> io::Result<Runtime> {
 }
 
 fn run() -> io::Result<()> {
+    velody_serve::journal::init(false).map_err(io::Error::other)?;
     let config = Arc::new(Config::load()?);
     let runtime = files_runtime()?;
     let mut stage = Loop::start(Arc::clone(&config))?;
     let result = runtime.block_on(async {
-        let mut terminate = signal(SignalKind::terminate())?;
+        // As with the Python director, SIGTERM ends the process directly, even if the loop is stuck.
         let mut interrupt = signal(SignalKind::interrupt())?;
         let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, config.port)).await?;
         let port = listener.local_addr()?.port();
@@ -97,7 +98,6 @@ fn run() -> io::Result<()> {
             writeln!(io::stderr(), "stage on :{port}")?;
         }
         tokio::select! {
-            _ = terminate.recv() => Ok(()),
             _ = interrupt.recv() => Ok(()),
             _ = http::serve(listener, Arc::clone(&config), stage.to_loop.clone()) => Err(io::Error::other("listener ended")),
             _ = &mut stage.ended => Err(io::Error::other("the loop thread ended")),

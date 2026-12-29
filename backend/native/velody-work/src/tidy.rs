@@ -244,7 +244,7 @@ fn review(data: &Path, now: i64, limit: i64) -> io::Result<(u64, u64)> {
             HttpValue::Json(_) | HttpValue::Text(_) => Err("raw classifier answer required".to_owned()),
         }
     };
-    let library = crate::backend()?.join("stage/web/tiles");
+    let library = sys::backend()?.join("stage/web/tiles");
     index(data, library).review(now, limit, &mut ask).map_err(io::Error::other)
 }
 

@@ -29,7 +29,7 @@ pub(super) struct Lessons {
 
 impl Lessons {
     pub(super) fn new() -> io::Result<(Self, Config)> {
-        let backend = crate::backend()?;
+        let backend = sys::backend()?;
         let scripts = backend.join("stage");
         let home = sys::home_dir();
         let share = home.join(".local/share/velody");

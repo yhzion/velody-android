@@ -69,6 +69,16 @@ pub fn home_dir() -> std::path::PathBuf {
     std::env::home_dir().unwrap_or_else(|| "/".into())
 }
 
+/// Resolve resources from the running installation, never a staging tree used for compilation.
+pub fn backend() -> io::Result<std::path::PathBuf> {
+    let program = std::env::current_exe()?;
+    program
+        .ancestors()
+        .find(|path| path.file_name().is_some_and(|name| name == "backend"))
+        .map(Path::to_owned)
+        .ok_or_else(|| io::Error::other("program outside backend"))
+}
+
 /// The wall clock as Python's `time.time()` tells it. It can be set back; for waiting there is a monotonic clock.
 #[expect(clippy::disallowed_methods, reason = "what Python stamps with time.time() is the wall clock's, fraction and all")]
 pub fn wall_secs() -> f64 {
