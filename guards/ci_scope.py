@@ -147,6 +147,19 @@ def previous(root: Path, folder: Path) -> tuple[str, str, Path | None]:
     raise ValueError("no previous release tag in the history; cannot establish compatibility")
 
 
+def accepted(rows: list[tuple], tag: str, listed: Path) -> list[tuple]:
+    """The breaks the owner took knowingly, for one release as the older side: named example by example, with the very place that breaks.
+    With any other release the list says nothing, and an entry that does not break as listed fails the check."""
+    if not listed.is_file() or (kept := json.loads(listed.read_text()))["baseline"] != tag:
+        return rows
+    left, said = dict(kept["examples"]), []
+    for status, path, reasons in rows:
+        if status == "FAIL" and reasons == [left.get(path)]:
+            status, reasons = "ok", [f"{left.pop(path)}: breaks with {tag}, accepted in {listed.name}"]
+        said.append((status, path, reasons))
+    return said + [("FAIL", path, [f"{listed.name} accepts {where}, which does not break"]) for path, where in left.items()]
+
+
 def compat(root: Path) -> int:
     from contracts import check
 
@@ -165,7 +178,8 @@ def compat(root: Path) -> int:
             path = f"{line}/{direction}.schema.json"
             status = "included" if (old / path).is_file() else "skipped: absent from baseline"
             print(f"{path} ({spec['kind']}, older: {spec['older']}): {status}")
-        return check.main(["check.py", "compat", str(old), str(contracts), str(contracts)])
+        rows = check.compat_mode(old, contracts, contracts)
+        return check.report(accepted(rows, tag, root / "guards/contract_accepted.json"))
 
 
 def main(args: list[str]) -> int:

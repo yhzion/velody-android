@@ -403,6 +403,13 @@ def compat_mode(old, new, root):
         elif spec.get("older") == spec.get("from"): play_messages(rows, old, "released:", nsch, osch, False, line, d)
     return rows
 
+def report(rows):
+    for status, path, reasons in sorted(rows, key=lambda x: (x[1], x[0])):
+        print(f"{status} {path}"); [print(f"  {r}") for r in reasons]
+    counts = {s: sum(1 for x, _, _ in rows if x == s) for s in ("ok", "refused", "FAIL")}
+    print(f"{counts['ok']} ok, {counts['refused']} refused, {counts['FAIL']} failed")
+    return 1 if counts["FAIL"] else 0
+
 def main(argv):
     arg = lambda i: argv[i] if len(argv) > i else str(TOOL)
     if len(argv) < 2: rows = [("FAIL", "check.py", ["usage: check.py examples|lint|compat ..."])]
@@ -411,11 +418,7 @@ def main(argv):
     elif argv[1] == "compat" and len(argv) < 3: print("usage: check.py compat OLD [NEW [ROOT]]"); return 2
     elif argv[1] == "compat": rows = compat_mode(arg(2), arg(3), arg(4))
     else: rows = [("FAIL", "check.py", [f"unknown mode {argv[1]}"])]
-    for status, path, reasons in sorted(rows, key=lambda x: (x[1], x[0])):
-        print(f"{status} {path}"); [print(f"  {r}") for r in reasons]
-    counts = {s: sum(1 for x, _, _ in rows if x == s) for s in ("ok", "refused", "FAIL")}
-    print(f"{counts['ok']} ok, {counts['refused']} refused, {counts['FAIL']} failed")
-    return 1 if counts["FAIL"] else 0
+    return report(rows)
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(errors="backslashreplace"); sys.exit(main(sys.argv))

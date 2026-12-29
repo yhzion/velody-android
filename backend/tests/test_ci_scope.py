@@ -146,6 +146,31 @@ class ContractTest(unittest.TestCase):
         self.assertIn("FAIL released:phone/examples/phone-to-gateway/hello-valid.json", report.getvalue())
         self.assertIn("FAIL new:phone/examples/gateway-to-phone/state-valid-new-value.json", report.getvalue())
 
+    def test_an_accepted_break_counts_for_one_release_and_one_place_only(self):
+        self.install("released")
+        self.release("v1.0.0")
+        shutil.rmtree(self.contracts / "phone")
+        self.install("breaking")
+        self.release("v1.0.1")
+        with redirect_stdout(io.StringIO()) as before:
+            self.assertEqual(ci_scope.compat(self.root), 1)
+        lines = before.getvalue().splitlines()
+        broken = {line.removeprefix("FAIL "): lines[i + 1].strip() for i, line in enumerate(lines) if line.startswith("FAIL ")}
+        example = "new:phone/examples/gateway-to-phone/state-valid-new-value.json"
+        listed = self.root / "guards/contract_accepted.json"
+        listed.parent.mkdir()
+
+        def failures(baseline: str, examples: dict[str, str]) -> set[str]:
+            listed.write_text(json.dumps({"baseline": baseline, "examples": examples}))
+            with redirect_stdout(io.StringIO()) as report:
+                self.assertEqual(ci_scope.compat(self.root), 1)
+            return {line.removeprefix("FAIL ") for line in report.getvalue().splitlines() if line.startswith("FAIL ")}
+
+        self.assertEqual(failures("v1.0.0", {example: broken[example]}), broken.keys() - {example})
+        self.assertEqual(failures("v0.9.0", {example: broken[example]}), set(broken), "another release is the older side")
+        self.assertEqual(failures("v1.0.0", {example: "/elsewhere"}), set(broken), "it breaks at another place than was accepted")
+        self.assertEqual(failures("v1.0.0", {"new:gone.json": "/do"}), {*broken, "new:gone.json"}, "an entry that breaks nothing")
+
     def test_renaming_a_test_out_of_the_directory_still_selects_proof(self):
         before = self.root / "backend/tests/test_x.py"
         before.parent.mkdir()

@@ -43,6 +43,8 @@ Who lags stands in `lines.json`. The phone on `phone` is updated by hand and say
 
 Free: a new `type` or route; a new optional field; a new field the sender always sends, where the older side receives. Breaking: a `type`, field or route gone or renamed; a field's type changed; a new value of a closed set (the app shows IDLE for a value it does not know: `app/src/main/java/io/github/yhzion/velody/voice/Contract.kt:16-22` (`VoiceState.of`)); a changed meaning; a field the receiver now requires, where the older side sends. Nothing is gated today: `app_version` is described at `backend/protocol.py:13` (`protocol`) and nothing reads it. A gated change needs code and a test of its own.
 
+The owner can accept a break that harms nobody. `guards/contract_accepted.json` names the release it is accepted for, each example and the place that breaks, and why; `ci_scope.py compat` then reports it as accepted. The list says nothing once a later release is the older side, and an entry that does not break as listed fails the check. Only the owner adds to it.
+
 ## Limits
 
 The largest message of each line: 8121 is 4 MiB (`backend/voice_gateway.py:2262-2263` (`Gateway.serve`)); 8122 is 4 MiB (`backend/stage/director.py:1254-1258` (`main`)); the gateway's client on `/control` takes 16 MiB (`backend/stage_link.py:222-226` (`StageLink._run`)); the bridge reads no POST body above 1 MiB (`backend/native/velody-bridge/src/http.rs`, `answer`). A valid example stays under the limit of its line.
