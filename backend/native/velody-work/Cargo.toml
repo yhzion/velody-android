@@ -14,17 +14,20 @@ test-hooks = []
 base64 = "=0.22.1"
 futures-util = { version = "=0.3.34", default-features = false, features = ["alloc", "std"] }
 hyper = { version = "=1.13.1", default-features = false }
+nix = { version = "=0.30.1", default-features = false, features = ["signal"] }
+regex = "=1.13.2"
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 rustix = { version = "=1.1.7", default-features = false, features = ["std", "fs", "process"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["float_roundtrip", "preserve_order"] }
-tokio = { version = "=1.55.0", default-features = false, features = ["io-util", "net", "process", "rt-multi-thread", "sync", "time"] }
+tempfile = "=3.27.0"
+thiserror = "=2.0.24"
+tokio = { version = "=1.55.0", default-features = false, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+toml = { version = "=1.2.3", default-features = false, features = ["std", "parse", "serde"] }
 tracing = { version = "=0.1.45", default-features = false, features = ["std"] }
 velody-logic = { path = "../velody-logic", features = ["line"] }
 velody-out = { path = "../velody-out" }
 velody-store = { path = "../velody-store" }
-
-[dev-dependencies]
-tempfile = "3"
 
 [lints]
 workspace = true

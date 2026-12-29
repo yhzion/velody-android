@@ -141,6 +141,8 @@ NATIVE = "backend/.native"
 LOADER = "backend/velody_native.py"
 MODULE = "velody_native.abi3.so"
 LAUNCH = "tools/native/run.sh"
+ID_SCRIPT = "tools/native/source-id.sh"
+ID_INPUTS = (LOADER, LAUNCH, ID_SCRIPT, "tools/native/source-id/Cargo.toml", "tools/native/source-id/Cargo.lock", "tools/native/source-id/src/main.rs")
 
 
 def run(*argv: str, cwd: Path | None = None, timeout: float = 120, check: bool = True) -> str:
@@ -374,14 +376,20 @@ def sync(at: Path) -> None:
 
 
 class NativeBuild:
-    def __init__(self, root: Path, *, queue: bool = False):
-        self.source_id = run(sys.executable, LOADER, *(("--queue",) if queue else ()), cwd=root)
+    def __init__(self, root: Path, *, queue: bool = False, tool: bool = False):
+        if (root / ID_SCRIPT).is_symlink():
+            raise RuntimeError("the source ID script is linked")
+        self.source_id = run(f"./{ID_SCRIPT}", "--tool-id", cwd=root) if tool else run(sys.executable, LOADER, *(("--queue",) if queue else ()), cwd=root)
         if not re.fullmatch(r"[0-9a-f]{64}", self.source_id):
             raise RuntimeError("the Rust loader did not give a source ID")
         self.at = LIVE / NATIVE / self.source_id[:16]
         self.queue: NativeBuild | None = None
+        self.tool: NativeBuild | None = None
         self.probe = ""
-        if queue:
+        if tool:
+            self.members: set[str] = set()
+            self.files = {"velody-source-id": True}
+        elif queue:
             self.members = path_crates(root, QUEUE_RUST)
             self.files = {QUEUE: True}
         else:
@@ -394,6 +402,8 @@ class NativeBuild:
                 start, _, member = runs(unit.read_text()).partition(" ")
                 if start == LAUNCH and member and member != QUEUE:
                     self.files[member] = True
+            if (root / ID_SCRIPT).is_file():
+                self.tool = NativeBuild(root, tool=True)
             if (root / QUEUE_UNIT).is_file():
                 self.queue = NativeBuild(root, queue=True)
                 self.members |= self.queue.members
@@ -418,8 +428,10 @@ class NativeBuild:
     def require(self, folder: Path | None = None) -> None:
         if not self.prove(folder):
             raise RuntimeError(f"the Rust build at {folder or self.at} is missing; the checkout was not moved")
-        if folder is None and self.queue is not None:
-            self.queue.require()
+        if folder is None:
+            for dependency in (self.queue, self.tool):
+                if dependency is not None:
+                    dependency.require()
 
 
 def put_native(root: Path, build: NativeBuild) -> None:
@@ -477,13 +489,15 @@ def look_at(target: str, dry: bool, reuse: bool = False) -> NativeBuild | None:
         try:
             native = (at / RUST).is_dir()
             build = NativeBuild(at) if native and reuse else None
-            if build is not None and build.prove() and (build.queue is None or build.queue.prove()):
+            if build is not None and all(part.prove() for part in (build, build.queue, build.tool) if part is not None):
                 return build
             if native:
                 build_native(at)
             run(sys.executable, "-c", LOOK, cwd=at)
             if native and not dry:
                 build = build or NativeBuild(at)
+                if build.tool is not None:
+                    put_native(at, build.tool)
                 put_native(at, build)
                 if build.queue is not None:
                     put_native(at, build.queue)
@@ -546,11 +560,13 @@ def rust_members(manifest: str) -> set[str]:
 def rust_work(members: set[str]) -> list[str]:
     """Only the workspace inputs the loader IDs, and the loader itself. Git's ignores do not bind the loader."""
     workspace = WORKSPACE | (QUEUE_INPUTS if QUEUE_RUST in members else set())
-    look = (LOADER, *sorted(workspace), *(path for crate in sorted(members) for path in (f"{crate}/Cargo.toml", f"{crate}/src/")), ":(glob,exclude)backend/**/target/**")
+    look = (*ID_INPUTS, *sorted(workspace), *(path for crate in sorted(members) for path in (f"{crate}/Cargo.toml", f"{crate}/src/")), ":(glob,exclude)backend/**/target/**")
     changed = {file for what in ((), ("--cached",)) for file in paths("git", "diff", "--name-only", "--no-renames", "-z", *what, "HEAD", "--", *look)}
-    changed.update(file for file in paths("git", "ls-files", "--others", "-z", "--", *look) if file == LOADER or not (LIVE / file).is_symlink())
+    changed.update(file for file in paths("git", "ls-files", "--others", "-z", "--", *look) if file in ID_INPUTS or not (LIVE / file).is_symlink())
     return sorted(
-        file for file in changed if file == LOADER or file in workspace or any(file == f"{crate}/Cargo.toml" or file.startswith(f"{crate}/src/") and file.endswith((".rs", "/")) for crate in members)
+        file
+        for file in changed
+        if file in ID_INPUTS or file in workspace or any(file == f"{crate}/Cargo.toml" or file.startswith(f"{crate}/src/") and file.endswith((".rs", "/")) for crate in members)
     )
 
 
