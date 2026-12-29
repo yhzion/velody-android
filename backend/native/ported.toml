@@ -100,7 +100,7 @@ functions = ["_text", "_home", "_check_calibration"]
 outside = ["_inside", "_no_number", "read", "_write", "_keep", "_kept", "_asked", "_loaded", "_sources", "_build", "prepare", "review"]
 
 [podcast_worker]
-from = "6f30b2c"
+from = "2da72c03"
 file = "backend/workers/podcast.py"
 functions = []
 outside = ["write", "read", "is_script", "material", "disk_full", "make", "tell_disk_full", "main"]
@@ -267,7 +267,7 @@ file = "backend/support.py"
 functions = ["wish", "occasion", "asks", "situation_in", "from_song", "recited", "parsed", "clock", "kind_named", "notes_of", "Support._shaped", "Support._held_back", "Support._due", "Support._view"]
 
 [dev_loop]
-from = "6f30b2c"
+from = "8aa689473ef6bb0d6d3925b2ac0c7c32880b9d30"
 file = "backend/dev_loop.py"
 functions = ["_slug", "_detail", "_clamp_summary", "_in_words", "build_brief", "build_followup", "DevLoop.broken", "DevLoop.pr_files", "DevLoop._account", "DevLoop._came_to_nothing"]
 outside = ["_subprocess_runner", "_exclude_path", "copy_sdk_path", "copy_native", "_default_rex", "DevLoop.__init__", "DevLoop._task_path", "DevLoop._save", "DevLoop._load_file", "DevLoop.load", "DevLoop.all", "DevLoop.active", "DevLoop.ask", "DevLoop.take", "DevLoop._fail", "DevLoop._write_brief_and_exclude", "DevLoop._exclude", "DevLoop.start", "DevLoop._held", "DevLoop._begin", "DevLoop._label", "DevLoop._launch", "DevLoop.follow_up", "DevLoop.resume", "DevLoop._tabs", "DevLoop._processes", "DevLoop._exited", "DevLoop.close_tabs", "DevLoop.tidy", "DevLoop.open_tasks", "DevLoop.set_twins", "DevLoop.reopen", "DevLoop.open_prs", "DevLoop.undecided", "DevLoop._view", "DevLoop._pr", "DevLoop._matches", "DevLoop._look", "DevLoop._wait", "DevLoop._rests", "DevLoop._learn", "DevLoop._unsure", "DevLoop.retry", "DevLoop.cancel", "DevLoop.reconcile", "DevLoop.refresh", "DevLoop.repair", "DevLoop._implementer_state", "DevLoop._over", "DevLoop.poll", "DevLoop._review_label", "DevLoop.review_tree", "DevLoop._drop_review_tree", "DevLoop._review", "DevLoop._review_over", "DevLoop._heard", "DevLoop._put_to_him", "DevLoop._ci_checks", "DevLoop._wait_for_ci", "DevLoop._send_back", "DevLoop.approve", "DevLoop._merge", "DevLoop.release_status", "DevLoop._cleanup_released", "DevLoop.reject"]
