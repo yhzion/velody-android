@@ -648,9 +648,15 @@ fn cutoff_stops_before_search_and_an_in_flight_lesson_is_not_blamed() -> io::Res
     for before in [0.0, 1.0] {
         let w = World::new()?;
         w.now.set(end - 7200.0 - before);
-        w.outcomes.borrow_mut().push_back(Outcome::Timeout(1));
+        if before > 0.0 {
+            w.outcomes.borrow_mut().push_back(Outcome::Timeout(1));
+        }
         let (report, _) = w.run(&["A - One", "A - Two", "--until", "07:00"])?;
-        assert_eq!(report, Report { asked: 2, stopped: "YouTube is left in peace before his morning".into(), ..Report::default() });
+        assert_eq!(
+            report,
+            Report { asked: 2, stopped: "YouTube is left in peace before his morning".into(), ..Report::default() },
+            "morning must be protected"
+        );
         assert!(w.notes.borrow().is_empty() && w.waits.borrow().is_empty());
         assert_eq!(w.searches.borrow().len(), usize::from(before > 0.0));
         let mut calls = Vec::new();
@@ -675,9 +681,9 @@ fn refusals_before_during_and_after_success_never_blame_a_song() -> io::Result<(
         w.refused.set(refused);
         w.outcomes.borrow_mut().push_back(outcome);
         let (report, _) = w.run(&[title, "A - Two"])?;
-        assert_eq!(report.stopped, "YouTube asks him to sign in");
-        assert_eq!((report.learned.len(), w.searches.borrow().len()), (learned, searched));
-        assert!(report.failed.is_empty() && w.notes.borrow().is_empty());
+        assert_eq!(report.stopped, "YouTube asks him to sign in", "refusal must end the night");
+        assert_eq!((report.learned.len(), w.searches.borrow().len()), (learned, searched), "refusal must end the night");
+        assert!(report.failed.is_empty() && w.notes.borrow().is_empty(), "refusal must end the night");
         assert!(w.audio.borrow().iter().all(|path| !path.exists()));
     }
     Ok(())

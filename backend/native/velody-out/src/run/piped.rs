@@ -32,6 +32,11 @@ impl PipedChild {
     pub async fn wait(&mut self) -> Result<Exit, OutError> {
         self.0.wait().await
     }
+
+    /// Release the helper's resources before a different worker takes its place.
+    pub async fn stop(mut self) -> Result<Exit, OutError> {
+        self.0.kill_and_wait().await
+    }
 }
 
 pub struct Rows(Lines<ChildStdout>);

@@ -1,5 +1,4 @@
 """One premium recording a night: the recordings, the watcher and the answers here are all invented."""
-import importlib.util
 import json
 import sqlite3
 import sys
@@ -15,11 +14,6 @@ from test_stage_sandbox import StageTest
 
 import point_dance
 import premium_night
-
-ROOT = Path(__file__).resolve().parents[2]
-_spec = importlib.util.spec_from_file_location("learn_premium", ROOT / "tools/dance/learn.py")
-learn = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(learn)
 
 DAY = 86400
 
@@ -324,62 +318,6 @@ class NightTest(StageTest):
         self.scout.discover.assert_called_once()
         self.assertTrue(killed.is_set())
         self.assertFalse((folder / "state.json").exists(), "that is no failure")
-
-    def test_the_dances_of_one_come_first_and_do_not_suffer(self) -> None:
-        order = []
-
-        def solo(*_):
-            order.append("solo")
-            return {"asked": 1, "known": 1, "later": 0, "learned": [], "failed": {}, "stopped": ""}
-
-        def broken(quiet, end):
-            order.append("premium")
-            raise RuntimeError("broken")
-        for args, wanted in ((["--until", "07:00"], ["solo", "premium"]), ([], ["solo"])):
-            order.clear()
-            with self.subTest(args), mock.patch.object(sys, "argv", ["learn.py", "A - B", *args]), mock.patch.object(learn, "Quiet", lambda: lambda: True), \
-                    mock.patch.object(learn, "run", solo), mock.patch.object(premium_night, "night", broken), mock.patch.object(premium_night, "discover", side_effect=OSError("broken")), \
-                    mock.patch("builtins.print") as said:
-                learn.main()
-            self.assertEqual(order, wanted)
-            said.assert_called_once()
-
-    def test_only_what_needs_no_web_goes_on_until_the_morning(self) -> None:
-        for left, asked in ((3600, True), (-1, False)):
-            end = time.time() + learn.music.REFUSED_S + left
-            with self.subTest(left), mock.patch.object(sys, "argv", ["learn.py", "--until", "07:00"]), mock.patch.object(learn, "Quiet", lambda: lambda: True), \
-                    mock.patch.object(learn, "deadline", lambda _: end), mock.patch.object(premium_night, "night", return_value={}) as night, \
-                    mock.patch.object(premium_night, "discover") as discover, mock.patch("builtins.print"):
-                learn.main()
-            self.assertEqual([c.args[1] for c in discover.call_args_list], [end - learn.music.REFUSED_S] if asked else [])
-            self.assertEqual(night.call_args.args[1], end)
-
-    def test_a_long_list_of_dances_leaves_the_last_hours_to_premium(self) -> None:
-        clock, tried, left = [time.time()], [], []
-        end, song_s = clock[0] + 7 * 3600, 600
-
-        def recording(song):
-            tried.append(song["title"])
-            clock[0] += song_s
-            raise point_dance.Unlearned("no video of its dance was found", 14 * DAY)
-
-        def pause(seconds):
-            clock[0] += seconds
-
-        def night(quiet, until):
-            left.append(until - clock[0])
-            return {}
-        songs = [f"A - t{n}" for n in range(100)]
-        with mock.patch.object(sys, "argv", ["learn.py", *songs, "--most", "300", "--until", "07:00"]), mock.patch.object(learn, "Quiet", lambda: lambda: True), \
-                mock.patch.object(learn, "deadline", lambda _: end), mock.patch.object(learn.time, "time", lambda: clock[0]), mock.patch.object(learn.time, "sleep", pause), \
-                mock.patch.object(learn, "_recording", recording), mock.patch.object(point_dance, "DANCES", self.root), mock.patch.object(point_dance, "known", lambda _: None), \
-                mock.patch.object(point_dance, "not_yet", lambda _: None), mock.patch.object(point_dance, "failed", lambda *_: None), \
-                mock.patch.object(learn.music, "refused", lambda: False), mock.patch.object(premium_night, "discover"), mock.patch.object(premium_night, "night", night), \
-                mock.patch("builtins.print"):
-            learn.main()
-        self.assertTrue(0 < len(tried) < len(songs), len(tried))
-        self.assertEqual(len(left), 1)
-        self.assertGreater(left[0], learn.music.REFUSED_S - song_s, "only the song that was begun before may reach into them")
 
 
 if __name__ == "__main__":

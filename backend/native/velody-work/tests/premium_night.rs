@@ -574,7 +574,7 @@ async fn executable_has_one_json_envelope_and_declines_a_non_house_judge() -> io
         ("propose", serde_json::to_vec(&json!({"manifest":manifest(),"summary":{}}))?),
     ] {
         let command = CommandSpec {
-            argv: vec![env!("CARGO_BIN_EXE_premium-night").into(), kind.into()],
+            argv: vec![env!("CARGO_BIN_EXE_velody-work").into(), "premium-night".into(), kind.into()],
             env: EnvSpec::ClearWith([("VELODY_JUDGE".into(), "disabled".into())].into()),
             ..CommandSpec::default()
         };

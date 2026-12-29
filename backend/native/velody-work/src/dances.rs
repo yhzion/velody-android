@@ -1,4 +1,7 @@
-//! Nightly solo lessons, then one operator-supplied recording (`tools/dance/learn.py`).
+//! Nightly solo lessons, then one operator-supplied recording.
+
+mod effects;
+mod listen;
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -38,7 +41,7 @@ const MORNING: &str = "YouTube is left in peace before his morning";
 const APPLE: &str = "https://rss.marketingtools.apple.com/api/v2/kr/music/most-played/100/songs.json";
 const MELON: &str = "https://www.melon.com/chart/index.htm";
 const BROWSER: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36";
-const USAGE: &str = "usage: learn.py [-h] [--catalog] [--chart] [--played] [--most MOST] [--until HH:MM] [songs ...]";
+const USAGE: &str = "usage: velody-work dances [-h] [--catalog] [--chart] [--played] [--most MOST] [--until HH:MM] [songs ...]";
 
 /// What crossed the per-song exception boundary. `Broken` carries the exception's repr, not a retry note.
 #[derive(Debug)]
@@ -812,11 +815,22 @@ async fn live(given: Request, songs: &Arc<Songs>, mut config: Config, work: &imp
     result.map(|_report| ())
 }
 
+/// The installed timer and manual command run on the same local task set as the learner.
+pub async fn installed(args: &[OsString]) -> ExitCode {
+    match effects::Lessons::new() {
+        Ok((lessons, config)) => lessons.run(args, config).await,
+        Err(why) => {
+            sys::report(format_args!("velody-work dances: {why}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Pass the same `Songs` used by the dancer and its configuration. A separate, anonymous cache holds only this lesson's audio.
 pub async fn main(args: &[OsString], songs: &Arc<Songs>, config: Config, work: &impl Effects) -> ExitCode {
     let result = match parse(args) {
         Err(why) => {
-            sys::report(format_args!("{USAGE}\nlearn.py: error: {why}"));
+            sys::report(format_args!("{USAGE}\nvelody-work dances: error: {why}"));
             return ExitCode::from(2);
         }
         Ok(None) => writeln!(
@@ -834,7 +848,7 @@ pub async fn main(args: &[OsString], songs: &Arc<Songs>, config: Config, work: &
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
-            sys::report(format_args!("learn.py: {why}"));
+            sys::report(format_args!("velody-work dances: {why}"));
             ExitCode::FAILURE
         }
     }

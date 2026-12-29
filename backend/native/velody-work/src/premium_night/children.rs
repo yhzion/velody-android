@@ -2,7 +2,7 @@
 
 use super::{Failure, Kind, LONG, Runner};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 use velody_logic::sys;
 use velody_out::run::{self, CollectSpec, CommandSpec, EnvSpec, GroupSpec, OutError, OutputData, StderrSpec, StdinSpec};
@@ -15,11 +15,11 @@ pub struct Watcher {
 }
 
 impl Watcher {
-    fn installed() -> Self {
-        let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stage");
+    fn installed() -> std::io::Result<Self> {
+        let scripts = crate::backend()?.join("stage");
         let home = std::env::var_os("VELODY_DANCE").map_or_else(|| sys::home_dir().join(".local/share/velody/dance"), PathBuf::from);
         let card = sys::env_var("VELODY_DANCE_GPU").unwrap_or_else(|_unset| "0".into());
-        Self { home, scripts, card }
+        Ok(Self { home, scripts, card })
     }
 
     async fn command(&self) -> Result<CommandSpec, Failure> {
@@ -72,7 +72,7 @@ pub struct Children {
 
 impl Children {
     pub fn installed() -> std::io::Result<Self> {
-        Ok(Self { program: std::env::current_exe()?.with_file_name("premium-night"), watcher: Watcher::installed() })
+        Ok(Self { program: std::env::current_exe()?, watcher: Watcher::installed()? })
     }
 }
 
@@ -114,7 +114,7 @@ impl Runner for Children {
             self.watcher.command().await?
         } else {
             CommandSpec {
-                argv: vec![self.program.clone().into_os_string(), kind.name().into()],
+                argv: vec![self.program.clone().into_os_string(), "premium-night".into(), kind.name().into()],
                 nice: Some(19),
                 program_label: Some("premium-night"),
                 ..CommandSpec::default()

@@ -36,7 +36,7 @@ pub struct Sung<'a> {
 /// The look-up of lyrics. One for the whole service.
 pub struct Words {
     songs: Arc<Songs>,
-    models: Arc<Models>,
+    models: Option<Arc<Models>>,
     /// What the web search knows this service by.
     pub search_id: String,
     /// Until when the web search's free quota is used up.
@@ -47,6 +47,15 @@ pub struct Words {
 
 impl Words {
     pub fn new(songs: Arc<Songs>, models: Arc<Models>) -> Self {
+        Self::with_reader(songs, Some(models))
+    }
+
+    /// Background lessons may use the store and page metadata but never send a page to a model.
+    pub fn without_reader(songs: Arc<Songs>) -> Self {
+        Self::with_reader(songs, None)
+    }
+
+    fn with_reader(songs: Arc<Songs>, models: Option<Arc<Models>>) -> Self {
         let mut id = [0_u8; 16];
         if let Err(why) = getrandom::fill(&mut id) {
             tracing::warn!("the web search has no name for this service: {why}");
@@ -226,14 +235,15 @@ impl Words {
 
     /// The words of the song out of web pages that have no headings, read by the fast model; empty when it does not.
     async fn read(&self, title: &str, artist: &str, reference: &str) -> Vec<String> {
+        let Some(models) = &self.models else { return Vec::new() };
         let song = format!("{title} - {artist}");
         let song = text::strip_of(&song, " -");
         let messages = [
             json!({"role": "system", "content": "You extract song lyrics from web evidence. Respond with exactly one JSON object {\"lines\": [...]} and nothing else."}),
             json!({"role": "user", "content": format!("Extract the full lyrics of the song {song} in order from the web search excerpts below. Use ONLY the excerpts as evidence. Return JSON {{\"lines\": [...]}} with one lyric line per string; an empty list when they are not there.\n\nWeb search excerpts:\n{reference}")}),
         ];
-        let answer = match self.models.chosen("lyrics") {
-            Ok(model) => self.models.ask(&model, &messages, 2400, Some("low"), 15.0).await,
+        let answer = match models.chosen("lyrics") {
+            Ok(model) => models.ask(&model, &messages, 2400, Some("low"), 15.0).await,
             Err(why) => Err(why),
         };
         let lines =
