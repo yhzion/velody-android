@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -23,6 +24,7 @@ import threading
 import time
 import tomllib
 import unicodedata
+import urllib.error
 import urllib.request
 import uuid
 from datetime import datetime, timedelta
@@ -76,9 +78,9 @@ def _place(path) -> Path:
     if place.parent == HOME and place.name in FOLDERS or place == HOME:
         raise Refused("그 폴더 자체는 다룰 수 없다")
     in_home(str(place)) if not place.is_symlink() else None
-    if place.name.startswith(".") or agent_reach.SECRET_NAME_RE.search(place.name):
+    if place.name.startswith(".") or agent_reach.secret_name(place.name):
         raise Refused("숨은 파일이나 비밀은 다룰 수 없다")
-    if HERSELF in (place, *place.parents):  # half a change there breaks her at once, and nobody has tried it
+    if HERSELF in (place, *place.parents) or place in HERSELF.parents:  # half a change there, or the folder around it gone, breaks her at once
         raise Refused("벨로디가 지금 돌고 있는 자기 코드라 여기서 바꿀 수 없다. 만든 것은 ~/Documents/벨로디/에 놓고, 벨로디 앱을 고치는 일로 따로 부탁해 달라고 보스에게 말한다")
     return place
 
@@ -112,7 +114,7 @@ def _open_in(box: dict[str, Path], path) -> int:
     """A regular file of the box, by the path it has there; no link on the way is followed, whatever the job does meanwhile."""
     parts = Path(str(path)).parts
     top, rest = (parts[1], parts[2:]) if parts and parts[0] == "/" and len(parts) > 2 else ("work", parts)
-    if top not in box or not rest or ".." in rest:
+    if top not in box or not rest or ".." in rest or rest[0].startswith("/"):  # `//etc/x` is a root of its own, and would be opened from there
         raise Refused(f"/work나 /in 안의 파일이어야 한다: {path}")
     at = os.open(box[top], os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -452,11 +454,19 @@ def _tab(block) -> dict:
     found = next((tab for tab in agent_reach.tabs() if tab["block"] == block), None)
     if found is None:
         raise Refused("그런 탭이 없다. rex_tabs로 먼저 찾는다")
-    return {key: found[key] for key in ("block", "session_id")} | {key: line(found[key]) for key in ("session", "tab", "title")}  # whoever has named it: a name must not look like a question
+    return {key: found[key] for key in ("block", "session_id", "program")} | {key: line(found[key]) for key in ("session", "tab", "title")}  # whoever has named it: a name must not look like a question
+
+
+# The programs that take what is typed at them as words. In any other it may run as a command: at once in a shell or over ssh, and in a program that does
+# not read what is typed when the shell behind it does.
+AGENTS = {"omp", "claude", "codex", "opencode", "gemini", "agy", "pi"}
 
 
 def freeze_tab_say(given: dict, box: dict, folder: Path) -> dict:
-    return {"tab": _tab(given.get("block")), "body": _words(given.get("text"), "전할 말", 600)}
+    tab = _tab(given.get("block"))
+    if tab["program"] not in AGENTS:
+        raise Refused("그 탭에는 omp 같은 에이전트가 떠 있지 않아서, 거기에 쓰는 말이 명령이 될 수 있다. 명령은 command로 제안한다")
+    return {"tab": tab, "body": _words(given.get("text"), "전할 말", 600)}
 
 
 def freeze_tab_close(given: dict, box: dict, folder: Path) -> dict:
@@ -698,7 +708,7 @@ def _phone_step(act: dict) -> tuple[str, str, str]:
         asks, label = f"'{touches['label']}'을(를) 누를까요?", "누르기"
     else:
         asks, label = f"이름이 적혀 있지 않은 곳(가로 {one['x']}, 세로 {one['y']})을 누를까요? 무슨 일이 일어날지 화면의 글만으로는 알 수 없어요.", "누르기"
-    rows = [f"{name}에서 {asks}", f"앱: {touches['app']}" if touches["app"] else "", f"입력해 둔 글: {' / '.join(touches['typed'])}" if touches["typed"] else "",
+    rows = [f"{name}에서 {asks}", f"넣을 글: {one['text']}" if one["do"] == "text" else "", f"앱: {touches['app']}" if touches["app"] else "", f"입력해 둔 글: {' / '.join(touches['typed'])}" if touches["typed"] else "",
             f"화면에 적힌 것: {' · '.join(touches['shows'])}" if touches["shows"] else ""]
     return "\n".join(filter(None, rows)), label, f"{name}에서 {asks} 내용은 화면에 있어요."
 
@@ -727,14 +737,17 @@ class Unsure(Exception):
     """It was sent off, and no answer says whether it was done."""
 
 
+NOBODY_KNOWS = "실패했다는 답이 왔거나 답이 오지 않았다. 됐는지 확인하지 못했다. 다시 하지 말고, 보스에게 직접 확인해 달라고 한다"
+
+
 def _sure(what, *given):
     """What goes to an account of his through a connector. A refusal that comes before anything is asked is "not done"; else nobody knows."""
     try:
         return what(*given)
     except cr.Unread as exc:
-        if exc.undone or exc.state in (cr.GONE, cr.SIGNED_OUT, cr.SPENT):
+        if exc.undone:  # his quota or sign-in can end after it has been asked, too: that alone does not say that nothing was done
             raise Changed(str(exc)) from None
-        raise Unsure("실패했다는 답이 왔거나 답이 오지 않았다. 됐는지 확인하지 못했다. 다시 하지 말고, 보스에게 직접 확인해 달라고 한다") from None
+        raise Unsure(NOBODY_KNOWS) from None
 
 
 def _frozen(file: dict, folder: Path) -> Path:
@@ -762,19 +775,21 @@ def do_place(act: dict, folder: Path, before: Path) -> str:
     for file in act["files"]:
         place = Path(file["to"])
         place.parent.mkdir(parents=True, exist_ok=True)
-        fresh = place.with_name(f".{place.name[:80]}.{act['id'][:8]}")
-        shutil.copyfile(folder / file["file"], fresh)
-        if file["over"]:
-            kept = before / str(place.relative_to(HOME)).replace("/", "%")
-            before.mkdir(parents=True, exist_ok=True, mode=0o700)
-            shutil.copy2(place, kept)
-            shutil.copymode(place, fresh)
-            os.replace(fresh, place)
-        else:
-            try:
+        fresh = place.with_name(f".velody-{act['id']}")  # not after the name of the file, which may leave no room for more
+        try:
+            shutil.copyfile(folder / file["file"], fresh)
+            if file["over"]:
+                # By the act (its number in the job) and by its own path: an act before may have replaced the same file, and a path put into one name can be another file's, or too long.
+                kept = before / folder.name / place.relative_to(HOME)
+                before.mkdir(parents=True, exist_ok=True, mode=0o700)
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(place, kept)
+                shutil.copymode(place, fresh)
+                os.replace(fresh, place)
+            else:
                 _rename_new(fresh, place)
-            finally:
-                fresh.unlink(missing_ok=True)
+        finally:
+            fresh.unlink(missing_ok=True)
     return "놓았다: " + ", ".join(told(Path(file["to"])) for file in act["files"])
 
 
@@ -831,6 +846,14 @@ def do_mail_move(act: dict, folder: Path, before: Path) -> str:
     return (Short if moved else Nothing)(f"{said}. {missed}통은 옮기지 못했다") if missed else said
 
 
+class _Gmail(smtplib.SMTP):
+    handed = False  # the mail itself is on its way: without an answer nobody knows whether it has gone
+
+    def send(self, s):
+        self.handed = self.handed or isinstance(s, bytes)  # commands are text, the mail is bytes
+        super().send(s)
+
+
 def do_mail(act: dict, folder: Path, before: Path) -> str:
     if not act["files"]:
         _sure(mails.send, act["from"], act["to"], act["cc"], act["bcc"], act["subject"], act["body"])
@@ -843,11 +866,21 @@ def do_mail(act: dict, folder: Path, before: Path) -> str:
     mail.set_content(act["body"])
     for file in act["files"]:
         mail.add_attachment(_frozen(file, folder).read_bytes(), maintype="application", subtype="octet-stream", filename=file["name"])
-    with smtplib.SMTP("smtp.gmail.com", 587, timeout=60) as server:
+    server = _Gmail("smtp.gmail.com", 587, timeout=60)
+    try:
         server.starttls(context=ssl.create_default_context())
         server.login(env["CLAUDE_SMTP_USER"], env["CLAUDE_SMTP_PASSWORD"])
-        refused = server.send_message(mail, to_addrs=[*act["to"], *act["cc"], *act["bcc"]])
-    return "보냈다" + (f". 받지 않은 주소: {', '.join(refused)}" if refused else "")
+        try:
+            refused = server.send_message(mail, to_addrs=[*act["to"], *act["cc"], *act["bcc"]])
+        except OSError as exc:  # smtplib's own errors are such, too
+            if not server.handed or isinstance(exc, smtplib.SMTPResponseException) and exc.smtp_code > 0:  # nothing has gone, or it has said no
+                raise
+            raise Unsure(NOBODY_KNOWS) from None
+    finally:
+        with contextlib.suppress(OSError):
+            server.quit()  # what becomes of the goodbye changes nothing of whether the mail has gone
+        server.close()
+    return Short(f"보냈다. 받지 않은 주소: {', '.join(refused)}") if refused else "보냈다"
 
 
 def do_telegram(act: dict, folder: Path, before: Path) -> str:
@@ -865,8 +898,10 @@ def do_telegram(act: dict, folder: Path, before: Path) -> str:
         try:
             with urllib.request.urlopen(urllib.request.Request(f"https://api.telegram.org/bot{token}/{method}", body + f"--{edge}--\r\n".encode(), {"Content-Type": f"multipart/form-data; boundary={edge}"}), timeout=120):
                 pass
-        except OSError as exc:
-            raise RuntimeError(f"telegram: {type(exc).__name__}") from None  # its address holds the token
+        except (OSError, http.client.HTTPException) as exc:  # no word of it goes on: the address holds the token
+            if isinstance(exc, urllib.error.HTTPError) and exc.code < 500:  # it has said no
+                raise RuntimeError(f"telegram: {type(exc).__name__}") from None
+            raise Unsure(NOBODY_KNOWS) from None
     return "보냈다"
 
 
@@ -886,8 +921,14 @@ def do_command(act: dict, folder: Path, before: Path) -> str:
 
 
 def do_mac_place(act: dict, folder: Path, before: Path) -> str:
+    lost = "맥에 닿지 않았거나 도중에 줄이 끊겼다. 파일이 놓였는지 모른다. 반만 놓였을 수도 있다. 다시 하지 말고, 보스에게 맥에서 확인해 달라고 한다"
     with open(_frozen(act["files"][0], folder), "rb") as source:
-        done = agent_reach.mac(f"set -C; cat > {agent_reach.mac_path(act['to'])}", 900, stdin=source)
+        try:
+            done = agent_reach.mac(f"set -C; echo began; cat > {agent_reach.mac_path(act['to'])}", 900, stdin=source)
+        except subprocess.TimeoutExpired:
+            raise Unsure(lost) from None
+    if done.returncode == 255 and done.stdout.startswith(b"began"):  # ssh's own: the line broke. Without that word the Mac was never reached
+        raise Unsure(lost)
     if done.returncode:
         raise Changed("맥에 닿지 않거나 그 자리에 이미 파일이 있다")
     return "맥에 놓았다"
@@ -912,15 +953,23 @@ def do_phone_step(act: dict, folder: Path, before: Path) -> str:
     return "폰에서 했다"
 
 
-def do_tab_say(act: dict, folder: Path, before: Path) -> str:
-    if _tab(act["tab"]["block"])["session_id"] != act["tab"]["session_id"]:
+def _same_tab(was: dict) -> None:
+    """The tab he was asked about, with the same program in it: what it was told or is closed for may be gone, and a shell be left."""
+    if "program" not in was:  # frozen before the program in a tab was looked at
+        raise Changed("벨로디가 새 버전으로 바뀌기 전에 물은 것이라 하지 않았다. 다시 제안한다")
+    now = _tab(was["block"])
+    if (now["session_id"], now["program"]) != (was["session_id"], was["program"]):
         raise Changed("탭이 달라졌다")
+
+
+def do_tab_say(act: dict, folder: Path, before: Path) -> str:
+    _same_tab(act["tab"])
     agent_reach.rex("send", "-s", act["tab"]["session_id"], "-b", act["tab"]["block"], "--submit", "--", act["body"])
     return "전했다"
 
 
 def do_tab_close(act: dict, folder: Path, before: Path) -> str:
-    _tab(act["tab"]["block"])
+    _same_tab(act["tab"])
     agent_reach.rex("block", "close", "-s", act["tab"]["session_id"], act["tab"]["block"])
     return "닫았다"
 
@@ -930,6 +979,11 @@ def do_tab_new(act: dict, folder: Path, before: Path) -> str:
     return "만들었다"
 
 
+# One act at a time changes his files: of two on one file both would say they are done, and one text would be gone.
+_CHANGING = threading.Lock()
+
+
 def do(act: dict, folder: Path, before: Path) -> str:
     """Do a frozen act; ``before`` keeps what it replaces."""
-    return globals()[f"do_{act['kind']}"](act, folder, before)
+    with _CHANGING if act["kind"] in ("place", "move", "delete") else contextlib.nullcontext():
+        return globals()[f"do_{act['kind']}"](act, folder, before)
