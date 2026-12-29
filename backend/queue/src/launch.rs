@@ -14,7 +14,7 @@ use serde_json::json;
 use tokio::process::Command;
 use tracing::warn;
 
-use crate::config::Settings;
+use crate::config::{Settings, Workers};
 use crate::sched::{Flight, Runner};
 use crate::settle;
 use crate::store::reads::{self, Dispatch, Unsettled};
@@ -60,9 +60,7 @@ pub(crate) fn folder_step(folder: &Path, open: bool, flight: Option<bool>) -> St
 
 /// `starting`, of this boot and with a backend: only then can the call still be made.
 pub(crate) fn may_launch(run: &Runner, item: &Unsettled) -> bool {
-    run.settings.worker_dir.is_some()
-        && item.state == State::Starting
-        && item.boot_id == run.boot_id
+    run.settings.workers.is_some() && item.state == State::Starting && item.boot_id == run.boot_id
 }
 
 /// 4.5 step 3: the committed dispatches no task has had are launched.
@@ -110,25 +108,74 @@ pub(crate) fn sync_above(home: &Path, job_folder: &Path) -> io::Result<()> {
     helpers::sync_dir(home)
 }
 
+enum Worker {
+    Podcast(PathBuf),
+    Fixture { python: PathBuf, script: PathBuf },
+}
+
+impl Worker {
+    fn resolve(workers: Option<&Workers>, kind: &str) -> io::Result<Self> {
+        let missing = || io::Error::new(io::ErrorKind::NotFound, "no worker for the kind");
+        match workers {
+            Some(Workers::Installed(launcher)) if kind == "podcast" => {
+                use std::os::unix::fs::PermissionsExt;
+                let info = fs::symlink_metadata(launcher)?;
+                if !info.is_file() || info.permissions().mode() & 0o111 == 0 {
+                    return Err(missing());
+                }
+                let mut lookup = std::process::Command::new(launcher);
+                lookup
+                    .args(["--path", "velody-work"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null());
+                let output =
+                    crate::sys::capture_within(&mut lookup, std::time::Duration::from_secs(5))
+                        .ok_or_else(missing)?;
+                let text = std::str::from_utf8(&output).map_err(io::Error::other)?;
+                let program = Path::new(text.strip_suffix('\n').ok_or_else(missing)?);
+                if !program.is_absolute()
+                    || text.lines().count() != 1
+                    || program.file_name() != Some(OsStr::new("velody-work"))
+                {
+                    return Err(missing());
+                }
+                let info = fs::symlink_metadata(program)?;
+                if !info.is_file() || info.permissions().mode() & 0o111 == 0 {
+                    return Err(missing());
+                }
+                Ok(Self::Podcast(program.to_owned()))
+            }
+            Some(Workers::Fixtures { dir, python }) => {
+                let word = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+                if !(1..=32).contains(&kind.len()) || !kind.bytes().all(word) {
+                    return Err(missing());
+                }
+                let script = dir.join(format!("{kind}.py"));
+                if !script.is_file() {
+                    return Err(missing());
+                }
+                Ok(Self::Fixture {
+                    python: python.clone(),
+                    script,
+                })
+            }
+            Some(Workers::Installed(_)) | None => Err(missing()),
+        }
+    }
+}
+
 struct Prepared {
     folder: PathBuf,
     tmp: PathBuf,
-    worker: PathBuf,
+    worker: Worker,
     order: Dispatch,
 }
 
 /// Step 2: the attempt folder, `order.json`, the job folder's `revoked`, and for a strict
 /// kind the folders on tmpfs (8.1); files and their folders synced.
 fn prepare(settings: &Settings, job: &str, n: i64, order: Dispatch) -> io::Result<Prepared> {
-    // The kind names a file: nothing but a plain word is taken for it (plan 11).
-    let word = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
-    let worker = settings
-        .worker_dir
-        .as_ref()
-        .filter(|_| (1..=32).contains(&order.kind.len()) && order.kind.bytes().all(word))
-        .map(|dir| dir.join(format!("{}.py", order.kind)))
-        .filter(|file| file.is_file())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no worker for the kind"))?;
+    let worker = Worker::resolve(settings.workers.as_ref(), &order.kind)?;
 
     let (job_folder, folder) = make_folders(&settings.home, job, n)?;
     if settings.prepare_full {
@@ -232,7 +279,11 @@ fn unit_command(settings: &Settings, unit: &Prepared) -> Command {
         set("CUDA_VISIBLE_DEVICES", OsStr::new(""));
         call.args(["-p", "UnsetEnvironment=VELODY_PODCAST_GPU"]);
     }
-    call.arg(&settings.python).arg(worker).arg(folder);
+    match worker {
+        Worker::Podcast(program) => call.arg(program).arg("podcast"),
+        Worker::Fixture { python, script } => call.arg(python).arg(script),
+    };
+    call.arg(folder);
     call.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -377,6 +428,60 @@ mod tests {
     }
 
     #[test]
+    fn podcast_uses_only_the_published_launcher_in_an_attempt_of_its_own() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let (run, home) = crate::sched::test_runner("podcast-native");
+        let launcher = home.join("run.sh");
+        let installed = Workers::Installed(launcher.clone());
+        let resolve = |kind| Worker::resolve(Some(&installed), kind);
+        assert!(resolve("podcast").is_err());
+        symlink("/bin/sh", &launcher).unwrap();
+        assert!(resolve("podcast").is_err());
+        fs::remove_file(&launcher).unwrap();
+        let program = home.join("velody-work");
+        let lookup = "#!/bin/sh\n[ \"$*\" = '--path velody-work' ] || exit 2\nprintf '%s/velody-work\\n' \"${0%/*}\"\n";
+        crate::sys::write_file(&launcher, lookup).unwrap();
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(resolve("podcast").is_err());
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(resolve("podcast").is_err());
+        symlink("/bin/sh", &program).unwrap();
+        assert!(resolve("podcast").is_err());
+        fs::remove_file(&program).unwrap();
+        crate::sys::write_file(&program, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(resolve("other").is_err());
+        assert!(resolve("../podcast").is_err());
+        let folder = home.join("work/q/a1");
+        let prepared = Prepared {
+            tmp: folder.clone(),
+            folder: folder.clone(),
+            worker: resolve("podcast").unwrap(),
+            order: Dispatch {
+                kind: "podcast".into(),
+                strict: false,
+                request: json!({}),
+                title: String::new(),
+                revision: 1,
+                gpu: Some(0),
+                unit: "vqt-podcast".into(),
+                effect_n: None,
+                receiver_key: None,
+                payload_hash: None,
+            },
+        };
+        let call = unit_command(&run.settings, &prepared);
+        let args: Vec<_> = call.as_std().get_args().collect();
+        assert!(args.ends_with(&[
+            program.as_os_str(),
+            OsStr::new("podcast"),
+            folder.as_os_str()
+        ]));
+        assert!(args.contains(&OsStr::new("--setenv=VELODY_PODCAST_GPU=0")));
+        assert!(args.contains(&OsStr::new("UMask=0077")));
+    }
+
+    #[test]
     fn only_gpu_work_exposes_a_gpu_to_its_worker() {
         let (run, home) = crate::sched::test_runner("worker-gpu");
         for (gpu, effect_n, cuda) in [
@@ -387,7 +492,10 @@ mod tests {
             let prepared = Prepared {
                 folder: home.to_path_buf(),
                 tmp: home.to_path_buf(),
-                worker: home.join("made_up.py"),
+                worker: Worker::Fixture {
+                    python: "python3".into(),
+                    script: home.join("made_up.py"),
+                },
                 order: Dispatch {
                     kind: "made_up".into(),
                     strict: true,
@@ -427,7 +535,10 @@ mod tests {
             let prepared = Prepared {
                 folder: home.to_path_buf(),
                 tmp: home.to_path_buf(),
-                worker: home.join("made_up.py"),
+                worker: Worker::Fixture {
+                    python: "python3".into(),
+                    script: home.join("made_up.py"),
+                },
                 order: Dispatch {
                     kind: "made_up".into(),
                     strict: true,

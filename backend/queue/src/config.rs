@@ -239,6 +239,12 @@ impl TestConfig {
     }
 }
 
+#[derive(Debug)]
+pub enum Workers {
+    Installed(PathBuf),
+    Fixtures { dir: PathBuf, python: PathBuf },
+}
+
 /// What the scheduler runs units with.
 #[derive(Debug)]
 pub struct Settings {
@@ -248,9 +254,7 @@ pub struct Settings {
     pub runtime: PathBuf,
     pub xdg_runtime: PathBuf,
     pub prefix: UnitPrefix,
-    /// The worker of kind K is `<worker_dir>/K.py`.
-    pub worker_dir: Option<PathBuf>,
-    pub python: PathBuf,
+    pub workers: Option<Workers>,
     pub memory_max: String,
     pub episodes: PathBuf,
     /// `velody-queue` beside the running program: the helpers of every unit (9.1).
@@ -317,14 +321,29 @@ impl Settings {
         };
         let beside = env::current_exe().map_err(ConfigError::NoProgram)?;
         let helper = beside.with_file_name("velody-queue");
-        let worker_dir = test
-            .worker_dir
-            .or_else(|| set_var("VELODY_QUEUE_WORKER_DIR").map(PathBuf::from));
+        let fixtures = test.worker_dir.or_else(|| {
+            own_home
+                .then(|| set_var("VELODY_QUEUE_WORKER_DIR").map(PathBuf::from))
+                .flatten()
+        });
+        let workers = match fixtures {
+            Some(dir) => {
+                unit_safe(&dir)?;
+                Some(Workers::Fixtures {
+                    dir,
+                    python: test.python.unwrap_or_else(|| "python3".into()),
+                })
+            }
+            None => match set_var("VELODY_QUEUE_LAUNCHER").map(PathBuf::from) {
+                Some(path) => {
+                    unit_safe(&path)?;
+                    Some(Workers::Installed(path))
+                }
+                None => None,
+            },
+        };
         unit_safe(home)?;
         unit_safe(&helper)?;
-        if let Some(dir) = &worker_dir {
-            unit_safe(dir)?;
-        }
         let times = test.times;
         Ok(Self {
             home: home.to_owned(),
@@ -332,8 +351,7 @@ impl Settings {
             xdg_runtime,
             prefix,
             prepare_full: test.helper_faults.prepare.as_deref() == Some("enospc"),
-            worker_dir,
-            python: test.python.unwrap_or_else(|| "python3".into()),
+            workers,
             memory_max: test.memory_max.unwrap_or_else(|| "12G".into()),
             episodes,
             helper,

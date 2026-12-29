@@ -1,13 +1,10 @@
 """The archive of his talks with Velody and of the work he handed over, and the podcast made of it (#303)."""
 
 import asyncio
-import importlib.util
-import json
 import sys
 import tempfile
 import time
 import unittest
-import wave
 from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,15 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import actions
 import job_queue
 import memory as memory_mod
-import podcast
 from test_actions import ActionsCase, FakeAgent, fact, run
 from waits import settled
-
-
-# by its path: in this folder's import order "podcast" is the module it uses, not this worker
-_spec = importlib.util.spec_from_file_location("podcast_worker", Path(__file__).resolve().parents[1] / "workers/podcast.py")
-worker = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(worker)
 
 
 def at(*when):
@@ -95,60 +85,7 @@ class ArchiveStoreTest(unittest.TestCase):
         self.assertEqual((len(everything["talks"]), len(everything["tasks"])), (2, 2))  # these words name the archive, not a subject
 
 
-class Roles:
-    def __init__(self, script):
-        self.script, self.asked = script, []
-
-    def call_role(self, role, messages, max_tokens=600, json_mode=False):
-        self.asked.append(messages[-1]["content"])
-        return SimpleNamespace(text=json.dumps(self.script, ensure_ascii=False))
-
-
-FOUND = {"talks": [{"at": "12-25 10:00", "boss": "제주 여행 얘기", "velody": "좋아요."}], "tasks": []}
-
-
 EPISODE = "velody-pod-" + "ab" * 16
-
-
-class PodcastTest(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.folder = Path(tmp.name)
-        self.attempt = self.folder / "job/a1"
-        self.attempt.mkdir(parents=True)
-        self.order = {"job": "q-" + "1" * 32, "revision": 1, "request": {}, "episode_dir": str(self.folder / "episodes")}
-        self.enterContext(mock.patch.object(worker, "material", return_value=("어제", FOUND)))
-
-    def programs(self, command, **how):
-        """The voices and ffmpeg: 61 seconds of silence, and an episode where ffmpeg is told to write it."""
-        if command[0] != "ffmpeg":
-            self.lines = json.loads(how["input"])
-            with wave.open(command[2], "wb") as file:
-                file.setnchannels(1)
-                file.setsampwidth(2)
-                file.setframerate(100)
-                file.writeframes(bytes(2 * 6100))
-        else:
-            Path(command[-1]).write_bytes(b"m4a")
-        return SimpleNamespace(returncode=0, stderr="")
-
-    def test_two_hosts_speak_the_script_and_the_episode_is_a_track(self):
-        roles = Roles({"title": "제주 이야기", "topics": ["제주"], "lines": [
-            {"who": "a", "text": "안녕하세요."}, {"who": "b", "text": "반가워요."}, {"who": "b", "text": "  "}, {"who": "c", "text": "없는 사람"}]})
-        with mock.patch.object(worker, "roles", roles), mock.patch.object(podcast.subprocess, "run", self.programs):
-            track = worker.make(self.attempt, self.order)
-        self.assertEqual(self.lines, [["sam", "안녕하세요."], ["sofia", "반가워요."]])
-        self.assertIn("제주 여행 얘기", roles.asked[0])
-        self.assertEqual((track["title"], track["duration_ms"], track["topics"]), ("제주 이야기", 61000, ["제주"]))
-        self.assertRegex(track["id"], r"^velody-pod-[0-9a-f]{32}$")
-        self.assertEqual([file.name for file in (self.folder / "episodes").iterdir()], [f"{track['id']}.m4a"])
-
-    def test_a_script_without_lines_is_no_episode(self):
-        with mock.patch.object(worker, "roles", Roles({"title": "빈", "lines": []})), self.assertRaises(worker.Failed) as failed:
-            worker.make(self.attempt, self.order)
-        self.assertEqual(failed.exception.code, "no_lines")
-        self.assertEqual([path.name for path in self.folder.rglob("*")], ["job", "a1"])
 
 
 class Queue:
@@ -236,9 +173,8 @@ class ArchiveActionsTest(ActionsCase):
                          {"kind": "podcast", "title": "오늘 팟캐스트", "device": "fold", "gpu": 0, "match_key": "podcast:fold", "replaces": []})
         today = date.today().isoformat()
         self.assertEqual({key: request[key] for key in request if key != "asked"}, {"since": today, "until": today, "about": "", "label": "오늘"})
-        with mock.patch.object(worker.memory, "Memory", return_value=self.memory):
-            label, found = worker.material(request)
-        self.assertEqual((label, [talk["boss"] for talk in found["talks"]]), ("오늘", ["제주 여행 얘기"]))
+        found = self.memory.archive(datetime.fromisoformat(request["since"]).timestamp(), request["asked"] + 1, request["about"])
+        self.assertEqual((request["label"], [talk["boss"] for talk in found["talks"]]), ("오늘", ["제주 여행 얘기"]))
         self.assertEqual(queue.marks, [(JOB, EPISODE, 1)])
         self.assertEqual(self.music(session), [("play", EPISODE)] * 2)
         first, again = [m["track"]["url"] for m in session.of("music") if m.get("track")]

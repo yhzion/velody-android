@@ -169,7 +169,7 @@ impl Runner {
         stopping: Arc<AtomicBool>,
     ) -> io::Result<Arc<Self>> {
         let boot_id = fs::read_to_string(BOOT_ID)?.trim().to_owned();
-        let strays = Mutex::new(strays::Watch::new(settings.worker_dir.is_some()));
+        let strays = Mutex::new(strays::Watch::new(settings.workers.is_some()));
         let vital = Mutex::new(reading(&db.lock().unwrap_or_else(PoisonError::into_inner)));
         Ok(Arc::new(Self {
             settings,
@@ -706,7 +706,7 @@ fn free(job: &Queued, taken: &[String], blocked: &[&str], now: &str) -> Option<&
 /// refuses a held job. Four slots bound the launches that run at once. 4.4: the units are
 /// looked at before every start, and every `stray_every`.
 async fn start(run: &Arc<Runner>) {
-    if run.settings.worker_dir.is_none() {
+    if run.settings.workers.is_none() {
         LazyLock::force(&run.warn_no_workers);
         strays::blocked_resources(run, false).await;
         return;
@@ -780,8 +780,10 @@ fn runner_for_test(tag: &str, workers: bool) -> (Arc<Runner>, crate::test_suppor
         runtime: home.join("runtime"),
         xdg_runtime: home.to_path_buf(),
         prefix: UnitPrefix::parse(&format!("vqt-{tag}")).unwrap(),
-        worker_dir: workers.then(|| home.join("workers")),
-        python: "python3".into(),
+        workers: workers.then(|| crate::config::Workers::Fixtures {
+            dir: home.join("workers"),
+            python: "python3".into(),
+        }),
         memory_max: "200M".into(),
         episodes: home.join("podcasts"),
         helper: home.join("velody-queue"),

@@ -6,7 +6,7 @@ Outside this design: the agent’s own jobs (`backend/agent_jobs.py:192`, `load(
 
 ## 0 What the queue is, and the words used here
 
-The queue is one service, `velody-queue`, written in Rust. It takes orders for background work, keeps them in a database of its own, runs each as a worker process of its own under the user's systemd, and tells the voice gateway how each one goes. The first kind of work is a podcast (`backend/workers/podcast.py`, 8.3). Work that is Python today stays Python and is run by the queue.
+The queue is one service, `velody-queue`, written in Rust. It takes orders for background work, keeps them in a database of its own, runs each as a worker process of its own under the user's systemd, and tells the voice gateway how each one goes. The first kind of work is a podcast (8.3). Its Rust worker calls the existing Python speech engine.
 
 | Word | Meaning here |
 |---|---|
@@ -47,7 +47,7 @@ flowchart LR
 
 | Kind | Effect | Rule | GPUs | Worker |
 |---|---|---|---|---|
-| `podcast` | none | ordinary | `0` | Python, `backend/workers/podcast.py` |
+| `podcast` | none | ordinary | `0` | `velody-work podcast` |
 | any later kind | as its definition says | strict when its definition says so or it reports `holds_his`; a kind not in this table is strict | from `0`, `1` | its own |
 
 The gateway refuses before the queue is called what must not be written: an order or an `about` that holds a secret (the rule of `backend/memory.py:708`, `keep_task`, which keeps nothing when `is_secret(order)` is true). The queue refuses it too, with 422 `invalid` (`secret`), by applying the same patterns (`backend/memory.py:95-103`, `_SECRET_PATTERNS`) to the whole request text.
@@ -808,7 +808,7 @@ Entries 1–18 cover admission through artifact publication; 19–36 results, re
 | Launches that never ran | five consecutive give `launch_failed` under 6.4 and 7; none count toward three | `jobs.never_ran` | increment on `never_ran`; reset otherwise |
 | Backoff | 30 s after the first attempt, 120 s after the second | `jobs.retry_at`, UTC | a forward clock jump makes it due early, a backward one later; never before the stored time |
 | Queue age | 1 h from admission, merge or approval, until an attempt of the phase has counted: what has run once waits for its next attempt and ends with an outcome he is told, never as `expired` | `jobs.age_deadline`, UTC | the same; after a reboot the job expires at once when the time has passed |
-| Attempt time | `RuntimeMaxSec=1800` | unit property | systemd monotonic time; the podcast’s speech step alone can take 600 s (`backend/podcast.py`, `SPEAK_S`) |
+| Attempt time | `RuntimeMaxSec=1800` | unit property | systemd monotonic time; the podcast’s speech step alone can take 600 s (`velody-out/src/podcast.rs`, `SPEAK_S`) |
 | Memory | `MemoryMax=12G`, `MemorySwapMax=0`, the agent's number (`backend/agent_jobs.py:187`) | unit property | kept by systemd |
 | Approval | 20 min (`backend/actions.py:73`, `JOB_ASKS_S`, the same number today) | `jobs.approval_deadline`, UTC | the stored deadline decides |
 | Uncertainty | 7 days | `jobs.uncertain_deadline`, UTC | the stored deadline decides |
@@ -825,7 +825,7 @@ Start in `jobs.seq` order, skipping held jobs and busy resources. Retries and me
 
 ### 6.3 The GPU reaches the model
 
-A kind lists the GPUs it may use, from `0` and `1`; `podcast` lists `0` only. An order naming another GPU is refused with 422 `invalid` (`gpu`). The service sets two environment variables for the worker of a work attempt: `CUDA_VISIBLE_DEVICES=<gpu>` and `VELODY_PODCAST_GPU=<gpu>`. An attempt without a GPU, an effect among them, gets `CUDA_VISIBLE_DEVICES` empty. The second is needed because `backend/podcast.py` (`GPU`) reads `VELODY_PODCAST_GPU` (default `0`) and `speak` passes `CUDA_VISIBLE_DEVICES: GPU` from it to the voices process, which overwrites whatever the service set in `CUDA_VISIBLE_DEVICES` alone. Setting only `CUDA_VISIBLE_DEVICES` would put every podcast on GPU 0.
+A kind lists the GPUs it may use, from `0` and `1`; `podcast` lists `0` only. An order naming another GPU is refused with 422 `invalid` (`gpu`). The service sets `CUDA_VISIBLE_DEVICES=<gpu>` and `VELODY_PODCAST_GPU=<gpu>` for a work attempt. An attempt without a GPU, including an effect, gets `CUDA_VISIBLE_DEVICES` empty. `velody-work podcast` passes `VELODY_PODCAST_GPU` (default `0`) to the Python voices process as `CUDA_VISIBLE_DEVICES`.
 
 The GPUs are shared with services the queue does not control: images (`tools/systemd/velody-images.service:2,6`, `CUDA_VISIBLE_DEVICES=0`), vectors (`tools/systemd/velody-vectors.service:2,10`), songs (`tools/systemd/velody-songs.service:2,11`), all on GPU 0; speech-to-text (`deploy/systemd/velody-stt.service:2,13`) and senses (`tools/systemd/velody-senses.service:2,11`) on GPU 1. Their memory use is outside the queue; a worker whose voices process fails for want of it ends with exit 75 (`voices_failed`), which is retryable, and one that exceeds its own unit's limit ends `oom-kill`, also retryable. The queue promises one attempt of its own per GPU at a time, nothing about memory.
 
@@ -872,23 +872,23 @@ Only ordinary results reach the database: the worker's `result.json` is copied i
 
 | Where it could leak | Rule | Today's code it changes |
 |---|---|---|
-| the journal | the worker unit runs with `StandardOutput=null` and `StandardError=null` | `backend/podcast.py` (`speak`) raises with the last 600 characters of the voices' stderr; the queue's worker catches every exception and writes a code, nothing else |
-| worker output | no stdout or stderr. Write only fixed failure codes to a separate `failure.json`: `no_lines`, `writer_failed`, `voices_failed`, `ffmpeg_failed`, `nothing_to_tell`, `payload_changed`, `payload_lost`, `disk_full`. Voice, ffmpeg and disk-full failures exit 75; the others are fatal | `backend/podcast.py` (`speak`) raises on voice process failure; do not pass that message through |
+| the journal | the worker unit runs with `StandardOutput=null` and `StandardError=null` | the worker discards diagnostic text from the speech engine |
+| worker output | no stdout or stderr. Write only fixed failure codes to a separate `failure.json`: `no_lines`, `writer_failed`, `voices_failed`, `ffmpeg_failed`, `nothing_to_tell`, `payload_changed`, `payload_lost`, `disk_full`. Voice, ffmpeg and disk-full failures exit 75; the others are fatal | `velody-work/src/podcast.rs` |
 | the service's log | ids, attempt numbers, states, codes; never a title, a line of the script, a topic | new code |
 | `argv` | the worker's arguments are paths: the attempt folder | new code |
 | unit properties (`systemctl show`) | `--setenv` carries `TMPDIR`, `CUDA_VISIBLE_DEVICES`, `VELODY_PODCAST_GPU`, `PATH`, `XDG_RUNTIME_DIR`: paths and a GPU number | new code |
-| temp files | use `TMPDIR` of 8.1; sweep by 9.4 | `backend/workers/podcast.py`, `tempfile.TemporaryDirectory()` |
+| temp files | use `TMPDIR` of 8.1; sweep by 9.4 | `velody-work/src/podcast.rs`, `temp::Scoped` |
 | a core dump | every unit of the queue runs with `LimitCORE=0`: a crash is seen as `coredump` in the exit record and leaves no file | new code |
 | playback | require a signed expiring URL, with no title, script or audio bytes in the URL | `backend/podcast_media.py:34-39,42-60` |
-| the database | `podcast` is ordinary: `jobs.result` holds the episode's `id`, `title`, `artist`, `duration_ms` and `topics`, the keys `backend/workers/podcast.py` (`make`) returns | new code |
+| the database | `podcast` is ordinary: `jobs.result` holds the episode's `id`, `title`, `artist`, `duration_ms` and `topics` | `velody-work/src/podcast.rs` |
 
-**Marker trace.** A made-up script line goes into `script-<revision>.json` (0600) and to voices on stdin (`backend/podcast.py`, `speak`). On voice failure only `voices_failed` goes into `failure.json` and `exit-code`/`exited`/`75` into `exit.json`. The journal gets no worker output. The line never reaches the database, backup, service log or URL.
+**Marker trace.** A made-up script line goes into `script-<revision>.json` (0600) and to voices on stdin (`velody-out/src/podcast.rs`, `speak`). On voice failure only `voices_failed` goes into `failure.json` and `exit-code`/`exited`/`75` into `exit.json`. The journal gets no worker output. The line never reaches the database, backup, service log or URL.
 
 ### 8.3 The podcast, from order to replay
 
 **The order.** The gateway reads the playback signing key before it hands the order in: without it nothing is made, and he is told that it failed. An order the queue cannot be reached with waits, and he is told that it waits.
 
-**The worker** (`backend/workers/podcast.py <attempt folder>`, Python; it imports `backend/podcast.py`, `memory` and `roles` and nothing else of the gateway, writes nothing to stdout or stderr, and leaves `TERM` to its default action, so `RuntimeMaxSec` ends it with `timeout`/`killed`/`TERM`):
+**The worker** (`tools/native/run.sh velody-work podcast <attempt folder>`) writes nothing to stdout or stderr and leaves `TERM` to its default action, so `RuntimeMaxSec` ends it with `timeout`/`killed`/`TERM`:
 
 1. Reads `order.json`.
 2. Takes the episode id: `velody-pod-` and 32 hex characters of SHA-256 of `job "\n" revision`. The shape is the one `backend/podcast_media.py` (`episode_file`) accepts.
@@ -930,7 +930,7 @@ Every kept file is written under a temporary name, `fsync`ed, renamed, and its f
 - Limits on every request: body at most 16 KiB (413 `body_too_large`), the head, request line included, at most 8 KiB (413 `headers_too_large`), JSON only where there is a body (400 `bad_json`), `about` at most 80 characters and `title` at most 16 (422 `invalid`, fields `about_long`, `title_long`).
 - Calls stay off the speech path: 1 s to connect, 2 s for a non-stream call or stream headers. Say a refusal or unavailability aloud.
 - The worker of a kind stands in the service’s table of kinds (1); a queue for tests names a folder of its own workers with `VELODY_QUEUE_WORKER_DIR`. The prefix of units has only `a-z`, `0-9` and `-`, and is none that begins with `velody-job`; one of a test does not begin with `velody-q` either. `VELODY_QUEUE_HOME` and an own prefix come together or not at all, and the path of the socket (4.6) stays below 108 bytes: else exit 2. The helpers of a unit are always `velody-queue`, the program beside the running one. A queue for tests runs with `VELODY_QUEUE_HOME`, `VELODY_QUEUE_PORT` and `VELODY_QUEUE_UNIT_PREFIX`, so that it touches neither this service's database nor its units. With `VELODY_QUEUE_HOME` set, the episode folder of its workers and sweep is `$VELODY_QUEUE_HOME/podcasts`, not `podcast_media.FOLDER` (the path goes into `order.json`), and its runtime folder (4.6, 8.1) is `$XDG_RUNTIME_DIR/velody-queue-test-<unit prefix>/`. It never writes or deletes in his folders. Tests of the sweep run only this way.
-- The installed unit sets `VELODY_QUEUE_WORKER_DIR` to `backend/workers`. The podcast worker imports repository code at startup: the checkout can move while it runs.
+- The installed unit sets `VELODY_QUEUE_LAUNCHER` to `tools/native/run.sh` in the checkout. The queue resolves `--path velody-work` before starting the unit with the immutable executable. Only a queue with its own test home and unit prefix can use Python fixture workers. The podcast worker resolves the role table and `tools/podcast/voices.py` from the installed executable, not the build directory.
 
 ### 9.2 The eleven operations
 

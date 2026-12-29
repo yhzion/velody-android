@@ -6,7 +6,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 Environment=PATH=%h/.local/bin:%h/bin:%h/.deno/bin:/usr/local/bin:/usr/bin:/bin
-Environment=VELODY_QUEUE_WORKER_DIR=%h/yhzion/velody-android/backend/workers
+Environment=VELODY_QUEUE_LAUNCHER=%h/yhzion/velody-android/tools/native/run.sh
 ExecStart=%h/yhzion/velody-android/tools/native/run.sh velody-queue
 Restart=on-failure
 RestartSec=2

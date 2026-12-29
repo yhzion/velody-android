@@ -102,6 +102,7 @@ outside = ["_inside", "_no_number", "read", "_write", "_keep", "_kept", "_asked"
 [podcast_worker]
 from = "2da72c03"
 file = "backend/workers/podcast.py"
+retired = "6dfb175ab9e9031ad983f8d622572b3692c19a49"
 functions = []
 outside = ["write", "read", "is_script", "material", "disk_full", "make", "tell_disk_full", "main"]
 
@@ -377,6 +378,7 @@ outside = ["_get", "room", "find", "bring", "main"]
 [podcast]
 from = "80a736e3" # rewritten for the queue (#335); `_material` reads the same
 file = "backend/podcast.py"
+retired = "6dfb175ab9e9031ad983f8d622572b3692c19a49"
 functions = ["_material"]
 outside = ["script", "speak", "encode"]
 

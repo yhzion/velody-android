@@ -1,4 +1,4 @@
-//! `backend/workers/podcast.py`: the queue's worker of a podcast (docs/job-queue.md 4.1, 8.3), `velody-work podcast
+//! The queue's worker of a podcast (docs/job-queue.md 4.1, 8.3), `velody-work podcast
 //! <attempt folder>`. It reads `order.json`, keeps what it has made in the job's folder, and leaves `result.json` or
 //! `failure.json`. It writes nothing anywhere else, and nothing to stdout or stderr: what he has said stays out of logs.
 //! A step is done again only when what it has made is not there whole, so an attempt after a kill goes on where the last
@@ -90,7 +90,7 @@ fn midnight(day: Date) -> Result<f64, End> {
 }
 
 /// What the archive holds of the days and the subject he named, and what that is called.
-fn material(request: &Value) -> Result<(String, Archive), End> {
+fn material(request: &Value, database: &Path) -> Result<(String, Archive), End> {
     let request = request.as_object().ok_or(End::Other)?;
     let day = |key: &str| request.get(key).and_then(Value::as_str).and_then(|day| Date::fromisoformat(day).ok()).ok_or(End::Other);
     let since = midnight(day("since")?)?;
@@ -106,9 +106,6 @@ fn material(request: &Value) -> Result<(String, Archive), End> {
         Some(about) => about.as_str().ok_or(End::Other)?,
     };
     let label = request.get("label").map(value::str).unwrap_or_default();
-    let database = std::env::var_os("VELODY_MEMORY_DB")
-        .filter(|path| !path.is_empty())
-        .map_or_else(|| sys::home_dir().join(".local/share/velody/memory.db"), PathBuf::from);
     let found = Memory::new(database)?.archive(since, until, about)?;
     let found: Archive = serde_json::from_value(found).map_err(|_unfit| End::Other)?;
     Ok((text::strip(&format!("{label} {about}")).to_owned(), found))
@@ -124,21 +121,24 @@ fn disk_full(folders: &[&Path]) -> io::Result<bool> {
     Ok(false)
 }
 
-/// The talk of this revision: the one that was written before, or one that the writer makes now of the archive.
-async fn script(script_at: &Path, request: &Value) -> Result<Value, End> {
+fn backend() -> Result<PathBuf, End> {
+    let program = std::env::current_exe()?;
+    program.ancestors().find(|path| path.file_name().is_some_and(|name| name == "backend")).map(Path::to_owned).ok_or(End::Other)
+}
+
+async fn write_script<E>(
+    script_at: &Path,
+    request: &Value,
+    database: &Path,
+    writer: impl AsyncFnOnce(Vec<Value>, u32, bool) -> Result<String, E>,
+) -> Result<Value, End> {
     if let Some(script) = read(script_at).filter(is_script) {
         return Ok(script);
     }
-    let (label, found) = material(request)?;
+    let (label, found) = material(request, database)?;
     if found.talks.is_empty() && found.tasks.is_empty() {
         return Err(End::Failed("nothing_to_tell"));
     }
-    let backend = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).ok_or(End::Other)?;
-    let choice = sys::home_dir().join(".config/velody/models.json");
-    let roles = Roles::new(Arc::new(Models::new(BASE_URL, choice)), backend.join("model_roles.json"));
-    let writer = async |messages: Vec<Value>, most: u32, json_mode: bool| {
-        roles.call("deep", &messages, i64::from(most), json_mode).await.map(|reply| reply.text)
-    };
     let written = steps::script(writer, &label, &found).await.map_err(|wrong| match wrong {
         Failed::NoLines => End::Failed("no_lines"),
         Failed::Writer(_) | Failed::Said(_) => End::Failed("writer_failed"),
@@ -146,6 +146,19 @@ async fn script(script_at: &Path, request: &Value) -> Result<Value, End> {
     let script = json!({"title": written.title, "topics": written.topics, "lines": written.lines});
     write(script_at, &dumps(&script))?;
     Ok(script)
+}
+
+async fn script(script_at: &Path, request: &Value) -> Result<Value, End> {
+    let backend = backend()?;
+    let database = std::env::var_os("VELODY_MEMORY_DB")
+        .filter(|path| !path.is_empty())
+        .map_or_else(|| sys::home_dir().join(".local/share/velody/memory.db"), PathBuf::from);
+    let choice = sys::home_dir().join(".config/velody/models.json");
+    let roles = Roles::new(Arc::new(Models::new(BASE_URL, choice)), backend.join("model_roles.json"));
+    let writer = async |messages: Vec<Value>, most: u32, json_mode: bool| {
+        roles.call("deep", &messages, i64::from(most), json_mode).await.map(|reply| reply.text)
+    };
+    write_script(script_at, request, &database, writer).await
 }
 
 /// Speaks the script and makes the file of the episode; returns how long it lasts.
@@ -169,7 +182,7 @@ async fn record(script: &Value, job_folder: &Path, made_at: &Path, out: &Path) -
     let home = sys::home_dir();
     let python = std::env::var_os("VELODY_PODCAST_PYTHON").map_or_else(|| home.join("yhzion/tts-serve/.venv/bin/python"), PathBuf::from);
     let gpu = std::env::var_os("VELODY_PODCAST_GPU").map_or_else(|| "0".to_owned(), |gpu| gpu.to_string_lossy().into_owned());
-    let program = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).ok_or(End::Other)?.join("tools/podcast/voices.py");
+    let program = backend()?.parent().ok_or(End::Other)?.join("tools/podcast/voices.py");
     let voices = Voices { python: &python, gpu: &gpu, program: &program };
     let folder = temp::Scoped::new(&std::env::temp_dir(), "tmp")?;
     let spoken = folder.path().join("episode.wav");
@@ -228,7 +241,7 @@ fn tell_disk_full() {
 
 pub(crate) async fn main(args: &[OsString]) -> ExitCode {
     let Some(attempt) = args.first() else {
-        sys::report(format_args!("podcast.py ATTEMPT"));
+        sys::report(format_args!("velody-work podcast ATTEMPT"));
         return ExitCode::FAILURE;
     };
     let attempt = Path::new(attempt);
@@ -245,3 +258,6 @@ pub(crate) async fn main(args: &[OsString]) -> ExitCode {
     drop(write(&attempt.join("failure.json"), &dumps(&json!({"code": code}))));
     if RETRYABLE.contains(&code) { ExitCode::from(75) } else { ExitCode::FAILURE }
 }
+
+#[cfg(test)]
+mod tests;

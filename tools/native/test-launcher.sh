@@ -83,8 +83,11 @@ job="$store/${queue:0:16}/velody-queue"
 launch "$bridge" velody-bridge 'a b' '' '*' --queue $'one\ntwo'
 launch "$worker" velody-work dev-review 'the words' 'a tree' abc 'the findings'
 launch "$worker" velody-work model-scout find 'some task' --most 2
+[[ $("$tools/run.sh" --path velody-work) == "$worker" ]]
+refuse "$tools/run.sh" --path velody-work podcast
 mv "$worker" saved
 refuse "$tools/run.sh" velody-work dev-review
+refuse "$tools/run.sh" --path velody-work
 mv saved "$worker"
 launch "$job" velody-queue --port 123
 refuse "$tools/run.sh"
@@ -115,6 +118,7 @@ mv -T saved "$helper"
 cp "$source_file" original
 printf '// changed after build\n' >> "$source_file"
 refuse "$tools/run.sh" velody-bridge
+refuse "$tools/run.sh" --path velody-work
 launch "$job" velody-queue
 cp original "$source_file"
 printf '// changed after build\n' >> "$backend/queue/src/main.rs"
