@@ -47,6 +47,10 @@ const UNPACKED: u64 = 256 << 20;
 const DEPTH: u32 = 3;
 /// So much of a member stays in memory; more goes to a file that has no name.
 const IN_MEMORY: usize = 16 << 20;
+/// What a mail's words and attachment each keep in memory.
+const MAIL_IN_MEMORY: usize = 1 << 20;
+/// A longer line of a mail is not looked through.
+const LINE: u64 = 1 << 16;
 const PATIENCE: Duration = Duration::from_secs(60);
 
 /// This cannot be looked through.
@@ -64,29 +68,29 @@ type Looked<T, E = Closed> = std::result::Result<T, E>;
 trait Source: Read + Seek {}
 impl<T: Read + Seek> Source for T {}
 
-/// What is taken out of a packed file, in memory while it is small.
+/// What is taken out of a packed file or a mail, in memory while it is no larger than it was said to stay, then in a file.
 enum Spool {
-    Memory(Cursor<Vec<u8>>),
+    Memory(Cursor<Vec<u8>>, usize),
     Disk(File),
 }
 
 impl Spool {
-    fn new() -> Self {
-        Self::Memory(Cursor::new(Vec::new()))
+    fn new(keep: usize) -> Self {
+        Self::Memory(Cursor::new(Vec::new()), keep)
     }
 }
 
 impl Write for Spool {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if let Self::Memory(held) = self
-            && held.get_ref().len().saturating_add(bytes.len()) > IN_MEMORY
+        if let Self::Memory(held, keep) = self
+            && held.get_ref().len().saturating_add(bytes.len()) > *keep
         {
             let mut file = tempfile::tempfile()?;
             file.write_all(held.get_ref())?;
             *self = Self::Disk(file);
         }
         match self {
-            Self::Memory(held) => held.write(bytes),
+            Self::Memory(held, _) => held.write(bytes),
             Self::Disk(file) => file.write(bytes),
         }
     }
@@ -99,7 +103,7 @@ impl Write for Spool {
 impl Read for Spool {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
         match self {
-            Self::Memory(held) => held.read(into),
+            Self::Memory(held, _) => held.read(into),
             Self::Disk(file) => file.read(into),
         }
     }
@@ -108,7 +112,7 @@ impl Read for Spool {
 impl Seek for Spool {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
         match self {
-            Self::Memory(held) => held.seek(to),
+            Self::Memory(held, _) => held.seek(to),
             Self::Disk(file) => file.seek(to),
         }
     }
@@ -221,22 +225,27 @@ fn plain_text(source: &mut dyn Source) -> Looked<bool> {
     }
 }
 
+/// `Path(name).name`
+fn file_name(name: &str) -> &str {
+    name.rsplit('/').find(|part| !part.is_empty() && *part != ".").unwrap_or_default()
+}
+
+/// The suffix of the Python that runs the gateway (3.14): from the last dot behind the leading ones, so `server.pem.` ends in
+/// `.` and its stem is `server.pem`.
+fn dot_suffix(last: &str) -> &str {
+    let rest = last.trim_start_matches('.');
+    rest.rfind('.').and_then(|at| rest.get(at..)).unwrap_or_default()
+}
+
 /// `Path(name).suffix.lower()`
 fn suffix(name: &str) -> String {
-    let last = name.rsplit('/').find(|part| !part.is_empty() && *part != ".").unwrap_or_default();
-    match last.rfind('.') {
-        Some(at) if at > 0 && at < last.len().saturating_sub(1) => text::lower(last.get(at..).unwrap_or_default()),
-        _ => String::new(),
-    }
+    text::lower(dot_suffix(file_name(name)))
 }
 
 /// `Path(name).stem`
 fn stem(name: &str) -> &str {
-    let last = name.rsplit('/').find(|part| !part.is_empty() && *part != ".").unwrap_or_default();
-    match last.rfind('.') {
-        Some(at) if at > 0 && at < last.len().saturating_sub(1) => last.get(..at).unwrap_or(last),
-        _ => last,
-    }
+    let last = file_name(name);
+    last.strip_suffix(dot_suffix(last)).unwrap_or(last)
 }
 
 /// A tar; one of the old kind says what it is only by the sum over its first head.
@@ -256,9 +265,12 @@ fn is_tar(head: &[u8]) -> bool {
         == Some(summed)
 }
 
-/// Whether a part of this path is hidden or called like a secret.
-fn telling(name: &str) -> Looked<bool> {
-    for part in name.split('/').filter(|part| !part.is_empty() && *part != ".") {
+/// Whether a part of this path is hidden or called like a secret. An office package keeps one such member of its own.
+fn telling(name: &str, office: bool) -> Looked<bool> {
+    if office && name == "_rels/.rels" {
+        return Ok(false);
+    }
+    for part in name.split(['/', '\\']).filter(|part| !part.is_empty() && *part != ".") {
         if part.starts_with('.') && part != ".." || secret_name(part).map_err(|_why| Closed)? {
             return Ok(true);
         }
@@ -282,6 +294,9 @@ impl Look<'_> {
     /// Whether there is a secret in a file of this name, or in what is packed in it.
     fn through(&mut self, source: &mut dyn Source, name: &str, depth: u32, office: bool) -> Looked<bool> {
         let kind = suffix(name);
+        if MAIL.contains(&kind.as_str()) && source.seek(SeekFrom::End(0))? > UNPACKED {
+            return Err(Closed);
+        }
         source.seek(SeekFrom::Start(0))?;
         let mut head = Vec::with_capacity(1024);
         Read::take(&mut *source, 1024).read_to_end(&mut head)?;
@@ -334,45 +349,87 @@ impl Look<'_> {
         Ok(false)
     }
 
-    /// Each thing that is packed into a mail, and its words as they read.
+    /// Decodes whole fours of base64 onto `part`, taking them off what may still be unpacked. Whether they held anything.
+    fn decoded(&mut self, packed: &[u8], part: &mut Spool) -> Looked<bool> {
+        let pads = packed.iter().rev().take(2).take_while(|byte| **byte == b'=').count();
+        self.take((packed.len() >> 2).saturating_mul(3).saturating_sub(pads))?;
+        let held = from_base64(packed).ok_or(Closed)?;
+        part.write_all(&held)?;
+        Ok(!held.is_empty())
+    }
+
+    /// The last letters of a block, fewer than four, whose padding is missing or incomplete: they hold a byte or two as well.
+    fn last_letters(&mut self, carry: &mut Vec<u8>, part: &mut Spool) -> Looked<bool> {
+        let letters = carry.iter().take_while(|byte| **byte != b'=').count();
+        carry.truncate(letters);
+        let mut any = false;
+        if letters > 1 {
+            carry.resize(4, b'=');
+            any = self.decoded(carry, part)?;
+        }
+        carry.clear();
+        Ok(any)
+    }
+
+    /// The words of a mail and what is attached to it, decoded line by line: nothing keeps the whole message in memory, and what
+    /// is decoded comes off what may still be unpacked before it is kept. Stricter than `_mail` of the Python, which drops the end
+    /// of a block whose lines are not broken at a multiple of four letters, and with it the end of a password.
     fn mail(&mut self, source: &mut dyn Source, depth: u32) -> Looked<bool> {
         Self::deeper(depth)?;
         let mut rows = BufReader::new(source);
-        let (mut row, mut words, mut block) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut row, mut said, mut carry) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut words, mut part, mut attached) = (Spool::new(MAIL_IN_MEMORY), Spool::new(MAIL_IN_MEMORY), false);
+        let mut padded = false; // the line before ended in padding: only more of it still belongs to the block
         loop {
             row.clear();
-            let more = rows.read_until(b'\n', &mut row)? > 0;
-            from_quoted_printable(&row, &mut words);
-            if let Some(line) = base64_line(&row) {
-                block.extend_from_slice(line);
-                if !line.ends_with(b"=") {
-                    continue;
-                }
-            }
-            if !block.is_empty() {
-                let held = from_base64(&block).ok_or(Closed)?;
-                block.clear();
-                if self.member("", false, depth, |look, copy| look.unpack(&mut held.as_slice(), copy))? {
-                    return Ok(true);
-                }
-            }
-            if !more {
+            if Read::take(&mut rows, LINE + 1).read_until(b'\n', &mut row)? == 0 {
                 break;
             }
+            if u64::try_from(row.len()).map_err(|_why| Closed)? > LINE {
+                return Err(Closed);
+            }
+            said.clear();
+            from_quoted_printable(&row, &mut said);
+            self.take(said.len())?;
+            words.write_all(&said)?;
+            let bare = row.trim_ascii();
+            let padding = !carry.is_empty() && matches!(bare, b"=" | b"==");
+            let line = if padding { Some(bare) } else { base64_line(&row) };
+            if !padding && (padded || line.is_none()) {
+                attached |= self.last_letters(&mut carry, &mut part)?;
+                if attached {
+                    if self.through(&mut part, "", depth.saturating_add(1), false)? {
+                        return Ok(true);
+                    }
+                    (part, attached) = (Spool::new(MAIL_IN_MEMORY), false);
+                }
+            }
+            padded = line.is_some_and(|line| line.ends_with(b"="));
+            if let Some(line) = line {
+                carry.extend_from_slice(line);
+                let end = carry.len() & !3;
+                if end > 0 {
+                    attached |= self.decoded(carry.get(..end).unwrap_or_default(), &mut part)?;
+                    carry.drain(..end);
+                }
+            }
         }
-        self.member("", false, depth, |look, copy| look.unpack(&mut words.as_slice(), copy))
-    }
-
-    /// A member of a packed file: by its name, unless it is a part of an Office document, then by what `write` takes out of it.
-    fn member(&mut self, name: &str, office: bool, depth: u32, write: impl FnOnce(&mut Self, &mut Spool) -> Looked<()>) -> Looked<bool> {
-        if !office && telling(name)? {
+        attached |= self.last_letters(&mut carry, &mut part)?;
+        if attached && self.through(&mut part, "", depth.saturating_add(1), false)? {
             return Ok(true);
         }
-        let mut copy = Spool::new();
+        self.through(&mut words, "", depth.saturating_add(1), false)
+    }
+
+    /// A member of a packed file: by its name, then by what `write` takes out of it.
+    fn member(&mut self, name: &str, office: bool, depth: u32, write: impl FnOnce(&mut Self, &mut Spool) -> Looked<()>) -> Looked<bool> {
+        if telling(name, office)? {
+            return Ok(true);
+        }
+        let mut copy = Spool::new(IN_MEMORY);
         write(self, &mut copy)?;
         self.through(&mut copy, name, depth.saturating_add(1), office)
     }
-
     /// Copies all of `inner` to `copy`, taking it off what may still be unpacked.
     fn unpack(&mut self, inner: &mut dyn Read, copy: &mut Spool) -> Looked<()> {
         let mut piece = vec![0; 1 << 20];
@@ -460,7 +517,7 @@ impl Look<'_> {
         }
         // a locked file of LibreOffice or Hancom says it here
         for entry in entries.iter().filter(|entry| entry.name == "META-INF/manifest.xml") {
-            let (mut copy, left) = (Spool::new(), self.left);
+            let (mut copy, left) = (Spool::new(IN_MEMORY), self.left);
             entry.copy(source, self, &mut copy)?;
             self.left = left;
             copy.seek(SeekFrom::Start(0))?;
@@ -474,11 +531,9 @@ impl Look<'_> {
         let office = OFFICE.contains(&kind)
             || kind.is_empty() && entries.iter().any(|entry| matches!(entry.name.as_str(), "[Content_Types].xml" | "mimetype"));
         // A zip of a Korean Windows names its files in cp949 and says nothing of it.
-        if !office {
-            for raw in entries.iter().filter(|entry| !entry.name.ends_with('/')).filter_map(zip::Entry::bytes) {
-                if telling(&cp949(&raw, true))? {
-                    return Ok(true);
-                }
+        for raw in entries.iter().filter(|entry| !entry.name.ends_with('/')).filter_map(zip::Entry::bytes) {
+            if telling(&cp949(&raw, true), office)? {
+                return Ok(true);
             }
         }
         Self::deeper(depth)?;
@@ -503,6 +558,30 @@ pub fn has_secret(source: &mut (impl Read + Seek), name: impl AsRef<Path>, runti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guard_a_password_at_the_end_of_a_mail_is_found_however_its_base64_is_broken_into_lines() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let held = |mail: &[u8]| has_secret(&mut Cursor::new(mail.to_vec()), "x.eml", runtime.handle());
+        let head = b"Content-Transfer-Encoding: base64\r\n\r\n";
+        // 39 times "a", then "password: abcd12"
+        let whole = format!("{}cGFzc3dvcmQ6IGFiY2QxMg==", "YWFh".repeat(13));
+        for block in [whole.as_str(), whole.trim_end_matches('=')] {
+            for width in 1..=76 {
+                let mut mail = head.to_vec();
+                for line in block.as_bytes().chunks(width) {
+                    mail.extend_from_slice(line);
+                    mail.extend_from_slice(b"\r\n");
+                }
+                assert!(held(&mail), "{} letters in lines of {width}", block.len());
+                mail.extend_from_slice(b"--b--\r\n");
+                assert!(held(&mail), "{} letters in lines of {width}, then a boundary", block.len());
+            }
+        }
+        for words in ["meeting\nnotes\nagain\n", "abc12=\nhello\nthere\n", "Title\n==\nsome words\n"] {
+            assert!(!held(words.as_bytes()), "{words:?} holds no secret");
+        }
+    }
 
     #[test]
     fn a_pdf_reference_is_plain_text_only_with_complete_unlocked_utf8() {

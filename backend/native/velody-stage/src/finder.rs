@@ -3,6 +3,7 @@
 //! Addresses come from strangers' pages: every fetch goes through `velody_out::net::stranger`.
 
 pub(crate) mod kit;
+mod photo_choice;
 pub(crate) mod photos;
 pub(crate) mod prepare;
 pub(crate) mod solid;

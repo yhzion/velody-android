@@ -536,7 +536,7 @@ fn sought(stage: &Rc<RefCell<Stage>>, see: &Value) -> Result<Pictures, Stop> {
     let (tell, pictures) = watch::channel(None);
     let shared = Rc::clone(stage);
     stage.borrow().tasks.spawn("card pictures", |_never| async move {
-        let found = photos::photos(&shared, en, ko, 3, true, &Cancel::new()).await;
+        let found = photos::photos(&shared, en, ko, 3, true, false, &Cancel::new()).await;
         tell.send_replace(Some(found.map(Rc::from).map_err(|why| why_of(&why).into())));
         Ok(())
     });

@@ -635,8 +635,8 @@ pub(crate) async fn youtube(house: &Rc<House>, query: &str) -> Result<Vec<Value>
     Ok(out)
 }
 
-async fn photos(house: &House, ko: &str, en: &str, free: bool) -> Result<Vec<Value>, Fail> {
-    let found = house.others.photos(en.to_owned(), ko.to_owned(), free).await?;
+async fn photos(house: &House, ko: &str, en: &str, free: bool, product: bool) -> Result<Vec<Value>, Fail> {
+    let found = house.others.photos(en.to_owned(), ko.to_owned(), free, product).await?;
     found
         .into_iter()
         .map(|mut photo| {
@@ -648,7 +648,7 @@ async fn photos(house: &House, ko: &str, en: &str, free: bool) -> Result<Vec<Val
 
 /// The best true photo of something that is sold, without its background. One: the screen shows one of each product.
 async fn product_photos(house: &House, ko: &str, en: &str) -> Result<Vec<Value>, Fail> {
-    let Some(mut photo) = photos(house, ko, en, false).await?.into_iter().next() else { return Ok(Vec::new()) };
+    let Some(mut photo) = photos(house, ko, en, false, true).await?.into_iter().next() else { return Ok(Vec::new()) };
     let key = house.others.cut(words(get(&photo, "key")?)?.to_owned()).await?;
     photo.as_object_mut().ok_or_else(|| fail("TypeError"))?.insert("key".to_owned(), Value::from(key));
     Ok(vec![photo])
@@ -1192,7 +1192,7 @@ fn jobs(gathering: &Rc<Gathering>, here: &Value, shown: Option<&Value>) -> Resul
             let (house, ko, en, pictures) = (Rc::clone(house), ko.clone(), en.clone(), Rc::clone(&pictures));
             let goods = said_in(plan, "goods").is_some();
             drop(gathering.house.aside(async move {
-                let found = if goods { product_photos(&house, &ko, &en).await } else { photos(&house, &ko, &en, true).await };
+                let found = if goods { product_photos(&house, &ko, &en).await } else { photos(&house, &ko, &en, true, false).await };
                 *pictures.found.borrow_mut() = Some(found);
                 pictures.here.cancel();
             }));

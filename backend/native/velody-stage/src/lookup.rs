@@ -75,9 +75,9 @@ fn unpainted(why: Fault) -> Fail {
 }
 
 impl Others for Neighbours {
-    fn photos(&self, en: String, ko: String, free: bool) -> Later<Result<Vec<Value>, Fail>> {
+    fn photos(&self, en: String, ko: String, free: bool, product: bool) -> Later<Result<Vec<Value>, Fail>> {
         let stage = self.stage();
-        Box::pin(async move { finder::photos::photos(&stage?, en, ko, 3, free, &Cancel::new()).await.map_err(stopped) })
+        Box::pin(async move { finder::photos::photos(&stage?, en, ko, 3, free, product, &Cancel::new()).await.map_err(stopped) })
     }
 
     fn cut(&self, photo: String) -> Later<Result<String, Fail>> {

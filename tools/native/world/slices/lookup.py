@@ -44,8 +44,8 @@ def _json_number(value):
     return json.dumps(value)
 
 
-def _photos(en, ko="", n=3, free=True):
-    return [dict(p) for p in _ask("photos", f"{en}|{ko}|{str(free).lower()}") or []]
+def _photos(en, ko="", n=3, free=True, product=False):
+    return [dict(p) for p in _ask("photos", f"{en}|{ko}|{str(free).lower()}{'|product' if product else ''}") or []]
 
 
 def _cut(photo, patience=4.0):

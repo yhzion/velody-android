@@ -67,6 +67,7 @@ pub mod music;
 pub mod navigation;
 pub mod paper;
 pub mod performance;
+pub mod photo_choice;
 pub mod phrases;
 pub mod podcast;
 pub mod podcast_media;

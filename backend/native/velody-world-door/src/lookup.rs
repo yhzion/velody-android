@@ -73,8 +73,9 @@ fn text(value: Value) -> Result<String, Fail> {
 }
 
 impl Others for Neighbours {
-    fn photos(&self, en: String, ko: String, free: bool) -> Later<Result<Vec<Value>, Fail>> {
-        let asked = self.0.ask("photos", format!("{en}|{ko}|{free}"));
+    fn photos(&self, en: String, ko: String, free: bool, product: bool) -> Later<Result<Vec<Value>, Fail>> {
+        let of_goods = if product { "|product" } else { "" };
+        let asked = self.0.ask("photos", format!("{en}|{ko}|{free}{of_goods}"));
         Box::pin(async move { Ok(asked.await?.as_array().cloned().unwrap_or_default()) })
     }
 

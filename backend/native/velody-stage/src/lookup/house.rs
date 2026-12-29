@@ -112,8 +112,8 @@ impl From<std::io::Error> for Fail {
 
 /// What the look-up asks of the other parts of the stage. Their tasks are Python's threads: nothing cancels them.
 pub(crate) trait Others {
-    /// `finder.photos(en, ko, 3, free)`.
-    fn photos(&self, en: String, ko: String, free: bool) -> Later<Result<Vec<Value>, Fail>>;
+    /// `finder.photos(en, ko, 3, free, product=product)`.
+    fn photos(&self, en: String, ko: String, free: bool, product: bool) -> Later<Result<Vec<Value>, Fail>>;
     /// `painter.cut`.
     fn cut(&self, photo: String) -> Later<Result<String, Fail>>;
     /// `finder.solid(en, ko)`.

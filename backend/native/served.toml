@@ -102,7 +102,7 @@ from = "146caf26"
 functions = ["read_prompt", "mend_prompt", "writer", "write_prompt", "sources"]
 
 ["backend/stage/lookup.py"]
-from = "146caf26"
+from = "1d0dc5ff"
 functions = ["chart", "fetch_photo", "money_and_sums", "quote", "place_name", "look_up_stream", "three", "nearby", "route", "_spot", "product_photos", "_look", "amounts_in", "_korean_sky", "fetch_weather", "_listed", "_sky", "web", "_world_sky", "rex_sessions", "_kakao", "photos", "look_up", "find_place", "_warm", "_months", "in_three", "_jobs", "_in_time", "youtube", "_besides"]
 
 ["backend/stage/maps.py"]

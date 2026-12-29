@@ -144,14 +144,22 @@ fn like_from(latin: &str, from: usize) -> Option<usize> {
     None
 }
 
-/// Whether something that looks like a password stands within reach below one of the heads that `head` finds in `latin`: below the end of
-/// its match (`below_end`) or below its start.
-fn heads_a_column(head: &Result<Re, ReError>, latin: &str, below_end: bool) -> io::Result<bool> {
+/// Whether what stands between a heading of an office document and a likely password lets the two belong together: nothing but
+/// blanks, or a cell of the same table first. `\x0c` marks the end of a table and `\x0b` the end of a cell (`read_out`).
+fn belongs(between: &str) -> bool {
+    !between.contains('\x0c')
+        && (between.chars().all(|sign| matches!(sign, ' ' | '\t'..='\r'))
+            || between.trim_start_matches([' ', '\t', '\r', '\n']).starts_with('\x0b'))
+}
+
+/// Whether something that looks like a password stands within reach below one of the heads that `head` finds in `latin`. In an
+/// office document it stands below the end of the match and has to belong to it; in the columns of a PDF below its start.
+fn heads_a_column(head: &Result<Re, ReError>, latin: &str, office: bool) -> io::Result<bool> {
     let head = compiled(head)?;
     let other = |why: ReError| io::Error::other(why.to_string());
     let (mut at, mut next) = (0, None);
     while let Some((start, end)) = head.search_at(latin, at).map_err(other)?.and_then(|found| found.byte_span(0)) {
-        let from = if below_end { end } else { start };
+        let from = if office { end } else { start };
         if next.is_none_or(|next| next < from) {
             next = like_from(latin, from);
             if next.is_none() {
@@ -161,7 +169,9 @@ fn heads_a_column(head: &Result<Re, ReError>, latin: &str, below_end: bool) -> i
         // each sign is one character of `latin`, of one or two bytes
         if let Some(next) = next
             && next.saturating_sub(from) < 2 * REACH
-            && latin.get(from..next).is_some_and(|between| between.chars().count() < REACH)
+            && let Some(between) = latin.get(from..next)
+            && between.chars().count() < REACH
+            && (!office || belongs(between))
         {
             return Ok(true);
         }
@@ -187,16 +197,18 @@ fn holds(look: &[u8], signs: &[Sign]) -> io::Result<bool> {
     Ok(false)
 }
 
-/// The writing of a part of an Office document: the runs of a paragraph joined, a line for each paragraph and each cell.
+/// The writing of a part of an Office document: the runs of a paragraph joined, a line for each paragraph and each cell. The ends
+/// of cells and tables are marked apart, so that an unrelated table cannot turn prose into a column.
 pub fn read_out(part: &str) -> Result<String, ReError> {
+    static CELL: LazyLock<Result<Re, ReError>> = LazyLock::new(|| Re::new(r"</(?:w:tc|a:tc|si|is|table:table-cell|hp:tc)>", Flags::EMPTY));
+    static TABLE: LazyLock<Result<Re, ReError>> = LazyLock::new(|| Re::new(r"</(?:w:tbl|a:tbl|table:table|hp:tbl)>", Flags::EMPTY));
     static BREAK: LazyLock<Result<Re, ReError>> = LazyLock::new(|| {
-        Re::new(
-            r"</(?:w:p|a:p|w:tc|si|is|row|text:p|hp:p)>|<(?:w:tab|w:br|a:br|text:tab|text:line-break|hp:tab|hp:lineBreak)\b[^<>]*>",
-            Flags::EMPTY,
-        )
+        Re::new(r"</(?:w:p|a:p|row|text:p|hp:p)>|<(?:w:tab|w:br|a:br|text:tab|text:line-break|hp:tab|hp:lineBreak)\b[^<>]*>", Flags::EMPTY)
     });
     static TAG: LazyLock<Result<Re, ReError>> = LazyLock::new(|| Re::new(r"<[^<>]*>", Flags::EMPTY));
-    let broken = BREAK.as_ref().map_err(Clone::clone)?.sub("\n", part)?;
+    let cells = CELL.as_ref().map_err(Clone::clone)?.sub("\n\x0b\n", part)?;
+    let tables = TABLE.as_ref().map_err(Clone::clone)?.sub("\n\x0c\n", &cells)?;
+    let broken = BREAK.as_ref().map_err(Clone::clone)?.sub("\n", &tables)?;
     Ok(text::html_unescape(&TAG.as_ref().map_err(Clone::clone)?.sub("", &broken)?))
 }
 

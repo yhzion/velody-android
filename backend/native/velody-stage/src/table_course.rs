@@ -120,6 +120,7 @@ pub(super) mod photos {
         ko: String,
         n: usize,
         free: bool,
+        _: bool,
         _: &Cancel,
     ) -> Result<Vec<Value>, Stop> {
         let what = vec!["photos".into(), en.as_str().into(), ko.into(), n.into(), free.into()];

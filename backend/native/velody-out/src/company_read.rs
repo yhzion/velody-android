@@ -322,20 +322,25 @@ impl ClaudeCode {
 
     /// `inputs` none: only whether it could be asked.
     async fn run(&self, tool: &str, inputs: Option<&[Value]>) -> Result<Vec<Vec<Map<String, Value>>>, Wrong> {
-        let Some(of) = Of::of_tool(tool).filter(|_| rules::changes(tool).is_some()) else { return Err(Wrong::Failed("ValueError")) };
-        for _ in 0..2 {
+        let Some(of) = Of::of_tool(tool) else { return Err(Wrong::Failed("ValueError")) };
+        let Some(writes) = rules::changes(tool) else { return Err(Wrong::Failed("ValueError")) };
+        for attempt in 0..2 {
             match self.once(tool, of, inputs).await {
                 Err(Wrong::More(more)) => {
                     let said = more.iter().map(String::as_str).collect::<Vec<_>>().join(", ");
                     tracing::warn!(target: LOG, "tools nobody knew: {}", text::slice_chars(&said, None, Some(400)));
                     // denied by name from now on
                     self.0.learned.lock().unwrap_or_else(PoisonError::into_inner).extend(more);
+                    // The prompt was sent before init. Even if we never saw the call, retrying a write could do it twice.
+                    if writes && inputs.is_some() {
+                        break;
+                    }
                 }
+                Err(Wrong::Unread(why)) => return Err(Unread { undone: attempt == 0 && why.undone, ..why }.into()),
                 found => return found,
             }
         }
-        // it was never asked: every run has ended before it began
-        Err(Unread { undone: true, ..Unread::of(of, Some(State::Away)) }.into())
+        Err(Unread::of(of, Some(State::Away)).into())
     }
 
     /// One turn, one tool, and the hook that lets it be called only with an input of the file `asked`: what the model writes

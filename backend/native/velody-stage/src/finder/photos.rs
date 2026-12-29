@@ -2,6 +2,7 @@
 #![allow(dead_code, reason = "some of it is asked by parts that are not collected here; whoever collects the last takes this away")]
 
 use super::kit::{Kit, Staged, Wrong, blocking, raised};
+use super::photo_choice;
 use crate::maps::store;
 use crate::solids::{Answer, Finder};
 use serde_json::{Value, json};
@@ -539,12 +540,29 @@ pub(crate) async fn keep_photo(stage: &Rc<RefCell<impl Staged>>, photo: Object, 
     Ok(until(cancel, kept).await?.unwrap_or(Err(Wrong::Gone))?)
 }
 
-/// The numbers of the pictures that carry somebody's mark; too small to be read on the first sheet.
-pub(crate) async fn overprinted(kit: &Rc<Kit>, pictures: Vec<velody_pil::Picture>) -> Result<Vec<i64>, Wrong> {
+/// What the ordinary look calls marked. `strict`: an answer that is not numbers of pictures that were shown is none.
+async fn asked_marks(kit: Rc<Kit>, sheet: Vec<u8>, count: usize, strict: bool) -> Result<HashSet<i64>, Wrong> {
+    let said = question(&kit, rules::OVERPRINTED_QUESTION.to_owned(), Some(sheet), velody_logic::photo_choice::PATIENCE_S).await?;
+    let marked = said.get("marked").ok_or_else(|| raised("KeyError"))?;
+    let shown = |i: &Value| i.as_u64().is_some_and(|i| i >= 1 && usize::try_from(i).is_ok_and(|i| i <= count));
+    if strict && !marked.as_array().is_some_and(|all| all.iter().all(shown)) {
+        return Err(raised("ValueError"));
+    }
+    Ok(rules::iterate(marked)?.iter().filter_map(|i| i.as_bool().map(i64::from).or_else(|| i.as_i64())).collect())
+}
+
+/// The numbers of the pictures that carry somebody's mark; too small to be read on the first sheet. `product`: the first of
+/// them is the thumbnail of something sold, which may have a second look.
+pub(crate) async fn overprinted(kit: &Rc<Kit>, pictures: Vec<velody_pil::Picture>, product: bool) -> Result<HashSet<i64>, Wrong> {
+    let count = pictures.len();
     let sheet = sheet_later(pictures, 3, 480).await?;
-    let said = question(kit, rules::OVERPRINTED_QUESTION.to_owned(), Some(sheet), 2.5).await?;
-    let marked = rules::iterate(said.get("marked").ok_or_else(|| raised("KeyError"))?)?;
-    Ok(marked.iter().filter_map(|i| i.as_bool().map(i64::from).or_else(|| i.as_i64())).collect())
+    match photo_choice::token_file().filter(|_| product) {
+        Some(file) => {
+            let ordinary = asked_marks(Rc::clone(kit), sheet.clone(), count, true);
+            photo_choice::product_marks(kit, photo_choice::BRIDGE.to_owned(), file, sheet, count, ordinary).await
+        }
+        None => asked_marks(Rc::clone(kit), sheet, count, false).await,
+    }
 }
 
 // ---- true photographs
@@ -666,7 +684,7 @@ async fn choose(kit: &Rc<Kit>, shown: &[Shown], words: String, n: usize) -> Resu
 }
 
 /// `photos`, to its end whether or not somebody waits for it: what it brings stays.
-async fn look(kit: Rc<Kit>, name_en: String, name_ko: String, n: usize, free: bool) -> Result<Vec<Value>, Wrong> {
+async fn look(kit: Rc<Kit>, name_en: String, name_ko: String, n: usize, free: bool, product: bool) -> Result<Vec<Value>, Wrong> {
     let t0 = Instant::now();
     let (results, order) = sources(&kit, &name_en, &name_ko).await;
     let few: Vec<Value> = distinct(results, &order)?.into_iter().take(20).collect();
@@ -714,7 +732,7 @@ async fn look(kit: Rc<Kit>, name_en: String, name_ko: String, n: usize, free: bo
         HashSet::new()
     } else {
         let pictures = doubtful.iter().filter_map(|&i| best.get(i.saturating_sub(1))).map(|s| s.picture.clone()).collect();
-        match overprinted(&kit, pictures).await {
+        match overprinted(&kit, pictures, product && doubtful.first() == Some(&1)).await {
             Ok(marked) => marked
                 .into_iter()
                 .filter_map(|i| usize::try_from(i).ok().and_then(|i| i.checked_sub(1)).and_then(|i| doubtful.get(i)).copied())
@@ -788,17 +806,19 @@ async fn cut_out(kit: &Rc<Kit>, out: &mut [Value], loose: &[usize], left: f64) -
 }
 
 /// True pictures of exactly this thing, the one that shows it best first. Empty rather than a guess. `free`: without their
-/// background, unless that is part of what is shown.
+/// background, unless that is part of what is shown. `product`: only the shopping lookup may ask a second opinion on public
+/// thumbnails.
 pub(crate) async fn photos(
     stage: &Rc<RefCell<impl Staged>>,
     name_en: String,
     name_ko: String,
     n: usize,
     free: bool,
+    product: bool,
     cancel: &Cancel,
 ) -> Result<Vec<Value>, Stop> {
     let kit = Staged::kit(stage);
-    let looked = kit.submit(None, look(Rc::clone(&kit), name_en, name_ko, n, free));
+    let looked = kit.submit(None, look(Rc::clone(&kit), name_en, name_ko, n, free, product));
     Ok(until(cancel, looked).await?.unwrap_or(Err(Wrong::Gone))?)
 }
 

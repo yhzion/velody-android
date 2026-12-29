@@ -72,7 +72,7 @@ functions = ["bare", "_letters", "_voices", "_mean", "Ground.__init__", "Ground.
 outside = ["choose", "_asked"]
 
 [lookup]
-from = "b37d3f1"
+from = "1d0dc5ff"
 file = "backend/stage/lookup.py"
 functions = ["_adds_up", "_age", "_ahead", "_amounts", "_coin", "_count", "_credit", "_discreet", "_figures", "_full", "_gist", "_grounded", "_kakao_grid", "_km", "_kst", "_number", "_pages", "_passages", "_plain", "_plan", "_rate", "_said", "_shaped", "_site", "_speaks_of", "_still_meant", "_videos_in", "_year_named", "calculate", "lunar", "made_of", "named", "solid", "sources", "whereabouts"]
 outside = ["remembered", "_Stranger.connect", "_Strangers.http_open", "_Strangers.https_open", "_fetch", "_json", "_query", "_article", "wikipedia", "_search", "_naver", "_read", "news", "_said"]
@@ -286,7 +286,7 @@ functions = ["line", "as_his", "in_home", "seen", "_number_in", "_plain", "mac_p
 outside = ["_public", "_get", "Web.__init__", "Web.search", "Web.open", "run", "rex", "tabs", "mac"]
 
 [company_read]
-from = "6b1361da"
+from = "1d0dc5ff"
 file = "backend/company_read.py"
 functions = ["why", "moment", "Unread", "_shut", "_parts", "here", "_iso", "_at", "_fits", "who", "plain"]
 outside = ["state", "there", "_note", "look", "ask", "_command", "_run", "_once", "_give", "_take", "_end", "_follow", "events", "_are_private", "mails", "mail"]
@@ -520,7 +520,7 @@ functions = []
 outside = ["explain"]
 
 [agent_secrets]
-from = "6b1361da"
+from = "1d0dc5ff"
 file = "backend/agent_secrets.py"
 functions = ["_read_out"]
 outside = ["_in_text", "_pdf_text", "_look_through", "_within", "has_secret"]
@@ -548,10 +548,16 @@ file = "backend/stage/song_acting.py"
 functions = ["_object", "feelings"]
 
 [finder]
-from = "37db0aa5"
+from = "1d0dc5ff"
 file = "backend/stage/finder.py"
 functions = []
 outside = ["_outside", "_Http.__init__", "_Https.__init__", "_HttpHandler.http_open", "_HttpsHandler.https_open", "fetch", "store", "program", "node", "ask_json", "_objaverse_shard", "_objaverse", "_nasa", "_smithsonian", "_polyhaven", "_khronos", "_pokemon", "artwork", "prepare_tools", "prepare", "sheet", "ask", "_ask", "words_of", "candidates", "also_called", "split_glb", "join_glb", "bring", "lighten", "turned", "Studio.__init__", "Studio.close", "Studio.call", "Studio.run", "Studio.open", "Studio._open", "Studio.warm", "Studio.shot", "known", "opened", "small", "arrived", "make", "same_thing", "vet", "keep_solid", "pick", "search", "remember", "solid", "alike", "lead", "illustrations", "commons", "pokemon", "naver", "web", "keep_photo", "twins", "overprinted", "photos", "memes"]
+
+[photo_choice]
+from = "1d0dc5ff"
+file = "backend/stage/photo_choice.py"
+functions = []
+outside = ["_post", "_marks", "_start", "_release_when_idle", "product_marks"]
 
 [catalog]
 from = "3ea10a6"
