@@ -23,6 +23,7 @@ from world import OUTSIDE  # noqa: E402
 PYTHON = "/usr/bin/python3"
 SHARDS = 8  # worlds of one slice side by side, when one slice is judged or recorded
 WORKERS = 48  # worlds side by side in a replay of all slices: the cases mostly wait for answers and ends, they do not compute
+KEPT_BYTES = 400_000  # Strict upper bound in velody-world-door/tests/cases.rs, including reaches and shared lines.
 LANE_S = 8.0  # a world of a replay is given about this much waiting; a slice with more gets more worlds
 TOOK_S, GAVE_UP_S = 0.45, 0.6  # how far apart the two sides may be in time
 TIMED = ("call ", "gave up ")  # how a difference in time alone begins
@@ -32,6 +33,7 @@ OUTCOME = ("results", "requests", "programs", "files", "took")
 class World:
     def __init__(self, room: Path, tree: Path):
         self.room, self.tree = room, tree
+        self.python = PYTHON
         self.kept = tree / "backend/native/velody-world-door/cases"
         authority(room / "ca")
 
@@ -39,12 +41,16 @@ class World:
         """One side in network, mount and process spaces of its own; ``shard`` is its folder in the room."""
         home = self.room / "home-world"
         if side == "py":
-            worker = [PYTHON, "-B", str(HERE / "pyworker.py"), str(self.tree / "backend"), str(HERE / "slices" / f"{slice_name}.py")]
+            worker = [self.python, "-B", str(HERE / "pyworker.py"), str(self.tree / "backend"), str(HERE / "slices" / f"{slice_name}.py")]
         else:
             worker = [str(self.room / "door"), slice_name]
         other = "python" if "py" in sides else ""
-        return ["/usr/bin/env", f"VELODY_WORLD_SIDE={side}", f"VELODY_WORLD_TREE={self.tree}", f"VELODY_WORLD_DOOR={self.room / 'door'}",
-                f"VELODY_WORLD_OTHER={other}",
+        return [
+            "/usr/bin/env",
+            f"VELODY_WORLD_SIDE={side}",
+            f"VELODY_WORLD_TREE={self.tree}",
+            f"VELODY_WORLD_DOOR={self.room / 'door'}",
+            f"VELODY_WORLD_OTHER={other}",
             "/usr/bin/unshare",
             "-nmpf",
             "--mount-proc",
@@ -78,6 +84,33 @@ class World:
 
 def compact(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def snapshot(value):
+    """Keep the adapter's exact JSON order and types. A literal digest-shaped value must not stand for the original."""
+    data = compact(value).encode()
+    if len(data) <= 512 and not (isinstance(value, dict) and "$json_bytes" in value):
+        return value
+    return {"$json_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def space_result(result):
+    """One snapshot per yield, chain step or large prompt. Keep the event order, times and exits readable."""
+    got = result.get("got")
+    if isinstance(got, dict):
+        got = {key: [snapshot(step) for step in value] if key in ("steps", "yields") and isinstance(value, list) else snapshot(value) for key, value in got.items()}
+    elif isinstance(got, list):
+        got = [[snapshot(field) for field in event] if isinstance(event, list) else snapshot(event) for event in got]
+    else:
+        return result
+    return {**result, "got": got}
+
+
+def kept_outcome(slice_name, outcome):
+    """Only storage and replay use snapshots. Live comparisons and the mutation search see the full observations."""
+    if slice_name == "space":
+        return {**outcome, "results": [space_result(result) for result in outcome["results"]]}
+    return outcome
 
 
 def shareable(case):
@@ -247,9 +280,12 @@ def first_difference(a, b, labels, at=""):
     return f"{at or '.'}: {labels[0]} {short(a)} | {labels[1]} {short(b)}"
 
 
-def compare(old, new, unordered=False, labels=("python", "rust")):
-    """What differs between two outcomes of one case, as words; empty when nothing does."""
+def compare(old, new, unordered=False, labels=("python", "rust"), at_once=False):
+    """What differs between two outcomes of one case, as words; empty when nothing does. ``at_once``: programs that the product
+    starts beside one another are compared by their arguments, not by who started first."""
     said = []
+    if at_once:
+        old, new = ({**side, "programs": sorted(side["programs"], key=lambda run: run["argv"])} for side in (old, new))
     if canonical(old["results"]) != canonical(new["results"]):
         said.append("result " + first_difference(old["results"], new["results"], labels))
     for what, one, other in (
@@ -275,8 +311,11 @@ def compare(old, new, unordered=False, labels=("python", "rust")):
 
 
 def waits(case):
-    """About how long a case takes: the calls of its recording, and the start of a call."""
-    return sum(case["want"]["took"]) + 0.05 if "want" in case else 1.0
+    """About how long a case takes: the calls of its recording, and the start of a call. A "jump" moves the clock, and the time it
+    seems to have taken is none."""
+    if "want" not in case:
+        return 1.0
+    return sum(took for call, took in zip(case.get("calls") or [case], case["want"]["took"]) if call["call"] != "jump") + 0.05
 
 
 def judged(world, slices, kept):
@@ -291,14 +330,14 @@ def judged(world, slices, kept):
         for name, cases in some.items():
             for case in cases:
                 if told := found[name].get(case["name"]):
-                    both[name][case["name"]] = (case["want"], told[0]) if kept else (told[0], told[1])
+                    both[name][case["name"]] = (case["want"], kept_outcome(name, told[0])) if kept else (told[0], told[1])
         return both, broken
 
     def late(name, case):
         """Whether the two part in nothing but time."""
         if case["name"] not in found[name]:
             return False
-        said = compare(*found[name][case["name"]], unordered=case.get("unordered", False))
+        said = compare(*found[name][case["name"]], unordered=case.get("unordered", False), at_once=case.get("unordered_programs", False))
         return bool(said) and all(one.startswith(TIMED) for one in said)
 
     # The slowest first, so that no world is left with a long case at the end.
@@ -324,7 +363,7 @@ def differing(cases, found, labels):
             differences[name] = ["not run"]
             continue
         old, new = found[name]
-        if said := compare(old, new, case.get("unordered", False), labels):
+        if said := compare(old, new, case.get("unordered", False), labels, case.get("unordered_programs", False)):
             differences[name] = said
     return differences
 
@@ -359,8 +398,11 @@ def write_kept(at, cases):
         for items in shareable(written):
             items[:] = [names.get(compact(item), item) for item in items]
         lines.append(compact(written))
+    data = "".join(line + "\n" for line in lines).encode()
+    if len(data) >= KEPT_BYTES:
+        raise ValueError(f"{at.name}: {len(data)} bytes, must be under {KEPT_BYTES}; not written")
     part = at.with_name(at.name + ".new")
-    part.write_text("".join(line + "\n" for line in lines))
+    part.write_bytes(data)
     os.replace(part, at)
 
 

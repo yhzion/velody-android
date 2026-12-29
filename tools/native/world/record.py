@@ -75,8 +75,9 @@ def mutants(source, lines):
                 yield number, changed
 
 
-def noticed(old, new, unordered):
-    return any(not one.startswith(judge.TIMED) for one in judge.compare(old, new, unordered))
+def noticed(old, new, case):
+    said = judge.compare(old, new, case.get("unordered", False), at_once=case.get("unordered_programs", False))
+    return any(not one.startswith(judge.TIMED) for one in said)
 
 
 def waits(cases, names):
@@ -185,11 +186,15 @@ def record(world, slice_name, cases_file):
         source = (world.tree / "backend" / at).read_text()
         functions = functions_of(source)
         lines = set()
-        for function in ported[module].get("outside", []):
+        outside = ported[module].get("outside", [])
+        for function in outside:
             if module in not_yet or f"{module}.{function}" in not_yet:
                 continue
             wanted.add(f"{module}.{function}")
             lines.update(functions[function])
+        if not outside:  # nothing of it reaches outside by itself: what notices a change of it is sought all the same
+            for function in ported[module].get("functions", []):
+                lines.update(functions[function])
         changes += [(module, at, number, changed) for number, changed in mutants(source, lines)]
     reaches, ran, by_name = {}, {}, {}
     for case in cases:
@@ -220,7 +225,7 @@ def record(world, slice_name, cases_file):
                     break
                 case = by_name[name]
                 (new,) = ask({**{k: v for k, v in case.items() if k != "want"}, "mutant": [at, changed]})
-                if noticed(case["want"], new, case.get("unordered", False)):
+                if noticed(case["want"], new, case):
                     killers[index].append(name)
                     if len(killers[index]) == 3:
                         break
@@ -232,6 +237,9 @@ def record(world, slice_name, cases_file):
     if broken:
         judge.show({}, broken, 0)
         return False
+    # Weigh the representation that replay compares, but check repeatability against the full first run.
+    for case in cases:
+        case["want"] = judge.kept_outcome(slice_name, case["want"])
     # What is chosen is run once more, with few beside them: the Python has to do the same twice, or the case is left out and the
     # others are chosen anew. A call keeps the shorter of its two times, the one a loaded machine has added least to.
     wavering = set()
@@ -244,8 +252,9 @@ def record(world, slice_name, cases_file):
         for name in names:
             case = by_name[name]
             if told := again.get(name):
-                if noticed(case["want"], told[0], case.get("unordered", False)):
-                    unstable[name] = judge.compare(case["want"], told[0], case.get("unordered", False), ("first", "again"))
+                first = found[name][0]
+                if noticed(first, told[0], case):
+                    unstable[name] = judge.compare(first, told[0], case.get("unordered", False), ("first", "again"), case.get("unordered_programs", False))
                 case["want"]["took"] = [min(pair) for pair in zip(case["want"]["took"], told[0]["took"])]
             else:
                 unstable[name] = ["not run again"]
@@ -254,18 +263,27 @@ def record(world, slice_name, cases_file):
         judge.show({name: ["the Python does not do the same twice: not kept", *said] for name, said in unstable.items()}, [], 4)
         wavering |= set(unstable)
     chosen = [by_name[name] for name in names]
+    # A function that a kept case of another slice enters is guarded, too: ``cargo test`` asks for one such case in all.
+    elsewhere = set()
+    for other in world.kept.glob("*.jsonl"):
+        if other.stem != slice_name:
+            elsewhere.update(function for case in judge.load(other) for function in case["reaches"])
     named = set()
     for case in chosen:
         case["reaches"] = [function for function in case["reaches"] if function not in named]
         named.update(case["reaches"])
-    missed = sorted(wanted - named)
+    missed = sorted(wanted - named - elsewhere)
     lost = sorted(name for name, case in by_name.items() if case.get("keep") and "#" not in name and name not in names)
     print(
         f"{slice_name}: {len(chosen)} of {len(cases)} cases kept, {weight_kept} bytes, waits {waits(by_name, names):.0f} s; "
         f"{sum(map(bool, killers))} of {len(changes)} changes of the Python are noticed by some case; {len(wavering)} left out as not the same twice"
     )
-    if missed or lost or weight_kept > BYTES or waits(by_name, names) > 200 or broken:
+    # A kept case is replayed from any folder: one that holds this tree's path is red everywhere else.
+    placed = sorted(case["name"] for case in chosen if str(world.tree) in judge.compact(case))
+    if missed or lost or placed or weight_kept > BYTES or waits(by_name, names) > 200 or broken:
         judge.show({}, broken, 0)
+        if placed:
+            print(f"cases that hold the path of this tree: {placed[:8]}")
         if lost:
             print(f"cases marked keep wait too long or do not do the same twice: {lost}")
         print("not written:", f"{len(missed)} functions under outside are entered by no kept case {missed}" if missed else "see above")

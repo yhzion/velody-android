@@ -1,0 +1,62 @@
+[
+ {
+  "file": "backend/native/velody-stage/src/concept/look_up.rs",
+  "old": "const MUST_S: f64 = 7.0;",
+  "new": "const MUST_S: f64 = 4.5;",
+  "name": "a missing cover is not waited for longer"
+ },
+ {
+  "file": "backend/native/velody-stage/src/concept/draw.rs",
+  "old": "let piece = if empty { piece }",
+  "new": "let piece = if !empty { piece }",
+  "name": "the pictures with people on them go to the painter sharp"
+ },
+ {
+  "file": "backend/native/velody-stage/src/concept/house.rs",
+  "old": "        covered.cancel();\n        seen.cancel();\n        known.cancel();\n",
+  "new": "        covered.cancel();\n        known.cancel();\n",
+  "name": "after a concept that was taken back its light is never settled"
+ },
+ {
+  "file": "backend/native/velody-stage/src/concept/house.rs",
+  "old": "Some(Err(_)) => false,",
+  "new": "Some(Err(_)) => true,",
+  "name": "a cover that failed is never looked for again"
+ },
+ {
+  "file": "backend/native/velody-stage/src/concept/house.rs",
+  "old": "if concept.task.as_ref().is_some_and(Task::is_done) {",
+  "new": "if concept.task.is_none() {",
+  "name": "a sheet grows after its concept was taken back"
+ },
+ {
+  "file": "backend/native/velody-logic/src/song_concept/sources.rs",
+  "old": "is_some_and(|n| *n > 1)",
+  "new": "is_some_and(|n| *n > 0)",
+  "name": "a name in other letters counts when it comes once"
+ },
+ {
+  "file": "backend/native/velody-logic/src/song_concept/sheet.rs",
+  "old": "Some(said) if sure > 0.5 => {",
+  "new": "Some(said) if sure > 0.2 => {",
+  "name": "the ear wins over what is written although it is not sure"
+ },
+ {
+  "file": "backend/native/velody-logic/src/song_concept/course.rs",
+  "old": "const TURNED: f64 = 0.45;",
+  "new": "const TURNED: f64 = 1.5;",
+  "name": "the light of the video never turns"
+ },
+ {
+  "file": "backend/native/velody-logic/src/song_concept/sources.rs",
+  "old": "if page == self.title {",
+  "new": "if page.is_empty() {",
+  "name": "the page that an article means is not followed"
+ },
+ {
+  "file": "backend/native/velody-stage/src/concept/look_up.rs",
+  "old": "<= 2.2 * f64::from",
+  "new": "<= 3.5 * f64::from",
+  "name": "a banner is taken for a photo of the artist"
+ }
+]

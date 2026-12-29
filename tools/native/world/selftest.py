@@ -20,7 +20,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from judge import PYTHON, compare  # noqa: E402
+from judge import PYTHON, compare, kept_outcome, load, write_kept  # noqa: E402
 from outside import Outside, authority  # noqa: E402
 from side import left_behind  # noqa: E402
 from world import OUTSIDE  # noqa: E402
@@ -183,6 +183,28 @@ def names_and_order(outside):
     outside.settle()
 
 
+def space_snapshots(room):
+    def outcome(forms):
+        scene = {"forms": forms, "story": "rain" * 1000}
+        result = {"got": {"steps": [[scene]], "again": [scene]}}
+        return kept_outcome("space", {"results": [result], "requests": [], "programs": [], "files": {}, "took": [0.1]})
+
+    forms = [["tree", {"x": 1}], ["boat", {"x": 2}]]
+    at = room / "space.jsonl"
+    write_kept(at, [{"name": "chain", "call": "space.chain", "want": outcome(forms)}])
+    kept = load(at)[0]["want"]
+    row("a large scene survives a compact round trip", at.stat().st_size < 1000 and not compare(kept, outcome(forms)))
+    row("another stacking order differs", bool(compare(kept, outcome(forms[::-1]))))
+    row("a single coordinate differs", bool(compare(kept, outcome([forms[0], ["boat", {"x": 3}]]))))
+    try:
+        write_kept(at, [{"name": "large", "args": ["비" * 140_000], "want": kept}])
+    except ValueError as error:
+        refused_large = "not written" in str(error)
+    else:
+        refused_large = False
+    row("an oversized UTF-8 file leaves the previous cases intact", refused_large and load(at)[0]["name"] == "chain")
+
+
 def database():
     home = Path(os.environ["HOME"])
     db = sqlite3.connect(home / "kept.db")
@@ -228,6 +250,7 @@ def inside(room, tree, real_home):
     web(outside, trusting)
     mail(outside, trusting)
     names_and_order(outside)
+    space_snapshots(room)
     database()
     programs(room)
     print(f"selftest: {len(said)} rows, {said.count(False)} do not hold")
@@ -260,7 +283,8 @@ def run(room, tree, real_home):
             str(tree),
             str(real_home),
         ],
-        stdin=subprocess.DEVNULL, timeout=200,
+        stdin=subprocess.DEVNULL,
+        timeout=200,
     ).returncode
 
 

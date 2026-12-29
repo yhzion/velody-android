@@ -82,10 +82,26 @@ def sealed(words):
         if words[0] == "--selftest":
             subprocess.run(["rustc", "-O", "--edition", "2024", "-o", str(room / "clockrs"), str(HERE / "probes/clock.rs")], stdin=subprocess.DEVNULL, check=True, timeout=300)
         env = {"PATH": "/usr/bin:/usr/sbin:/bin", "LANG": "C.UTF-8", "TMPDIR": name, "PYTHONDONTWRITEBYTECODE": "1"}
+        if words[0] in ("--record", "--judge") and (python := os.environ.get("VELODY_WORLD_PYTHON")):
+            env["VELODY_WORLD_PYTHON"] = os.path.abspath(python)
         home = pwd.getpwuid(os.getuid()).pw_dir
         inside = [*SEAL, PYTHON, "-B", str(Path(__file__).resolve()), "--sealed", name, home, *words]
         # Recording tries every change of the Python: minutes, and more for a large slice.
         return subprocess.run(inside, env=env, stdin=subprocess.DEVNULL, timeout=3000).returncode
+
+
+def recording_python(room):
+    """Expose just the selected environment read-only in the run's room, before the sides hide every home."""
+    python = Path(os.environ.get("VELODY_WORLD_PYTHON", PYTHON))
+    if not python.is_file() or not os.access(python, os.X_OK):
+        sys.exit(f"world: no executable recording Python at {python}")
+    prefix = python.parent.parent
+    if python.parent.name != "bin" or not (prefix / "pyvenv.cfg").is_file():
+        return str(python)
+    mounted = room / "python"
+    mounted.mkdir()
+    subprocess.run(["/usr/bin/mount", "--bind", "-o", "ro", str(prefix), str(mounted)], stdin=subprocess.DEVNULL, check=True, timeout=30)
+    return str(mounted / "bin" / python.name)
 
 
 def within(room, home, words):
@@ -97,6 +113,8 @@ def within(room, home, words):
     import judge
 
     world = judge.World(room, TREE)
+    if words[0] in ("--record", "--judge"):
+        world.python = recording_python(room)
     if words[0] == "--judge":
         return not judge.judge(world, words[1], room / "cases.jsonl", words[3:])
     if words[0] == "--record":

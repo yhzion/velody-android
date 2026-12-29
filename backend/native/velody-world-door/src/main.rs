@@ -4,7 +4,10 @@
 //! `velody-world-door SLICE`
 
 mod calendar;
+mod concept;
+mod direction;
 mod eyes;
+mod lookup;
 mod made_up;
 mod microsoft;
 mod models;
@@ -42,6 +45,8 @@ async fn case(slice: &str, case: &Value) -> io::Result<Done> {
     let _listening = tracing::subscriber::set_default(heard.clone());
     let account = microsoft::account();
     let calendars = calendar::Case::new(account.clone());
+    let looks = lookup::State::default();
+    let mut concepts = (slice == "concept").then(concept::State::new).transpose()?;
     let mut done = Done { results: Vec::new(), took: Vec::new() };
     for call in calls {
         let name = call.get("call").and_then(Value::as_str).unwrap_or("");
@@ -49,6 +54,12 @@ async fn case(slice: &str, case: &Value) -> io::Result<Done> {
         let began = Instant::now();
         let result = match slice {
             "eyes" => eyes::call(name, args).await,
+            "lookup" => Box::pin(lookup::call(&looks, name, args)).await,
+            "space" => Box::pin(direction::call(&stage_models, name, args)).await,
+            "concept" => match &mut concepts {
+                Some(state) => concept::call(state, name, args).await,
+                None => Value::Null,
+            },
             "models" => models::call(&stage_models, name, args).await,
             "places" => places::call(&places, name, args).await,
             "web" => web::call(&state, name, args).await,
@@ -65,6 +76,7 @@ async fn case(slice: &str, case: &Value) -> io::Result<Done> {
         done.results.push(result);
         done.took.push((began.elapsed().as_secs_f64() * 100.0).round() / 100.0);
         stage_models.settle().await;
+        looks.settle().await;
         places.settle().await; // what goes on after the answer is part of what was done
         state.settle().await; // what goes on after the answer is part of what was done
         songs.settle().await;

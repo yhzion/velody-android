@@ -20,6 +20,8 @@ struct Part {
 struct Case {
     name: String,
     reaches: Vec<String>,
+    #[serde(default)]
+    calls: Vec<serde_json::Value>,
     want: serde_json::Value,
 }
 
@@ -68,13 +70,16 @@ fn guard_every_function_that_reaches_outside_has_a_kept_case() -> io::Result<()>
         // What several cases share stands on a line of its own.
         for line in fs::read_to_string(&file)?.lines().filter(|line| !line.starts_with("{\"shared\":")) {
             let case: Case = serde_json::from_str(line).map_err(|why| io::Error::other(format!("{}: {why}", file.display())))?;
+            // A "jump" moves the clock: the time it seems to have taken is none.
+            let jumps = case.calls.iter().map(|call| call.get("call").and_then(serde_json::Value::as_str) == Some("jump"));
             waits += case
                 .want
                 .get("took")
                 .and_then(serde_json::Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(serde_json::Value::as_f64)
+                .zip(jumps.chain(std::iter::repeat(false)))
+                .filter_map(|(took, jump)| if jump { None } else { took.as_f64() })
                 .sum::<f64>();
             cases.push(case);
         }
@@ -89,7 +94,8 @@ fn guard_every_function_that_reaches_outside_has_a_kept_case() -> io::Result<()>
 
 #[test]
 fn a_function_no_case_enters_is_named_and_an_empty_inventory_does_not_pass() -> io::Result<()> {
-    let case = Case { name: "one".into(), reaches: vec!["weather.look".into()], want: serde_json::json!({"results": []}) };
+    let case =
+        Case { name: "one".into(), reaches: vec!["weather.look".into()], calls: Vec::new(), want: serde_json::json!({"results": []}) };
     let ported = "[weather]\noutside = ['look', 'air']";
     let left = missing(ported, &[], std::slice::from_ref(&case))?;
     assert_eq!(left, BTreeSet::from(["weather.air".to_owned()]));

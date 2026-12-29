@@ -2,7 +2,7 @@
 //! paused clock. The old side is `kit/world/slices/models.py`; the two say their answers in the same words.
 
 #[path = "../../velody-stage/src/models.rs"]
-mod stage;
+pub(crate) mod stage;
 
 use serde_json::{Value, json};
 use stage::{Failed, Line, Models, Process, Request, Said, Who};
@@ -29,6 +29,15 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn new() -> Self {
         Self { models: Models::new(Process::default(), Clock::system(), CHAT), loop_thread: LocalSet::new() }
+    }
+
+    pub(crate) fn models(&self) -> &Models {
+        &self.models
+    }
+
+    /// Runs where the calls that are read on live.
+    pub(crate) async fn run<F: std::future::Future>(&self, future: F) -> F::Output {
+        self.loop_thread.run_until(future).await
     }
 
     /// Waits for what goes on after the answer.
