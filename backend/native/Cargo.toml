@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["velody-logic", "velody-native", "velody-bridge", "velody-door", "velody-pil", "velody-out", "velody-stage", "velody-serve", "velody-world-door", "velody-store", "velody-gateway", "velody-work", "velody-ears"]
+members = ["velody-logic", "velody-native", "velody-bridge", "velody-door", "velody-pil", "velody-out", "velody-stage", "velody-serve", "velody-world-door", "velody-store", "velody-gateway", "velody-work", "velody-ears", "velody-align"]
 
 [workspace.package]
 version = "0.1.0"
