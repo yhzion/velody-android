@@ -1,8 +1,6 @@
 //! S5, composing the screen and the hands: the rest of `streams.py` `Answer`. What only reckons is a method of
 //! `velody_logic::streams::Answer`; here is what starts, ends or follows a task around it.
 
-#![allow(dead_code, reason = "S2, S3 and S11, which call these, are not all here; whoever collects the last of them takes this line away")]
-
 use crate::answer::{Answer, Stream};
 use crate::between::NewStream;
 use crate::state::Stage;

@@ -1,7 +1,6 @@
 //! S13, lessons (`lesson.py`, `lesson_prompts.py`). The script, its checks and what stands on the board are the rules'
 //! (`velody_logic::lesson`). Here are the writer and the second reader who are asked, the lessons that are put away, and one
 //! lesson on one device as it is performed.
-#![allow(dead_code, reason = "`new` and `prepare` are called by S3, which is not here; whoever collects it takes this line away")]
 
 #[cfg(test)]
 mod course;

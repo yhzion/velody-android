@@ -32,7 +32,7 @@ const WALL: f64 = 1_830_000_000.0;
 /// Times of the two clocks may differ by what tokio rounds to its milliseconds.
 const CLOSE: f64 = 0.05;
 
-type Log = Rc<RefCell<Vec<Value>>>;
+pub(crate) type Log = Rc<RefCell<Vec<Value>>>;
 
 fn text<'a>(value: &'a Value, name: &str) -> io::Result<&'a str> {
     value.get(name).and_then(Value::as_str).ok_or_else(|| io::Error::other(format!("no text {name}")))
@@ -82,7 +82,7 @@ fn kind_of(system: &str, user: &str) -> String {
 }
 
 /// `stream_model` as the script says it goes.
-fn made_up(script: &Value, clock: Clock, asks: Log) -> io::Result<Line> {
+pub(crate) fn made_up(script: &Value, clock: Clock, asks: Log) -> io::Result<Line> {
     let models = script.get("models").cloned().ok_or_else(|| io::Error::other("no models"))?;
     let date = Regex::new(r"It is [A-Z][a-z]+ \d\d [A-Z][a-z]+ \d{4}, \d\d:\d\d").map_err(io::Error::other)?;
     let counts = RefCell::new(HashMap::<(String, String), usize>::new());
@@ -138,7 +138,7 @@ fn made_up(script: &Value, clock: Clock, asks: Log) -> io::Result<Line> {
     }))
 }
 
-fn painter(clock: Clock, paints: Log) -> Paint {
+pub(crate) fn painter(clock: Clock, paints: Log) -> Paint {
     Rc::new(move |cue, paint, change| {
         paints.borrow_mut().push(json!([at(&clock), cue, paint, change]));
         Ok(if paint && cue.contains("data-picture=\"") {
@@ -349,7 +349,7 @@ async fn play(home: PathBuf, script: Value) -> io::Result<Value> {
 }
 
 /// The first place where the two differ; numbers are times or counts.
-fn differs(python: &Value, rust: &Value, path: &str) -> Option<String> {
+pub(crate) fn differs(python: &Value, rust: &Value, path: &str) -> Option<String> {
     match (python, rust) {
         (Value::Number(a), Value::Number(b)) => {
             let near = a.as_f64().zip(b.as_f64()).is_some_and(|(a, b)| (a - b).abs() < CLOSE);
@@ -386,7 +386,7 @@ fn by_instant(entries: Option<&mut Value>) {
 }
 
 /// Requests made at one instant have no order: tasks that wake together run in either.
-fn settled(trace: &mut Value) {
+pub(crate) fn settled(trace: &mut Value) {
     for name in ["asks", "paints"] {
         by_instant(trace.get_mut(name));
     }

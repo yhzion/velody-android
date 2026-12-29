@@ -79,7 +79,7 @@ functions = ["clean"]
 
 ["backend/stage/director.py"]
 from = "146caf26"
-functions = ["store", "Session._question_expires", "song_model", "Session.send", "Session.watch", "_chosen", "Session.record", "Session.tell_page_who_looks", "Session.leave", "Session.clear", "Session._pass_on", "Session.spawn", "Session.rest", "Session.settle", "session", "Session.world", "Session.arrive", "Session.__init__", "screen_model", "Session.receiving", "cards_model", "Session._catch_up", "Session.tell", "present", "Session.refresh_sky", "Session._sky", "Session._tell_watchers", "Session.show_watchers"]
+functions = ["store", "Session._question_expires", "song_model", "Session.send", "Session.watch", "_chosen", "Session.record", "Session.tell_page_who_looks", "Session.leave", "Session.clear", "Session._pass_on", "Session.spawn", "Session.rest", "Session.settle", "session", "Session.world", "Session.arrive", "Session.__init__", "screen_model", "Session.receiving", "cards_model", "Session._catch_up", "Session.tell", "present", "Session.refresh_sky", "Session._sky", "Session._tell_watchers", "Session.show_watchers", "page_link", "watch_link", "cast_link", "control_link", "ws_handler", "process_request", "being_made", "cover", "beside_the_phone", "main", "Session.signal", "Session._hush", "Session.answer", "Session.perform", "Session.speech", "Session._sing", "inner_life", "produce", "Session.ask", "Session.teach", "Session._look", "Session._tell_facts", "Session._instead", "Session._perform", "Session._show", "Session._draw", "Session._relay", "Session._put_up", "Session._share", "Session.more", "Session._learn"]
 
 ["backend/stage/editions.py"]
 from = "146caf26"

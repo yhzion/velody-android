@@ -5,7 +5,7 @@
 use crate::config::Config;
 use crate::state::{Painting, Sleeve, Stage};
 use crate::websocket::Admitted;
-use crate::{links, painter};
+use crate::{links, painter, paper};
 use std::cell::RefCell;
 use std::convert::Infallible;
 use std::io;
@@ -17,7 +17,7 @@ use tokio::runtime;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::LocalSet;
 use velody_logic::sys;
-use velody_serve::{Cancel, Clock, until};
+use velody_serve::{Cancel, Clock, Stop, until};
 
 /// So many sockets and questions wait for the loop before the files' side waits too.
 const WAITING: usize = 128;
@@ -88,8 +88,27 @@ async fn run(config: Arc<Config>, mut from_files: mpsc::Receiver<ToLoop>) {
     let stage = Rc::new(RefCell::new(Stage::new(config, Clock::system())));
     #[cfg(feature = "test-hooks")]
     let _never_done = crate::test_hooks::seed(&mut stage.borrow_mut());
-    while let Some(message) = from_files.recv().await {
-        take(&stage, message);
+    painter::studio(&stage).warm();
+    let shelf = stage.borrow().config.data.join("papers");
+    stage.borrow().tasks.spawn("paper", |cancel| async move {
+        paper::cleanup(shelf, &cancel).await;
+        Ok(())
+    });
+    let messages = async {
+        while let Some(message) = from_files.recv().await {
+            take(&stage, message);
+        }
+    };
+    // Her quiet life is the server's main task, as today: when it fails, the server ends.
+    let cancel = Cancel::new();
+    tokio::select! {
+        biased;
+        () = messages => {}
+        ended = links::inner_life(&stage, &cancel) => {
+            if let Err(Stop::Failed(why)) = ended {
+                sys::report(format_args!("velody-stage: inner life failed: {why}"));
+            }
+        }
     }
 }
 

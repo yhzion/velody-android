@@ -55,6 +55,8 @@ pub(crate) type Produced = Pin<Box<dyn Future<Output = Result<Option<Rc<RefCell<
 pub(crate) struct Screen {
     pub device: Rc<str>,
     pub hello: Object,
+    /// Which saying of it that is (`Session::hellos`): another one, however like it, is another screen's.
+    pub said: u64,
     pub nearby: Option<Value>,
 }
 
@@ -69,7 +71,7 @@ pub(crate) trait Rooms {
     /// A new resting world for the screens that rest and whose world (`Session.world`) is this one.
     fn show(&self, world: World) -> Pin<Box<dyn Future<Output = Result<(), Stop>>>>;
     fn awake(&self) -> bool;
-    fn model(&self) -> String;
+    fn model(&self) -> Result<String, Stop>;
 }
 
 /// What `look_up` and `look_up_stream` are asked.

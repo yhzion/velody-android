@@ -6,6 +6,7 @@
 use super::{arrive, clear, leave, outside, present, question, receiving, record, refresh_sky, send, settle, show_watchers, tell, watch};
 use crate::answer::Answer;
 use crate::config::Config;
+use crate::course_line::{self, Line};
 use crate::http::Call;
 use crate::state::{Page, Session, Stage};
 use serde_json::{Value, json};
@@ -14,16 +15,12 @@ use std::collections::HashMap;
 use std::io;
 use std::net::IpAddr;
 use std::path::Path;
-use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::task::{Context, Poll};
-use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::task::LocalSet;
 use velody_logic::director::Object;
 use velody_logic::py::{date, num, value};
-use velody_serve::socket::{self, Incoming, Limits, Sender, Utf8Bytes};
+use velody_serve::socket::{Incoming, Utf8Bytes};
 use velody_serve::{Cancel, Clock, Queue, Stop, Task, TaskSet};
 
 const BASE: f64 = 1000.0;
@@ -35,7 +32,7 @@ const TRACE: &str = include_str!("../tests/scripts/board.trace.json");
 struct Scene {
     clock: Clock,
     entries: RefCell<Vec<Value>>,
-    over: Cell<bool>,
+    over: Rc<Cell<bool>>,
     /// The forecast as the script has it now.
     weather: RefCell<Value>,
     /// Area -> the cues of the world that rests there.
@@ -123,82 +120,14 @@ pub(super) mod table {
         kind: &str,
         cancel: &Cancel,
     ) -> Result<(), Stop> {
-        let Some(scene) = scene() else { return crate::table::away(stage, session, id, kind, cancel).await };
+        // the courses of S2 and S3 play the table themselves
+        let Some(scene) = scene() else { return crate::links::course::stand::table::away(stage, session, id, kind, cancel).await };
         scene.trace(["away".into(), id.map_or(Value::Null, Value::from), kind.into()]);
         let takes = scene.away_takes.get();
         if takes > 0.0 {
             until(cancel, scene.clock.sleep(takes)).await?;
         }
         Ok(())
-    }
-}
-
-/// The other end of a socket: what is written is taken at once, then the line may take its time to drain.
-struct FakeLine {
-    name: String,
-    scene: Rc<Scene>,
-    slow: Rc<Cell<f64>>,
-    /// The server has let the socket go.
-    cut: Rc<Cell<bool>>,
-    bytes: Vec<u8>,
-    draining: Option<Pin<Box<tokio::time::Sleep>>>,
-}
-
-impl FakeLine {
-    /// Takes the whole frames off what has been written; a server's frames are not masked.
-    fn frames(&mut self) {
-        loop {
-            let [first, second, ..] = self.bytes[..] else { return };
-            let (head, length) = match second & 0x7f {
-                126 => (4, self.bytes.get(2..4).map(|b| usize::from(u16::from_be_bytes(b.try_into().unwrap())))),
-                127 => (10, self.bytes.get(2..10).map(|b| usize::try_from(u64::from_be_bytes(b.try_into().unwrap())).unwrap())),
-                short => (2, Some(usize::from(short))),
-            };
-            let Some(end) = length.and_then(|length| length.checked_add(head)).filter(|end| *end <= self.bytes.len()) else { return };
-            if first & 0x0f == 1 {
-                let text = String::from_utf8(self.bytes[head..end].to_vec()).unwrap();
-                self.scene.trace(["page".into(), self.name.as_str().into(), text.into()]);
-            }
-            self.bytes.drain(..end);
-        }
-    }
-}
-
-impl Drop for FakeLine {
-    fn drop(&mut self) {
-        if !self.scene.over.get() {
-            self.cut.set(true);
-        }
-    }
-}
-
-impl AsyncRead for FakeLine {
-    fn poll_read(self: Pin<&mut Self>, _: &mut Context<'_>, _: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        Poll::Pending
-    }
-}
-
-impl AsyncWrite for FakeLine {
-    fn poll_write(mut self: Pin<&mut Self>, _: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
-        self.bytes.extend_from_slice(buf);
-        self.frames();
-        let slow = self.slow.get();
-        if slow > 0.0 {
-            self.draining = Some(Box::pin(tokio::time::sleep(Duration::from_secs_f64(slow))));
-        }
-        Poll::Ready(Ok(buf.len()))
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if let Some(draining) = &mut self.draining {
-            std::task::ready!(draining.as_mut().poll(cx));
-            self.draining = None;
-        }
-        Poll::Ready(Ok(()))
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
     }
 }
 
@@ -239,7 +168,7 @@ impl Course {
         let scene = Rc::new(Scene {
             clock: clock.clone(),
             entries: RefCell::default(),
-            over: Cell::new(false),
+            over: Rc::default(),
             weather: RefCell::new(json!({"delay": 0, "answer": {}})),
             worlds: RefCell::default(),
             away_takes: Cell::new(0.0),
@@ -311,19 +240,10 @@ impl Course {
         })
     }
 
-    async fn line(&self, name: &str) -> (Sender, Incoming, Rc<Cell<f64>>, Rc<Cell<bool>>) {
-        let (slow, cut) = (Rc::new(Cell::new(0.0)), Rc::new(Cell::new(false)));
-        let io = FakeLine {
-            name: name.to_owned(),
-            scene: Rc::clone(&self.scene),
-            slow: Rc::clone(&slow),
-            cut: Rc::clone(&cut),
-            bytes: Vec::new(),
-            draining: None,
-        };
-        let limits = Limits { max_message: 1 << 22, ping_every: 1e9, ping_timeout: 1e9, close_timeout: 10.0 };
-        let (sender, incoming) = socket::open(io, limits, self.scene.clock.clone(), &Cancel::new()).await;
-        (sender, incoming, slow, cut)
+    async fn line(&self, name: &str) -> Line {
+        let (scene, name, over) = (Rc::clone(&self.scene), name.to_owned(), Rc::clone(&self.scene.over));
+        let said = Box::new(move |text: String| scene.trace(["page".into(), name.as_str().into(), text.into()]));
+        course_line::line(self.scene.clock.clone(), over, said).await
     }
 
     async fn step(&mut self, step: &Value) {
@@ -340,7 +260,7 @@ impl Course {
             "away_takes" => self.scene.away_takes.set(step["s"].as_f64().unwrap()),
             "control" => {
                 let name = said(step, "name");
-                let (sender, incoming, slow, cut) = self.line(name).await;
+                let Line { link: sender, slow, cut, incoming, .. } = self.line(name).await;
                 stage.borrow_mut().controls.push(sender.clone());
                 let call =
                     Arc::new(Call { target: Arc::from(&b"/control"[..]), peer: IpAddr::from([127, 0, 0, 1]), headers: Default::default() });
@@ -387,7 +307,7 @@ impl Course {
         match what {
             "page" => {
                 let name = said(step, "name");
-                let (sender, incoming, slow, cut) = self.line(name).await;
+                let Line { link: sender, slow, cut, incoming, .. } = self.line(name).await;
                 let call =
                     Arc::new(Call { target: Arc::from(&b"/ws"[..]), peer: IpAddr::from([127, 0, 0, 1]), headers: Default::default() });
                 let page = Rc::new(Page { link: sender, call });

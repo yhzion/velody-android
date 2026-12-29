@@ -20,7 +20,7 @@ use velody_logic::py::re::{Flags, Re, ReError};
 use velody_logic::py::{date, num, value};
 use velody_out::model_choice::{BASE_URL, Models};
 use velody_serve::socket::{Data, Utf8Bytes};
-use velody_serve::{Cancel, Queue, Stop, Turnstile, WhenFull, until};
+use velody_serve::{Cancel, Queue, Stop, Task, Turnstile, WhenFull, until};
 
 /// A course over this file runs with stand-ins for what other slices do; without a script they are the real ones.
 #[cfg(test)]
@@ -59,7 +59,7 @@ fn fell(why: impl fmt::Debug) -> Stop {
 }
 
 /// A message with its fields in this order.
-fn object<const N: usize>(fields: [(&str, Value); N]) -> Object {
+pub(crate) fn object<const N: usize>(fields: [(&str, Value); N]) -> Object {
     fields.into_iter().map(|(name, value)| (name.to_owned(), value)).collect()
 }
 
@@ -85,13 +85,13 @@ async fn pass(page: &Page, line: Utf8Bytes, cancel: &Cancel) -> Result<(), Stop>
 }
 
 /// `Session.spawn`.
-pub(crate) fn spawn<F>(session: &Rc<RefCell<Session>>, body: impl FnOnce(Rc<RefCell<Session>>, Cancel) -> F)
+pub(crate) fn spawn<F>(session: &Rc<RefCell<Session>>, body: impl FnOnce(Rc<RefCell<Session>>, Cancel) -> F) -> Task
 where
     F: Future<Output = Result<(), Stop>> + 'static,
 {
     let shared = Rc::clone(session);
     let screen = session.borrow();
-    screen.tasks.spawn(screen.device.to_string(), |cancel| body(shared, cancel));
+    screen.tasks.spawn(screen.device.to_string(), |cancel| body(shared, cancel))
 }
 
 /// `_chosen`: the model the server was started with, else what the boss has chosen for the role.
@@ -103,7 +103,6 @@ fn chosen(stage: &Rc<RefCell<Stage>>, role: &str) -> Result<String, Stop> {
     Ok(Models::new(BASE_URL, config.models_file.clone()).chosen(role)?)
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "called by S3, which is not written yet"))]
 pub(crate) fn screen_model(stage: &Rc<RefCell<Stage>>) -> Result<String, Stop> {
     chosen(stage, "screen")
 }
@@ -119,7 +118,6 @@ pub(crate) fn song_model(stage: &Rc<RefCell<Stage>>) -> Result<String, Stop> {
 }
 
 /// The devices, the one that was used last first (`present`).
-#[cfg_attr(not(test), allow(dead_code, reason = "called by S2, which is not written yet"))]
 pub(crate) fn present(stage: &Rc<RefCell<Stage>>) -> Vec<Rc<RefCell<Session>>> {
     let mut present: Vec<_> = stage.borrow().sessions.iter().filter(|session| !session.borrow().rules.hello.is_empty()).cloned().collect();
     // Stable, as `sorted(reverse=True)`: equal ones stay in the order they came.
@@ -386,6 +384,7 @@ pub(crate) async fn arrive(
     {
         let mut screen = session.borrow_mut();
         screen.rules.hello = hello;
+        screen.hellos = screen.hellos.wrapping_add(1);
         screen.there.cancel();
     }
     // only the phone's page has the switch; it keeps it, and a server that has started anew learns it again from there
@@ -610,7 +609,6 @@ async fn sky(stage: &Rc<RefCell<Stage>>, session: &Rc<RefCell<Session>>, cancel:
 }
 
 /// Begins a recording of what the screen is sent.
-#[cfg_attr(not(test), allow(dead_code, reason = "called by S2 and S3, which are not written yet"))]
 pub(crate) fn record(stage: &Rc<RefCell<Stage>>, session: &Rc<RefCell<Session>>, name: &str, model: &str) {
     let (folder, wall, now) = {
         let stage = stage.borrow();

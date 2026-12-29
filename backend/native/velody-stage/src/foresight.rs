@@ -1,10 +1,6 @@
 //! S11, what is ready before he asks (`foresight.py`). The sky, the moment, which world fits a screen and what was learned
 //! are the rules' (`velody_logic::foresight`). Here are the one store and its file, what is asked of the web, the files and the
 //! models, and her quiet life: it prepares ahead and stands aside while he is answered.
-#![allow(
-    dead_code,
-    reason = "`live`, `answering` and their like are called by S2 and S3, which are not all here; whoever collects the last of them takes this line away"
-)]
 
 #[cfg(test)]
 pub(crate) mod course;
@@ -1147,6 +1143,12 @@ impl Drop for Busy {
     }
 }
 
+/// How many things are being done for him.
+#[cfg(test)]
+pub(crate) fn held(stage: &Rc<RefCell<Stage>>) -> Result<usize, Stop> {
+    Ok(opened(stage)?.0.answers.get())
+}
+
 /// Wraps everything that is done for him (`answering`): the prepared answer that means the same as `ask`, if any.
 pub(crate) async fn answering(stage: &Rc<RefCell<Stage>>, ask: String, hello: Object, cancel: &Cancel) -> Result<Answering, Stop> {
     let (shared, clock) = opened(stage)?;
@@ -1223,7 +1225,7 @@ pub(crate) async fn live(stage: &Rc<RefCell<Stage>>, rooms: Rc<dyn Rooms>, cance
             shared.changed.clear();
             let step = async {
                 let Some(screen) = rooms.screens().next() else { return Ok(()) };
-                let model = rooms.model();
+                let model = rooms.model()?;
                 foresee(stage, shared, clock, &screen, rooms, &model, cancel).await
             };
             again(step.await, &shared.changed, clock, cancel).await?;
@@ -1234,7 +1236,7 @@ pub(crate) async fn live(stage: &Rc<RefCell<Stage>>, rooms: Rc<dyn Rooms>, cance
             shared.seen.clear();
             let step = async {
                 for screen in rooms.screens() {
-                    let (model, awake) = (rooms.model(), rooms.awake());
+                    let (model, awake) = (rooms.model()?, rooms.awake());
                     if let Some(world) = ambient(stage, shared, clock, &screen, &model, awake, cancel).await? {
                         until(cancel, rooms.show(world)).await??;
                     }

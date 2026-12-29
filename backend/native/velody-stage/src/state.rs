@@ -22,6 +22,7 @@ use std::time::Duration;
 use velody_logic::{director, sys};
 use velody_serve::socket::{Sender, Utf8Bytes};
 use velody_serve::{Cancel, Clock, Queue, Task, TaskSet};
+use velody_store::glyphs::{Glyphs, SPARE};
 
 pub(crate) use crate::concept::Sleeve;
 pub(crate) use crate::painter::{Jobs, Painting};
@@ -54,6 +55,8 @@ pub(crate) struct Session {
     pub watchers: Vec<Queue<Utf8Bytes>>,
     /// The size of the screen is known.
     pub there: Cancel,
+    /// How often `hello` was replaced: Python compares the dict itself with `is`.
+    pub hellos: u64,
     /// The task that looks at the sky (`sky_task`).
     pub sky: Option<Task>,
     /// The answers on their way, or on the screen.
@@ -98,6 +101,7 @@ impl Session {
             apps: 0,
             watchers: Vec::new(),
             there: Cancel::new(),
+            hellos: 0,
             sky: None,
             answers: Vec::new(),
             play: None,
@@ -165,11 +169,15 @@ pub(crate) struct Stage {
     pub finder: finder::Process,
     pub lookup: lookup::Process,
     pub dance: dance::Process,
+    /// `glyphs`: the letters of the stage's typefaces as shapes.
+    pub glyphs: Arc<Glyphs>,
 }
 
 impl Stage {
     pub(crate) fn new(config: Arc<Config>, clock: Clock) -> Self {
+        let glyphs = Arc::new(Glyphs::new(config.data.join("fonts"), SPARE.into(), config.data.join("glyphs.db")));
         Self {
+            glyphs,
             config,
             // `int(time.time())`
             start: Duration::try_from_secs_f64(clock.wall()).ok().and_then(|at| i64::try_from(at.as_secs()).ok()).unwrap_or_default(),

@@ -4,33 +4,52 @@
 //!
 //! The frame reads every message and hands it to the function that acts on it. No message is dropped that Python acts on:
 //! where the slice of that function is not here, the function says so and ends the server.
-#![allow(unused_variables, dead_code, reason = "declared signatures of S2: the slice takes this away with its marks")]
 
-use crate::board::spawn;
+#[cfg(test)]
+pub(crate) mod course;
+
+use crate::answer::Answer;
+use crate::between::{Answering, LookUp, NewAnswer, Produced, Rooms, Screen};
+use crate::board::{object, spawn};
+#[cfg(not(test))]
+use crate::lookup::look;
 use crate::state::{LINE_S, Page, Session, Stage};
 use crate::websocket::{Admitted, Kind};
-use crate::{ask, board, cast, dance, eyes, foresight, gate, lesson, performance, table};
+use crate::{ask, board, cast, dance, eyes, gate, lesson, streams};
+#[cfg(not(test))]
+use crate::{foresight, performance, table};
+#[cfg(test)]
+use course::stand::{foresight, look, performance, table};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use velody_logic::director::{self, Object};
+use velody_logic::foresight::World;
 use velody_logic::py::{num, text, value};
-use velody_logic::sys;
+use velody_logic::streams::{AHEAD, HANDS};
+use velody_logic::{lesson as lessons, prompts, sys};
 use velody_serve::socket::{self, Data, Incoming, Limits, Sender, Utf8Bytes};
-use velody_serve::{Cancel, Queue, Stop, not_yet};
+use velody_serve::{Cancel, Queue, Stop, until};
 
 /// `max_size` of the stage's server.
 const MAX_MESSAGE: usize = 1 << 22;
 /// A question that a big screen passes on is no longer than this.
 const TOUCHED_CHARS: usize = 120;
+/// While he speaks, nothing is prepared for so long at most.
+const HUSH_S: f64 = 60.0;
 
-/// What these sockets alone keep of a screen: `quiet`.
+/// What these sockets alone keep of a screen.
 #[derive(Default)]
-pub(crate) struct PerScreen {}
+pub(crate) struct PerScreen {
+    /// Set when he has finished speaking; there while he speaks.
+    quiet: Option<Cancel>,
+}
 
 /// Why a line is closed with 1011: what would have raised in Python's handler.
 #[derive(Debug)]
@@ -61,6 +80,7 @@ impl fmt::Display for Fault {
 }
 
 /// One answer in the course of something else, a song that is being recorded for instance (`Session.answer`).
+#[cfg_attr(not(test), allow(dead_code, reason = "called by S6, which is not written yet"))]
 pub(crate) fn answer(
     stage: &Rc<RefCell<Stage>>,
     session: &Rc<RefCell<Session>>,
@@ -69,28 +89,333 @@ pub(crate) fn answer(
     data: Object,
     model: String,
     situation: String,
-) {
-    not_yet("S2", "answer")
+) -> Result<(), Stop> {
+    let (hello, before, past) = {
+        let screen = session.borrow();
+        let before = screen.rules.screen.iter().map(|(_, line)| line.clone()).collect();
+        (screen.rules.hello.clone(), before, screen.past.clone())
+    };
+    let new = NewAnswer {
+        id: sid,
+        model,
+        ask,
+        data,
+        hello,
+        situation,
+        before: Some(before),
+        facts: None,
+        choices: Vec::new(),
+        optional: false,
+        past,
+        rank: HANDS,
+    };
+    let answer = streams::new_answer(stage, new)?;
+    {
+        let mut a = answer.borrow_mut();
+        a.req = a.rules.id.as_str().into();
+    }
+    session.borrow_mut().answers = vec![Rc::clone(&answer)];
+    let (stage, drawn) = (Rc::clone(stage), Rc::clone(&answer));
+    let task = spawn(session, |session, cancel| async move { ask::perform(&stage, &session, &drawn, &cancel).await });
+    answer.borrow_mut().task = Some(task);
+    Ok(())
 }
 
 /// A new song of her own (`Session._sing`); the gateway has promised it to him and hears when it does not come.
 pub(crate) fn sing_anew(stage: &Rc<RefCell<Stage>>, session: &Rc<RefCell<Session>>, wish: String) {
-    not_yet("S2", "sing_anew")
+    if let Some(making) = &session.borrow().making {
+        making.cancel();
+    }
+    let stage = Rc::clone(stage);
+    let task = spawn(session, |session, cancel| async move {
+        let sung = async {
+            let model = board::song_model(&stage)?;
+            performance::sing(&stage, &session, wish, model, &cancel).await
+        }
+        .await;
+        if let Err(Stop::Failed(_)) = &sung {
+            let device = session.borrow().device.as_ref().into();
+            let lost = object([("type", "song".into()), ("device", device), ("track", Value::Null)]);
+            board::tell(&stage, lost, &cancel).await?;
+        }
+        sung
+    });
+    session.borrow_mut().making = Some(task);
 }
 
 /// `Session.perform`.
-fn perform(stage: &Rc<RefCell<Stage>>, session: &Rc<RefCell<Session>>, track: Object) -> Result<(), Stop> {
-    not_yet("S2", "perform")
+fn perform(stage: &Rc<RefCell<Stage>>, session: &Rc<RefCell<Session>>, mut track: Object) -> Result<(), Stop> {
+    let missing = || Stop::Failed("KeyError".into());
+    // her own new song, which began as soon as it was recorded, or one that goes on
+    if !track.shift_remove("anew").as_ref().is_some_and(value::truthy) {
+        let performing = match track.get("id").ok_or_else(missing)? {
+            Value::String(id) => performance::performs(stage, session, id),
+            // what cannot be the key of a dict
+            Value::Array(_) | Value::Object(_) => return Err(Stop::Failed("TypeError".into())),
+            Value::Null | Value::Bool(_) | Value::Number(_) => false,
+        };
+        if performing {
+            return Ok(());
+        }
+    }
+    if let Some(making) = &session.borrow().making {
+        making.cancel();
+    }
+    board::leave(stage, session, None);
+    {
+        let mut screen = session.borrow_mut();
+        screen.resting = false;
+        if !screen.away.is_empty() {
+            let id = track.get("id").ok_or_else(missing)?;
+            screen.away.retain(|song, _| id.as_str() == Some(song));
+        }
+    }
+    let model = board::song_model(stage)?;
+    board::record(stage, session, "music", &model);
+    // nobody here could take it away line by line
+    if std::mem::take(&mut session.borrow_mut().inherited) {
+        let stage = Rc::clone(stage);
+        spawn(session, |session, cancel| async move {
+            board::send(&stage, &session, object([("type", "clear".into())]), None, &cancel).await.map(drop)
+        });
+    }
+    let shared = Rc::clone(stage);
+    // what he asked while the song before was on
+    spawn(session, |session, cancel| async move { table::away(&shared, &session, None, table::REPLY, &cancel).await });
+    let shared = Rc::clone(stage);
+    let play = spawn(session, |session, cancel| async move { performance::perform(&shared, &session, track, model, &cancel).await });
+    session.borrow_mut().play = Some(play);
+    Ok(())
 }
 
-/// `Session.speech`.
+/// She speaks to them (`backend/speech.py`). They look at a phone from some way off: whom she speaks to, and then the one
+/// thought they are to remember (`Session.speech`).
 async fn speech(stage: &Rc<RefCell<Stage>>, session: &Rc<RefCell<Session>>, request: Object, cancel: &Cancel) -> Result<(), Stop> {
-    not_yet("S2", "speech")
+    let (wide, mut moment) = {
+        let screen = session.borrow();
+        if screen.rules.hello.is_empty() {
+            return Ok(());
+        }
+        (ask::wide(&screen.rules.hello)?, screen.rules.moment)
+    };
+    let pick = |on_wide: &'static str, on_tall: &'static str| if wide { on_wide } else { on_tall };
+    let id = request.get("id").cloned().unwrap_or_default();
+    let words = |name: &str| value::str_or(request.get(name), "");
+    let send = async |message: Object, of: Option<i64>| board::send(stage, session, message, of, cancel).await;
+    let cues = if let Some(thought) = request.get("thought") {
+        if !value::equal(session.borrow().speaks_in.as_ref().unwrap_or(&Value::Null), &id) {
+            return Ok(()); // something else has taken the screen meanwhile
+        }
+        vec![
+            format!(r#"<cue op="patch" id="velody" place="{}" mood="happy"></cue>"#, pick("0.36 0.04 0.28 0.32", "0.3 0.6 0.4 0.26")),
+            director::large("lead", &value::str(thought), 2.6, pick("0.08 0.4 0.84 0.4", "0.07 0.14 0.86 0.42"), 1.0),
+        ]
+    } else {
+        board::leave(stage, session, None);
+        {
+            let mut screen = session.borrow_mut();
+            screen.n = screen.n.saturating_add(1);
+            screen.speaks_in = Some(id).filter(|id| !id.is_null());
+            screen.resting = false;
+            // they see the screen: nothing they ask goes on from what he had asked before
+            screen.data.clear();
+            screen.said.clear();
+            screen.past.clear();
+        }
+        moment = send(object([("type", "moment".into())]), None).await?;
+        let start = object([
+            ("type", "stream".into()),
+            ("id", format!("q{}", session.borrow().n).into()),
+            ("state", "start".into()),
+            ("model", "".into()),
+        ]);
+        send(start, Some(moment)).await?;
+        let mut cues = vec![
+            lessons::SCENE.to_owned(),
+            format!(
+                r##"<cue op="velody" id="velody" place="{}" mood="talk" palette="#ffd479 #ff9fb2 #8ec5ff" shape="0.3"></cue>"##,
+                pick("0.3 0.06 0.4 0.6", "0.18 0.16 0.64 0.42")
+            ),
+            director::large("lead", &words("to"), 1.7, pick("0.08 0.7 0.84 0.16", "0.07 0.64 0.86 0.14"), 1.0),
+        ];
+        let occasion = words("occasion");
+        if !occasion.is_empty() {
+            cues.push(director::large("occasion", &occasion, 1.0, pick("0.08 0.87 0.84 0.08", "0.07 0.79 0.86 0.07"), 0.8));
+        }
+        cues
+    };
+    for cue in cues {
+        let stream = format!("q{}", session.borrow().n);
+        send(object([("type", "cue".into()), ("stream", stream.into()), ("xml", cue.into())]), Some(moment)).await?;
+    }
+    Ok(())
 }
 
-/// While he speaks, nothing is prepared (`Session.signal`).
+/// While he speaks, nothing is prepared: the next request needs every hand (`Session.signal`).
 fn signal(stage: &Rc<RefCell<Stage>>, session: &Rc<RefCell<Session>>, voice: Option<&str>) {
-    not_yet("S2", "signal")
+    let listening = voice == Some("listening");
+    let over = {
+        let quiet = &mut session.borrow_mut().links.quiet;
+        match (listening, quiet.is_some()) {
+            (true, false) => {
+                let over = Cancel::new();
+                *quiet = Some(over.clone());
+                over
+            }
+            (false, true) => {
+                if let Some(over) = quiet.take() {
+                    over.cancel();
+                }
+                return;
+            }
+            _ => return,
+        }
+    };
+    let stage = Rc::clone(stage);
+    spawn(session, |_, cancel| async move { hush(&stage, &over, &cancel).await });
+}
+
+async fn hush(stage: &Rc<RefCell<Stage>>, over: &Cancel, cancel: &Cancel) -> Result<(), Stop> {
+    let Answering { busy, .. } = foresight::answering(stage, String::new(), Object::new(), cancel).await?;
+    let clock = streams::clock(stage);
+    // late is as good as heard
+    drop(until(cancel, clock.timeout(HUSH_S, over.cancelled())).await?);
+    drop(busy);
+    Ok(())
+}
+
+// ------------------------------------------------------------------ what is ready before he asks
+
+/// Her quiet life: what is prepared and what rests on the screens (`inner_life`). Ends only cancelled, or when the store
+/// cannot be opened.
+pub(crate) async fn inner_life(stage: &Rc<RefCell<Stage>>, cancel: &Cancel) -> Result<(), Stop> {
+    foresight::live(stage, Rc::new(Screens(Rc::clone(stage))), cancel).await
+}
+
+/// The screens as `foresight` asks them.
+struct Screens(Rc<RefCell<Stage>>);
+
+impl Rooms for Screens {
+    fn screens(&self) -> Box<dyn Iterator<Item = Screen>> {
+        let clock = streams::clock(&self.0);
+        Box::new(board::present(&self.0).into_iter().filter_map(move |session| {
+            let mut screen = session.borrow_mut();
+            if !screen.rules().watched() {
+                return None;
+            }
+            Some(Screen {
+                device: Rc::clone(&screen.device),
+                hello: screen.rules.hello.clone(),
+                said: screen.hellos,
+                nearby: screen.rules.nearby(clock.mono()).cloned(),
+            })
+        }))
+    }
+
+    fn produce(&self, ask: String, screen: Screen) -> Produced {
+        let stage = Rc::clone(&self.0);
+        Box::pin(async move { produce(&stage, ask, screen).await })
+    }
+
+    fn show(&self, world: World) -> Pin<Box<dyn Future<Output = Result<(), Stop>>>> {
+        let stage = Rc::clone(&self.0);
+        Box::pin(async move {
+            for session in board::present(&stage) {
+                let shows = {
+                    let mut screen = session.borrow_mut();
+                    screen.rules().watched() && screen.resting
+                };
+                // `s.world() is world`: a world is told from another by when it was made and where it is true
+                if shows
+                    && let Some(here) = board::world(&stage, &session)?
+                    && here.made.total_cmp(&world.made).is_eq()
+                    && here.region == world.region
+                {
+                    // whoever gives up on this drops it: nothing of it has a clean-up
+                    board::rest(&stage, &session, here, &Cancel::new()).await?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn awake(&self) -> bool {
+        let sessions = self.0.borrow().sessions.clone();
+        sessions.iter().any(|session| session.borrow_mut().rules().watched())
+    }
+
+    fn model(&self) -> Result<String, Stop> {
+        board::screen_model(&self.0)
+    }
+}
+
+/// The facts for a request nobody has made yet, as an answer that has not been run (`produce`).
+pub(crate) async fn produce(stage: &Rc<RefCell<Stage>>, ask: String, asked: Screen) -> Result<Option<Rc<RefCell<Answer>>>, Stop> {
+    // making a thing takes a good part of a card: only when he asks for it
+    if streams::phrases(stage)?.in_3d(&ask) {
+        return Ok(None);
+    }
+    let found = board::present(stage).into_iter().find(|session| {
+        let mut screen = session.borrow_mut();
+        screen.device == asked.device && screen.hellos == asked.said && screen.rules().watched()
+    });
+    let Some(session) = found else { return Ok(None) };
+    let model = board::screen_model(stage)?;
+    let looked = {
+        let screen = session.borrow();
+        LookUp {
+            ask: ask.clone(),
+            model,
+            have: Some(screen.data.clone()),
+            location: screen.rules.location.clone(),
+            said: screen.said.clone(),
+            guests: false,
+            facts_only: false,
+            ahead: true,
+        }
+    };
+    // whoever gives up on this drops it, and the look-up goes on as Python's thread does
+    let data = look::look_up(stage, looked, &Cancel::new()).await?;
+    // where he is, is true only at the moment he asks
+    if data.get("song").is_some_and(value::truthy) || data.contains_key("map") {
+        return Ok(None);
+    }
+    let data = Value::Object(data);
+    if prompts::the_map(&data)?.is_some() {
+        return Ok(None);
+    }
+    let Value::Object(data) = data else { return Ok(None) };
+    let (n, past) = {
+        let mut screen = session.borrow_mut();
+        screen.n = screen.n.saturating_add(1);
+        (screen.n, screen.past.clone())
+    };
+    let new = NewAnswer {
+        id: format!("p{n}"),
+        model: board::screen_model(stage)?,
+        ask,
+        data,
+        hello: asked.hello,
+        situation: "ask".to_owned(),
+        before: None,
+        facts: None,
+        choices: Vec::new(),
+        optional: false,
+        past,
+        rank: AHEAD,
+    };
+    let answer = streams::new_answer(stage, new)?;
+    // its end comes when it is done, however soon it is drawn again
+    let drawn = streams::subscribe(&answer, false);
+    let stage = Rc::clone(stage);
+    spawn(&session, |session, cancel| async move {
+        while until(&cancel, drawn.get()).await?.is_some() {}
+        let asks = foresight::ready_asks(&stage)?;
+        let device = session.borrow().device.as_ref().into();
+        let next = object([("type", "next".into()), ("device", device), ("asks", asks.into())]);
+        board::tell(&stage, next, &cancel).await
+    });
+    Ok(Some(answer))
 }
 
 /// One socket from its first message to its end (`ws_handler`). The `parent` ends it without a word.
@@ -240,12 +565,16 @@ async fn paged(
             let mut request = Object::from_iter([("look_up".to_owned(), Value::Bool(true))]);
             request.extend(message);
             let stage = Rc::clone(stage);
-            spawn(session, |session, cancel| async move { ask::ask(&stage, &session, request, &cancel).await });
+            ask::spawn_me(session, |session, me, cancel| async move { ask::ask(&stage, &session, request, me, &cancel).await });
         }
         Some("signal") => match message.get("seen") {
             None => signal(stage, session, message.get("voice").and_then(Value::as_str)),
             Some(seen) if last() => {
-                session.borrow_mut().rules.hello.insert("seen".to_owned(), seen.clone());
+                {
+                    let mut screen = session.borrow_mut();
+                    screen.rules.hello.insert("seen".to_owned(), seen.clone());
+                    screen.hellos = screen.hellos.wrapping_add(1);
+                }
                 show_shape(session);
                 look_at_the_sky(stage, session);
                 if value::truthy(seen) {
@@ -389,7 +718,7 @@ async fn controlled(stage: &Rc<RefCell<Stage>>, ws: &Sender, message: Object, pa
     match kind.as_str() {
         "show" => {
             let stage = Rc::clone(stage);
-            spawn(&screen(), |session, cancel| async move { ask::ask(&stage, &session, message, &cancel).await });
+            ask::spawn_me(&screen(), |session, me, cancel| async move { ask::ask(&stage, &session, message, me, &cancel).await });
         }
         "outside" => board::outside(stage, &screen(), message.get("location").cloned()),
         "question" => board::question(stage, &screen(), &message)?,
@@ -416,7 +745,7 @@ async fn controlled(stage: &Rc<RefCell<Stage>>, ws: &Sender, message: Object, pa
         "facts" => {
             for session in &every() {
                 let (stage, request) = (Rc::clone(stage), message.clone());
-                spawn(session, |session, cancel| async move { ask::more(&stage, &session, request, &cancel).await });
+                ask::spawn_me(session, |session, me, cancel| async move { ask::more(&stage, &session, request, me, &cancel).await });
             }
         }
         "begin" => {

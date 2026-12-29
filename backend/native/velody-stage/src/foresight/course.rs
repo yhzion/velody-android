@@ -346,6 +346,7 @@ fn screen_of(entry: &Value) -> Screen {
     Screen {
         device: entry["device"].as_str().expect("a device").into(),
         hello: entry["hello"].as_object().cloned().unwrap_or_default(),
+        said: 0,
         nearby: Some(entry["nearby"].clone()).filter(|nearby| !nearby.is_null()),
     }
 }
@@ -390,8 +391,8 @@ impl Rooms for Screens {
         self.0.screens.borrow().iter().any(|entry| entry["watched"].as_bool().unwrap_or_default())
     }
 
-    fn model(&self) -> String {
-        "made-up/screen".to_owned()
+    fn model(&self) -> Result<String, Stop> {
+        Ok("made-up/screen".to_owned())
     }
 }
 

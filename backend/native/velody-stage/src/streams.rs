@@ -2,8 +2,6 @@
 //! `run`, `_know`, `_plan`, `_open`, `_set`, `_say_exactly`, `_chart_up`, `_charted`, `_great_parts`, `_main`, `_settle` and
 //! `_words_at`; `cues.py` and `prompts.py`. The types: `answer.rs`. The rules of cues, prompts and answers: `velody-logic`.
 
-#![allow(dead_code, reason = "S2, S3 and S11, which call these, are not all here; whoever collects the last of them takes this line away")]
-
 use crate::answer::{Answer, Output, Stream};
 use crate::between::{NewAnswer, NewStream};
 use crate::models::{Line, Models, Said, Who};
@@ -79,6 +77,17 @@ pub(crate) fn patterns(stage: &Rc<RefCell<Stage>>) -> Result<Rc<Patterns>, Stop>
     }
     let patterns = Rc::new(Patterns::load().map_err(|why| Stop::Failed(why.into()))?);
     Ok(Rc::clone(kept.get_or_init(|| patterns)))
+}
+
+/// The patterns of what is said to her, compiled once.
+pub(crate) fn phrases(stage: &Rc<RefCell<Stage>>) -> Result<Rc<phrases::Patterns>, Stop> {
+    let stage = stage.borrow();
+    let kept = &stage.streams.phrases;
+    if let Some(phrases) = kept.get() {
+        return Ok(Rc::clone(phrases));
+    }
+    let phrases = Rc::new(phrases::Patterns::load().map_err(|why| Stop::Failed(why.into()))?);
+    Ok(Rc::clone(kept.get_or_init(|| phrases)))
 }
 
 pub(crate) fn clock(stage: &Rc<RefCell<Stage>>) -> Clock {
@@ -218,17 +227,7 @@ pub(crate) fn new_stream(stage: &Rc<RefCell<Stage>>, new: NewStream) -> Result<R
 
 pub(crate) fn new_answer(stage: &Rc<RefCell<Stage>>, new: NewAnswer) -> Result<Rc<RefCell<Answer>>, Stop> {
     system_text(stage)?; // Python reads it when the first is made, and fails there
-    let phrases = {
-        let stage = stage.borrow();
-        let kept = &stage.streams.phrases;
-        match kept.get() {
-            Some(phrases) => Rc::clone(phrases),
-            None => {
-                let phrases = Rc::new(phrases::Patterns::load().map_err(|why| Stop::Failed(why.into()))?);
-                Rc::clone(kept.get_or_init(|| phrases))
-            }
-        }
-    };
+    let phrases = phrases(stage)?;
     let now = clock(stage).mono();
     let rules = rules::Answer {
         stream: rules::Stream { started: now, rank: new.rank, ..rules::Stream::default() },

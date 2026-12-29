@@ -45,7 +45,12 @@ const FRESH: &str = "no-cache";
 
 /// Whether a look-up has found anything at all.
 pub fn known(data: &Object) -> bool {
-    data.keys().any(|k| !matches!(k.as_str(), "now" | "asked" | "not_found" | "pending" | "goods"))
+    data.keys().any(|key| tells(key))
+}
+
+/// Whether what stands under this name is something that was found.
+pub fn tells(key: &str) -> bool {
+    !matches!(key, "now" | "asked" | "not_found" | "pending" | "goods")
 }
 
 /// Whether there is something in a cue to be read or seen: the words, or the thing itself.
