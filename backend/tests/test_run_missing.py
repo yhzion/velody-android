@@ -14,12 +14,13 @@ ITS_ROW = f"LEFT OUT {MODULE}.ContractPlayTest.test_every_conversation [queue/ga
 
 
 class LeftOut(unittest.TestCase):
-    def play(self, said: str) -> tuple[int, str]:
-        """`main` of one file whose only part said `said` and ended well: (its exit code, what it printed)."""
+    def play(self, said: str, no_skip: str = "") -> tuple[int, str]:
+        """`main` of one file whose only part said `said` and ended well: (its exit code, what it printed). CI itself says NO_SKIP=1."""
         done = mock.Mock(stdout=said, returncode=0)
         out = io.StringIO()
-        with mock.patch.object(run.subprocess, "run", return_value=done), mock.patch.object(run, "parts_of", return_value=1), contextlib.redirect_stdout(out):
-            code = run.main([MODULE])
+        with mock.patch.dict(os.environ, {"CONTRACT_PLAY_NO_SKIP": no_skip}), mock.patch.object(run, "MAY_BE_LEFT_OUT", run.may_be_left_out()):
+            with mock.patch.object(run.subprocess, "run", return_value=done), mock.patch.object(run, "parts_of", return_value=1), contextlib.redirect_stdout(out):
+                code = run.main([MODULE])
         return code, out.getvalue()
 
     def test_the_module_and_what_it_lacks_are_named(self):
@@ -28,8 +29,7 @@ class LeftOut(unittest.TestCase):
         self.assertRegex(said, rf"(?m)^left out {MODULE}: 1 test -- .*the queue is not built: backend/queue/target/debug/velody-queue")
 
     def test_no_skip_is_no_excuse(self):
-        with mock.patch.dict(os.environ, {"CONTRACT_PLAY_NO_SKIP": "1"}), mock.patch.object(run, "MAY_BE_LEFT_OUT", run.may_be_left_out()):
-            code, said = self.play(f"Ran 1 test in 0.0s\n\nOK (skipped=1)\n{ITS_ROW}")
+        code, said = self.play(f"Ran 1 test in 0.0s\n\nOK (skipped=1)\n{ITS_ROW}", no_skip="1")
         self.assertEqual(code, 1, said)
         self.assertIn(f"FAILED in {MODULE}", said)
 
