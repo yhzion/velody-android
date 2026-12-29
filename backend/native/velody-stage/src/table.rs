@@ -796,7 +796,6 @@ fn readable(answer: &streams::Answer) -> Result<Option<Value>, Stop> {
 }
 
 /// Lays what can be read of an answer above a song so far, when it says something new (`Popup.put`).
-#[cfg_attr(not(test), allow(dead_code, reason = "called by S3, which is not written yet"))]
 pub(crate) async fn put_popup(
     stage: &Rc<RefCell<Stage>>,
     session: &Rc<RefCell<Session>>,

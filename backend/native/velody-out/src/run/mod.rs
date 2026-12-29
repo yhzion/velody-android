@@ -9,6 +9,7 @@ mod detached;
 mod group;
 mod helper;
 mod pipe;
+mod piped;
 mod resolve;
 mod sandbox;
 mod shared;
@@ -22,6 +23,7 @@ pub use detached::{DetachedChild, DetachedOut, DetachedSpec, Shutdown, spawn_det
 pub use group::{GroupSpec, run_group};
 pub use helper::{HelperAsk, HelperSpec, JsonHelper, OnTimeout, ReplyFraming};
 pub use pipe::{PipeOut, PipeSpec, run_pipe};
+pub use piped::{Piped, PipedChild, Row, Rows, piped};
 pub use resolve::{ResolveSpec, resolve};
 pub use sandbox::{SandboxSpec, run_sandbox};
 pub use shared::{SharedHelper, Unanswered};

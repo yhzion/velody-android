@@ -5,7 +5,7 @@
 //!
 //! All of it runs on the loop thread. [`Models::speak`] makes no task: the calls of a [`Speech`] go on while its `next` is
 //! awaited and end when it is dropped, so whoever reads one waits for nothing else between two calls of `next`.
-#![allow(dead_code, reason = "the slices that ask models are not all here; whoever collects the last of them takes this line away")]
+#![allow(dead_code, reason = "some of it is asked by parts that are not collected here; whoever collects the last takes this away")]
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};

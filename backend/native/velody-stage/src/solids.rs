@@ -1,7 +1,7 @@
 //! S15, things in 3D from one photo (`solids.py`): the thing in a picture, cut free from what is behind it, becomes the
 //! thing itself. A service of its own does it, a second painter with Pixal3D. The page shows the cut-out at once and lets
 //! it take shape when the thing has arrived. Pictures of real people are never made into anything.
-#![allow(dead_code, reason = "no look-up asks for a thing yet; S17 and S2 collect it and take this line away")]
+#![allow(dead_code, reason = "some of it is asked by parts that are not collected here; whoever collects the last takes this away")]
 
 use crate::maps::store;
 use crate::painter::{Fault, Jobs, Painting, Studio, Thing, aside, ask_json, finished, prompt_id, span, unlink};

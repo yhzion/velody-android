@@ -1,6 +1,5 @@
 //! S19, models in 3D: a ready public model of a named thing, found in the catalogue, made light and looked at from all sides
 //! in the studio (`finder.py` from `bring` to `solid`).
-#![allow(dead_code, reason = "lookup calls `solid`; whoever collects the last of its callers takes this line away")]
 
 use super::kit::{Kit, Staged, Wrong, blocking, raised, write};
 use super::photos::{self, arrived, candidates, coming, question, sheet_later};

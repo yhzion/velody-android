@@ -1,6 +1,5 @@
 //! S9, what is known of a song (`song_concept.py`). The course of it is in `concept/`, which asks the rest of the stage only
 //! through `Outside` and `Darkroom`: here they are the finder (S18) and the directing (S10).
-#![allow(dead_code, reason = "a performance (S6) asks for the concept and the course; whoever collects it takes this line away")]
 
 mod draw;
 mod house;
@@ -24,7 +23,7 @@ use velody_pil::convert::convert;
 use velody_serve::{Cancel, Stop};
 
 pub(crate) use draw::Course;
-pub(crate) use house::{Look, Sleeve};
+pub(crate) use house::{Concept, Look, Sleeve};
 
 use house::{Asked, Darkroom, Furnished, House, Outside, Picture, Trouble, joined};
 

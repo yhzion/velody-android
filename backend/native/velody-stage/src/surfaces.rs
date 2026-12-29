@@ -1,6 +1,5 @@
 //! S14, surfaces (`surfaces.py`): repeatable patterns for the solid surfaces of the song. The stage lights and colours them.
 //! A tile is painted once and kept; `painter::Studio` paints it, the darkroom makes it repeat without a seam.
-#![allow(dead_code, reason = "nobody dresses a scene yet; whoever collects the slice that does takes this line away")]
 
 use crate::mount;
 use crate::painter::{Fault, Look, Recipe, Studio, aside};

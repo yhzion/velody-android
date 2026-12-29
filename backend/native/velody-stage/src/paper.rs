@@ -2,8 +2,6 @@
 //! server gives those out shut in), and of the rest the words and the tables. What is made to be fetched lies in the shelf
 //! (`DATA/papers`), by what the file was when it was read. The rules are in `velody_logic::paper`.
 
-#![allow(dead_code, reason = "asked by the cards (S12) and the server's upkeep (S2), which are not ported yet")]
-
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs::{self, File};

@@ -551,6 +551,12 @@ file = "backend/stage/postcard.py"
 functions = []
 outside = ["mat", "endless", "compose"]
 
+[songs]
+from = "3ea10a62"
+file = "backend/stage/songs.py"
+functions = ["_known", "_doubted", "_refused", "_likeliest", "_said", "unheard", "written_lines", "_confirmed"]
+outside = ["Resident.__init__", "Resident.wake", "Resident._listen", "Resident.ask", "Ear.__init__", "Ear.hear", "hear", "_listened", "_glided", "_kept", "_keep", "_tell", "_hear", "write_song", "new_track", "record", "sing", "_singer"]
+
 [group_watch]
 from = "a16678f3"
 file = "backend/stage/group_watch.py"

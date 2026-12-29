@@ -1,5 +1,5 @@
 //! S18, true photographs: `finder.py` from `fetch` to `memes`, and the eyes and the pictures they look at.
-#![allow(dead_code, reason = "lookup, cards, songs and solids call these; whoever collects the last of them takes this line away")]
+#![allow(dead_code, reason = "some of it is asked by parts that are not collected here; whoever collects the last takes this away")]
 
 use super::kit::{Kit, Staged, Wrong, blocking, raised};
 use crate::maps::store;

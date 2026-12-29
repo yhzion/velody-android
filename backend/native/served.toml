@@ -157,6 +157,14 @@ functions = ["thing", "called"]
 from = "146caf26"
 functions = ["_open", "_steady", "_subject", "_track", "_mark"]
 
+["backend/stage/performance.py"]
+from = "3bb60fc0"
+functions = ["_troupe", "Performance.__init__", "Performance._run", "Performance._listen", "Performance._taste", "Performance._measured", "Performance.learn", "Performance._changed", "Performance.take", "Performance._reword", "Performance._divide", "Performance._parts", "Performance._colours", "Performance._lay", "Performance._next", "Performance._describe", "Performance._color", "Performance.wish", "Performance._translate", "Performance._write_korean", "Performance.now", "Performance.clock", "Performance._cues", "Performance._tell_all", "Performance._tell_gateway", "Performance._tell", "Performance._send", "Performance.away", "Performance._choreograph", "Performance._learn_dance", "Performance._tell_dance", "Performance._invite", "Performance._sleeve", "Performance._tell_music", "Performance.go_on_stage", "_performance", "late_lyrics", "wish", "start_anew", "_tell", "_forget", "forget_prepared", "prepare", "perform", "_stage", "performs", "clock", "_hush", "sing"]
+
+["backend/stage/wishes.py"]
+from = "3bb60fc0"
+functions = ["_all", "of", "_keep", "add", "forget_looks", "asked", "foreign", "translate", "_rows"]
+
 ["backend/agent_box.py"]
 from = "884ebe6f"
 functions = ["Broker.__init__", "Broker.read", "Broker.has_read", "Broker.propose", "Broker.answered", "Broker.may_search", "Broker.phone", "Broker.look", "Request.log_message", "Request.answer", "Request.do_POST", "Request.think", "settings", "box_of", "no_keyring", "main"]

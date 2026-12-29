@@ -1,6 +1,5 @@
 //! S15, asset directories on the NAS, used only through a verified CIFS mount handle (`asset_mount.py`), and where the
 //! textures are written and looked at (`common.texture_directory`). All of it blocks: run it with `sys::blocking`.
-#![allow(dead_code, reason = "S2 and S4 do not order pictures yet; whoever collects the last of them takes this line away")]
 
 use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, fstat, openat, renameat, unlinkat};
 use std::fs::{self, File};

@@ -1,5 +1,4 @@
 //! S15, maps (`maps.py`): a true map with one place marked in its middle, laid together from the tiles of OpenStreetMap.
-#![allow(dead_code, reason = "no look-up draws a map yet; S17 collects it and takes this line away")]
 
 use crate::painter::{Fault, Studio, Tile, aside, rename, span, turn};
 use serde_json::Value;

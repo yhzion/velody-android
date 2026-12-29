@@ -46,6 +46,11 @@ pub(crate) fn scout(stage: &Rc<RefCell<Stage>>, track: &Object, learning: bool) 
     not_yet("W7", "scout")
 }
 
+/// A dance song has a point choreography, a ballad none; one whose dance he has asked to see is danced.
+pub(crate) fn is_danced(stage: &Rc<RefCell<Stage>>, track: &Object, sheet: Option<&Object>) -> Result<bool, Stop> {
+    not_yet("W7", "is_danced")
+}
+
 /// He wants to see the dance of this song: what there is of it now, "known", "new" or "failed".
 pub(crate) async fn asked_for(stage: &Rc<RefCell<Stage>>, track: Object, cancel: &Cancel) -> Result<String, Stop> {
     not_yet("W7", "asked_for")

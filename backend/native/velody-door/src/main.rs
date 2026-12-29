@@ -97,6 +97,7 @@ mod song_concept;
 mod song_library;
 mod song_space;
 mod song_styles;
+mod songs;
 mod speech;
 mod stage_link;
 mod stage_shots;
@@ -211,6 +212,7 @@ fn answer(case: &Value) -> Answer {
         Some(("py", name)) => py::call(name, &Args::from_line(case)),
         Some(("roles", name)) => asked(roles::call(name, &Args::from_line(case))),
         Some(("song_library", name)) => asked(song_library::call(name, &Args::from_song_line(case))),
+        Some(("songs", name)) => asked(songs::call(name, &Args::from_line(case))),
         Some(("sing_along", name)) => asked(sing_along::call(name, &Args::from_line(case))),
         Some(("stage_shots", name)) => asked(stage_shots::call(name, &Args::from_line(case))),
         Some(("solids", name)) => asked(solids::call(name, &Args::from_line(case))),

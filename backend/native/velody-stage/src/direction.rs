@@ -1,6 +1,5 @@
 //! S10, direction by models: `song_space.py`, `choreo.py`, `taste.py`, `sing_along.py`, `song_stock.py`, `song_styles.py`,
 //! `song_acting.py` and `postcard.py`. What only reckons is in `velody-logic`.
-#![allow(dead_code, reason = "a performance (S6) and the answer (S2) ask here; whoever collects the last of them takes this line away")]
 
 mod acting;
 mod choreo;

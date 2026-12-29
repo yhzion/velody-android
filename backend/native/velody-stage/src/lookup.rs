@@ -1,6 +1,6 @@
 //! S16 and S17, the look-up (`lookup.py`). What only reckons is in `velody-logic`. Here alone the look-up knows the stage: the
 //! rest is taken in by the judge's door as it is.
-#![allow(dead_code, reason = "the slices that ask are not all here; whoever collects the last of them takes this line away")]
+#![allow(dead_code, reason = "some of it is asked by parts that are not collected here; whoever collects the last takes this away")]
 
 pub(crate) mod house;
 pub(crate) mod look;

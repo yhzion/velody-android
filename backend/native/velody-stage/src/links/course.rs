@@ -308,9 +308,10 @@ pub(crate) mod stand {
             scene.call(["forget".into()]);
         }
 
-        pub(crate) fn start_anew(stage: &Rc<RefCell<Stage>>, session: &Rc<RefCell<Session>>) {
+        pub(crate) fn start_anew(stage: &Rc<RefCell<Stage>>, session: &Rc<RefCell<Session>>) -> Result<(), Stop> {
             let Some(scene) = scene() else { return crate::performance::start_anew(stage, session) };
             scene.call(["anew".into()]);
+            Ok(())
         }
 
         pub(crate) fn performs(stage: &Rc<RefCell<Stage>>, session: &Rc<RefCell<Session>>, track_id: &str) -> bool {
@@ -381,30 +382,47 @@ struct Course {
     cut: BTreeMap<String, Rc<Cell<bool>>>,
 }
 
+/// Drive the same sockets from both courses. Without an S2 scene the stand-ins above
+/// delegate to the real performance, answers and cards.
+pub(crate) async fn connect(
+    stage: &Rc<RefCell<Stage>>,
+    tasks: &TaskSet,
+    kind: &str,
+    over: Rc<Cell<bool>>,
+    heard: course_line::Said,
+    ended: impl FnOnce(bool) + 'static,
+) -> (Rc<Input>, Rc<Cell<f64>>, Rc<Cell<bool>>) {
+    let clock = stage.borrow().clock.clone();
+    let Line { link, input, slow, cut, incoming } = course_line::line(clock, over, heard).await;
+    let stage = Rc::clone(stage);
+    let kind = kind.to_owned();
+    tasks.spawn("line", |parent| async move {
+        let result = match kind.as_str() {
+            "control" => super::control_link(&stage, &link, incoming, &parent).await,
+            "watch" => super::watch_link(&stage, &link, incoming, DEVICE, &parent).await,
+            _ => {
+                let session = stage.borrow_mut().session(DEVICE);
+                let call = Call { target: Arc::from(&b"/ws"[..]), peer: IpAddr::from([127, 0, 0, 1]), headers: Default::default() };
+                let page = Page { link, call: Arc::new(call) };
+                super::page_link(&stage, &session, page, incoming, kind == "app", &parent).await
+            }
+        };
+        ended(result.is_ok());
+        Ok(())
+    });
+    (input, slow, cut)
+}
+
 impl Course {
     async fn open(&mut self, name: &str, kind: &str) {
         let (scene, over, channel) = (Rc::clone(&self.scene), Rc::clone(&self.scene.over), name.to_owned());
         let heard = Box::new(move |text: String| scene.trace(&channel, [text.into()]));
-        let Line { link, input, slow, cut, incoming } = course_line::line(self.scene.clock.clone(), over, heard).await;
+        let (scene, channel) = (Rc::clone(&self.scene), name.to_owned());
+        let ended = move |ok: bool| scene.trace(&channel, [if ok { "ended" } else { "failed" }.into()]);
+        let (input, slow, cut) = connect(&self.stage, &self.tasks, kind, over, heard, ended).await;
         self.lines.insert(name.to_owned(), input);
         self.slow.insert(name.to_owned(), slow);
         self.cut.insert(name.to_owned(), cut);
-        let (stage, scene, channel) = (Rc::clone(&self.stage), Rc::clone(&self.scene), name.to_owned());
-        let kind = kind.to_owned();
-        self.tasks.spawn("line", |parent| async move {
-            let over = match kind.as_str() {
-                "control" => super::control_link(&stage, &link, incoming, &parent).await,
-                "watch" => super::watch_link(&stage, &link, incoming, DEVICE, &parent).await,
-                _ => {
-                    let session = stage.borrow_mut().session(DEVICE);
-                    let call = Call { target: Arc::from(&b"/ws"[..]), peer: IpAddr::from([127, 0, 0, 1]), headers: Default::default() };
-                    let page = Page { link: link.clone(), call: Arc::new(call) };
-                    super::page_link(&stage, &session, page, incoming, kind == "app", &parent).await
-                }
-            };
-            scene.trace(&channel, [if over.is_ok() { "ended" } else { "failed" }.into()]);
-            Ok(())
-        });
     }
 
     fn session(&self) -> Rc<RefCell<Session>> {

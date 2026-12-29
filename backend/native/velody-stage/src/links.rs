@@ -80,7 +80,6 @@ impl fmt::Display for Fault {
 }
 
 /// One answer in the course of something else, a song that is being recorded for instance (`Session.answer`).
-#[cfg_attr(not(test), allow(dead_code, reason = "called by S6, which is not written yet"))]
 pub(crate) fn answer(
     stage: &Rc<RefCell<Stage>>,
     session: &Rc<RefCell<Session>>,
@@ -823,7 +822,7 @@ async fn controlled(stage: &Rc<RefCell<Stage>>, ws: &Sender, message: Object, pa
             }
             let song = message.get("song").is_some_and(value::truthy);
             if message.get("anew").is_some_and(value::truthy) {
-                performance::start_anew(stage, &session);
+                performance::start_anew(stage, &session)?;
             }
             if !song {
                 performance::forget_prepared(stage, &session);
