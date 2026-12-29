@@ -536,9 +536,10 @@ impl Room {
     fn health(&self) -> Option<String> {
         let address: SocketAddr = format!("127.0.0.1:{}", self.port).parse().expect("address");
         let mut stream = StdStream::connect_timeout(&address, Duration::from_secs(1)).ok()?;
+        // A service that dies after it took the call gives no answer, as one that is not there.
         stream
             .write_all(health_head(self.port, &nonce(0), true).as_bytes())
-            .expect("write the call");
+            .ok()?;
         stream
             .set_read_timeout(Some(Duration::from_millis(500)))
             .expect("read timeout");
