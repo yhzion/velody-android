@@ -66,7 +66,7 @@ def _marks(sheet: bytes, count: int, token_file: str, deadline: float) -> set[in
         return None
     try:
         reply = _post(payload, token_file, left)
-    except OSError, ValueError, http.client.HTTPException, RecursionError:
+    except (OSError, ValueError, http.client.HTTPException, RecursionError):
         return None
     if not isinstance(reply, dict) or reply.get("model") not in ("clef-2", "clef-2-bf16"):
         return None

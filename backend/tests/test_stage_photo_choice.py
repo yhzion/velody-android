@@ -108,7 +108,7 @@ class SelectiveTest(StageTest):
         self.post.side_effect = ConnectionRefusedError
         self.assertEqual(choice.product_marks(b"board", 2, lambda: {1}), {1})
 
-    def photos(self, sources, *, product=True, marked=None, accept=True):
+    def photos(self, sources, *, product=True, marked=None, accept=True, free=True):
         pictures = [picture(i, (180, 130)) for i in range(len(sources))]
         for shot in pictures:
             shot.info["comment"] = b"private-original-metadata"
@@ -136,7 +136,7 @@ class SelectiveTest(StageTest):
         ):
             if product:
                 return lookup.product_photos("비공개 검색어", "private-query")
-            return lookup.photos("비공개 검색어", "private-query")
+            return lookup.photos("비공개 검색어", "private-query", free=free)
 
     def test_only_redrawn_thumbnails_of_public_candidates_leave_the_finder(self):
         result = self.photos(["one.invalid", "Wikipedia", "three.invalid"], marked=[1])
@@ -170,6 +170,7 @@ class SelectiveTest(StageTest):
         sources = ["one.invalid", "two.invalid"]
         self.assertEqual(self.photos(sources, marked=[1], accept=False), [])
         self.assertEqual([p["source"] for p in self.photos(sources, product=False, marked=[1])], ["two.invalid"])
+        self.assertEqual([p["source"] for p in self.photos(sources, product=False, free=False, marked=[1])], ["two.invalid"])
         self.assertEqual([p["source"] for p in self.photos(["Wikipedia", *sources], marked=[1])], ["Wikipedia"])
         with mock.patch.dict(os.environ, {TOKEN: ""}):
             self.assertEqual([p["source"] for p in self.photos(sources, marked=[1])], ["two.invalid"])

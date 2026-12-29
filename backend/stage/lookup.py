@@ -1305,16 +1305,15 @@ def youtube(query: str) -> list[dict]:
     return out
 
 
-def photos(ko: str, en: str, free: bool = True) -> list[dict]:
+def photos(ko: str, en: str, free: bool = True, *, product: bool = False) -> list[dict]:
     import finder
-    # Only product_photos defers the cut until the best photo is known.
-    return [{**p, "kind": "photo"} for p in finder.photos(en, ko, 3, free, product=not free)]
+    return [{**p, "kind": "photo"} for p in finder.photos(en, ko, 3, free, product=product)]
 
 
 def product_photos(ko: str, en: str) -> list[dict]:
     """The best true photo of something that is sold, as it is but without its background. One: the screen shows one of each product."""
     import painter
-    return [{**photo, "key": painter.cut(photo["key"])} for photo in photos(ko, en, free=False)[:1]]
+    return [{**photo, "key": painter.cut(photo["key"])} for photo in photos(ko, en, free=False, product=True)[:1]]
 
 
 def _credit(by: str, terms: str, source: str) -> dict:
