@@ -11,7 +11,7 @@ pub(crate) fn call(name: &str, args: &Args) -> Asked {
             spoken => answer(scripture::number(&spoken)),
         },
         "Passage.name" => answer(args.read::<Passage>(0, "self", None)?.name()),
-        "passages" => answer(scripture::passages(&args.text(0, "text")?, &bible)),
+        "passages" => answer(scripture::passages(&args.text(0, "text")?, || &bible)),
         "verses" => {
             let passage: Passage = args.read(0, "passage", None)?;
             if passage.first < 1 {

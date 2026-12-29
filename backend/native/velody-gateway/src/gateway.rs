@@ -1,12 +1,11 @@
 //! One gateway: what all its phones share (`voice_gateway.py` `Gateway`, `Deps` and the tables its modules hold).
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use velody_logic::access::Network;
-use velody_logic::scripture::Bible;
 use velody_logic::{actions, handover, phrases, side_talk, speech, support};
 use velody_out::model_choice::Models;
 use velody_out::music::fetch::{self, Songs};
@@ -16,6 +15,7 @@ use velody_out::places::Places;
 use velody_out::roles::Roles;
 use velody_out::web::Lookups;
 use velody_serve::{Cancel, Chance, Clock, Ids};
+use velody_store::scripture::Scripture;
 
 use crate::accounts::Accounts;
 use crate::agent_jobs::Jobs;
@@ -50,8 +50,8 @@ pub struct Core {
     pub places: Places,
     /// The web, with what `stage/lookup.py` keeps of it for a while.
     pub lookups: Lookups,
-    /// `scripture._bible`: read when the first words are looked through for a passage, once.
-    pub bible: OnceCell<Arc<Bible>>,
+    /// The first named passage loads the text for all phones.
+    pub scripture: Scripture,
     /// `_learning`: work that goes on when the phone hangs up.
     pub learning: Tasks,
 }
@@ -81,7 +81,7 @@ impl Core {
             lookups: Lookups::default(),
             songs,
             words,
-            bible: OnceCell::new(),
+            scripture: Scripture::new(config.bible_file.clone()),
             config,
             clock,
             ids,

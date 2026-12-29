@@ -6,6 +6,7 @@
 mod calendar;
 mod catalog;
 mod concept;
+mod connectors;
 mod direction;
 mod eyes;
 mod lookup;
@@ -50,6 +51,7 @@ async fn case(slice: &str, case: &Value) -> io::Result<Done> {
     let _listening = tracing::subscriber::set_default(heard.clone());
     let account = microsoft::account();
     let calendars = calendar::Case::new(account.clone());
+    let connectors = (slice == "connectors").then(|| connectors::Case::new(account.clone()));
     let looks = lookup::State::default();
     let mail = mail::Case::new();
     let mut concepts = (slice == "concept").then(concept::State::new).transpose()?;
@@ -62,6 +64,10 @@ async fn case(slice: &str, case: &Value) -> io::Result<Done> {
         let result = match slice {
             "catalog" => Box::pin(catalog::call(name, args)).await,
             "mail" => Box::pin(mail::call(&mail, name, args)).await,
+            "connectors" => {
+                let state = connectors.as_ref().ok_or_else(|| io::Error::other("missing connector state"))?;
+                Box::pin(connectors::call(state, &heard, name, args)).await
+            }
             "vectors" => match &mut drawings {
                 Some(state) => Box::pin(state.call(name, args)).await,
                 None => return Err(io::Error::other("missing drawing state")),

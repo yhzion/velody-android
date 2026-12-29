@@ -192,8 +192,8 @@ fn verses_in(bible: &Bible, passage: &Passage) -> usize {
     bible.get(&format!("{}:{}", passage.book, passage.chapter)).map_or(0, Vec::len)
 }
 
-/// The passages that `said` names, as far as they exist.
-pub fn passages(said: &str, bible: &Bible) -> Result<Vec<Passage>> {
+/// Ask for the text only when a chapter or a verse in a single-chapter book was named.
+pub fn passages<'a>(said: &str, bible: impl Fn() -> &'a Bible) -> Result<Vec<Passage>> {
     let mut found: Vec<Passage> = Vec::new();
     for m in place()?.finditer(said)? {
         let [name, chapter, first, till, last, single, on] = [1, 2, 3, 4, 5, 6, 7].map(|group| m.group(group));
@@ -209,7 +209,7 @@ pub fn passages(said: &str, bible: &Bible) -> Result<Vec<Passage>> {
             _ => (single.is_some() && on.is_none()).then_some(from),
         };
         let mut passage = Passage { book, chapter, first: from, last: to };
-        let verses = i64::try_from(verses_in(bible, &passage)).unwrap_or(i64::MAX);
+        let verses = i64::try_from(verses_in(bible(), &passage)).unwrap_or(i64::MAX);
         if !(1..=verses).contains(&from) || to.is_some_and(|to| to < from) {
             continue;
         }
@@ -250,12 +250,22 @@ pub fn hymn(said: &str, worship: bool) -> Result<Option<i64>> {
 mod tests {
     use super::{Bible, Passage, passages, verses};
 
+    #[test]
+    fn a_meeting_does_not_cache_an_absent_bible() {
+        let loaded = std::cell::OnceCell::new();
+        let before = passages("재료 비용은 2000원이고 요한복음 이야기는 나중에", || loaded.get_or_init(Bible::new));
+        assert_eq!(before.ok(), Some(Vec::new()));
+        assert!(loaded.get().is_none());
+        let found = passages("요한복음 3장 1절", || loaded.get_or_init(|| [("43:3".to_owned(), vec!["첫 구절".to_owned()])].into()));
+        assert_eq!(found.ok(), Some(vec![Passage { book: 43, chapter: 3, first: 1, last: Some(1) }]));
+    }
+
     /// Python reads its Bible from a file that the judge's home does not have.
     #[test]
     fn passages_are_named_as_far_as_they_exist() {
         let chapter = |n: u32| (1..=n).map(|n| format!("{n}절 말씀")).collect::<Vec<_>>();
         let bible: Bible = [("43:3", 36), ("19:23", 6), ("65:1", 25)].map(|(at, n)| (at.to_owned(), chapter(n))).into();
-        let names = |said| passages(said, &bible).map(|found| found.iter().filter_map(|one| one.name().ok()).collect::<Vec<_>>()).ok();
+        let names = |said| passages(said, || &bible).map(|found| found.iter().filter_map(|one| one.name().ok()).collect::<Vec<_>>()).ok();
         assert_eq!(names("요한복음 삼 장 십육 절"), Some(vec!["요한복음 3장 16절".to_owned()]));
         assert_eq!(names("시편 23편 말씀과 유다서 3절"), Some(vec!["시편 23편".to_owned(), "유다서 1장 3절".to_owned()]));
         assert_eq!(names("요한 복음 3장 16절부터 99절, 요한복음 3장 40절"), Some(vec!["요한복음 3장 16-36절".to_owned()]));

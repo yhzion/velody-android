@@ -77,6 +77,13 @@ def sealed(words):
         for tool in TOOLS:
             if found := shutil.which(tool, path="/usr/bin:/bin"):
                 (room / "tools" / tool).symlink_to(found)
+        if "connectors" in slices_of(words):
+            # The Rust file reader uses these filters on stdin instead of Python's bz2 and lzma modules.
+            for tool in ("bzip2", "xz"):
+                program = Path("/usr/bin") / tool
+                if not program.is_file() or not os.access(program, os.X_OK):
+                    sys.exit(f"world: missing archive reader {tool}")
+                (room / "tools" / tool).symlink_to(program)
         if words[0] in ("--record", "--judge"):  # the cases may lie anywhere; inside, only the tree and the room are to be seen
             shutil.copy(words[2], room / "cases.jsonl")
         if words[0] == "--selftest":

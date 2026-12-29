@@ -25,7 +25,7 @@ use velody_logic::growth;
 use velody_logic::py::date::strftime_system;
 use velody_logic::py::raised::Raised;
 use velody_logic::py::{num, text, value};
-use velody_logic::scripture::{self, Bible};
+use velody_logic::scripture;
 use velody_logic::support::{self as rules, Gate, Line, Notes, Object, Pause, Rules, Told, View};
 use velody_logic::support_store::{DAY_S, Kind, WORTH_CHARS};
 use velody_logic::sys;
@@ -1230,20 +1230,6 @@ impl Support {
         self.show(phone, json!({"kind": "note", "title": "벨로디", "text": spoken}), false).await
     }
 
-    fn bible(&self) -> Arc<Bible> {
-        let read = || {
-            let path = &self.core.config.bible_file;
-            let bible = std::fs::read_to_string(path)
-                .map_err(|why| why.to_string())
-                .and_then(|all| serde_json::from_str(&all).map_err(|why| why.to_string()));
-            Arc::new(bible.unwrap_or_else(|why| {
-                tracing::warn!(target: "velody.scripture", "no Bible at {}: {why}", path.display());
-                Bible::new()
-            }))
-        };
-        Arc::clone(self.core.bible.get_or_init(read))
-    }
-
     /// Whether `name` has not been shown for so long that it may be again.
     fn anew(&self, name: &str) -> bool {
         let name = self.core.phrases.normalize(name);
@@ -1252,13 +1238,13 @@ impl Support {
 
     /// A passage or a hymn that is announced is there before the page is turned.
     async fn announced(&self, phone: &PhoneRef, words: &str) -> Result<(), Stop> {
-        let bible = self.bible();
-        for passage in scripture::passages(words, &bible).map_err(raised)?.into_iter().take(2) {
+        let scripture = &self.core.scripture;
+        for passage in scripture::passages(words, || scripture.bible()).map_err(raised)?.into_iter().take(2) {
             let name = passage.name().map_err(raised)?;
             if self.anew(&name) {
                 // the Python takes them in a thread: the others run once before the card is laid
                 spawn::wait(tokio::task::yield_now()).await?;
-                let lines = scripture::verses(&passage, &bible).into_iter().map(|(n, words)| format!("{n} {words}"));
+                let lines = scripture::verses(&passage, scripture.bible()).into_iter().map(|(n, words)| format!("{n} {words}"));
                 let text = lines.collect::<Vec<_>>().join("\n");
                 let card = json!({"kind": "scripture", "term": name, "title": name, "text": text, "source": scripture::FROM});
                 self.show(phone, card, true).await?;

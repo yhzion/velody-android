@@ -1,0 +1,20 @@
+[
+  {
+    "name": "a secret written in two bytes a letter is let through",
+    "file": "backend/native/velody-logic/src/agent_secrets.rs",
+    "old": "looks.extend(wide.iter().map(|wide| Cow::Owned(utf16(&piece, *wide, false).into_bytes())));",
+    "new": "drop(wide.iter().map(|wide| utf16(&piece, *wide, false)).collect::<Vec<_>>());"
+  },
+  {
+    "name": "a secret on the seam of two pieces is let through",
+    "file": "backend/native/velody-logic/src/agent_secrets.rs",
+    "old": "piece.drain(..piece.len().saturating_sub(TAIL));",
+    "new": "piece.clear();"
+  },
+  {
+    "name": "the connector is looked at again however short ago it was",
+    "file": "backend/native/velody-out/src/connectors.rs",
+    "old": "sys::wall_secs() - before.at > rules::AGAIN_S",
+    "new": "sys::wall_secs() - before.at > 0.0"
+  }
+]

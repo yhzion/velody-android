@@ -29,7 +29,7 @@ impl Scripture {
                 .map_err(|why| why.to_string())
                 .and_then(|written| serde_json::from_str(&written).map_err(|why| why.to_string()));
             read.unwrap_or_else(|why| {
-                sys::report(format_args!("no Bible at {}: {why}", self.path.display()));
+                tracing::warn!(target: "velody.scripture", "no Bible at {}: {why}", self.path.display());
                 Bible::new()
             })
         })
