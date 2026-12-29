@@ -1160,7 +1160,113 @@ fn taping(folder: &Path) -> CommandSpec {
 #[cfg(test)]
 mod process_tests {
     use super::*;
+    use std::time::Duration;
     use tokio::task::LocalSet;
+
+    const MEASURE: &str = r#"import json, os, pathlib, sys
+root = pathlib.Path(__file__).parent
+name = pathlib.Path(__file__).stem
+for row in sys.stdin:
+    request = json.loads(row)
+    with (root / name).open('a') as log:
+        print(json.dumps([os.getpid(), request, os.getenv('CUDA_VISIBLE_DEVICES'), os.getenv('TORCH_HOME')]), file=log)
+    key = request['id']
+    if request['audio'] == 'lost' and request.get('part') is None:
+        print(json.dumps({'id':key, 'error':'no more measurements'}), flush=True)
+    elif name == 'align':
+        print(json.dumps({'id':key+1, 'error':'another song'}), flush=True)
+        print(json.dumps({'id':key, 'beats':{'tempo':80}}), flush=True)
+        print(json.dumps({'id':key, 'lines':[{'text':'example','t':0.25}], 'match':0.8,'took':0.1}), flush=True)
+    else:
+        steps = {k:[0.6] for k in ['valence','arousal','dance','voice','female','acoustic','electronic']}
+        print(json.dumps({'id':key, 'styles':{}, 'genre':{'kpop':1}, 'steps':steps, 'words':[]}), flush=True)
+"#;
+
+    fn listener_trace(file: PathBuf) -> Vec<Value> {
+        fs::read_to_string(file)
+            .expect("listener trace")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("listener request"))
+            .collect()
+    }
+
+    async fn measured(stage: &Rc<RefCell<Stage>>, audio: &str) -> Object {
+        let track =
+            Object::from_iter([("path".into(), json!(audio)), ("duration_ms".into(), json!(35000)), ("title".into(), json!("Test"))]);
+        let mut heard = Object::new();
+        let words = [json!({"text":"example", "t_ms":250})];
+        heard_of(stage, &track, &words, &one("confirmed", true.into()), false, &mut heard, None).await.expect("a result or fallback");
+        let cancel = Cancel::new();
+        let mut taste =
+            crate::direction::taste_of(stage, Box::new(move || track.clone()), Box::pin(async { Object::new() }), None, &cancel);
+        let first = taste.recv().await.expect("preview").expect("valid preview");
+        assert_eq!(first.get("from"), Some(&json!("part")));
+        if audio != "lost" {
+            let full = taste.recv().await.expect("whole song").expect("valid measurement");
+            assert_eq!(full.get("from"), Some(&json!("whole")));
+        }
+        assert!(taste.recv().await.is_none());
+        heard
+    }
+
+    #[tokio::test]
+    async fn a_play_reuses_the_listeners_until_the_stage_ends() -> Result<(), Box<dyn std::error::Error>> {
+        let room = tempfile::tempdir()?;
+        let root = room.path();
+        let mut config = crate::Config::at(root)?;
+        config.scripts = root.to_owned();
+        for (folder, script) in [("ear", "align.py"), ("palate", "palate.py")] {
+            let bin = config.share.join(folder).join("venv/bin");
+            fs::create_dir_all(&bin)?;
+            std::os::unix::fs::symlink("/usr/bin/python3", bin.join("python"))?;
+            sys::replace_file(&root.join(script), 0o600, MEASURE.as_bytes())?;
+        }
+        let weights = config.share.join("ear/weights");
+        let stage = Rc::new(RefCell::new(Stage::new(Arc::new(config), Clock::system())));
+        let exercise = async {
+            let heard = measured(&stage, "sample").await;
+            assert_eq!(heard.get("beats"), Some(&json!({"tempo":80})));
+            assert_eq!(heard.get("lines"), Some(&json!([{"text":"example","t":0.25}])));
+            let fallback = measured(&stage, "lost").await;
+            assert_eq!(fallback.get("beats").and_then(|value| value.get("tempo")), Some(&json!(0)));
+            assert_eq!(fallback.get("lines").and_then(|value| value.pointer("/0/text")), Some(&json!("example")));
+        };
+        let local = LocalSet::new();
+        tokio::time::timeout(Duration::from_secs(8), local.run_until(exercise)).await?;
+        let ear = listener_trace(root.join("align"));
+        let palate = listener_trace(root.join("palate"));
+        let [first, second] = ear.as_slice() else { return Err("expected two recordings".into()) };
+        assert_eq!(first.get(0), second.get(0));
+        assert_eq!(
+            first.get(1),
+            Some(
+                &json!({"id":0,"audio":"sample","lines":[{"text":"example","t":0.25}],"partial":false,"transcribe":true,"agreed":true,"settle":false})
+            )
+        );
+        assert_eq!(first.get(2), Some(&json!("0")));
+        assert_eq!(first.get(3), Some(&json!(weights)));
+        assert_eq!(palate.len(), 4);
+        let taste = palate.first().ok_or("no preview")?;
+        for (n, row) in palate.iter().enumerate() {
+            let audio = if n < 2 { "sample" } else { "lost" };
+            let part = (n % 2 == 0).then(|| json!([6.0, 15]));
+            assert_eq!(row.get(0), taste.get(0));
+            assert_eq!(row.get(1), Some(&json!({"id":n,"audio":audio,"part":part})));
+        }
+        drop(stage);
+        drop(local);
+        for record in [first, taste] {
+            let pid = record.get(0).and_then(Value::as_u64).ok_or("listener pid")?;
+            let proc = PathBuf::from(format!("/proc/{pid}"));
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while proc.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await?;
+        }
+        Ok(())
+    }
 
     /// Answers every question in two parts; `die` ends it and `hang` is never answered.
     const LISTENER: &str = r#"while IFS= read -r line; do

@@ -90,3 +90,75 @@ impl Staged for Stage {
         Studio { places, jobs: Rc::clone(&self.painting), process: self.painter.clone() }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::Duration;
+    use tokio::task::LocalSet;
+    use velody_logic::sys;
+    use velody_serve::Clock;
+
+    const DEPTH: &str = r#"import json, os, pathlib, sys
+for row in sys.stdin:
+    source, target = map(pathlib.Path, json.loads(row))
+    assert os.environ['HF_HUB_OFFLINE'] == '1' and os.environ['CUDA_VISIBLE_DEVICES'] == ''
+    assert target == source.with_suffix('.depth.webp')
+    with (source.parent / 'requests').open('a') as log:
+        print(os.getpid(), source.name, file=log)
+    if source.read_bytes() == b'refuse':
+        print('bad image', flush=True)
+    else:
+        target.write_bytes(b'measured')
+        print(flush=True)
+"#;
+
+    #[tokio::test]
+    async fn a_failed_depth_map_can_be_asked_for_again() -> Result<(), Box<dyn std::error::Error>> {
+        let room = tempfile::tempdir()?;
+        let root = room.path();
+        let mut config = crate::Config::at(root)?;
+        config.scripts = root.into();
+        config.materials = root.into();
+        let bin = config.comfy.join(".venv/bin");
+        fs::create_dir_all(&bin)?;
+        std::os::unix::fs::symlink("/usr/bin/python3", bin.join("python"))?;
+        sys::replace_file(&root.join("depth.py"), 0o600, DEPTH.as_bytes())?;
+        let source = root.join("pic-forest.webp");
+        let depth = root.join("pic-forest.depth.webp");
+        let stage = Stage::new(Arc::new(config), Clock::system());
+        let studio = stage.studio();
+        assert!(studio.job(&depth).is_none());
+        let local = LocalSet::new();
+        let survey = async {
+            sys::replace_file(&source, 0o600, b"refuse")?;
+            let mut first = studio.job(&depth).ok_or("no survey")?;
+            assert!(first.same_channel(&studio.job(&depth).ok_or("survey went away")?));
+            assert!(matches!(&*first.wait_for(Option::is_some).await?, Some(Err(_))));
+            assert!(!depth.exists());
+            sys::replace_file(&source, 0o600, b"picture")?;
+            let mut retry = studio.job(&depth).ok_or("no retry")?;
+            assert!(!first.same_channel(&retry));
+            assert!(matches!(&*retry.wait_for(Option::is_some).await?, Some(Ok(()))));
+            assert_eq!(fs::read(&depth)?, b"measured");
+            assert!(retry.same_channel(&studio.job(&depth).ok_or("lost map")?));
+            Ok::<(), Box<dyn std::error::Error>>(())
+        };
+        tokio::time::timeout(Duration::from_secs(6), local.run_until(survey)).await??;
+        let log = fs::read_to_string(root.join("requests"))?;
+        let pid: u32 = log.split_whitespace().next().ok_or("no depth pid")?.parse()?;
+        assert_eq!(log, format!("{pid} pic-forest.webp\n").repeat(2));
+        drop(studio);
+        drop(stage);
+        drop(local);
+        let proc = PathBuf::from(format!("/proc/{pid}"));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while proc.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        Ok(())
+    }
+}
