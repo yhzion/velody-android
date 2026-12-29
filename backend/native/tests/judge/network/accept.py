@@ -1434,7 +1434,7 @@ def _py_http(mods: dict, args: dict) -> dict:
             try:
                 aa.do_telegram(act, tmp_f, tmp_f)
                 return {"got": "ok"}
-            except RuntimeError as rt:
+            except (RuntimeError, aa.Unsure) as rt:  # Unsure: it may have gone; what the line said is compared here
                 if tok in str(rt):
                     return {"raises": "SecretLeak", "text": str(rt)}
                 if seen_err:

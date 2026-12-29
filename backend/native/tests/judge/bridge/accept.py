@@ -1713,7 +1713,7 @@ def row_r16() -> None:
             (["backend/native/velody-bridge/src/main.rs"], ["velody-bridge"]),
             (["backend/native/velody-bridge/tests/media.rs"], ["velody-bridge"]),
             (["backend/native/velody-bridge/Cargo.toml"], ["velody-bridge"]),
-            (["tools/native/run.sh"], ["velody-bridge", *(["velody-queue"] if "velody-queue" in starts else [])]),
+            (["tools/native/run.sh"], [name for name in roll.ORDER if starts.get(name, "").startswith("tools/native/run.sh")]),
             (["backend/native/velody-logic/src/lib.rs"], True),
             (["backend/native/velody-native/src/lib.rs"], None),
             (["backend/native/Cargo.toml"], True),
@@ -1737,7 +1737,7 @@ def native_wiring(tree, text):
     if any(native.glob("*/build.rs")) or any(native.glob("*/src/source_id.rs")):
         bad.append("native source ID must come from the loader, not build.rs or source_id.rs")
     build = "\n".join(line for line in text(tree / "tools/native/build.sh").splitlines() if not line.lstrip().startswith("#"))
-    for part in ("velody_native.py", "--locked", "--target-dir target", "target/release/velody-bridge", ".native/"):
+    for part in ("velody_native.py", "--locked", "--target-dir target", "target/release/velody-bridge", "/.native"):
         if part not in build:
             bad.append(f"build.sh missing {part}")
     at = Path(tempfile.mkdtemp(prefix="native-wrapper-", dir=os.environ["TMPDIR"]))
@@ -1761,6 +1761,15 @@ def native_wiring(tree, text):
     (at / "cue-data").mkdir()
     env = {"PATH": str(tools), "HOME": str(at / "home"), "CUE_DATA": str(at / "cue-data"), "TMPDIR": str(at), "PYTHONDONTWRITEBYTECODE": "1"}
     argv = ["/bin/bash", str(run), "velody-bridge", "127.0.0.1", "41000"]
+    if (tree / "tools/native/source-id.sh").is_file():  # run.sh asks this tool for the ID; build.sh has built it
+        (tools / "bash").symlink_to("/bin/bash")
+        shutil.copy2(tree / "tools/native/source-id.sh", at / "tools/native/source-id.sh")
+        shutil.copytree(tree / "tools/native/source-id", at / "tools/native/source-id", ignore=shutil.ignore_patterns("target"))
+        tool = subprocess.check_output(["/bin/bash", str(at / "tools/native/source-id.sh"), "--tool-id"], env=env, text=True).strip()[:16]
+        built = tree / "backend/.native" / tool
+        if not built.is_dir():
+            return [*bad, f"{built} is not built; run tools/native/build.sh"]
+        shutil.copytree(built, at / "backend/.native" / tool)
 
     def source_id():
         """As the loader says; what it hashes is held by backend/tests/test_native.py and test_contract_rules.py."""
