@@ -354,7 +354,7 @@ def play_messages(rows, src, pre, target, own, receives, line, d, files=False):
         why = f"no usable binary descriptor in the {side} schema"
         rows.append(frame_row(path, data, size, "valid") if size else ("FAIL", path, [why]))
     for path, v in played(rows, src, pre, line, d, "json"):
-        name = classify(path.rsplit("/", 1)[1])[1] if files else v.get("type") if isinstance(v, dict) else None
+        name = (classify(path.rsplit("/", 1)[1]) or (None, None))[1] if files else v.get("type") if isinstance(v, dict) else None
         if not isinstance(name, str): rows.append(("FAIL", path, ["/type"])); continue
         if receives:
             if name not in defs_of(own): rows.append(("FAIL", path, ["/type"])); continue
