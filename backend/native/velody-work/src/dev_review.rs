@@ -1,4 +1,4 @@
-//! `backend/dev_review.py`: before the boss is asked whether to apply a change of the app, reviewers who did not write it
+//! Before the boss is asked whether to apply a change of the app, reviewers who did not write it
 //! look for faults in it. `velody-work dev-review WORDS TREE HEAD OUT`, started by the dev loop in a tab of its own, in a
 //! worktree that holds exactly the commit to be reviewed; it reads OUT. What a reviewer is given and what counts as a
 //! finding is `velody_logic::dev_review`; here it is started, waited for and read.
@@ -81,7 +81,7 @@ fn patience() -> Duration {
 
 pub(crate) async fn main(args: &[OsString]) -> ExitCode {
     let [words, tree, head, out, ..] = args else {
-        sys::report(format_args!("dev_review.py WORDS TREE HEAD OUT"));
+        sys::report(format_args!("velody-work dev-review WORDS TREE HEAD OUT"));
         return ExitCode::FAILURE;
     };
     let Some(head) = head.to_str() else {
@@ -161,6 +161,19 @@ async fn review(words: &Path, tree: &Path, head: &str, out: &Path, patience: Dur
         files.push(file);
     }
 
+    let reviews = collect(specs, &files).await?;
+    drop(folder);
+
+    let reviews: Value = serde_json::to_value(reviews).map_err(|wrong| wrong.to_string())?;
+    let told = num::json_dumps(&json!({"head": head, "reviews": reviews}), false, false, false);
+    let mut part = out.file_name().ok_or("OUT names no file")?.to_owned();
+    part.push(".part");
+    let part = out.with_file_name(part);
+    write(&part, &told)?;
+    sys::rename_file(&part, out).map_err(failed(&part))
+}
+
+async fn collect(specs: Vec<(usize, GroupSpec)>, files: &[PathBuf]) -> Result<Vec<Option<Vec<Fault>>>, String> {
     let began = Instant::now();
     let mut running: FuturesUnordered<_> = specs.into_iter().map(|(n, spec)| async move { (n, run_group(&spec).await) }).collect();
     let mut late = Vec::new();
@@ -197,14 +210,27 @@ async fn review(words: &Path, tree: &Path, head: &str, out: &Path, patience: Dur
         }
         say(format_args!("검토자 {n}: 시간 안에 끝나지 않음")).map_err(|wrong| wrong.to_string())?;
     }
-    let reviews: Vec<Option<Vec<Fault>>> = files.iter().map(|file| found(file)).collect();
-    drop(folder);
+    Ok(files.iter().map(|file| found(file)).collect())
+}
 
-    let reviews: Value = serde_json::to_value(reviews).map_err(|wrong| wrong.to_string())?;
-    let told = num::json_dumps(&json!({"head": head, "reviews": reviews}), false, false, false);
-    let mut part = out.file_name().ok_or("OUT names no file")?.to_owned();
-    part.push(".part");
-    let part = out.with_file_name(part);
-    write(&part, &told)?;
-    sys::rename_file(&part, out).map_err(failed(&part))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_stalled_reviewer_loses_even_a_complete_looking_answer() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|why| why.to_string())?;
+        let tree = dir.path();
+        let files = [tree.join("late"), tree.join("done")];
+        let mut specs = Vec::new();
+        for (n, command) in [(1, "echo '[]' >late; echo ready >started; exec /bin/sleep 30"), (2, "echo '[]' >done")] {
+            let mut spec = reviewer("local/test", tree, "none", tree, Duration::from_secs(2));
+            spec.collect.command.argv = ["/bin/sh", "-c", command].map(OsString::from).into();
+            specs.push((n, spec));
+        }
+        let reviews = tokio::time::timeout(Duration::from_secs(10), collect(specs, &files)).await.map_err(|why| why.to_string())??;
+        assert!(tree.join("started").exists() && !tree.join("late").exists());
+        assert_eq!(serde_json::to_value(reviews).map_err(|why| why.to_string())?, json!([null, []]));
+        Ok(())
+    }
 }

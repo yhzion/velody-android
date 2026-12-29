@@ -66,13 +66,33 @@ def reached(name: str, among: dict[str, tuple[str, set[str]]]) -> dict[str, str]
     return seen
 
 
+def retirement(file: str, anchor: str) -> str:
+    """The last version before deletion must still be the one compared to Rust, even if the old function names did not change."""
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=True).stdout.strip()
+
+    if git("ls-tree", "HEAD", "--", file):
+        return "retired file is still in HEAD"
+    removed = git("log", "-1", "--format=%H", "--no-renames", "--diff-filter=D", "HEAD", "--", file)
+    if not removed:
+        return "no deletion in history"
+    if git("rev-parse", "--verify", f"{anchor}:{file}") != git("rev-parse", "--verify", f"{removed}^:{file}"):
+        return f"the file changed before removal after {anchor}"
+    return ""
+
+
 def main() -> int:
     now, bad = (sys.argv[1:] or ["origin/main"])[0], 0
     base = subprocess.run(["git", "merge-base", now, "HEAD"], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=True).stdout.strip()
     ported, served = (tomllib.loads((ROOT / "backend/native" / name).read_text()) for name in ("ported.toml", "served.toml"))
     held = [(entry.get("file", f"backend/{module}.py"), entry) for module, entry in ported.items()] + list(served.items())
     for file, entry in held:
-        steps = [[parts(source(revision, file)) for revision in step] for step in ((entry["from"], "HEAD"), (base, now))]
+        here = entry.get("retired", "HEAD")
+        if "retired" in entry and (reason := retirement(file, here)):
+            print(f"{file}: {reason}")
+            bad += 1
+        steps = [[parts(source(revision, file)) for revision in step] for step in ((entry["from"], here), (base, now))]
         for name in entry["functions"] + entry.get("outside", []):
             if not reached(name, steps[0][0]):
                 print(f"{file}: {name} is not in {entry['from']}")

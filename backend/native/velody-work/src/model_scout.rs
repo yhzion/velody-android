@@ -1,4 +1,4 @@
-//! `backend/model_scout.py`: looks on Hugging Face for a model that can do what he wishes for, and brings one here.
+//! Looks on Hugging Face for a model that can do what he wishes for, and brings one here.
 //!
 //! ```text
 //! velody-work model-scout find "korean text to speech with emotion" [--task text-to-speech] [--most 8]
@@ -55,17 +55,17 @@ impl From<Raised> for Wrong {
 
 // ----------------------------------------------------------------- the command line
 
-const PROG: &str = "model_scout.py";
-const TOP_USAGE: &str = "usage: model_scout.py [-h] {find,bring} ...";
-const FIND_USAGE: &str = "usage: model_scout.py find [-h] [--task TASK] [--most MOST] wish";
-const BRING_USAGE: &str = "usage: model_scout.py bring [-h] [--at AT] id";
-const TOP_HELP: &str = r#"usage: model_scout.py [-h] {find,bring} ...
+const PROG: &str = "velody-work model-scout";
+const TOP_USAGE: &str = "usage: velody-work model-scout [-h] {find,bring} ...";
+const FIND_USAGE: &str = "usage: velody-work model-scout find [-h] [--task TASK] [--most MOST] wish";
+const BRING_USAGE: &str = "usage: velody-work model-scout bring [-h] [--at AT] id";
+const TOP_HELP: &str = r#"usage: velody-work model-scout [-h] {find,bring} ...
 
 Looks on Hugging Face for a model that can do what he wishes for, and brings one here. It is the first thing to be done with a wish that needs an ability Velody does not have
 (``dev_loop.build_brief``): what a good open model does in a second needs no code of our own.
 
-    python3 backend/model_scout.py find "korean text to speech with emotion" [--task text-to-speech] [--most 8]
-    python3 backend/model_scout.py bring OWNER/NAME [--at REVISION]
+    tools/native/run.sh velody-work model-scout find "korean text to speech with emotion" [--task text-to-speech] [--most 8]
+    tools/native/run.sh velody-work model-scout bring OWNER/NAME [--at REVISION]
 
 ``find`` names what fits this machine, the best first, and says what speaks against each. ``bring`` downloads one revision and prints its folder and hash to be written into the
 code. Files that run code when they are opened (pickles, python of a stranger) are never brought.
@@ -75,7 +75,7 @@ positional arguments:
 
 options:
   -h, --help    show this help message and exit"#;
-const FIND_HELP: &str = r"usage: model_scout.py find [-h] [--task TASK] [--most MOST] wish
+const FIND_HELP: &str = r"usage: velody-work model-scout find [-h] [--task TASK] [--most MOST] wish
 
 positional arguments:
   wish
@@ -84,7 +84,7 @@ options:
   -h, --help   show this help message and exit
   --task TASK
   --most MOST";
-const BRING_HELP: &str = r"usage: model_scout.py bring [-h] [--at AT] id
+const BRING_HELP: &str = r"usage: velody-work model-scout bring [-h] [--at AT] id
 
 positional arguments:
   id
@@ -286,8 +286,13 @@ fn judged(model: &Value, left: (f64, f64)) -> Result<Judged, Wrong> {
 
 /// What may help with `wish` (a few English words), the best first. The hub searches in names only, so every word is also
 /// tried alone, and what is popular for the task goes along.
-async fn find(wish: &str, task: &str, most: i128) -> Result<Value, Wrong> {
-    let left = room().await?;
+async fn find(
+    wish: &str,
+    task: &str,
+    most: i128,
+    left: (f64, f64),
+    mut lookup: impl AsyncFnMut(&str, &[(&str, &str)]) -> Result<Value, Wrong>,
+) -> Result<Value, Wrong> {
     let words = Re::new(r"[\w.-]+", Flags::EMPTY).map_err(Raised::from)?;
     let lower = text::lower(wish);
     let words: Vec<&str> = words
@@ -311,7 +316,7 @@ async fn find(wish: &str, task: &str, most: i128) -> Result<Value, Wrong> {
                 asked.push(("pipeline_tag", task));
             }
             asked.extend([("sort", order), ("direction", "-1"), ("limit", "12")]);
-            let listed = get("/api/models", &asked).await?;
+            let listed = lookup("/api/models", &asked).await?;
             let Value::Array(listed) = listed else { return Err(Wrong::Other("TypeError".to_owned())) };
             for model in listed {
                 let id = model.as_object().ok_or_else(|| Wrong::Other("TypeError".to_owned()))?.get("id");
@@ -327,7 +332,7 @@ async fn find(wish: &str, task: &str, most: i128) -> Result<Value, Wrong> {
     }
     let mut found = Vec::new();
     for id in seen.iter().take(40) {
-        let one = match get(&format!("/api/models/{}", value::str(id)), &[("blobs", "true")]).await {
+        let one = match lookup(&format!("/api/models/{}", value::str(id)), &[("blobs", "true")]).await {
             Ok(model) => judged(&model, left),
             Err(wrong) => Err(wrong),
         };
@@ -344,11 +349,14 @@ async fn find(wish: &str, task: &str, most: i128) -> Result<Value, Wrong> {
     serde_json::to_value(found).map_err(|wrong| Wrong::Other(wrong.to_string()))
 }
 
-/// Downloads the safe files of one revision. A `Value` says why it must not be brought.
-async fn bring(id: &str, at: &str) -> Result<Value, Wrong> {
-    let path = if at.is_empty() { format!("/api/models/{id}") } else { format!("/api/models/{id}/revision/{at}") };
-    let model = get(&path, &[("blobs", "true")]).await?;
-    let about = judged(&model, room().await?)?;
+struct Download<'a> {
+    about: Judged,
+    wanted: Vec<&'a str>,
+    size: f64,
+}
+
+fn download<'a>(id: &str, model: &'a Value, left: (f64, f64)) -> Result<Download<'a>, Wrong> {
+    let about = judged(model, left)?;
     let refused: Vec<&str> = about
         .against
         .iter()
@@ -386,13 +394,20 @@ async fn bring(id: &str, at: &str) -> Result<Value, Wrong> {
     if size > HEAVIEST {
         return Err(Wrong::Value(format!("{id}: {} GB are too much to be brought without asking him", num::fixed(size / 1e9, 0))));
     }
+    Ok(Download { about, wanted, size })
+}
+
+async fn bring(id: &str, at: &str) -> Result<Value, Wrong> {
+    let path = if at.is_empty() { format!("/api/models/{id}") } else { format!("/api/models/{id}/revision/{at}") };
+    let model = get(&path, &[("blobs", "true")]).await?;
+    let Download { about, wanted, size } = download(id, &model, room().await?)?;
     let began = Instant::now();
     let revision = match model.get("sha") {
         None => return Err(Wrong::Key("'sha'".to_owned())),
         Some(sha) => sha.as_str().ok_or_else(|| Wrong::Other("TypeError: a revision that is no text".to_owned()))?,
     };
     let mut argv = vec!["uvx", "--from", "huggingface_hub", "hf", "download", id, "--revision", revision];
-    argv.extend(&wanted);
+    argv.extend(wanted);
     let run = TextRun { argv: &argv, cwd: None, env: &[], input: None, timeout_s: 7200, label: "uvx" };
     let done = run_text(run).await.map_err(|wrong| match wrong {
         NotRun::Timeout(words) => Wrong::Other(words),
@@ -423,7 +438,10 @@ pub(crate) async fn main(args: &[OsString]) -> ExitCode {
         }
     };
     let told = match asked {
-        Asked::Find { wish, task, most } => find(&wish, &task, most).await,
+        Asked::Find { wish, task, most } => match room().await {
+            Ok(left) => find(&wish, &task, most, left, get).await,
+            Err(wrong) => Err(wrong),
+        },
         Asked::Bring { id, at } => bring(&id, &at).await,
     };
     match told {
@@ -448,3 +466,6 @@ fn said(what: &str) -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

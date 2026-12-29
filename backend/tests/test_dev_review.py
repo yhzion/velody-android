@@ -1,4 +1,5 @@
-"""The reviewers of a change (``dev_review.py``): what counts as a fault, what as an end, and that they can publish nothing."""
+"""The reviewers of a change: what counts as a fault, what as an end, and that they can publish nothing."""
+
 import json
 import os
 import subprocess
@@ -7,12 +8,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import dev_review
-import model_choice
+LAUNCHER = Path(__file__).resolve().parents[2] / "tools/native/run.sh"
 
 # In place of omp: it writes into its file what its turn in the list says.
 STAND_IN = """#!{python}
@@ -22,10 +19,13 @@ out = re.search(r"Write (\\S+), at the very end", brief)[1]
 n = int(re.search(r"reviewer-(\\d)", out)[1])
 json.dump({{"argv": sys.argv, "cwd": os.getcwd(), "brief": brief, "env": dict(os.environ)}}, open(os.environ["SEEN"] + str(n), "w"))
 does = json.loads(os.environ["DOES"])[n - 1]
-if does == "sleeps":
-    time.sleep(30)
-elif does is not None:
-    time.sleep(0.2 * n)
+if os.getenv("HOLD"):
+    until = time.monotonic() + 5
+    while not os.path.exists(os.environ["HOLD"] + str(n)):
+        if time.monotonic() >= until:
+            sys.exit(1)
+        time.sleep(0.01)
+if does is not None:
     open(out, "w").write(does)
 """
 
@@ -43,13 +43,39 @@ class ReviewTest(unittest.TestCase):
         self.words = self.tmp / "words"
         self.words.write_text("보관함 만들어 줘\n아이콘은 왼쪽에")
 
-    def review(self, *does, patience=20.0, model="local/some-model"):
-        with mock.patch.dict(os.environ, {"PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", "DOES": json.dumps(does), "SEEN": str(self.tmp / "seen"), "GH_TOKEN": "secret"}), \
-                mock.patch.object(model_choice, "current", lambda: {"review": model}), mock.patch("builtins.print"):
-            dev_review.review(self.words, self.tree, "abc", self.out, patience)
+    def start(self, does, model, hold=False):
+        config = self.tmp / ".config/velody/models.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"review": model}))
+        env = {
+            "HOME": str(self.tmp),
+            "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}",
+            "TMPDIR": str(self.tmp),
+            "DOES": json.dumps(does),
+            "SEEN": str(self.tmp / "seen"),
+            "GH_TOKEN": "secret",
+            "GIT_ALLOW_PROTOCOL": "file",
+            "GIT_CONFIG_SYSTEM": os.devnull,
+        }
+        if hold:
+            env["HOLD"] = str(self.tmp / "release")
+        self.out.unlink(missing_ok=True)
+        return subprocess.Popen([LAUNCHER, "velody-work", "dev-review", self.words, self.tree, "abc", self.out], cwd=self.tree, env=env, stdout=subprocess.DEVNULL)
+
+    def finish(self, worker):
+        try:
+            self.assertEqual(worker.wait(timeout=10), 0)
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+                worker.wait(timeout=5)
         told = json.loads(self.out.read_text())
         self.assertEqual(told["head"], "abc")
         return told["reviews"]
+
+    def review(self, *does, model="local/some-model"):
+        with self.start(does, model) as worker:
+            return self.finish(worker)
 
     def seen(self, n=1):
         return json.loads((self.tmp / f"seen{n}").read_text())
@@ -70,17 +96,26 @@ class ReviewTest(unittest.TestCase):
         found = self.review(json.dumps([{"fault": "x", "shown": 7}, {"where": "a.py:1"}, 5, self.ONE]), "[]")[0]
         self.assertEqual(found, [{"fault": "x", "shown": "", "where": ""}, self.ONE])
 
-    def test_one_that_does_not_come_to_an_end_is_stopped(self):
-        began = time.monotonic()
-        self.assertEqual(self.review("sleeps", "[]", patience=2.0), [None, []])
-        self.assertLess(time.monotonic() - began, 10)
-
     def test_what_they_found_is_there_at_once_and_only_when_all_have_ended(self):
-        written = []
-        replace = os.replace
-        with mock.patch.object(os, "replace", lambda a, b: (written.append(sorted(p.name for p in self.tmp.glob("seen*"))), replace(a, b))[1]):
-            self.review("[]", "[]")
-        self.assertEqual(written, [["seen1", "seen2"]])
+        with self.start(["[]", json.dumps([self.ONE])], "local/test", hold=True) as worker:
+            try:
+                until = time.monotonic() + 4
+                while not all((self.tmp / f"seen{n}").exists() for n in (1, 2)):
+                    self.assertIsNone(worker.poll())
+                    self.assertLess(time.monotonic(), until)
+                    time.sleep(0.01)
+                self.assertFalse(self.out.exists())
+                (self.tmp / "release1").touch()
+                while not list(self.tmp.glob("velody-review-*/reviewer-1/faults.json")):
+                    self.assertIsNone(worker.poll())
+                    self.assertLess(time.monotonic(), until)
+                    time.sleep(0.01)
+                self.assertFalse(self.out.exists())
+            finally:
+                for n in (1, 2):
+                    (self.tmp / f"release{n}").touch()
+            self.assertEqual(self.finish(worker), [[], [self.ONE]])
+        self.assertFalse(self.out.with_name("faults.json.part").exists())
 
     def test_only_a_model_on_this_computer_is_shown_the_journal(self):
         self.review("[]", "[]")

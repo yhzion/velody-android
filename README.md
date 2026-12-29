@@ -247,7 +247,7 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 | `backend/connectors.py` | The list of connections shown under Connections in the app's Settings (add new ones here) and their status |
 | `backend/company_calendar.py` | Reads out the work calendar one day at a time using only event titles, locations, and times. If no account is connected, reads the calendar published by Outlook (ICS) |
 | `backend/rex_observer.py`, `context_monitor.py`, `dev_loop.py` | Work session monitoring and the voice-driven development loop |
-| `backend/dev_review.py` | Two on-premises model reviewers look for defects in changes before the Boss is asked for approval. They don't sign off on changes, and their findings stay on this computer |
+| `tools/native/run.sh velody-work dev-review` | Two reviewers look for defects in changes before the Boss is asked for approval. They don't sign off on changes, and their findings stay on this computer |
 | `backend/coordinator.py` | The coordinator decides whether to add a request to a task in progress or start a new task, and gathers tasks awaiting a decision |
 | `backend/pr_refresh.py` | Merges main into open PRs without calling a model if only version numbers and the changelog conflict. Leaves code conflicts untouched |
 | `backend/stage/director.py`, `streams.py`, `prompts.py`, `cues.py` | The stream that generates the display, prompts, cue parsing, and the server |

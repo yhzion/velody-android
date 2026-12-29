@@ -23,9 +23,6 @@ use crate::passed::Undelivered;
 use crate::shared::{REVIEW_FILES, UNDECIDED};
 
 const TARGET: &str = "velody.dev";
-/// The reviewers, still Python (W4 ports them): started with these arguments by the interpreter of the gateway.
-const PYTHON: &str = "/usr/bin/python3";
-const REVIEWERS: &str = "dev_review.py";
 /// So long GitHub is asked what has come of a merge before he is asked what to do.
 const UNSURE_S: f64 = 300.0;
 /// So often an implementer is sent back to a pull request by itself, until he says something new about it.
@@ -565,8 +562,8 @@ impl DevLoop {
 
     async fn start_reviewers(&self, task: &DevTask, tree: &Path, head: &str) -> Result<(i64, String, String), Stop> {
         let [words, faults] = REVIEW_FILES.map(|name| tree.join(name).to_string_lossy().into_owned());
-        let reviewers = self.core.config.backend.join(REVIEWERS);
-        let reviewers = reviewers.canonicalize().unwrap_or(reviewers).to_string_lossy().into_owned();
+        let launcher = self.core.config.backend.with_file_name("tools").join("native/run.sh");
+        let launcher = launcher.canonicalize().unwrap_or(launcher).to_string_lossy().into_owned();
         let tree = tree.to_string_lossy();
         let label = self.review_label(task);
         let argv = [
@@ -579,8 +576,9 @@ impl DevLoop {
             "--cwd",
             &tree,
             "--",
-            PYTHON,
-            &reviewers,
+            &launcher,
+            "velody-work",
+            "dev-review",
             &words,
             &tree,
             head,

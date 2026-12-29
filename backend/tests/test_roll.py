@@ -1279,6 +1279,21 @@ chmod +x "$at/velody-bridge"
             self.assertEqual(self.native_go()["services"], self.BOTH)
         self.assertEqual(self.done, self.BOTH)
 
+    def test_the_worker_without_a_unit_must_survive_the_wait(self):
+        self.native(before='mkdir -p backend/.native/aaaaaaaaaaaaaaaa\nworker=backend/.native/aaaaaaaaaaaaaaaa/velody-work\nprintf worker > "$worker"\nchmod +x "$worker"\n')
+        self.commit({"backend/native/Cargo.toml": '[workspace]\nmembers = ["velody-bridge", "velody-work"]\n[workspace.metadata.velody]\nworkers = ["velody-work"]\n'})
+        wait = roll.wait_for_quiet
+
+        def lose_worker(*args):
+            worker = self.installed / "velody-work"
+            self.assertTrue(os.access(worker, os.X_OK))
+            worker.unlink()
+            return wait(*args)
+
+        with mock.patch.object(roll, "wait_for_quiet", lose_worker), self.assertRaisesRegex(RuntimeError, "a build file is missing"):
+            self.native_go()
+        self.assertEqual((self.head(), self.done), (self.one, []))
+
     def test_source_id_tool_must_survive_the_wait_before_the_checkout_moves(self):
         tool = "backend/.native/cccccccccccccccc/velody-source-id"
         self.native(before=f'mkdir -p "$(dirname {tool})"\nprintf "#!/bin/sh\\n" > {tool}\nchmod 755 {tool}\n')

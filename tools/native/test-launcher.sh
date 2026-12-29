@@ -37,6 +37,7 @@ cat > "target/release/$name" <<'PROGRAM'
 printf '%s\0' "$PWD" "$0" "$@" > "$RAN"
 exit 37
 PROGRAM
+if [[ $name == velody-bridge ]]; then cp "target/release/$name" target/release/velody-work; fi
 if [[ ${CHANGE:-} == "$name" ]]; then printf '// changed\n' >> "${CHANGE_FILE:?}"; fi
 SH
 cat > bin/python3 <<'SH'
@@ -76,9 +77,15 @@ queue=$("$cli" "$backend/queue")
 [[ $id != "$queue" && $("$tools/source-id.sh") == "$id" && $("$tools/source-id.sh" --queue) == "$queue" ]]
 at="$store/${id:0:16}"
 bridge="$at/velody-bridge"
+worker="$at/velody-work"
 job="$store/${queue:0:16}/velody-queue"
 : > "$LOG"
 launch "$bridge" velody-bridge 'a b' '' '*' --queue $'one\ntwo'
+launch "$worker" velody-work dev-review 'the words' 'a tree' abc 'the findings'
+launch "$worker" velody-work model-scout find 'some task' --most 2
+mv "$worker" saved
+refuse "$tools/run.sh" velody-work dev-review
+mv saved "$worker"
 launch "$job" velody-queue --port 123
 refuse "$tools/run.sh"
 for bad in '' .hidden ../velody-bridge a/b --build 'a b'; do
@@ -120,9 +127,13 @@ refuse "$tools/run.sh" velody-bridge
 mv saved "$tools/source-id/src/main.rs"
 [[ ! -s $LOG ]]
 
-before=$(stat -c %i "$bridge" "$job" "$helper")
+before=$(stat -c %i "$bridge" "$job" "$helper" "$worker")
 "$tools/build.sh"
-[[ $(stat -c %i "$bridge" "$job" "$helper") == "$before" ]]
+[[ $(stat -c %i "$bridge" "$job" "$helper" "$worker") == "$before" ]]
+mv "$worker" saved
+refuse "$tools/build.sh"
+[[ ! -e $worker ]]
+mv saved "$worker"
 mv "$at" saved
 ln -s "$tmp/saved" "$at"
 refuse "$tools/build.sh"

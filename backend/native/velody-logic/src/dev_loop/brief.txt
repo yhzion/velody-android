@@ -18,8 +18,9 @@ If assigning a part, give its owner only the files, prohibitions and necessary e
 0. Decide first where it belongs. What can be done on the server (`backend/`, the page in `backend/stage/web`) is done there: it reaches the phone
    by itself. The app is changed only when the phone itself must do something new.
    When the wish needs an ability Velody does not have (to recognise, to make, to understand something), look for an open model before you write
-   one line for it: `python3 backend/model_scout.py find "<what it must do, in English>" --task <pipeline tag>`. Take recent ones, try the best two
-   or three on real examples, and write the numbers into the PR. `python3 backend/model_scout.py bring OWNER/NAME` downloads one; pin its revision.
+   one line for it. If the worker is not built for this worktree, run `PATH="$HOME/.cargo/bin:$PATH" tools/native/build.sh` first.
+   Run `tools/native/run.sh velody-work model-scout find "<what it must do, in English>" --task <pipeline tag>`. Take recent ones, try the best two
+   or three on real examples, and write the numbers into the PR. `tools/native/run.sh velody-work model-scout bring OWNER/NAME` downloads one; pin its revision.
    A model runs in a service of its own as `tools/senses/server.py` does, and everything goes on without it. Songs, voices and pictures of real
    people are never imitated. If nothing fits, say in the PR what you looked at.
 1. Implement what the boss asked for test-first: write the failing test, then the code.

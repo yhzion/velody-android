@@ -197,7 +197,12 @@ impl World {
         assert_ne!(root, self.live);
         put(&root.join("fixture"), commit);
         if self.native {
-            put(&root.join("backend/native/Cargo.toml"), "[workspace]\nmembers = ['velody-bridge']");
+            let manifest = if self.native_ids && commit == NEW {
+                "[workspace]\nmembers = ['velody-bridge', 'velody-work']\n[workspace.metadata.velody]\nworkers = ['velody-work']"
+            } else {
+                "[workspace]\nmembers = ['velody-bridge']"
+            };
+            put(&root.join("backend/native/Cargo.toml"), manifest);
             if self.native_ids {
                 put(&root.join("tools/native/source-id.sh"), "native");
             } else {
@@ -220,6 +225,9 @@ impl World {
             put(&dir.join(MODULE), &id);
         }
         sys::replace_file(&dir.join(BRIDGE), 0o755, b"data").unwrap();
+        if self.native_ids && commit == NEW {
+            sys::replace_file(&dir.join("velody-work"), 0o755, b"worker").unwrap();
+        }
         if self.schemas.contains_key(&commit) {
             let dir = home.join(source(&commit, true).chars().take(16).collect::<String>());
             sys::replace_file(&dir.join(QUEUE), 0o755, b"queue fixture").unwrap();
@@ -436,6 +444,8 @@ fn native_roll_publishes_the_id_tool_and_rejects_invalid_builds_before_moving() 
             assert!(told.ok, "{told:?}");
             assert!(helper.is_file());
             assert!(w.at(NEW).join(BRIDGE).is_file());
+            assert_eq!(fs::read(w.at(NEW).join("velody-work")).unwrap(), b"worker");
+            assert!(!w.at(OLD).join("velody-work").exists());
             assert!(w.live.join("backend/.native/eeeeeeeeeeeeeeee/velody-queue").is_file());
             assert!(w.execute(&BACK).ok);
             assert_eq!(w.builds, [OLD, NEW]);
@@ -449,6 +459,23 @@ fn native_roll_publishes_the_id_tool_and_rejects_invalid_builds_before_moving() 
             assert!(told.problem.contains(reason), "{fault} {told:?}");
         }
     }
+}
+
+#[test]
+fn losing_a_worker_with_no_unit_stops_the_move() {
+    let mut w = World::new(ACTIONS);
+    w.native = true;
+    w.native_ids = true;
+    let mut removed = false;
+    let told = w.inject(&FORWARD, |w, args, _| {
+        if !removed && w.now.as_secs() >= 10 && matches!(args, ["git", "branch", ..]) {
+            fs::remove_file(w.at(NEW).join("velody-work")).unwrap();
+            removed = true;
+        }
+        None
+    });
+    assert!(removed && told.problem.contains("a build file is missing"), "{told:?}");
+    assert!(w.moves.is_empty());
 }
 
 #[test]

@@ -357,6 +357,7 @@ outside = ["_git", "_release", "_check", "_resolve", "refresh"]
 [dev_review]
 from = "6f30b2c"
 file = "backend/dev_review.py"
+retired = "a5ba435ad81b82af8fd00ffd7a611d0bab776dbc"
 functions = ["faults_in"]
 outside = ["shut_in", "_stop", "review"]
 
@@ -369,6 +370,7 @@ outside = ["Publications.turn", "Publications._save", "Delivery.__init__", "Deli
 [model_scout]
 from = "6f30b2c"
 file = "backend/model_scout.py"
+retired = "a5ba435ad81b82af8fd00ffd7a611d0bab776dbc"
 functions = ["judged"]
 outside = ["_get", "room", "find", "bring", "main"]
 

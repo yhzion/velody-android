@@ -2,6 +2,9 @@
 resolver = "3"
 members = ["velody-logic", "velody-native", "velody-bridge", "velody-door", "velody-pil", "velody-out", "velody-stage", "velody-serve", "velody-world-door", "velody-store", "velody-gateway", "velody-work", "velody-ears", "velody-align", "velody-eyes"]
 
+[workspace.metadata.velody]
+workers = ["velody-work"]
+
 [workspace.package]
 version = "0.1.0"
 edition = "2024"

@@ -393,11 +393,18 @@ class NativeBuild:
             self.members = path_crates(root, QUEUE_RUST)
             self.files = {QUEUE: True}
         else:
-            self.members = rust_members((root / RUST / "Cargo.toml").read_text())
+            manifest = (root / RUST / "Cargo.toml").read_text()
+            self.members = rust_members(manifest)
             # Use this commit's loader even after its worktree is gone, not the one somebody may be editing.
             loader = (root / LOADER).read_text()
             self.probe = f"__file__ = {str(LIVE / LOADER)!r}; exec(compile({loader!r}, __file__, 'exec'))"
             self.files = {MODULE: False}
+            release = tomllib.loads(manifest)["workspace"].get("metadata", {}).get("velody")
+            if release is not None:
+                for worker in release["workers"]:
+                    if not re.fullmatch(r"velody-[A-Za-z0-9_-]+", worker) or RUST + worker not in self.members:
+                        raise RuntimeError("invalid native worker")
+                    self.files[worker] = True
             for unit in units(root).values():
                 start, _, member = runs(unit.read_text()).partition(" ")
                 if start == LAUNCH and member and member != QUEUE:

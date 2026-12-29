@@ -1,0 +1,60 @@
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+class RetiredTest(unittest.TestCase):
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.root, env=self.env, capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+
+    def save(self):
+        self.git("add", "backend")
+        self.git("-c", "user.name=A", "-c", "user.email=a@b", "commit", "-qm", "fixture")
+        return self.git("rev-parse", "HEAD")
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.env = {"HOME": str(self.root), "PATH": os.environ["PATH"], "GIT_CONFIG_SYSTEM": os.devnull}
+        self.script = self.root / "tools/native/drift.py"
+        self.script.parent.mkdir(parents=True)
+        shutil.copyfile(Path(__file__).resolve().parents[2] / "tools/native/drift.py", self.script)
+        self.git("init", "-q", "-b", "main")
+        self.native = self.root / "backend/native"
+        self.native.mkdir(parents=True)
+        (self.native / "served.toml").touch()
+        self.worker = self.root / "backend/job.py"
+        self.worker.write_text("LIMIT = 4\ndef run(): return LIMIT\n")
+        base = self.save()
+        self.git("switch", "-qc", "port")
+        (self.native / "ported.toml").write_text(f'[job]\nfrom = "{base}"\nretired = "{base}"\nfunctions = []\noutside = ["run"]\n')
+
+    def check(self, code, message):
+        result = subprocess.run([sys.executable, self.script, "main"], cwd=self.root, env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, code, result.stderr + result.stdout)
+        self.assertIn(message, result.stdout)
+
+    def test_a_verified_deletion_does_not_hide_a_main_change(self):
+        self.worker.unlink()
+        self.save()
+        self.check(0, "0 changes")
+        self.git("switch", "-q", "main")
+        self.worker.write_text("LIMIT = 3\ndef run(): return LIMIT\n")
+        self.save()
+        self.git("switch", "-q", "port")
+        self.check(1, "backend/job.py: run, main: LIMIT")
+
+    def test_retirement_does_not_waive_edits_before_deletion_or_a_restored_worker(self):
+        self.worker.write_text("LIMIT = 5\ndef run(): return LIMIT\n")
+        self.save()
+        self.worker.unlink()
+        self.save()
+        self.check(1, "changed before removal")
+        self.worker.touch()
+        self.save()
+        self.check(1, "retired file is still in HEAD")

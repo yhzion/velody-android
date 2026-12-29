@@ -70,7 +70,7 @@ pub(super) fn path_crates(root: &Path, name: &str) -> Result<Files> {
     Ok(seen)
 }
 
-pub(super) fn rust_members(text: &str) -> Result<Files> {
+pub(super) fn rust_members(text: &str) -> Result<(Files, Vec<String>)> {
     #[derive(serde::Deserialize)]
     struct Manifest {
         workspace: Workspace,
@@ -78,15 +78,27 @@ pub(super) fn rust_members(text: &str) -> Result<Files> {
     #[derive(serde::Deserialize)]
     struct Workspace {
         members: Vec<String>,
+        #[serde(default)]
+        metadata: Metadata,
+    }
+    #[derive(Default, serde::Deserialize)]
+    struct Metadata {
+        #[serde(default)]
+        velody: Release,
+    }
+    #[derive(Default, serde::Deserialize)]
+    struct Release {
+        workers: Vec<String>,
     }
     let mut members = Files::new();
-    for name in toml::from_str::<Manifest>(text)?.workspace.members {
+    let workspace = toml::from_str::<Manifest>(text)?.workspace;
+    for name in workspace.members {
         let dir = normalized(Path::new(RUST), &name)?;
         if !dir.iter().any(|part| part == "target") {
             members.insert(dir);
         }
     }
-    Ok(members)
+    Ok((members, workspace.metadata.velody.workers))
 }
 
 pub(super) fn names(files: &Files) -> String {
@@ -236,7 +248,7 @@ impl Controller<'_> {
         if members.is_none() {
             let manifest = self.git_query(&["show", &format!("{new}:{RUST}/Cargo.toml")])?;
             if !manifest.is_empty() {
-                *members = Some(rust_members(&manifest)?);
+                *members = Some(rust_members(&manifest)?.0);
             }
         }
         let mut files = self.in_the_way(new)?.differs;

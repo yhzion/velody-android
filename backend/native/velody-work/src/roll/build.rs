@@ -173,7 +173,17 @@ impl Build {
             None
         };
         let mut native = Artifact::new(ctl, root, Source::Workspace, native_ids)?;
-        let mut members = rust_members(&fs::read_to_string(root.join(RUST).join("Cargo.toml"))?)?;
+        let manifest = fs::read_to_string(root.join(RUST).join("Cargo.toml"))?;
+        let (mut members, workers) = rust_members(&manifest)?;
+        for worker in workers {
+            if !worker.starts_with("velody-")
+                || !worker.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                || !members.contains(&Path::new(RUST).join(&worker))
+            {
+                return refuse("invalid native worker");
+            }
+            native.files.insert(worker.into(), true);
+        }
         if !native_ids || root.join(LOADER).try_exists()? {
             native.loader = Some(fs::read(root.join(LOADER))?);
             native.files.insert(MODULE.into(), false);
