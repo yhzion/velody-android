@@ -1307,7 +1307,8 @@ def youtube(query: str) -> list[dict]:
 
 def photos(ko: str, en: str, free: bool = True) -> list[dict]:
     import finder
-    return [{**p, "kind": "photo"} for p in finder.photos(en, ko, 3, free)]
+    # Only product_photos defers the cut until the best photo is known.
+    return [{**p, "kind": "photo"} for p in finder.photos(en, ko, 3, free, product=not free)]
 
 
 def product_photos(ko: str, en: str) -> list[dict]:
