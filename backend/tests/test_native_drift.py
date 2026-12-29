@@ -106,3 +106,17 @@ class RetiredTest(unittest.TestCase):
         self.worker.write_text("LIMIT = 4\ndef live(): return 2\n")
         self.save()
         self.check(1, "live, here: live")
+
+    def test_a_removal_is_still_found_after_the_branch_was_merged(self):
+        """Seen from main, the merge itself drops the file or function, and its first parent never knew the port."""
+        self.retire_run(self.base)
+        added = self.root / "backend/late.py"
+        added.write_text("def late(): return 1\n")
+        late = self.save()
+        added.unlink()
+        with (self.native / "ported.toml").open("a") as ported:
+            ported.write(f'\n[late]\nfrom = "{late}"\nretired = "{late}"\nfunctions = []\noutside = ["late"]\n')
+        self.save()
+        self.git("switch", "-q", "main")
+        self.git("-c", "user.name=A", "-c", "user.email=a@b", "merge", "-q", "--no-ff", "-m", "merge", "port")
+        self.check(0, "0 changes")

@@ -75,7 +75,7 @@ def retirement(file: str, anchor: str) -> str:
 
     if git("ls-tree", "HEAD", "--", file):
         return "retired file is still in HEAD"
-    removed = git("log", "-1", "--format=%H", "--no-renames", "--diff-filter=D", "HEAD", "--", file)
+    removed = git("log", "-1", "--full-history", "--format=%H", "--no-renames", "--diff-filter=D", "HEAD", "--", file)
     if not removed:
         return "no deletion in history"
     if git("rev-parse", "--verify", f"{anchor}:{file}") != git("rev-parse", "--verify", f"{removed}^:{file}"):
@@ -97,13 +97,13 @@ def removed_functions(file: str, anchors: dict[str, str], names: list[str], curr
         pending.remove(name)
     if not pending:
         return errors
-    for change in git("log", "--first-parent", "--format=%H", "--no-renames", "HEAD", "--", file).splitlines():
+    for change in git("log", "--full-history", "--no-merges", "--topo-order", "--format=%H", "--no-renames", "HEAD", "--", file).splitlines():
         parents = git("rev-list", "-1", "--parents", change).split()[1:]
         if not parents:
-            break
+            continue
         parent = parents[0]
-        previous = parts(source(parent, file))
-        for name in sorted(pending.intersection(previous)):
+        previous, after = parts(source(parent, file)), parts(source(change, file))
+        for name in sorted(pending.intersection(previous) - after.keys()):
             if parent != anchors[name]:
                 errors.append(f"{name}: removal parent differs from {anchors[name]}")
             elif reached(name, previous) != reached(name, original):
