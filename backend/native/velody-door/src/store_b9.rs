@@ -258,9 +258,9 @@ fn entry(folder: &Path, entry: &Entry) -> io::Result<()> {
             Some(true) | None => Ok(()),
         };
     }
-    if let Some(mode) = entry.mode
-        && entry.link.is_none()
-    {
+    if entry.link.is_none() {
+        // said or not: what the umask of a machine leaves (0o002 on the CI runner) would change the answers
+        let mode = entry.mode.unwrap_or(if entry.folder { 0o755 } else { 0o644 });
         fs::set_permissions(&aside, fs::Permissions::from_mode(mode))?;
     }
     sys::rename_file(&aside, &at)
