@@ -98,6 +98,30 @@ echo tried
 EXPLAINED = "새 설정을 읽게 하려고 프로그램을 다시 켜요."
 
 
+class Contention:
+    """Release the first operation only after another has tried and failed to enter."""
+
+    def __init__(self, lock):
+        self.lock = lock
+        self.waiting = threading.Event()
+
+    def __enter__(self):
+        if not self.lock.acquire(blocking=False):
+            self.waiting.set()
+            if not self.lock.acquire(timeout=10):
+                raise AssertionError("the first operation did not finish")
+
+    def __exit__(self, *exc):
+        self.lock.release()
+
+    def release_after_contention(self, go):
+        try:
+            if not self.waiting.wait(3):
+                raise AssertionError("the competing operation did not wait")
+        finally:
+            go.set()
+
+
 class BoxCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -365,16 +389,16 @@ class BrokerTest(BoxCase):
             (shared / "files/Documents").mkdir(parents=True)
             (shared / "files/Documents/계약.txt").write_text("x")
             began.set()
-            go.wait(5)
+            self.assertTrue(go.wait(10))
             return "~/Documents/계약.txt -> /in/files/Documents/계약.txt"
 
         broker = self.broker(work=str(self.work))
-        with mock.patch.object(agent_reach, "bring", bring), ThreadPoolExecutor(2) as together:
+        contention = Contention(broker.asking)
+        with mock.patch.object(broker, "asking", contention), mock.patch.object(agent_reach, "bring", bring), ThreadPoolExecutor(2) as together:
             brought = together.submit(broker.look, "bring", {"paths": ["x"]})
-            began.wait(5)
+            self.assertTrue(began.wait(5))
             proposed = together.submit(broker.look, "propose", {"kind": "telegram", "given": {"text": "보내요"}})
-            time.sleep(0.2)
-            go.set()
+            contention.release_after_contention(go)
             brought.result(5)
             number = proposed.result(5)
         self.assertEqual(json.loads((self.folder / "acts" / number / "act.json").read_text())["read"], ["~/Documents/계약.txt"])
@@ -437,24 +461,22 @@ class BrokerTest(BoxCase):
             began.set()
             (shared / "files/Documents").mkdir(parents=True)
             (shared / "files/Documents/a.txt").write_text("x")
-            go.wait(5)
+            self.assertTrue(go.wait(10))
             return "~/Documents/a.txt -> /in/files/Documents/a.txt"
 
         broker = self.broker(work=str(self.work))
-        with mock.patch.object(agent_reach, "bring", bring), mock.patch.object(agent_reach, "_get", lambda *_, **__: self.fail("searched")), ThreadPoolExecutor(2) as together:
+        contention = Contention(broker.asking)
+        with (mock.patch.object(broker, "asking", contention), mock.patch.object(agent_reach, "bring", bring), mock.patch.object(broker, "answered", return_value={"ok": False}) as asked,
+              mock.patch.object(agent_reach, "_get", lambda *_, **__: self.fail("searched")), ThreadPoolExecutor(2) as together):
             brought = together.submit(broker.look, "bring", {"paths": ["x"]})
-            began.wait(5)
+            self.assertTrue(began.wait(5))
             searched = together.submit(broker.look, "search_web", {"query": "표준"})
-            time.sleep(0.2)
-            go.set()
+            contention.release_after_contention(go)
             brought.result(5)
-            for _ in range(100):
-                if acts := list(self.folder.glob("acts/*/act.json")):
-                    break
-                time.sleep(0.05)
-            (acts[0].parent / "done.json").write_text('{"ok": false, "text": ""}')
             with self.assertRaises(Refused):
                 searched.result(5)
+            asked.assert_called_once()
+            self.assertTrue(list(self.folder.glob("acts/*/act.json")))
 
     @contextlib.contextmanager
     def pressing(self, *answers):
@@ -824,15 +846,15 @@ class PhoneTest(BoxCase):
 
         def view(*_):
             began.set()
-            go.wait(5)
+            self.assertTrue(go.wait(10))
             return "the screen"
 
-        with mock.patch.object(remote_phone, "view", view), mock.patch.object(agent_reach, "_get", lambda *_, **__: self.fail("searched")), ThreadPoolExecutor(2) as together:
+        contention = Contention(self.broker.asking)
+        with mock.patch.object(self.broker, "asking", contention), mock.patch.object(remote_phone, "view", view), mock.patch.object(agent_reach, "_get", lambda *_, **__: self.fail("searched")), ThreadPoolExecutor(2) as together:
             looked = together.submit(self.phone)
-            began.wait(5)
+            self.assertTrue(began.wait(5))
             searched = together.submit(self.broker.look, "search_web", {"query": "표준"})
-            time.sleep(0.2)
-            go.set()
+            contention.release_after_contention(go)
             looked.result(5)
             with self.assertRaises(Refused):
                 searched.result(5)
@@ -974,6 +996,8 @@ class ReachTest(BoxCase):
 
         hwpx = packed(("mimetype", "application/hwp+zip"), ("META-INF/manifest.xml", "<odf:manifest/>"), ("Contents/section0.xml", "<hp:p><hp:run><hp:t>공문</hp:t></hp:run></hp:p>"))
         kept = {
+            "blank.docm": paragraphs("Password", "Leave this field empty.", "Document reference: ISO27001"),
+            "mixed.docx": office(("word/document.xml", "<w:tbl><w:tr><w:tc>Note</w:tc></w:tr></w:tbl><w:p>Password</w:p><w:p>Leave empty.</w:p><w:p>ISO27001</w:p>")),
             "screens.pptx": slides("로그인 화면", "아이디", "비밀번호", "로그인"), "training.pptx": slides("목차", "암호", "방화벽"), "chapter.docx": paragraphs("제3장", "암호", "암호는 정보를 숨기는 기술이다."),
             "needs.docx": table(("항목", "설명"), ("아이디", "사용자 계정"), ("비밀번호", "8자 이상, 영문과 숫자")), "form.docx": table(("성명", ""), ("비밀번호", ""), ("연락처", "")), "api.docx": table(("Field", "Type"), ("password", "string")),
             "radar.xlsx": sheet(("Mode", "PRI", "PW", "RF"), ("Search", "1000", "12.5", "9.3")), "fields.xlsx": sheet(("컬럼", "타입", "설명"), ("password", "varchar", "비밀번호"), ("user_id", "varchar", "아이디")),
@@ -981,6 +1005,10 @@ class ReachTest(BoxCase):
             "paper.eml": mail("a.docx", paragraphs("주간 보고")), "table.eml": mail("a.xlsx", sheet(("이름", "금액"), ("홍길동", "120000"))), "talk.eml": mail("a.pptx", slides("계획")), "letter.eml": mail("a.hwpx", hwpx),
         }
         holds = {
+            "embedded.docm": office(("word/document.xml", "notes"), (".env", "project")),
+            "embedded.xlsx": office(("xl/sharedStrings.xml", "notes"), ("xl/credentials.txt", "project")),
+            "nested.eml": mail("a.docx", office(("word/document.xml", "notes"), ("word/.private/x", "project"))),
+            "label.docx": paragraphs("로그인 비밀번호", "abcd1234"),
             "attached.eml": mail("a.xlsx", sheet(("사이트", "비밀번호"), ("naver", "abcd1234"))), "login.xlsx": sheet(("사이트", "로그인 비밀번호"), ("naver", "abcd1234")),
             "brackets.xlsx": sheet(("사이트", "ID", "비밀번호(PW)"), ("naver", "hong", "abcd1234")), "shifted.pdf": b"\x00\x01junk%PDF-1.4\nlocked", "locked.pdf": b"%PDF-1.4\nlocked",
             "shifted-locked.pdf": b"\n%PDF-1.4\n<</Encrypt 5 0 R>>\n",
@@ -988,6 +1016,19 @@ class ReachTest(BoxCase):
         with mock.patch.object(agent_secrets, "_pdf_text", pdftotext):
             self.assertEqual([name for name, data in kept.items() if agent_secrets.has_secret(io.BytesIO(data), name)], [])
             self.assertEqual([name for name, data in holds.items() if not agent_secrets.has_secret(io.BytesIO(data), name)], [])
+
+    def test_mail_screening_spends_one_budget_and_checks_across_encoding_lines(self):
+        header = b"Content-Transfer-Encoding: base64\r\n\r\n"
+        clean = base64.b64encode(b"meeting notes " * 240)
+        body = header + b"\r\n".join(clean[n:n + 73] for n in range(0, len(clean), 73))
+        self.assertFalse(agent_secrets.has_secret(io.BytesIO(body), "letter.eml"))
+        with mock.patch.object(agent_secrets, "UNPACKED", len(body) - 1):
+            self.assertTrue(agent_secrets.has_secret(io.BytesIO(body), "letter.eml"))
+        with mock.patch.object(agent_secrets, "UNPACKED", len(body) + 512):
+            self.assertTrue(agent_secrets.has_secret(io.BytesIO(body), "letter.eml"))
+        encoded = base64.b64encode(b"meeting notes " * 64 + b"\npassword: hunter1234")
+        self.assertTrue(agent_secrets.has_secret(io.BytesIO(header + b"\n".join(encoded[n:n + 73] for n in range(0, len(encoded), 73))), "letter.eml"))
+        self.assertTrue(agent_secrets.has_secret(io.BytesIO(header + b"YWFh" * 16385), "long.eml"))
 
     def test_a_damaged_file_stays_out_and_does_not_keep_the_others_out(self):
         packing = io.BytesIO()
@@ -1418,10 +1459,13 @@ class ActsTest(BoxCase):
             self.made.write_text(text)
             acts.append((self.place("~/Documents/keep.txt"), self.frozen))
         copy = shutil.copyfile
+        began, go = threading.Event(), threading.Event()
+        contention = Contention(agent_acts._CHANGING)
 
         def slow(*args, **kwargs):
             copy(*args, **kwargs)
-            time.sleep(0.3)
+            began.set()
+            self.assertTrue(go.wait(10))
 
         def done(one):
             try:
@@ -1430,8 +1474,12 @@ class ActsTest(BoxCase):
             except agent_acts.Changed:
                 return "changed"
 
-        with mock.patch.object(shutil, "copyfile", slow), ThreadPoolExecutor(2) as together:
-            self.assertEqual(sorted(together.map(done, acts)), ["changed", "done"])
+        with mock.patch.object(agent_acts, "_CHANGING", contention), mock.patch.object(shutil, "copyfile", slow), ThreadPoolExecutor(2) as together:
+            first = together.submit(done, acts[0])
+            self.assertTrue(began.wait(5))
+            second = together.submit(done, acts[1])
+            contention.release_after_contention(go)
+            self.assertEqual((first.result(5), second.result(5)), ("done", "changed"))
         self.assertEqual(self.kept(), ["keep"])
 
     def test_words_are_not_sent_to_a_shell_and_not_to_what_became_one(self):

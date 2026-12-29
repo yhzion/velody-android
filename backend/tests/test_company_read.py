@@ -195,6 +195,11 @@ class RunTest(Played):
             self.fails(cr.ask, cr.OF_SERVER + cr.MAILS, [{"limit": 25, "offset": 0}])
         self.assertEqual(len(self.noted("calls")), 1, "it is not asked while there is a tool that is not denied")
 
+    def test_a_second_refusal_does_not_prove_the_first_call_never_ran(self):
+        for last in (cr._More({"extra"}), cr.Unread(cr.GONE, undone=True)):
+            with mock.patch.object(cr, "_once", side_effect=[cr._More({"extra"}), last]):
+                self.assertFalse(self.fails(cr._run, cr.OF_SERVER + cr.MAILS, [{}]).undone)
+
     def test_what_the_tool_has_given_counts_and_never_what_the_model_tells(self):
         self.play(calendar=[today(EVENT, 14)], mode="retells")
         self.fails(cr.events, FROM, TO)
@@ -605,6 +610,13 @@ class ChangeTest(Played):
                 agent_acts.do(act, folder, self.folder / "before")
         with self.assertRaises(agent_acts.Changed):  # and while that rests, nothing is started at all
             agent_acts.do(act, folder, self.folder / "before")
+
+    def test_a_mail_with_an_uncertain_start_is_not_sent_again(self):
+        act, folder = self.frozen("mail", to=["a@b.kr"], subject="내일", body="못 가요")
+        with mock.patch.object(cr, "_once", side_effect=[cr._More({"extra"}), cr.Unread(cr.GONE, undone=True)]) as send:
+            with quiet(), self.assertRaises(agent_acts.Unsure):
+                agent_acts.do(act, folder, self.folder / "before")
+            self.assertEqual(send.call_count, 1)
 
     def test_mails_that_were_moved_are_told_when_the_other_account_cannot_be_asked(self):
         mails.note([{"id": "18c1", "from": "a", "subject": "s", "at": ""}, {"id": "company:AA1%3D", "from": "b", "subject": "t", "at": ""}])

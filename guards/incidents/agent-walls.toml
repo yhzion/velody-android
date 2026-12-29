@@ -41,7 +41,7 @@ kind = "leak"
 guards = ["test:test_agent_box.ReachTest.test_a_password_is_found_in_the_files_people_keep_them_in"]
 [incident.replant]
 file = "backend/agent_secrets.py"
-old = '''            if _near_like(looks[-1], (head.end() for head in HEAD_RE.finditer(looks[-1]))):
+old = '''            if _near_like(looks[-1], (head.end() for head in HEAD_RE.finditer(looks[-1])), office=True):
                 return True'''
 new = '''            pass'''
 
@@ -447,7 +447,7 @@ kind = "meaning"
 guards = ["test:test_agent_box.ReachTest.test_papers_he_keeps_come_into_the_box"]
 [incident.replant]
 file = "backend/agent_secrets.py"
-old = '''if _near_like(looks[-1], (head.end() for head in HEAD_RE.finditer(looks[-1]))):'''
+old = '''if _near_like(looks[-1], (head.end() for head in HEAD_RE.finditer(looks[-1])), office=True):'''
 new = '''if HEAD_RE.search(looks[-1]):'''
 
 [[incident]]
@@ -550,3 +550,47 @@ old = '''            if self.unlisted:
                 raise'''
 new = '''            if False:
                 raise'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "비밀번호나 키가 든 파일을 더 넓게 알아보고 맡긴 일에 넘기지 않습니다. 문서 속 비밀번호 표, 암호가 걸린 파일, 메일 첨부, 열어 볼 수 없는 압축 파일이 여기에 듭니다."
+cause = "an Office document could bring in a hidden file along with its normal parts"
+kind = "leak"
+guards = ["test:test_agent_box.ReachTest.test_papers_he_keeps_come_into_the_box"]
+[incident.replant]
+file = "backend/agent_secrets.py"
+old = 'if office and path == "_rels/.rels":'
+new = 'if office:'
+
+[[incident]]
+fixed = "1.2.61"
+says = "비밀번호나 키가 든 파일을 더 넓게 알아보고 맡긴 일에 넘기지 않습니다. 문서 속 비밀번호 표, 암호가 걸린 파일, 메일 첨부, 열어 볼 수 없는 압축 파일이 여기에 듭니다."
+cause = "a reference in another paragraph counted as the value of an empty password field"
+kind = "meaning"
+guards = ["test:test_agent_box.ReachTest.test_papers_he_keeps_come_into_the_box"]
+[incident.replant]
+file = "backend/agent_secrets.py"
+old = 'if not office:'
+new = 'if True:'
+
+[[incident]]
+fixed = "1.2.61"
+says = "비밀번호나 키가 든 파일을 더 넓게 알아보고 맡긴 일에 넘기지 않습니다. 문서 속 비밀번호 표, 암호가 걸린 파일, 메일 첨부, 열어 볼 수 없는 압축 파일이 여기에 듭니다."
+cause = "a mail used up memory decoding a whole attachment before it counted against the unpacking limit"
+kind = "unbounded"
+guards = ["test:test_agent_box.ReachTest.test_mail_screening_spends_one_budget_and_checks_across_encoding_lines"]
+[incident.replant]
+file = "backend/agent_secrets.py"
+old = 'left[0] -= end // 4 * 3 - (int(packed.endswith(b"=")) + int(packed.endswith(b"==")))'
+new = 'pass'
+
+[[incident]]
+fixed = "1.2.61"
+says = "일부가 됐거나 됐을 수도 있는 일을 하지 않았다고 말하지 않습니다. 메일을 한쪽 계정에서만 옮겼으면 몇 통을 옮겼는지 말합니다."
+cause = "a connector that had received an approved write could be asked again before the first outcome was known"
+kind = "order"
+guards = ["test:test_company_read.ChangeTest.test_a_mail_with_an_uncertain_start_is_not_sent_again"]
+[incident.replant]
+file = "backend/company_read.py"
+old = 'if inputs is not None and tool not in _READ_ONLY:'
+new = 'if False:'
