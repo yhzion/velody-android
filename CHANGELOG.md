@@ -4,6 +4,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.60] - 2026-12-29
+
+### Changed
+
+- When the first check rejects a product photo or takes too long, Velody can now ask Clef to check public thumbnails for watermarks. She sends neither your search terms nor your conversation to Clef.
+
 ## [1.2.59] - 2026-12-29
 
 ### Fixed
