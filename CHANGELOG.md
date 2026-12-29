@@ -14,6 +14,8 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 - Podcasts are now made in the queue. You can see on the screen that one is being made, and it carries on after a restart or an interruption without writing the script or recording finished lines again. If the queue can't be reached, Velody says it will make the podcast once it's connected.
 - If a podcast has been finished for more than 30 minutes by the time Velody can tell you, it only says the podcast is ready and doesn't start it by itself.
 
+## [1.2.61] - 2026-12-29
+
 ### Fixed
 
 - A job of the agent can now only take files from its own working area into a proposal.
@@ -43,6 +45,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 - A file from your Mac is not kept on this computer before it has been checked, also when the job is stopped midway.
 - A broken request from a job can no longer use up the computer's memory.
 - A file with unusual content can no longer stall a job while it is checked for passwords.
+
+## [1.2.60] - 2026-12-29
+
+### Changed
+
+- When the first check rejects a product photo or takes too long, Velody can now ask Clef to check public thumbnails for watermarks. She sends neither your search terms nor your conversation to Clef.
 
 ## [1.2.59] - 2026-12-29
 

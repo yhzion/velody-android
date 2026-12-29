@@ -79,7 +79,7 @@ class LookUpTest(Staged):
     def setUp(self) -> None:
         super().setUp()
         self.patch("_pages", lambda query: [{"title": "", "date": "", **PAGE}])
-        self.patch("photos", lambda ko, en, free=True: [{"key": f"{'cut-real-' * free}{ko}.jpg", "kind": "photo", "of": ko or en, "source": "etnews.com"}])
+        self.patch("photos", lambda ko, en, free=True, *, product=False: [{"key": f"{'cut-real-' * free}{ko}.jpg", "kind": "photo", "of": ko or en, "source": "etnews.com"}])
         cutting = mock.patch.object(painter, "cut", lambda photo: f"cut-{photo}")
         cutting.start()
         self.addCleanup(cutting.stop)
@@ -114,7 +114,7 @@ class LookUpTest(Staged):
         self.assertNotIn("goods", data)
 
     def test_a_product_without_a_photo_is_not_reported_as_missing(self) -> None:
-        self.patch("photos", lambda ko, en, free=True: [])
+        self.patch("photos", lambda ko, en, free=True, *, product=False: [])
         self.plan = {"web": ["무선 이어폰 추천"], "goods": True}
         self.digest = "P|에어팟 프로 3|1\nF|가격|369,000원|||1"
         data = self.look_up()

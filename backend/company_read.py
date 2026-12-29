@@ -53,6 +53,7 @@ WRITING = PUT, MOVE, RID, SEND, BIN, FILE  # on his press only (``agent_acts``)
 # What a run may be for, by the tool's own name. Anything else of these connectors is never asked for.
 KNOWN = {OF_SERVER: (*READING, *WRITING), OF_GOOGLE: ("list_events", "create_event", "update_event", "delete_event"),
          OF_GMAIL: ("search_threads", "get_thread", "send_message", "trash_thread", "mark_thread_spam", "unlabel_thread")}
+_READ_ONLY = {OF_SERVER + name for name in READING} | {OF_GOOGLE + "list_events", OF_GMAIL + "search_threads", OF_GMAIL + "get_thread"}
 HERE = ZoneInfo("Asia/Seoul")
 MODEL = "haiku"
 LIMIT_S = 40.0
@@ -213,15 +214,18 @@ def _run(tool: str, inputs: list[dict] | None) -> list[list[dict]]:
     if tool.rpartition("__")[2] not in KNOWN.get(tool.rpartition("__")[0] + "__", ()):
         raise ValueError("no such way")
     of = next(of for of, prefix in PREFIX.items() if tool.startswith(prefix))
-    for _ in range(2):
+    for attempt in range(2):
         try:
             return _once(tool, inputs)
         except _More as exc:  # denied by name from now on
             log.warning("tools nobody knew: %s", ", ".join(sorted(exc.args[0]))[:400])
             _denied.update(exc.args[0])
+            # The prompt was sent before init. Even if we never saw the call, retrying a write could do it twice.
+            if inputs is not None and tool not in _READ_ONLY:
+                raise Unread(AWAY, of=of) from None
         except Unread as exc:  # it says of which connector it speaks
-            raise Unread(exc.state, exc.until, of=of, undone=exc.undone) from None
-    raise Unread(AWAY, of=of, undone=True)  # it has ended each time before anything was asked
+            raise Unread(exc.state, exc.until, of=of, undone=attempt == 0 and exc.undone) from None
+    raise Unread(AWAY, of=of)
 
 
 class _More(Exception):

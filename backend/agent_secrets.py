@@ -83,13 +83,18 @@ def secret_name(name: str) -> bool:
     return _NAME_RE.search(unicodedata.normalize("NFKC", name)) is not None
 
 
-def _hidden_or_secret(path: str) -> bool:
-    return any(part.startswith(".") and part not in (".", "..") or secret_name(part) for part in Path(path).parts)
+def _hidden_or_secret(path: str, office: bool = False) -> bool:
+    if office and path == "_rels/.rels":
+        return False
+    return any(part.startswith(".") and part not in (".", "..") or secret_name(part) for part in Path(path.replace("\\", "/")).parts)
 
 
 def _read_out(part: str) -> str:
     """The writing of a part of an Office document: the runs of a paragraph joined, a line for each paragraph and each cell."""
-    return html.unescape(re.sub(r"<[^<>]*>", "", re.sub(r"</(?:w:p|a:p|w:tc|si|is|row|text:p|hp:p)>|<(?:w:tab|w:br|a:br|text:tab|text:line-break|hp:tab|hp:lineBreak)\b[^<>]*>", "\n", part)))
+    # Mark cell and table ends separately, so an unrelated table cannot turn prose into a column.
+    part = re.sub(r"</(?:w:tc|a:tc|si|is|table:table-cell|hp:tc)>", "\n\v\n", part)
+    part = re.sub(r"</(?:w:tbl|a:tbl|table:table|hp:tbl)>", "\n\f\n", part)
+    return html.unescape(re.sub(r"<[^<>]*>", "", re.sub(r"</(?:w:p|a:p|row|text:p|hp:p)>|<(?:w:tab|w:br|a:br|text:tab|text:line-break|hp:tab|hp:lineBreak)\b[^<>]*>", "\n", part)))
 
 
 def _unmarked(piece: bytes) -> tuple[str, ...]:
@@ -110,15 +115,20 @@ def _usual(look: bytes) -> bytes:
     return b"" if unicodedata.is_normalized("NFKC", said) else unicodedata.normalize("NFKC", said).encode("utf-8", "ignore")
 
 
-def _near_like(look: bytes, heads) -> bool:
-    """Whether something that looks like a password stands within reach of one of ``heads``, the places in ``look``, first to last."""
+def _near_like(look: bytes, heads, *, office: bool = False) -> bool:
+    """In prose only the next field belongs to a heading. Table headers and values can be several cells apart."""
     like = None
     for at in heads:
         if like is None or like.start() < at:
             like = LIKE_RE.search(look, at)
             if like is None:
                 return False
-        if like.start() < at + REACH:
+        if like.start() >= at + REACH:
+            continue
+        if not office:
+            return True
+        between = look[at:like.start()]
+        if b"\f" not in between and (not between.strip() or between.lstrip(b" \t\r\n").startswith(b"\v")):
             return True
     return False
 
@@ -144,7 +154,7 @@ def _in_text(source, sealed: bool = False, office: bool = False, columns: bool =
         looks += [usual for look in looks if (usual := _usual(look))]
         if office:
             looks.append(unicodedata.normalize("NFKC", _read_out(piece.decode("utf-8", "ignore"))).encode("utf-8", "ignore"))
-            if _near_like(looks[-1], (head.end() for head in HEAD_RE.finditer(looks[-1]))):
+            if _near_like(looks[-1], (head.end() for head in HEAD_RE.finditer(looks[-1])), office=True):
                 return True
         if columns and any(_near_like(look, (head.start() for head in COLUMN_RE.finditer(look))) for look in looks):
             return True
@@ -211,32 +221,49 @@ def _tar(head: bytes) -> bool:
     return len(head) >= 512 and bool(said) and not said.strip(b"01234567") and int(said, 8) == sum(head[:148]) + sum(head[156:512]) + 8 * 32
 
 
-def _mail_parts(source):
-    """Each thing that is packed into a mail, and its words as they read."""
-    words, block = io.BytesIO(), []
-
-    def unpacked():
-        packed = b"".join(block)
-        block.clear()
-        return "", partial(io.BytesIO, binascii.a2b_base64(packed[:len(packed) // 4 * 4])), False
-
-    for row in source:
-        words.write(binascii.a2b_qp(row))
-        line = row.strip()
-        if _BASE64_RE.fullmatch(line):
-            block.append(line)
-            if not line.endswith(b"="):
-                continue
-        if block:
-            yield unpacked()
-    if block:
-        yield unpacked()
-    yield "", partial(io.BytesIO, words.getvalue()), False
+def _mail(source, left: list[int], depth: int) -> bool:
+    """Screen decoded text and attachments without retaining a whole message in memory."""
+    if depth >= DEPTH:
+        raise Closed
+    with tempfile.SpooledTemporaryFile(max_size=1 << 20) as words, tempfile.SpooledTemporaryFile(max_size=1 << 20) as part:
+        carry = b""
+        while row := source.readline(65537):
+            if len(row) > 65536:
+                raise Closed
+            text = binascii.a2b_qp(row)
+            left[0] -= len(text)
+            if left[0] < 0:
+                raise Closed
+            words.write(text)
+            line = row.strip()
+            if _BASE64_RE.fullmatch(line):
+                block = carry + line
+                end = len(block) // 4 * 4
+                carry = block[end:]
+                if end:
+                    packed = block[:end]
+                    left[0] -= end // 4 * 3 - (int(packed.endswith(b"=")) + int(packed.endswith(b"==")))
+                    if left[0] < 0:
+                        raise Closed
+                    part.write(binascii.a2b_base64(packed))
+                if not line.endswith(b"="):
+                    continue
+            carry = b""
+            if part.tell():
+                if _look_through(part, "", left, depth + 1):
+                    return True
+                part.seek(0)
+                part.truncate()
+        if part.tell() and _look_through(part, "", left, depth + 1):
+            return True
+        return _look_through(words, "", left, depth + 1)
 
 
 def _look_through(source, name: str, left: list[int], depth: int = 0, office: bool = False) -> bool:
     """Whether there is a secret in a file of this name, or in what is packed in it. ``left``: how much may still be unpacked."""
     kind = Path(name).suffix.lower()
+    if kind in MAIL and source.seek(0, io.SEEK_END) > UNPACKED:
+        raise Closed
     source.seek(0)
     head = source.read(1024)
     source.seek(0)
@@ -248,7 +275,7 @@ def _look_through(source, name: str, left: list[int], depth: int = 0, office: bo
         return True
     source.seek(0)
     if kind in MAIL:
-        return _within(_mail_parts(source), left, depth)
+        return _mail(source, left, depth)
     if packer := next((module for sign, module in ((b"\x1f\x8b", gzip), (b"BZh", bz2), (b"\xfd7zXZ", lzma)) if head.startswith(sign)), None):
         return _within([(Path(name).stem, partial(packer.open, source), False)], left, depth)
     if _tar(head):
@@ -276,7 +303,7 @@ def _look_through(source, name: str, left: list[int], depth: int = 0, office: bo
                             raise Closed
             office = kind in OFFICE or not kind and any(item.filename in ("[Content_Types].xml", "mimetype") for item in items)  # what is attached to a mail has no name here
             # A zip of a Korean Windows names its files in cp949 and says nothing of it.
-            if not office and any(_hidden_or_secret(item.filename.encode("cp437", "replace").decode("cp949", "replace")) for item in items if not item.is_dir() and not item.flag_bits & 0x800):
+            if any(_hidden_or_secret(item.filename.encode("cp437", "replace").decode("cp949", "replace"), office) for item in items if not item.is_dir() and not item.flag_bits & 0x800):
                 return True
             return _within([(item.filename, partial(packed.open, item), office) for item in items if not item.is_dir()], left, depth)
     if head.startswith(b"PK\x03\x04"):  # a zip without its end: its first files can still be got out
@@ -288,7 +315,7 @@ def _within(items, left: list[int], depth: int) -> bool:
     if depth >= DEPTH:
         raise Closed
     for name, opened, office in items:
-        if not office and _hidden_or_secret(name):
+        if _hidden_or_secret(name, office):
             return True
         with tempfile.SpooledTemporaryFile(max_size=16 << 20) as copy, opened() as inner:
             while piece := inner.read(1 << 20):
