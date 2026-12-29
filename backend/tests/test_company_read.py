@@ -75,6 +75,11 @@ for n, given in enumerate(asked):
     given = {**given, "limit": 10} if mode == "bends" else given
     say(type="assistant", message={"content": [{"type": "tool_use", "id": f"t{n}", "name": name, "input": given}]})
     note("calls", [name, given])
+if mode == "spent-after":
+    say(type="rate_limit_event", rate_limit_info={"status": "rejected", "resetsAt": play["until"]})
+    sys.exit()
+if mode == "signed_out-after":
+    sys.exit(say(type="assistant", error="authentication_failed", message={"content": []}))
 for n, given in reversed(list(enumerate(asked))):
     parts = [{"type": "text", "text": part if isinstance(part, str) else json.dumps(part)} for part in answer(given)]
     if play.get("empty"):
@@ -189,6 +194,11 @@ class RunTest(Played):
         with mock.patch.object(cr, "_denied", _Forgets(cr._denied)):
             self.fails(cr.ask, cr.OF_SERVER + cr.MAILS, [{"limit": 25, "offset": 0}])
         self.assertEqual(len(self.noted("calls")), 1, "it is not asked while there is a tool that is not denied")
+
+    def test_a_second_refusal_does_not_prove_the_first_call_never_ran(self):
+        for last in (cr._More({"extra"}), cr.Unread(cr.GONE, undone=True)):
+            with mock.patch.object(cr, "_once", side_effect=[cr._More({"extra"}), last]):
+                self.assertFalse(self.fails(cr._run, cr.OF_SERVER + cr.MAILS, [{}]).undone)
 
     def test_what_the_tool_has_given_counts_and_never_what_the_model_tells(self):
         self.play(calendar=[today(EVENT, 14)], mode="retells")
@@ -588,10 +598,34 @@ class ChangeTest(Played):
         self.play(mode="fails")
         with quiet(), self.assertRaises(agent_acts.Unsure):
             agent_acts.do(act, folder, self.folder / "before")
-        cr.STATE.unlink()
-        self.play(mode="signed_out")
-        with quiet(), self.assertRaises(agent_acts.Changed):
+        for mode in ("spent-after", "signed_out-after"):  # it has been asked, and then his quota or sign-in ended before the answer
+            cr.STATE.unlink()
+            self.play(mode=mode, until=time.time() + 3600)
+            with quiet(), self.assertRaises(agent_acts.Unsure, msg=mode):
+                agent_acts.do(act, folder, self.folder / "before")
+        for mode in ("spent", "signed_out"):  # it ended before anything was asked
+            cr.STATE.unlink()
+            self.play(mode=mode, until=time.time() + 3600)
+            with quiet(), self.assertRaises(agent_acts.Changed, msg=mode):
+                agent_acts.do(act, folder, self.folder / "before")
+        with self.assertRaises(agent_acts.Changed):  # and while that rests, nothing is started at all
             agent_acts.do(act, folder, self.folder / "before")
+
+    def test_a_mail_with_an_uncertain_start_is_not_sent_again(self):
+        act, folder = self.frozen("mail", to=["a@b.kr"], subject="내일", body="못 가요")
+        with mock.patch.object(cr, "_once", side_effect=[cr._More({"extra"}), cr.Unread(cr.GONE, undone=True)]) as send:
+            with quiet(), self.assertRaises(agent_acts.Unsure):
+                agent_acts.do(act, folder, self.folder / "before")
+            self.assertEqual(send.call_count, 1)
+
+    def test_mails_that_were_moved_are_told_when_the_other_account_cannot_be_asked(self):
+        mails.note([{"id": "18c1", "from": "a", "subject": "s", "at": ""}, {"id": "company:AA1%3D", "from": "b", "subject": "t", "at": ""}])
+        act, folder = self.frozen("mail_move", ids=["18c1", "company:AA1%3D"], to="trash")
+        cr.STATE.write_text(json.dumps({"state": cr.SIGNED_OUT, "at": time.time(), "until": 0.0}))
+        told, calls = self.done(act, folder)
+        self.assertEqual([(name, given) for name, given in calls], [("Gmail__trash_thread", {"threadId": "18c1"})])
+        self.assertEqual(getattr(told, "note", ""), "partly")
+        self.assertIn("1통을 휴지통으로 옮겼다", told)
 
 
 class Told(FakeRoles):

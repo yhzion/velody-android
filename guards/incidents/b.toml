@@ -28,8 +28,8 @@ kind = "consent"
 guards = ["test:test_agent_box.ActsTest.test_the_code_she_runs_from_is_not_changed_by_a_job"]
 [incident.replant]
 file = "backend/agent_acts.py"
-old = '''    if HERSELF in (place, *place.parents):  # half a change there breaks her at once, and nobody has tried it'''
-new = '''    if False:  # half a change there breaks her at once, and nobody has tried it'''
+old = '''    if HERSELF in (place, *place.parents) or place in HERSELF.parents:  # half a change there, or the folder around it gone, breaks her at once'''
+new = '''    if False:  # half a change there, or the folder around it gone, breaks her at once'''
 
 [[incident]]
 fixed = "1.1.3"

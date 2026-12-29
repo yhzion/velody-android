@@ -42,6 +42,7 @@ LIBS = Path.home() / ".local/share/velody/agent-libs"  # python packages for doc
 NATIVES = Path.home() / ".omp/natives"
 ETC = ("ld.so.cache", "localtime", "fonts", "alternatives", "mime.types", "magic", "ImageMagick-7", "python3", "papersize")
 KEEPS_S = 3600  # so long the answer of a private job waits, in memory, for a gateway that is away
+ANSWER_BYTES = 4 << 20  # the box can stretch the file that its answer is written into, and the gateway reads all of it
 
 READS = {"search_web", "open_page", "find_files", "bring", "computer", "git_log", "rex_tabs", "rex_tab", "rex_screen", "mac_look", "mac_bring"}
 LISTS = {"find_files", "computer", "rex_tabs", "mac_look"}  # names and sizes; one more look at the same list needs no new yes
@@ -104,6 +105,9 @@ def _tool(tool: dict) -> dict:
 class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
 
+    def handle_error(self, request, client_address) -> None:
+        print(f"not answered: {type(sys.exception()).__name__}", file=sys.stderr)
+
     def __init__(self, path: Path, spec: dict, folder: Path, box: dict[str, Path], shared: Path):
         self.spec, self.folder, self.box, self.shared = spec, folder, box, shared
         self.acts_dir = (Path(spec["memory"]) if spec["private"] else folder) / "acts"  # as ``agent_jobs.Job.acts_dir``
@@ -113,22 +117,56 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.lock, self.asking = threading.Lock(), threading.Lock()
         self.shown: list[str] = []  # what he knew that it had read when he let it use the web
         self.known: dict[str, object] = {}  # what each of it held when it was last looked at
-        self.asked = self.forbidden = False
+        self.asked = self.forbidden = False  # ``forbidden``: he has refused the web
+        self.unlisted = False  # what it has read could not all be listed: then he cannot be asked about the web
         self.touching = threading.Lock()  # one thing at a time on a phone
         self.phones: dict[str, bool] = {}  # serial -> what he said when asked whether this job may look at it and touch it
+        if not spec["private"]:
+            for left in shared.parent.glob("mac-*"):  # what a broker that was killed had brought from the Mac and not looked through
+                left.unlink(missing_ok=True)
+            try:
+                self.has_read("")
+                self._left_behind()
+            except (OSError, ValueError):
+                self.unlisted = True
         super().__init__(str(path), Request)
 
     def read(self) -> list[str]:
         """What of his this job has read; it goes along to a job that goes on with this one."""
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(FileNotFoundError):
             return (Path(self.spec["work"]) / "read").read_text().splitlines()
         return []
+
+    def _left_behind(self) -> None:
+        """What a box before this one brought from the Mac or a phone, and could not list."""
+        came: dict[str, list[str]] = {"mac": [], "phone": []}
+        for folder, names in came.items():
+            with contextlib.suppress(FileNotFoundError):
+                names += sorted(os.listdir(self.shared / folder))
+        listed = self.read()
+        for name in came["mac"]:
+            if not any(one.startswith("맥의 ") and (one.endswith(f"/{name}") or one == f"맥의 {name}") for one in listed):
+                self.has_read(agent_reach.line(f"맥의 파일: {name}", 200))
+        if came["phone"] and not any(one.startswith("폰 ") for one in listed):
+            self.has_read("폰 화면: 앞서 한 일")
 
     def has_read(self, seen: str, holds: object = None) -> None:
         """Adds to that ``seen`` and every file of his that lies in the box now, whatever the call that brought it has said. ``holds``: what was in it.
         When that is not what was in it before, his yes for it is over."""
+        try:
+            self._list(seen, holds)
+        except BaseException:
+            self.unlisted = True
+            raise
+
+    def _list(self, seen: str, holds: object) -> None:
         files, now = self.shared / "files", {seen: holds} if seen else {}
-        for top, _, names in os.walk(files):
+
+        def broken(exc: OSError) -> None:
+            if not isinstance(exc, FileNotFoundError):
+                raise exc
+
+        for top, _, names in os.walk(files, onerror=broken):
             for path in (Path(top, name) for name in sorted(names)):
                 about = path.stat()
                 now[agent_reach.line(f"~/{path.relative_to(files)}", 4096)] = (about.st_size, about.st_mtime_ns)
@@ -147,7 +185,9 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             raise agent_reach.Refused("한 일에서 바깥일은 예순 번까지다")
         if self.spec["private"]:  # any of what it has read may stand in what goes out
             read = ["보스의 메일이나 일정"]
-        agent_acts.freeze(kind, given, self.box, self.acts_dir / str(number), self.read() if read is None else read)
+        # Not while a file is on its way in, and nothing comes in while it is frozen: what it names as read is all that can stand in it.
+        with self.asking if read is None else contextlib.nullcontext():
+            agent_acts.freeze(kind, given, self.box, self.acts_dir / str(number), self.read() if read is None else read)
         return number
 
     def answered(self, number: int) -> dict:
@@ -161,6 +201,8 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         """What a job has read of his could leave in what it searches for, and in which pages it opens. So he is asked, with the first
         of it before his eyes, and then it is little. His yes is for what was named to him: when the job has read more since, he is asked again."""
         with self.asking:  # not while a file is on its way in: it stands in the box before it stands in the list
+            if self.unlisted:
+                raise agent_reach.Refused("이 일이 보스의 무엇을 읽었는지 다 적지 못해서, 인터넷을 써도 되는지 물을 수 없다. 찾지 않고 끝낸다")
             read = self.read()
             if not self.forbidden and (new := [one for one in read if one not in self.shown]):
                 self.web.little()
@@ -196,8 +238,8 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
                 else:
                     remote_phone.perform(serial, step)
                 remote_phone.settle()
-            text = remote_phone.view(serial, self.shared / "phone", given.get("picture") is True)
             with self.asking:
+                text = remote_phone.view(serial, self.shared / "phone", given.get("picture") is True)
                 self.has_read(f"폰 화면: {serial}", text)
             return text
 
@@ -245,6 +287,14 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             try:
                 text = call(given, self.shared) if name in ("bring", "mac_bring") else call(given)
                 seen = agent_reach.seen(name, given, text)
+                if name == "bring" and "가져오지 않은 것 " in text:  # their names are told to the job, though no file of them came
+                    named = []  # of a folder, or of what a link on the way leads to
+                    for asked in map(str, given["paths"][:200]):
+                        top = agent_reach.in_home(asked)
+                        if top.is_dir() or str(top) != os.path.normpath(os.path.join(agent_reach.HOME, agent_reach.as_his(asked))):
+                            named.append(agent_reach.told(top))
+                    if named:
+                        seen = agent_reach.line(f"파일 이름: {', '.join(named)}", 200)
                 holds = text if name not in LISTS else None
             finally:  # what broke off may have left something in the box
                 self.has_read(seen, holds)
@@ -268,6 +318,8 @@ class Request(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         size = int(self.headers.get("Content-Length") or 0)
+        if size < 0:  # read as it stands, it would be read without end
+            return self.answer(404, "no such way")
         if self.path == "/v1/chat/completions" and size < 64 << 20:
             return self.think(self.rfile.read(size))
         if not self.path.startswith("/v/") or size > 4 << 20:
@@ -278,7 +330,8 @@ class Request(BaseHTTPRequestHandler):
         except agent_reach.Refused as exc:
             self.answer(403, str(exc))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException, subprocess.SubprocessError) as exc:
-            print(f"{self.path}: {type(exc).__name__}: {'' if self.server.spec['private'] else exc}", file=sys.stderr)
+            asked = self.path if self.path[3:] in self.server.reach | {"outcome"} else "/v/?"  # the box chooses the path: words of his could stand in it
+            print(f"{asked}: {type(exc).__name__}: {'' if self.server.spec['private'] else exc}", file=sys.stderr)
             self.answer(500, f"하지 못했다: {type(exc).__name__}")
 
     def think(self, body: bytes) -> None:
@@ -335,13 +388,14 @@ def box_of(spec: dict, given: Path, socket: Path, box: dict[str, Path], shared: 
 
 def no_keyring() -> bytes:
     """A filter for the kernel (seccomp): no calls to its keyrings, where boxes of one user could leave each other notes."""
-    arch, calls = {"x86_64": (0xC000003E, (248, 249, 250)), "aarch64": (0xC00000B7, (217, 218, 219))}[os.uname().machine]
+    arch, calls, opens = {"x86_64": (0xC000003E, (248, 249, 250, 425), 41), "aarch64": (0xC00000B7, (217, 218, 219, 425), 198)}[os.uname().machine]
     load, equal, above, give = 0x20, 0x15, 0x35, 0x06
     refuse = 0x00050000 | errno.EPERM
     lines = [(load, 0, 0, 4), (equal, 1, 0, arch), (give, 0, 0, refuse), (load, 0, 0, 0), (above, 0, 1, 0x40000000), (give, 0, 0, refuse)]
     for call in calls:
         lines += [(equal, 0, 1, call), (give, 0, 0, refuse)]
-    return b"".join(struct.pack("HBBI", *line) for line in [*lines, (give, 0, 0, 0x7FFF0000)])
+    lines += [(equal, 0, 3, opens), (load, 0, 0, 16), (equal, 0, 1, 40), (give, 0, 0, refuse), (give, 0, 0, 0x7FFF0000)]
+    return b"".join(struct.pack("HBBI", *line) for line in lines)
 
 
 def main(folder: Path) -> int:
@@ -370,6 +424,8 @@ def main(folder: Path) -> int:
                               env={"PATH": os.environ["PATH"]}).returncode  # the box can read the surroundings of bwrap itself
     broker.shutdown()
     out = memory / "out.txt" if spec["private"] else folder / "out.txt"
+    if (memory / "out.part").stat().st_size > ANSWER_BYTES:
+        os.truncate(memory / "out.part", ANSWER_BYTES)
     shutil.move(memory / "out.part", out)
     (folder / "exit.part").write_text(str(code))
     (folder / "exit.part").replace(folder / "exit")

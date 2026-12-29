@@ -5,6 +5,7 @@ there are only the steps below: no line of a shell, no file of the computer that
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import shlex
@@ -23,6 +24,8 @@ _SERIAL_RE = re.compile(r"[A-Za-z0-9][\w.:-]{0,63}", re.A)
 _PACKAGE_RE = re.compile(r"[A-Za-z]\w*(\.\w+)+", re.A)
 _BOUNDS_RE = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
 STANDING = {"VELVET"}  # by the model adb tells: phones he has said no job is to ask him about (#382, his Velvet)
+_TAILNET = ipaddress.IPv4Network("100.64.0.0/10")
+_NEAR = (*map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")), _TAILNET)
 SHORT = 40  # a button says what it does in a few words; what is longer is something to read, a message for instance, unless it is named a button
 # What is hard to take back, and other words for it.
 _RISKY_RE = re.compile(
@@ -56,10 +59,22 @@ def _shell(serial: str, command: str) -> str:
     return adb("-s", serial, "shell", command).decode("utf-8", "replace")
 
 
+def _address(device: str) -> ipaddress.IPv4Address | None:
+    """The address of ``ip:port`` in his house or his tailnet; None for anything else, a name above all: what is typed into a phone,
+    and the name that is asked for, would leave the house."""
+    host, _, port = device.partition(":")
+    host = "127.0.0.1" if host == "localhost" else host  # this machine's own name for itself
+    try:
+        at = ipaddress.IPv4Address(host)
+    except ValueError:
+        return None
+    return at if re.fullmatch(r"[0-9]{1,5}", port) and 0 < int(port) < 65536 and any(at in net for net in _NEAR) else None
+
+
 def named(device) -> str:
     device = str(device or "")
-    if not _SERIAL_RE.fullmatch(device):
-        raise Refused("device는 phone {}가 보여 준 이름이나 ip:port다")
+    if not _SERIAL_RE.fullmatch(device) or ":" in device and _address(device) is None:
+        raise Refused("device는 phone {}가 보여 준 이름이나, 사설망·루프백·테일넷의 ip:port다. 컴퓨터 이름에 port를 붙인 것은 localhost 말고는 쓸 수 없다")
     return device
 
 
@@ -79,7 +94,10 @@ def reach(serial: str) -> None:
 
 
 def standing(serial: str) -> bool:
-    return connected().get(serial) in STANDING
+    """Whether he has let every job at this phone beforehand. The model is the phone's own word: it counts only where no stranger can
+    stand, on a cable or in his tailnet. What adb has found by itself on the network has no address for a name (``adb-..._adb-tls-connect._tcp``)."""
+    at, cable = _address(serial), not any(sign in serial for sign in ":.")
+    return (cable or at is not None and at in _TAILNET) and connected().get(serial) in STANDING
 
 
 def step(given: dict) -> dict:

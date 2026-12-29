@@ -1,0 +1,596 @@
+# Holes in what the agent may do outside its box, found by a review on 2026-12-29.
+
+[[incident]]
+fixed = "1.2.61"
+says = "맡긴 일이 제안에 담는 파일은 이제 그 일의 작업 공간 안에서만 가져옵니다."
+cause = "a path in the box of a job was checked in one of its spellings only"
+kind = "consent"
+guards = ["test:test_agent_box.ActsTest.test_a_link_in_the_box_leads_nowhere"]
+[incident.replant]
+file = "backend/agent_acts.py"
+old = ''' or rest[0].startswith("/"):'''
+new = ''':'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맡긴 일은 이제 내부망과 개인 VPN(테일넷) 안의 폰에만 접속합니다. 케이블이나 테일넷으로 연결된 폰이 아니면, 미리 허락해 둔 기종이라도 조작하기 전에 먼저 여쭤봅니다."
+cause = "a job could give any name and port for a phone"
+kind = "leak"
+guards = ["test:test_agent_box.PhoneTest.test_a_phone_is_reached_at_an_address_of_the_house_and_never_by_a_name"]
+[incident.replant]
+file = "backend/remote_phone.py"
+old = '''if not _SERIAL_RE.fullmatch(device) or ":" in device and _address(device) is None:'''
+new = '''if not _SERIAL_RE.fullmatch(device):'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맡긴 일은 이제 내부망과 개인 VPN(테일넷) 안의 폰에만 접속합니다. 케이블이나 테일넷으로 연결된 폰이 아니면, 미리 허락해 둔 기종이라도 조작하기 전에 먼저 여쭤봅니다."
+cause = "that a phone need not be asked about was known by the model the phone itself tells"
+kind = "consent"
+guards = ["test:test_agent_box.PhoneTest.test_a_phone_that_only_says_it_is_the_velvet_is_asked_about"]
+[incident.replant]
+file = "backend/remote_phone.py"
+old = '''return (cable or at is not None and at in _TAILNET) and connected().get(serial) in STANDING'''
+new = '''return connected().get(serial) in STANDING'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "비밀번호나 키가 든 파일을 더 넓게 알아보고 맡긴 일에 넘기지 않습니다. 문서 속 비밀번호 표, 암호가 걸린 파일, 메일 첨부, 열어 볼 수 없는 압축 파일이 여기에 듭니다."
+cause = "secrets were looked for as they stand in plain writing, and a table of a document, a locked file or a mail attachment does not hold them so"
+kind = "leak"
+guards = ["test:test_agent_box.ReachTest.test_a_password_is_found_in_the_files_people_keep_them_in"]
+[incident.replant]
+file = "backend/agent_secrets.py"
+old = '''            if _near_like(looks[-1], (head.end() for head in HEAD_RE.finditer(looks[-1])), office=True):
+                return True'''
+new = '''            pass'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "비밀번호나 키가 든 파일을 더 넓게 알아보고 맡긴 일에 넘기지 않습니다. 문서 속 비밀번호 표, 암호가 걸린 파일, 메일 첨부, 열어 볼 수 없는 압축 파일이 여기에 듭니다."
+cause = "what a PDF says was looked at without its columns"
+kind = "leak"
+guards = ["test:test_agent_box.ReachTest.test_what_a_pdf_says_is_read_for_columns_and_wherever_it_begins"]
+[incident.replant]
+file = "backend/agent_secrets.py"
+old = '''if columns and any(_near_like(look, (head.start() for head in COLUMN_RE.finditer(look))) for look in looks):'''
+new = '''if False:'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맥이나 윈도우에서 온 파일처럼 이름의 글자가 다르게 저장돼 있어도, 비밀번호 파일 이름이면 알아보고 건드리지 않습니다."
+cause = "the names of secrets were compared letter by letter as they happen to be written"
+kind = "leak"
+guards = ["test:test_agent_box.ReachTest.test_the_name_of_a_secret_is_known_however_it_is_written"]
+[incident.replant]
+file = "backend/agent_secrets.py"
+old = '''return _NAME_RE.search(unicodedata.normalize("NFKC", name)) is not None'''
+new = '''return _NAME_RE.search(name) is not None'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맡긴 일이 바꾸는 파일은 이제 전 것이 모두 남습니다. 같은 파일을 여러 번 바꿔도 처음 것이 남고, 바꾸기에 실패해도 조각 파일이 남지 않습니다."
+cause = "the copy of what is replaced had one name for a whole job, made of the path put into one word"
+kind = "lost-state"
+guards = ["test:test_agent_box.ActsTest.test_every_file_of_his_that_is_replaced_is_kept"]
+[incident.replant]
+file = "backend/agent_acts.py"
+old = '''kept = before / folder.name / place.relative_to(HOME)'''
+new = '''kept = before / str(place.relative_to(HOME)).replace("/", "%")'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맡긴 일이 바꾸는 파일은 이제 전 것이 모두 남습니다. 같은 파일을 여러 번 바꿔도 처음 것이 남고, 바꾸기에 실패해도 조각 파일이 남지 않습니다."
+cause = "the new file that stands beside his was removed only when a rename had been tried"
+kind = "lost-state"
+guards = ["test:test_agent_box.ActsTest.test_no_half_file_stays_when_a_place_breaks_off"]
+[incident.replant]
+file = "backend/agent_acts.py"
+old = '''            fresh.unlink(missing_ok=True)'''
+new = '''            pass'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "일부가 됐거나 됐을 수도 있는 일을 하지 않았다고 말하지 않습니다. 메일을 한쪽 계정에서만 옮겼으면 몇 통을 옮겼는지 말합니다."
+cause = "a refusal by the second account was told of the whole move"
+kind = "silent"
+guards = ["test:test_company_read.ChangeTest.test_mails_that_were_moved_are_told_when_the_other_account_cannot_be_asked"]
+[incident.replant]
+file = "backend/mails.py"
+old = '''return len(theirs)  # those of the other account have been moved'''
+new = '''raise  # those of the other account have been moved'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "일부가 됐거나 됐을 수도 있는 일을 하지 않았다고 말하지 않습니다. 메일을 한쪽 계정에서만 옮겼으면 몇 통을 옮겼는지 말합니다."
+cause = "a quota or sign-in that ended after something had been asked counted as not done"
+kind = "silent"
+guards = ["test:test_company_read.ChangeTest.test_what_may_have_been_done_is_never_told_as_not_done"]
+[incident.replant]
+file = "backend/agent_acts.py"
+old = '''if exc.undone:'''
+new = '''if exc.undone or exc.state in (cr.GONE, cr.SIGNED_OUT, cr.SPENT):'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "비밀번호 칸일 수 있는 곳에 글을 넣기 전에, 넣을 글을 화면에 보여 드립니다."
+cause = "the question for typing into a password field did not hold what was to be typed"
+kind = "consent"
+guards = ["test:test_agent_box.PhoneTest.test_the_words_for_a_password_field_stand_in_the_question"]
+[incident.replant]
+file = "backend/agent_acts.py"
+old = '''f"넣을 글: {one['text']}" if one["do"] == "text" else "", '''
+new = ''''''
+
+[[incident]]
+fixed = "1.2.61"
+says = "탭에 전하는 말은 omp 같은 에이전트가 떠 있는 탭에만 입력하고, 명령 창(셸)이나 다른 프로그램에는 입력하지 않습니다. 허락한 뒤 탭 안의 프로그램이 바뀌었으면 보내지도 닫지도 않습니다."
+cause = "words for a tab were sent to whatever program stood there"
+kind = "consent"
+guards = ["test:test_agent_box.ActsTest.test_words_are_not_sent_to_a_shell_and_not_to_what_became_one"]
+[incident.replant]
+file = "backend/agent_acts.py"
+old = '''if tab["program"] not in AGENTS:'''
+new = '''if False:'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "탭에 전하는 말은 omp 같은 에이전트가 떠 있는 탭에만 입력하고, 명령 창(셸)이나 다른 프로그램에는 입력하지 않습니다. 허락한 뒤 탭 안의 프로그램이 바뀌었으면 보내지도 닫지도 않습니다."
+cause = "that the program in a tab was another one by the time of the press was not looked at"
+kind = "order"
+guards = ["test:test_agent_box.ActsTest.test_words_are_not_sent_to_a_shell_and_not_to_what_became_one"]
+[incident.replant]
+file = "backend/agent_acts.py"
+old = '''if (now["session_id"], now["program"]) != (was["session_id"], was["program"]):'''
+new = '''if now["session_id"] != was["session_id"]:'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "답을 받지 못한 메일, 텔레그램, 맥으로 보낸 파일은 갔을 수도 있다고 알려 드립니다. 받지 않은 주소가 있는 메일은 일부만 보냈다고 말합니다."
+cause = "a lost answer after the text of a mail had gone was told as a failure"
+kind = "silent"
+guards = ["test:test_agent_box.ActsTest.test_a_mail_whose_answer_is_lost_may_have_gone"]
+[incident.replant]
+file = "backend/agent_acts.py"
+old = '''if not server.handed or '''
+new = '''if True or '''
+
+[[incident]]
+fixed = "1.2.61"
+says = "답을 받지 못한 메일, 텔레그램, 맥으로 보낸 파일은 갔을 수도 있다고 알려 드립니다. 받지 않은 주소가 있는 메일은 일부만 보냈다고 말합니다."
+cause = "a refused address was told as done, and what the goodbye of the mail server said counted"
+kind = "silent"
+guards = ["test:test_agent_box.ActsTest.test_a_mail_is_sent_whatever_the_goodbye_says_and_partly_when_an_address_is_refused"]
+[incident.replant]
+file = "backend/agent_acts.py"
+old = '''return Short(f"보냈다. 받지 않은 주소: {', '.join(refused)}") if refused else "보냈다"'''
+new = '''return f"보냈다. 받지 않은 주소: {', '.join(refused)}" if refused else "보냈다"'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "답을 받지 못한 메일, 텔레그램, 맥으로 보낸 파일은 갔을 수도 있다고 알려 드립니다. 받지 않은 주소가 있는 메일은 일부만 보냈다고 말합니다."
+cause = "a lost answer from Telegram or the Mac did not say that it may have gone"
+kind = "silent"
+guards = ["test:test_agent_box.ActsTest.test_what_went_out_and_got_no_answer_is_not_told_as_failed"]
+[incident.replant]
+file = "backend/agent_acts.py"
+old = '''if isinstance(exc, urllib.error.HTTPError) and exc.code < 500:'''
+new = '''if True:'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "벨로디 자신의 프로그램이 들어 있는 폴더는 맡긴 일이 옮기거나 버릴 수 없습니다."
+cause = "only the folder of her code and what lies in it were refused, not the folders around it"
+kind = "consent"
+guards = ["test:test_agent_box.ActsTest.test_the_folder_around_her_own_code_is_not_thrown_away"]
+[incident.replant]
+file = "backend/agent_acts.py"
+old = ''' or place in HERSELF.parents:'''
+new = ''':'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "파일을 바꾸는 일이 동시에 겹치면 하나씩 처리해서, 어느 것도 사라지지 않습니다."
+cause = "two acts were done at the same time, each having looked at the file before the other touched it"
+kind = "order"
+guards = ["test:test_agent_box.ActsTest.test_two_acts_on_one_file_are_done_one_after_the_other"]
+[incident.replant]
+file = "backend/agent_acts.py"
+old = '''with _CHANGING if act["kind"] in ("place", "move", "delete") else contextlib.nullcontext():'''
+new = '''with contextlib.nullcontext():'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맡긴 일이 작업 기록을 볼 때 숨긴 폴더, 비밀 폴더, 바로가기 너머의 저장소는 열지 않습니다."
+cause = "the look at the commits took every folder with a repository in it"
+kind = "leak"
+guards = ["test:test_agent_box.ReachTest.test_commits_are_looked_at_only_where_a_look_may_go"]
+[incident.replant]
+file = "backend/agent_reach.py"
+old = ''' and not p.is_symlink() and _open(p)]'''
+new = ''' and not p.is_symlink()]'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맡긴 일이 무엇을 읽었는지 확인하지 못하면, 그 일에는 인터넷을 쓰지 않습니다."
+cause = "a list of what was read that could not be read counted as an empty one"
+kind = "leak"
+guards = ["test:test_agent_box.BrokerTest.test_a_list_of_what_was_read_that_cannot_be_read_is_not_an_empty_one"]
+[incident.replant]
+file = "backend/agent_box.py"
+old = '''        with contextlib.suppress(FileNotFoundError):
+            return (Path(self.spec["work"]) / "read")'''
+new = '''        with contextlib.suppress(OSError):
+            return (Path(self.spec["work"]) / "read")'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맡긴 일이 무엇을 읽었는지 확인하지 못하면, 그 일에는 인터넷을 쓰지 않습니다."
+cause = "what had been brought and could not be listed left the web open"
+kind = "leak"
+guards = ["test:test_agent_box.BrokerTest.test_when_what_was_brought_cannot_be_listed_the_web_stays_shut"]
+[incident.replant]
+file = "backend/agent_box.py"
+old = '''            self.unlisted = True
+            raise'''
+new = '''            raise'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "중간에 끊긴 일을 이어받은 일은, 앞서 가져온 파일도 읽은 것으로 쳐서 인터넷을 쓰기 전에 여쭙니다."
+cause = "what a box that was ended had brought was never listed"
+kind = "leak"
+guards = ["test:test_agent_box.BrokerTest.test_what_a_box_before_has_left_counts_as_read"]
+[incident.replant]
+file = "backend/agent_box.py"
+old = '''                self.has_read("")'''
+new = '''                pass'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "폰 화면을 읽는 동안에는 검색이 먼저 나가지 않습니다."
+cause = "the screen of a phone was read before a search had to wait for it"
+kind = "order"
+guards = ["test:test_agent_box.PhoneTest.test_a_search_does_not_slip_in_between_a_screen_and_its_being_listed"]
+[incident.replant]
+file = "backend/agent_box.py"
+old = '''            with self.asking:
+                text = remote_phone.view(serial, self.shared / "phone", given.get("picture") is True)
+                self.has_read'''
+new = '''            text = remote_phone.view(serial, self.shared / "phone", given.get("picture") is True)
+            with self.asking:
+                self.has_read'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맡긴 일의 요청이 실패해도 그 내용이 시스템 기록에 남지 않습니다."
+cause = "the server of the broker wrote the trace of what it had not foreseen, with its words"
+kind = "leak"
+guards = ["test:test_agent_box.BrokerTest.test_a_request_that_fails_leaves_none_of_its_words_in_the_log"]
+[incident.replant]
+file = "backend/agent_box.py"
+old = '''def handle_error(self, request, client_address) -> None:'''
+new = '''def handled_no_error(self, request, client_address) -> None:'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맡긴 일의 작업 공간에서는 이 컴퓨터 곁의 다른 기기로 연결을 열 수 없습니다."
+cause = "the filter of the box let every kind of socket be opened"
+kind = "leak"
+guards = ["test:test_agent_box.BrokerTest.test_the_box_opens_no_socket_to_the_machines_beside_it"]
+[incident.replant]
+file = "backend/agent_box.py"
+old = '''(equal, 0, 1, 40)'''
+new = '''(equal, 0, 1, -1 & 0xFFFFFFFF)'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "받은 폴더에 정해져 있는 프로그램이, 작업 기록을 볼 때 실행되지 않습니다."
+cause = "git was left to fetch what a repository says is missing, and a fetch runs what its settings name"
+kind = "consent"
+guards = ["test:test_agent_box.ReachTest.test_a_look_at_commits_runs_nothing_that_a_repository_names"]
+[incident.replant]
+file = "backend/agent_reach.py"
+old = '''_GIT = ["git", "--no-lazy-fetch", "--no-pager", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "log.showSignature=false"]
+_NO_FETCH = {"GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1"}'''
+new = '''_GIT = ["git", "--no-pager", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "log.showSignature=false"]
+_NO_FETCH = {}'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맡긴 일이 작업 기록을 볼 때, 폴더가 어떤 식으로 이어져 있어도 숨긴 폴더나 비밀 폴더의 기록은 읽지 않습니다."
+cause = "only the folder of a repository was looked at, not where its .git and its commits really are"
+kind = "leak"
+guards = ["test:test_agent_box.ReachTest.test_commits_are_read_only_out_of_what_a_look_may_go_into"]
+[incident.replant]
+file = "backend/agent_reach.py"
+old = '''return all(_open(_holder(Path(os.path.realpath(place)))) for place in itertools.chain(own, _stores(own[-1] / "objects", set())))'''
+new = '''return True'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "가져오지 못한 파일의 이름을 알게 된 것도 읽은 것으로 쳐서, 그 일이 인터넷을 쓰기 전에 여쭙니다."
+cause = "names of files that were left out of what was brought were told and not listed"
+kind = "leak"
+guards = ["test:test_agent_box.BrokerTest.test_a_folder_of_which_something_was_left_out_is_something_of_his_that_was_read"]
+[incident.replant]
+file = "backend/agent_box.py"
+old = '''                    if named:'''
+new = '''                    if False:'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "파일을 가져오는 중에 제안한 메일이나 메시지에도, 그 일이 읽은 것이 빠지지 않고 표시됩니다."
+cause = "a proposal read the list of what was read while a file was still on its way in"
+kind = "order"
+guards = ["test:test_agent_box.BrokerTest.test_what_is_proposed_while_a_file_is_on_its_way_in_names_it"]
+[incident.replant]
+file = "backend/agent_box.py"
+old = '''with self.asking if read is None else contextlib.nullcontext():'''
+new = '''with contextlib.nullcontext():'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맡긴 일의 답이 지나치게 길면 잘라서 받아, 컴퓨터의 메모리를 다 쓰지 않습니다."
+cause = "the answer of a box went on whatever its length"
+kind = "unbounded"
+guards = ["test:test_agent_box.BrokerTest.test_no_answer_of_any_length_goes_on_to_the_gateway"]
+[incident.replant]
+file = "backend/agent_box.py"
+old = '''if (memory / "out.part").stat().st_size > ANSWER_BYTES:'''
+new = '''if False:'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맡긴 일의 답이 지나치게 길면 잘라서 받아, 컴퓨터의 메모리를 다 쓰지 않습니다."
+cause = "the gateway read all of a file of errors that the box can stretch"
+kind = "unbounded"
+guards = ["test:test_agent_jobs.AgentJobsTest.test_of_what_a_failed_run_wrote_as_errors_only_the_end_is_read"]
+[incident.replant]
+file = "backend/agent_jobs.py"
+old = '''_end_of(job.folder / "err.txt", 300)'''
+new = '''(job.folder / "err.txt").read_text(errors="replace")[-300:]'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "중간에 멈춘 일이 맥이나 폰에서 가져온 것도, 이어받은 일은 읽은 것으로 칩니다."
+cause = "what a box before had brought from the Mac or a phone and not listed was not found"
+kind = "leak"
+guards = ["test:test_agent_box.BrokerTest.test_what_another_box_has_left_from_the_mac_and_a_phone_counts_as_read"]
+[incident.replant]
+file = "backend/agent_box.py"
+old = '''                self._left_behind()'''
+new = '''                pass'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "메일이나 일정을 읽는 일의 요청이 실패해도 그 내용이 시스템 기록에 남지 않습니다."
+cause = "the path of a request, which the box chooses, was written to the journal"
+kind = "leak"
+guards = ["test:test_agent_box.BrokerTest.test_words_put_into_the_path_of_a_request_are_not_logged"]
+[incident.replant]
+file = "backend/agent_box.py"
+old = '''asked = self.path if self.path[3:] in self.server.reach | {"outcome"} else "/v/?"'''
+new = '''asked = self.path'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맥에서 가져오는 파일은, 도중에 일이 멈춰도 검사하기 전에는 이 컴퓨터에 남지 않습니다."
+cause = "a file of the Mac lay under a name on the disk before it had been looked through"
+kind = "leak"
+guards = ["test:test_agent_box.ReachTest.test_nothing_of_the_mac_stands_under_a_name_before_it_is_looked_through"]
+[incident.replant]
+file = "backend/agent_reach.py"
+old = '''with tempfile.TemporaryFile(dir=into.parent) as held:'''
+new = '''with open(into.parent / "mac-held", "w+b") as held:'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맥에서 가져오는 파일은, 도중에 일이 멈춰도 검사하기 전에는 이 컴퓨터에 남지 않습니다."
+cause = "what a killed broker had left of a file of the Mac stayed"
+kind = "leak"
+guards = ["test:test_agent_box.BrokerTest.test_what_another_box_has_left_from_the_mac_and_a_phone_counts_as_read"]
+[incident.replant]
+file = "backend/agent_box.py"
+old = '''left.unlink(missing_ok=True)'''
+new = '''pass'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맡긴 일의 잘못된 요청이 컴퓨터의 메모리를 다 쓰지 않습니다."
+cause = "a length below nothing made the broker read without end"
+kind = "unbounded"
+guards = ["test:test_agent_box.BrokerTest.test_a_request_of_a_length_below_nothing_is_not_read"]
+[incident.replant]
+file = "backend/agent_box.py"
+old = '''if size < 0:'''
+new = '''if False:'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "탭에 전하는 말은 omp 같은 에이전트가 떠 있는 탭에만 입력하고, 명령 창(셸)이나 다른 프로그램에는 입력하지 않습니다. 허락한 뒤 탭 안의 프로그램이 바뀌었으면 보내지도 닫지도 않습니다."
+cause = "what runs in a tab was not read as Rex answers, so every tab counted as a shell and no words reached any"
+kind = "outside"
+guards = ["test:test_agent_box.ActsTest.test_words_are_not_sent_to_a_shell_and_not_to_what_became_one"]
+[incident.replant]
+file = "backend/agent_reach.py"
+old = '''runs = said.get("foreground") or said.get("child") if isinstance(said, dict) else None'''
+new = '''runs = None'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "탭에 전하는 말은 omp 같은 에이전트가 떠 있는 탭에만 입력하고, 명령 창(셸)이나 다른 프로그램에는 입력하지 않습니다. 허락한 뒤 탭 안의 프로그램이 바뀌었으면 보내지도 닫지도 않습니다."
+cause = "a tab asked about before an update was told as changed when it was not"
+kind = "silent"
+guards = ["test:test_agent_box.ActsTest.test_words_are_not_sent_to_a_shell_and_not_to_what_became_one"]
+[incident.replant]
+file = "backend/agent_acts.py"
+old = '''if "program" not in was:'''
+new = '''if False:'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "일부가 됐거나 됐을 수도 있는 일을 하지 않았다고 말하지 않습니다. 메일을 한쪽 계정에서만 옮겼으면 몇 통을 옮겼는지 말합니다."
+cause = "a Mac that was never reached was told as a file that may be half placed"
+kind = "silent"
+guards = ["test:test_agent_box.ActsTest.test_what_went_out_and_got_no_answer_is_not_told_as_failed"]
+[incident.replant]
+file = "backend/agent_acts.py"
+old = '''if done.returncode == 255 and done.stdout.startswith(b"began"):'''
+new = '''if done.returncode == 255:'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "비밀번호나 키가 든 파일을 더 넓게 알아보고 맡긴 일에 넘기지 않습니다. 문서 속 비밀번호 표, 암호가 걸린 파일, 메일 첨부, 열어 볼 수 없는 압축 파일이 여기에 듭니다."
+cause = "a paper that only named a password, a screen design or an empty form, was kept from a job for good"
+kind = "meaning"
+guards = ["test:test_agent_box.ReachTest.test_papers_he_keeps_come_into_the_box"]
+[incident.replant]
+file = "backend/agent_secrets.py"
+old = '''if _near_like(looks[-1], (head.end() for head in HEAD_RE.finditer(looks[-1])), office=True):'''
+new = '''if HEAD_RE.search(looks[-1]):'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "비밀번호나 키가 든 파일을 더 넓게 알아보고 맡긴 일에 넘기지 않습니다. 문서 속 비밀번호 표, 암호가 걸린 파일, 메일 첨부, 열어 볼 수 없는 압축 파일이 여기에 듭니다."
+cause = "an Office paper attached to a mail has no name there, and its own inner files counted as hidden ones"
+kind = "meaning"
+guards = ["test:test_agent_box.ReachTest.test_papers_he_keeps_come_into_the_box"]
+[incident.replant]
+file = "backend/agent_secrets.py"
+old = '''office = kind in OFFICE or not kind and any(item.filename in ("[Content_Types].xml", "mimetype") for item in items)'''
+new = '''office = kind in OFFICE'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "비밀번호나 키가 든 파일을 더 넓게 알아보고 맡긴 일에 넘기지 않습니다. 문서 속 비밀번호 표, 암호가 걸린 파일, 메일 첨부, 열어 볼 수 없는 압축 파일이 여기에 듭니다."
+cause = "a program that only names the sign of a PDF was taken for a locked one"
+kind = "meaning"
+guards = ["test:test_agent_box.ReachTest.test_papers_he_keeps_come_into_the_box"]
+[incident.replant]
+file = "backend/agent_secrets.py"
+old = '''if head.startswith(b"%PDF-") or not _plain_text(source):'''
+new = '''if True:'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "비밀번호나 키가 든 파일을 더 넓게 알아보고 맡긴 일에 넘기지 않습니다. 문서 속 비밀번호 표, 암호가 걸린 파일, 메일 첨부, 열어 볼 수 없는 압축 파일이 여기에 듭니다."
+cause = "a table of passwords whose head has another word with it was not seen"
+kind = "leak"
+guards = ["test:test_agent_box.ReachTest.test_papers_he_keeps_come_into_the_box"]
+[incident.replant]
+file = "backend/agent_secrets.py"
+old = '''(?:[^\s]{1,30}[ \t])?'''
+new = ''''''
+
+[[incident]]
+fixed = "1.2.61"
+says = "비밀번호나 키가 든 파일을 더 넓게 알아보고 맡긴 일에 넘기지 않습니다. 문서 속 비밀번호 표, 암호가 걸린 파일, 메일 첨부, 열어 볼 수 없는 압축 파일이 여기에 듭니다."
+cause = "one damaged file made the whole folder fail"
+kind = "silent"
+guards = ["test:test_agent_box.ReachTest.test_a_damaged_file_stays_out_and_does_not_keep_the_others_out"]
+[incident.replant]
+file = "backend/agent_secrets.py"
+old = '''except Exception as exc:  # whatever else'''
+new = '''except OSError as exc:  # whatever else'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "특이한 내용이 든 파일에 비밀번호가 있는지 살피다가 맡긴 일이 멈춰 서지 않습니다."
+cause = "a pattern tried the same text over and over, and one file held the job until its hours were over"
+kind = "unbounded"
+guards = ["test:test_agent_box.ReachTest.test_no_writing_holds_up_the_look_for_secrets"]
+[incident.replant]
+file = "backend/agent_secrets.py"
+old = '''return html.unescape(re.sub(r"<[^<>]*>"'''
+new = '''return html.unescape(re.sub(r"<[^>]*>"'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맡긴 일이 작업 기록을 볼 때, 폴더가 어떤 식으로 이어져 있어도 숨긴 폴더나 비밀 폴더의 기록은 읽지 않습니다."
+cause = "single objects that are links out of a repository were not looked at"
+kind = "leak"
+guards = ["test:test_agent_box.ReachTest.test_commits_are_read_only_out_of_what_a_look_may_go_into"]
+[incident.replant]
+file = "backend/agent_reach.py"
+old = '''if len(part.name) == 2 and part.is_dir():'''
+new = '''if False:'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맡긴 일은 이제 내부망과 개인 VPN(테일넷) 안의 폰에만 접속합니다. 케이블이나 테일넷으로 연결된 폰이 아니면, 미리 허락해 둔 기종이라도 조작하기 전에 먼저 여쭤봅니다."
+cause = "a phone that adb had found by itself on the network counted as one on a cable"
+kind = "consent"
+guards = ["test:test_agent_box.PhoneTest.test_a_phone_found_on_the_network_is_asked_about_whatever_it_calls_itself"]
+[incident.replant]
+file = "backend/remote_phone.py"
+old = '''at, cable = _address(serial), not any(sign in serial for sign in ":.")'''
+new = '''at, cable = _address(serial), ":" not in serial'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맡긴 일은 이제 내부망과 개인 VPN(테일넷) 안의 폰에만 접속합니다. 케이블이나 테일넷으로 연결된 폰이 아니면, 미리 허락해 둔 기종이라도 조작하기 전에 먼저 여쭤봅니다."
+cause = "a phone in the list, at this computer's own name for itself, was refused"
+kind = "meaning"
+guards = ["test:test_agent_box.PhoneTest.test_a_phone_is_reached_at_an_address_of_the_house_and_never_by_a_name"]
+[incident.replant]
+file = "backend/remote_phone.py"
+old = '''host = "127.0.0.1" if host == "localhost" else host'''
+new = '''host = host'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "맡긴 일이 무엇을 읽었는지 확인하지 못하면, 그 일에는 인터넷을 쓰지 않습니다."
+cause = "what could not be listed was told to the job as a refusal of his, whom nobody had asked"
+kind = "silent"
+guards = ["test:test_agent_box.BrokerTest.test_when_what_was_brought_cannot_be_listed_the_web_stays_shut"]
+[incident.replant]
+file = "backend/agent_box.py"
+old = '''            if self.unlisted:
+                raise'''
+new = '''            if False:
+                raise'''
+
+[[incident]]
+fixed = "1.2.61"
+says = "비밀번호나 키가 든 파일을 더 넓게 알아보고 맡긴 일에 넘기지 않습니다. 문서 속 비밀번호 표, 암호가 걸린 파일, 메일 첨부, 열어 볼 수 없는 압축 파일이 여기에 듭니다."
+cause = "an Office document could bring in a hidden file along with its normal parts"
+kind = "leak"
+guards = ["test:test_agent_box.ReachTest.test_papers_he_keeps_come_into_the_box"]
+[incident.replant]
+file = "backend/agent_secrets.py"
+old = 'if office and path == "_rels/.rels":'
+new = 'if office:'
+
+[[incident]]
+fixed = "1.2.61"
+says = "비밀번호나 키가 든 파일을 더 넓게 알아보고 맡긴 일에 넘기지 않습니다. 문서 속 비밀번호 표, 암호가 걸린 파일, 메일 첨부, 열어 볼 수 없는 압축 파일이 여기에 듭니다."
+cause = "a reference in another paragraph counted as the value of an empty password field"
+kind = "meaning"
+guards = ["test:test_agent_box.ReachTest.test_papers_he_keeps_come_into_the_box"]
+[incident.replant]
+file = "backend/agent_secrets.py"
+old = 'if not office:'
+new = 'if True:'
+
+[[incident]]
+fixed = "1.2.61"
+says = "비밀번호나 키가 든 파일을 더 넓게 알아보고 맡긴 일에 넘기지 않습니다. 문서 속 비밀번호 표, 암호가 걸린 파일, 메일 첨부, 열어 볼 수 없는 압축 파일이 여기에 듭니다."
+cause = "a mail used up memory decoding a whole attachment before it counted against the unpacking limit"
+kind = "unbounded"
+guards = ["test:test_agent_box.ReachTest.test_mail_screening_spends_one_budget_and_checks_across_encoding_lines"]
+[incident.replant]
+file = "backend/agent_secrets.py"
+old = 'left[0] -= end // 4 * 3 - (int(packed.endswith(b"=")) + int(packed.endswith(b"==")))'
+new = 'pass'
+
+[[incident]]
+fixed = "1.2.61"
+says = "일부가 됐거나 됐을 수도 있는 일을 하지 않았다고 말하지 않습니다. 메일을 한쪽 계정에서만 옮겼으면 몇 통을 옮겼는지 말합니다."
+cause = "a connector that had received an approved write could be asked again before the first outcome was known"
+kind = "order"
+guards = ["test:test_company_read.ChangeTest.test_a_mail_with_an_uncertain_start_is_not_sent_again"]
+[incident.replant]
+file = "backend/company_read.py"
+old = 'if inputs is not None and tool not in _READ_ONLY:'
+new = 'if False:'

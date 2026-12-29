@@ -8,6 +8,7 @@ import fnmatch
 import html
 import http.client
 import ipaddress
+import itertools
 import json
 import os
 import re
@@ -18,6 +19,7 @@ import socket
 import ssl
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 import unicodedata
@@ -26,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 
-from agent_secrets import NAME_RE as SECRET_NAME_RE, has_secret
+from agent_secrets import has_secret, secret_name
 
 HOME = Path.home()
 MAC = os.environ.get("VELODY_MAC", "mac-ego")
@@ -93,7 +95,7 @@ def in_home(path: str) -> Path:
     if full != HOME and HOME not in full.parents:
         raise Refused(f"보스의 홈 폴더 밖이라 볼 수 없다: {path[:120]}")
     parts = full.relative_to(HOME).parts
-    if any(part.startswith(".") for part in parts) or parts and parts[0] in SHUT or any(SECRET_NAME_RE.search(part) for part in parts):
+    if any(part.startswith(".") for part in parts) or parts and parts[0] in SHUT or any(secret_name(part) for part in parts):
         raise Refused(f"숨은 파일이거나 비밀이라 볼 수 없다: {path[:120]}")
     return full
 
@@ -108,7 +110,7 @@ def _walk(top: Path, until: float):
     while left and time.monotonic() < until:
         with contextlib.suppress(OSError), os.scandir(left.pop()) as entries:
             for entry in entries:
-                if entry.name.startswith(".") or entry.name in SHUT or SECRET_NAME_RE.search(entry.name) or entry.is_symlink():
+                if entry.name.startswith(".") or entry.name in SHUT or secret_name(entry.name) or entry.is_symlink():
                     continue
                 if entry.is_dir(follow_symlinks=False):
                     left.append(Path(entry.path))
@@ -124,7 +126,7 @@ def _named(top: Path, pattern: str, until: float, least: float = 0, newer: float
                           *([f"--size=+{int(least)}b"] if least else []), *([f"--changed-within={int(newer * 24) or 1}h"] if newer else []), "--glob", "--", pattern, str(top)], capture_output=True, timeout=90, stdin=subprocess.DEVNULL).stdout
     for name in map(os.fsdecode, filter(None, out.split(b"\0"))):
         path = Path(name.rstrip("/"))
-        if not any(SECRET_NAME_RE.search(part) for part in path.relative_to(HOME).parts) and not path.is_symlink():
+        if not any(secret_name(part) for part in path.relative_to(HOME).parts) and not path.is_symlink():
             yield path
 
 
@@ -227,19 +229,74 @@ def computer(given: dict) -> str:
     raise Refused("what은 disk, memory, uptime, processes, services, ports, gpu, folder_sizes 가운데 하나다")
 
 
+def _open(path: Path) -> bool:
+    """Whether a look may go into it: not hidden, no secret, no link on the way."""
+    with contextlib.suppress(Refused):
+        return in_home(str(path)) == path
+    return False
+
+
+# git as it is started in a folder of his. The settings of a repository can name programs, and one may have come as an archive with its own: nothing
+# is fetched, by no way at all, for a fetch runs what they say; and nothing else of them that would run a program is left to them.
+_GIT = ["git", "--no-lazy-fetch", "--no-pager", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "log.showSignature=false"]
+_NO_FETCH = {"GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1"}
+
+
+def _git(repo: Path, *args: str) -> str:
+    return run([*_GIT, "-C", str(repo), *args], 15, env=os.environ | _NO_FETCH)
+
+
+def _holder(place: Path) -> Path:
+    """The folder that a repository's own one stands in: ``.git`` and what is inside are hidden, as they should be."""
+    parts = place.parts
+    return Path(*parts[:parts.index(".git")]) if ".git" in parts else place
+
+
+def _stores(kept: Path, walked: set[str], deep: int = 0):
+    """Where git looks for what a repository keeps: the folder of its objects, what is linked in it and in its packs, and the folders that
+    ``info/alternates`` names, which may name more in turn. Each is given before anything is read of it."""
+    yield kept
+    if (real := os.path.realpath(kept)) in walked:  # git takes a folder once, however often it is named
+        return
+    walked.add(real)
+    with contextlib.suppress(FileNotFoundError):
+        yield from (kept / "pack").iterdir()
+    with contextlib.suppress(FileNotFoundError):
+        for part in kept.iterdir():
+            yield part  # looked at before anything is read of it
+            if len(part.name) == 2 and part.is_dir():  # a single object may be a link, too
+                with os.scandir(part) as loose:
+                    yield from (Path(one.path) for one in loose if one.is_symlink())
+    rows = b""
+    with contextlib.suppress(FileNotFoundError):
+        rows = (kept / "info/alternates").read_bytes()
+    for row in map(os.fsdecode, rows.split(b"\n")):  # as git reads it: a row ends at a newline and nowhere else, byte for byte
+        if row and not row.startswith("#"):
+            if row.startswith('"') or "\0" in row or deep > 5:  # not the path it looks like, or further than git goes
+                raise Refused("alternates")
+            yield from _stores(kept / row, walked, deep + 1)  # ".." goes up from where a link before it leads, as git takes it
+
+
+def _readable(repo: Path) -> bool:
+    """Whether all that git reads to show the commits of ``repo``, itself a folder a look may go into, is one too: what its ``.git`` is or names,
+    and where its commits are kept, by a link or by a line that names another place."""
+    own = [repo / one for one in _git(repo, "rev-parse", "--absolute-git-dir", "--git-common-dir").splitlines()]
+    return all(_open(_holder(Path(os.path.realpath(place)))) for place in itertools.chain(own, _stores(own[-1] / "objects", set())))
+
+
 def git_log(given: dict) -> str:
-    """What was done in his projects, by the messages of the commits. Nothing a repository has configured is run."""
+    """What was done in his projects, by the messages of the commits. Nothing a repository has configured is run (``_GIT``)."""
     top, days = in_home(str(given.get("folder") or "~")), min(max(int(given.get("days") or 7), 1), 400)
-    repos = [top] if (top / ".git").exists() else [p for p in sorted(top.glob("*")) + sorted(top.glob("*/*")) if (p / ".git").is_dir() and not p.is_symlink()]
+    repos = [top] if (top / ".git").exists() else [p for p in sorted(top.glob("*")) + sorted(top.glob("*/*")) if (p / ".git").is_dir() and not p.is_symlink() and _open(p)]
     out, missed = [], [told(repo) for repo in repos[60:]]
     for repo in repos[:60]:
-        try:
-            text = run(["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "log.showSignature=false", "-C", str(repo), "log", "--all", "--no-merges", f"--since={days}.days",
-                        "--no-ext-diff", "--no-textconv", "--date=short", "--format=%ad %an: %s", "-n", "150"], 15)
-        except (subprocess.TimeoutExpired, Refused):
+        text = None
+        with contextlib.suppress(subprocess.TimeoutExpired, Refused, OSError):
+            if _readable(repo):
+                text = _git(repo, "log", "--all", "--no-merges", f"--since={days}.days", "--no-ext-diff", "--no-textconv", "--date=short", "--format=%ad %an: %s", "-n", "150")
+        if text is None:
             missed.append(told(repo))
-            continue
-        if text.strip():
+        elif text.strip():
             out.append(f"## {told(repo)}" + (" (새것부터 150개만)" if text.count("\n") >= 150 else "") + f"\n{text}")
     text = "\n".join(out)
     return ((text[:40_000] or "본 곳에는 그 사이 커밋이 없다") + ("\n(너무 길어서 여기까지만)" if len(text) > 40_000 else "")
@@ -437,17 +494,18 @@ def tabs() -> list[dict]:
                     about = {"block": block, "session_id": session["session_id"], "session": session.get("label", ""), "tab": window.get("label", ""), "title": "", "program": ""}
                     for key, method in (("title", "title"), ("program", "process")):
                         with contextlib.suppress(Refused, ValueError):
-                            about[key] = _word(json.loads(rex(*asks, method, "{}")))
+                            said = json.loads(rex(*asks, method, "{}"))
+                            about[key] = _program(said) if key == "program" else str(said.get("title") or "") if isinstance(said, dict) else ""
                     out.append(about)
     return out
 
 
-def _word(said) -> str:
-    """The name in whatever shape Rex answers."""
-    if isinstance(said, dict):
-        said = next((said[key] for key in ("title", "command", "name", "argv", "process") if said.get(key)), "")
-        return _word(said) if isinstance(said, (dict, list)) else str(said)
-    return " ".join(map(str, said)) if isinstance(said, list) else str(said or "")
+def _program(said) -> str:
+    """The name of what runs in front in a tab, out of Rex's answer about its ``process``: of ``foreground``, else of ``child``, the script it runs, else
+    what it calls itself, else its name. "" when the answer does not say."""
+    runs = said.get("foreground") or said.get("child") if isinstance(said, dict) else None
+    named = next((runs[key] for key in ("script", "argv0", "name") if isinstance(runs.get(key), str) and runs[key]), "") if isinstance(runs, dict) else ""
+    return Path(named).name.lstrip("-")
 
 
 def rex_tabs(given: dict) -> str:
@@ -481,7 +539,7 @@ def mac_path(path: str) -> str:
     """A path of the Mac's home, quoted for its shell."""
     parts = re.sub(r"^(?:~|/Users/[^/]+)/?", "", str(path or "")).strip("/").split("/")
     folded = [unicodedata.normalize("NFKC", part).casefold() for part in parts]  # its disk does not tell ~/library from ~/Library
-    if parts != [""] and any(not part or part.startswith(".") or part == "library" or SECRET_NAME_RE.search(part) or not part.isprintable() for part in folded):
+    if parts != [""] and any(not part or part.startswith(".") or part == "library" or secret_name(part) or not part.isprintable() for part in folded):
         raise Refused("맥의 그곳은 볼 수 없다")
     return "~/" + shlex.quote("/".join(parts)) if parts != [""] else "~"
 
@@ -502,13 +560,19 @@ def mac_bring(given: dict, into: Path) -> str:
     path = mac_path(given.get("path") or "")
     name = str(given.get("path")).rstrip("/").rsplit("/", 1)[-1]
     (into / "mac").mkdir(parents=True, exist_ok=True)
-    copy = into.parent / f"mac-{secrets.token_hex(4)}"  # not where the box sees it before it has been looked through
-    with open(copy, "wb") as target:
-        done = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", MAC, f"test -f {path} && head -c {FILE_BYTES} {path}"], stdout=target, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=600)
-    with open(copy, "rb") as brought:
-        secret = has_secret(brought, name)
-    if done.returncode or secret:
-        copy.unlink()
-        raise Refused("비밀이 들어 있거나 들어 있는지 볼 수 없어서 가져오지 않았다" if secret else "맥에 닿지 않거나 그런 파일이 없다")
-    copy.replace(into / "mac" / name)
+    # No name until it has been looked through: a broker that is killed while it comes leaves nothing of it behind.
+    with tempfile.TemporaryFile(dir=into.parent) as held:
+        done = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", MAC, f"test -f {path} && head -c {FILE_BYTES} {path}"], stdout=held, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=600)
+        held.seek(0)
+        secret = has_secret(held, name)
+        if done.returncode or secret:
+            raise Refused("비밀이 들어 있거나 들어 있는지 볼 수 없어서 가져오지 않았다" if secret else "맥에 닿지 않거나 그런 파일이 없다")
+        held.seek(0)
+        copy = into.parent / f"mac-{secrets.token_hex(4)}"  # whole before the box sees it
+        try:
+            with open(copy, "wb") as target:
+                shutil.copyfileobj(held, target, 1 << 20)
+            copy.replace(into / "mac" / name)
+        finally:
+            copy.unlink(missing_ok=True)
     return f"/in/mac/{name} ({(into / 'mac' / name).stat().st_size} bytes)"
