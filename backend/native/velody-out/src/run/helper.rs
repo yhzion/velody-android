@@ -269,6 +269,11 @@ impl Session {
             }
             return Ok(());
         }
+        // What answers nothing carries no number, as the line with which a listener says that it is ready: Python looks each
+        // line up by its number and lets the others go.
+        if framing == ReplyFraming::ObjectUntil && row.get("id").is_none() {
+            return Ok(());
+        }
         let id = framing.id(&row)?;
         if let Some(job) = jobs.iter_mut().find(|job| job.result.is_none() && id.is_none_or(|i| i == job.id)) {
             job.result = job.matcher.receive(framing, row, true);

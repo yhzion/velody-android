@@ -22,27 +22,29 @@ fn names(v: &Value) -> Result<Vec<&str>, NotAsked> {
     }
 }
 
+/// A case whose dicts of text keys stand as objects; a key that is no text leaves a mark that no caller asks for.
+pub(crate) fn normalize(v: &Value) -> Value {
+    if let Some(pairs) = v.get("$dict").and_then(Value::as_array) {
+        let mut map = serde_json::Map::new();
+        for pair in pairs {
+            if let Some([k, v]) = pair.as_array().map(Vec::as_slice) {
+                let key = k.get("$str").and_then(Value::as_str).unwrap_or("\0mixed dictionary keys");
+                map.insert(key.to_owned(), normalize(v));
+            }
+        }
+        return Value::Object(map);
+    }
+    match v {
+        Value::Array(items) => Value::Array(items.iter().map(normalize).collect()),
+        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), normalize(v))).collect()),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => v.clone(),
+    }
+}
+
 pub(crate) fn call_line(name: &str, case: &Value) -> Asked {
     // Returning rows unchanged must retain the door's mixed-key dictionary encoding.
     if name == "_rows" {
         return call(name, &Args::from_line(case));
-    }
-    fn normalize(v: &Value) -> Value {
-        if let Some(pairs) = v.get("$dict").and_then(Value::as_array) {
-            let mut map = serde_json::Map::new();
-            for pair in pairs {
-                if let Some([k, v]) = pair.as_array().map(Vec::as_slice) {
-                    let key = k.get("$str").and_then(Value::as_str).unwrap_or("\0mixed dictionary keys");
-                    map.insert(key.to_owned(), normalize(v));
-                }
-            }
-            return Value::Object(map);
-        }
-        match v {
-            Value::Array(items) => Value::Array(items.iter().map(normalize).collect()),
-            Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), normalize(v))).collect()),
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => v.clone(),
-        }
     }
     let args = Args::from_line(&normalize(case));
     call(name, &args)

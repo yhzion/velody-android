@@ -12,6 +12,8 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use velody_logic::answer::reader::Json as Python;
+use velody_logic::dance_review;
 use velody_logic::editions::{self as rules, Manifest, Review, Revision, Window};
 use velody_logic::py::value;
 
@@ -54,6 +56,22 @@ pub struct Compared {
     pub verdict: String,
     pub issues: Vec<Value>,
     pub measures: Vec<Value>,
+}
+
+/// `dance_review.compare`, as [`Ledger::review`] takes it. It refuses nothing: what it cannot read is an issue of the judgement.
+#[must_use]
+pub fn compare(reference: &Value, rendered: &Value) -> Compared {
+    let judged = dance_review::compare(&Python::of(reference), &Python::of(rendered));
+    let Ok(Value::Object(mut judged)) = serde_json::to_value(judged) else {
+        // A judgement of texts, whole numbers and finite fractions is always JSON.
+        return Compared { verdict: "incomplete".to_owned(), issues: Vec::new(), measures: Vec::new() };
+    };
+    let verdict = judged.get("verdict").and_then(Value::as_str).unwrap_or("incomplete").to_owned();
+    let mut list = |key: &str| match judged.remove(key) {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    };
+    Compared { verdict, issues: list("issues"), measures: list("measures") }
 }
 
 /// The ledger file, the code that draws the stage, and the rule number of the comparison.

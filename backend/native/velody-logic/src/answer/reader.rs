@@ -21,6 +21,39 @@ pub enum Json {
     Object(Vec<(String, Json)>),
 }
 
+impl Json {
+    /// A value that `serde_json` has read. `{"$float": "nan" | "inf" | "-inf"}` is how the ledger of editions and the door write
+    /// a number that is none.
+    #[must_use]
+    pub fn of(value: &serde_json::Value) -> Json {
+        use serde_json::Value;
+        match value {
+            Value::Null => Json::Null,
+            Value::Bool(is) => Json::Bool(*is),
+            Value::Number(n) => {
+                if let Some(x) = n.as_i64() {
+                    Json::Int(x)
+                } else if let Some(x) = n.as_f64().filter(|_| n.is_f64()) {
+                    Json::Float(x)
+                } else {
+                    Json::Big(n.to_string())
+                }
+            }
+            Value::String(text) => Json::Text(text.clone()),
+            Value::Array(items) => Json::List(items.iter().map(Json::of).collect()),
+            Value::Object(map) => {
+                let special = map.get("$float").filter(|_| map.len() == 1).and_then(Value::as_str);
+                match special {
+                    Some("nan") => Json::Float(f64::NAN),
+                    Some("inf") => Json::Float(f64::INFINITY),
+                    Some("-inf") => Json::Float(f64::NEG_INFINITY),
+                    _ => Json::Object(map.iter().map(|(key, value)| (key.clone(), Json::of(value))).collect()),
+                }
+            }
+        }
+    }
+}
+
 /// One thing that has been read: the key, the value, and whether it is complete. ("", null) marks the end of an object.
 pub type Read = (String, Json, bool);
 

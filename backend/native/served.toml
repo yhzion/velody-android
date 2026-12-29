@@ -172,3 +172,19 @@ functions = ["told", "_walk", "_named", "find_files", "bring", "_sizes", "comput
 ["backend/remote_phone.py"]
 from = "884ebe6f"
 functions = ["standing", "_beside", "settle", "devices", "apps", "view"]
+
+["backend/stage/group_watch.py"]
+from = "a16678f3"
+functions = ["glance", "background", "middle", "steady", "laid", "parted", "bodies", "looked", "boxes_of", "handed_over", "watch_group"]
+
+["backend/stage/dance_watch.py"]
+from = "a16678f3"
+functions = ["shared", "area", "overlap", "near", "pairs", "Track.__init__", "Track._on", "Track._seen", "Track.guess", "Track.way", "Track.worth", "Track.add", "follow"]
+
+["backend/stage/dance_judge.py"]
+from = "a1c30f85"
+functions = ["ask", "picture", "pick"]
+
+["backend/stage/dance_sync.py"]
+from = "0e195f0d"
+functions = ["wave", "begins", "_kept"]

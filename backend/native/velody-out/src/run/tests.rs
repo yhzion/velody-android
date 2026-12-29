@@ -64,3 +64,34 @@ async fn exact_cap_does_not_mark_stream_truncated() -> Result<(), OutError> {
     assert!(!out.truncated);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_ready_notice_is_not_part_of_a_numbered_reply() -> Result<(), OutError> {
+    use super::{HelperAsk, HelperSpec, JsonHelper, OnTimeout, ReplyFraming};
+    use serde_json::json;
+
+    let script = r#"echo '{"ready":true}'
+read -r request
+echo '{"id":0,"beats":[]}'
+echo '{"id":1,"lines":["not ours"]}'
+echo '{"id":0,"lines":[]}'"#;
+    let mut helper = JsonHelper::new(HelperSpec {
+        command: CommandSpec { argv: ["/bin/sh", "-c", script].map(OsString::from).into(), ..CommandSpec::default() },
+        inherit_stderr: false,
+        framing: ReplyFraming::ObjectUntil,
+        on_timeout: OnTimeout::Kill,
+        max_line_bytes: HelperSpec::DEFAULT_MAX_LINE_BYTES,
+    });
+    let request = HelperAsk {
+        payload: json!({}),
+        timeout: std::time::Duration::from_secs(5),
+        until_key: None,
+        answer_key: None,
+        item_key: None,
+        done_key: None,
+    };
+    let answer = helper.ask(&request).await?;
+    helper.close().await?;
+    assert_eq!(answer, json!([{"id":0,"beats":[]},{"id":0,"lines":[]}]));
+    Ok(())
+}

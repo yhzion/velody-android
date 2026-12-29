@@ -550,3 +550,18 @@ from = "b37d3f1"
 file = "backend/stage/postcard.py"
 functions = []
 outside = ["mat", "endless", "compose"]
+
+[group_watch]
+from = "a16678f3"
+file = "backend/stage/group_watch.py"
+functions = ["lens", "doubted", "shots", "ways", "measured", "contained"]
+
+[dance_judge]
+from = "a1c30f85"
+file = "backend/stage/dance_judge.py"
+functions = ["unfit", "measured"]
+
+[scorebook]
+from = "a16678f3"
+file = "backend/stage/scorebook.py"
+functions = ["_settled", "_sources", "_actors", "_pieces", "_seen", "_bridged", "_fingers", "_bends", "_shots", "compose", "_wave", "reference"]

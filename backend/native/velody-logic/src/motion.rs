@@ -12,7 +12,7 @@ use crate::skeleton::{self, FPS, HAND, Lengths, Limb, POINTS, Posture, SIDES, Tu
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::f64::consts::PI;
 
-const BONES: usize = 18;
+pub const BONES: usize = 18;
 pub const SIZE: usize = 4 + 3 * BONES;
 pub type Pose = [f64; SIZE];
 /// Keys per count.

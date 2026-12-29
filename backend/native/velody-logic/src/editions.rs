@@ -115,9 +115,9 @@ pub(crate) struct Member {
     pub(crate) local_name: String,
     pub(crate) aliases: Vec<String>,
     #[serde(deserialize_with = "Option::deserialize")]
-    shoe: Option<String>,
+    pub(crate) shoe: Option<String>,
     #[serde(deserialize_with = "Option::deserialize")]
-    accent: Option<String>,
+    pub(crate) accent: Option<String>,
     pub(crate) seen: Vec<Sighting>,
 }
 #[derive(Debug, Deserialize)]

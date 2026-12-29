@@ -2052,10 +2052,13 @@ dependencies = [
 name = "velody-work"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "rustix",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
+ "tracing",
  "velody-logic",
  "velody-out",
  "velody-store",

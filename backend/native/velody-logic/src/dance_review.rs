@@ -37,7 +37,8 @@ use serde::Serialize;
 
 pub const RULESET: u32 = 2;
 const FPS: f64 = 30.0;
-const VIEWS: [&str; 4] = ["475x751", "751x475", "821x1088", "1088x821"];
+/// The screens a rehearsal is measured on.
+pub const VIEWS: [&str; 4] = ["475x751", "751x475", "821x1088", "1088x821"];
 const LANDMARKS: [&str; 6] = ["head", "torso", "hands", "feet", "fingers", "face"];
 const WAVE: [&str; 4] = ["chest", "back", "waist", "hips"];
 /// `motion.BONES`: the directions of a pose, in this order.

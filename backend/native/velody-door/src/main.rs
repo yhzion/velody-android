@@ -36,6 +36,7 @@ mod consent;
 mod context_monitor;
 mod coordinator;
 mod cues;
+mod dance_judge;
 mod dance_review;
 mod dance_sync;
 mod darkroom;
@@ -49,6 +50,7 @@ mod figures;
 mod foresight;
 mod formation;
 mod google_read;
+mod group_watch;
 mod growth;
 mod handover;
 mod haru_realtime;
@@ -84,6 +86,7 @@ mod recall;
 mod remote_phone;
 mod rex_observer;
 mod roles;
+mod scorebook;
 mod scripture;
 mod side_talk;
 mod sing_along;
@@ -168,6 +171,9 @@ fn answer(case: &Value) -> Answer {
         Some(("agent_acts", name)) => asked(agent_acts::call(name, &Args::from_line(case))),
         Some(("agent_box", name)) => asked(agent_box::call(name, &Args::from_line(case))),
         Some(("dance_sync", name)) => asked(dance_sync::call(name, &Args::from_line(case))),
+        Some(("dance_judge", name)) => asked(dance_judge::call(name, &Args::from_line(&editions::normalize(case)))),
+        Some(("group_watch", name)) => asked(group_watch::call(name, &Args::from_line(case))),
+        Some(("scorebook", name)) => asked(scorebook::call(name, &Args::from_line(case))),
         Some(("eyes", name)) => asked(eyes::call(name, &Args::from_line(case))),
         Some(("motion", name)) => asked(motion::call(name, &Args::from_line(case))),
         Some(("skeleton", name)) => asked(skeleton::call(name, &Args::from_line(case))),

@@ -13,7 +13,7 @@ pub mod history;
 pub mod means;
 pub mod memory;
 pub mod memory_views;
-mod npz;
+pub mod npz;
 pub mod recall;
 pub mod rex_observer;
 pub mod scripture;
