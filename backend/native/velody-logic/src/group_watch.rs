@@ -295,7 +295,9 @@ pub fn doubted(looks: &[Look], shot: &[i32], flow: &[[f64; 4]], score: &[f64], (
 // ------------------------------------------------------------------ cuts
 
 /// How unlike two stamps are at least, on both sides of a cut; 0.56 is chance.
-const CUT: f32 = 0.3;
+const CUT: f64 = 0.3;
+/// NumPy compares `least` in float64, but the dissolve's `unlike` array in float32.
+const DISSOLVE_CUT: f32 = 0.3;
 /// Pictures on both sides that must all be unlike: a flash of up to three is no cut.
 const HOLD: usize = 4;
 
@@ -373,7 +375,7 @@ pub fn shots(stamps: &[u8], n: usize, sure: &[f64]) -> Result<(Vec<i32>, Vec<boo
     let step: Vec<f64> = std::iter::once(0.0).chain(far.first().into_iter().flatten().map(|&v| f64::from(v))).collect();
     let mut starts: Vec<usize> = Vec::new();
     for i in 0..n {
-        if !(at(&least, i) > f64::from(CUT) && at(sure, i) < SURE) {
+        if !(at(&least, i) > CUT && at(sure, i) < SURE) {
             continue;
         }
         let before = step.get(i.saturating_sub(8).max(1)..i).unwrap_or_default();
@@ -396,7 +398,7 @@ pub fn shots(stamps: &[u8], n: usize, sure: &[f64]) -> Result<(Vec<i32>, Vec<boo
         let mut change = vec![0.0_f32; wide];
         let mut scratch = vec![0.0_f32; wide];
         for i in 0..n.saturating_sub(both) {
-            if !(ends.get(i).is_some_and(|&v| v > CUT)) {
+            if !(ends.get(i).is_some_and(|&v| v > DISSOLVE_CUT)) {
                 continue;
             }
             let (a, m, b) = (row(i), row(i.saturating_add(wide_of)), row(i.saturating_add(both)));

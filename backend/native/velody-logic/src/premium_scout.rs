@@ -4,6 +4,7 @@ use crate::music::names::{called, run_of, tokens};
 use crate::py::{num, re::ReError, text};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
@@ -26,7 +27,7 @@ impl From<editions::Error> for Error {
     fn from(e: editions::Error) -> Self {
         match e {
             editions::Error::Key => Self::Key,
-            editions::Error::Value | editions::Error::Type | editions::Error::Base64(_) => Self::Invalid,
+            editions::Error::Value | editions::Error::Type | editions::Error::Base64(_) | editions::Error::Refused(_) => Self::Invalid,
         }
     }
 }
@@ -108,8 +109,8 @@ struct Blocker {
     scope: String,
     id: String,
     why: String,
-    #[serde(flatten)]
-    window: Frames,
+    from: Option<i64>,
+    till: Option<i64>,
 }
 
 pub fn findings(m: &Manifest, summary: &Summary) -> Result<Vec<Finding>, Error> {
@@ -180,9 +181,11 @@ pub fn findings(m: &Manifest, summary: &Summary) -> Result<Vec<Finding>, Error> 
         );
     }
     for b in &summary.blockers {
+        // A missing local file has no frame range, unlike a recovery blocker.
+        let window = Frames { lo: b.from, hi: b.till };
         if b.scope == "member" {
-            if !told.contains(&(b.id.as_str(), b.window.lo, b.window.hi)) {
-                add("dance", Some("individual"), "not_measured", b.why.clone(), b.window, Some(&b.id), Vec::new());
+            if !told.contains(&(b.id.as_str(), b.from, b.till)) {
+                add("dance", Some("individual"), "not_measured", b.why.clone(), window, Some(&b.id), Vec::new());
             }
         } else {
             let (topic, look) = if b.scope == "camera" { ("camera", Some("broadcast")) } else { ("sources", None) };
@@ -191,7 +194,7 @@ pub fn findings(m: &Manifest, summary: &Summary) -> Result<Vec<Finding>, Error> 
                 look,
                 &format!("unusable_{}", b.scope),
                 b.why.clone(),
-                b.window,
+                window,
                 None,
                 (!b.id.is_empty()).then(|| b.id.clone()).into_iter().collect(),
             );
@@ -624,4 +627,160 @@ fn entry(r: Renderer) -> Option<Entry> {
 }
 pub fn search(response: Option<Vec<Renderer>>) -> Option<Vec<Entry>> {
     response.map(|rows| rows.into_iter().filter_map(entry).take(20).collect())
+}
+
+/// The operator can offer pictures only for these sources. A discovered source is not yet analysed.
+pub fn pictures(m: &Manifest) -> impl Iterator<Item = &str> {
+    m.evidence.sources.iter().filter(|s| s.status != "rejected" && PICTURES.contains(&s.kind.as_str())).map(|s| s.id.as_str())
+}
+
+/// Only the date and stage of an edition are public search terms.
+pub fn questions(m: &Manifest) -> Result<Vec<String>, Error> {
+    let (dates, stages) = stated(&tokens(&m.evidence.edition)?.join(" "));
+    asks(m, &dates, &stages)
+}
+
+/// Ignore malformed and live broadcasts independently, not the whole search.
+pub fn entries(page: &Value) -> Vec<Entry> {
+    crate::lookup::videos_in(page).into_iter().filter_map(|v| entry(Renderer::deserialize(v).ok()?)).take(20).collect()
+}
+
+pub const MODEL: &str = "dmvm-flash";
+const ASKED: usize = 60;
+const SAID: usize = 12;
+const LOOKS: [&str; 5] = ["wide", "broadcast", "individual", "recording", "credits"];
+static ROW: LazyLock<Option<Regex>> = LazyLock::new(|| regex(r"(?m)^\W*(F\d+)\s*\|\s*(\w+)\s*\|([^|\n]*)\|(.+)$"));
+static WORD: LazyLock<Option<Regex>> = LazyLock::new(|| regex(r"[\p{L}\p{N}_]+"));
+static LINK: LazyLock<Option<Regex>> = LazyLock::new(|| regex(r"(?i)https?:|www\."));
+
+/// Findings are computed before asking. An answer can only refer to the numbered subset shown to the model.
+pub struct Proposal<'a> {
+    m: &'a Manifest,
+    findings: Vec<Finding>,
+    roles: Seconds<'a>,
+    apart: Vec<Apart<'a>>,
+}
+
+fn seconds(frame: i64) -> f64 {
+    let s = frame as f64 / FPS;
+    num::round_to(s, 1).unwrap_or(s)
+}
+
+impl<'a> Proposal<'a> {
+    pub fn new(m: &'a Manifest, summary: &Summary) -> Result<Self, Error> {
+        let findings = findings(m, summary)?;
+        let (roles, apart) = parts(m)?;
+        Ok(Self { m, findings, roles, apart })
+    }
+
+    /// Project the checked manifest into data, never sending locations, origins or raw source IDs as the source table.
+    pub fn prompt(&self, notes: impl Iterator<Item = &'a str>) -> Option<String> {
+        if self.findings.is_empty() {
+            return None;
+        }
+        let m = self.m;
+        let mut numbers = BTreeMap::new();
+        let sources: Vec<_> = m.evidence.sources.iter().enumerate().map(|(i, s)| {
+            let id = format!("S{}", i.saturating_add(1));
+            let source = json!({"id": id, "type": s.kind, "status": s.status, "this_performance": s.performance.as_ref() == Some(&m.evidence.edition)});
+            numbers.insert(s.id.as_str(), id);
+            source
+        }).collect();
+        let members: Vec<_> = m.roster.members.iter().map(|p| json!({"id": line(&p.id, 60), "name": line(&p.stage_name, 60)})).collect();
+        let findings: Vec<_> = self
+            .findings
+            .iter()
+            .take(ASKED)
+            .map(|f| {
+                let cited: Vec<_> = f.sources.iter().filter_map(|s| numbers.get(s.as_str())).collect();
+                let mut row =
+                    json!({"id": f.id, "topic": f.topic, "rule": f.rule, "what": line(&f.what, 200), "member": f.member, "sources": cited});
+                if let Some(row) = row.as_object_mut() {
+                    for (key, frame) in [("from", f.window.lo), ("till", f.window.hi)] {
+                        if let Some(frame) = frame {
+                            row.insert(key.to_owned(), json!(seconds(frame)));
+                        }
+                    }
+                }
+                row
+            })
+            .collect();
+        let apart: Vec<_> = self
+            .apart
+            .iter()
+            .take(40)
+            .map(|a| {
+                json!({"voice": a.voice, "centre": a.centre, "camera": a.camera,
+            "from": seconds(a.from), "till": seconds(a.till)})
+            })
+            .collect();
+        let notes: Vec<_> = notes.take(20).map(|note| line(note, 200)).collect();
+        Some(num::json_dumps(
+            &json!({"song": line(&m.recording.title, 100), "artist": line(&m.recording.artist, 100), "members": members,
+            "sources": sources, "findings": findings, "voice_elsewhere": apart, "notes": notes}),
+            false,
+            false,
+            false,
+        ))
+    }
+
+    fn suggestions(&self, said: &str) -> Result<Vec<Value>, Error> {
+        let mut out = Vec::new();
+        if said.is_empty() {
+            return Ok(out);
+        }
+        let row = ROW.as_ref().ok_or(Error::Invalid)?;
+        let word = WORD.as_ref().ok_or(Error::Invalid)?;
+        let link = LINK.as_ref().ok_or(Error::Invalid)?;
+        let mut taken = BTreeSet::new();
+        for captures in row.captures_iter(said) {
+            let (_, [id, look, cited, why]) = captures.extract();
+            let Some(f) = self.findings.iter().take(ASKED).find(|f| f.id == id) else { continue };
+            let look = text::lower(look);
+            let why = line(why, 200);
+            if taken.contains(id) || !LOOKS.contains(&look.as_str()) || why.is_empty() || link.is_match(&why) {
+                continue;
+            }
+            let mut cited: Vec<_> = word.find_iter(cited).map(|w| w.as_str()).collect();
+            if matches!(cited.as_slice(), [only] if only.eq_ignore_ascii_case("none")) {
+                cited.clear();
+            }
+            let mut seen = BTreeSet::new();
+            let Some(sources) = cited
+                .into_iter()
+                .filter(|s| seen.insert(*s))
+                .map(|s| {
+                    let number = s.strip_prefix('S')?;
+                    if number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
+                        return None;
+                    }
+                    let i = number.parse::<usize>().ok()?.checked_sub(1)?;
+                    Some(self.m.evidence.sources.get(i)?.id.as_str())
+                })
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            taken.insert(id);
+            out.push(json!({"finding": id, "look": look, "member": f.member, "from": f.window.lo, "till": f.window.hi,
+                "sources": sources, "why": why, "certainty": "uncertain"}));
+            if out.len() == SAID {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn finish(self, said: &str) -> Result<Value, Error> {
+        let mut topics = BTreeMap::<&str, Vec<&str>>::new();
+        for finding in &self.findings {
+            topics.entry(&finding.topic).or_default().push(&finding.id);
+        }
+        let (recording, edition) = self.m.key();
+        let answered = !self.findings.is_empty() && !said.is_empty();
+        let suggestions = if answered { self.suggestions(said)? } else { Vec::new() };
+        Ok(json!({"advisory": true, "recording": recording, "edition": edition, "findings": self.findings, "topics": topics,
+            "roles": self.roles, "apart": self.apart, "shots": shots(self.m, &self.findings)?, "suggestions": suggestions,
+            "model": answered.then_some(MODEL), "asked": if answered { self.findings.len().min(ASKED) } else { 0 }}))
+    }
 }

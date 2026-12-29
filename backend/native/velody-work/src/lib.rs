@@ -3,3 +3,5 @@
 #![forbid(unsafe_code)]
 
 pub mod dance;
+pub mod premium_night;
+pub mod premium_scout;

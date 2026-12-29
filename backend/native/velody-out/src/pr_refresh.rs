@@ -6,7 +6,7 @@
 use std::fmt;
 use std::fs;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Map, Value};
 use velody_logic::pr_refresh::{self as rules, LOG};
@@ -198,19 +198,6 @@ async fn resolve(tree: &Path, branch_head: &str, main_head: &str, day: &str) -> 
     Ok(version)
 }
 
-/// `tempfile.TemporaryDirectory`; gone when this is dropped.
-struct Folder(PathBuf);
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        if let Err(wrong) = fs::remove_dir_all(&self.0)
-            && wrong.kind() != std::io::ErrorKind::NotFound
-        {
-            sys::report(format_args!("pr_refresh: {}", os::error(&wrong, &self.0)));
-        }
-    }
-}
-
 /// Merges main into `branch` on the remote; returns the commit that is its head now, or `None` when main is in it already.
 /// A head other than `expected_head`, a stale version or a code conflict is `Unfit`, and nothing is pushed.
 ///
@@ -240,8 +227,8 @@ pub async fn refresh(checkout: &Path, branch: &str, expected_head: Option<&str>)
         return Ok(None);
     }
     let parent = std::env::temp_dir();
-    let folder = Folder(temp::folder(&parent, "velody-refresh-").map_err(|wrong| unfit(os::error(&wrong, &parent)))?);
-    let tree = folder.0.join("tree");
+    let folder = temp::Scoped::new(&parent, "velody-refresh-").map_err(|wrong| unfit(os::error(&wrong, &parent)))?;
+    let tree = folder.path().join("tree");
     let tree_said = tree.to_string_lossy().into_owned();
     git(checkout, &["worktree", "add", "-q", "--detach", &tree_said, head], true).await?;
     let merged = async {

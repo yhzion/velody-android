@@ -4,6 +4,8 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
+use velody_logic::py::os;
+use velody_logic::sys;
 
 const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
 
@@ -32,6 +34,32 @@ fn made<T>(parent: &Path, prefix: &str, make: impl Fn(&Path) -> io::Result<T>) -
 /// When it cannot be made.
 pub fn folder(parent: &Path, prefix: &str) -> io::Result<PathBuf> {
     Ok(made(parent, prefix, |path| fs::DirBuilder::new().mode(0o700).create(path))?.0)
+}
+
+/// `tempfile.TemporaryDirectory`: a folder of its own under `parent` that is gone, with all in it, when this is dropped.
+pub struct Scoped(PathBuf);
+
+impl Scoped {
+    /// # Errors
+    /// When the folder cannot be made.
+    pub fn new(parent: &Path, prefix: &str) -> io::Result<Self> {
+        folder(parent, prefix).map(Self)
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scoped {
+    fn drop(&mut self) {
+        if let Err(wrong) = fs::remove_dir_all(&self.0)
+            && wrong.kind() != io::ErrorKind::NotFound
+        {
+            sys::report(format_args!("{}", os::error(&wrong, &self.0)));
+        }
+    }
 }
 
 /// `NamedTemporaryFile(delete=False)`: a new empty file under `parent`, the owner's alone.

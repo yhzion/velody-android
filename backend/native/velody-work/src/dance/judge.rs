@@ -36,12 +36,11 @@ impl Judge {
         }
     }
 
-    /// What the model says, "" when it does not. It thinks before it speaks; only what it says counts. `content` is a text or a
-    /// list of texts and pictures.
+    /// The model's `content` as returned, or "" for a missing or false value. Only text readers require a string.
     ///
     /// # Errors
     /// Where the Python raises: an answer of another shape, or one that was cut off.
-    pub async fn ask(&self, system: &str, content: Value, effort: &str) -> Result<String, Raised> {
+    pub async fn ask(&self, system: &str, content: Value, effort: &str) -> Result<Value, Raised> {
         let asked = json!({"model": self.model, "max_tokens": ROOM, "reasoning_effort": effort,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}]});
         let mut headers = Headers::default();
@@ -60,10 +59,10 @@ impl Judge {
             Ok(answer) => match answer.value {
                 // `json.load` of bytes skips a byte order mark.
                 HttpValue::Raw(bytes) => match serde_json::from_slice::<Value>(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)) {
-                    Ok(answer) => match said(&answer)? {
+                    Ok(mut answer) => match said(&mut answer)? {
                         Ok(said) => {
                             tracing::info!("{} answered in {:.1} s", self.model, began.elapsed().as_secs_f64());
-                            return said;
+                            return Ok(said);
                         }
                         Err(missing) => missing.to_owned(),
                     },
@@ -77,32 +76,40 @@ impl Judge {
             Err(wrong) => wrong.to_string(),
         };
         tracing::warn!("{} does not answer: {}", self.model, why.chars().take(160).collect::<String>());
-        Ok(String::new())
+        Ok(Value::from(""))
+    }
+
+    /// Ask for an answer to read with a regular expression.
+    ///
+    /// # Errors
+    /// As [`Judge::ask`], or `TypeError` if the answer is not text.
+    pub async fn ask_text(&self, system: &str, content: Value, effort: &str) -> Result<String, Raised> {
+        let Value::String(text) = self.ask(system, content, effort).await? else { return Err(Raised::Python("TypeError")) };
+        Ok(text)
     }
 
     /// What the model thinks of (title, what was measured) of every video, in the order given; `None` when it says nothing.
     ///
     /// # Errors
-    /// As [`Judge::ask`].
+    /// As [`Judge::ask_text`].
     pub async fn pick(&self, song: &str, videos: &[(String, String)], sheets: &[Vec<u8>]) -> Result<Option<Vec<Option<Picked>>>, Raised> {
         let mut content = vec![json!({"type": "text", "text": format!("The song: {song}")})];
         for (k, ((title, about), sheet)) in videos.iter().zip(sheets).enumerate() {
             content.push(json!({"type": "text", "text": format!("Video {}: {title}\n{about}", k.saturating_add(1))}));
             content.push(picture(sheet, "jpeg"));
         }
-        let said = self.ask(PICK, Value::Array(content), "low").await?;
+        let said = self.ask_text(PICK, Value::Array(content), "low").await?;
         picked(&said, videos.len())
     }
 }
 
-/// `answer["choices"][0]["message"].get("content") or ""`. The outer error is what the Python does not catch, the inner one the
-/// words of what it does; what it returns may be no text, which its callers then fail on.
-fn said(answer: &Value) -> Result<Result<Result<String, Raised>, &'static str>, Raised> {
+/// `answer["choices"][0]["message"].get("content") or ""`. The outer error escapes Python's `ask`, the inner one is logged.
+fn said(answer: &mut Value) -> Result<Result<Value, &'static str>, Raised> {
     let type_error = Raised::Python("TypeError");
     let first = match answer {
-        Value::Object(answer) => match answer.get("choices") {
+        Value::Object(answer) => match answer.get_mut("choices") {
             None => return Ok(Err("'choices'")),
-            Some(Value::Array(choices)) => match choices.first() {
+            Some(Value::Array(choices)) => match choices.first_mut() {
                 None => return Ok(Err("list index out of range")),
                 Some(first) => first,
             },
@@ -115,18 +122,14 @@ fn said(answer: &Value) -> Result<Result<Result<String, Raised>, &'static str>, 
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => return Err(type_error),
     };
     let message = match first {
-        Value::Object(first) => match first.get("message") {
+        Value::Object(first) => match first.get_mut("message") {
             None => return Ok(Err("'message'")),
             Some(message) => message,
         },
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => return Err(type_error),
     };
     let Value::Object(message) = message else { return Err(Raised::Python("AttributeError")) };
-    Ok(Ok(match message.get("content").filter(|content| value::truthy(content)) {
-        None => Ok(String::new()),
-        Some(Value::String(said)) => Ok(said.clone()),
-        Some(_) => Err(type_error),
-    }))
+    Ok(Ok(message.remove("content").filter(value::truthy).unwrap_or_else(|| Value::from(""))))
 }
 
 /// A picture as a message carries it.

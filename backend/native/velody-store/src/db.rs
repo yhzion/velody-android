@@ -125,6 +125,7 @@ impl Error {
             Self::Value(words) => ("ValueError", words.clone()),
             Self::Key(key) => ("KeyError", format!("'{key}'")),
             Self::Edition(editions::Error::Base64(words)) => ("Error", words.clone()),
+            Self::Edition(editions::Error::Refused(words)) => ("ValueError", words.clone()),
             Self::Edition(error) => (error.name(), error.name().to_owned()),
             Self::Raised(Raised::Python(name)) => (name, (*name).to_owned()),
             Self::Raised(Raised::Ours(name, words)) => (name, words.clone()),

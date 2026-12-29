@@ -256,7 +256,16 @@ pub(crate) fn call(name: &str, args: &Args) -> Asked {
             }
         }
         "learn" => learn(args),
-        "heard" => Err(NotAsked("reads the learned way from a file".to_owned())),
+        "heard" => {
+            let body = dance(args, 0, "body")?;
+            let s = sound(&array(args, 1, "sound")?)?;
+            let beats = Heard::read(args.arg(2, "beats", None).ok_or_else(|| NotAsked("no beats".to_owned()))?)?;
+            let way = velody_store::npz::load(include_bytes!("../../../stage/dance_sync.npz"), "way")
+                .ok_or_else(|| NotAsked("no learned weights".into()))?;
+            let &[_, width] = way.shape.as_slice() else { return Err(NotAsked("weights are not a table".into())) };
+            let table = Table { width, data: way.floats() };
+            answered(dance_sync::heard(&body.danced(), &s, &beats.beats(), &table).map(judged))
+        }
         "wave" | "begins" | "_kept" => Err(NotAsked("reaches a program or files".to_owned())),
         _ => Err(NotAsked(format!("not ported: {name}"))),
     }

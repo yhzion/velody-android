@@ -5,11 +5,12 @@ use serde::Serialize;
 use serde_json::Value;
 
 /// Of one reviewer.
-const MOST_FAULTS: usize = 3;
+pub const MOST_FAULTS: usize = 3;
 /// Of one part of a fault.
 const MOST_CHARS: i64 = 1500;
 const NOWHERE: &str = "file:///nonexistent/";
-const KEYS: [&str; 6] = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GIT_ASKPASS", "SSH_ASKPASS"];
+/// What a reviewer is not given: whoever holds one of these can publish.
+pub const KEYS: [&str; 6] = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GIT_ASKPASS", "SSH_ASKPASS"];
 
 /// The environment of a reviewer: nothing in it can publish anything. `empty`: a folder in which `gh` finds no account.
 pub fn shut_in(env: impl IntoIterator<Item = (String, String)>, empty: &str) -> std::collections::BTreeMap<String, String> {

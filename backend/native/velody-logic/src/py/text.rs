@@ -392,9 +392,32 @@ pub fn html_escape(s: &str) -> String {
 }
 
 pub fn html_unescape(s: &str) -> String {
-    // Python's html.unescape also accepts legacy named entities without
-    // `;` (e.g. `&lt`, `&copy`, `&notit;` -> `¬it;`). The crate needs `;`,
-    // so complete the longest legacy prefix first.
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some((before, after)) = rest.split_once('&') {
+        out.push_str(before);
+        if let Some(number) = after.strip_prefix('#') {
+            let (radix, digits) = number.strip_prefix(['x', 'X']).map_or((10, number), |hex| (16, hex));
+            let take = digits.chars().take_while(|c| c.is_digit(radix)).count();
+            if take != 0 {
+                out.extend(numbered(u32::from_str_radix(&digits[..take], radix).unwrap_or(u32::MAX)));
+                rest = digits[take..].strip_prefix(';').unwrap_or(&digits[take..]);
+                continue;
+            }
+        } else if let Some((value, tail)) = named(after) {
+            out.push_str(value);
+            rest = tail;
+            continue;
+        }
+        out.push('&');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A complete `&name;` wins. Only legacy names may end before the semicolon, as in `&notit;`.
+fn named(after: &str) -> Option<(&'static str, &str)> {
     static LEGACY: &[&str] = &[
         "AElig", "AMP", "Aacute", "Acirc", "Agrave", "Aring", "Atilde", "Auml", "COPY", "Ccedil", "ETH", "Eacute", "Ecirc", "Egrave",
         "Euml", "GT", "Iacute", "Icirc", "Igrave", "Iuml", "LT", "Ntilde", "Oacute", "Ocirc", "Ograve", "Oslash", "Otilde", "Ouml", "QUOT",
@@ -405,49 +428,25 @@ pub fn html_unescape(s: &str) -> String {
         "pound", "quot", "raquo", "reg", "sect", "shy", "sup1", "sup2", "sup3", "szlig", "thorn", "times", "uacute", "ucirc", "ugrave",
         "uml", "uuml", "yacute", "yen", "yuml",
     ];
-    let mut pre = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find('&') {
-        pre.push_str(&rest[..i]);
-        let after = &rest[i + 1..];
-        let name_len = after.chars().take_while(|c| c.is_ascii_alphanumeric()).map(char::len_utf8).sum::<usize>();
-        let name = &after[..name_len];
-        let mut best: Option<&str> = None;
-        for &cand in LEGACY {
-            if name.starts_with(cand) && best.is_none_or(|b: &str| cand.len() > b.len()) {
-                best = Some(cand);
-            }
-        }
-        if let Some(cand) = best {
-            pre.push('&');
-            pre.push_str(cand);
-            pre.push(';');
-            rest = after[cand.len()..].strip_prefix(';').unwrap_or(&after[cand.len()..]);
-        } else {
-            pre.push('&');
-            rest = after;
-        }
+    let lookup = |name: &str| {
+        let names = &html_escape::NAMED_ENTITIES;
+        let index = names.binary_search_by(|&(key, _)| key.cmp(name.as_bytes())).ok()?;
+        Some(names[index].1)
+    };
+    let (name, tail) = after.split_at(after.bytes().take_while(u8::is_ascii_alphanumeric).count());
+    if let Some(rest) = tail.strip_prefix(';')
+        && let Some(value) = lookup(name)
+    {
+        // html-escape stores only the first character of these two negated membership signs.
+        let value = match name {
+            "notinE" => "\u{22f9}\u{338}",
+            "notindot" => "\u{22f5}\u{338}",
+            _ => value,
+        };
+        return Some((value, rest));
     }
-    pre.push_str(rest);
-    // Numeric references are decoded here, what they give is not read again; the crate reads what stands between them.
-    let mut out = String::with_capacity(pre.len());
-    let mut rest = pre.as_str();
-    let mut from = 0;
-    while let Some(i) = rest[from..].find("&#").map(|i| i + from) {
-        let after = &rest[i + 2..];
-        let (radix, digits) = after.strip_prefix(['x', 'X']).map_or((10, after), |hex| (16, hex));
-        let take = digits.chars().take_while(|c| c.is_digit(radix)).count();
-        if take == 0 {
-            from = i + 2;
-            continue;
-        }
-        html_escape::decode_html_entities_to_string(&rest[..i], &mut out);
-        out.extend(numbered(u32::from_str_radix(&digits[..take], radix).unwrap_or(u32::MAX)));
-        rest = digits[take..].strip_prefix(';').unwrap_or(&digits[take..]);
-        from = 0;
-    }
-    html_escape::decode_html_entities_to_string(rest, &mut out);
-    out
+    let prefix = LEGACY.iter().copied().filter(|prefix| name.starts_with(prefix)).max_by_key(|prefix| prefix.len())?;
+    Some((lookup(prefix)?, &after[prefix.len()..]))
 }
 
 /// The character that `html.unescape` gives for a number; none for those it drops.
@@ -486,4 +485,21 @@ pub fn shell_quote(s: &str) -> String {
 
 pub fn isdigit_all(s: &str) -> bool {
     !s.is_empty() && s.chars().all(is_digit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::html_unescape;
+
+    #[test]
+    fn complete_names_win_over_legacy_prefixes() {
+        assert_eq!(html_unescape("A&notin;B&centerdot;&timesbar;&gtrless;"), "A∉B·⨱≷");
+        assert_eq!(html_unescape("&notindot;&notinE;"), "\u{22f5}\u{338}\u{22f9}\u{338}");
+        assert_eq!(html_unescape("&notin &notit; &copycat; &NOTIN; &nosuch; &lt &amp;"), "¬in ¬it; ©cat; &NOTIN; &nosuch; < &");
+    }
+
+    #[test]
+    fn numeric_and_named_references_are_read_only_once() {
+        assert_eq!(html_unescape("&#38;notin;&amp;notin;&#x80;&#0;&#X41&#xD800;&#11;&#x;"), "&notin;&notin;€\u{fffd}A\u{fffd}&#x;");
+    }
 }

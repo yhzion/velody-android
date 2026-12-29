@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use velody_logic::editions::Manifest;
-use velody_logic::py::{num::json_dumps, raised::Raised, value};
+use velody_logic::py::{json, num::json_dumps, raised::Raised, value};
 use velody_logic::song_library::{self as songs_rules, Track};
 use velody_logic::stage_shots::{
     self as rules, CameraWindow, FramingRow, KeptCamera, KeptFraming, Points, Recovered, Refused, SubjectWindow,
@@ -43,28 +43,34 @@ impl Framing {
     }
 }
 
-fn kept(row: &Row<'_>, column: &str) -> rusqlite::Result<Value> {
-    let text: String = row.get(column)?;
-    serde_json::from_str(&text).map_err(|why| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(why)))
+fn kept(text: &str) -> Result<Value> {
+    serde_json::from_str(text).map_err(|why| db::Error::Json(json::loads_error(text).map_or(why, serde::de::Error::custom)))
+}
+
+fn picture(row: &Row<'_>, column: &str) -> Result<Value> {
+    kept(row.get_ref(column)?.as_str().map_err(rusqlite::Error::from)?)
 }
 
 /// What `subject` tells of the recording.
 fn windows(db: &Connection, recording: &rusqlite::types::Value) -> Result<Vec<SubjectWindow>> {
-    let rows = db::rows(db, "SELECT * FROM shot_framing WHERE recording = ? ORDER BY start_ms, kind", [recording], |row| {
-        Ok(KeptFraming {
-            basis: row.get("basis")?,
-            kind: row.get("kind")?,
-            start_ms: row.get("start_ms")?,
-            end_ms: row.get("end_ms")?,
-            video: row.get("video")?,
-            begins: row.get("begins")?,
-            mirrored: row.get::<_, i64>("mirrored")? != 0,
-            before: kept(row, "before")?,
-            after: kept(row, "after")?,
-            confidence: row.get("confidence")?,
-        })
-    })?;
-    rows.into_iter().map(|row| Ok(rules::subject_window(row)?)).collect()
+    let mut select = db.prepare("SELECT * FROM shot_framing WHERE recording = ? ORDER BY start_ms, kind")?;
+    select
+        .query_and_then([recording], |row| {
+            let framing = KeptFraming {
+                basis: row.get("basis")?,
+                kind: row.get("kind")?,
+                start_ms: row.get("start_ms")?,
+                end_ms: row.get("end_ms")?,
+                video: row.get("video")?,
+                begins: row.get("begins")?,
+                mirrored: row.get::<_, i64>("mirrored")? != 0,
+                before: picture(row, "before")?,
+                after: picture(row, "after")?,
+                confidence: row.get("confidence")?,
+            };
+            Ok(rules::subject_window(framing)?)
+        })?
+        .collect()
 }
 
 /// `{RULES} {stamp}`: tells the files and the rules by which they were sampled from any later ones.
@@ -77,7 +83,14 @@ fn track(file: &Path) -> Result<(Track, rusqlite::types::Value)> {
     let head = songs::head_of(file).ok_or(Raised::Python("TypeError"))?;
     let song = head.get("song").ok_or(Raised::Python("KeyError"))?;
     let song = song.as_object().ok_or(Raised::Python("AttributeError"))?;
-    let duration = song.get("seconds").filter(|seconds| value::truthy(seconds)).map_or(Some(0.0), value::number);
+    // `(seconds or 0) * 1000` repeats a string or list (still no numeric duration), but cannot multiply a dict.
+    let duration = match song.get("seconds").filter(|seconds| value::truthy(seconds)) {
+        None => Some(0.0),
+        Some(Value::Object(_)) => {
+            return Err(Raised::Ours("TypeError", "unsupported operand type(s) for *: 'dict' and 'int'".to_owned()).into());
+        }
+        Some(seconds) => value::number(seconds),
+    };
     let track = Track {
         id: value::said(song, "id"),
         title: value::said(song, "title"),
@@ -109,6 +122,7 @@ impl Loaded {
 /// `skeleton.points()`: what is kept beside a dance, `None` when it cannot be read.
 fn load(file: &Path) -> Option<Loaded> {
     let zip = fs::read(songs_rules::keypoints(file)).ok()?;
+    npz::read_extras(&zip, &["t", "xyz", "score", "box", "video", "who", "size"])?;
     let array = |name| npz::load(&zip, name).filter(npz::Array::is_whole).map(|array| array.int64());
     let scaled = |name, scale: [f64; 3]| {
         array(name).map(|whole| whole.iter().zip(scale.iter().cycle()).map(|(&x, scale)| x as f64 * scale).collect::<Vec<_>>())
@@ -191,27 +205,27 @@ impl Shots {
         if !self.path.is_file() {
             return Ok(Vec::new());
         }
-        let rows = db::rows(
-            &self.open()?,
-            "SELECT * FROM shot_camera WHERE recording = ? AND edition = ? AND active >= ? ORDER BY first, kind",
-            params![recording, edition, i64::from(!every)],
-            |row| {
-                Ok(KeptCamera {
+        let db = self.open()?;
+        let mut select =
+            db.prepare("SELECT * FROM shot_camera WHERE recording = ? AND edition = ? AND active >= ? ORDER BY first, kind")?;
+        select
+            .query_and_then(params![recording, edition, i64::from(!every)], |row| {
+                let camera = KeptCamera {
                     kind: row.get("kind")?,
                     first: row.get("first")?,
                     till: row.get("till")?,
                     source: row.get("source")?,
                     kind_of_source: row.get("type")?,
                     begins: row.get("begins")?,
-                    before: kept(row, "before")?,
-                    after: kept(row, "after")?,
+                    before: picture(row, "before")?,
+                    after: picture(row, "after")?,
                     confidence: row.get("confidence")?,
                     active: row.get::<_, i64>("active")? != 0,
                     why: row.get("why")?,
-                })
-            },
-        )?;
-        rows.into_iter().map(|row| Ok(rules::camera_window(row)?)).collect()
+                };
+                Ok(rules::camera_window(camera)?)
+            })?
+            .collect()
     }
 
     /// Samples the points beside a dance of `skeleton.py` around the phrases that were seen, and keeps where the framing of the
@@ -239,10 +253,12 @@ impl Shots {
         let (track, id) = track(&file)?;
         let db = self.open()?;
         let before = db
-            .query_row("SELECT refused FROM shot_sampled WHERE recording = ? AND stamp = ?", params![id, mark], |row| kept(row, "refused"))
+            .query_row("SELECT refused FROM shot_sampled WHERE recording = ? AND stamp = ?", params![id, mark], |row| {
+                row.get::<_, String>(0)
+            })
             .optional()?;
         if let Some(refused) = before {
-            return Ok(Framing { state: "unchanged", windows: windows(&db, &id)?, refused });
+            return Ok(Framing { state: "unchanged", windows: windows(&db, &id)?, refused: kept(&refused)? });
         }
         drop(db);
         let dance = self.library.dance(&track)?;

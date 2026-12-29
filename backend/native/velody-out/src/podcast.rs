@@ -13,12 +13,12 @@ use velody_logic::podcast::{Archive, material};
 use velody_logic::py::{num, text, value};
 use velody_logic::{roles, sys};
 
-use crate::run::{CollectSpec, CommandSpec, NotRun, OutError, TextRun, collect, text as run_text};
+use crate::run::{CollectSpec, CommandSpec, NotRun, OutError, OutputData, TextRun, collect, text as run_text};
 
 /// As the TTS server has them.
 const FILTERS: &str = "highpass=f=90,equalizer=f=250:t=q:w=1:g=-2.5";
 /// "sam" is Velody's own voice.
-const HOSTS: [(&str, &str); 2] = [("a", "sam"), ("b", "sofia")];
+pub const HOSTS: [(&str, &str); 2] = [("a", "sam"), ("b", "sofia")];
 const LINES: usize = 40;
 const LINE_CHARS: i64 = 220;
 const SPEAK_S: u64 = 600;
@@ -44,7 +44,9 @@ pub struct Script {
 pub enum Failed<E> {
     /// The role that writes gave no answer.
     Writer(E),
-    /// `ValueError`, `TypeError`, `RuntimeError`, `OSError` and what `subprocess` raises.
+    /// The `ValueError` of an answer without lines: the only fault of the writer that is told as one of its own.
+    NoLines,
+    /// A `TypeError` over what the writer has written.
     Said(String),
 }
 
@@ -52,6 +54,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Failed<E> {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Writer(wrong) => wrong.fmt(out),
+            Self::NoLines => out.write_str("the writer wrote no lines"),
             Self::Said(words) => out.write_str(words),
         }
     }
@@ -84,7 +87,12 @@ pub async fn script<E>(
     let reply = write(messages, MAX_TOKENS, true).await.map_err(Failed::Writer)?;
     let written = roles::extract_json_object(&reply).unwrap_or_else(|| json!({}));
     let iterable = |key| walked(written.get(key)).map_err(|wrong| Failed::Said(wrong.to_owned()));
-    let lines: Vec<(&'static str, String)> = iterable("lines")?
+    let said_lines = iterable("lines")?;
+    // `line.get("who") in HOSTS` hashes what stands there
+    if said_lines.iter().any(|line| line.get("who").is_some_and(|who| who.is_array() || who.is_object())) {
+        return Err(Failed::Said("unhashable type".to_owned()));
+    }
+    let lines: Vec<(&'static str, String)> = said_lines
         .iter()
         .filter_map(|line| {
             let who = line.get("who")?.as_str()?;
@@ -95,7 +103,7 @@ pub async fn script<E>(
         .take(LINES)
         .collect();
     if lines.is_empty() {
-        return Err(Failed::Said("the writer wrote no lines".to_owned()));
+        return Err(Failed::NoLines);
     }
     let topics = iterable("topics")?
         .iter()
@@ -197,21 +205,39 @@ fn milliseconds(path: &Path) -> Result<i64, String> {
     Err("fmt chunk and/or data chunk missing".to_owned())
 }
 
+/// Why there is no file of an episode: the words of the Python's exception, and whether ffmpeg said that the disk is full.
+#[derive(Debug)]
+pub struct Unencoded {
+    pub why: String,
+    pub no_space: bool,
+}
+
+impl std::fmt::Display for Unencoded {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(&self.why)
+    }
+}
+
 /// `spoken` as AAC at `out`, which is there whole or not at all.
 ///
 /// # Errors
 /// When ffmpeg fails or the file cannot be put in its place.
-pub async fn encode(spoken: &Path, out: &Path) -> Result<(), String> {
+pub async fn encode(spoken: &Path, out: &Path) -> Result<(), Unencoded> {
     let part = out.with_extension("part.m4a");
+    let lost = |wrong: io::Error| Unencoded { why: velody_logic::py::os::error(&wrong, &part), no_space: false };
     let put = || fs::File::open(&part)?.sync_all().and_then(|()| sys::rename_file(&part, out));
-    let made = encoded(spoken, &part).await.and_then(|()| put().map_err(|wrong| velody_logic::py::os::error(&wrong, &part)));
+    let made = encoded(spoken, &part).await.and_then(|()| put().map_err(lost));
     match fs::remove_file(&part) {
-        Err(wrong) if wrong.kind() != io::ErrorKind::NotFound => Err(velody_logic::py::os::error(&wrong, &part)),
+        Err(wrong) if wrong.kind() != io::ErrorKind::NotFound => Err(lost(wrong)),
         _ => made,
     }
 }
 
-async fn encoded(spoken: &Path, part: &Path) -> Result<(), String> {
+fn no_space(said: &[u8]) -> bool {
+    said.windows(b"No space left".len()).any(|part| part == b"No space left")
+}
+
+async fn encoded(spoken: &Path, part: &Path) -> Result<(), Unencoded> {
     let argv: Vec<OsString> = [
         "ffmpeg".as_ref(),
         "-y".as_ref(),
@@ -235,12 +261,23 @@ async fn encoded(spoken: &Path, part: &Path) -> Result<(), String> {
         timeout: Some(Duration::from_secs(SPEAK_S)),
         ..CollectSpec::default()
     };
-    let done = collect(&spec).await.map_err(|error| {
-        if matches!(error.kind(), OutError::Timeout { .. }) {
-            format!("ffmpeg timed out after {SPEAK_S} seconds")
-        } else {
-            error.to_string()
+    let done = collect(&spec).await.map_err(|error| match error.kind() {
+        OutError::Timeout { stderr, .. } => {
+            Unencoded { why: format!("ffmpeg timed out after {SPEAK_S} seconds"), no_space: no_space(stderr) }
         }
+        OutError::InvalidArg
+        | OutError::NotFound
+        | OutError::NotExecutable
+        | OutError::Cancelled
+        | OutError::Decode
+        | OutError::HelperEnded
+        | OutError::HelperError(_)
+        | OutError::Spawn(_)
+        | OutError::Context { .. } => Unencoded { why: error.to_string(), no_space: false },
     })?;
-    if done.exit.ok() { Ok(()) } else { Err(format!("ffmpeg returned non-zero exit status {}.", done.exit.python_rc())) }
+    if done.exit.ok() {
+        return Ok(());
+    }
+    let full = matches!(&done.stderr, Some(OutputData::Bytes(said)) if no_space(said));
+    Err(Unencoded { why: format!("ffmpeg returned non-zero exit status {}.", done.exit.python_rc()), no_space: full })
 }

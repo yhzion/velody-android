@@ -17,7 +17,7 @@ use velody_logic::series::V3;
 use velody_logic::skeleton::{self, Body, Lengths, ROW, Turns};
 use velody_logic::sys;
 use velody_out::run::{
-    CollectSpec, Collected, CommandSpec, EnvSpec, HelperAsk, HelperSpec, JsonHelper, OnTimeout, OutputData, ReplyFraming, collect,
+    CollectSpec, Collected, CommandSpec, EnvSpec, HelperAsk, HelperSpec, JsonHelper, OnTimeout, OutError, OutputData, ReplyFraming, collect,
 };
 use velody_store::npz;
 
@@ -121,7 +121,14 @@ pub async fn begins(path: &Path, kind: &str) -> Result<f64, Failed> {
 /// When the file is not there or holds no `way` of rows and columns.
 pub fn learned(path: &Path) -> Result<Table<f64>, Failed> {
     let file = fs::read(path)?;
-    let way = npz::load(&file, "way").ok_or_else(|| Failed::new("KeyError", "'way is not a file in the archive'"))?;
+    let way = npz::read(&file, "way").map_err(|why| match why {
+        npz::Unread::Missing => Failed::new("KeyError", "'way is not a file in the archive'"),
+        npz::Unread::Damaged => Failed::new("BadZipFile", "Bad CRC-32 for file 'way.npy'"),
+        npz::Unread::NotZip if file.is_empty() => Failed::new("EOFError", "No data left in file"),
+        npz::Unread::NotZip => Failed::new("BadZipFile", "File is not a zip file"),
+        npz::Unread::Objects => Failed::new("ValueError", "Object arrays cannot be loaded when allow_pickle=False"),
+        npz::Unread::Strange => Failed::new("ValueError", "way is no table"),
+    })?;
     let &[_, width] = way.shape.as_slice() else { return Err(Failed::new("ValueError", "way is no table")) };
     Ok(Table { width, data: way.floats() })
 }
@@ -137,6 +144,34 @@ fn keep(path: &Path, way: &Table<f64>) -> Result<(), Failed> {
     Ok(())
 }
 
+fn ragged() -> Failed {
+    Failed::new("ValueError", "setting an array element with a sequence")
+}
+
+/// NumPy converts the cells before deciding whether the result is a table of the expected width.
+fn numeric(row: &Value, shape: &mut Vec<usize>, cells: &mut Vec<f64>) -> Result<(), Failed> {
+    match row {
+        Value::Array(items) => {
+            shape.push(items.len());
+            let depth = shape.len();
+            let mut dimensions: Option<Vec<usize>> = None;
+            for item in items {
+                shape.truncate(depth);
+                numeric(item, shape, cells)?;
+                let inner = shape.get(depth..).ok_or_else(ragged)?;
+                if dimensions.get_or_insert_with(|| inner.to_vec()) != inner {
+                    return Err(ragged());
+                }
+            }
+        }
+        Value::Object(_) => return Err(Failed::new("TypeError", "float() argument must be a string or a real number, not 'dict'")),
+        Value::String(text) => cells.push(velody_logic::py::num::float_of(text).map_err(|why| Failed::new("ValueError", why))?),
+        Value::Null => cells.push(f64::NAN),
+        Value::Number(_) | Value::Bool(_) => cells.push(velody_logic::py::value::number(row).ok_or_else(ragged)?),
+    }
+    Ok(())
+}
+
 /// A dance as it is kept (`skeleton.read`): its head with what its second line says, the seconds and the body. `None` for what is
 /// no such file, or one of another version.
 ///
@@ -145,10 +180,7 @@ fn keep(path: &Path, way: &Table<f64>) -> Result<(), Failed> {
 pub fn read_dance(path: &Path) -> Result<Option<(Value, Vec<f64>, Body)>, Failed> {
     let Ok(text) = fs::read_to_string(path) else { return Ok(None) };
     let lines = velody_logic::py::text::splitlines(&text);
-    let Some(Ok(Value::Object(mut head))) = lines.first().map(|line| serde_json::from_str(line)) else { return Ok(None) };
-    if head.get("version").and_then(velody_logic::py::value::number) != Some(1.0) {
-        return Ok(None);
-    }
+    let Some(mut head) = lines.first().and_then(|line| velody_logic::song_library::dance_head(line)) else { return Ok(None) };
     let wrong = |why: serde_json::Error| Failed::new("ValueError", why);
     let second = lines.get(1).ok_or_else(|| Failed::new("IndexError", "list index out of range"))?;
     let Value::Object(more) = serde_json::from_str(second).map_err(wrong)? else {
@@ -156,18 +188,21 @@ pub fn read_dance(path: &Path) -> Result<Option<(Value, Vec<f64>, Body)>, Failed
     };
     head.extend(more);
     let mut rows: Vec<[f64; ROW]> = Vec::new();
-    let mut wide = None;
+    let mut expected = None;
+    let mut cells = Vec::with_capacity(ROW);
+    let mut shape = Vec::new();
     for line in lines.iter().skip(2) {
-        let row: Vec<f64> = serde_json::from_str(line).map_err(wrong)?;
-        // numpy takes rows of one length alone
-        if *wide.get_or_insert(row.len()) != row.len() {
-            return Err(Failed::new("ValueError", "setting an array element with a sequence"));
+        cells.clear();
+        shape.clear();
+        numeric(&serde_json::from_str(line).map_err(wrong)?, &mut shape, &mut cells)?;
+        if expected.get_or_insert_with(|| shape.clone()) != &shape {
+            return Err(ragged());
         }
-        if let Ok(row) = <[f64; ROW]>::try_from(row) {
+        if let Ok(row) = <[f64; ROW]>::try_from(cells.as_slice()) {
             rows.push(row);
         }
     }
-    if wide != Some(ROW) {
+    if shape.as_slice() != [ROW] {
         return Ok(None);
     }
     let (t, body) = skeleton::read_rows(&rows);
@@ -211,6 +246,21 @@ fn numbers<T>(told: &Value, of: impl Fn(&Value) -> Option<T>) -> Result<Vec<T>, 
         .ok_or_else(|| Failed::new("TypeError", "the beats are no list of numbers"))
 }
 
+fn listener_error(wrong: OutError) -> Failed {
+    match wrong.kind() {
+        OutError::Timeout { .. } => Failed::new("TimeoutError", ""),
+        OutError::HelperError(words) => Failed::new("RuntimeError", words),
+        OutError::HelperEnded => Failed::new("RuntimeError", "the listener is gone"),
+        OutError::InvalidArg
+        | OutError::NotFound
+        | OutError::NotExecutable
+        | OutError::Cancelled
+        | OutError::Decode
+        | OutError::Spawn(_)
+        | OutError::Context { .. } => Failed::new("RuntimeError", wrong),
+    }
+}
+
 /// Every kept dance that still has its recording, in the order of the names, heard anew.
 async fn kept(folder: &Path, ear: &mut JsonHelper) -> Result<Vec<Kept>, Failed> {
     let mut files: Vec<PathBuf> = match fs::read_dir(folder) {
@@ -238,7 +288,7 @@ async fn kept(folder: &Path, ear: &mut JsonHelper) -> Result<Vec<Kept>, Failed> 
             item_key: None,
             done_key: None,
         };
-        let parts = ear.ask(&ask).await.map_err(|wrong| Failed::new("RuntimeError", wrong))?;
+        let parts = ear.ask(&ask).await.map_err(listener_error)?;
         let title = head.get("song").and_then(|song| song.get("title")).and_then(Value::as_str);
         let title = title.ok_or_else(|| Failed::new("KeyError", "'title'"))?.to_owned();
         let sound = bands(&wave(&audio).await?).map_err(|wrong| Failed::new(wrong.name(), "a recording without sound"))?;
@@ -350,5 +400,59 @@ pub fn main(folder: Option<PathBuf>) -> ExitCode {
             sys::report(format_args!("{failed}"));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguish_a_dead_listener_from_timeout_and_reply() {
+        let timed = listener_error(OutError::Timeout { stdout: Vec::new(), stderr: Vec::new() });
+        assert_eq!((timed.name, timed.words.as_str()), ("TimeoutError", ""));
+        let supplied = listener_error(OutError::HelperError("no recording".to_owned()));
+        assert_eq!((supplied.name, supplied.words.as_str()), ("RuntimeError", "no recording"));
+        assert_eq!(listener_error(OutError::HelperEnded).words, "the listener is gone");
+    }
+
+    #[test]
+    fn a_valid_array_with_the_wrong_dimension_skips_only_that_dance() -> io::Result<()> {
+        let room = tempfile::tempdir()?;
+        let path = room.path().join("dance.jsonl");
+        let read = |rows| {
+            sys::replace_file_unsynced(&path, 0o600, format!("{{\"version\":1}}\n{{}}\n{rows}\n").as_bytes())?;
+            Ok::<_, io::Error>(read_dance(&path))
+        };
+        for data in ["0", "1\n2", "[[1,2]]", "[1,2]\n[3,4]"] {
+            assert!(matches!(read(data)?, Ok(None)), "{data}");
+        }
+        for data in ["[0]\n0", "[1,2]\n[3]", "[[1],[2,3]]", "\"not a number\""] {
+            assert!(matches!(read(data)?, Err(Failed { name: "ValueError", .. })), "{data}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_column_first_weight_still_connects_the_same_features() -> Result<(), Failed> {
+        let table = learned(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/column.npz"))?;
+        assert_eq!((table.rows(), table.width), (549, 22));
+        let nonzero = table.data.into_iter().enumerate().filter(|(_, weight)| *weight != 0.0).collect::<Vec<_>>();
+        assert_eq!(nonzero, [(1, 1.0)]);
+        Ok(())
+    }
+
+    #[test]
+    fn an_interrupted_save_is_not_a_missing_weight() -> io::Result<()> {
+        let room = tempfile::tempdir()?;
+        let path = room.path().join("way.npz");
+        let mut file = Vec::new();
+        npz::save(&mut file, &[npz::Named::new("other", &[1, 1], [0_u8])?])?;
+        sys::replace_file_unsynced(&path, 0o600, &file)?;
+        assert!(matches!(learned(&path), Err(Failed { name: "KeyError", .. })));
+        file.truncate(file.len().saturating_sub(22));
+        sys::replace_file_unsynced(&path, 0o600, &file)?;
+        assert!(matches!(learned(&path), Err(Failed { name: "BadZipFile", .. })));
+        Ok(())
     }
 }

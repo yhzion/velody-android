@@ -533,6 +533,54 @@ pub fn json_dumps(v: &serde_json::Value, ensure_ascii: bool, compact: bool, sort
     out
 }
 
+/// `json.dumps(v, ensure_ascii=False, indent=indent)`.
+#[must_use]
+pub fn json_dumps_indented(v: &serde_json::Value, indent: usize) -> String {
+    fn write(v: &serde_json::Value, indent: usize, depth: usize, out: &mut String) {
+        let line = |out: &mut String, depth: usize| {
+            out.push('\n');
+            out.extend(std::iter::repeat_n(' ', indent.saturating_mul(depth)));
+        };
+        let inner = depth.saturating_add(1);
+        match v {
+            serde_json::Value::Array(items) if !items.is_empty() => {
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    line(out, inner);
+                    write(item, indent, inner, out);
+                }
+                line(out, depth);
+                out.push(']');
+            }
+            serde_json::Value::Object(fields) if !fields.is_empty() => {
+                out.push('{');
+                for (i, (key, value)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    line(out, inner);
+                    json_escape(key, false, out);
+                    out.push_str(": ");
+                    write(value, indent, inner, out);
+                }
+                line(out, depth);
+                out.push('}');
+            }
+            serde_json::Value::Array(_) => out.push_str("[]"),
+            serde_json::Value::Object(_) => out.push_str("{}"),
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) | serde_json::Value::String(_) => {
+                write_value(v, false, false, ", ", ": ", out);
+            }
+        }
+    }
+    let mut out = String::new();
+    write(v, indent, 0, &mut out);
+    out
+}
+
 pub fn int_value(v: i128) -> serde_json::Value {
     if let Ok(i) = i64::try_from(v) {
         serde_json::json!(i)

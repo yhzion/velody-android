@@ -17,6 +17,12 @@ pub struct Array {
 }
 
 impl Array {
+    /// `dtype.kind`: `i`, `u`, `f` or `b`.
+    #[must_use]
+    pub fn kind(&self) -> char {
+        self.kind
+    }
+
     /// Whether `numpy` calls them `i` or `u`.
     #[must_use]
     pub fn is_whole(&self) -> bool {
@@ -234,24 +240,77 @@ fn place(bytes: &[u8], at: usize) -> Option<usize> {
     usize::try_from(four(bytes, at)?).ok()
 }
 
+/// Why `numpy.load(file)[name]` gives no numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unread {
+    /// The file is no whole zip.
+    NotZip,
+    /// `KeyError`: no array of this name.
+    Missing,
+    /// The member does not unpack to what its sum says.
+    Damaged,
+    /// An array of Python objects, which is not loaded without `allow_pickle`.
+    Objects,
+    /// An array of no numbers (text, complex, times), or of no shape that can be told.
+    Strange,
+}
+
 /// The member of this name, unpacked and checked. The last of a name counts, as `zipfile` has it.
-fn member(zip: &[u8], name: &str) -> Option<Vec<u8>> {
+fn member(zip: &[u8], name: &str) -> Result<Vec<u8>, Unread> {
+    let mut found = None;
+    entries(zip, |key, at| {
+        if key == name.as_bytes() {
+            found = Some(at);
+        }
+    })
+    .ok_or(Unread::NotZip)?;
+    let found = found.ok_or(Unread::Missing)?;
+    unpacked(zip, found).ok_or(Unread::Damaged)
+}
+
+fn entries<'a>(zip: &'a [u8], mut visit: impl FnMut(&'a [u8], usize)) -> Option<()> {
     let end =
         (0..=zip.len().checked_sub(22)?).rev().take(1 << 16).find(|&at| zip.get(at..).is_some_and(|z| z.starts_with(b"PK\x05\x06")))?;
     let mut at = place(zip, end.checked_add(16)?)?;
-    let mut found = None;
     for _ in 0..two(zip, end.checked_add(10)?)? {
         if !zip.get(at..)?.starts_with(b"PK\x01\x02") {
             return None;
         }
         let (named, extra, comment) = (two(zip, at.checked_add(28)?)?, two(zip, at.checked_add(30)?)?, two(zip, at.checked_add(32)?)?);
         let start = at.checked_add(46)?;
-        if zip.get(start..start.checked_add(named)?)? == name.as_bytes() {
-            found = Some(at);
-        }
+        visit(zip.get(start..start.checked_add(named)?)?, at);
         at = start.checked_add(named)?.checked_add(extra)?.checked_add(comment)?;
     }
-    let entry = found?;
+    (at == end).then_some(())
+}
+
+/// `dict(np.load(...))` reads additional members too. Indexing the file asks only for the named arrays.
+pub(crate) fn read_extras(zip: &[u8], required: &[&str]) -> Option<()> {
+    let mut extra = std::collections::BTreeMap::new();
+    entries(zip, |name, at| {
+        let key = name.strip_suffix(b".npy").unwrap_or(name);
+        if !required.iter().any(|field| key == field.as_bytes()) {
+            extra.insert(name, at);
+        }
+    })?;
+    for at in extra.into_values() {
+        let bytes = unpacked(zip, at)?;
+        if bytes.starts_with(b"\x93NUMPY") {
+            let head = header(&bytes)?;
+            if head.descr.get(1..)?.starts_with('O') {
+                return None;
+            }
+            let size = head.descr.get(2..)?.parse::<usize>().ok()?;
+            let width = if head.descr.get(1..)?.starts_with('U') { size.checked_mul(4)? } else { size };
+            let expected = head.shape.iter().try_fold(width, |bytes, &n| bytes.checked_mul(n))?;
+            head.data.get(..expected)?;
+        }
+    }
+    Some(())
+}
+
+/// The bytes of the member whose entry stands at `entry`, checked against its sum.
+fn unpacked(zip: &[u8], entry: usize) -> Option<Vec<u8>> {
     let method = two(zip, entry.checked_add(10)?)?;
     let (sum, packed, size) =
         (four(zip, entry.checked_add(16)?)?, place(zip, entry.checked_add(20)?)?, place(zip, entry.checked_add(24)?)?);
@@ -284,7 +343,51 @@ fn value<'a>(head: &'a str, key: &str) -> Option<&'a str> {
 /// `numpy.load(file)[name]`; `None` for whatever cannot be read.
 #[must_use]
 pub fn load(zip: &[u8], name: &str) -> Option<Array> {
+    read(zip, name).ok()
+}
+
+/// [`load`], with why there is nothing.
+///
+/// # Errors
+/// See [`Unread`].
+pub fn read(zip: &[u8], name: &str) -> Result<Array, Unread> {
     let file = member(zip, &format!("{name}.npy"))?;
+    let head = header(&file).ok_or(Unread::Strange)?;
+    if head.descr.get(1..).is_some_and(|kind| kind.starts_with('O')) {
+        return Err(Unread::Objects);
+    }
+    array(&head).ok_or(Unread::Strange)
+}
+
+/// A one-dimensional array of fixed-width UTF-32 labels, as saved with the genre weights.
+#[must_use]
+pub fn texts(zip: &[u8], name: &str) -> Option<Vec<String>> {
+    let file = member(zip, &format!("{name}.npy")).ok()?;
+    let head = header(&file)?;
+    let &[count] = head.shape.as_slice() else { return None };
+    let size = head.descr.strip_prefix("<U")?.parse::<usize>().ok()?.checked_mul(4)?;
+    if size == 0 {
+        return None;
+    }
+    let data = head.data.get(..count.checked_mul(size)?)?;
+    data.chunks_exact(size)
+        .map(|one| {
+            let units = one.as_chunks::<4>().0;
+            let end = units.iter().rposition(|&unit| unit != [0; 4]).map_or(0, |last| last.saturating_add(1));
+            units.iter().take(end).map(|&unit| char::from_u32(u32::from_le_bytes(unit))).collect()
+        })
+        .collect()
+}
+
+/// The head of an `.npy` file and what stands after it.
+struct Head<'a> {
+    descr: &'a str,
+    fortran: bool,
+    shape: Vec<usize>,
+    data: &'a [u8],
+}
+
+fn header(file: &[u8]) -> Option<Head<'_>> {
     let rest = file.strip_prefix(b"\x93NUMPY")?;
     let (length, start) = match rest.first()? {
         1 => (two(rest, 2)?, 4_usize),
@@ -296,23 +399,71 @@ pub fn load(zip: &[u8], name: &str) -> Option<Array> {
     let (descr, _) = value(head, "descr")?.strip_prefix('\'')?.split_once('\'')?;
     let (shape, _) = value(head, "shape")?.strip_prefix('(')?.split_once(')')?;
     let shape: Vec<usize> = shape.split(',').map(str::trim).filter(|n| !n.is_empty()).map(|n| n.parse().ok()).collect::<Option<_>>()?;
-    let mut chars = descr.chars();
+    let fortran = value(head, "fortran_order").is_some_and(|said| said.starts_with("True"));
+    Some(Head { descr, fortran, shape, data })
+}
+
+fn array(head: &Head<'_>) -> Option<Array> {
+    let mut chars = head.descr.chars();
     let (order, kind) = (chars.next()?, chars.next()?);
     let size: usize = chars.as_str().parse().ok()?;
-    let count = shape.iter().try_fold(1_usize, |all, &n| all.checked_mul(n))?;
-    let bytes = data.get(..count.checked_mul(size)?)?;
+    let count = head.shape.iter().try_fold(1_usize, |all, &n| all.checked_mul(n))?;
+    let bytes = head.data.get(..count.checked_mul(size)?)?;
     if !matches!(
         (order, kind, size),
         ('<' | '>' | '|' | '=', 'i' | 'u', 1 | 2 | 4 | 8) | ('<' | '>' | '|' | '=', 'f', 2 | 4 | 8) | ('<' | '>' | '|' | '=', 'b', 1)
     ) {
         return None;
     }
-    Some(Array { shape, kind, big_endian: order == '>', size, bytes: bytes.to_vec() })
+    let bytes = if head.fortran && head.shape.len() > 1 { by_rows(bytes, &head.shape, size)? } else { bytes.to_vec() };
+    Some(Array { shape: head.shape.clone(), kind, big_endian: order == '>', size, bytes })
+}
+
+/// Numbers that are written column by column (`fortran_order`), put row by row.
+fn by_rows(bytes: &[u8], shape: &[usize], size: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = vec![0_usize; shape.len()];
+    for _ in 0..bytes.len().checked_div(size)? {
+        // the place of these indices among columns: the first runs fastest
+        let place = shape.iter().zip(&at).rev().fold(0_usize, |place, (&n, &i)| place.saturating_mul(n).saturating_add(i));
+        let from = place.checked_mul(size)?;
+        out.extend_from_slice(bytes.get(from..from.checked_add(size)?)?);
+        for (i, &n) in at.iter_mut().zip(shape).rev() {
+            *i = i.saturating_add(1);
+            if *i < n {
+                break;
+            }
+            *i = 0;
+        }
+    }
+    Some(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Array, Half, Named, half, half_value, load, save};
+
+    #[test]
+    fn column_major_arrays_are_read_by_logical_row() -> std::io::Result<()> {
+        let mut way = Named::new("way", &[2, 3], [1_i16, 4, 2, 5, 3, 6])?;
+        let flag = way.file.windows(5).position(|part| part == b"False").ok_or(std::io::ErrorKind::InvalidData)?;
+        way.file
+            .get_mut(flag..)
+            .and_then(|rest| rest.first_chunk_mut::<5>())
+            .ok_or(std::io::ErrorKind::InvalidData)?
+            .copy_from_slice(b"True ");
+        let mut file = Vec::new();
+        save(&mut file, &[way])?;
+        assert_eq!(load(&file, "way").map(|array| array.int64()), Some(vec![1, 2, 3, 4, 5, 6]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_label_keeps_embedded_nuls_but_not_its_utf32_padding() {
+        let zip = include_bytes!("../tests/points/column.npz");
+        assert_eq!(super::texts(zip, "label"), Some(vec!["가\0나".to_owned(), "기록".to_owned()]));
+        assert!(super::texts(zip, "t").is_none());
+    }
 
     #[test]
     fn whole_numbers_of_any_width_and_order_read_as_int64() {

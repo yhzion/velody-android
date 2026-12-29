@@ -11,6 +11,11 @@ use crate::skeleton::{self, Lengths, Posture, Turns};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::f64::consts::PI;
 
+mod correlation;
+mod dot;
+#[cfg(test)]
+mod tests;
+
 pub const RATE: i64 = 11025;
 /// 100 steps a second.
 pub const HOP: i64 = 110;
@@ -82,6 +87,10 @@ impl Fft {
         let size = at_least.checked_next_power_of_two().filter(|size| *size <= LARGEST).ok_or(Fault::Overflow)?;
         let turns = (0..size >> 1)
             .map(|k| {
+                // A quarter turn has no real part. Even a tiny one can break a tie at a padded lag.
+                if k << 2 == size {
+                    return (0.0, -1.0);
+                }
                 let angle = -2.0 * PI * k as f64 / size as f64;
                 (angle.cos(), angle.sin())
             })
@@ -89,7 +98,7 @@ impl Fft {
         Ok(Fft { turns, size })
     }
 
-    fn run(&self, values: &mut [Complex], inverse: bool) {
+    fn bit_reverse<T>(&self, values: &mut [T]) {
         let bits = self.size.trailing_zeros();
         for i in 0..self.size {
             let j = i.reverse_bits().checked_shr(usize::BITS.saturating_sub(bits)).unwrap_or(0);
@@ -97,6 +106,10 @@ impl Fft {
                 values.swap(i, j);
             }
         }
+    }
+
+    fn run(&self, values: &mut [Complex], inverse: bool) {
+        self.bit_reverse(values);
         let mut half = 1;
         while half < self.size {
             let step = (self.size >> 1).checked_div(half).unwrap_or(0);
@@ -115,10 +128,16 @@ impl Fft {
 
     /// Of real values, padded with nothing or cut to the size.
     fn forward(&self, values: impl Iterator<Item = f64>) -> Vec<Complex> {
-        let mut out: Vec<Complex> = values.take(self.size).map(|v| (v, 0.0)).collect();
-        out.resize(self.size, (0.0, 0.0));
-        self.run(&mut out, false);
+        let mut out = Vec::with_capacity(self.size);
+        self.forward_into(values, &mut out);
         out
+    }
+
+    fn forward_into(&self, values: impl Iterator<Item = f64>, out: &mut Vec<Complex>) {
+        out.clear();
+        out.extend(values.take(self.size).map(|v| (v, 0.0)));
+        out.resize(self.size, (0.0, 0.0));
+        self.run(out, false);
     }
 
     /// Back to the real values of a spectrum of real values.
@@ -230,15 +249,7 @@ pub fn over(a: &Table<f32>, b: &Table<f32>) -> Result<(i64, f64), Fault> {
     if b.width < a.width {
         return Err(Fault::Index);
     }
-    let mut spectrum = vec![(0.0, 0.0); fft.size];
-    for k in 0..a.width {
-        let (x, y) = (fft.forward(a.column(k).map(f64::from)), fft.forward(b.column(k).map(f64::from)));
-        add_cross(&mut spectrum, &x, &y);
-    }
-    let c = fft.back(spectrum);
-    let i = argmax(&c).ok_or(Fault::Value)?;
-    let large = |t: &Table<f32>| narrow(frobenius(t.data.iter().map(|&v| f64::from(v))));
-    let clear = f64::from(narrow(c.get(i).copied().unwrap_or(f64::NAN)) / (large(a) * large(b) + 1e-9));
+    let (i, clear) = correlation::peak(&fft, a, b)?;
     let as_i64 = |v: usize| i64::try_from(v).unwrap_or(i64::MAX);
     let (i, n) = (as_i64(i), as_i64(fft.size));
     Ok((if i < (n >> 1).saturating_add(as_i64(la) >> 1) { i } else { i.saturating_sub(n) }, clear))
@@ -455,7 +466,9 @@ pub fn smooth(columns: &mut [Vec<f64>], n: usize) -> Result<(), Fault> {
     let whole = series::sum(&w);
     w.iter_mut().for_each(|w| *w /= whole);
     for column in columns {
-        *column = series::convolve_valid(&series::pad_edge(column, n >> 1)?, &w);
+        let padded = series::pad_edge(column, n >> 1)?;
+        // NumPy uses direct convolution up to 11 taps, then a dot product. The Hann window is symmetric.
+        *column = if n <= 11 { series::convolve_valid(&padded, &w) } else { padded.windows(n).map(|part| dot::window(part, &w)).collect() };
     }
     Ok(())
 }

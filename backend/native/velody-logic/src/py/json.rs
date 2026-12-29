@@ -45,6 +45,38 @@ impl Json<'_> {
         fields.iter().find(|(key, _)| key.0.iter().copied().eq(name.encode_utf16())).map(|(_, value)| value)
     }
 
+    // Find the same field in the unrounded parse, not just another field with the same float value.
+    fn corresponding(&self, root: &serde_json::Value, field: &serde_json::Value) -> Option<&Self> {
+        if std::ptr::eq(root, field) {
+            return Some(self);
+        }
+        match &self.0 {
+            Value::Array(items) => items.iter().zip(root.as_array()?).find_map(|(item, child)| item.corresponding(child, field)),
+            Value::Object(items) => items.iter().find_map(|(name, item)| {
+                let key = String::from_utf16(&name.0).ok()?;
+                item.corresponding(root.get(&key)?, field)
+            }),
+            Value::Number(_) | Value::String(_) | Value::Bool(_) | Value::Null => None,
+        }
+    }
+
+    fn repr(&self) -> String {
+        match &self.0 {
+            Value::Number(JsonNumber::Integer(text)) => (*text).to_owned(),
+            Value::Number(JsonNumber::Float(n)) => num::float_str(*n),
+            Value::String(text) => super::text::repr_str(&String::from_utf16_lossy(&text.0)),
+            Value::Array(items) => format!("[{}]", items.iter().map(Json::repr).collect::<Vec<_>>().join(", ")),
+            Value::Object(items) => {
+                let pairs = items.iter().map(|(key, value)| {
+                    let key = super::text::repr_str(&String::from_utf16_lossy(&key.0));
+                    format!("{key}: {}", value.repr())
+                });
+                format!("{{{}}}", pairs.collect::<Vec<_>>().join(", "))
+            }
+            Value::Bool(_) | Value::Null => super::value::repr(&self.serde()),
+        }
+    }
+
     /// Python's `bool()`.
     pub fn truthy(&self) -> bool {
         match &self.0 {
@@ -139,6 +171,17 @@ fn write_number(number: &JsonNumber<'_>, out: &mut String) {
         }
         JsonNumber::Float(value) => out.push_str(&num::float_str(*value)),
     }
+}
+
+/// Python's representation of a rejected field. A JSON integer too wide for serde can be nested in a list or dict.
+pub(crate) fn field_repr(source: &str, root: &serde_json::Value, field: &serde_json::Value) -> String {
+    if (field.is_f64() || field.is_array() || field.is_object())
+        && let Some(original) = parse(source)
+        && let Some(exact) = original.corresponding(root, field)
+    {
+        return exact.repr();
+    }
+    super::value::repr(field)
 }
 
 /// Read one complete `str` as Python's `json.loads` does, with a worker stack depth limit.

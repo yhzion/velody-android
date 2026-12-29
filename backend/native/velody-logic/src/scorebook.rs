@@ -328,7 +328,10 @@ fn seen(actor: &Actor) -> Result<Dancer, Refused> {
             let low = lowest - minimum(l.ankle[1], r.ankle[1]);
             let soles = actor.feet.get(i).copied().unwrap_or_default();
             let high = minimum(soles[0][1], soles[1][1]) + minimum(low, 0.0) / TALL - STAYS;
-            let planted = at(&actor.planted, i);
+            let planted = actor.planted.get(i).ok_or_else(|| Refused {
+                name: "IndexError",
+                words: format!("index {i} is out of bounds for axis 0 with size {}", actor.planted.len()),
+            })?;
             row[0] = 0.0;
             row[2] = 0.0;
             row[1] = if planted[0] || planted[1] { 0.0 } else { maximum(high, 0.0) * AIR };
@@ -546,12 +549,23 @@ fn framing(told: &Value, n: usize, view: &str, who: &str) -> Result<Vec<V3>, Ref
 
 /// `views.get(view, {}).get(who, {})`, and `told['framing']` in it.
 fn told<'a>(views: &'a Value, view: &str, who: &str) -> Result<&'a Value, Refused> {
-    let attribute = raised("AttributeError");
+    let attribute = |of: &Value| {
+        let kind = match of {
+            Value::Null => "NoneType",
+            Value::Bool(_) => "bool",
+            Value::Number(number) if number.is_f64() => "float",
+            Value::Number(_) => "int",
+            Value::String(_) => "str",
+            Value::Array(_) => "list",
+            Value::Object(_) => "dict",
+        };
+        raised("AttributeError")(&format!("'{kind}' object has no attribute 'get'"))
+    };
     let without = || refused(format!("views: {view} without {who}"));
-    let views = views.as_object().ok_or_else(|| attribute("object has no attribute 'get'"))?;
+    let views = views.as_object().ok_or_else(|| attribute(views))?;
     let of = match views.get(view) {
         None => return Err(without()),
-        Some(of) => of.as_object().ok_or_else(|| attribute("object has no attribute 'get'"))?,
+        Some(of) => of.as_object().ok_or_else(|| attribute(of))?,
     };
     let kind = raised("TypeError");
     match of.get(who) {
@@ -612,22 +626,7 @@ pub fn reference(manifest: &Value, recovered: &Recovered, sections: &Value, view
         .collect();
     let mut measured = Map::new();
     for (who, actor) in cast.iter().zip(&actors) {
-        let dancer = seen(actor)?;
-        let observed: Vec<bool> = actor.observed.iter().zip(&dancer.known).map(|(&a, &b)| a && b).collect();
-        let bones: Vec<&[[f64; 3]]> = dancer.rows.iter().map(|row| row.split_at(4).1.as_chunks::<3>().0).collect();
-        debug_assert!(bones.iter().all(|b| b.len() == BONES));
-        let planted: Vec<[bool; 2]> = actor.planted.iter().zip(&observed).map(|(p, &seen)| p.map(|p| p && seen)).collect();
-        let mut one = Map::new();
-        one.insert("track".to_owned(), json!(actor.track));
-        one.insert("observed".to_owned(), json!(observed));
-        one.insert("bones".to_owned(), json!(bones));
-        one.insert("root".to_owned(), json!(actor.root));
-        one.insert("feet".to_owned(), json!(actor.feet));
-        one.insert("planted".to_owned(), json!(planted));
-        if waving.contains(who.as_str()) {
-            one.insert("wave".to_owned(), json!(wave(&dancer, &actor.root, &directed)));
-        }
-        measured.insert(who.clone(), Value::Object(one));
+        measured.insert(who.clone(), evidence(actor, waving.contains(who.as_str()).then_some(&directed))?);
     }
     if let Some(out) = out.as_object_mut() {
         if let Some(camera) = out.get_mut("camera").and_then(Value::as_object_mut) {
@@ -636,4 +635,56 @@ pub fn reference(manifest: &Value, recovered: &Recovered, sections: &Value, view
         out.insert("actors".to_owned(), Value::Object(measured));
     }
     Ok(out)
+}
+
+fn evidence(actor: &Actor, directed: Option<&[V3]>) -> Result<Value, Refused> {
+    let dancer = seen(actor)?;
+    let observed: Vec<bool> = actor.observed.iter().zip(&dancer.known).map(|(&a, &b)| a && b).collect();
+    // `planted & observed[:, None]` still checks the shape when no piece indexed the missing frame.
+    let (rows, n) = (actor.planted.len(), dancer.known.len());
+    if rows != n && rows != 1 {
+        return Err(refused(format!("operands could not be broadcast together with shapes ({rows},2) ({n},1) ")));
+    }
+    let planted: Vec<[bool; 2]> = actor.planted.iter().cycle().zip(&observed).map(|(p, &seen)| p.map(|p| p && seen)).collect();
+    let bones: Vec<&[[f64; 3]]> = dancer.rows.iter().map(|row| row.split_at(4).1.as_chunks::<3>().0).collect();
+    debug_assert!(bones.iter().all(|b| b.len() == BONES));
+    let mut one = Map::new();
+    one.insert("track".to_owned(), json!(actor.track));
+    one.insert("observed".to_owned(), json!(observed));
+    one.insert("bones".to_owned(), json!(bones));
+    one.insert("root".to_owned(), json!(actor.root));
+    one.insert("feet".to_owned(), json!(actor.feet));
+    one.insert("planted".to_owned(), json!(planted));
+    if let Some(directed) = directed {
+        one.insert("wave".to_owned(), json!(wave(&dancer, &actor.root, directed)));
+    }
+    Ok(Value::Object(one))
+}
+
+#[test]
+fn guard_planted_for_every_frame() -> Result<(), Box<dyn std::error::Error>> {
+    // Model actor a of the ten-frame reference in scorebook.jsonl, with all limbs visible in a single shot.
+    let mut recovered = formation::recover(Vec::new(), &["a".to_owned()], 10)?;
+    let (_, actor) = recovered.actors.first_mut().ok_or("missing actor a")?;
+    actor.track.fill(1);
+    actor.source.fill(1);
+    actor.observed.fill(true);
+    actor.root.fill([0.0; 2]);
+    actor.eye.fill([3.2, 1.9, 4.4]);
+    actor.lean.fill(0.0);
+    actor.feet.fill([[0.0; 3]; 2]);
+    actor.points.who.fill(1);
+    actor.points.xy.fill(std::array::from_fn(|i| [100.0, i as f32 * 10.0]));
+    actor.points.score.fill([1.0; POINTS]);
+    actor.planted.fill([true; 2]);
+    assert_eq!(evidence(actor, None)?.get("planted"), Some(&serde_json::to_value([[true; 2]; 10])?));
+
+    actor.planted.truncate(9);
+    let failure = |actor: &Actor| evidence(actor, None).err().map(|e| (e.name, e.words));
+    assert_eq!(failure(actor), Some(("IndexError", "index 9 is out of bounds for axis 0 with size 9".to_owned())));
+    actor.points.who.fill(-1);
+    assert_eq!(failure(actor), Some(("ValueError", "operands could not be broadcast together with shapes (9,2) (10,1) ".to_owned())));
+    actor.planted.truncate(1);
+    assert_eq!(evidence(actor, None)?.get("planted"), Some(&serde_json::to_value([[false; 2]; 10])?));
+    Ok(())
 }

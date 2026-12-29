@@ -72,6 +72,7 @@ pub mod podcast;
 pub mod podcast_media;
 pub mod point_dance;
 pub mod pr_refresh;
+pub mod premium_build;
 pub mod premium_scout;
 pub mod private_read;
 pub mod prompts;

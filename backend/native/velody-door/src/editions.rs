@@ -2,6 +2,7 @@ use crate::args::{Answer, Args, Asked, NotAsked, got};
 use serde::Serialize;
 use serde_json::Value;
 use velody_logic::editions::{self as e, Error, Window};
+use velody_logic::py::value::repr;
 
 fn answer(result: Result<impl Serialize, Error>) -> Asked {
     match result {
@@ -53,16 +54,18 @@ pub(crate) fn call(name: &str, a: &Args) -> Asked {
     let arg = |i, k| a.arg(i, k, None).ok_or_else(|| NotAsked(format!("missing {k}")));
     let text = |i, k| a.text(i, k);
     let checked = |value| e::check(value);
+    // the words of a refusal are Python's own and not compared
+    let said = format_args!("value");
     match name {
         "_fields" => answer(
-            e::fields(arg(0, "value")?, &names(arg(2, "need")?)?, &a.arg(3, "may", None).map(names).transpose()?.unwrap_or_default())
+            e::fields(arg(0, "value")?, &names(arg(2, "need")?)?, &a.arg(3, "may", None).map(names).transpose()?.unwrap_or_default(), said)
                 .map(drop),
         ),
-        "_text" => answer(e::nonempty(arg(0, "value")?).map(drop)),
-        "_listed" => answer(e::listed(arg(0, "value")?, &names(arg(1, "known")?)?)),
-        "_rows" => answer(e::rows(arg(0, "value")?)),
-        "_one_of" => answer(e::one_of(arg(0, "value")?, &names(arg(1, "known")?)?).map(drop)),
-        "_window" => answer(e::window(arg(0, "entry")?, a.read(1, "frames", None)?).map(drop)),
+        "_text" => answer(e::nonempty(arg(0, "value")?, said).map(drop)),
+        "_listed" => answer(e::listed(arg(0, "value")?, &names(arg(1, "known")?)?, said, &repr)),
+        "_rows" => answer(e::rows(arg(0, "value")?, said)),
+        "_one_of" => answer(e::one_of(arg(0, "value")?, &names(arg(1, "known")?)?, said, &repr).map(drop)),
+        "_window" => answer(e::window(arg(0, "entry")?, a.read(1, "frames", None)?, said, &repr).map(drop)),
         "_check" => answer(checked(arg(0, "m")?).map(drop)),
         "_lacking" => answer(e::lacking(
             &a.read(0, "m", None)?,

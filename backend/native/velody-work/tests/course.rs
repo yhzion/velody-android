@@ -145,6 +145,7 @@ async fn call(judge: &Judge, one: &Value) -> Value {
 #[test]
 fn the_judge_asks_and_reads_as_python() {
     let (cases, trace) = (script("judge.json"), script("judge.trace.json"));
+    assert_eq!(items(&cases).len(), items(&trace).len(), "every ask and pick needs an answer");
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     for (one, want) in items(&cases).iter().zip(items(&trace)) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

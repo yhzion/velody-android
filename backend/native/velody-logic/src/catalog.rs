@@ -185,7 +185,7 @@ impl Kept {
             return Ok(Self { at: 0.into(), songs: Value::Object(serde_json::Map::new()) });
         };
         let Value::Object(mut said) = said else { return Err(Raised::Python("TypeError")) };
-        let mut take = |key| said.remove(key).ok_or(Raised::Python("KeyError"));
+        let mut take = |key: &str| said.remove(key).ok_or_else(|| Raised::Ours("KeyError", text::repr_str(key)));
         Ok(Self { songs: take("songs")?, at: take("at")? })
     }
 
@@ -255,6 +255,15 @@ pub fn wanted(songs: &Value) -> Result<Vec<Wanted>> {
 #[cfg(test)]
 mod tests {
     use super::{Row, groups, rows, songs};
+    use crate::py::raised::Raised;
+
+    #[test]
+    fn the_cache_names_the_first_missing_field() {
+        for (cache, missing) in [("{}", "'songs'"), (r#"{"at": 0}"#, "'songs'"), (r#"{"songs": {}}"#, "'at'")] {
+            let why = super::Kept::read(Some(cache)).err().expect("incomplete cache");
+            assert!(matches!(&why, Raised::Ours("KeyError", words) if words == missing), "{cache}: {why:?}");
+        }
+    }
 
     #[test]
     fn a_page_gives_the_titles_of_the_artist_without_other_takes() {

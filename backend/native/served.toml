@@ -196,3 +196,11 @@ functions = ["ask", "picture", "pick"]
 ["backend/stage/dance_sync.py"]
 from = "0e195f0d"
 functions = ["wave", "begins", "_kept"]
+
+["backend/stage/premium_night.py"]
+from = "a16678f3"
+functions = ["_Failed.__init__", "_Step.name", "_Recording.__post_init__", "_Recording.keep", "_Recording.row", "_Recording.done", "_Recording.over", "_text", "_read", "_write", "_digest", "_code", "_stamp", "_at", "_request", "_alone", "_queue", "_measure", "_known", "_prepare", "_prepared", "_gaps", "_steps", "_next", "_guarded", "_blame", "_watch", "_ask", "_take", "_free", "_chosen", "night", "discover", "work", "answer"]
+
+["backend/stage/premium_scout.py"]
+from = "a16678f3"
+functions = ["_Stays.redirect_request", "_ask", "_suggestions", "propose"]

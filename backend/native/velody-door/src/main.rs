@@ -78,6 +78,7 @@ mod podcast;
 mod podcast_media;
 mod point_dance;
 mod pr_refresh;
+mod premium_build;
 mod premium_scout;
 mod private_read;
 mod prompts;
@@ -210,6 +211,7 @@ fn answer(case: &Value) -> Answer {
         Some(("point_dance", name)) => asked(point_dance::call(name, &Args::from_line(case))),
         Some(("prompts", name)) => asked(prompts::call_line(name, case)),
         Some(("pil", name)) => pil::call(name, &Args::from_line(case)),
+        Some(("premium_build", name)) => asked(premium_build::call(name, &Args::from_line(case))),
         Some(("premium_scout", name)) => asked(premium_scout::call(name, &Args::from_line(case))),
         Some(("py", name)) => py::call(name, &Args::from_line(case)),
         Some(("roles", name)) => asked(roles::call(name, &Args::from_line(case))),

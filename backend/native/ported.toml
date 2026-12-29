@@ -93,6 +93,18 @@ file = "backend/navigation.py"
 functions = ["between", "_turn", "parse_route", "spoken_distance", "spoken_duration", "_by", "_order", "Guide.__init__", "Guide.update", "Guide._snap", "Guide._window", "Guide._closest", "Guide._point", "Guide._bearing", "Trip.other_way", "Navigator._in_car", "Navigator._drives", "Navigator.about", "Navigator.stop", "Navigator.phone_arrived"]
 outside = ["_get", "fetch", "_around", "_nominatim", "_tagged", "destination"]
 
+[premium_build]
+from = "b37d3f1"
+file = "backend/stage/premium_build.py"
+functions = ["_text", "_home", "_check_calibration"]
+outside = ["_inside", "_no_number", "read", "_write", "_keep", "_kept", "_asked", "_loaded", "_sources", "_build", "prepare", "review"]
+
+[podcast_worker]
+from = "6f30b2c"
+file = "backend/workers/podcast.py"
+functions = []
+outside = ["write", "read", "is_script", "material", "disk_full", "make", "tell_disk_full", "main"]
+
 [premium_scout]
 from = "b37d3f1"
 file = "backend/stage/premium_scout.py"
@@ -346,6 +358,7 @@ outside = ["_git", "_release", "_check", "_resolve", "refresh"]
 from = "6f30b2c"
 file = "backend/dev_review.py"
 functions = ["faults_in"]
+outside = ["shut_in", "_stop", "review"]
 
 [dev_delivery]
 from = "6f30b2c"
@@ -357,6 +370,7 @@ outside = ["Publications.turn", "Publications._save", "Delivery.__init__", "Deli
 from = "6f30b2c"
 file = "backend/model_scout.py"
 functions = ["judged"]
+outside = ["_get", "room", "find", "bring", "main"]
 
 [podcast]
 from = "80a736e3" # rewritten for the queue (#335); `_material` reads the same
@@ -445,7 +459,7 @@ functions = ["_arm", "_facing", "_hits", "_joints", "_louder", "bends", "cut", "
 [dance_sync]
 from = "6f30b2c"
 file = "backend/stage/dance_sync.py"
-functions = ["_halved", "_judged", "_motion", "_music", "_places", "_seen", "_smooth", "bands", "between", "learn", "print_of", "refined"]
+functions = ["_halved", "_judged", "_motion", "_music", "_places", "_seen", "_smooth", "bands", "between", "heard", "later", "lay", "learn", "over", "print_of", "refined"]
 
 [dance_review]
 from = "b37d3f1"

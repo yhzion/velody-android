@@ -1,9 +1,10 @@
 //! Evidence and package rules for a performance edition, without its ledger.
 
-use crate::py::{num, text};
+use crate::py::{num, text, value as py_value};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 const FPS: i64 = 30;
 const TYPES: &[&str] = &["broadcast", "credits", "individual", "recording", "statement", "wide"];
@@ -23,11 +24,13 @@ pub enum Error {
     Type,
     /// Python's `binascii.Error`, with its words.
     Base64(String),
+    /// A `ValueError` whose words reach the operator: what a manifest or a request says wrong.
+    Refused(String),
 }
 impl Error {
     pub const fn name(&self) -> &'static str {
         match self {
-            Self::Value => "ValueError",
+            Self::Value | Self::Refused(_) => "ValueError",
             Self::Key => "KeyError",
             Self::Type => "TypeError",
             Self::Base64(_) => "Error",
@@ -170,55 +173,90 @@ pub struct Manifest {
     facts: Vec<Fact>,
 }
 
-pub fn fields<'a>(value: &'a Value, need: &[&str], may: &[&str]) -> Result<&'a Map<String, Value>> {
-    let map = value.as_object().ok_or(Error::Value)?;
-    if need.iter().any(|k| !map.contains_key(*k)) || map.keys().any(|k| !need.contains(&k.as_str()) && !may.contains(&k.as_str())) {
-        return Err(Error::Value);
+/// A `ValueError` with its words.
+pub fn refused(words: fmt::Arguments<'_>) -> Error {
+    Error::Refused(words.to_string())
+}
+
+/// `", ".join(sorted(names))`
+fn sorted<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let mut names: Vec<&str> = names.collect();
+    names.sort_unstable();
+    names.join(", ")
+}
+
+/// An object with every key of `need` and none beside those of `need` and `may`. `what` says which one, in a refusal.
+pub fn fields<'a>(value: &'a Value, need: &[&str], may: &[&str], what: fmt::Arguments<'_>) -> Result<&'a Map<String, Value>> {
+    let map = value.as_object().ok_or_else(|| refused(format_args!("{what}: not an object")))?;
+    if need.iter().any(|k| !map.contains_key(*k)) {
+        let lost = sorted(need.iter().copied().filter(|k| !map.contains_key(*k)));
+        return Err(refused(format_args!("{what}: without {lost}")));
+    }
+    let known = |k: &&str| need.contains(k) || may.contains(k);
+    if map.keys().any(|k| !known(&k.as_str())) {
+        let odd = sorted(map.keys().map(String::as_str).filter(|k| !known(k)));
+        return Err(refused(format_args!("{what}: unknown {odd}")));
     }
     Ok(map)
 }
-pub fn nonempty(value: &Value) -> Result<&str> {
-    value.as_str().filter(|s| !text::strip(s).is_empty()).ok_or(Error::Value)
+pub fn nonempty<'a>(value: &'a Value, what: fmt::Arguments<'_>) -> Result<&'a str> {
+    value.as_str().filter(|s| !text::strip(s).is_empty()).ok_or_else(|| refused(format_args!("{what}: no text")))
 }
-pub fn rows(value: &Value) -> Result<&[Value]> {
-    value.as_array().map(Vec::as_slice).ok_or(Error::Value)
+pub fn rows<'a>(value: &'a Value, what: fmt::Arguments<'_>) -> Result<&'a [Value]> {
+    value.as_array().map(Vec::as_slice).ok_or_else(|| refused(format_args!("{what}: not a list")))
 }
-pub fn one_of<'a>(value: &'a Value, known: &[&str]) -> Result<&'a str> {
-    value.as_str().filter(|s| known.contains(s)).ok_or(Error::Value)
+
+type Describe<'a> = &'a dyn Fn(&Value) -> String;
+
+pub fn one_of<'a>(value: &'a Value, known: &[&str], what: fmt::Arguments<'_>, repr: Describe<'_>) -> Result<&'a str> {
+    value.as_str().filter(|s| known.contains(s)).ok_or_else(|| {
+        let known = sorted(known.iter().copied());
+        refused(format_args!("{what}: {} is none of {known}", repr(value)))
+    })
 }
-pub fn listed(value: &Value, known: &[&str]) -> Result<()> {
+/// Names out of `known`, each once.
+pub fn listed(value: &Value, known: &[&str], what: fmt::Arguments<'_>, repr: Describe<'_>) -> Result<()> {
     let mut used = BTreeSet::new();
-    for item in rows(value)? {
-        if !used.insert(one_of(item, known)?) {
-            return Err(Error::Value);
-        }
-    }
-    Ok(())
+    let each =
+        value.as_array().is_some_and(|items| items.iter().all(|item| item.as_str().is_some_and(|s| known.contains(&s) && used.insert(s))));
+    if each { Ok(()) } else { Err(refused(format_args!("{what}: {} is unknown or there twice", repr(value)))) }
 }
 fn get<'a>(value: &'a Value, key: &str) -> &'a Value {
     value.get(key).unwrap_or(&Value::Null)
 }
-pub fn window(value: &Value, frames: Option<i64>) -> Result<Window> {
-    let from = value.get("from").ok_or(Error::Key)?.as_i64().ok_or(Error::Value)?;
-    let till = value.get("till").ok_or(Error::Key)?.as_i64().ok_or(Error::Value)?;
-    if from < 0 || from >= till || frames.is_some_and(|n| till > n) {
-        return Err(Error::Value);
+/// A time of the recording, half open.
+pub fn window(value: &Value, frames: Option<i64>, what: fmt::Arguments<'_>, repr: Describe<'_>) -> Result<Window> {
+    let (from, till) = (value.get("from").ok_or(Error::Key)?, value.get("till").ok_or(Error::Key)?);
+    span(from, till, frames, what, repr)
+}
+fn span(from: &Value, till: &Value, frames: Option<i64>, what: fmt::Arguments<'_>, repr: Describe<'_>) -> Result<Window> {
+    match (from.as_i64(), till.as_i64()) {
+        (Some(from), Some(till)) if from >= 0 && from < till && frames.is_none_or(|n| till <= n) => Ok(Window { from, till }),
+        _ => {
+            let (from, till) = (repr(from), repr(till));
+            Err(refused(format_args!("{what}: {from} to {till} is no time of the recording")))
+        }
     }
-    Ok(Window { from, till })
 }
 fn colour(s: &str) -> bool {
     s.strip_prefix('#').is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
 }
 pub fn check(m: &Value) -> Result<Manifest> {
-    fields(m, &["version", "recording", "edition", "roster", "sources", "roles", "instrumental", "coverage", "facts"], &[])?;
-    if get(m, "version").as_i64() != Some(1) {
-        return Err(Error::Value);
+    check_with(m, &py_value::repr)
+}
+
+pub(crate) fn check_with(m: &Value, repr: Describe<'_>) -> Result<Manifest> {
+    let whole = format_args!("manifest");
+    fields(m, &["version", "recording", "edition", "roster", "sources", "roles", "instrumental", "coverage", "facts"], &[], whole)?;
+    let version = get(m, "version");
+    if version.as_i64() != Some(1) {
+        return Err(refused(format_args!("manifest: version {}", repr(version))));
     }
-    nonempty(get(m, "edition"))?;
+    nonempty(get(m, "edition"), format_args!("edition"))?;
     let song = get(m, "recording");
-    fields(song, &["id", "title", "artist", "duration_ms", "frames"], &[])?;
+    fields(song, &["id", "title", "artist", "duration_ms", "frames"], &[], format_args!("recording"))?;
     for k in ["id", "title", "artist"] {
-        nonempty(get(song, k))?;
+        nonempty(get(song, k), format_args!("recording {k}"))?;
     }
     let (duration, frames) = (get(song, "duration_ms"), get(song, "frames"));
     let n = frames.as_i64();
@@ -227,106 +265,115 @@ pub fn check(m: &Value) -> Result<Manifest> {
             n >= 3 && i128::from(n).saturating_mul(1000).abs_diff(i128::from(d).saturating_mul(i128::from(FPS))) <= 1000
         })
     {
-        return Err(Error::Value);
+        let (duration, frames) = (repr(duration), repr(frames));
+        return Err(refused(format_args!("recording: {duration} ms are not {frames} frames")));
     }
     let (mut ids, mut places) = (Vec::new(), BTreeSet::new());
-    for s in rows(get(m, "sources"))? {
-        fields(s, &["id", "type", "status", "where", "origin"], &["offset", "performance", "from", "till", "note"])?;
-        let id = nonempty(get(s, "id"))?;
-        let place = nonempty(get(s, "where"))?;
-        nonempty(get(s, "origin"))?;
+    for s in rows(get(m, "sources"), format_args!("sources"))? {
+        let may = ["offset", "performance", "from", "till", "note"];
+        fields(s, &["id", "type", "status", "where", "origin"], &may, format_args!("source"))?;
+        let id = nonempty(get(s, "id"), format_args!("source id"))?;
+        let place = nonempty(get(s, "where"), format_args!("source where"))?;
+        nonempty(get(s, "origin"), format_args!("source origin"))?;
+        let what = format_args!("source {id}");
         if ids.contains(&id) || !places.insert(place) {
-            return Err(Error::Value);
+            return Err(refused(format_args!("{what}: there twice")));
         }
         ids.push(id);
-        one_of(get(s, "type"), TYPES)?;
-        one_of(get(s, "status"), &["discovered", "analysed", "rejected"])?;
+        one_of(get(s, "type"), TYPES, what, repr)?;
+        one_of(get(s, "status"), &["discovered", "analysed", "rejected"], what, repr)?;
         let offset = get(s, "offset");
         if !offset.is_null() && !offset.is_number() {
-            return Err(Error::Value);
+            return Err(refused(format_args!("{what}: offset {}", repr(offset))));
         }
         if !get(s, "performance").is_null() {
-            nonempty(get(s, "performance"))?;
+            nonempty(get(s, "performance"), format_args!("{what} performance"))?;
         }
         if !get(s, "from").is_null() || !get(s, "till").is_null() {
-            if s.get("from").is_none() || s.get("till").is_none() {
-                return Err(Error::Value);
-            }
-            window(s, n)?;
+            span(get(s, "from"), get(s, "till"), n, what, repr)?;
         }
     }
     let roster = get(m, "roster");
-    fields(roster, &["version", "sources", "members"], &[])?;
+    fields(roster, &["version", "sources", "members"], &[], format_args!("roster"))?;
     if get(roster, "version").as_u64().is_none_or(|v| v < 1) {
-        return Err(Error::Value);
+        return Err(refused(format_args!("roster: version")));
     }
-    listed(get(roster, "sources"), &ids)?;
+    listed(get(roster, "sources"), &ids, format_args!("roster sources"), repr)?;
     let mut members = Vec::new();
-    for p in rows(get(roster, "members"))? {
-        fields(p, &["id", "stage_name", "local_name", "aliases", "shoe", "accent", "seen"], &[])?;
-        let id = nonempty(get(p, "id"))?;
+    for p in rows(get(roster, "members"), format_args!("members"))? {
+        let need = ["id", "stage_name", "local_name", "aliases", "shoe", "accent", "seen"];
+        fields(p, &need, &[], format_args!("member"))?;
+        let id = nonempty(get(p, "id"), format_args!("member id"))?;
+        let what = format_args!("member {id}");
         if members.contains(&id) {
-            return Err(Error::Value);
+            return Err(refused(format_args!("{what}: there twice")));
         }
         members.push(id);
-        nonempty(get(p, "stage_name"))?;
+        nonempty(get(p, "stage_name"), what)?;
+        let named = || refused(format_args!("{what}: names"));
         if !get(p, "local_name").is_string() {
-            return Err(Error::Value);
+            return Err(named());
         }
-        for alias in rows(get(p, "aliases"))? {
-            nonempty(alias)?;
+        for alias in rows(get(p, "aliases"), what)? {
+            nonempty(alias, what).map_err(|_why| named())?;
         }
         for k in ["shoe", "accent"] {
             let v = get(p, k);
             if !v.is_null() && !v.as_str().is_some_and(colour) {
-                return Err(Error::Value);
+                return Err(refused(format_args!("{what}: {k} {}", repr(v))));
             }
         }
-        for s in rows(get(p, "seen"))? {
-            fields(s, &["source", "by", "certainty"], &[])?;
-            one_of(get(s, "source"), &ids)?;
-            nonempty(get(s, "by"))?;
-            one_of(get(s, "certainty"), CERTAINTY)?;
+        for s in rows(get(p, "seen"), what)? {
+            fields(s, &["source", "by", "certainty"], &[], format_args!("{what} seen"))?;
+            one_of(get(s, "source"), &ids, what, repr)?;
+            nonempty(get(s, "by"), what)?;
+            one_of(get(s, "certainty"), CERTAINTY, what, repr)?;
         }
     }
-    for r in rows(get(m, "roles"))? {
-        fields(r, &["role", "members", "from", "till", "sources", "certainty"], &["basis", "rivals"])?;
-        let role = one_of(get(r, "role"), ROLES)?;
-        window(r, n)?;
-        listed(get(r, "members"), &members)?;
-        listed(get(r, "sources"), &ids)?;
-        one_of(get(r, "certainty"), CERTAINTY)?;
+    for r in rows(get(m, "roles"), format_args!("roles"))? {
+        let need = ["role", "members", "from", "till", "sources", "certainty"];
+        fields(r, &need, &["basis", "rivals"], format_args!("role"))?;
+        let role = one_of(get(r, "role"), ROLES, format_args!("role"), repr)?;
+        let start = get(r, "from");
+        let from = start.as_str().map_or_else(|| repr(start), str::to_owned);
+        let what = format_args!("{role} from {from}");
+        window(r, n, what, repr)?;
+        listed(get(r, "members"), &members, what, repr)?;
+        listed(get(r, "sources"), &ids, what, repr)?;
+        one_of(get(r, "certainty"), CERTAINTY, what, repr)?;
         if voice(role) {
-            one_of(get(r, "basis"), &["credits", "heard", "lips"])?;
+            one_of(get(r, "basis"), &["credits", "heard", "lips"], format_args!("{what} basis"), repr)?;
         } else if r.get("basis").is_some() {
-            return Err(Error::Value);
+            return Err(refused(format_args!("{what}: only a voice has a basis")));
         }
         if let Some(rivals) = r.get("rivals") {
-            for other in rows(rivals)? {
-                fields(other, &["members", "sources"], &[])?;
-                listed(get(other, "members"), &members)?;
-                listed(get(other, "sources"), &ids)?;
+            for other in rows(rivals, what)? {
+                fields(other, &["members", "sources"], &[], format_args!("{what} rival"))?;
+                listed(get(other, "members"), &members, what, repr)?;
+                listed(get(other, "sources"), &ids, what, repr)?;
             }
         }
     }
-    let coverage = get(m, "coverage");
-    fields(coverage, &COVERED, &[])?;
-    for spans in std::iter::once(get(m, "instrumental")).chain(COVERED.iter().map(|k| get(coverage, k))) {
-        for w in rows(spans)? {
-            fields(w, &["from", "till", "sources"], &[])?;
-            window(w, n)?;
-            listed(get(w, "sources"), &ids)?;
+    let coverage = fields(get(m, "coverage"), &COVERED, &[], format_args!("coverage"))?;
+    let instrumental = std::iter::once(("instrumental", get(m, "instrumental")));
+    for (name, spans) in instrumental.chain(coverage.iter().map(|(name, spans)| (name.as_str(), spans))) {
+        let what = format_args!("{name}");
+        for w in rows(spans, what)? {
+            fields(w, &["from", "till", "sources"], &[], what)?;
+            window(w, n, what, repr)?;
+            listed(get(w, "sources"), &ids, what, repr)?;
         }
     }
-    for f in rows(get(m, "facts"))? {
-        fields(f, &["text", "sources"], &["role", "members"])?;
-        nonempty(get(f, "text"))?;
-        listed(get(f, "sources"), &ids)?;
+    for f in rows(get(m, "facts"), format_args!("facts"))? {
+        let what = format_args!("fact");
+        fields(f, &["text", "sources"], &["role", "members"], what)?;
+        nonempty(get(f, "text"), what)?;
+        listed(get(f, "sources"), &ids, what, repr)?;
         if let Some(v) = f.get("members") {
-            listed(v, &members)?;
+            listed(v, &members, what, repr)?;
         }
         if let Some(v) = f.get("role") {
-            one_of(v, ROLES)?;
+            one_of(v, ROLES, what, repr)?;
         }
     }
     serde_json::from_value(m.clone()).map_err(|_error| Error::Value)
@@ -640,7 +687,7 @@ pub fn json(value: &Value, allow_nan: bool) -> Result<String> {
 pub fn strict(value: &Value) -> Result<String> {
     json(value, false).map_err(|error| match error {
         Error::Type => Error::Value,
-        Error::Value | Error::Key | Error::Base64(_) => error,
+        Error::Value | Error::Key | Error::Base64(_) | Error::Refused(_) => error,
     })
 }
 
@@ -788,13 +835,14 @@ pub struct Unpacked {
     aim: Vec<[f64; 3]>,
 }
 fn number_rows<const N: usize>(value: &Value, n: usize) -> Result<Vec<[f64; N]>> {
-    let rows = rows(value)?;
+    let what = format_args!("package");
+    let rows = rows(value, what)?;
     if rows.len() != n || !rows.iter().any(|r| r.as_array().is_some_and(|r| r.iter().any(Value::is_number))) {
         return Err(Error::Value);
     }
     rows.iter()
         .map(|row| {
-            let row = self::rows(row)?;
+            let row = self::rows(row, what)?;
             let mut out = [0.0; N];
             if row.len() != N {
                 return Err(Error::Value);
@@ -814,7 +862,8 @@ fn raw_bytes(value: &Value, frames: usize, width: usize) -> Result<Vec<u8>> {
     Ok(raw)
 }
 pub fn unpacked(package: &Value, m: &Manifest) -> Result<Unpacked> {
-    fields(package, &["version", "recording", "edition", "frames", "fps", "members", "camera", "roles"], &[])?;
+    let need = ["version", "recording", "edition", "frames", "fps", "members", "camera", "roles"];
+    fields(package, &need, &[], format_args!("package"))?;
     let n = get(package, "frames").as_i64().ok_or(Error::Value)?;
     if crate::py::value::number(get(package, "version")) != Some(1.0)
         || crate::py::value::number(get(package, "fps")) != Some(30.0)
@@ -826,8 +875,9 @@ pub fn unpacked(package: &Value, m: &Manifest) -> Result<Unpacked> {
     }
     let frames = usize::try_from(n).map_err(|_error| Error::Value)?;
     let mut cast = BTreeMap::new();
-    for p in rows(get(package, "members"))? {
-        fields(p, &["id", "shoe", "accent", "on", "root", "table"], &["fingers", "bends"])?;
+    for p in rows(get(package, "members"), format_args!("package members"))? {
+        let need = ["id", "shoe", "accent", "on", "root", "table"];
+        fields(p, &need, &["fingers", "bends"], format_args!("package member"))?;
         let who = get(p, "id").as_str().ok_or(Error::Value)?;
         let wanted = m.roster.members.iter().find(|person| person.id == who && !cast.contains_key(who)).ok_or(Error::Value)?;
         for (k, expected) in [("shoe", &wanted.shoe), ("accent", &wanted.accent)] {
@@ -839,14 +889,14 @@ pub fn unpacked(package: &Value, m: &Manifest) -> Result<Unpacked> {
                 return Err(Error::Value);
             }
         }
-        let windows = rows(get(p, "on"))?;
+        let windows = rows(get(p, "on"), format_args!("{who}"))?;
         if !windows.iter().any(|w| w.as_array().is_some_and(|w| w.iter().any(Value::is_number))) {
             return Err(Error::Value);
         }
         let mut spans = Vec::new();
         let mut end = 0;
         for w in windows {
-            let [lo, hi] = rows(w)? else {
+            let [lo, hi] = rows(w, format_args!("package {who} on"))? else {
                 return Err(Error::Value);
             };
             let integer = |v: &Value| v.as_i64().or_else(|| v.as_bool().map(i64::from)).ok_or(Error::Value);
@@ -887,7 +937,7 @@ pub fn unpacked(package: &Value, m: &Manifest) -> Result<Unpacked> {
         return Err(Error::Value);
     }
     let camera = get(package, "camera");
-    fields(camera, &["rail", "shot", "aim"], &[])?;
+    fields(camera, &["rail", "shot", "aim"], &[], format_args!("package camera"))?;
     let rail = number_rows::<4>(get(camera, "rail"), frames)?;
     if rail.iter().any(|[_, _, _, d]| *d <= 0.0) {
         return Err(Error::Value);
@@ -896,7 +946,7 @@ pub fn unpacked(package: &Value, m: &Manifest) -> Result<Unpacked> {
     if *get(package, "roles") != expected {
         return Err(Error::Value);
     }
-    let shot = rows(get(camera, "shot"))?;
+    let shot = rows(get(camera, "shot"), format_args!("package shot"))?;
     if shot.len() != frames || !shot.iter().any(Value::is_number) {
         return Err(Error::Value);
     }
