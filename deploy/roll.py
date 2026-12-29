@@ -18,8 +18,8 @@ Before moving it checks the health and local inputs of services that will not be
 Before success it checks the loaded commits and health again, even for a duplicate. Exit 2 means the lock was busy, not a successful roll.
 The installed unit files of stage and gateway must be those of the release, too: one that is not, after a roll that was cut off or a pull by hand, is replaced and its
 server restarted, also with ``--back``. Their drop-ins are left alone. A roll that fails puts back the units it replaced where their server was healthy, and those of the
-version before elsewhere. ``--to`` the commit the folder has, while such a unit is not that commit's, finishes what was cut off: stage and gateway stay on it, whatever
-still runs.
+version before elsewhere. The way back is noted in ``back.pending.json`` before the folder moves, so that a roll that is cut off can be run again. ``--to`` the commit the
+folder has finishes a way back that was cut off, when a server still runs a newer release and a unit or a note tells of that way back: stage and gateway stay on the commit.
 
 The job queue comes with the version that has its unit: it is installed and enabled with it, and switched off on the way back to one that has none. Its health and loaded commit are
 checked like the others'; one that was down before and that the new version does not touch is started once more and reported as down, without giving the version up.
@@ -60,6 +60,7 @@ from typing import NotRequired, TypedDict
 LIVE = Path.home() / "yhzion/velody-android"
 UNITS = Path.home() / ".config/systemd/user"
 STATE = Path.home() / ".local/state/velody"
+PENDING = "back.pending.json"  # in STATE: the way back of a roll that may have moved the folder and has not noted it in back.json
 RollResult = TypedDict(
     "RollResult", {"requested": str, "from": str, "to": str, "services": list[str], "ok": bool, "problem": str, "running": NotRequired[dict[str, str]], "queue": NotRequired[str]}
 )
@@ -741,9 +742,9 @@ def queue_unit(install: bool) -> None:
         run("systemctl", "--user", "daemon-reload")
 
 
-def back_target(old: str) -> str:
+def back_target(old: str, name: str = "back.json") -> str:
     try:
-        record = json.loads((STATE / "back.json").read_text())
+        record = json.loads((STATE / name).read_text())
     except OSError, ValueError:
         raise RuntimeError("no recorded roll to go --back from") from None
     if not isinstance(record, dict) or record.get("to") != old:
@@ -756,6 +757,15 @@ def back_target(old: str) -> str:
 
 def contains(commit: str, earlier: str) -> bool:
     return commit == earlier or not run("git", "rev-list", "-n1", f"{commit}..{earlier}", cwd=LIVE)
+
+
+def recorded_from(to: str, name: str) -> str:
+    """The earlier commit that the file ``name`` notes as the way back from ``to``; "" without a note that can be used: a damaged or foreign one is passed over."""
+    try:
+        source = back_target(to, name)
+        return source if contains(to, source) else ""
+    except RuntimeError:
+        return ""
 
 
 def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bool = False, finish: Callable[[], None] = lambda: None) -> RollResult:
@@ -786,7 +796,9 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
             since[service] = 0  # nobody can tell what a stopped one ran: the way back starts it, and it is checked
     has = {service: loaded(record, at) for service, at in since.items()}  # the version each of them runs
     here = stale_units(old)  # not the present checkout's: a roll, its recovery or a pull by hand left them
-    unfinished = requested == old and bool(here)  # asked for the checkout's own commit: it stays on it, whatever still runs
+    # A way back that was cut off: asked for the checkout's own commit, a server still runs a newer release, and a unit or a note tells of the way back. It stays.
+    newer = [commit for commit in dict.fromkeys(has.values()) if commit not in ("", old) and contains("origin/main", commit) and contains(commit, old)] if requested == old else []
+    unfinished = bool(newer) and (bool(here) or any(recorded_from(commit, name) == old for commit in newer for name in ("back.json", PENDING)))
     if undo:
         back = old
     else:
@@ -810,7 +822,9 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
     if further and (not back or run("git", "tag", "--list", "--merged", old, "--no-merged", new, "v*.*.*", cwd=LIVE)):
         raise RuntimeError("a newer release is checked out but not proven running; roll that release instead")
     back = back or old  # a fallback for recovery, never evidence of a newer running version
-    old_queue, new_queue, back_queue = has_queue(old), has_queue(new), has_queue(back)
+    resumed = recorded_from(new, PENDING) if old == new == back else ""  # a roll moved the folder here and did not live to note the way back
+    back = resumed or back
+    new_queue, back_queue = has_queue(new), has_queue(back)
     new_schema, back_schema = schema(new), schema(back)
     if old not in (new, back):
         schema(old)
@@ -821,7 +835,7 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
     if behind := [service for service in services if service in adrift]:
         print(f"installed units are not those of the checkout or of {new[:12]}, to be restarted: {', '.join(behind)}", file=sys.stderr, flush=True)
     install = new_queue and not installed
-    remove = old_queue and not new_queue and installed
+    remove = not new_queue and installed  # whatever the checkout has: a way back that was cut off has left it with a version without the queue
     queue_on = install or QUEUE in has
     db = QUEUE_HOME / "queue.db"
     degraded = queue_on and not install and queue_health() == "degraded"
@@ -861,11 +875,18 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
             running[service] = actual
         told["running"] = running
 
-    already = old == new and not services
-    if already and not native_tree(new) and not what_holds(new):
+    def unmoved() -> RollResult:
+        """Ends a roll that has nothing to move or restart; a way back that a cut off roll noted goes into back.json."""
         verified()
+        if resumed and not dry:
+            with block_interrupts():
+                remember_back(back, new)
         finish()
         return told
+
+    already = old == new and not services
+    if already and not native_tree(new) and not what_holds(new):
+        return unmoved()
     # for the way back from a roll that fails; --back asks nothing of the build of the version it leaves
     previous = look_at(back, False, reuse=True) if not (dry or undo) and back != new and native_tree(back) else None
     next_build = look_at(new, dry, reuse=not dry and (undo or back == new))
@@ -921,8 +942,8 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
                 if service in has:
                     raise RuntimeError(f"uncommitted work for {service} is in the way: {', '.join(local)}")
         kept.clear()
-        # A unit that is already ``new``'s is not kept: a roll cut off before its restarts leaves one that no server has run on.
-        kept.update((f"{service}.service", (UNITS / f"{service}.service").read_bytes()) for service in stale if up(service))
+        # Not kept: a unit that is already ``new``'s, or the checkout's though its server never ran that commit. A roll that was cut off before its restarts left those.
+        kept.update((f"{service}.service", (UNITS / f"{service}.service").read_bytes()) for service in stale if (service in here or has.get(service) == old) and up(service))
         with block_interrupts():  # git and restore must also inherit the mask
             if crossing():
                 stopped = True  # a timeout can arrive after systemd accepted the stop
@@ -939,6 +960,8 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
                 if QUEUE not in services:
                     services[:] = [service for service in ORDER if service in services or service == QUEUE]
             pre_migration = set(backups()) if queue_on else set()
+            if not undo and back != new:
+                remember_back(back, new, PENDING)  # a roll that is cut off after a restart still knows the way back
             try:
                 if same:
                     run("git", "update-index", "--add", "--remove", "--", *same, cwd=LIVE)  # noted as what it is to be: the merge then has nothing to write over
@@ -954,9 +977,7 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
 
     blocked = hold()
     if already and next_build is not None and not blocked:
-        verified()
-        finish()
-        return told
+        return unmoved()
     problems: list[str] = []
 
     def attempt(action: Callable[[], object], problem: str) -> bool:
@@ -1030,13 +1051,14 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
                 if back != new:
                     attempt(lambda: remember_back(back, new), "the way back could not be noted")
                 return
+            failed = len(problems)
             attempt(lambda: go_back(back, new), "the checkout could not go back")
             attempt(lambda: put_units(LIVE, [*files, *stale_units(back).values()], kept), "the old units could not be loaded")
             begun()  # systemd may have started one again before the old units were in place: it runs the new program
             for service in done:
                 if service != QUEUE:
                     attempt(lambda: again(service), f"{service} does not come back")
-            if install and not back_queue:
+            if not back_queue:  # also one that an earlier roll, cut off, has installed
                 attempt(lambda: queue_unit(False), f"{QUEUE}: could not remove the new unit")
             elif queue_on and (stopped or QUEUE in done):
 
@@ -1051,7 +1073,7 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
                     again(QUEUE)
 
                 attempt(recover_queue, f"{QUEUE}: could not restore or restart the old queue")
-            elif remove and back_queue:
+            elif remove:
 
                 def reinstall_queue() -> None:
                     queue_unit(True)
@@ -1059,6 +1081,8 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
                         again(QUEUE)
 
                 attempt(reinstall_queue, f"{QUEUE}: could not reinstate the old unit")
+            if len(problems) == failed:  # all of the way back is made: nothing is left to tell of it
+                attempt(lambda: (STATE / PENDING).unlink(missing_ok=True), f"could not remove {PENDING}")
         elif stopped and not moved:
             attempt(lambda: again(QUEUE), f"{QUEUE}: could not restart the queue after refusing the move")
         elif undo and moved:
@@ -1127,7 +1151,7 @@ def roll(to: str, hours: float, dry: bool, *, undo: bool = False, drop_newer: bo
     return told
 
 
-def remember_back(old: str, new: str) -> None:
+def remember_back(old: str, new: str, name: str = "back.json") -> None:
     STATE.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=STATE, mode="w", delete=False) as out:
         temp = Path(out.name)
@@ -1135,9 +1159,12 @@ def remember_back(old: str, new: str) -> None:
             json.dump({"from": old, "to": new}, out)
             out.flush()
             os.fsync(out.fileno())
-            temp.replace(STATE / "back.json")
+            temp.replace(STATE / name)
         finally:
             temp.unlink(missing_ok=True)
+    sync(STATE)
+    if name != PENDING:
+        (STATE / PENDING).unlink(missing_ok=True)  # back.json tells it now
 
 
 def main() -> int:
