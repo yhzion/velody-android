@@ -404,7 +404,7 @@ from = "6f30b2c"
 file = "backend/growth.py"
 functions = ["habits", "told", "errors", "Repairs.__init__", "Repairs._open", "Repairs.propose", "Repairs.next", "Repairs.decided", "look"]
 outside = ["journal"]
-retired_functions = { errors = "278cb2f0e2c8c299602c0eb2f282b46ddeaf78d6", journal = "278cb2f0e2c8c299602c0eb2f282b46ddeaf78d6", look = "278cb2f0e2c8c299602c0eb2f282b46ddeaf78d6" }
+retired_functions = { errors = "a9f2bcb704d3d950e46bf867690089604556c49c", journal = "a9f2bcb704d3d950e46bf867690089604556c49c", look = "a9f2bcb704d3d950e46bf867690089604556c49c" }
 
 [support_store]
 from = "6f30b2c"
