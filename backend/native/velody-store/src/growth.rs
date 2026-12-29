@@ -117,7 +117,7 @@ pub fn look(
     repairs: &Repairs,
     services: &[&str],
     mut journal: impl FnMut(&str) -> std::result::Result<Vec<String>, String>,
-    now: f64,
+    mut now: impl FnMut() -> f64,
 ) -> Result<Vec<String>> {
     let mut made = Vec::new();
     for service in services {
@@ -136,11 +136,43 @@ pub fn look(
                 break;
             }
             let (text, order) = proposal(&mistake, times);
-            if repairs.propose(&mistake, &text, &order, now)? {
+            if repairs.propose(&mistake, &text, &order, now())? {
                 made.push(mistake);
                 break;
             }
         }
     }
     Ok(made)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nightly_proposals_wait_for_his_decision_and_do_not_repeat() -> Result<()> {
+        let room = tempfile::tempdir()?;
+        let repairs = Repairs::new(room.path().join("growth.json"));
+        let lines =
+            ["Traceback (most recent call last):", r#"  File "/fixture/backend/actions.py", line 12, in find"#, "JSONDecodeError: private"];
+        let report = |times, now| {
+            look(&repairs, &["velody-gateway"], |_| Ok(std::iter::repeat_n(lines, times).flatten().map(str::to_owned).collect()), || now)
+        };
+        let start = 1e9;
+        assert!(report(2, start)?.is_empty());
+        assert_eq!(report(4, start)?, ["velody-gateway: JSONDecodeError in backend/actions.py, find"]);
+        for days in [1.0, 2.0] {
+            assert!(report(4, start + days * 86400.0)?.is_empty());
+        }
+        assert!(repairs.propose("another", "?", "!", start)?);
+        let first = repairs.next(start)?.expect("the recurring fault");
+        assert!(first.order.contains("JSONDecodeError in backend/actions.py, find"));
+        assert!(repairs.next(start + 3600.0)?.is_none(), "asked again too soon");
+        assert_eq!(repairs.decided(&first.key)?.map(|proposal| proposal.order), Some(first.order));
+        assert!(repairs.decided(&first.key)?.is_none());
+        assert_eq!(repairs.next(start + 86400.0)?.expect("remaining proposal").order, "!");
+        assert!(report(4, start + AGAIN_S - 1.0)?.is_empty());
+        assert_eq!(report(4, start + AGAIN_S)?, ["velody-gateway: JSONDecodeError in backend/actions.py, find"]);
+        Ok(())
+    }
 }

@@ -12,6 +12,7 @@ import os
 import sys
 import threading
 import time
+from pathlib import Path
 
 
 # Longer than the longest a client of ours waits (90 s, stage/models.py): a thread that is left earlier is cut off by the world,
@@ -69,8 +70,23 @@ class Trace:
 
 
 def main():
-    backend, adapter_file = sys.argv[1:]
+    backend, adapter_file, archive = sys.argv[1:]
     sys.path.insert(0, backend)
+    # Keep __file__, coverage and mutation targets relative to the backend, even for a removed file.
+    originals = {str(Path(backend) / path.relative_to(archive)): path for path in Path(archive).rglob("*.py")}
+    if originals:
+
+        class Archived:
+            @staticmethod
+            def find_spec(fullname, path, target=None):
+                leaf = fullname.rpartition(".")[2] + ".py"
+                for folder in sys.path if path is None else path:
+                    at = os.path.realpath(os.path.join(folder, leaf))
+                    if at in originals:
+                        return importlib.util.spec_from_file_location(fullname, at)
+                return None
+
+        sys.meta_path.insert(0, Archived())
     # The one module of the case in hand that is changed in one place, as its loader reads it: a ``reset()`` that reloads it loads the
     # change, and what the adapter puts on the module afterwards stays.
     mutants, loaded = {}, set()
@@ -78,10 +94,12 @@ def main():
 
     def get_code(loader, name):
         at = os.path.realpath(loader.path)
-        if at not in mutants:
-            return read(loader, name)
-        loaded.add(at)
-        return mutants[at]
+        if at in mutants:
+            loaded.add(at)
+            return mutants[at]
+        if at in originals:
+            return compile(originals[at].read_bytes(), at, "exec")
+        return read(loader, name)
 
     importlib.machinery.SourceFileLoader.get_code = get_code  # type: ignore[method-assign]
     spec = importlib.util.spec_from_file_location("adapter", adapter_file)

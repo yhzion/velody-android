@@ -681,7 +681,7 @@ fn proposed(store: &mut Proposed, call: Repair) -> Said {
         R::Look { services, logs, now } => {
             let services: Vec<&str> = services.iter().map(String::as_str).collect();
             let journal = |service: &str| logs.get(service).cloned().ok_or_else(|| "no journalctl".to_owned());
-            growth::look(&store.repairs, &services, journal, now).into()
+            growth::look(&store.repairs, &services, journal, || now).into()
         }
         R::Written { text } => written(&store.path, &text),
     }

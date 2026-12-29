@@ -5,6 +5,7 @@
 mod agent_box;
 mod agent_inside;
 mod dev_review;
+mod growth;
 mod model_scout;
 mod podcast;
 mod premium_build;
@@ -45,6 +46,7 @@ fn main() -> ExitCode {
         Some("dance-sync") => dance::sync::main(rest.into_iter().next().map(PathBuf::from)),
         Some("dances") => run(tokio::task::LocalSet::new().run_until(velody_work::dances::installed(&rest))),
         Some("dev-review") => run(dev_review::main(&rest)),
+        Some("growth") if rest.is_empty() => growth::main(),
         Some("model-scout") => run(model_scout::main(&rest)),
         Some("podcast") => run(podcast::main(&rest)),
         Some("premium-build") => run(premium_build::main(&rest)),
@@ -52,7 +54,7 @@ fn main() -> ExitCode {
         Some("tidy") if rest.is_empty() => velody_work::tidy::main(),
         Some(_) | None => {
             sys::report(format_args!(
-                "velody-work <program> [arguments]; programs: agent-box, agent-inside, dance-sync, dances, dev-review, model-scout, podcast, premium-build, premium-night, tidy"
+                "velody-work <program> [arguments]; programs: agent-box, agent-inside, dance-sync, dances, dev-review, growth, model-scout, podcast, premium-build, premium-night, tidy"
             ));
             ExitCode::from(2)
         }

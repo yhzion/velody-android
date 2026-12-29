@@ -82,7 +82,15 @@ pub fn backend() -> io::Result<std::path::PathBuf> {
 /// The wall clock as Python's `time.time()` tells it. It can be set back; for waiting there is a monotonic clock.
 #[expect(clippy::disallowed_methods, reason = "what Python stamps with time.time() is the wall clock's, fraction and all")]
 pub fn wall_secs() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |since| since.as_secs_f64())
+    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(since) => seconds(since),
+        Err(before) => -seconds(before.duration()),
+    }
+}
+
+fn seconds(elapsed: std::time::Duration) -> f64 {
+    // CPython converts the total nanoseconds to a double before dividing, except for whole seconds.
+    if elapsed.subsec_nanos() == 0 { elapsed.as_secs() as f64 } else { elapsed.as_nanos() as f64 / 1e9 }
 }
 
 /// The folder a path stands in; `.` for a bare name.
@@ -154,6 +162,14 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[test]
+    fn persisted_seconds_round_like_python_time() {
+        let at = |nanos| seconds(std::time::Duration::new(1_798_000_000, nanos));
+        assert_eq!(at(0), 1_798_000_000.0);
+        assert_eq!(at(250_000_000), 1_798_000_000.249_999_8);
+        assert_eq!(at(123_456_789), 1_798_000_000.123_456_7);
+    }
 
     /// What a kill left of an earlier write may be longer, and readable by all: nothing of it stays.
     #[test]

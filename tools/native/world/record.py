@@ -183,7 +183,8 @@ def record(world, slice_name, cases_file):
     for module in modules:
         at = ported[module].get("file", f"backend/{module}.py").removeprefix("backend/")
         traced[at.removesuffix(".py").replace("/", ".")] = module  # the trace names a module by its file
-        source = (world.tree / "backend" / at).read_text()
+        archived = world.room / "original/backend" / at
+        source = (archived if archived.is_file() else world.tree / "backend" / at).read_text()
         functions = functions_of(source)
         lines = set()
         outside = ported[module].get("outside", [])

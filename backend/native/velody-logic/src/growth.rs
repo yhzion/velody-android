@@ -154,6 +154,41 @@ pub fn proposal(mistake: &str, times: u64) -> (String, String) {
 mod tests {
     use super::errors;
 
+    #[test]
+    fn an_error_counts_whatever_it_is_called() {
+        for (said, name) in [
+            ("music.SignInRequired: private", "SignInRequired"),
+            ("websockets.exceptions.InvalidUpgrade: private", "InvalidUpgrade"),
+            ("KeyboardInterrupt", "KeyboardInterrupt"),
+            ("app.Gone", "Gone"),
+        ] {
+            let lines =
+                ["Traceback (most recent call last):", r#"  File "/fixture/backend/music.py", line 12, in ask"#, "    work()", said];
+            let found = errors("s", lines).expect("traceback");
+            assert_eq!(found.0, [(format!("s: {name} in backend/music.py, ask"), 1)], "exception name lost");
+        }
+    }
+
+    #[test]
+    fn only_the_fault_and_its_location_leave_the_journal() {
+        let lines = [
+            "Traceback (most recent call last):",
+            r#"  File "/fixture/backend/actions.py", line 12, in find"#,
+            "    work()",
+            r#"  File "/usr/lib/python3/json/decoder.py", line 3, in decode"#,
+            "json.decoder.JSONDecodeError: private message",
+        ];
+        let repeated = lines.into_iter().cycle().take(15);
+        let found = errors("velody-gateway", repeated).expect("tracebacks");
+        assert_eq!(
+            found.0,
+            [("velody-gateway: JSONDecodeError in backend/actions.py, find".to_owned(), 3)],
+            "private log content in proposal"
+        );
+        let other = ["Traceback (most recent call last):", r#"  File "/usr/lib/python3/x.py", line 3, in y"#, "EOFError: private message"];
+        assert!(errors("s", other).expect("other library").0.is_empty());
+    }
+
     // What the tests of the gateway cannot make it write: a panic in another's code, and a task named after a device.
     #[test]
     fn a_panic_outside_our_code_counts_at_its_task_and_a_name_of_his_is_left_out() {

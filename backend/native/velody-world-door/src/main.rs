@@ -9,6 +9,7 @@ mod concept;
 mod connectors;
 mod direction;
 mod eyes;
+mod growth;
 mod lookup;
 mod made_up;
 mod mail;
@@ -73,6 +74,7 @@ async fn case(slice: &str, case: &Value) -> io::Result<Done> {
                 None => return Err(io::Error::other("missing drawing state")),
             },
             "eyes" => eyes::call(name, args).await,
+            "growth" => Box::pin(growth::call(name, args)).await,
             "lookup" => Box::pin(lookup::call(&looks, name, args)).await,
             "space" => Box::pin(direction::call(&stage_models, name, args)).await,
             "concept" => match &mut concepts {

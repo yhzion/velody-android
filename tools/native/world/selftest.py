@@ -20,7 +20,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from judge import PYTHON, compare, kept_outcome, load, mail_requests, write_kept  # noqa: E402
+from judge import PYTHON, compare, journal_requests, kept_outcome, load, mail_requests, write_kept  # noqa: E402
 from outside import Outside, authority  # noqa: E402
 from side import left_behind  # noqa: E402
 from world import OUTSIDE  # noqa: E402
@@ -241,6 +241,24 @@ def programs(room):
     row("a start nobody expected fails", other.returncode == 97 and third["unexpected"])
 
 
+def journal_evidence():
+    asked = {"calls": [{"call": "growth.journal", "args": ["example"]}], "programs": [{"program": "journalctl", "stdout": "first\n", "exit": 1}]}
+    argv = ["--user", "-u", "example.service", "--since", "yesterday", "-o", "cat", "--no-pager"]
+    program = {"program": "journalctl", "argv": argv, "stdin": "", "running": False, "end": "exit 1"}
+    logged = {"requests": [], "results": [{"got": ["first"]}], "programs": [program]}
+    row("a nonzero exit can still return the journal", journal_requests(asked, logged) == 1)
+    for why, fault in [("missing", []), ("duplicate", [program, program])]:
+        row(f"a {why} journal call is not evidence", journal_requests(asked, logged | {"programs": fault}) is None)
+    for fault in ({"running": True}, {"unexpected": True}, {"end": ""}, {"end": "exit 0"}, {"argv": [*argv, "extra"]}, {"program": "other"}):
+        row(f"a journal with {fault} is not evidence", journal_requests(asked, logged | {"programs": [program | fault]}) is None)
+    for result in ([], [{"got": [2]}], [{"got": ["second"]}], [{"raises": "FileNotFoundError"}]):
+        row(f"a wrong journal result {result} is not evidence", journal_requests(asked, logged | {"results": result}) is None)
+    missing = {"requests": [], "results": [{"raises": "FileNotFoundError"}], "programs": []}
+    row("intentional absence supplies no evidence", journal_requests(asked | {"programs": []}, missing) == 0)
+    row("unintended absence is invalid", journal_requests(asked, missing) is None)
+    row("an unavailable program cannot succeed", journal_requests(asked | {"programs": []}, logged | {"programs": []}) is None)
+
+
 def inside(room, tree, real_home):
     os.environ["HOME"] = str(room / "home-world")  # the empty room world.py made
     sealed(tree, real_home)
@@ -256,6 +274,7 @@ def inside(room, tree, real_home):
     row("an ordinary return is not a connector call", mail_requests([{"call": "mails.seen"}], [sent]) == 0)
     row("a partial connector transcript is not evidence", mail_requests(drain, [{"got": [["ask", "move", []]]}]) == 0)
     row("a missing answer is not evidence", mail_requests(drain * 2, [sent]) == 0)
+    journal_evidence()
     names_and_order(outside)
     space_snapshots(room)
     database()

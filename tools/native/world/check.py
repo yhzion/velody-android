@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -60,6 +61,32 @@ def builds_of(slice_name):
     return [tuple(build) for build in json.loads(line[1])] if line else []
 
 
+def originals(room, slice_name):
+    """Read retired Python only from its verified parent. Never put it back in the product tree."""
+    import judge
+
+    parts = tomllib.loads((NATIVE / "ported.toml").read_text())
+    for module in judge.named_in(slice_name, "MODULES"):
+        part = parts[module]
+        pins = set(part.get("retired_functions", {}).values())
+        if "retired" in part:
+            pins.add(part["retired"])
+        if not pins:
+            continue
+        path = Path(part.get("file", f"backend/{module}.py"))
+        if not path.is_relative_to("backend") or ".." in path.parts or path.suffix != ".py" or len(pins) != 1:
+            raise ValueError(f"no single original source for {module}")
+        pin = pins.pop()
+        if not re.fullmatch("[0-9a-f]{40}", pin):
+            raise ValueError(f"not a pinned revision for {module}")
+        original = room / "original" / path
+        original.parent.mkdir(parents=True, exist_ok=True)
+        with original.open("xb") as out:
+            subprocess.run(["git", "cat-file", "blob", f"{pin}:{path}"], cwd=TREE, stdin=subprocess.DEVNULL, stdout=out, check=True, timeout=30)
+        original.chmod(0o444)
+        print(f"{module}: comparing {pin}:{path}", flush=True)
+
+
 def sealed(words):
     """Builds what needs the machine (cargo, cc), then runs ``words`` again inside the seal."""
     namespaces()
@@ -86,6 +113,7 @@ def sealed(words):
                 (room / "tools" / tool).symlink_to(program)
         if words[0] in ("--record", "--judge"):  # the cases may lie anywhere; inside, only the tree and the room are to be seen
             shutil.copy(words[2], room / "cases.jsonl")
+            originals(room, words[1])
         if words[0] == "--selftest":
             subprocess.run(["rustc", "-O", "--edition", "2024", "-o", str(room / "clockrs"), str(HERE / "probes/clock.rs")], stdin=subprocess.DEVNULL, check=True, timeout=300)
         env = {"PATH": "/usr/bin:/usr/sbin:/bin", "LANG": "C.UTF-8", "TMPDIR": name, "PYTHONDONTWRITEBYTECODE": "1"}
@@ -122,6 +150,10 @@ def within(room, home, words):
     world = judge.World(room, TREE)
     if words[0] in ("--record", "--judge"):
         world.python = recording_python(room)
+        original = room / "original"
+        if original.is_dir():
+            subprocess.run(["/usr/bin/mount", "--bind", str(original), str(original)], stdin=subprocess.DEVNULL, check=True, timeout=30)
+            subprocess.run(["/usr/bin/mount", "-o", "remount,bind,ro", str(original)], stdin=subprocess.DEVNULL, check=True, timeout=30)
     if words[0] == "--judge":
         return not judge.judge(world, words[1], room / "cases.jsonl", words[3:])
     if words[0] == "--record":

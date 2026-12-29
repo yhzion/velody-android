@@ -30,7 +30,7 @@ class RetiredTest(unittest.TestCase):
         (self.native / "served.toml").touch()
         self.worker = self.root / "backend/job.py"
         self.worker.write_text("LIMIT = 4\ndef run(): return LIMIT\n")
-        base = self.save()
+        self.base = base = self.save()
         self.git("switch", "-qc", "port")
         (self.native / "ported.toml").write_text(f'[job]\nfrom = "{base}"\nretired = "{base}"\nfunctions = []\noutside = ["run"]\n')
 
@@ -58,3 +58,51 @@ class RetiredTest(unittest.TestCase):
         self.worker.touch()
         self.save()
         self.check(1, "retired file is still in HEAD")
+
+    def retire_run(self, anchor, name="run"):
+        (self.native / "ported.toml").write_text(f'[job]\nfrom = "{self.base}"\nfunctions = []\noutside = ["run"]\nretired_functions = {{ {name} = "{anchor}" }}\n')
+        self.worker.write_text("LIMIT = 4\n")
+        self.save()
+
+    def test_partial_retirement_observes_upstream_and_later_restorations(self):
+        self.retire_run(self.base)
+        self.worker.write_text("LIMIT = 4\nother = 2\n")
+        self.save()
+        self.check(0, "0 changes")
+        self.git("switch", "-q", "main")
+        self.worker.write_text("LIMIT = 3\ndef run(): return LIMIT\n")
+        self.save()
+        self.git("switch", "-q", "port")
+        self.check(1, "backend/job.py: run, main: LIMIT")
+        self.worker.write_text("LIMIT = 4\ndef run(): return LIMIT\n")
+        self.save()
+        self.check(1, "retired function is still present")
+        self.retire_run(self.base)
+        self.check(1, "removal parent differs")
+
+    def test_partial_retirement_cannot_hide_a_changed_dependency(self):
+        self.worker.write_text("LIMIT = 5\ndef run(): return LIMIT\n")
+        last = self.save()
+        self.retire_run(last)
+        self.check(1, "run: changed before removal")
+
+    def test_partial_retirement_must_name_the_actual_removal_parent(self):
+        self.worker.write_text("LIMIT = 5\ndef run(): return LIMIT\n")
+        self.save()
+        self.retire_run(self.base)
+        self.check(1, "removal parent differs")
+
+    def test_partial_retirement_cannot_hide_a_missing_file_or_an_unknown_name(self):
+        self.retire_run(self.base, "wrong")
+        self.check(1, "wrong: no such ported function")
+        self.worker.unlink()
+        self.save()
+        self.check(1, "partial retirement requires a live module")
+
+    def test_remaining_functions_are_still_checked(self):
+        self.worker.write_text("LIMIT = 4\ndef run(): return LIMIT\ndef live(): return 1\n")
+        before = self.save()
+        (self.native / "ported.toml").write_text(f'[job]\nfrom = "{before}"\nfunctions = ["live"]\noutside = ["run"]\nretired_functions = {{ run = "{before}" }}\n')
+        self.worker.write_text("LIMIT = 4\ndef live(): return 2\n")
+        self.save()
+        self.check(1, "live, here: live")

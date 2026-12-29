@@ -66,11 +66,12 @@ def reached(name: str, among: dict[str, tuple[str, set[str]]]) -> dict[str, str]
     return seen
 
 
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=True).stdout.strip()
+
+
 def retirement(file: str, anchor: str) -> str:
     """The last version before deletion must still be the one compared to Rust, even if the old function names did not change."""
-
-    def git(*args: str) -> str:
-        return subprocess.run(["git", *args], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=True).stdout.strip()
 
     if git("ls-tree", "HEAD", "--", file):
         return "retired file is still in HEAD"
@@ -80,6 +81,37 @@ def retirement(file: str, anchor: str) -> str:
     if git("rev-parse", "--verify", f"{anchor}:{file}") != git("rev-parse", "--verify", f"{removed}^:{file}"):
         return f"the file changed before removal after {anchor}"
     return ""
+
+
+def removed_functions(file: str, anchors: dict[str, str], names: list[str], current: dict, original: dict) -> list[str]:
+    """For each retired function find the last change that removed it, even if other parts of the file have since changed."""
+    errors = []
+    pending = set(anchors)
+    for name in sorted(anchors):
+        if name not in names:
+            errors.append(f"{name}: no such ported function")
+        elif name in current:
+            errors.append(f"{name}: retired function is still present")
+        else:
+            continue
+        pending.remove(name)
+    if not pending:
+        return errors
+    for change in git("log", "--first-parent", "--format=%H", "--no-renames", "HEAD", "--", file).splitlines():
+        parents = git("rev-list", "-1", "--parents", change).split()[1:]
+        if not parents:
+            break
+        parent = parents[0]
+        previous = parts(source(parent, file))
+        for name in sorted(pending.intersection(previous)):
+            if parent != anchors[name]:
+                errors.append(f"{name}: removal parent differs from {anchors[name]}")
+            elif reached(name, previous) != reached(name, original):
+                errors.append(f"{name}: changed before removal")
+            pending.remove(name)
+        if not pending:
+            break
+    return errors + [f"{name}: no removal in history" for name in sorted(pending)]
 
 
 def main() -> int:
@@ -93,12 +125,22 @@ def main() -> int:
             print(f"{file}: {reason}")
             bad += 1
         steps = [[parts(source(revision, file)) for revision in step] for step in ((entry["from"], here), (base, now))]
-        for name in entry["functions"] + entry.get("outside", []):
+        names = entry["functions"] + entry.get("outside", [])
+        retired = entry.get("retired_functions", {})
+        if retired and "retired" not in entry and not git("ls-tree", "HEAD", "--", file):
+            print(f"{file}: partial retirement requires a live module")
+            bad += 1
+        for reason in removed_functions(file, retired, names, steps[0][1], steps[0][0]):
+            print(f"{file}: {reason}")
+            bad += 1
+        for name in names:
             if not reached(name, steps[0][0]):
                 print(f"{file}: {name} is not in {entry['from']}")
                 bad += 1
                 continue
             for where, (old, new) in zip(("here", now), steps, strict=True):
+                if where == "here" and name in retired:
+                    continue  # compared at its removal parent above; upstream still counts
                 before, after = reached(name, old), reached(name, new)
                 if changed := sorted(part for part in before.keys() | after.keys() if before.get(part) != after.get(part)):
                     print(f"{file}: {name}, {where}: {', '.join(changed)}")

@@ -283,7 +283,6 @@ guards = [
     "test:test_guard_start.StartTest.test_every_loop_of_the_actions_is_started_by_somebody",
     "test:test_support.GrowthTest.test_it_is_laid_ready_once_and_asked_once_a_day",
     "test:test_support.GrowthTest.test_he_is_asked_by_a_card_in_a_quiet_moment_and_only_his_button_starts_it",
-    "test:test_support.GrowthTest.test_a_mistake_is_named_by_its_place_and_never_by_words_that_may_be_his",
 ]
 [[incident.replant]]
 file = "backend/actions.py"
@@ -298,10 +297,13 @@ new = '''            if not kept["waiting"]:'''
 file = "backend/actions.py"
 old = '''if not s.closed and s.mode == "idle" and not s.busy() and not s.silent'''
 new = '''if not s.closed and not s.silent'''
-[[incident.replant]]
-file = "backend/growth.py"
-old = '''                found[f"{service}: {kind[1]} in {place}"] += 1'''
-new = '''                found[f"{service}: {line} in {place}"] += 1'''
+[incident.rust]
+guards = ["cargo:velody-logic::growth::tests::only_the_fault_and_its_location_leave_the_journal"]
+marker = "private log content in proposal"
+[incident.rust.replant]
+file = "backend/native/velody-logic/src/growth.rs"
+old = '''count(m.group(1).unwrap_or_default(), at);'''
+new = '''count(line, at);'''
 
 [[incident]]
 fixed = "1.2.1"

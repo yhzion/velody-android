@@ -41,7 +41,7 @@ class World:
         """One side in network, mount and process spaces of its own; ``shard`` is its folder in the room."""
         home = self.room / "home-world"
         if side == "py":
-            worker = [self.python, "-B", str(HERE / "pyworker.py"), str(self.tree / "backend"), str(HERE / "slices" / f"{slice_name}.py")]
+            worker = [self.python, "-B", str(HERE / "pyworker.py"), str(self.tree / "backend"), str(HERE / "slices" / f"{slice_name}.py"), str(self.room / "original/backend")]
         else:
             worker = [str(self.room / "door"), slice_name]
         other = "python" if "py" in sides else ""
@@ -453,6 +453,33 @@ def mail_requests(calls, results):
     return count
 
 
+def journal_requests(case, outcome):
+    """Return None for an invalid transcript. A deliberately absent journalctl supplies no positive evidence."""
+    calls, scripts = case["calls"], case.get("programs", [])
+    runs, answers = outcome["programs"], outcome["results"]
+    if not calls or len(calls) != len(answers) or outcome["requests"]:
+        return None
+    available = any(entry["program"] == "journalctl" for entry in scripts)
+    if len(runs) != (len(calls) if available else 0):
+        return None
+    for index, (call, answer) in enumerate(zip(calls, answers, strict=True)):
+        if call.get("call") != "growth.journal" or call.get("kwargs") or len(call.get("args", [])) not in (1, 2):
+            return None
+        if not available:
+            if answer != {"raises": "FileNotFoundError"}:
+                return None
+            continue
+        service, *since = call["args"]
+        argv = ["--user", "-u", f"{service}.service", "--since", *(since or ["yesterday"]), "-o", "cat", "--no-pager"]
+        script = next((item for item in scripts if item["program"] == "journalctl" and all(word in argv for word in item.get("argv_has", []))), None)
+        run = runs[index]
+        if not script or run.get("program") != "journalctl" or run.get("argv") != argv or run.get("unexpected") or run.get("running") is not False:
+            return None
+        if run.get("end") != f"exit {script.get('exit', 0)}" or run.get("stdin") != "" or answer != {"got": script.get("stdout", "").splitlines()}:
+            return None
+    return len(runs)
+
+
 def judge(world, slice_name, cases_file, words):
     options = dict(word.split("=", 1) if "=" in word else (word, "") for word in words)
     cases = load(cases_file)
@@ -470,6 +497,16 @@ def judge(world, slice_name, cases_file, words):
     requests = sum(len(old["requests"]) for old, _ in found.values())
     if slice_name == "mail":
         requests = sum(mail_requests(case["calls"], found[case["name"]][0]["results"]) for case in cases if case["name"] in found)
+    elif slice_name == "growth":
+        requests = 0
+        for case in cases:
+            if case["name"] not in found:
+                continue
+            count = journal_requests(case, found[case["name"]][0])
+            if count is None:
+                print(f"{case['name']}: invalid journal transcript")
+                return False
+            requests += count
     raised = sum(any("raises" in result for result in old["results"]) for old, _ in found.values())
     print(
         f"{slice_name}: {len(cases)} cases ({recorded} recorded, {len(cases) - recorded} varied), {requests} requests of the old side, "
