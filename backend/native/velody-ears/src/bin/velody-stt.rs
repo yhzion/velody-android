@@ -26,14 +26,13 @@ fn run() -> Result<(), String> {
     let loop_thread = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|error| error.to_string())?;
     loop_thread.block_on(async {
         let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).map_err(|error| error.to_string())?;
-        // Ctrl-C ends the service where it stands; SIGTERM keeps its default action.
+        // Ctrl-C waits for the model to finish. SIGTERM keeps its default action.
         let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await.map_err(|error| error.to_string())?;
         service::say(format_args!("velody voice service listening on http://{host}:{port}"));
-        tokio::select! {
-            ended = service::serve(move |samples, words| recognizer.transcribe(samples, words), runtime, listener) => {
-                ended.map_err(|error| error.to_string())
-            }
-            _ = stop.recv() => Ok(()),
-        }
+        service::serve(move |samples, words| recognizer.transcribe(samples, words), runtime, listener, async {
+            let _signal = stop.recv().await;
+        })
+        .await
+        .map_err(|error| error.to_string())
     })
 }

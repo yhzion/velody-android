@@ -177,11 +177,41 @@ fn with_service(
     runtime.block_on(async {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let at = listener.local_addr()?;
-        // Drop the accept loop as soon as the client finishes. The timeout only bounds a hung test.
-        tokio::select! {
-            ended = service::serve(transcribe, "cpu:int8".to_owned(), listener) => Err(format!("server stopped: {ended:?}").into()),
-            done = tokio::time::timeout(Duration::from_secs(20), requests(at)) => done?,
-        }
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let serve = service::serve(transcribe, "cpu:int8".to_owned(), listener, async { drop(stopped.await) });
+        let client = async {
+            requests(at).await?;
+            stop.send(()).map_err(|()| "server stopped before the client finished")?;
+            Ok::<_, Box<dyn std::error::Error>>(())
+        };
+        let (served, asked) = tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(serve, client) }).await?;
+        served?;
+        asked
+    })
+}
+
+#[test]
+fn shutdown_releases_the_model_even_with_an_unfinished_request() -> Check {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let model = std::sync::Arc::new(());
+    let held = std::sync::Arc::downgrade(&model);
+    let fake = move |_: &[f32], _: &str| {
+        let _model = &model;
+        Err("unexpected recognition".to_owned())
+    };
+    runtime.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let at = listener.local_addr()?;
+        let mut unfinished = TcpStream::connect(at).await?;
+        unfinished.write_all(b"POST /transcribe HTTP/1.1\r\nHost: x\r\nContent-Length: 15\r\n\r\n{").await?;
+        let stop = async {
+            let (status, _) = exchange(at, b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+            assert_eq!(status, 200);
+            assert!(held.upgrade().is_some());
+        };
+        tokio::time::timeout(Duration::from_secs(5), service::serve(fake, "cpu:int8".into(), listener, stop)).await??;
+        assert!(held.upgrade().is_none());
+        Ok(())
     })
 }
 

@@ -182,22 +182,34 @@ fn recognize(mut transcribe: impl FnMut(&[f32], &str) -> Result<Heard, String>, 
     }
 }
 
-/// Answer on `listener` with a loaded model, until the program is stopped.
+/// Stop accepting requests on shutdown and release the model before returning.
 ///
 /// # Errors
-/// The recognizer thread cannot be started, or the listener ends.
+/// The recognizer stops unexpectedly or the listener ends.
 pub async fn serve(
     transcribe: impl FnMut(&[f32], &str) -> Result<Heard, String> + Send + 'static,
     runtime: String,
     listener: TcpListener,
+    stop: impl Future<Output = ()>,
 ) -> io::Result<()> {
     let loaded_at = sys::wall_secs();
     let (jobs, queued) = mpsc::channel(AT_ONCE);
-    let _recognizing = sys::thread_named("recognizer", move || recognize(transcribe, queued))?;
+    let mut recognizing = sys::blocking(move || recognize(transcribe, queued));
     let service = Arc::new(Service { jobs, door: Semaphore::new(AT_ONCE), runtime, loaded_at });
-    line::accept(listener, |stream, _| connection(stream, Arc::clone(&service)), |error| sys::report(format_args!("velody-stt: {error}")))
-        .await;
-    Err(io::Error::other("the listener ended"))
+    let result = tokio::select! {
+        () = stop => Ok(()),
+        ended = &mut recognizing => {
+            ended.map_err(io::Error::other)?;
+            return Err(io::Error::other("the recognizer ended"));
+        }
+        () = line::accept(listener, |stream, _| connection(stream, Arc::clone(&service)), |error| sys::report(format_args!("velody-stt: {error}"))) => {
+            Err(io::Error::other("the listener ended"))
+        }
+    };
+    // Dropping the accept loop cancels the connections. Release the last sender before waiting for native teardown.
+    drop(service);
+    recognizing.await.map_err(io::Error::other)?;
+    result
 }
 
 async fn connection(stream: TcpStream, service: Arc<Service>) {
