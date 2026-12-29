@@ -4,6 +4,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.63] - 2026-12-30
+
+### Fixed
+
+- Short messages from the server, such as the state of the conversation and small changes of the screen, reach the phone at once again. Since 1.2.62 some came up to 0.04 seconds later.
+
 ## [1.2.62] - 2026-12-30
 
 ### Added

@@ -81,3 +81,20 @@ fn a_page_is_answered_while_every_blocking_thread_of_the_files_is_held() -> io::
     assert_eq!(told?, [Message::Pong("still there".into()), Message::Text(r#"{"type": "archive", "locked": true}"#.into())]);
     Ok(())
 }
+
+/// What goes to a page or a phone goes at once: a short message that waits for the one before to be confirmed comes 40 ms late.
+#[test]
+fn a_line_sends_what_is_written_at_once() -> io::Result<()> {
+    files_runtime()?.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let _caller = TcpStream::connect(listener.local_addr()?).await?;
+        let (tell, mut told) = tokio::sync::mpsc::channel(1);
+        let serving = velody_logic::line::accept_each(listener, |line, _| drop(tell.try_send(line.nodelay())), |_| ());
+        let at_once = tokio::select! {
+            () = serving => None,
+            at_once = timeout(Duration::from_secs(10), told.recv()) => at_once.map_err(io::Error::other)?,
+        };
+        assert!(matches!(at_once, Some(Ok(true))), "a short message waits for the one before it");
+        Ok(())
+    })
+}

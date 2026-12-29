@@ -138,3 +138,17 @@ old = '''    let mut bytes = parts.method.as_str().len();
     bytes = bytes.saturating_add(target.len());
     bytes = bytes.saturating_add("  HTTP/1.1\r\n\r\n".len());'''
 new = "    let mut bytes = 0usize;"
+
+[[incident]]
+id = "rust-later-line-nodelay"
+fixed = "1.2.63"
+says = "대화 상태나 화면의 작은 변화처럼 서버가 보내는 짧은 메시지가 다시 바로 도착합니다. 1.2.62부터 일부가 최대 0.04초 늦게 왔습니다."
+cause = "the Rust servers left Nagle's algorithm on for the lines they accept, which asyncio turns off by itself, so a short message waited for the confirmation of the one before it"
+kind = "slow"
+[incident.rust]
+guards = ["cargo:velody-stage::tests::a_line_sends_what_is_written_at_once"]
+marker = "a short message waits for the one before it"
+[incident.rust.replant]
+file = "backend/native/velody-logic/src/line.rs"
+old = "stream.set_nodelay(true)"
+new = "stream.set_nodelay(false)"

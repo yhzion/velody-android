@@ -30,11 +30,17 @@ pub async fn accept<F: Future<Output = ()> + Send + 'static>(
 }
 
 /// The same for a server whose connections are tasks of its own, as those of a loop thread: `take` starts one.
+/// A message goes out when it is written, as asyncio does it: held back until the one before is confirmed, a short one comes 40 ms late.
 pub async fn accept_each(listener: TcpListener, mut take: impl FnMut(TcpStream, SocketAddr), log: impl Fn(&io::Error)) {
     let mut logged: Option<Instant> = None;
     loop {
         match listener.accept().await {
-            Ok((stream, peer)) => take(stream, peer),
+            Ok((stream, peer)) => {
+                if let Err(error) = stream.set_nodelay(true) {
+                    log(&error);
+                }
+                take(stream, peer);
+            }
             Err(error) => {
                 // A dead listener cannot recover; transient errors (including EMFILE) retry.
                 if matches!(error.raw_os_error(), Some(libc::EBADF | libc::EINVAL | libc::ENOTSOCK)) {
