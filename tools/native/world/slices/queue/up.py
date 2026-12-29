@@ -32,7 +32,8 @@ def real(tree, room, port):
     (room / "xdg").mkdir()
     env = {"HOME": os.environ["HOME"], "PATH": f"{room}:/usr/bin:/bin", "LANG": "C.UTF-8", "XDG_RUNTIME_DIR": str(room / "xdg"),
            "VELODY_QUEUE_HOME": str(room / "data"), "VELODY_QUEUE_PORT": str(port), "VELODY_QUEUE_UNIT_PREFIX": "world-q",
-           "VELODY_GATEWAY_TOKEN_FILE": str(Path.home() / ".config/velody/gateway.token")}
+           "VELODY_GATEWAY_TOKEN_FILE": str(Path.home() / ".config/velody/gateway.token"),
+           **{name: os.environ[name] for name in ("LD_PRELOAD", "VELODY_WORLD_CLOCK") if name in os.environ}}  # a request is signed for a time
     log = open(room / "log", "wb")
     child = subprocess.Popen([str(tree / "backend/queue/target/release/velody-queue")], env=env, stdin=subprocess.DEVNULL,
                              stdout=log, stderr=log)

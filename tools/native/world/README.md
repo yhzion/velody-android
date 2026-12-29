@@ -54,7 +54,8 @@ of calls, none of them more than 35 s by itself (`record.py` fills to 180; `carg
 - `"names": {"rebind.example": ["93.184.215.14", "127.0.0.1"]}`: what that name resolves to, query by query (the last repeats).
 - `"away": [8130]`: nothing listens on these ports of the slice in this case (connection refused).
 - `"unordered": true`: the calls ask one host several things at once, so each host's requests are compared as a set.
-- `clock` moves the wall clock of the program; timeouts run in real time, so a silent answer costs as long as the client waits.
+- `clock` sets the wall clock of the program at the start of the case, noon of 2026-12-29 where a case names none; timeouts run in real
+  time, so a silent answer costs as long as the client waits. Programs start in the tree, from wherever `check.py` is called.
 - `vary: true` makes that case's answers late, silent, cut, torn down, empty, not JSON, of another status, too large, of a wrong
   length, and its JSON short of fields or of wrong types (`vary.py`). Turn it on for a few cases per call, not for all.
 

@@ -27,6 +27,7 @@ from outside import Outside  # noqa: E402
 from world import OUTSIDE  # noqa: E402
 
 HANGS_S = 150.0
+CLOCK = "2026-12-29T12:00:00+09:00"  # of a case that names none: what is kept must read the same on any day
 
 
 class Worker:
@@ -37,7 +38,7 @@ class Worker:
     def ask(self, line):
         """The worker's answer to one line; None when it died or hangs, and then the next one is a new worker."""
         if self.process is None:
-            self.process = subprocess.Popen(self.command, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, bufsize=0)
+            self.process = subprocess.Popen(self.command, env=self.env, cwd=self.env["VELODY_WORLD_TREE"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, bufsize=0)
             self.answered = b""
         stdin, stdout = self.process.stdin, self.process.stdout
         if stdin is None or stdout is None:
@@ -181,9 +182,7 @@ def main():
         for name in {entry["program"] for entry in table}:  # only what this case names: the next one may not have it
             (bin_dir / name).symlink_to(HERE / "fakes.py")
         (bin_dir / "table.json").write_text(json.dumps(table))
-        moved = 0
-        if "clock" in case:
-            moved = int(datetime.datetime.fromisoformat(case["clock"]).timestamp() * 1e9) - time.time_ns()
+        moved = int(datetime.datetime.fromisoformat(case.get("clock", CLOCK)).timestamp() * 1e9) - time.time_ns()
         with clock.open("r+b") as face:
             face.write(struct.pack("qq", moved, 0))
         outside.set(case.get("answers", []), case.get("names"), case.get("away", ()))
