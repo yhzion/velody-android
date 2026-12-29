@@ -11,7 +11,7 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 use velody_logic::director::Object;
 use velody_logic::music::names as music;
-use velody_logic::py::value;
+use velody_logic::py::{text, value};
 use velody_logic::song_concept::{self as rules, Kind, sheet as written, sources};
 use velody_logic::song_library::{self, About};
 use velody_logic::sys;
@@ -313,21 +313,23 @@ async fn portraits(house: &House, hunt: &Hunt, title: &str, artist: &str) -> Res
 
 // ---- Namuwiki
 
-async fn article(house: &House, page: &str) -> Result<String, Trouble> {
-    let bytes = fetch(house, sources::namu_url(page), SOURCES_S, 6_000_000).await?;
-    let raw: String = bytes.utf8_chunks().map(|chunk| chunk.valid()).collect();
-    Ok(sources::article(&raw)?)
-}
-
 /// The overview of the song and, where somebody wrote it, the meaning of its words.
 async fn wiki(house: &House, hunt: &Hunt, title: &str, artist: &str) -> Result<(), Trouble> {
     let mut wiki = sources::Wiki::new(title, artist)?;
     let mut at = 0;
     // grows by the page that is meant, when the first one is about something else of that name
     while let Some(page) = wiki.pages.get(at).cloned() {
-        match article(house, &page).await {
-            Ok(text) => {
-                if let sources::Read::Said(said) = wiki.read(at, &text)? {
+        match fetch(house, sources::namu_url(&page), SOURCES_S, 6_000_000).await {
+            Ok(bytes) => {
+                // Both scans of a large page belong off the loop. Reading it may add a page to try next.
+                let (next, read) = blocking(move || {
+                    let article = sources::article(&text::utf8_ignore(&bytes))?;
+                    let read = wiki.read(at, &article)?;
+                    Ok((wiki, read))
+                })
+                .await?;
+                wiki = next;
+                if let sources::Read::Said(said) = read {
                     hunt.text("Namuwiki", said);
                     return Ok(());
                 }

@@ -521,34 +521,64 @@ pub struct Matter {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-pub type Forms = BTreeMap<String, Vec<Part>>;
+/// The forms of a scene by name, in the order in which they came: the page lays each a little higher than the one before.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Forms(#[serde(with = "ordered")] Vec<(String, Vec<Part>)>);
+
+impl Forms {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn get(&self, name: &str) -> Option<&Vec<Part>> {
+        lookup(&self.0, name)
+    }
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+    pub fn values(&self) -> impl Iterator<Item = &Vec<Part>> {
+        self.0.iter().map(|(_, parts)| parts)
+    }
+    /// What is there already keeps its place.
+    pub fn insert(&mut self, name: String, parts: Vec<Part>) {
+        match self.0.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, old)) => *old = parts,
+            None => self.0.push((name, parts)),
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct Matters(#[serde(with = "ordered_matters")] pub Vec<(String, Matter)>);
+pub struct Matters(#[serde(with = "ordered")] pub Vec<(String, Matter)>);
 
-mod ordered_matters {
-    use super::Matter;
+mod ordered {
     use serde::{
-        Deserializer, Serializer,
+        Deserialize, Deserializer, Serialize, Serializer,
         de::{MapAccess, Visitor},
         ser::SerializeMap,
     };
 
-    pub(super) fn serialize<S: Serializer>(rows: &[(String, Matter)], serializer: S) -> Result<S::Ok, S::Error> {
+    pub(super) fn serialize<T: Serialize, S: Serializer>(rows: &[(String, T)], serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(rows.len()))?;
-        for (name, matter) in rows {
-            map.serialize_entry(name, matter)?;
+        for (name, one) in rows {
+            map.serialize_entry(name, one)?;
         }
         map.end()
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<(String, Matter)>, D::Error> {
-        struct MattersVisitor;
-        impl<'de> Visitor<'de> for MattersVisitor {
-            type Value = Vec<(String, Matter)>;
+    pub(super) fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<(String, T)>, D::Error> {
+        struct Rows<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Rows<T> {
+            type Value = Vec<(String, T)>;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("named materials")
+                f.write_str("things by name")
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut rows = Vec::new();
@@ -558,7 +588,7 @@ mod ordered_matters {
                 Ok(rows)
             }
         }
-        deserializer.deserialize_map(MattersVisitor)
+        deserializer.deserialize_map(Rows(std::marker::PhantomData))
     }
 }
 
@@ -1101,7 +1131,7 @@ pub fn _sets(value: &str, forms: &Forms) -> Result<Vec<Set>> {
             }
         }
         let how = words.iter().map(|w| text::lower(w)).find(|w| includes("one ring both left right over scatter far cross", w));
-        let (Some(form), Some(how)) = (form, how) else { continue };
+        let (Some(form), Some(how)) = (form.filter(|form| !form.is_empty()), how) else { continue };
         let mut n = Vec::new();
         let mut size = None;
         for w in &words {
@@ -1143,10 +1173,13 @@ pub fn _thing_in(value: &str, own: &Forms) -> Result<Option<String>> {
     let mut words = Vec::new();
     for word in re!(r"[\s,;]+").split(value)?.into_iter().flatten() {
         let word = _word(&word)?;
+        if word.is_empty() {
+            continue;
+        }
         if own.contains_key(&word) || lookup(&stock.things, &word).is_some() {
             return Ok(Some(word));
         }
-        if !word.is_empty() && !includes(LIVELY, &word) && re!(r"[xl]?\d+").fullmatch(&word)?.is_none() {
+        if !includes(LIVELY, &word) && re!(r"[xl]?\d+").fullmatch(&word)?.is_none() {
             words.push(word);
         }
     }
@@ -2289,7 +2322,9 @@ pub fn whole(plan: &mut Plan, ink: &str, palette: &[String], look: &Look, stuff:
             forms.insert(q.form.clone(), thing(&q.form)?);
         }
     }
-    forms.extend(plan.forms.take().unwrap_or_default());
+    for (name, parts) in plan.forms.take().unwrap_or_default().0 {
+        forms.insert(name, parts);
+    }
     sets.retain(|q| forms.contains_key(&q.form));
     let mut back = Vec::new();
     for n in text::split(&place.back) {
