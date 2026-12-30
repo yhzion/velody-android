@@ -255,6 +255,21 @@ pub enum Unread {
     Strange,
 }
 
+/// The first member of a zip whose name ends so, unpacked and checked.
+///
+/// # Errors
+/// When this is no whole zip, has no such member, or that one is damaged.
+pub fn first(zip: &[u8], ends: &str) -> Result<Vec<u8>, Unread> {
+    let mut found = None;
+    entries(zip, |key, at| {
+        if found.is_none() && key.ends_with(ends.as_bytes()) {
+            found = Some(at);
+        }
+    })
+    .ok_or(Unread::NotZip)?;
+    unpacked(zip, found.ok_or(Unread::Missing)?).ok_or(Unread::Damaged)
+}
+
 /// The member of this name, unpacked and checked. The last of a name counts, as `zipfile` has it.
 fn member(zip: &[u8], name: &str) -> Result<Vec<u8>, Unread> {
     let mut found = None;

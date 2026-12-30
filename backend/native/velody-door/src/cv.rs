@@ -73,8 +73,9 @@ pub(crate) fn call(name: &str, args: &Args) -> Asked {
         }
         "flow" => {
             let (one, other) = (picture(args, 0)?, picture(args, 1)?);
-            let seen = flow::flow(&one, &other, &points(args, 2)?, args.read(3, "side", None)?, args.read(4, "levels", None)?)
-                .ok_or_else(|| no("two sizes"))?;
+            let (side, levels) = (args.read(3, "side", None)?, args.read(4, "levels", None)?);
+            let sizes = |gray| flow::Sizes::new(gray, side, levels);
+            let seen = flow::flow(&sizes(&one), &sizes(&other), &points(args, 2)?).ok_or_else(|| no("two sizes"))?;
             let found: Vec<bool> = seen.iter().map(|(_, found)| *found).collect();
             got(json!([singles(&[seen.len(), 2], seen.into_iter().flat_map(|(at, _)| at)), found]))
         }

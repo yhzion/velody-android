@@ -18,13 +18,56 @@ struct Field {
 }
 
 impl Field {
-    /// `value` is asked for the lines and columns from `-margin` to `margin` beyond the picture.
-    fn new((wide, high): (usize, usize), margin: usize, value: impl Fn(isize, isize) -> i32) -> Self {
+    /// The picture, mirrored in its margin.
+    fn of(gray: &Gray, margin: usize) -> Self {
         let from = isize::try_from(margin).unwrap_or(0).saturating_neg();
-        let till = |size: usize| isize::try_from(size.saturating_add(margin)).unwrap_or(isize::MAX);
-        let value = &value;
-        let cells = (from..till(high)).flat_map(|y| (from..till(wide)).map(move |x| value(x, y))).collect();
-        Self { stride: wide.saturating_add(margin.saturating_mul(2)), margin, cells }
+        let beyond = |size: usize| (from..0).chain((0_isize..).skip(size).take(margin)).map(move |at| mirrored(at, size));
+        let columns: Vec<usize> = beyond(gray.wide).collect();
+        let (left, right) = columns.split_at(margin);
+        let stride = gray.wide.saturating_add(margin.saturating_mul(2));
+        let mut cells = Vec::with_capacity(stride.saturating_mul(gray.high.saturating_add(margin.saturating_mul(2))));
+        let lines: Vec<usize> = beyond(gray.high).collect();
+        let (above, below) = lines.split_at(margin);
+        for &y in above.iter().chain(&(0..gray.high).collect::<Vec<_>>()).chain(below) {
+            let row = gray.row(y);
+            let at = |&x: &usize| row.get(x).map_or(0, |&[v]| i32::from(v));
+            cells.extend(left.iter().map(at));
+            cells.extend(row.iter().map(|&[v]| i32::from(v)));
+            cells.extend(right.iter().map(at));
+        }
+        Self { stride, margin, cells }
+    }
+
+    /// How the picture slopes to the right and down (`calcScharrDeriv`); nothing is known of that in the margin.
+    fn slopes(&self) -> (Self, Self) {
+        let flat = || Self { stride: self.stride, margin: self.margin, cells: vec![0; self.cells.len()] };
+        let (mut across, mut down) = (flat(), flat());
+        let row = |y: usize| {
+            let from = y.saturating_mul(self.stride);
+            self.cells.get(from..from.saturating_add(self.stride)).unwrap_or_default()
+        };
+        let inner = self.margin..self.stride.saturating_sub(self.margin);
+        let around = inner.start.saturating_sub(1)..inner.end.saturating_add(1);
+        let high = self.cells.len().checked_div(self.stride).unwrap_or(0).saturating_sub(self.margin);
+        let (mut smooth, mut steep) = (Vec::with_capacity(self.stride), Vec::with_capacity(self.stride));
+        let targets = across.cells.chunks_exact_mut(self.stride).zip(down.cells.chunks_exact_mut(self.stride));
+        for (y, (across, down)) in targets.enumerate().take(high).skip(self.margin) {
+            let sides = row(y.saturating_sub(1)).iter().zip(row(y)).zip(row(y.saturating_add(1)));
+            smooth.clear();
+            steep.clear();
+            for ((a, m), b) in sides {
+                smooth.push(a.wrapping_add(*b).wrapping_mul(3).wrapping_add(m.wrapping_mul(10)));
+                steep.push(b.wrapping_sub(*a));
+            }
+            let (smooth, steep) = (smooth.get(around.clone()).unwrap_or_default(), steep.get(around.clone()).unwrap_or_default());
+            for (to, [l, _, r]) in across.get_mut(inner.clone()).unwrap_or_default().iter_mut().zip(smooth.array_windows()) {
+                *to = r.wrapping_sub(*l);
+            }
+            for (to, [l, m, r]) in down.get_mut(inner.clone()).unwrap_or_default().iter_mut().zip(steep.array_windows()) {
+                *to = l.wrapping_add(*r).wrapping_mul(3).wrapping_add(m.wrapping_mul(10));
+            }
+        }
+        (across, down)
     }
 
     /// The square of `side` at a place that lies between four pixels, weighed by `parts`, `shift` bits less.
@@ -57,56 +100,41 @@ fn halved(gray: &Gray) -> Option<Gray> {
         let middle = isize::try_from(n.saturating_mul(2)).unwrap_or(isize::MAX);
         [-2_isize, -1, 0, 1, 2].map(|off| mirrored(middle.saturating_add(off), size))
     };
+    let columns: Vec<[usize; 5]> = (0..wide).map(|x| around(x, gray.wide)).collect();
     let lines: Vec<Vec<u32>> = gray
         .rows()
         .map(|row| {
             let at = |x: usize| row.get(x).map_or(0, |&[v]| u32::from(v));
-            (0..wide).map(|x| around(x, gray.wide).into_iter().zip(BELL).map(|(x, part)| at(x).wrapping_mul(part)).sum()).collect()
+            columns.iter().map(|near| near.iter().zip(BELL).map(|(&x, part)| at(x).wrapping_mul(part)).sum()).collect()
         })
         .collect();
     let mut bytes = Vec::with_capacity(wide.saturating_mul(high));
+    let mut sums = vec![0_u32; wide];
     for y in 0..high {
-        let rows = around(y, gray.high).map(|y| lines.get(y).map_or(&[][..], Vec::as_slice));
-        bytes.extend((0..wide).map(|x| {
-            let sum: u32 = rows.iter().zip(BELL).map(|(row, part)| row.get(x).copied().unwrap_or(0).wrapping_mul(part)).sum();
-            u8::try_from(sum.wrapping_add(128) >> 8).unwrap_or(u8::MAX)
-        }));
+        sums.fill(128);
+        for (y, part) in around(y, gray.high).into_iter().zip(BELL) {
+            for (sum, v) in sums.iter_mut().zip(lines.get(y).into_iter().flatten()) {
+                *sum = sum.wrapping_add(v.wrapping_mul(part));
+            }
+        }
+        bytes.extend(sums.iter().map(|sum| u8::try_from(sum >> 8).unwrap_or(u8::MAX)));
     }
     Gray::new(wide, high, bytes)
 }
 
-/// One size of the first picture, and how it slopes to the right and down (`calcScharrDeriv`), which is not known outside.
+/// One size of a picture, and how it slopes.
 struct Level {
     size: (usize, usize),
-    one: Field,
+    pixels: Field,
     across: Field,
     down: Field,
-    other: Field,
 }
 
 impl Level {
-    fn new(one: &Gray, other: &Gray, margin: usize) -> Self {
-        let size = (one.wide, one.high);
-        let mirror = |of: &Gray, x: isize, y: isize| of.row(mirrored(y, of.high)).get(mirrored(x, of.wide)).map_or(0, |&[v]| i32::from(v));
-        let inside = |x: isize, y: isize| usize::try_from(x).is_ok_and(|x| x < one.wide) && usize::try_from(y).is_ok_and(|y| y < one.high);
-        let slope = |(x, y): (isize, isize), turned: bool| {
-            if !inside(x, y) {
-                return 0;
-            }
-            let at = |along: isize, aside: isize| {
-                let (dx, dy) = if turned { (aside, along) } else { (along, aside) };
-                mirror(one, x.saturating_add(dx), y.saturating_add(dy))
-            };
-            let side = |along: isize| at(along, -1).wrapping_add(at(along, 1)).wrapping_mul(3).wrapping_add(at(along, 0).wrapping_mul(10));
-            side(1).wrapping_sub(side(-1))
-        };
-        Self {
-            size,
-            one: Field::new(size, margin, |x, y| mirror(one, x, y)),
-            across: Field::new(size, margin, |x, y| slope((x, y), false)),
-            down: Field::new(size, margin, |x, y| slope((x, y), true)),
-            other: Field::new(size, margin, |x, y| mirror(other, x, y)),
-        }
+    fn new(gray: &Gray, margin: usize) -> Self {
+        let pixels = Field::of(gray, margin);
+        let (across, down) = pixels.slopes();
+        Self { size: (gray.wide, gray.high), pixels, across, down }
     }
 
     /// The pixel at the upper left of a window, or nothing when it lies too far outside; and the weights of the four around it.
@@ -154,7 +182,7 @@ fn total(side: usize, a: &[i32], b: &[i32], folded: bool) -> f32 {
 }
 
 /// What is told of a point: where it is, and whether it was found.
-type Seen = ([f32; 2], bool);
+pub type Seen = ([f32; 2], bool);
 
 struct Window {
     side: usize,
@@ -166,10 +194,10 @@ struct Window {
 
 impl Window {
     /// One size: `next` is where the point is thought to be, and better afterwards. Whether it could be looked for.
-    fn follow(&mut self, level: &Level, [x, y]: [f32; 2], next: &mut [f32; 2]) -> bool {
+    fn follow(&mut self, level: &Level, into: &Field, [x, y]: [f32; 2], next: &mut [f32; 2]) -> bool {
         let half = self.side.saturating_sub(1) as f32 * 0.5;
         let Some((corner, parts)) = level.corner([x - half, y - half], self.side) else { return false };
-        level.one.square(corner, self.side, parts, 9, &mut self.one);
+        level.pixels.square(corner, self.side, parts, 9, &mut self.one);
         level.across.square(corner, self.side, parts, 14, &mut self.across);
         level.down.square(corner, self.side, parts, 14, &mut self.down);
         let sum = |a: &[i32], b: &[i32]| total(self.side, a, b, false);
@@ -185,7 +213,7 @@ impl Window {
         let mut before = [0.0_f32; 2];
         for round in 0..ROUNDS {
             let Some((corner, parts)) = level.corner(at, self.side) else { return false };
-            level.other.square(corner, self.side, parts, 9, &mut self.other);
+            into.square(corner, self.side, parts, 9, &mut self.other);
             for (other, one) in self.other.iter_mut().zip(&self.one) {
                 *other = other.wrapping_sub(*one);
             }
@@ -208,31 +236,45 @@ impl Window {
     }
 }
 
-/// Where `points` of `one` are in `other`, looked for in windows of `side` by `side` pixels and in pictures halved `levels` times
-/// at most. Nothing for two pictures of different sizes.
-#[must_use]
-pub fn flow(one: &Gray, other: &Gray, points: &[[f32; 2]], side: usize, levels: usize) -> Option<Vec<Seen>> {
-    if (one.wide, one.high) != (other.wide, other.high) {
-        return None;
-    }
-    let mut pictures = vec![(one.clone(), other.clone())];
-    for _ in 0..levels {
-        let Some((one, other)) = pictures.last().and_then(|(one, other)| Some((halved(one)?, halved(other)?))) else { break };
-        if one.wide <= side || one.high <= side {
-            break;
+/// A picture that is ready to be compared: as it is, and halved a few times.
+pub struct Sizes {
+    side: usize,
+    /// The largest first.
+    levels: Vec<Level>,
+}
+
+impl Sizes {
+    /// To look for points in windows of `side` by `side` pixels and in pictures halved `levels` times at most.
+    #[must_use]
+    pub fn new(gray: &Gray, side: usize, levels: usize) -> Self {
+        let mut out = vec![Level::new(gray, side)];
+        let mut last = halved(gray);
+        for _ in 0..levels {
+            let Some(gray) = last.filter(|gray| gray.wide > side && gray.high > side) else { break };
+            out.push(Level::new(&gray, side));
+            last = halved(&gray);
         }
-        pictures.push((one, other));
+        Self { side, levels: out }
+    }
+}
+
+/// Where `points` of `one` are in `other`. Nothing for two pictures of different sizes.
+#[must_use]
+pub fn flow(one: &Sizes, other: &Sizes, points: &[[f32; 2]]) -> Option<Vec<Seen>> {
+    let sizes = |of: &Sizes| of.levels.iter().map(|level| level.size).collect::<Vec<_>>();
+    let side = one.side;
+    if side != other.side || sizes(one) != sizes(other) {
+        return None;
     }
     let mut out: Vec<Seen> = points.iter().map(|_| ([0.0; 2], true)).collect();
     let mut window = Window { side, one: Vec::new(), across: Vec::new(), down: Vec::new(), other: Vec::new() };
-    let top = pictures.len().saturating_sub(1);
-    for (n, (one, other)) in pictures.iter().enumerate().rev() {
-        let level = Level::new(one, other, side);
+    let top = one.levels.len().saturating_sub(1);
+    for (n, (level, into)) in one.levels.iter().zip(&other.levels).enumerate().rev() {
         let shrunk = 0.5_f32.powi(i32::try_from(n).unwrap_or(i32::MAX));
         for (point, (next, found)) in points.iter().zip(&mut out) {
             let point = point.map(|v| v * shrunk);
             *next = if n == top { point } else { next.map(|v| v * 2.0) };
-            let seen = window.follow(&level, point, next);
+            let seen = window.follow(level, &into.pixels, point, next);
             if n == 0 {
                 let half = side.saturating_sub(1) as f32 * 0.5;
                 *found = seen && level.corner([next[0] - half, next[1] - half], side).is_some();

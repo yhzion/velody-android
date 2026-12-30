@@ -26,14 +26,9 @@ pub(crate) fn hidden(by: Place, of: Place) -> f64 {
     shared(of, by) / area(of)
 }
 
-fn overlapping(a: Place, b: Place) -> f64 {
-    shared(a, b) / py_max(1e-6, py_min(area(a), area(b)))
-}
-
 /// What share of the smaller one lies in the other.
-#[must_use]
-pub fn overlap(a: [f64; 4], b: [f64; 4]) -> f64 {
-    overlapping(a.map(N::double), b.map(N::double))
+pub(crate) fn overlap(a: Place, b: Place) -> f64 {
+    shared(a, b) / py_max(1e-6, py_min(area(a), area(b)))
 }
 
 #[expect(clippy::arithmetic_side_effects, reason = "numbers with a fraction")]
@@ -274,8 +269,7 @@ pub fn follow(looks: &[Seen<'_>], single: bool) -> Vec<Track> {
             for &(t, n) in &taken {
                 let found = at(boxes, n);
                 let kind = if single { N::single } else { N::double };
-                let alone =
-                    boxes.iter().enumerate().filter(|(m, _)| *m != n).all(|(_, &b)| overlapping(found.map(kind), b.map(kind)) < 0.2);
+                let alone = boxes.iter().enumerate().filter(|(m, _)| *m != n).all(|(_, &b)| overlap(found.map(kind), b.map(kind)) < 0.2);
                 if let Some(track) = tracks.get_mut(t) {
                     track.add(i, found, worn.get(n).map_or(&[], Vec::as_slice), alone);
                 }

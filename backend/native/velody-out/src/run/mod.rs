@@ -30,7 +30,7 @@ pub use shared::{SharedHelper, Unanswered};
 pub use spec::{
     CollectSpec, Collected, CommandSpec, Decode, EnvSpec, Exit, OutError, OutputData, StderrSpec, StdinSpec, StdoutSpec, StopPolicy,
 };
-pub use stream::{Following, StreamMode, StreamOut, StreamSpec, follow, run_stream};
+pub use stream::{Following, Pieces, StreamMode, StreamOut, StreamSpec, follow, pieces, run_stream};
 pub use text::{NotRun, Ran, TextRun, text};
 
 #[cfg(test)]

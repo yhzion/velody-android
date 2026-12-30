@@ -1,7 +1,9 @@
 //! `cv2.cvtColor` to grey and to hue, saturation and value; how sharp a picture is.
 
 use super::{Bgr, Gray, Image, mirrored};
+use crate::py::num::to_f32;
 use crate::series::pairwise;
+use std::sync::LazyLock;
 
 /// `COLOR_BGR2GRAY`.
 #[must_use]
@@ -14,13 +16,18 @@ pub fn gray(picture: &Bgr) -> Gray {
     Image { wide: picture.wide, high: picture.high, bytes: picture.bytes.as_chunks().0.iter().map(light).collect() }
 }
 
+/// What a share of the hue and of the saturation is worth in 4096ths, for every span and every value.
+static SHARES: LazyLock<[[i32; 256]; 2]> = LazyLock::new(|| {
+    let share = |of: f64, by: usize| if by == 0 { 0 } else { super::whole(to_f32(of * 4096.0 / by as f64)) };
+    [std::array::from_fn(|span| share(180.0, span.wrapping_mul(6))), std::array::from_fn(|value| share(255.0, value))]
+});
+
 /// `COLOR_BGR2HSV` of one pixel; the hue goes to 180.
-fn hsv([b, g, r]: [u8; 3]) -> [u8; 3] {
+fn hsv([b, g, r]: [u8; 3], [hues, depths]: &[[i32; 256]; 2]) -> [u8; 3] {
     let value = b.max(g).max(r);
     let (b, g, r, v) = (i32::from(b), i32::from(g), i32::from(r), i32::from(value));
     let span = v.wrapping_sub(b.min(g).min(r));
-    // in 4096ths
-    let share = |of: i32, by: i32| super::whole(if by == 0 { 0.0 } else { crate::py::num::to_f32(f64::from(of << 12) / f64::from(by)) });
+    let share = |of: &[i32; 256], by: i32| usize::try_from(by).ok().and_then(|by| of.get(by)).copied().unwrap_or(0);
     let rounded = |x: i32| x.wrapping_add(1 << 11) >> 12;
     let turn = if v == r {
         g.wrapping_sub(b)
@@ -29,9 +36,9 @@ fn hsv([b, g, r]: [u8; 3]) -> [u8; 3] {
     } else {
         r.wrapping_sub(g).wrapping_add(span.wrapping_mul(4))
     };
-    let hue = rounded(turn.wrapping_mul(share(180, span.wrapping_mul(6))));
+    let hue = rounded(turn.wrapping_mul(share(hues, span)));
     let hue = if hue < 0 { hue.wrapping_add(180) } else { hue };
-    let deep = rounded(span.wrapping_mul(share(255, v)));
+    let deep = rounded(span.wrapping_mul(share(depths, v)));
     [u8::try_from(hue).unwrap_or(u8::MAX), u8::try_from(deep).unwrap_or(u8::MAX), value]
 }
 
@@ -39,8 +46,9 @@ fn hsv([b, g, r]: [u8; 3]) -> [u8; 3] {
 #[must_use]
 pub fn histogram<'a>(pixels: impl Iterator<Item = &'a [u8; 3]>) -> [f32; 192] {
     let mut out = [0.0_f32; 192];
+    let shares = &*SHARES;
     for &pixel in pixels {
-        let [h, s, v] = hsv(pixel).map(usize::from);
+        let [h, s, v] = hsv(pixel, shares).map(usize::from);
         let place = (h.wrapping_mul(8).div_euclid(180))
             .wrapping_mul(24)
             .wrapping_add((s >> 6).wrapping_mul(6))

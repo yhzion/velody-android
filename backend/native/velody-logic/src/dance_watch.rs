@@ -190,7 +190,7 @@ pub fn peak(heat: &[f32]) -> (f64, f32) {
 pub struct Body {
     pub xy: Points,
     pub z: [f64; POINTS],
-    pub score: [f32; POINTS],
+    pub score: [f64; POINTS],
 }
 
 /// `read_body`, of the three answers for the 133 points, each point in rows as long as the answer says.
@@ -207,7 +207,7 @@ pub fn body([x, y, z]: [&[f32]; 3], [left, top]: [f64; 2], k: f64, (wide, tall):
         *xy = [x / 2.0 * k + left, y / 2.0 * k + top];
         let (far, _) = z.iter().enumerate().fold((0, f32::NEG_INFINITY), |(i, top), (n, &v)| if v > top { (n, v) } else { (i, top) });
         *metres = (f64::from(u32::try_from(far).unwrap_or(0)) / 2.0 / half - 1.0) * Z_RANGE;
-        *score = if sure_y < sure_x { sure_y } else { sure_x };
+        *score = f64::from(if sure_y < sure_x { sure_y } else { sure_x });
     }
     out
 }
@@ -295,15 +295,15 @@ pub struct Told {
 }
 
 /// `told`, of the bodies of the pictures in which somebody is; `there` is the share of these pictures. `single`: the scores are
-/// `float32`, not such numbers in an array of `float64`.
-pub fn told<'a>(bodies: impl Iterator<Item = (&'a Points, &'a [f32; POINTS])>, there: f64, single: bool) -> Told {
+/// `float32`.
+pub fn told<'a>(bodies: impl Iterator<Item = (&'a Points, &'a [f64; POINTS])>, there: f64, single: bool) -> Told {
     let (mut scores, mut whole, mut back, mut count) = (Vec::new(), 0_u32, 0_u32, 0_u32);
     let clear = if single { f64::from(0.4_f32) } else { 0.4 };
     for (xy, score) in bodies {
         count = count.saturating_add(1);
-        scores.extend(score.iter().take(23).copied().map(f64::from));
+        scores.extend(score.iter().take(23));
         let feet = score.get(15..17).unwrap_or_default();
-        whole = whole.saturating_add(u32::from(feet.iter().all(|&v| f64::from(v) > clear)));
+        whole = whole.saturating_add(u32::from(feet.iter().all(|&v| v > clear)));
         back = back.saturating_add(u32::from(at(xy, 5)[0] < at(xy, 6)[0]));
     }
     if count == 0 {
@@ -332,7 +332,8 @@ pub fn moved(one: &Gray, other: &Gray, boxes: &[[f64; 4]]) -> f64 {
     if points.len() < 8 {
         return 0.0;
     }
-    let there = flow::flow(one, other, &points, 21, 3).unwrap_or_default();
+    let sizes = |gray| flow::Sizes::new(gray, 21, 3);
+    let there = flow::flow(&sizes(one), &sizes(other), &points).unwrap_or_default();
     let mut far: Vec<f64> = points
         .iter()
         .zip(&there)

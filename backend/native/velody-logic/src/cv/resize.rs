@@ -132,20 +132,18 @@ fn shares(count: usize, scale: f64, size: usize) -> Vec<Share> {
     out
 }
 
-fn shared<const C: usize>(from: &Image<C>, wide: usize, high: usize, (across, down): (f64, f64)) -> Option<Image<C>> {
-    let columns = shares(wide, across, from.wide);
-    let mut out = Image::filled(wide, high, [0; C])?;
+/// The lines of the smaller picture to which `lines` give.
+fn gathered<const C: usize>(from: &Image<C>, columns: &[Share], lines: &[Share], wide: usize, out: &mut [u8]) {
     let mut held = (usize::MAX, vec![[0.0_f32; C]; wide]);
     let mut sum = vec![0.0_f32; wide.saturating_mul(C)];
-    let lines = shares(high, down, from.high);
-    for (out, lines) in out.rows_mut().zip(lines.chunk_by(|a, b| a.to == b.to)) {
+    for (out, lines) in out.chunks_exact_mut(wide.saturating_mul(C).max(1)).zip(lines.chunk_by(|a, b| a.to == b.to)) {
         sum.fill(0.0);
         for share in lines {
             if held.0 != share.from {
                 held.0 = share.from;
                 held.1.fill([0.0; C]);
                 let row = from.row(share.from);
-                for column in &columns {
+                for column in columns {
                     let (Some(to), Some(pixel)) = (held.1.get_mut(column.to), row.get(column.from)) else { continue };
                     for (to, &v) in to.iter_mut().zip(pixel) {
                         *to += f32::from(v) * column.part;
@@ -156,10 +154,34 @@ fn shared<const C: usize>(from: &Image<C>, wide: usize, high: usize, (across, do
                 *sum += v * share.part;
             }
         }
-        for (out, &sum) in out.as_flattened_mut().iter_mut().zip(&sum) {
+        for (out, &sum) in out.iter_mut().zip(&sum) {
             *out = byte(sum);
         }
     }
+}
+
+/// A picture as large as a film's is shared by eight threads, for there is one after the other.
+fn shared<const C: usize>(from: &Image<C>, wide: usize, high: usize, (across, down): (f64, f64)) -> Option<Image<C>> {
+    let columns = shares(wide, across, from.wide);
+    let lines = shares(high, down, from.high);
+    let mut out = Image::filled(wide, high, [0; C])?;
+    let parts = if from.bytes.len() < 1 << 21 { 1 } else { 8 };
+    let each = high.div_ceil(parts).max(1);
+    let stride = wide.saturating_mul(C);
+    std::thread::scope(|scope| {
+        let mut lines = lines.as_slice();
+        for (n, out) in out.bytes.chunks_mut(each.saturating_mul(stride)).enumerate() {
+            let till = n.saturating_add(1).saturating_mul(each);
+            let (these, rest) = lines.split_at(lines.partition_point(|share| share.to < till));
+            lines = rest;
+            let columns = &columns;
+            if parts == 1 {
+                gathered(from, columns, these, wide, out);
+            } else {
+                scope.spawn(move || gathered(from, columns, these, wide, out));
+            }
+        }
+    });
     Some(out)
 }
 
@@ -168,24 +190,26 @@ fn joined<const C: usize>(from: &Image<C>, wide: usize, high: usize, (across, do
     let mut out = Image::filled(wide, high, [0; C])?;
     let block = across.saturating_mul(down);
     let scale = 1.0 / block as f32;
+    let mut sums = vec![([0_u32; C], 0_usize); wide];
     for (y, out) in out.rows_mut().enumerate() {
+        sums.fill(([0; C], 0));
         let first = y.saturating_mul(down);
-        for (x, out) in out.iter_mut().enumerate() {
-            let left = x.saturating_mul(across);
-            let (mut sum, mut count) = ([0_u32; C], 0_usize);
-            for row in from.rows().take(first.saturating_add(down)).skip(first) {
-                for pixel in row.iter().take(left.saturating_add(across)).skip(left) {
-                    count = count.saturating_add(1);
+        for row in (first..first.saturating_add(down)).map(|y| from.row(y)) {
+            for ((sum, count), pixels) in sums.iter_mut().zip(row.chunks(across.max(1))) {
+                *count = count.saturating_add(pixels.len());
+                for pixel in pixels {
                     for (sum, &v) in sum.iter_mut().zip(pixel) {
-                        *sum = sum.saturating_add(u32::from(v));
+                        *sum = sum.wrapping_add(u32::from(v));
                     }
                 }
             }
-            for (out, sum) in out.iter_mut().zip(sum) {
-                *out = match (count == block, block) {
-                    (true, 4) if across == 2 => u8::try_from(sum.saturating_add(2) >> 2).unwrap_or(u8::MAX),
+        }
+        for (out, (sum, count)) in out.iter_mut().zip(&sums) {
+            for (out, &sum) in out.iter_mut().zip(sum) {
+                *out = match (*count == block, block) {
+                    (true, 4) if across == 2 => u8::try_from(sum.wrapping_add(2) >> 2).unwrap_or(u8::MAX),
                     (true, _) => byte(sum as f32 * scale),
-                    (false, _) => byte(sum as f32 / count.max(1) as f32),
+                    (false, _) => byte(sum as f32 / (*count).max(1) as f32),
                 };
             }
         }

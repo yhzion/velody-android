@@ -1,6 +1,7 @@
 //! The worker and group watcher are separate processes. Dropping `run_group` kills the owned session and Tokio reaps the child.
 
 use super::{Failure, Kind, LONG, Runner};
+use crate::dance::point::native_watcher;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -11,6 +12,7 @@ use velody_out::run::{self, CollectSpec, CommandSpec, EnvSpec, GroupSpec, OutErr
 pub struct Watcher {
     pub home: PathBuf,
     pub scripts: PathBuf,
+    pub native: Option<PathBuf>,
     pub card: String,
 }
 
@@ -19,12 +21,12 @@ impl Watcher {
         let scripts = sys::backend()?.join("stage");
         let home = std::env::var_os("VELODY_DANCE").map_or_else(|| sys::home_dir().join(".local/share/velody/dance"), PathBuf::from);
         let card = sys::env_var("VELODY_DANCE_GPU").unwrap_or_else(|_unset| "0".into());
-        Ok(Self { home, scripts, card })
+        Ok(Self { home, scripts, native: native_watcher(), card })
     }
 
     async fn command(&self) -> Result<CommandSpec, Failure> {
         let python = self.home.join("venv/bin/python");
-        let script = self.scripts.join("dance_watch.py");
+        let script = self.native.clone().unwrap_or_else(|| self.scripts.join("dance_watch.py"));
         if !python.is_file() || !script.is_file() {
             return Err(Failure::Machine(format!("the watcher is not installed ({})", python.display())));
         }
@@ -50,13 +52,18 @@ impl Watcher {
             let free = if free.is_empty() { "no answer" } else { free };
             return Err(Failure::Machine(format!("no room on the graphics card ({free} MB free)")));
         }
+        let argv = if self.native.is_some() {
+            vec![script.into_os_string(), "watch".into()]
+        } else {
+            vec![python.into_os_string(), script.into_os_string()]
+        };
         let set: [(OsString, OsString); 3] = [
             ("CUDA_VISIBLE_DEVICES".into(), self.card.clone().into()),
             ("VELODY_DANCE".into(), self.home.clone().into()),
             ("OMP_NUM_THREADS".into(), "4".into()),
         ];
         Ok(CommandSpec {
-            argv: vec![python.into_os_string(), script.into_os_string()],
+            argv,
             program_label: Some("the dance watcher"),
             nice: Some(19),
             env: EnvSpec::Overlay { set: set.into(), unset: Vec::new() },

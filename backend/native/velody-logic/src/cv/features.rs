@@ -1,35 +1,47 @@
 //! `cv2.cornerMinEigenVal` and `cv2.goodFeaturesToTrack`: the corners of a picture, the strongest first.
 
-use super::{Gray, mirrored};
+use super::{Gray, fused, mirrored};
 use crate::py::num::to_f32;
 
-/// The slopes to the right and down (`cv2.Sobel`, 3 by 3), scaled as the corners want them.
-fn slopes(gray: &Gray) -> Vec<[f32; 2]> {
+/// A line with one number more at both ends, mirrored without repeating the edge.
+fn framed<T: Copy>(line: &[T], out: &mut Vec<T>) {
+    let last = line.len().saturating_sub(1);
+    out.clear();
+    out.extend(line.get(1.min(last)));
+    out.extend_from_slice(line);
+    out.extend(line.get(last.saturating_sub(1)));
+}
+
+/// The line `y` of numbers that lie `wide` to a line, mirrored beyond the first and the last.
+fn line<T>(of: &[T], y: isize, (wide, high): (usize, usize)) -> &[T] {
+    let from = mirrored(y, high).saturating_mul(wide);
+    of.get(from..from.saturating_add(wide)).unwrap_or_default()
+}
+
+/// The products of the slopes to the right and down (`cv2.Sobel`, 3 by 3), scaled as the corners want them.
+fn products(gray: &Gray) -> Vec<[f64; 3]> {
     const UNIT: f64 = 1.0 / (4.0 * 3.0 * 255.0);
     let (one, two) = (to_f32(UNIT), to_f32(2.0 * UNIT));
-    let wide = gray.wide;
+    let size = (gray.wide, gray.high);
     // eight registers of four are fused, and the rest of a line is not
-    let fused = wide & !31;
-    let mut lines: Vec<(Vec<f32>, Vec<f32>)> = Vec::with_capacity(gray.high);
+    let whole = gray.wide & !31;
+    let (mut across, mut smooth) = (Vec::with_capacity(gray.bytes.len()), Vec::with_capacity(gray.bytes.len()));
+    let (mut numbers, mut wider) = (Vec::new(), Vec::new());
     for row in gray.rows() {
-        let at = |x: Option<usize>| {
-            let x = x.map_or(1, |x| if x < wide { x } else { wide.saturating_sub(2) }).min(wide.saturating_sub(1));
-            row.get(x).map_or(0.0, |&[v]| f32::from(v))
-        };
-        let (mut across, mut smooth) = (Vec::with_capacity(wide), Vec::with_capacity(wide));
-        for x in 0..wide {
-            let (l, m, r) = (at(x.checked_sub(1)), at(Some(x)), at(x.checked_add(1)));
-            across.push(r - l);
-            smooth.push(if x < fused { r.mul_add(one, m.mul_add(two, l * one)) } else { l * one + m * two + r * one });
-        }
-        lines.push((across, smooth));
+        numbers.clear();
+        numbers.extend(row.iter().map(|&[v]| f32::from(v)));
+        framed(&numbers, &mut wider);
+        across.extend(wider.array_windows().map(|[l, _, r]| r - l));
+        smooth.extend(wider.array_windows().take(whole).map(|&[l, m, r]| fused(r, one, fused(m, two, l * one))));
+        smooth.extend(wider.array_windows().skip(whole).map(|[l, m, r]| l * one + m * two + r * one));
     }
     let mut out = Vec::with_capacity(gray.bytes.len());
-    for (y, (middle, _)) in (0_isize..).zip(&lines) {
-        let near = |y: isize| lines.get(mirrored(y, gray.high));
-        let (Some(above), Some(below)) = (near(y.saturating_sub(1)), near(y.saturating_add(1))) else { continue };
-        for (((a, m), b), (up, down)) in above.0.iter().zip(middle).zip(&below.0).zip(above.1.iter().zip(&below.1)) {
-            out.push([(a + b).mul_add(one, m * two), down - up]);
+    for y in 0..isize::try_from(gray.high).unwrap_or(isize::MAX) {
+        let (above, below) = (y.saturating_sub(1), y.saturating_add(1));
+        let sides = line(&across, above, size).iter().zip(line(&across, y, size)).zip(line(&across, below, size));
+        for (((a, m), b), (up, down)) in sides.zip(line(&smooth, above, size).iter().zip(line(&smooth, below, size))) {
+            let (x, y) = (fused(a + b, one, m * two), down - up);
+            out.push([x * x, x * y, y * y].map(f64::from));
         }
     }
     out
@@ -38,34 +50,22 @@ fn slopes(gray: &Gray) -> Vec<[f32; 2]> {
 /// `cv2.cornerMinEigenVal(gray, 3)`, line by line.
 #[must_use]
 pub fn corners(gray: &Gray) -> Vec<f32> {
-    let products: Vec<[f64; 3]> = slopes(gray).into_iter().map(|[x, y]| [x * x, x * y, y * y].map(f64::from)).collect();
-    let row = |y: usize| {
-        let from = y.saturating_mul(gray.wide);
-        products.get(from..from.saturating_add(gray.wide)).unwrap_or_default()
-    };
+    let products = products(gray);
+    let row = |y: isize| line(&products, y, (gray.wide, gray.high));
+    let add = |a: [f64; 3], b: [f64; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
     let mut out = Vec::with_capacity(products.len());
-    let mut sums = vec![[0.0_f64; 3]; gray.wide];
+    let (mut sums, mut wider) = (Vec::new(), Vec::new());
     for y in 0..isize::try_from(gray.high).unwrap_or(isize::MAX) {
-        sums.fill([0.0; 3]);
-        for y in [y.saturating_sub(1), y, y.saturating_add(1)] {
-            for (sum, more) in sums.iter_mut().zip(row(mirrored(y, gray.high))) {
-                for (sum, more) in sum.iter_mut().zip(more) {
-                    *sum += more;
-                }
-            }
-        }
-        for x in 0..isize::try_from(gray.wide).unwrap_or(isize::MAX) {
-            let mut all = [0.0_f64; 3];
-            for x in [x.saturating_sub(1), x, x.saturating_add(1)] {
-                for (all, more) in all.iter_mut().zip(sums.get(mirrored(x, gray.wide)).into_iter().flatten()) {
-                    *all += more;
-                }
-            }
-            let [a, b, c] = all.map(to_f32);
+        let rows = row(y.saturating_sub(1)).iter().zip(row(y)).zip(row(y.saturating_add(1)));
+        sums.clear();
+        sums.extend(rows.map(|((&a, &b), &c)| add(add(a, b), c)));
+        framed(&sums, &mut wider);
+        out.extend(wider.array_windows().map(|&[l, m, r]| {
+            let [a, b, c] = add(add(l, m), r).map(to_f32);
             let (a, c) = (a * 0.5, c * 0.5);
             let apart = a - c;
-            out.push((a + c) - (apart * apart + b * b).sqrt());
-        }
+            (a + c) - (apart * apart + b * b).sqrt()
+        }));
     }
     out
 }

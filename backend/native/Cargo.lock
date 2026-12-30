@@ -2482,6 +2482,7 @@ dependencies = [
  "velody-out",
  "velody-pil",
  "velody-store",
+ "velody-work",
 ]
 
 [[package]]

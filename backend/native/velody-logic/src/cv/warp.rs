@@ -1,6 +1,6 @@
-//! `cv2.warpAffine` for a cut that is only moved and scaled, black outside of the picture.
+//! `cv2.warpAffine` for a cut that is only moved and scaled, black outside of the picture. It multiplies and adds in one step.
 
-use super::{Bgr, byte, floor};
+use super::{Bgr, byte, floor, fused};
 use crate::py::num::to_f32;
 
 /// Where the cut lies: a point of the picture times `k`, moved by `by` (columns, lines).
@@ -40,9 +40,13 @@ fn line(picture: &Bgr, at: isize) -> &[Pixel] {
 /// With `INTER_LINEAR`.
 #[must_use]
 pub fn linear(picture: &Bgr, cut: Cut) -> Option<Bgr> {
-    let (step, [left, top]) = cut.back();
-    let place = |n: usize, from: f64| {
-        let (at, off) = floor(n as f64 * step + from);
+    // the library that OpenCV has this done by turns the way back round once more, and again
+    let (step, from) = cut.back();
+    let square = step * step;
+    let [left, top] = from.map(|from| -(step * from) / square);
+    let step = 1.0 / (step / square);
+    let place = |n: usize, first: f64| {
+        let (at, off) = floor((n as f64 - first) * step);
         (at, to_f32(off))
     };
     let columns: Vec<_> = (0..cut.wide).map(|x| place(x, left)).collect();
@@ -53,11 +57,15 @@ pub fn linear(picture: &Bgr, cut: Cut) -> Option<Bgr> {
         if upper.is_empty() && lower.is_empty() {
             continue;
         }
+        let between = !upper.is_empty() && !lower.is_empty();
         for (out, &(at, across)) in out.iter_mut().zip(&columns) {
             let ([a, b], [c, d]) = (taken(upper, at), taken(lower, at));
+            let beside = at < 0 || usize::try_from(at).is_ok_and(|at| at.saturating_add(1) >= picture.wide);
             for ((((out, a), b), c), d) in out.iter_mut().zip(a).zip(b).zip(c).zip(d) {
-                let (above, below) = (a + across * (b - a), c + across * (d - c));
-                *out = byte(above + down * (below - above));
+                // at the sides alone the lines are blended before the columns
+                let ((b, c), first, second) = if beside && between { ((c, b), down, across) } else { ((b, c), across, down) };
+                let (one, other) = (fused(first, b - a, a), fused(first, d - c, c));
+                *out = byte(fused(second, other - one, one));
             }
         }
     }
@@ -67,7 +75,10 @@ pub fn linear(picture: &Bgr, cut: Cut) -> Option<Bgr> {
 /// The weights of the four pixels around a place that lies `t` after the second.
 fn weights(t: f32) -> [f32; 4] {
     let (a, u) = (-0.75_f32, 1.0 - t);
-    [a * t * u * u, ((a + 2.0) * t - (a + 3.0)) * t * t + 1.0, ((a + 2.0) * u - (a + 3.0)) * u * u + 1.0, a * t * t * u]
+    let first = a * (t * (u * u));
+    let second = (a + 2.0).mul_add(t, -(a + 3.0)).mul_add(t * t, 1.0);
+    let last = a * (u * (t * t));
+    [first, second, 1.0 - first - second - last, last]
 }
 
 /// With `INTER_CUBIC`; its places are reckoned in `float32`.
@@ -90,7 +101,7 @@ pub fn cubic(picture: &Bgr, cut: Cut) -> Option<Bgr> {
                 let [a, b, c, d]: [[f32; 3]; 4] = taken(row, at);
                 let [p, q, r, s] = across;
                 for ((((sum, a), b), c), d) in sum.iter_mut().zip(a).zip(b).zip(c).zip(d) {
-                    *sum += (a * p + b * q + c * r + d * s) * down;
+                    *sum = d.mul_add(s, c.mul_add(r, b.mul_add(q, a * p))).mul_add(down, *sum);
                 }
             }
             *out = sum.map(byte);

@@ -236,7 +236,7 @@ impl Eye for Scene {
     type Video = ();
     type Picture = Picture;
     type Gray = Picture;
-    type Cut = [f64; 4];
+    type Cut = [f32; 4];
 
     fn open(&self, _name: &Path) -> Option<()> {
         Some(())
@@ -313,11 +313,13 @@ impl Eye for Scene {
         Ok((moved, (0..points.len()).map(|i| i % 11 != 10 && kept).collect()))
     }
 
-    fn boxes_in(&self, small: &Picture) -> Result<Vec<[f64; 4]>, Failed> {
-        Ok(self.people.iter().filter_map(|p| self.scaled(p, small)).collect())
+    fn boxes_in(&self, small: &Picture) -> Result<Vec<[f32; 4]>, Failed> {
+        let k = small.h as f64 / self.h as f64;
+        Ok(self.people.iter().filter_map(|p| Scene::place(p, small.f)).map(|b| b.map(|v| v as f32 * k as f32)).collect())
     }
 
-    fn colours(&self, small: &Picture, at: [f64; 4]) -> Result<Vec<f32>, Failed> {
+    fn colours(&self, small: &Picture, at: [f32; 4]) -> Result<Vec<f32>, Failed> {
+        let at = at.map(f64::from);
         let far = |b: [f64; 4]| b.iter().zip(at).fold(0.0, |sum, (a, b)| sum + (a - b).abs());
         let mut nearest: Option<(f64, usize)> = None;
         for person in &self.people {
@@ -332,15 +334,17 @@ impl Eye for Scene {
         Ok(worn)
     }
 
-    fn cut(&self, _small: &Picture, at: [f64; 4]) -> Result<[f64; 4], Failed> {
+    fn cut(&self, _small: &Picture, at: [f32; 4]) -> Result<[f32; 4], Failed> {
         Ok(at)
     }
 
-    fn read_body(&self, [x0, y0, x1, y1]: [f64; 4], k: f64) -> Result<Read, Failed> {
+    fn read_body(&self, [x0, y0, x1, y1]: [f32; 4], k: f64) -> Result<Read, Failed> {
+        let (corner, size) = ([x0 / k as f32, y0 / k as f32].map(f64::from), [x1 - x0, y1 - y0].map(f64::from));
+        let more = f64::from(1.0 / k as f32);
         let mut body = Read { xy: [[0.0; 2]; 133], z: [0.0; 133], score: [0.0; 133] };
         for i in 0..133 {
             let u = [(i * 37 % 101) as f64 / 101.0, (i * 53 % 97) as f64 / 97.0];
-            body.xy[i] = [x0 / k + u[0] * (x1 - x0) * (1.0 / k), y0 / k + u[1] * (y1 - y0) * (1.0 / k)];
+            body.xy[i] = [corner[0] + u[0] * size[0] * more, corner[1] + u[1] * size[1] * more];
             body.z[i] = (i % 5) as f64 * 0.1;
             body.score[i] = (0.2 + (i * 29 % 80) as f64 / 100.0) as f32;
         }

@@ -86,7 +86,14 @@ impl<const C: usize> Image<C> {
 /// `saturate_cast<uchar>`: to the nearest, to the even one of two.
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a cast of a float stops at the ends of a byte")]
 fn byte(x: f32) -> u8 {
-    x.round_ties_even() as u8
+    // half of the numbers that have no place for a fraction: what is added to it is rounded by the processor itself
+    const WHOLE: f32 = 12_582_912.0;
+    ((x + WHOLE) - WHOLE) as u8
+}
+
+/// `a * b + c`, rounded once: `a` and `b` have 24 bits each, and a `f64` holds their product whole.
+fn fused(a: f32, b: f32, c: f32) -> f32 {
+    crate::py::num::to_f32(f64::from(a) * f64::from(b) + f64::from(c))
 }
 
 /// `cvRound`.

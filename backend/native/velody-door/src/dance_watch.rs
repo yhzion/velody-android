@@ -61,8 +61,8 @@ fn body(array: &Array, score: &Array) -> Result<Body, NotAsked> {
     for (to, from) in out.xy.iter_mut().zip(array.shaped::<2>(&[2])?) {
         *to = from;
     }
-    for (to, from) in out.score.iter_mut().zip(singles(score)) {
-        *to = from;
+    for (to, from) in out.score.iter_mut().zip(&score.data) {
+        *to = *from;
     }
     Ok(out)
 }
@@ -100,17 +100,13 @@ pub(crate) fn call(name: &str, args: &Args) -> Asked {
         "read_body" => {
             let [x, y, z] = [array(args, 0)?, array(args, 1)?, array(args, 2)?].map(|a| singles(&a));
             let read = rules::body([&x, &y, &z], args.read(3, "corner", None)?, args.read(4, "k", None)?, args.read(5, "size", None)?);
-            got(json!([
-                floats(&[POINTS, 2], read.xy.into_iter().flatten()),
-                floats(&[POINTS], read.z),
-                floats(&[POINTS], read.score.map(f64::from))
-            ]))
+            got(json!([floats(&[POINTS, 2], read.xy.into_iter().flatten()), floats(&[POINTS], read.z), floats(&[POINTS], read.score)]))
         }
         "read_hands" => {
             let mut read = body(&array(args, 0)?, &array(args, 1)?)?;
             let (single, size): (bool, (usize, usize)) = (args.read(4, "single", None)?, args.read(5, "size", None)?);
             let clear = if single { f64::from(0.3_f32) } else { 0.3 };
-            let seen = read.score.map(|v| f64::from(v) > clear);
+            let seen = read.score.map(|v| v > clear);
             let (x, y) = (singles(&array(args, 2)?), singles(&array(args, 3)?));
             let whole = read.xy;
             let mut told = Vec::new();
