@@ -2,6 +2,7 @@
 
 mod processor;
 mod requests;
+mod torch;
 
 use crate::asked::say;
 use crate::onnx::{Net, Runtime};
@@ -118,10 +119,36 @@ fn prepare(picture: &Path, target: &Path) -> Result<Input, String> {
     Ok(Input { rgb, size, half, part })
 }
 
-fn measure(net: &mut Net, picture: &Path, target: &Path) -> Result<(), String> {
+enum Predictor {
+    Onnx(Box<Net>),
+    Torch(torch::Graph),
+}
+
+impl Predictor {
+    fn load() -> Result<Self, String> {
+        if let Some(dir) = std::env::var_os("VELODY_DEPTH_TORCH_DIR") {
+            return torch::Graph::load(Path::new(&dir)).map(Self::Torch);
+        }
+        let path = std::env::var_os("VELODY_DEPTH_MODEL").map_or_else(|| sys::home_dir().join(MODEL), PathBuf::from);
+        let runtime = Runtime::load()?;
+        Ok(Self::Onnx(Box::new(runtime.net(&path, THREADS, true)?)))
+    }
+
+    fn run(&mut self, width: u32, height: u32, data: &mut [f32]) -> Result<Vec<f32>, String> {
+        match self {
+            Self::Onnx(net) => {
+                let [near] = net.run(&[1, 3, height as usize, width as usize], data, [0])?;
+                Ok(near)
+            }
+            Self::Torch(graph) => graph.run(width, height, data),
+        }
+    }
+}
+
+fn measure(net: &mut Predictor, picture: &Path, target: &Path) -> Result<(), String> {
     let Input { rgb, size: (width, height), half, part } = prepare(picture, target)?;
-    let data = processor::pixel_values(rgb, width, height).map_err(|why| why.to_string())?;
-    let [near] = net.run(&[1, 3, height as usize, width as usize], &data, [0])?;
+    let mut data = processor::pixel_values(rgb, width, height).map_err(|why| why.to_string())?;
+    let near = net.run(width, height, &mut data)?;
     let image = grey(&near, width, height)?;
     save(target, &part, &map(&image, half).map_err(|why| why.to_string())?)
 }
@@ -214,9 +241,7 @@ fn arguments(value: Value) -> Result<[String; 2], String> {
 }
 
 pub(crate) fn serve() -> Result<(), String> {
-    let path = std::env::var_os("VELODY_DEPTH_MODEL").map_or_else(|| sys::home_dir().join(MODEL), PathBuf::from);
-    let runtime = Runtime::load()?;
-    let mut net = runtime.net(&path, THREADS, true)?;
+    let mut net = Predictor::load()?;
     for row in requests::requests(IDLE)? {
         match request(&row).and_then(|[picture, target]| measure(&mut net, Path::new(&picture), Path::new(&target))) {
             Ok(()) => say("")?,
@@ -231,6 +256,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_relative_directory_cannot_select_a_library_beside_the_picture() {
+        assert_eq!(torch::Graph::load(Path::new(".")).err().as_deref(), Some("VELODY_DEPTH_TORCH_DIR must be absolute"));
+    }
+
+    #[test]
     fn malformed_requests_do_not_become_paths() {
         assert_eq!(request(b"not-json").unwrap_err(), "JSONDecodeError('Expecting value: line 1 column 1 (char 0)')");
         assert_eq!(request(br#"[42,"target"]"#).unwrap_err(), r#"AttributeError("'int' object has no attribute 'read'")"#);
@@ -242,14 +272,8 @@ mod tests {
     #[test]
     fn decode_bytes_before_json_and_never_repair_a_path() {
         assert_eq!(request(b"\xff").unwrap_err(), r"UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')");
-        assert_eq!(
-            request(b"[\"\xc2!\"]").unwrap_err(),
-            r#"UnicodeDecodeError('utf-8', b'["\xc2!"]', 2, 3, 'invalid continuation byte')"#
-        );
-        assert_eq!(
-            request(b"'\xe2\x80").unwrap_err(),
-            r#"UnicodeDecodeError('utf-8', b"'\xe2\x80", 1, 3, 'unexpected end of data')"#
-        );
+        assert_eq!(request(b"[\"\xc2!\"]").unwrap_err(), r#"UnicodeDecodeError('utf-8', b'["\xc2!"]', 2, 3, 'invalid continuation byte')"#);
+        assert_eq!(request(b"'\xe2\x80").unwrap_err(), r#"UnicodeDecodeError('utf-8', b"'\xe2\x80", 1, 3, 'unexpected end of data')"#);
         assert_eq!(request(br#"[NaN,"map"]"#).unwrap_err(), r#"AttributeError("'float' object has no attribute 'read'")"#);
         assert!(request(br#"["picture","\ud800"]"#).is_err());
         assert_eq!(request(b"\xef\xbb\xbf[\"picture\",\"map\"]\r").unwrap(), ["picture", "map"]);
