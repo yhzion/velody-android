@@ -176,6 +176,29 @@ class TaskDialogTest {
     }
 
     @Test
+    fun anOldSheetClosingCannotHideTheNextDraftOrTheCompletedResult() {
+        f.control.open()
+        show()
+        val manual = f.view
+        compose.runOnIdle { f.draft() }
+        compose.onNodeWithText(f.goal).assertExists()
+        compose.runOnIdle { f.control.sheetClosed(manual) }
+        click("This phone")
+        password.performTextInput(f.invitation)
+        click("Review task")
+        click("Send task")
+        val working = f.view
+        compose.runOnIdle {
+            f.answer = { RideStatus(0, 2, 1, "reply", "확인된 결과") }
+            f.tick()
+        }
+        compose.onNodeWithText("확인된 결과").assertExists()
+        compose.runOnIdle { f.control.sheetClosed(working) }
+        click("Close")
+        compose.runOnIdle { assertNull(f.control.panel.value) }
+    }
+
+    @Test
     fun declineAndDisconnectDiscardTheInvitationEvenWhenIdReturns() {
         f.draft()
         show()

@@ -68,6 +68,12 @@ internal fun TaskDialog(tasks: TaskControl) {
             }
         }
     }
+    key(view.ticket, view.finished) { TaskSheet(view, tasks) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TaskSheet(view: TaskPanel, tasks: TaskControl) {
     ModalBottomSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = { tasks.sheetClosed(view) },
@@ -75,7 +81,7 @@ internal fun TaskDialog(tasks: TaskControl) {
     ) {
         // Text fields may install their own savers. Opt out for the entire private subtree.
         CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
-            key(view.ticket, view.review, view.finished) {
+            key(view.review) {
                 Surface(shape = MaterialTheme.shapes.extraLarge) {
                     Column(
                         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
