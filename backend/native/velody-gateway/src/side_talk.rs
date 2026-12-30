@@ -2,7 +2,7 @@
 //! `velody_logic::side_talk`, and `Phone::side` holds it. Here are the calls that stand around it: the question to the
 //! ear and to the judge of singing, the waits, and what the rules order to be done. A rule is called with the phone as it
 //! is now (`design.md` section 5) inside one borrow; its orders are performed when the borrow is over. The requests'
-//! course is `handover` (there already). Haru speaks never here until Haru: `haru_speaks` is false.
+//! course is `handover` (there already).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -17,7 +17,7 @@ use velody_serve::{Cancel, Stop, Task};
 use crate::gateway::Core;
 use crate::passed::Shows;
 use crate::phone::{Line, Mode, Phone, PhoneRef, Role};
-use crate::{handover, haru, spawn};
+use crate::{handover, spawn};
 
 /// The Python's logger of this module.
 const LOG: &str = "velody.side_talk";
@@ -94,7 +94,6 @@ fn mirror(phone: &Phone) -> rules::Phone {
         question: phone.question.is_some(),
         question_waits: phone.question_waits(),
         has_guests: phone.has_guests(),
-        haru_speaks: false,
         music_playing: phone.music_playing(),
         boss_goes_on: phone.boss_goes_on(),
         voice_begins: phone.vad.begins(),
@@ -107,8 +106,6 @@ fn mirror(phone: &Phone) -> rules::Phone {
         utterance_began: phone.voiced_since,
         invited_at: phone.invited_at,
         transcript: Vec::new(),
-        assistant_text: String::new(),
-        said_aside: phone.said_aside,
         turn: phone.turn.clone(),
         sing: None,
         orders: Vec::new(),
@@ -125,28 +122,21 @@ fn rule<T>(shared: &PhoneRef, lines: Lines, run: impl FnOnce(&mut SideTalk, &mut
     let phone = &mut *borrowed;
     let core = Rc::clone(&phone.core);
     let mut seen = mirror(phone);
-    // no rule reads it: what stands in it after one is the rule's own invitation
+    // no rule reads it: what stands in it after one is what the rule has made of the invitation
     seen.invited_at = f64::NAN;
     seen.said = std::mem::take(&mut phone.said);
-    seen.assistant_text = std::mem::take(&mut phone.assistant_text);
     if matches!(lines, Lines::All) {
         seen.transcript = phone.transcript.iter().map(line_of).collect();
     }
     let mut now = Now { at: core.clock.mono(), rules: &core.patterns.side_talk, phone: &mut seen };
     let out = run(&mut phone.side, &mut now);
     phone.said = std::mem::take(&mut seen.said);
-    phone.assistant_text = std::mem::take(&mut seen.assistant_text);
-    phone.said_aside = seen.said_aside;
     phone.turn = seen.turn;
     // a rule only takes lines of side talk out of the conversation
     if matches!(lines, Lines::All) && seen.transcript.len() < phone.transcript.len() {
         phone.transcript.retain(|line| seen.transcript.iter().any(|kept| kept.id == line.id));
     }
     drop(borrowed);
-    // the Python withholds before it invites anew, within one call
-    for _ in seen.orders.iter().filter(|order| **order == Order::WithholdHaru) {
-        haru::withhold_haru(shared);
-    }
     if !seen.invited_at.is_nan() {
         shared.borrow_mut().invited_at = seen.invited_at;
     }
@@ -157,7 +147,6 @@ fn rule<T>(shared: &PhoneRef, lines: Lines, run: impl FnOnce(&mut SideTalk, &mut
 fn perform(phone: &PhoneRef, orders: Vec<Order>) {
     for order in orders {
         match order {
-            Order::WithholdHaru => {} // done with the rule, before what it invites
             Order::Ask(id) => ask(phone, id),
             Order::StopAsking(id) => {
                 if let Some(task) = phone.borrow_mut().asides.asks.remove(&id) {

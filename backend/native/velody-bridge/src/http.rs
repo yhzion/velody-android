@@ -212,7 +212,7 @@ mod guard_target {
         config.rex = PathBuf::new();
         config.models = PathBuf::new();
         config.music = cache.path().to_owned();
-        for address in [&mut config.llm, &mut config.voice, &mut config.tts, &mut config.haru, &mut config.gateway] {
+        for address in [&mut config.llm, &mut config.voice, &mut config.tts, &mut config.gateway] {
             address.clear();
         }
         let config = Arc::new(config);

@@ -68,7 +68,7 @@ class QuestionFirstTest(FaultCase):
         self.assertEqual(kinds, ["question", "assistant_text"], "it is on the screen before her first word")
         began = time.monotonic()
         await self.press(phone, actions.YES["answer"])
-        await self.until(lambda: self.done and not session.clip_playing)
+        await self.until(lambda: self.done and phone.said()[-1:] == [actions.answer.AGREED])  # said once her reading has been cut
         self.assertLess(time.monotonic() - began, 0.4)
         self.assertEqual(self.done, [FINAL])
         await asyncio.sleep(0.5)

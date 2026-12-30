@@ -22,7 +22,7 @@ use crate::shared::HANDED_S;
 use crate::spawn::Tasks;
 use crate::speech::Speech;
 use crate::teaching::Teaching;
-use crate::{haru, line, question, speak};
+use crate::{line, modes, question, speak};
 
 /// A call that is waited for.
 pub type Call<'a, T> = LocalBoxFuture<'a, T>;
@@ -45,8 +45,8 @@ pub trait Around {
     fn offer_lesson<'a>(&'a self, lesson: &'a Rc<RefCell<Teaching>>, text: &'a str) -> Call<'a, Result<(), Stop>>;
 
     // -- the phone, of other slices
-    fn hold_haru<'a>(&'a self, phone: &'a PhoneRef) -> Call<'a, Result<(), Stop>>;
-    fn release_haru<'a>(&'a self, phone: &'a PhoneRef) -> Call<'a, Result<(), Stop>>;
+    fn hold<'a>(&'a self, phone: &'a PhoneRef) -> Call<'a, Result<(), Stop>>;
+    fn release<'a>(&'a self, phone: &'a PhoneRef) -> Call<'a, Result<(), Stop>>;
     fn report<'a>(&'a self, phone: &'a PhoneRef, words: &'a str, again: bool, passing: bool) -> Call<'a, Result<bool, Stop>>;
     fn ask<'a>(&'a self, phone: &'a PhoneRef, text: &'a str, buttons: Vec<Button>, ttl_s: f64) -> Call<'a, Result<Option<Answer>, Stop>>;
     fn end_question<'a>(&'a self, phone: &'a PhoneRef) -> Call<'a, Result<(), Stop>>;
@@ -117,12 +117,12 @@ impl Around for ActionsRef {
         Box::pin(find::offer_lesson(self, lesson, text))
     }
 
-    fn hold_haru<'a>(&'a self, phone: &'a PhoneRef) -> Call<'a, Result<(), Stop>> {
-        Box::pin(haru::hold_haru(phone))
+    fn hold<'a>(&'a self, phone: &'a PhoneRef) -> Call<'a, Result<(), Stop>> {
+        Box::pin(modes::hold(phone))
     }
 
-    fn release_haru<'a>(&'a self, phone: &'a PhoneRef) -> Call<'a, Result<(), Stop>> {
-        Box::pin(haru::release_haru(phone, true))
+    fn release<'a>(&'a self, phone: &'a PhoneRef) -> Call<'a, Result<(), Stop>> {
+        Box::pin(modes::release(phone, true))
     }
 
     fn report<'a>(&'a self, phone: &'a PhoneRef, words: &'a str, again: bool, passing: bool) -> Call<'a, Result<bool, Stop>> {

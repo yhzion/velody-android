@@ -41,7 +41,7 @@ use crate::handover::Frame;
 use crate::phone::{Mode, PhoneRef};
 use crate::spawn::{self, Tasks};
 use crate::stage_link::StageLink;
-use crate::{haru, hearing};
+use crate::{hearing, modes};
 
 /// The Python's logger of this module.
 const LOG: &str = "velody.support";
@@ -162,11 +162,11 @@ struct Live {
 
 impl Hands for Live {
     fn goes_silent(&self, phone: PhoneRef) -> Later<Result<(), Stop>> {
-        Box::pin(async move { haru::goes_silent(&phone).await })
+        Box::pin(async move { modes::goes_silent(&phone).await })
     }
 
     fn may_speak(&self, phone: PhoneRef) -> Later<Result<(), Stop>> {
-        Box::pin(async move { haru::may_speak(&phone).await })
+        Box::pin(async move { modes::may_speak(&phone).await })
     }
 
     fn unheard(&self, phone: PhoneRef, words: String) -> Later<Result<(), Stop>> {
@@ -174,7 +174,7 @@ impl Hands for Live {
     }
 
     fn lyrics_now(&self, phone: &PhoneRef) -> String {
-        haru::lyrics_now(phone)
+        modes::lyrics_now(phone)
     }
 
     fn support(&self, device: &str, state: &Map<String, Value>) {

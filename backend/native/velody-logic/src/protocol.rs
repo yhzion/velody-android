@@ -9,7 +9,7 @@ pub const GATEWAY_PORT: u16 = 8121;
 pub const TAP_IDLE_SECONDS: f64 = 2.5;
 pub const MODES: [&str; 3] = ["idle", "tap", "continuous"];
 pub const STATES: [&str; 4] = ["idle", "listening", "thinking", "speaking"];
-pub const FEATURES: [&str; 9] = ["haru", "wake", "stop_phrase", "stage", "music", "memory", "models", "question", "connectors"];
+pub const FEATURES: [&str; 8] = ["wake", "stop_phrase", "stage", "music", "memory", "models", "question", "connectors"];
 /// What he does with the services she reads for him.
 pub const CONNECTING: [&str; 5] = ["connectors", "set_connector", "connect", "disconnect", "signed_in"];
 

@@ -243,7 +243,7 @@ pub async fn begin(lesson: &Lesson) -> Result<(), Stop> {
         phone.busy_actions = phone.busy_actions.saturating_add(1);
     }
     let given = async {
-        around.hold_haru(&phone).await?;
+        around.hold(&phone).await?;
         play(lesson).await
     }
     .await;
@@ -251,7 +251,7 @@ pub async fn begin(lesson: &Lesson) -> Result<(), Stop> {
         let mut phone = phone.borrow_mut();
         phone.busy_actions = phone.busy_actions.saturating_sub(1);
     }
-    let released = around.release_haru(&phone).await;
+    let released = around.release(&phone).await;
     given?;
     released
 }
@@ -405,7 +405,7 @@ fn number(step: &Value) -> i64 {
 }
 
 /// Speaks one line; false when it was cut short. Where it cannot be synthesized the board moves all the same, and nobody
-/// else says it: Haru would put it in words that nobody has checked.
+/// else says it: nobody would have checked those words.
 async fn say(lesson: &Lesson, step: &Value) -> Result<bool, Stop> {
     let (around, session) = around_of(lesson);
     let core = around.core();

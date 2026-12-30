@@ -60,7 +60,7 @@ def _watch(event: str, args: tuple) -> None:
         base = os.fsdecode(args[0]) if isinstance(args[0], (str, bytes, os.PathLike)) else ""
         if "mode=ro" not in base and (name := _live(base.removeprefix("file:").partition("?")[0])):
             _refuse(PermissionError, f"opens the database {name}")
-    elif event == "socket.connect" and isinstance(args[1], tuple) and args[1][0] in LOOPBACK and args[1][1] in SERVICES and os.environ.get("VELODY_LIVE_HARU") != "1":
+    elif event == "socket.connect" and isinstance(args[1], tuple) and args[1][0] in LOOPBACK and args[1][1] in SERVICES:
         _refuse(ConnectionRefusedError, f"connects to the live service at {args[1][1]}")
 
 

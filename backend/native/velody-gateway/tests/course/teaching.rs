@@ -119,13 +119,13 @@ impl Around for World {
         self.done()
     }
 
-    fn hold_haru<'a>(&'a self, phone: &'a PhoneRef) -> Call<'a, Result<(), Stop>> {
-        self.note(json!(["hold_haru", phone.borrow().busy_actions]));
+    fn hold<'a>(&'a self, phone: &'a PhoneRef) -> Call<'a, Result<(), Stop>> {
+        self.note(json!(["hold", phone.borrow().busy_actions]));
         self.done()
     }
 
-    fn release_haru<'a>(&'a self, phone: &'a PhoneRef) -> Call<'a, Result<(), Stop>> {
-        self.note(json!(["release_haru", phone.borrow().busy_actions]));
+    fn release<'a>(&'a self, phone: &'a PhoneRef) -> Call<'a, Result<(), Stop>> {
+        self.note(json!(["release", phone.borrow().busy_actions]));
         self.done()
     }
 

@@ -236,7 +236,6 @@ def probes_env(server, _):
                     "llm_model": server.model_choice.chosen("mind"),
                     "voice": flag("VOICE"),
                     "tts": flag("TTS"),
-                    "haru": flag("HARU"),
                     "gateway": flag("GATEWAY"),
                 },
             )
@@ -257,7 +256,7 @@ def probes_copy(server, _):
             rex_ok = True
         except Exception:  # noqa: BLE001
             rex_ok = False
-        self._send(200, {"ok": True, "rex": rex_ok, "llm": rex_ok, "llm_model": server.model_choice.chosen("mind"), "voice": rex_ok, "tts": rex_ok, "haru": rex_ok, "gateway": rex_ok})
+        self._send(200, {"ok": True, "rex": rex_ok, "llm": rex_ok, "llm_model": server.model_choice.chosen("mind"), "voice": rex_ok, "tts": rex_ok, "gateway": rex_ok})
 
     server.Handler.do_GET = do_GET
 
@@ -273,20 +272,19 @@ def probes_concurrent(server, _):
             rex_ok = True
         except Exception:  # noqa: BLE001
             rex_ok = False
-        with ThreadPoolExecutor(5) as pool:  # all at once, not one after the other
-            llm, voice, tts, haru, gateway = list(
+        with ThreadPoolExecutor(4) as pool:  # all at once, not one after the other
+            llm, voice, tts, gateway = list(
                 pool.map(
                     lambda call: call(),
                     (
                         lambda: server.http_ok(server.LLM_HEALTH),
                         server.voice_ok,
                         lambda: server.http_ok(server.TTS_BASE + "/health"),
-                        lambda: server.http_ok(server.HARU_HEALTH),
                         lambda: server.http_ok(server.GATEWAY_HEALTH),
                     ),
                 )
             )
-        self._send(200, {"ok": True, "rex": rex_ok, "llm": llm, "llm_model": server.model_choice.chosen("mind"), "voice": voice, "tts": tts, "haru": haru, "gateway": gateway})
+        self._send(200, {"ok": True, "rex": rex_ok, "llm": llm, "llm_model": server.model_choice.chosen("mind"), "voice": voice, "tts": tts, "gateway": gateway})
 
     server.Handler.do_GET = do_GET
 
@@ -684,7 +682,6 @@ def _health_with(server, run):
                 "llm_model": server.model_choice.chosen("mind"),
                 "voice": server.voice_ok(),
                 "tts": server.http_ok(server.TTS_BASE + "/health"),
-                "haru": server.http_ok(server.HARU_HEALTH),
                 "gateway": server.http_ok(server.GATEWAY_HEALTH),
             },
         )

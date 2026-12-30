@@ -57,7 +57,7 @@ fn words_fields(given: &Fields) -> Fields {
     let Value::Object(mut fields) = json!({
         "began": null, "heard_at": null, "why": "", "sure": false, "ear": "", "text": "", "line": null, "show": null,
         "unshow": null, "keep": null, "asked": null, "asked_about": "", "denied": false, "heard": false, "unanswered": false,
-        "followed": false, "into_hers": false, "heard_her": {"$float": "-inf"}, "known": false
+        "followed": false, "heard_her": {"$float": "-inf"}, "known": false
     }) else {
         return Fields::new();
     };
@@ -75,8 +75,6 @@ struct Book {
     /// The functions and the task that the words of a case hold: `show`, `unshow`, `keep`, `asked`.
     held: HashMap<u64, [Value; 4]>,
     lines: HashMap<u64, Value>,
-    /// Whether `haru_speaks` of the case is a function that says nothing, not even no: new words keep that as it is.
-    speaks_nothing: bool,
     next: u64,
 }
 
@@ -99,7 +97,11 @@ impl Book {
     }
 
     fn words(&mut self, plain: &Value) -> Result<Words, NotAsked> {
-        let given = words_fields(object(plain, "words")?);
+        let own = object(plain, "words")?;
+        let given = words_fields(own);
+        if let Some(name) = own.keys().find(|name| !given.contains_key(*name)) {
+            return Err(NotAsked(format!("words have no field {name}")));
+        }
         let at = |name: &str| field(&given, name);
         let id = self.name();
         let mut words = Words::new(id, number(at("began")?)?, number(at("heard_at")?)?);
@@ -126,7 +128,6 @@ impl Book {
         words.heard = flag(at("heard")?, "heard")?;
         words.unanswered = flag(at("unanswered")?, "unanswered")?;
         words.followed = flag(at("followed")?, "followed")?;
-        words.into_hers = flag(at("into_hers")?, "into_hers")?;
         words.heard_her = number(at("heard_her")?)?;
         words.known = flag(at("known")?, "known")?;
         let held = [function(at("show")?), function(at("unshow")?), function(at("keep")?), asked.clone()];
@@ -136,9 +137,7 @@ impl Book {
 
     /// As Python would encode them after the call.
     fn fields(&self, words: &Words, orders: &[Order]) -> Fields {
-        let held = self.held.get(&words.id);
-        let into_hers = (held.is_some() || !self.speaks_nothing).then_some(words.into_hers);
-        let [show, unshow, keep, mut asked] = held.cloned().unwrap_or_default();
+        let [show, unshow, keep, mut asked] = self.held.get(&words.id).cloned().unwrap_or_default();
         // The stand-in for `_spawn` returns nothing, so words asked about anew have no task afterwards.
         if words.asked.is_none() || orders.contains(&Order::Ask(words.id)) {
             asked = Value::Null;
@@ -153,7 +152,7 @@ impl Book {
             "ear": words.ear, "text": words.text, "line": line, "show": words.show.then_some(show),
             "unshow": words.unshow.then_some(unshow), "keep": keep, "asked": asked, "asked_about": words.asked_about,
             "denied": words.denied, "heard": words.heard, "unanswered": words.unanswered, "followed": words.followed,
-            "into_hers": into_hers, "heard_her": float(words.heard_her), "known": words.known
+            "heard_her": float(words.heard_her), "known": words.known
         }) else {
             return Fields::new();
         };
@@ -214,13 +213,11 @@ fn phone(raw: &Value, plain: &Value, book: &mut Book) -> Result<(Phone, f64), No
         Some(Value::Object(moment)) if moment.is_empty() => None,
         Some(moment) => Some(serde_json::from_value::<Sing>(moment.clone()).map_err(|wrong| NotAsked(format!("sing: {wrong}")))?),
     };
-    book.speaks_nothing = tagged.get("haru_speaks").is_some_and(|value| value.get("$fn").is_some());
     let phone = Phone {
         mode,
         question: !at("question")?.is_null(),
         question_waits: says(tagged, "question_waits")?,
         has_guests: says(tagged, "has_guests")?,
-        haru_speaks: says(tagged, "haru_speaks")?,
         music_playing: is("music_playing")?,
         boss_goes_on: says(tagged, "boss_goes_on")?,
         voice_begins: vad("begins")?,
@@ -233,8 +230,6 @@ fn phone(raw: &Value, plain: &Value, book: &mut Book) -> Result<(Phone, f64), No
         utterance_began: time("utterance_began")?,
         invited_at: time("invited_at")?,
         transcript,
-        assistant_text: word("assistant_text")?,
-        said_aside: is("said_aside")?,
         // The clock of turns is a stub in a case: it cannot show what is done to it.
         turn: TurnClock::new(0.0),
         sing,
@@ -271,8 +266,7 @@ fn state(talk: &SideTalk, book: &Book, orders: &[Order]) -> Fields {
 fn session_state(phone: &Phone, book: &Book) -> Fields {
     let lines: Vec<Value> = phone.transcript.iter().map(|line| book.lines.get(&line.id).cloned().unwrap_or_else(|| json!([]))).collect();
     let Value::Object(fields) = json!({
-        "invited_at": float(phone.invited_at), "transcript": lines, "assistant_text": phone.assistant_text,
-        "said_aside": phone.said_aside
+        "invited_at": float(phone.invited_at), "transcript": lines
     }) else {
         return Fields::new();
     };
@@ -448,7 +442,6 @@ fn method(name: &str, args: &Args, raw: &Args) -> Result<Answer, NotAsked> {
             "one_request" => json!(talk.one_request(now.phone.mode)),
             "weighing" => json!(talk.weighing(at)),
             "others_talk" => json!(talk.others_talk(at, now.phone.mode)),
-            "undecided" => json!(talk.undecided(at)),
             "_refuse" => {
                 let words = call.words(1)?;
                 talk.refuse(&mut now, words.text);

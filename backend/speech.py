@@ -1,9 +1,9 @@
 """She speaks to people who are there: the staff at the new year, a friend on his birthday (#177).
 
     his words -> who is there, the occasion, the names in it
-      at once      Haru speaks to them, freely: a greeting, who she is, a joke at her own cost. No fact about them (``opening_card``)
+      at once      the first two lines are said through TTS, freely: a greeting, who she is, a joke at her own cost. No fact about them
       meanwhile    what the web says of those names (``gather``) -> a writer goes on from what she has really said (``write``)
-      then         at the end of a sentence of Haru's the written part goes on (``Speech``)
+      then         when the written part is ready, it goes on (``Speech``)
 
 Other people hear this. So nothing goes into any prompt here but his own words of this moment and what strangers have published: no
 memory, no mail, no calendar, no tabs, no place, no earlier talk (``Audience.of``). And what she says of these people stands in what was
@@ -14,13 +14,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import math
 import random
 import re
 import sys
 import threading
 import time
-from collections import deque
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -34,7 +32,7 @@ import handover
 import model_choice
 import phrases
 import protocol
-from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, render_card
+from audio import FRAME_SAMPLES, SAMPLE_RATE
 
 log = logging.getLogger("velody.speech")
 SKILL = Path(__file__).with_name("skills") / "korean_wit.md"
@@ -97,7 +95,7 @@ _WRITE_RE = re.compile(r"초안|원고|메시지|문자|메일|편지|카드|써
 
 
 def likely(words: str) -> bool:
-    """Whether he may want her to speak to people: then Haru is opened while the mind still reads his words, which takes as long as it does. The mind decides."""
+    """Whether he may want her to speak to people: then the first lines are warmed while the mind still reads his words. The mind decides."""
     return bool(_PEOPLE_RE.search(words) and _SPEAK_RE.search(words)) and not _WRITE_RE.search(words)
 
 
@@ -116,7 +114,8 @@ def part(title: str) -> list[str]:
     return [line.strip().removeprefix("- ") for line in (found[1] if found else "").splitlines() if line.strip()]
 
 
-# ------------------------------------------------------------------ Haru begins
+# ------------------------------------------------------------------ opening
+
 
 JOKES = (  # at her own cost, and true of her
     "회식은 좋은데 저는 건배할 손이 없어요. 그래서 늘 마음으로만 짠, 해요.",
@@ -141,26 +140,12 @@ LEADS = (  # over to them, when the rest takes long
     "오늘 아침에 나오면서 무슨 생각 하셨어요? 저는 압니다. 조금만 더 자고 싶다. 저도 충전기에서 내려오기 싫었거든요.",
     "우리 박수 한번 쳐 볼까요? 크게요! 와, 소리 좋네요. 저는 손이 없으니까 진동으로 보탤게요.",
 )
-VOICE = "여러분, 안녕하세요! 정말 반가워요. 저는 벨로디예요. 휴대폰 안에 사는 작은 물방울이에요. 이렇게 얼굴을 마주하니까 괜히 신이 나네요."
-OPENER = (
-    "벨로디는 사람들 앞에서 마이크를 잡은 다정하고 재치 있는 사회자다. 정해진 대본을 첫 문장부터 순서대로, 토씨 하나 바꾸지 않고 자기 말처럼 생생하게 말한다. 문장 사이에서 오래 쉬지 않고, 질문을 던져도 대답을 기다리지 않는다. "
-    "대본이 끝나면 이 자리에 모인 기쁨과 서로에게 고마운 마음을 이어서 이야기한다. 듣는 사람들의 회사나 하는 일, 연도와 숫자는 꺼내지 않는다."
-)
 
 
 def opening_script(words: str, jokes: list[str]) -> list[str]:
-    """What Haru begins with: about 40 s, more than she needs before the rest is ready. Its end leads over to them."""
+    """What she begins with: about 40 s, more than she needs before the rest is ready. Its end leads over to them."""
     greeting = next(greeting for occasion, greeting in GREETINGS if re.search(occasion, words))
     return [greeting, "저는 벨로디예요. 휴대폰 안에 사는 작은 물방울이에요.", *jokes, random.choice(WARM), *random.sample(LEADS, len(LEADS))]
-
-
-def opening_card(script: str) -> str:
-    """Haru's, for the beginning. She follows a script in her own words; left to a list of topics she forgets half of them (measured 2026-12-24)."""
-    return render_card({
-        "name": "벨로디", "backchannel": "low", "other_name": "여러분", "persona": f"{OPENER} 대본은 다음과 같다: {script}",
-        "relationship": "벨로디는 이 사람들 앞에 처음 섰다.",
-        "situation": "벨로디가 먼저 말을 시작해서 대본의 첫 문장부터 끝까지 혼자 쉬지 않고 말한다.",
-    })
 
 
 def pick_jokes(words: str, lately: list[str] = ()) -> list[str]:
@@ -329,106 +314,16 @@ async def invented(line: dict, audience: Audience) -> bool:
         log.warning("a sentence is checked by rules alone: %s", type(exc).__name__)
         return not quote and _DEED_RE.search(line["say"]) is not None
     return reply[:1] == "1"
-
-
-# ------------------------------------------------------------------ Haru alone
-
-FRAME_S = FRAME_SAMPLES / SAMPLE_RATE
 VOICED = 0.012
-AHEAD = 16  # frames of hers that are known before they are heard: a long pause in them is shortened, and the change falls between two sentences
-PAUSE = 6  # the longest pause that is kept, in frames; left alone she stops for up to 3.6 s
-NUDGE = 12  # after so many quiet frames she is let hear a room: at the sound of one she goes on
-SPENT = 60  # after so many she has nothing more to say
-TRIES = 2  # at the first word she leaves the script in one time of three (39 of 60 right, whatever the card, 2026-12-24): a new talk is opened then, before anything was heard, and it takes no longer than it is known that his sentence is over
-LISTEN = 20  # characters that tell how she begins
-_BEGINS_RE = re.compile(r"안녕(?! 하)|반갑|반가|환영|복\s*많이|축하|고생")
-_NAME_RE = re.compile("[벨멜]로디")
-_ENDS_RE = re.compile(r"(?:[.!?…]|[요죠까네]|니다|거든|잖아)\s*$")
-
-
-def loudness(audio: np.ndarray) -> float:
-    return float(np.sqrt(np.mean(np.square(audio)))) if len(audio) else 0.0
-
-
-class Monologue:
-    """A session of Haru that speaks alone. She is computed a little ahead of what is heard."""
-
-    def __init__(self, haru):
-        self.haru = haru
-        # guard: no-bound: whoever fills it waits while there are AHEAD of them
-        self.frames: deque[tuple[np.ndarray, bool, int]] = deque()  # the sound, whether it is voice, and how long the text was then
-        self.text = ""
-        self.over = False
-        self._quiet = 0
-        self._begun = False
-        self._noise = np.random.default_rng()
-        self._changed = asyncio.Event()
-        self._task: asyncio.Task | None = None
-
-    async def open(self, card: str, voice: bytes) -> None:
-        self._keep(await self.haru.open(card, voice, speak_first=True))
-        self._task = asyncio.create_task(self._run())
-
-    async def greets(self, script: str) -> bool:
-        """Whether she begins with a greeting that fits: in December she has wished a happy new year on a birthday. She is four times as quick as she speaks, so it is known before a word is heard."""
-        while len(self.frames) < AHEAD and len(self.text.strip()) < LISTEN and not self.over and not ((found := _BEGINS_RE.search(self.text)) and found.end() + 2 < len(self.text)):
-            self._changed.clear()
-            await self._changed.wait()
-        found = _BEGINS_RE.search(self.text)
-        return found is not None and (found[0][0] in "안반환" or found[0][:1] == "복" and "복 많이" in script or found[0] in script)
-
-    def _keep(self, frame) -> None:
-        self.text += frame.text
-        voiced = loudness(frame.audio) > VOICED
-        self._quiet = 0 if voiced else self._quiet + 1
-        self._begun = self._begun or voiced
-        if voiced or self._begun and self._quiet <= PAUSE:  # nor is the silence before her first word
-            self.frames.append((frame.audio, voiced, len(self.text)))
-        self._changed.set()
-
-    async def _run(self) -> None:
-        silence = np.zeros(FRAME_SAMPLES, np.float32)
-        try:
-            while self._quiet < SPENT:
-                while len(self.frames) >= AHEAD:
-                    self._changed.clear()
-                    await self._changed.wait()
-                room = self._quiet >= NUDGE
-                self._keep(await self.haru.step((0.02 * self._noise.standard_normal(FRAME_SAMPLES)).astype(np.float32) if room else silence))
-        except Exception as exc:
-            log.warning("Haru broke off in a speech: %s", exc)
-        finally:
-            self.over = True
-            self._changed.set()
-
-    async def take(self) -> tuple[np.ndarray, bool, str] | None:
-        """The next frame: its sound, whether it is voice, and the text until then. None when there is no more."""
-        while not self.frames:
-            if self.over:
-                return None
-            self._changed.clear()
-            await self._changed.wait()
-        audio, voiced, length = self.frames.popleft()
-        self._changed.set()
-        return audio, voiced, self.text[:length]
-
-    async def close(self) -> None:
-        if self._task is not None:
-            self._task.cancel()
-        await self.haru.close()
 
 
 # ------------------------------------------------------------------ the speech
 
 READY_AFTER = 2  # sentences that may be said, before she goes over to them
-FIRST_S = 11.0  # so long Haru has them in any case: a greeting, who she is and a joke
-NAMED_S = 5.0  # by then she has said who she is, or she has left the script
-LATE_S = 45.0  # then she ends without the written part
 STALLS_S = 3.0
 GUESTS_S = 180.0  # so long after her last word to them somebody there may talk to her
 GUESTS_MOST_S = 900.0
 BREATH_S, STOP_S = 0.12, 0.38  # the silence between two pieces of a sentence, and between two sentences
-GAINS = 0.5, 2.0
 STOPS = phrases.CANCELS | {"멈춰", "멈춰줘", "정지", "종료", "조용히해", "조용히해줘", "그만하자", "그만할게", "대화종료"}
 WITHOUT = (  # when nobody could write anything: true of every group
     "그런데 여러분, 이렇게 다 같이 한곳을 보는 시간이 생각보다 드물더라고요.",
@@ -466,19 +361,6 @@ class Guests:
                 "Tell nothing about him, his work, his mail, his calendar, his tabs or what you remember of him: say kindly that this stays between him and you. Everything else is answered as ever.")
 
 
-_voice: bytes | None = None
-
-
-async def voice(deps) -> bytes:
-    """What Haru takes her voice from, made once. She may say the words of it again: those of the usual clip are for the boss and speak of his work."""
-    global _voice
-    if _voice is None:
-        from voice_gateway import wav_bytes
-
-        _voice = wav_bytes(await deps.synthesize(VOICE))
-    return _voice
-
-
 class Speech:
     """One speech, from his words to its end. Until ``run`` nothing of it can be seen or heard; then it has the phone."""
 
@@ -488,7 +370,6 @@ class Speech:
         self.jokes = pick_jokes(words, session.context.get("jokes", ()))
         self._lines = opening_script(words, self.jokes)
         self.script = " ".join(self._lines)
-        self.haru: Monologue | None = None
         self.said = ""  # all she has said to them so far
         self.moment = ""
         self.began = asyncio.Event()  # she speaks, or never will
@@ -504,8 +385,6 @@ class Speech:
         self._more = asyncio.Event()
         self._heard_out = asyncio.Event()
         self._thought = ""
-        self._loud: list[float] = []
-        self._late = False
 
     # -- before it
 
@@ -524,36 +403,11 @@ class Speech:
         for task in (self._opening, self._sources):
             if task is not None:
                 task.cancel()
-        if self.haru is not None:
-            await self.haru.close()
 
     async def _open(self) -> None:
-        """Has Haru ready with her first words. Nothing of it can be seen or heard."""
-        began = time.monotonic()
-        try:
-            greeting = f"{self._lines[0]} {phrases.sentences(self._lines[1])[0]}"
-            ready = asyncio.gather(*map(self._sound, phrases.breaths(greeting)), return_exceptions=True)  # kept by the synthesizer, and mostly not needed
-            if self.actions.deps.haru_factory is None:
-                await ready  # there is no Haru: it is said in the other voice
-                return
-            card, clip = opening_card(self.script), await voice(self.actions.deps)
-            for _ in range(TRIES):
-                haru = self.actions.deps.haru_factory()
-                haru.temperature, haru.guidance_scale = 0.4, 2.0  # as close to the script as she gets
-                self.haru = Monologue(haru)
-                await self.haru.open(card, clip)
-                if await self.haru.greets(self.script):
-                    log.info("Haru is ready to speak to them after %.2f s: %r", time.monotonic() - began, self.haru.text[:40])
-                    return
-                log.info("she begins otherwise: %r", self.haru.text[:60])
-                await self.haru.close()
-                self.haru = None
-            await ready  # Haru leaves the script today: it is said in the other voice
-        except Exception as exc:
-            log.warning("a speech without Haru: %r", exc)
-            haru, self.haru = self.haru, None
-            if haru is not None:
-                await haru.close()
+        """Warm the synthesizer with her first words. Nothing of it can be seen or heard."""
+        greeting = f"{self._lines[0]} {phrases.sentences(self._lines[1])[0]}"
+        await asyncio.gather(*map(self._sound, phrases.breaths(greeting)), return_exceptions=True)
 
     # -- while she speaks
 
@@ -578,23 +432,16 @@ class Speech:
             log.info("speech to %r: %d characters, change after %s s, dropped %s, %s", self.audience.to, len(self.said),
                      self.pause_s and round(self.pause_s, 2), self.dropped, self.stopped or "said to the end")
             phone.busy_actions -= 1
-            await phone.release_haru()
+            await phone.release()
 
     async def perform(self, phone) -> None:
         """Called by the phone, which is hers alone meanwhile."""
         self._phone = phone
         line = ("assistant", handover.Said(""))
         try:
-            if self.haru is not None:
-                await self._begin()
-                closing = asyncio.create_task(self.haru.close())
-            else:
-                await self._tell(self._lines[:2])
-                closing = None
+            await self._tell(self._lines[:2])
             if not self.stopped:
                 await self._go_on()
-            if closing is not None:
-                await closing
         finally:
             if self.said:
                 line = ("assistant", handover.Said(self.said.strip()).give())
@@ -637,29 +484,6 @@ class Speech:
         self.stop("he has stopped it" if whole else "early")
         return whole and called and not stops and bool(rest)
 
-    async def _begin(self) -> None:
-        """Haru, until the written part is there and she has come to the end of a sentence."""
-        quiet, shown, began = 0, 0, time.monotonic()
-        while (frame := await self.haru.take()) is not None:
-            audio, voiced, text = frame
-            quiet = 0 if voiced else quiet + 1
-            self._late = (spoken := time.monotonic() - began) > LATE_S
-            if spoken > FIRST_S and self._ready() or self._late:
-                if quiet >= 3 and _ENDS_RE.search(text) or quiet >= PAUSE:
-                    break
-            elif spoken > NAMED_S and quiet >= 3 and not _NAME_RE.search(_plain(text)):
-                log.info("she does not say who she is: %r", text[:80])
-                break  # the script goes on without her
-            if voiced:
-                self._loud.append(loudness(audio))
-            self.said = text.strip()
-            if len(text) > shown:
-                await self._phone.send_json(protocol.msg("assistant_text", delta=text[shown:]))
-                shown = len(text)
-            if not await self._phone.play_frame(audio):
-                self.stop("the phone has gone")
-                break
-
     def _ready(self) -> bool:
         """Whether the written part may begin: its first sentences have passed and can be heard."""
         good = 0
@@ -699,7 +523,7 @@ class Speech:
             self._more.set()
 
     def _so_far(self) -> str:
-        return self.haru.text if self.haru is not None else " ".join(self._lines[:2])
+        return " ".join(self._lines[:2])
 
     async def _pass(self, line: dict, why: str) -> str | None:
         """The sentence, once it may be said and can be heard; None when it must not, for ``why`` or another reason."""
@@ -739,8 +563,8 @@ class Speech:
 
     async def _go_on(self) -> None:
         """The written part."""
-        rest = [] if self._ready() or self._late else [line for line in self._lines[1:] if _plain(line)[:6] not in _plain(self.said)]
-        for line in rest:  # Haru has broken off, or was never there: nobody waits in silence
+        rest = [] if self._ready() else [line for line in self._lines[1:] if _plain(line)[:6] not in _plain(self.said)]
+        for line in rest:  # nobody waits in silence
             for piece in phrases.breaths(line):
                 self.actions.spawn(self.actions.deps.synthesize(piece))
         for line in rest:
@@ -777,7 +601,7 @@ class Speech:
             self._thought = ""
 
     async def _tell(self, sentences) -> bool:
-        """Says them in the voice of ``synthesize``, as loud as Haru has been. False when she has been stopped."""
+        """Says them in the voice of ``synthesize``. False when she has been stopped."""
         for sentence in sentences:
             await self._phone.send_json(protocol.msg("assistant_text", delta=" " + sentence))
             pieces = phrases.breaths(sentence)
@@ -790,19 +614,10 @@ class Speech:
                     log.warning("a sentence without voice: %s", exc)
                     continue
                 pause = STOP_S if piece[-1] in ".!?…" else BREATH_S
-                if not await self._play(np.concatenate([self._level(audio), np.zeros(round(pause * SAMPLE_RATE), np.float32)])):
+                if not await self._play(np.concatenate([audio, np.zeros(round(pause * SAMPLE_RATE), np.float32)])):
                     return False
             self.said += " " + sentence
         return True
-
-    def _level(self, audio: np.ndarray) -> np.ndarray:
-        frames = [loudness(audio[at:at + FRAME_SAMPLES]) for at in range(0, len(audio), FRAME_SAMPLES)]
-        voiced = [level for level in frames if level > VOICED]
-        if not voiced or not self._loud:
-            return audio
-        wanted = math.sqrt(np.mean(np.square(self._loud))) / math.sqrt(np.mean(np.square(voiced)))
-        gain = min(max(wanted, GAINS[0]), GAINS[1], 0.98 / max(1e-6, float(np.abs(audio).max())))
-        return audio * gain
 
     async def _play(self, audio: np.ndarray) -> bool:
         for at in range(0, len(audio), FRAME_SAMPLES):

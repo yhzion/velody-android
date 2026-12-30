@@ -116,11 +116,11 @@ class Teaching:
         phone = self.actions.phone(self.session)
         phone.busy_actions += 1
         try:
-            await phone.hold_haru()
+            await phone.hold()
             await self.play()
         finally:
             phone.busy_actions -= 1
-            await phone.release_haru()
+            await phone.release()
 
     def hears(self, message: dict) -> None:
         """What the stage sends about this lesson."""
@@ -204,7 +204,7 @@ class Teaching:
 
     async def _say(self, step: dict) -> bool:
         """Speaks one line; False when it was cut short. Where it cannot be synthesized the board moves all the same, and nobody else says it:
-        Haru would put it in words that nobody has checked."""
+        no unchecked paraphrase is put in its place."""
         text, phone = step["say"], self.actions.phone(self.session)
         if phone.closed:
             return False

@@ -1,5 +1,5 @@
 //! G3, a question with buttons that waits for the boss (`voice_gateway.py`): `ask`, `_to_stage`, `_question_expires`,
-//! `end_question`, `on_answer`. The question itself is `phone::Question`. Needs `haru` (G2), which calls into it.
+//! `end_question`, `on_answer`. The question itself is `phone::Question`. Needs `modes` (G2), which calls into it.
 
 use std::rc::Rc;
 
@@ -11,13 +11,13 @@ use velody_serve::{Cancel, Stop};
 
 use crate::phone::{Answer, Button, Line, Mode, PhoneRef, Question, Role, Words};
 use crate::promise::Promise;
-use crate::{haru, line, log, spawn};
+use crate::{line, log, modes, spawn};
 
 /// Puts a question with buttons to him and waits for his answer (#86), `None` when it is over without one: it expires, is
 /// stopped, the conversation goes idle, the phone drops or a newer question replaces it.
 ///
-/// The question is shown on the phone and on the stage; Haru stays open on this session and is muted meanwhile, so
-/// nothing is asked again by voice. The answer is that of the button he touched, as pressed, or what he said in reply.
+/// The question is shown on the phone and on the stage; the conversation is held meanwhile, so nothing is asked again by
+/// voice. The answer is that of the button he touched, as pressed, or what he said in reply.
 /// `by_word`: saying `consent.APPROVAL` is a touch of the first button, and the screens say so.
 ///
 /// # Errors
@@ -98,7 +98,7 @@ async fn put(phone: &PhoneRef, question: &Rc<Question>, older: Option<Rc<Questio
         end_question(phone, None, None).await?;
         return Ok(None);
     }
-    haru::hold_haru(phone).await?;
+    modes::hold(phone).await?;
     let never = Cancel::new();
     let answer = spawn::wait(question.answered.wait(&never)).await??;
     Ok(answer.clone())
@@ -145,7 +145,7 @@ pub async fn end_question(phone: &PhoneRef, answer: Option<Answer>, question: Op
     let device = phone.borrow().device.clone();
     to_stage(phone, json!({"type": "question", "device": device, "id": question.id, "done": true}));
     let closed = phone.borrow().closed;
-    if closed { Ok(()) } else { haru::release_haru(phone, true).await }
+    if closed { Ok(()) } else { modes::release(phone, true).await }
 }
 
 /// A button of the waiting question was touched. The answer is bound to that question: one that names a question already

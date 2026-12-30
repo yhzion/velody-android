@@ -49,7 +49,7 @@ Phone -> gateway
   ping     {"type":"ping","t":int}
 
 Gateway -> phone
-  binary   PCM16 little-endian, mono, 24 kHz assistant audio (Haru frames).
+  binary   PCM16 little-endian, mono, 24 kHz assistant audio.
   welcome  {"type":"welcome","session":str,"server_version":str,"features":[str]}
   mode     {"type":"mode","mode":Mode,"reason":str}       authoritative mode
   state    {"type":"state","state":State}
@@ -69,7 +69,7 @@ Gateway -> phone
   sign_in  {"type":"sign_in","id":str,"url":str}           the page to open in the browser of the phone, never inside the app
   music    {"type":"music","action":"offer"|"play"|"queue"|"stop","track":Track|null,"tracks":[Track]}
   question {"type":"question","id":str,"text":str,"buttons":[{"label":str,"answer":str}]}
-                                                           a question waits for the boss (#86); Haru stays open, muted
+                                                           a question waits for the boss (#86); the session is held meanwhile
   question {"type":"question","id":str,"done":true}       the question ended (answered, expired, stopped, replaced): clear it quietly
   error    {"type":"error","code":str,"message":str}
   pong     {"type":"pong","t":int}
@@ -99,11 +99,11 @@ import json
 
 SAMPLE_RATE = 24_000
 GATEWAY_PORT = 8121
-SERVER_VERSION = "1.2.67"
+SERVER_VERSION = "1.2.68"
 TAP_IDLE_SECONDS = 2.5
 MODES = ("idle", "tap", "continuous")
 STATES = ("idle", "listening", "thinking", "speaking")
-FEATURES = ("haru", "wake", "stop_phrase", "stage", "music", "memory", "models", "question", "connectors")
+FEATURES = ("wake", "stop_phrase", "stage", "music", "memory", "models", "question", "connectors")
 CONNECTING = ("connectors", "set_connector", "connect", "disconnect", "signed_in")  # what he does with them
 
 

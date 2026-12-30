@@ -83,7 +83,6 @@ flowchart LR
   page <-- WebSocket 8122 --> stage[Stage server\nstage/director.py]
   native <-- Screen events --> page
   gw <-- Requests and facts --> stage
-  gw -. Only when selected .-> haru[Haru\nFull-duplex voice model]
   gw --> stt[Transcription 8130]
   gw --> tts[Spoken reports 18765]
   stage --> llm[Language model\nOpenCodeX 10100]
@@ -139,7 +138,6 @@ Velody uses this account to download songs only when YouTube rejects a request. 
 
 Optional gateway settings (service environment variables):
 
-- `VELODY_HARU_WS`: Server address for Haru, the full-duplex voice model. If unset, the mind model writes the reply and TTS reads it aloud.
 - `VELODY_RAON_URL`: The `/v1/chat/completions` URL of the local Raon server. If set, Raon writes quick replies. The mind model handles replies that require more thought and takes over if Raon fails. Off by default (#198).
 
 `velody-queue.service` runs the job queue on `127.0.0.1:8123`. To take it away, run `systemctl --user disable --now velody-queue`. After a plain `stop`, the next rollout turns it back on. The jobs you gave it stay on disk.
@@ -223,10 +221,10 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 | Location | What it does |
 |---|---|
 | `app/` | Android app: audio, music playback, the stage view, and Settings |
-| `backend/voice_gateway.py`, `haru_realtime.py` | Phone connection, utterance segmentation, wake and stop phrases, and conversations with Haru |
+| `backend/voice_gateway.py`, `backend/native/velody-gateway/` | Phone connection, utterance segmentation, wake and stop phrases, and voice conversations |
 | `backend/handover.py` | Handles requests while the speaker may still have more to say: when to retract or merge requests and when to act |
 | `backend/answer.py` | One response cycle: the model chooses a structure, requests information, and writes the full answer. Each sentence is spoken as soon as it's ready |
-| `backend/speech.py`, `skills/korean_wit.md` | Speaking to people in the room: Haru's opening, a follow-up based on retrieved material, and a check on whether to speak. Korean humor and contemporary expressions |
+| `backend/speech.py`, `skills/korean_wit.md` | Speaking to people in the room: an opening, a follow-up based on retrieved material, and a check on whether to speak. Korean humor and contemporary expressions |
 | `backend/actions.py` | Information the model can request, actions it can take, and questions awaiting answers |
 | `backend/booked.py` | Task schedules: how to store one-time runs and recurrences by interval, weekday, or date, calculate the next run, and describe schedules in words |
 | `backend/consent.py`, `phrases.py` | Shared rules for deciding whether instructions and approvals came directly from the Boss, plus wake phrases and speech cleanup |
@@ -350,7 +348,6 @@ systemctl --user status actions-runner-velody.service
 - Leaving the microphone on drains the battery continuously. Muting turns the microphone off. The phone's microphone indicator may stay on while Velody replies, but no audio leaves the phone during that time.
 - If you leave the app while muted, Android may suspend it. When you return, you'll hear reports on tasks that finished while you were away. Reports more than 30 minutes old may not play.
 - Velody doesn't distinguish between speakers. While the microphone is on, it may treat speech from people nearby as a request.
-- Haru supports up to two simultaneous sessions. Any additional sessions receive spoken reports only, with no conversation.
 - When the phone isn't using playback as a reference for echo cancellation, Velody treats any utterance that ends within 1 second after it finishes speaking as an echo of its own voice and discards it. It misses interruptions during that window. If Velody starts replying almost immediately after the Boss's last utterance (within 0.2 seconds), the final audio frame of that utterance may not be recognized as coming after playback stopped, so the utterance may be discarded. This rule doesn't apply when the playback reference is in use.
 - The phone stays in voice call mode while a conversation is open. On speakerphone, you can't start a voice keyboard such as Typeless that refuses to record in that mode.
 - To finish updating the app, you must tap the confirmation button on Android's installation screen yourself.

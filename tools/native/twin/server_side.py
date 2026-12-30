@@ -31,8 +31,8 @@ TREE = HERE.parents[2]
 sys.path[:0] = [str((HERE.parent / "world").resolve()), str(TREE / "backend")]
 
 import websockets  # noqa: E402
+from audio import FRAME_SAMPLES  # noqa: E402
 from compare import recorded_files  # noqa: E402
-from haru_realtime import FRAME_SAMPLES  # noqa: E402
 from peers import Peer, Tap, fill, matches  # noqa: E402
 from queue_peer import QueuePeer  # noqa: E402
 from services import Twin, asked, tone  # noqa: E402

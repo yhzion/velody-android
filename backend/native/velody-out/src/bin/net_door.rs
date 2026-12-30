@@ -319,19 +319,6 @@ async fn ws_call(a: Args<'_>) -> DoorResult<Value> {
             ws.close().await?;
             Ok(json!({"messages":messages}))
         }
-        "haru" => {
-            let mut session = net::haru_open(HaruReq {
-                socket: req,
-                open_wait_s: a.time("open_wait_s", 120.0)?,
-                instructions: a.string("instructions", "hi")?,
-                reference_wav: a.bytes("ref_wav_b64")?.ok_or(DoorError::Args)?,
-                speak_first: false,
-            })
-            .await?;
-            let frame = session.step(&[0.0; 3200]).await?;
-            session.close().await?;
-            Ok(json!({"samples":frame.audio.len(),"text":frame.text,"index":frame.index}))
-        }
         "stage_link" => {
             let Ok(mut socket) = net::ws_connect(req).await else {
                 return Ok(json!({"connected":false,"facts":null}));
@@ -416,9 +403,6 @@ fn answer(result: DoorResult<Value>) -> Value {
                     if let Some(after) = retry_after {
                         out.insert("retry_after".into(), json!(after));
                     }
-                }
-                OutError::HaruError { code, .. } => {
-                    out.insert("code".into(), json!(code));
                 }
                 OutError::Refused(_)
                 | OutError::Declined(_)

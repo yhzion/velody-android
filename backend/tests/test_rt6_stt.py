@@ -13,12 +13,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import voice_gateway
 import voice_service
-from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, Frame
-from voice_gateway import EARLY_EVERY_FRAMES, EARLY_FIRST_FRAMES, WITHHELD_FRAMES, Deps, PhoneSession
+from audio import FRAME_SAMPLES, SAMPLE_RATE
+from voice_gateway import EARLY_EVERY_FRAMES, EARLY_FIRST_FRAMES, Deps, PhoneSession
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_voice_gateway
-from test_voice_gateway import FakeHaru, frames, tone
+from test_voice_gateway import frames, tone
 from waits import settled
 
 FPS = SAMPLE_RATE / FRAME_SAMPLES
@@ -34,8 +34,7 @@ def bare_session(texts: list[str], delay: float = 0.0) -> tuple[PhoneSession, li
             await asyncio.sleep(delay)
         return texts.pop(0) if texts else ""
 
-    deps = Deps(haru_factory=FakeHaru, reference_wav=lambda: b"", transcribe=transcribe,
-                match_wake=lambda t: "벨로디" in t, match_stop=lambda t: "그만" in t, is_check=lambda text: False)
+    deps = Deps(transcribe=transcribe, match_wake=lambda t: "벨로디" in t, match_stop=lambda t: "그만" in t, is_check=lambda text: False)
     session = PhoneSession(None, deps)
     session.mode = "tap"
     session.vad.active = True
@@ -111,7 +110,7 @@ class EarlyCheckBudgetTest(unittest.TestCase):
     def test_a_request_that_must_be_checked_still_stops_the_conversation_early(self) -> None:
         holds: list[tuple[int, bool]] = []
         transcribed: list[float] = []
-        original = voice_gateway.PhoneSession.hold_haru
+        original = voice_gateway.PhoneSession.hold
 
         async def hold(session):
             holds.append((len(transcribed), session.vad.active))
@@ -132,10 +131,10 @@ class EarlyCheckBudgetTest(unittest.TestCase):
             await asyncio.sleep(1.0)
 
         holder: dict = {}
-        with mock.patch.object(voice_gateway.PhoneSession, "hold_haru", hold):
+        with mock.patch.object(voice_gateway.PhoneSession, "hold", hold):
             case = test_voice_gateway.LoopbackTest()
             case.run_session([], script, holder=holder, is_check=lambda text: "날씨" in text)
-        self.assertEqual(holds, [(1, True)], "the conversation is muted while the boss is still speaking, before the final transcript")
+        self.assertEqual(holds, [(1, True)], "the conversation is held while the boss is still speaking, before the final transcript")
         self.assertLess(transcribed[0], 3.0, "the first recognition is a look-ahead, not the finished utterance")
 
 
@@ -220,21 +219,6 @@ class VoiceServiceTest(unittest.TestCase):
                 mock.patch.object(voice_service, "_run", lambda data, language, words="": ("네", "ko", 0.95)):
             res = voice_service.transcribe_audio(np.zeros(16000, np.float32))
         self.assertEqual([res[k] for k in ("wait_ms", "infer_ms", "latency_ms", "passes")], [0, 0, 0, 1])
-
-
-class WithheldReplyTest(unittest.TestCase):
-    def test_a_slow_recognition_holds_harus_reply_without_discarding_it(self) -> None:
-        session, _ = bare_session([])
-        session._transcribing = True  # the recognition of the boss's last words is slow
-        said = [Frame(tone(FRAME_SAMPLES / SAMPLE_RATE, 0.1), "네", i) for i in range(WITHHELD_FRAMES)]
-        out = [session.heard_from_haru(f, i * 0.1) for i, f in enumerate(said)]
-        self.assertEqual(out, [[]] * WITHHELD_FRAMES, "nothing of the reply is played before it is known whether the boss spoke")
-        self.assertEqual(len(session._withheld), WITHHELD_FRAMES)
-        session._transcribing = False  # the boss's words were heard: Haru's turn starts and the reply goes out whole
-        session.invited_at = 8.0
-        last = Frame(said[-1].audio, "네", 9.0)
-        out = session.heard_from_haru(last, 9.0)
-        self.assertEqual(out, [*said, last], "every held frame is played, in order, then the new one")
 
 
 if __name__ == "__main__":

@@ -380,7 +380,6 @@ fn unreached(why: OutError) -> SmtpError {
         | OutError::ModelRefused { .. }
         | OutError::Declined(_)
         | OutError::CutShort(_)
-        | OutError::HaruError { .. }
         | OutError::Forbidden(_)
         | OutError::TooLarge(_)
         | OutError::Tls(_)

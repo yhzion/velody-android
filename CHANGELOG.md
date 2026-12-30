@@ -4,6 +4,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.68] - 2026-12-31
+
+### Removed
+
+- Velody no longer uses the separate Haru conversation server. Conversation continues through the usual gateway, and the phone no longer reports a Haru connection in its health check.
+
 ## [1.2.67] - 2026-12-30
 
 ### Changed

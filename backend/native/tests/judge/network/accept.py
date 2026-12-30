@@ -956,30 +956,6 @@ class FakeWSCluster:
                 if path.startswith("/big"):
                     await ws.send(b"\x5a" * (1_500_000))
                     return
-                if path.startswith("/haru/"):
-                    raw = await ws.recv()
-                    msgs.append({"kind": "text", "data": raw if isinstance(raw, str) else b64(raw)})
-                    if path == "/haru/drop":
-                        await ws.close(code=1013, reason="try again later")
-                        return
-                    if path == "/haru/hang":
-                        await asyncio.sleep(10.0)
-                        return
-                    if path == "/haru/error":
-                        await ws.send(json.dumps({"type": "error", "error": {"code": "busy", "message": "full"}}))
-                        return
-                    await ws.send(json.dumps({"type": "session.created"}))
-                    async for frame in ws:
-                        msgs.append({"kind": "text" if isinstance(frame, str) else "bin", "data": frame if isinstance(frame, str) else b64(frame)})
-                        if isinstance(frame, str):
-                            ev = json.loads(frame)
-                            if ev.get("type") == "input_audio_buffer.append":
-                                await ws.send(json.dumps({"type": "response.output_audio_transcript.delta", "delta": "안녕"}))
-                                pcm = b"\x00\x01" * 3200
-                                await ws.send(json.dumps({"type": "response.output_audio.delta", "delta": b64(pcm)}))
-                            elif ev.get("type") == "session.close":
-                                break
-                    return
                 if path.startswith("/stage/"):
                     async for frame in ws:
                         msgs.append({"kind": "text", "data": str(frame)})
@@ -1198,7 +1174,6 @@ def _load_backend_modules() -> dict:
         "agent_reach",
         "roles",
         "answer",
-        "haru_realtime",
         "stage_link",
         "finder",
         "lookup",
@@ -1227,7 +1202,6 @@ def _classify_exc(exc: BaseException, mods: dict, *, redact_url: bool = False, s
     ar = mods["agent_reach"]
     md = mods["models"]
     rl = mods["roles"]
-    hr = mods["haru_realtime"]
 
     def clean(s: str) -> str:
         if redact_url and url:
@@ -1248,8 +1222,6 @@ def _classify_exc(exc: BaseException, mods: dict, *, redact_url: bool = False, s
         return {"raises": "Declined", "text": str(exc)}
     if isinstance(exc, rl.CutShort):
         return {"raises": "CutShort", "text": str(exc)}
-    if isinstance(exc, hr.HaruError):
-        return {"raises": "HaruError", "code": exc.code, "text": clean(str(exc))}
     if isinstance(exc, urllib.error.HTTPError):
         with contextlib.suppress(Exception):
             exc.close()
@@ -1685,24 +1657,6 @@ def _py_ws(mods: dict, args: dict) -> dict:
                 return {"got": {"messages": got}}
 
             return asyncio.run(run_raw())
-        if mode == "haru":
-            hr = mods["haru_realtime"]
-            saved_open = hr.HARU_OPEN_TIMEOUT_S
-            if args.get("open_wait_s") is not None:
-                hr.HARU_OPEN_TIMEOUT_S = float(args["open_wait_s"])
-
-            async def run_haru():
-                sess = hr.HaruSession(url=url)
-                try:
-                    frame = await sess.open(str(args.get("instructions") or "hi"), unb64(args.get("ref_wav_b64")))
-                    return {"got": {"samples": int(len(frame.audio)), "text": frame.text, "index": int(frame.index)}}
-                finally:
-                    await sess.close()
-
-            try:
-                return asyncio.run(run_haru())
-            finally:
-                hr.HARU_OPEN_TIMEOUT_S = saved_open
         if mode == "stage_link":
             sl = mods["stage_link"]
 
@@ -2087,7 +2041,7 @@ def assert_same_reply(o: dict, s: dict, where: str, *, check_text: bool = False)
     ok("_timeout" not in s and "_eof" not in s and "_bad_json" not in s, f"{where}: subject door broke: {s}")
     if "raises" in o:
         ok(s.get("raises") == o["raises"], f"{where}: expected raises={o['raises']!r}, got {s}")
-        for k in ("status", "retry_after", "code"):
+        for k in ("status", "retry_after"):
             if k in o:
                 ok(s.get(k) == o[k], f"{where}: error field {k} mismatch: want {o[k]!r}, got {s.get(k)!r}")
         if check_text or o["raises"] in ("Refused", "Declined", "CutShort"):
@@ -3344,24 +3298,11 @@ def H13():
     return "streaming pieces to disk, exact max_bytes, truncation, pass_status, and agent_reach file-vs-text verified"
 
 
-def _make_24k_wav_b64() -> str:
-    import io, wave
-
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(24000)
-        w.writeframes(b"\x00\x00" * 2400)
-    return b64(buf.getvalue())
-
-
 @row
 def H14():
-    """WebSocket client (`out.ws`): ws/wss, text & binary frames, max_size, bad TLS, Haru handshake/errors & StageLink."""
+    """WebSocket client (`out.ws`): ws/wss, text & binary frames, max_size, bad TLS & StageLink."""
 
     def build(_run, _work):
-        wav_b64 = _make_24k_wav_b64()
         reqs = [
             {
                 "call": "out.ws",
@@ -3382,29 +3323,16 @@ def H14():
             {"call": "out.ws", "args": {"mode": "raw", "url": f"ws://127.0.0.1:{WS_PORT}/big", "open_timeout_s": 4.0, "max_size": None, "send": [], "recv_count": 1}},
             {"call": "out.ws", "args": {"mode": "raw", "url": f"ws://127.0.0.1:{WS_PORT}/big", "open_timeout_s": 4.0, "max_size": 1048576, "send": [], "recv_count": 1}},
             {"call": "out.ws", "args": {"mode": "raw", "url": f"ws://127.0.0.1:{WS_SILENT_PORT}/silent", "open_timeout_s": 0.45, "max_size": None, "send": [], "recv_count": 0}, "wait_s": 5.0},
-            {"call": "out.ws", "args": {"mode": "haru", "url": f"ws://127.0.0.1:{WS_PORT}/haru/ok", "open_timeout_s": 4.0, "open_wait_s": 2.0, "instructions": "card", "ref_wav_b64": wav_b64}},
-            {"call": "out.ws", "args": {"mode": "haru", "url": f"ws://127.0.0.1:{WS_PORT}/haru/drop", "open_timeout_s": 4.0, "open_wait_s": 2.0, "instructions": "card", "ref_wav_b64": wav_b64}},
-            {
-                "call": "out.ws",
-                "args": {"mode": "haru", "url": f"ws://127.0.0.1:{WS_PORT}/haru/hang", "open_timeout_s": 4.0, "open_wait_s": 0.45, "instructions": "card", "ref_wav_b64": wav_b64},
-                "wait_s": 5.0,
-            },
-            {"call": "out.ws", "args": {"mode": "haru", "url": f"ws://127.0.0.1:{WS_PORT}/haru/error", "open_timeout_s": 4.0, "open_wait_s": 2.0, "instructions": "card", "ref_wav_b64": wav_b64}},
-            {"call": "out.ws", "args": {"mode": "haru", "url": "ws://127.0.0.1:18299/haru/down", "open_timeout_s": 2.0, "open_wait_s": 1.0, "instructions": "card", "ref_wav_b64": wav_b64}},
             {"call": "out.ws", "args": {"mode": "stage_link", "url": f"ws://127.0.0.1:{WS_PORT}/stage/ok", "open_timeout_s": 3.0}},
         ]
         return {"routes": {}, "ws": True}, reqs
 
     o, s = run_pair("H14", "websocket", build)
-    names = ("raw_ws", "raw_wss", "bad_wss", "big_unbounded", "big_capped", "open_timeout", "haru_ok", "haru_drop", "haru_hang", "haru_error", "haru_down", "stage_link")
+    names = ("raw_ws", "raw_wss", "bad_wss", "big_unbounded", "big_capped", "open_timeout", "stage_link")
     for i, lb in enumerate(names):
         assert_same_reply(o["responses"][i]["reply"], s["responses"][i]["reply"], f"H14 {lb}")
     assert_timing(o["responses"][5]["elapsed_s"], s["responses"][5]["elapsed_s"], "H14 open_timeout", width=0.6, lo=0.35, hi=1.5)
-    assert_timing(o["responses"][8]["elapsed_s"], s["responses"][8]["elapsed_s"], "H14 haru_hang", width=0.6, lo=0.35, hi=1.5)
-    ws_reqs = [r for r in s["requests"] if r["server"] == "ws"]
-    haru_ok = [r for r in ws_reqs if r["path"] == "/haru/ok"]
-    ok(len(haru_ok) == 1 and any("session.update" in m.get("data", "") for m in haru_ok[0]["messages"]), f"H14 haru_ok missing session.update on wire: {haru_ok}")
-    return "ws/wss, binary frames, max_size, open_timeout, HaruSession errors & StageLink verified"
+    return "ws/wss, binary frames, max_size, open_timeout & StageLink verified"
 
 
 @row

@@ -1,4 +1,4 @@
-"""She speaks to people who are there, on a real phone link with the real gateway; Haru, the writer and the search are played."""
+"""She speaks to people who are there, on a real phone link with the real gateway; the writer and the search are played."""
 
 import asyncio
 import json
@@ -13,7 +13,7 @@ from test_gateway_faults import FaultCase, tone
 
 import actions
 import speech
-from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, Frame
+from audio import FRAME_SAMPLES
 from waits import settled
 
 ASKED = "오늘 데이터메이커 직원들이 신년을 맞아 모였는데 자기소개랑 힘이 되는 말 좀 해 줘"
@@ -24,38 +24,9 @@ LINES = [{"thought": "사이를 잇는 사람들"}, {"say": "아니 근데 여�
          {"say": "저는 한 방울이라 사이가 없어요."}, {"say": "올해도 서로 이어 주세요."}]
 
 
-class TalkingHaru:
-    """Says a sentence of her script every six frames."""
-
-    opened, open_now = [], 0
-    begins = ["여러분, 새해 복 많이 받으세요. 저는 벨로디예요."]
-
-    def __init__(self):
-        self.temperature, self.guidance_scale, self.index, self.closed = 0.7, 1.5, 0, False
-
-    async def open(self, card, ref, speak_first=False):
-        TalkingHaru.open_now += 1
-        self.first = self.begins[min(len(self.opened), len(self.begins) - 1)] if speak_first else ""
-        TalkingHaru.opened.append(card)
-        self.talks = speak_first
-        return Frame(np.zeros(FRAME_SAMPLES, np.float32), "", 0)
-
-    async def step(self, frame):
-        self.index += 1
-        at = self.index % 9
-        text = "" if not self.talks or at != 1 else f"{self.first if self.index == 1 else f' 문장 {chr(0xAC00 + self.index)}이에요.'}"
-        return Frame(tone(FRAME_SAMPLES / SAMPLE_RATE, 0.3) if self.talks and 1 <= at < 6 else np.zeros(FRAME_SAMPLES, np.float32), text, self.index)
-
-    async def close(self):
-        TalkingHaru.open_now -= not self.closed
-        self.closed = True
-
-
 class SpeechTest(FaultCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        TalkingHaru.opened, TalkingHaru.open_now, TalkingHaru.begins = [], 0, ["여러분, 새해 복 많이 받으세요. 저는 벨로디예요."]
-        self.deps.haru_factory = TalkingHaru
         self.deps.memory = SimpleNamespace(card_context=lambda *a, **k: SECRET, agent_context=lambda *a: SECRET, recent_transcript=lambda n: SECRET, record=lambda *a: self.kept.append(a),
                                            apply_corrections=lambda text: text, hush=lambda s: None)
         self.kept, self.prompts, self.lines, self.sources, self.searched = [], [], LINES, SOURCES, []
@@ -81,7 +52,7 @@ class SpeechTest(FaultCase):
         async def invented(line, audience):
             return False
 
-        for name, value in (("_sources", search), ("invented", invented), ("FIRST_S", 0.5), ("LATE_S", 6.0), ("_voice", b"")):
+        for name, value in (("_sources", search), ("invented", invented)):
             patch = mock.patch.object(speech, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -103,28 +74,27 @@ class SpeechTest(FaultCase):
 
     async def over(self):
         await self.until(lambda: self.session().speech is not None, 3)
-        await self.until(lambda: self.session().speech is None, 12)
+        await self.until(lambda: self.session().speech is None, 30)  # the whole script is said when nothing is written in time
 
-    async def test_haru_begins_and_the_written_part_goes_on_at_the_end_of_her_sentence(self):
+    async def test_the_opening_script_goes_on_into_the_written_part(self):
         await self.asks()
         await self.over()
         said = self.words()
         self.assertTrue(said.startswith("여러분, 새해 복"))
         self.assertTrue(said.endswith("올해도 서로 이어 주세요."), said)
-        haru, _, rest = said.partition("아니 근데")
-        self.assertTrue(rest and haru.rstrip().endswith("요."), haru)
+        script, _, rest = said.partition("아니 근데")
+        self.assertTrue(rest and script.rstrip().endswith("요."), script)
         self.assertEqual(self.actions.stage.of("speech"), [("fold", "데이터메이커 직원들", "신년 모임")])
         self.assertEqual([text for _, text in self.actions.stage.of("thought")], ["사이를 잇는 사람들"])
-        self.assertEqual(TalkingHaru.open_now, 0, "the talk she spoke in is closed")
+        self.assertIsNone(self.session().speech, "the talk she spoke in is over")
 
     async def test_nothing_of_his_is_in_any_prompt_of_it(self):
         session = self.session()
         session.location = {"lat": 36.3, "lon": 127.4}
         session.transcript.append(("user", "김 부장 연봉 얘기는 비밀이야"))
-        TalkingHaru.opened.clear()
         await self.asks(occasion="신년 모임", wish=f"{SECRET} 이야기")
         await self.over()
-        for prompt in (*self.prompts, *TalkingHaru.opened):
+        for prompt in self.prompts:
             for private in ("비밀", "병원", "연봉", "부장", "36.3", "127.4", "렉스", "보스에 대해"):
                 self.assertNotIn(private, prompt)
         self.assertEqual(len(self.prompts), 1)
@@ -149,7 +119,7 @@ class SpeechTest(FaultCase):
         self.assertIn("(none)", self.prompts[0])
         self.assertNotIn("시냅스", self.words(), "it stands nowhere")
         self.assertIn("한 방울이라", self.words())
-        self.assertGreater(self.words().count("문장"), 1, "Haru talked on meanwhile")
+        self.assertTrue(self.words().endswith(LINES[-1]["say"]), self.words())
 
     async def test_without_a_writer_she_ends_by_herself(self):
         self.lines = []
@@ -159,70 +129,13 @@ class SpeechTest(FaultCase):
 
     async def test_when_the_rest_is_too_late_she_ends_instead_of_falling_silent(self):
         self.write_s = 4.0
-        with mock.patch.object(speech, "LATE_S", 1.0):
+        with mock.patch.object(speech, "opening_script", return_value=speech.opening_script(ASKED, [])[:3]):  # said long before the rest is there
             begun = time.monotonic()
             await self.asks()
             await self.over()
         self.assertTrue(self.words().endswith(speech.WITHOUT[-1]), self.words())
         self.assertLess(time.monotonic() - begun, 8.0)
         self.assertNotIn("한 방울이라", self.words())
-
-    async def test_when_haru_breaks_off_she_goes_on_until_the_rest_is_there(self):
-        self.write_s = 3.0
-        real = TalkingHaru.step
-
-        async def step(haru, frame):
-            if haru.index > 12:
-                raise OSError("gone")
-            return await real(haru, frame)
-        with mock.patch.object(TalkingHaru, "step", step):
-            await self.asks()
-            await self.over()
-        self.assertTrue(any(joke in self.words() for joke in speech.JOKES), "with the rest of what she had to say: " + self.words())
-        self.assertTrue(self.words().endswith("올해도 서로 이어 주세요."), self.words())
-
-    async def test_when_haru_is_away_she_begins_all_the_same(self):
-        with mock.patch.object(TalkingHaru, "open", side_effect=OSError("down")):
-            await self.asks()
-            await self.over()
-        self.assertTrue(self.words().startswith("여러분, 새해 복 많이 받으세요! 저는 벨로디예요."))
-        self.assertTrue(self.words().endswith("올해도 서로 이어 주세요."))
-
-    async def test_another_beginning_is_thrown_away_before_it_is_heard(self):
-        await self.until(lambda: TalkingHaru.opened)
-        TalkingHaru.opened.clear()
-        TalkingHaru.begins = ["자 이제 눈을 감아 주세요 여러분.", "여러분, 새해 복 많이 받으세요. 저는 벨로디예요."]
-        await self.asks()
-        await self.over()
-        self.assertNotIn("눈을 감아", self.words())
-        self.assertTrue(self.words().startswith("여러분, 새해 복"))
-
-    async def test_people_are_greeted_when_she_does_not_do_it_herself(self):
-        await self.until(lambda: TalkingHaru.opened)
-        TalkingHaru.begins = ["여러분 오늘 아침에 무슨 생각 하셨어요."]
-        await self.asks()
-        await self.over()
-        self.assertTrue(self.words().startswith("여러분, 새해 복 많이 받으세요! 저는 벨로디예요."), self.words())
-        self.assertNotIn("무슨 생각 하셨어요", self.words())
-        self.assertTrue(self.words().endswith("이어 주세요."), self.words())
-
-    async def test_she_says_who_she_is_though_haru_forgets_it(self):
-        await self.until(lambda: TalkingHaru.opened)
-        TalkingHaru.begins = ["여러분, 새해 복 많이 받으세요."]
-        self.write_s = 8.0
-        await self.asks()
-        await self.over()
-        self.assertEqual(self.words().count("저는 벨로디"), 1, self.words())  # one of her jokes has her name in it as well
-        self.assertEqual(self.words().count("복 많이"), 1, self.words())
-
-    async def test_a_greeting_for_another_day_is_no_beginning(self):
-        await self.until(lambda: TalkingHaru.opened)
-        TalkingHaru.opened.clear()
-        TalkingHaru.begins = ["여러분, 새해 복 많이 받으세요.", "생일 정말 축하드려요. 저는 벨로디예요."]
-        await self.asks("여기 내 친구 지훈이 생일인데 축하 한마디 해 줘", names=[], to="친구 지훈이", occasion="생일", wish="축하")
-        await self.over()
-        self.assertTrue(self.words().startswith("생일 정말"), self.words())
-        self.assertEqual(self.searched, [], "a private person is not looked up")
 
     async def test_laughter_and_talk_are_no_request_and_a_stop_ends_it_at_once(self):
         await self.asks()
@@ -242,12 +155,10 @@ class SpeechTest(FaultCase):
         self.assertEqual(len(self.actions.roles.minds), minds, "nobody read any of it as a request")
 
     async def test_she_does_not_answer_him_first(self):
-        """In an open talk Haru has heard him, too, and would begin with "알겠어요"."""
+        """In an open talk she answers the guests first, not the boss."""
         self.heard = [ASKED]
         self.actions.roles.write = lambda messages: [{"template": "speech", "speech": WHO}]
         self.actions.roles.piece_s = 0.05
-        session = self.session()
-        session.haru.talks, session.haru.first = True, "알겠어요 보스."
         await self.link.sound(np.concatenate([tone(1.0, 0.3), np.zeros(12 * FRAME_SAMPLES, np.float32)]))
         await self.until(lambda: self.words(), 4)
         self.assertTrue(self.words().startswith("여러분"), self.words())
@@ -320,7 +231,7 @@ class SpeechTest(FaultCase):
         await asyncio.wait({asking}, timeout=2)
         await settled(0.3)
         self.assertEqual((self.link.said(), self.actions.stage.of("speech")), ([], []))
-        self.assertEqual(TalkingHaru.open_now, 0)
+        self.assertIsNone(self.session().speech)
 
 
 class WordsTest(unittest.TestCase):
@@ -349,7 +260,7 @@ class WordsTest(unittest.TestCase):
         for words, greeting in ((ASKED, "새해 복 많이"), ("지훈이 생일인데 축하해 줘", "생일 정말"), ("지금 결혼식장인데 인사 좀 해 줘", "두 분 결혼"), ("회의 전에 인사 좀 해 줘", "안녕하세요")):
             self.assertIn(greeting, speech.opening_script(words, [])[0])
 
-    def test_haru_is_got_ready_only_where_she_may_be_wanted(self):
+    def test_speech_is_got_ready_only_where_she_may_be_wanted(self):
         self.assertTrue(speech.likely(ASKED))
         for other in ("데이터메이커 신년회 인사말 초안 써 줘", "직원들한테 새해 인사 보내 줘", "2027년 데이터메이커에 필요한 인사이트를 알려줘", "안녕 벨로디"):
             self.assertFalse(speech.likely(other), other)

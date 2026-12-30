@@ -107,12 +107,12 @@ impl Around for World {
         other()
     }
 
-    fn hold_haru<'a>(&'a self, _phone: &'a PhoneRef) -> Call<'a, Result<(), Stop>> {
+    fn hold<'a>(&'a self, _phone: &'a PhoneRef) -> Call<'a, Result<(), Stop>> {
         other()
     }
 
-    fn release_haru<'a>(&'a self, phone: &'a PhoneRef) -> Call<'a, Result<(), Stop>> {
-        self.0.rig.note(json!(["release_haru", phone.borrow().busy_actions]));
+    fn release<'a>(&'a self, phone: &'a PhoneRef) -> Call<'a, Result<(), Stop>> {
+        self.0.rig.note(json!(["release", phone.borrow().busy_actions]));
         Box::pin(async { Ok(()) })
     }
 

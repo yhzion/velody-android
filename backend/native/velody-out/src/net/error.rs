@@ -13,8 +13,6 @@ pub enum OutError {
     Declined(String),
     #[error("{0}")]
     CutShort(String),
-    #[error("{text}")]
-    HaruError { code: String, text: String },
     #[error("{0}")]
     Forbidden(String),
     #[error("{0}")]
@@ -46,7 +44,6 @@ impl OutError {
             Self::Refused(_) | Self::ModelRefused { .. } => "Refused",
             Self::Declined(_) => "Declined",
             Self::CutShort(_) => "CutShort",
-            Self::HaruError { .. } => "HaruError",
             Self::Forbidden(_) => "Forbidden",
             Self::Timeout(_) => "Timeout",
             Self::TooLarge(_) => "TooLarge",

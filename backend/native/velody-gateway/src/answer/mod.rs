@@ -236,7 +236,7 @@ pub struct Turn {
     pub rule: velody_logic::answer::Turn,
     /// Touched, and not offered by the gateway itself.
     pub strange: bool,
-    /// Haru did not hear them, so it cannot answer them.
+    /// Typed or injected: they did not come through the microphone.
     pub unheard: bool,
     /// Said while a question waited, and not taken as the reply to it.
     pub no_answer: bool,

@@ -317,7 +317,7 @@ class SignInTest(Signed):
 
     def test_the_gateway_lets_these_messages_through_and_its_traces_do_not_show_the_code(self):
         heard = mock.AsyncMock()
-        phone = voice_gateway.PhoneSession(None, voice_gateway.Deps(haru_factory=None, reference_wav=None, transcribe=None, match_wake=None, match_stop=None, on_control=heard))
+        phone = voice_gateway.PhoneSession(None, voice_gateway.Deps(transcribe=None, match_wake=None, match_stop=None, on_control=heard))
         for kind in protocol.CONNECTING:
             run(phone.on_control({"type": kind}))
         self.assertEqual([call.args[1]["type"] for call in heard.await_args_list], list(protocol.CONNECTING))

@@ -1,5 +1,5 @@
 //! The phone's line (`voice_gateway.py`: `PhoneSession.run`, `on_control`, `send_json`, `send_audio`). The workers that
-//! `run` keeps alive (`guarded`) are `hearing::workers`; Haru's `pump` has no session to feed.
+//! `run` keeps alive (`guarded`) are `hearing::workers`.
 
 use std::rc::Rc;
 
@@ -11,7 +11,7 @@ use velody_serve::{Cancel, Stop};
 
 use crate::phone::{Mode, PhoneRef};
 use crate::spawn::{self, Tasks};
-use crate::{android_tasks, haru, hearing, log, question, speak, support};
+use crate::{android_tasks, hearing, log, modes, question, speak, support};
 use velody_logic::protocol::{CONNECTING, FEATURES, msg, server_version};
 
 /// Of `Phone`, what only this file reads and writes.
@@ -86,7 +86,7 @@ async fn hang_up(phone: &PhoneRef) -> Result<(), Stop> {
     // what runs for the line ends with it; what is spawned after that runs, as the Python's does
     let ends = std::mem::replace(&mut phone.borrow_mut().tasks, Rc::new(Tasks::new(&Cancel::new())));
     ends.cancel();
-    haru::close_haru(phone).await?;
+    modes::await_opening(phone).await?;
     let supported = phone.borrow().support.is_some();
     if supported {
         support::close(phone);
@@ -243,14 +243,14 @@ async fn hello(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop> {
     let mode = mode_of(&value::str_or(data.get("mode"), "idle"));
     tell_actions(phone, data).await?;
     match mode {
-        Some(mode @ (Mode::Tap | Mode::Continuous)) if mode != phone.borrow().mode => haru::set_mode(phone, mode, "hello", None).await,
+        Some(mode @ (Mode::Tap | Mode::Continuous)) if mode != phone.borrow().mode => modes::set_mode(phone, mode, "hello").await,
         _ => Ok(()),
     }
 }
 
 async fn set_mode(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop> {
     let Some(mode) = mode_of(&value::str_or(data.get("mode"), "idle")) else { return Ok(()) };
-    // the noise of the microphone (`mic_noise`) is Haru's ear alone
+    // the noise of the microphone (`mic_noise`), which the phone sends too, is read by nobody
     let changed = {
         let mut phone = phone.borrow_mut();
         if let Some(aecho) = data.get("aecho")
@@ -267,7 +267,7 @@ async fn set_mode(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop
     } else if changed && data.get("reason").and_then(Value::as_str) != Some("mute") {
         tell_actions(phone, data).await?;
     }
-    haru::set_mode(phone, mode, &reason, None).await
+    modes::set_mode(phone, mode, &reason).await
 }
 
 async fn release(phone: &PhoneRef) -> Result<(), Stop> {
@@ -277,7 +277,7 @@ async fn release(phone: &PhoneRef) -> Result<(), Stop> {
     };
     if held && silent {
         support::flush(phone, true);
-        return haru::set_mode(phone, Mode::Idle, "turn_end", None).await;
+        return modes::set_mode(phone, Mode::Idle, "turn_end").await;
     }
     if held {
         {
@@ -301,7 +301,7 @@ fn aecho(phone: &PhoneRef, data: &Map<String, Value>) {
         phone.only_listens() && !listened
     };
     if fall_silent {
-        haru::fall_silent(phone); // he holds the screen, and only now is it known that it is his car
+        modes::fall_silent(phone); // he holds the screen, and only now is it known that it is his car
     }
     if let Some(mic) = data.get("mic") {
         let phone = phone.borrow();

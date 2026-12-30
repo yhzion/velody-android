@@ -14,7 +14,6 @@ cd ~/yhzion/velody-android && git fetch origin main --tags && d=$(mktemp -d) && 
 
 A roll also makes the installed `velody-stage.service` and `velody-gateway.service` the release's own: a hand edit of these two files is overwritten, so keep local changes in drop-ins. After a roll that was cut off (power loss, kill) or a `git pull` by hand, roll the same release again: it replaces the units that differ and restarts those servers. A way back that was cut off is finished with `--to` the commit the checkout has (`git rev-parse main`): the roll stays on it, even while a server still runs a newer release, and restarts both.
 
-The Rust gateway runs no Haru conversation server: with `VELODY_HARU_WS` set it refuses to start, so the rollout fails its health check and goes back to Python. Unset it before the roll.
 
 # Going back to the Python servers
 

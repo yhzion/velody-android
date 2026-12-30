@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install or refresh Velody's workstation services (systemd --user).
-# Haru (haru-122b.service) and the TTS server (tts-serve.service) are managed outside this repo.
+# The TTS server (tts-serve.service) is managed outside this repo.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 "$here/../tools/native/build.sh"

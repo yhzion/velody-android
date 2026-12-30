@@ -50,27 +50,13 @@ pub fn replaces(patterns: &Patterns, turn: &Turn) -> bool {
         || !["chat", "memory"].contains(&template) && !(template == "music" && adds(patterns, &turn.words))
 }
 
-/// How the phone talks with him.
-#[derive(Clone, Copy, Debug)]
-pub struct Talk<'a> {
-    pub mode: &'a str,
-    pub haru: bool,
-    pub quiet: bool,
-}
-
-/// Whether the Omni conversation is live and must stay uninterrupted by background work. A muted one is not.
-#[must_use]
-pub fn live(talk: Talk<'_>) -> bool {
-    talk.mode == "continuous" && talk.haru && !talk.quiet
-}
-
 /// Whether words the mind took for somebody else's are a request to Velody all the same: she was called or tapped
-/// (`addressed`), or they only point at something ("이거 해 줘"). Haru answers what it has heard, and lyrics are nobody's request.
+/// (`addressed`), or they only point at something ("이거 해 줘"). Lyrics are nobody's request.
 ///
 /// # Errors
 /// When a pattern fails.
-pub fn asks_her(patterns: &Patterns, live: bool, turn: &Turn, addressed: bool, music: bool) -> Result<bool, Wrong> {
-    if live || !turn.reply_to.is_empty() || !patterns.answer.phrases.requests(&turn.words) {
+pub fn asks_her(patterns: &Patterns, turn: &Turn, addressed: bool, music: bool) -> Result<bool, Wrong> {
+    if !turn.reply_to.is_empty() || !patterns.answer.phrases.requests(&turn.words) {
         return Ok(false);
     }
     Ok(addressed || !music && !crate::consent::names_something(&turn.words)?)

@@ -7,18 +7,9 @@ use crate::args::{Answer, Args, Asked, NotAsked, got};
 use serde_json::{Map, Value, json};
 use velody_logic::actions::Patterns;
 use velody_logic::actions::songs::{self, Meant};
-use velody_logic::actions::turns::{self, Talk};
+use velody_logic::actions::turns;
 use velody_logic::answer::Turn;
 use velody_logic::py::value as python;
-
-fn talk(session: &Map<String, Value>) -> Result<(String, bool, bool), NotAsked> {
-    let mode = typed(field(session, "mode")?)?;
-    Ok((mode, session.get("haru").is_some_and(|haru| !haru.is_null()), session.get("quiet").is_some_and(python::truthy)))
-}
-
-fn is_live((mode, haru, quiet): &(String, bool, bool)) -> bool {
-    turns::live(Talk { mode, haru: *haru, quiet: *quiet })
-}
 
 /// An answer that is not wanted any more, done to the object of the case.
 pub(super) fn drop_turn(given: &mut Map<String, Value>) -> Result<bool, NotAsked> {
@@ -78,14 +69,12 @@ pub(super) fn session(p: &Patterns, name: &str, args: &Args) -> Asked {
             context.insert("private_last".to_owned(), json!(false));
             after(Value::Null, [(1, fields([("context", Value::Object(context)), ("transcript", json!(mine))]))])
         }
-        "live" => got(is_live(&talk(&session)?)),
         "asks_her" => {
             let turn = turn(2, "turn")?;
-            let live = is_live(&talk(&session)?);
             // `addressed` is asked only when nothing else has said no; a stub that has none is none of those cases
             let addressed = session.get("addressed").is_some_and(python::truthy);
             let music = session.get("music_playing").is_some_and(python::truthy);
-            got(rule!(turns::asks_her(p, live, &turn, addressed, music)))
+            got(rule!(turns::asks_her(p, &turn, addressed, music)))
         }
         "wanted" => got(turns::wanted(turn(2, "turn")?.request, held(&context(&session)?, "music_request")?)),
         "supersede" => {

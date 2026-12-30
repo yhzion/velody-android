@@ -25,10 +25,10 @@ NOT_BUILT = "the queue is not built: backend/queue/target/debug/velody-queue (ca
 
 
 def may_be_left_out() -> re.Pattern:
-    """The rows of LEFT OUT that tell why: a skip tells nothing, but these are no failure of this machine -- a test that needs
-    a model that is not running, and the queue's conversations where its two programs are not built. ci.yml builds them first and
-    says CONTRACT_PLAY_NO_SKIP=1: there a skip is a failure, here too."""
-    return re.compile(r"VELODY_LIVE_HARU|/tmp/haru-user\.wav" + ("" if os.environ.get("CONTRACT_PLAY_NO_SKIP") == "1" else "|" + re.escape(NOT_BUILT)))
+    """The rows of LEFT OUT that tell why: a skip tells nothing, but these are no failure of this machine -- the queue's
+    conversations where its two programs are not built. ci.yml builds them first and says CONTRACT_PLAY_NO_SKIP=1:
+    there a skip is a failure, here too."""
+    return re.compile(r"(?!x)x") if os.environ.get("CONTRACT_PLAY_NO_SKIP") == "1" else re.compile(re.escape(NOT_BUILT))
 
 
 MAY_BE_LEFT_OUT = may_be_left_out()

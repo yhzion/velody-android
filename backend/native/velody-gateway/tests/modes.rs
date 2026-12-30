@@ -1,4 +1,4 @@
-//! What a phone and the workstation hear of the modes while no Haru is set, and of the operator's line.
+//! What a phone and the workstation hear of the modes, and of the operator's line.
 
 #![expect(clippy::expect_used, reason = "a test fails by panicking, also in its helpers")]
 
@@ -21,7 +21,7 @@ use velody_gateway::gateway::{Core, Gateway};
 use velody_gateway::passed::Opening;
 use velody_gateway::phone::{Mode, Phone, PhoneRef, Question, Words};
 use velody_gateway::promise::Promise;
-use velody_gateway::{haru, line, server};
+use velody_gateway::{line, modes, server};
 use velody_logic::memory::Role;
 use velody_logic::sys;
 use velody_out::net::{SecretString, WsMessage, WsReq, ws_connect};
@@ -62,7 +62,7 @@ async fn without_a_voice_what_she_must_report_is_shown_and_kept() {
             let (phone, mut peer) = connected(core(|_| {}, Deps::default())).await;
             phone.borrow_mut().mode = Mode::Continuous;
             let opening = Opening { report: Some("내일은 비가 와요.".to_owned()), ..Opening::default() };
-            haru::open_haru(&phone, opening).await.expect("opens");
+            modes::open(&phone, opening).await.expect("opens");
             assert_eq!(heard(&mut peer).await, json!({"type": "assistant_text", "delta": "내일은 비가 와요. "}));
             assert_eq!(heard(&mut peer).await, said_state("listening"));
             let kept = phone.borrow().transcript.last().map(|line| (line.role.as_str(), line.text()));
@@ -79,10 +79,10 @@ async fn a_conversation_held_for_work_stays_held_while_a_question_waits() {
             let (phone, mut peer) = connected(core(|_| {}, Deps::default())).await;
             phone.borrow_mut().mode = Mode::Continuous;
             phone.borrow_mut().busy_actions = 1;
-            haru::hold_haru(&phone).await.expect("holds");
+            modes::hold(&phone).await.expect("holds");
             assert_eq!(heard(&mut peer).await, said_state("thinking"));
             // another action is still at work: nothing is given back
-            haru::release_haru(&phone, true).await.expect("releases");
+            modes::release(&phone, true).await.expect("releases");
             assert!(phone.borrow().held && phone.borrow().modes.holding);
             phone.borrow_mut().busy_actions = 0;
             let question = Question {
@@ -94,11 +94,11 @@ async fn a_conversation_held_for_work_stays_held_while_a_question_waits() {
                 by_word: false,
             };
             phone.borrow_mut().question = Some(Rc::new(question));
-            haru::release_haru(&phone, true).await.expect("releases");
+            modes::release(&phone, true).await.expect("releases");
             assert_eq!(heard(&mut peer).await, said_state("listening"), "the phone does not stay on thinking");
             assert!(phone.borrow().held, "and she stays muted for his answer");
             phone.borrow_mut().question = None;
-            haru::release_haru(&phone, true).await.expect("releases");
+            modes::release(&phone, true).await.expect("releases");
             assert!(!phone.borrow().held && !phone.borrow().modes.holding);
         })
         .await;
@@ -110,7 +110,7 @@ async fn a_muted_conversation_is_shown_as_a_tap_and_stays_what_it_was() {
         .run_until(async {
             let (phone, mut peer) = connected(core(|_| {}, Deps::default())).await;
             phone.borrow_mut().mode = Mode::Continuous;
-            haru::set_mode(&phone, Mode::Tap, "mute", None).await.expect("mutes");
+            modes::set_mode(&phone, Mode::Tap, "mute").await.expect("mutes");
             assert_eq!(heard(&mut peer).await, json!({"type": "mode", "mode": "tap", "reason": "mute"}));
             assert_eq!(phone.borrow().mode, Mode::Continuous);
             assert_eq!(phone.borrow().turn.held, Some(false), "nobody is heard any more");
@@ -187,11 +187,11 @@ async fn what_he_said_is_distilled_into_what_she_knows_of_him() {
                 config.models_file = folder.0.join("models.json");
             };
             let (phone, _peer) = connected(core(change, deps)).await;
-            haru::distill(&phone).await.expect("distils");
+            modes::distill(&phone).await.expect("distils");
             let known = memory.card_context(900, false).expect("a card");
             assert!(known.contains("녹차를 좋아한다"), "{known}");
             // nothing is left to read: nobody is asked, and it ends all the same
-            haru::distill(&phone).await.expect("distils");
+            modes::distill(&phone).await.expect("distils");
         })
         .await;
 }

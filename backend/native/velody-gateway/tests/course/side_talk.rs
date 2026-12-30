@@ -76,8 +76,8 @@ impl Talk {
             "refused": talk.refused, "doubtful": talk.doubtful, "waiting": talk.waiting.iter().map(|w| &w.text).collect::<Vec<_>>(),
             "why": talk.waiting.iter().map(|w| w.why.as_str()).collect::<Vec<_>>(), "speaking": talk.speaking.as_ref().map(|w| w.why.as_str()),
             "user_spoke": phone.turn.user_spoke, "last_user_voice": last_user_voice, "invited_at": rel(phone.invited_at),
-            "transcript": phone.transcript.iter().map(|line| line.text()).collect::<Vec<_>>(), "assistant_text": phone.assistant_text,
-            "said_aside": phone.said_aside, "weighing": talk.weighing(now), "undecided": talk.undecided(now), "others_talk": talk.others_talk(now, mode),
+            "transcript": phone.transcript.iter().map(|line| line.text()).collect::<Vec<_>>(),
+            "weighing": talk.weighing(now), "others_talk": talk.others_talk(now, mode),
             "one_request": talk.one_request(mode), "last_words": rel(talk.last_words(phone.words_at)), "turned": talk.turned_to_her(),
             "vouches": talk.vouches(mode, words),
         })
@@ -112,7 +112,6 @@ impl Talk {
                 "words_at" => phone.words_at = absolute(&value),
                 "utterance_began" => phone.voiced_since = absolute(&value),
                 "said" => phone.said = value.as_str().unwrap().to_owned(),
-                "assistant_text" => phone.assistant_text = value.as_str().unwrap().to_owned(),
                 other => panic!("no field {other}"),
             }
         }

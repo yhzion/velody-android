@@ -17,6 +17,7 @@ pub mod align;
 pub mod analyze;
 pub mod answer;
 pub mod atmosphere;
+pub mod audio;
 pub mod booked;
 pub mod calendars;
 pub mod cards;
@@ -49,7 +50,6 @@ pub mod google_read;
 pub mod group_watch;
 pub mod growth;
 pub mod handover;
-pub mod haru_realtime;
 pub mod job_queue;
 pub mod lesson;
 #[cfg(feature = "line")]

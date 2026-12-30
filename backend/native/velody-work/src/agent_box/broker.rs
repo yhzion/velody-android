@@ -169,7 +169,6 @@ fn line_failed(why: &OutError) -> &'static str {
         | OutError::ModelRefused { .. }
         | OutError::Declined(_)
         | OutError::CutShort(_)
-        | OutError::HaruError { .. }
         | OutError::Forbidden(_)
         | OutError::TooLarge(_)
         | OutError::Network(_) => "OSError",

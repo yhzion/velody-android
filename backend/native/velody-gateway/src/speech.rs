@@ -5,9 +5,6 @@
 //!
 //! Other people hear this. So nothing goes into any prompt here but his own words of this moment and what strangers have
 //! published: no memory, no mail, no calendar, no tabs, no place, no earlier talk ([`Audience::of`]).
-//!
-//! Haru is not ported: what the Python does with it (`Monologue`, `_begin`, the card, and the levelling of her voice to
-//! Haru's loudness) comes with it. Until then the speech is the Python's without a `haru_factory`.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -54,7 +51,7 @@ const STALLS_S: f64 = 3.0;
 /// The silence between two pieces of a sentence and between two sentences, 0.12 s and 0.38 s at 24 kHz.
 const BREATH_SAMPLES: usize = 2880;
 const STOP_SAMPLES: usize = 9120;
-/// A frame of her voice (`haru_realtime.FRAME_SAMPLES`).
+/// A frame of her voice (`audio.FRAME_SAMPLES`).
 const FRAME_SAMPLES: usize = 3200;
 const VOICED: f32 = 0.012;
 /// Kept of her voice before its first sound and after its last.
@@ -96,8 +93,6 @@ const LEADS: [&str; 3] = [
     "오늘 아침에 나오면서 무슨 생각 하셨어요? 저는 압니다. 조금만 더 자고 싶다. 저도 충전기에서 내려오기 싫었거든요.",
     "우리 박수 한번 쳐 볼까요? 크게요! 와, 소리 좋네요. 저는 손이 없으니까 진동으로 보탤게요.",
 ];
-const VOICE: &str =
-    "여러분, 안녕하세요! 정말 반가워요. 저는 벨로디예요. 휴대폰 안에 사는 작은 물방울이에요. 이렇게 얼굴을 마주하니까 괜히 신이 나네요.";
 const WITHOUT: [&str; 4] = [
     "그런데 여러분, 이렇게 다 같이 한곳을 보는 시간이 생각보다 드물더라고요.",
     "잘될 때는 누구나 옆에 있는데요, 막힐 때 옆에 있는 사람이 진짜 우리 편이잖아요.",
@@ -256,17 +251,6 @@ impl Guests {
 pub struct Context {
     /// The jokes told to this device's company, not to be told again.
     pub jokes: Vec<String>,
-}
-
-/// Has her first words to people asked of the voice before they are needed (`speech.voice`). The sound is also what
-/// Haru takes her voice from; it is kept here once Haru is ported.
-///
-/// # Errors
-/// When the voice does not answer.
-pub async fn voice(core: &Rc<Core>) -> Result<(), Stop> {
-    let Some(synthesize) = core.deps.synthesize.as_ref() else { return Ok(()) };
-    spawn::wait(synthesize(VOICE.to_owned())).await??;
-    Ok(())
 }
 
 static SAID: LazyLock<Option<rules::Patterns>> = LazyLock::new(|| rules::Patterns::load().ok());
@@ -483,8 +467,8 @@ impl Speech {
         }
     }
 
-    /// Has her first words ready. Nothing of it can be seen or heard. Without Haru they are said in her other voice,
-    /// and asked of it here so that it has them.
+    /// Has her first words ready. Nothing of it can be seen or heard: they are asked of the voice here so that it has
+    /// them.
     async fn open(&self) -> Result<(), Stop> {
         let core = self.around.core();
         let greeting = {
@@ -530,7 +514,7 @@ impl Speech {
             let mut phone = phone.borrow_mut();
             phone.busy_actions = phone.busy_actions.saturating_sub(1);
         }
-        let released = self.around.release_haru(&phone).await;
+        let released = self.around.release(&phone).await;
         spoken?;
         released
     }
@@ -890,7 +874,7 @@ impl Speech {
     async fn go_on(&self, phone: &PhoneRef) -> Result<(), Stop> {
         let core = self.around.core();
         let lines = Rc::clone(&self.course.borrow().lines);
-        // Haru has broken off, or was never there: nobody waits in silence
+        // what was ready has been said, or there was nothing: nobody waits in silence
         let rest: Vec<&str> = if self.ready_to_go_on() {
             Vec::new()
         } else {
@@ -1061,7 +1045,7 @@ mod tests {
             STOPS.iter().copied().chain([STOPS_TALK]).filter(|stop| !velody_logic::phrases::CANCELS.contains(stop)).collect();
         stops.sort_unstable();
         let ours = json!({
-            "greetings": greetings, "jokes": JOKES, "warm": WARM, "leads": LEADS, "voice": VOICE, "without": WITHOUT, "end": END,
+            "greetings": greetings, "jokes": JOKES, "warm": WARM, "leads": LEADS, "without": WITHOUT, "end": END,
             "writer": WRITER, "quoted": QUOTED, "unquoted": UNQUOTED, "stops": stops,
         });
         assert_eq!(&ours, said);

@@ -19,7 +19,6 @@ pub const PRESS_S: f64 = 10.0; // the first words after the orb are for her
 pub const OPENED_S: f64 = 60.0; // ... and most likely still when he takes his time, unless the router says otherwise
 pub const EAR_S: f64 = 0.6; // the ear answers in 0.27 s; later than this the router does not wait for it
 pub const EAR_ASIDE_S: f64 = 2.0; // ... but while they talk among themselves it does; and no answer that takes longer is of any use
-pub const WAIT_FRAMES: usize = 38; // five seconds of Haru's voice wait for the router
 pub const OPENS_S: f64 = 0.3; // the voice detector tells so long after its first sound that somebody speaks
 pub const UNKNOWN_S: f64 = 4.0; // a sound without words is no request
 pub const MERGING_S: f64 = 2.0; // words not handed over so long after they were recognised never will be: a phantom, her own echo
@@ -231,8 +230,6 @@ pub struct Words {
     pub unanswered: bool,
     /// They came right after her answer.
     pub followed: bool,
-    /// Said while she was speaking: what she says is no answer to them.
-    pub into_hers: bool,
     /// Her last voice when they began: what she says to them afterwards does not make them follow her.
     pub heard_her: f64,
     /// Whether they are for her has been decided.
@@ -258,7 +255,6 @@ impl Words {
             heard: false,
             unanswered: false,
             followed: false,
-            into_hers: false,
             heard_her: f64::NEG_INFINITY,
             known: false,
         }
@@ -312,8 +308,6 @@ pub enum Mode {
 /// What the caller has to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Order {
-    /// What she is saying may be no answer to him after all: the rest of it waits.
-    WithholdHaru,
     /// Ask the ear about `asked_about` of these words, with `ear_turns`, and tell `ear_says`.
     Ask(u64),
     StopAsking(u64),
@@ -339,8 +333,6 @@ pub struct Phone {
     /// and still waits for his answer.
     pub question_waits: bool,
     pub has_guests: bool,
-    /// Whether Haru speaks now.
-    pub haru_speaks: bool,
     pub music_playing: bool,
     pub boss_goes_on: bool,
     /// The voice detector: one more voiced frame opens an utterance, or one is open.
@@ -355,9 +347,6 @@ pub struct Phone {
     pub utterance_began: f64,
     pub invited_at: f64,
     pub transcript: Vec<Line>,
-    pub assistant_text: String,
-    /// What Haru is saying answers side talk.
-    pub said_aside: bool,
     pub turn: TurnClock,
     pub sing: Option<Sing>,
     pub orders: Vec<Order>,
@@ -573,7 +562,7 @@ impl SideTalk {
         }
     }
 
-    /// `text` is what has been recognised so far of what he is saying. Lets Haru answer as soon as it is for her.
+    /// `text` is what has been recognised so far of what he is saying. Lets the router read it as soon as it is for her.
     pub fn hears(&mut self, now: &mut Now<'_>, text: &str, began: f64) {
         let at = now.at;
         let goes_on = |words: &Words| {
@@ -586,7 +575,7 @@ impl SideTalk {
             old => {
                 self.stray.extend(old.filter(Words::asking));
                 let mut words = Words::new(self.name(), began, at);
-                (words.into_hers, words.heard_her) = (now.phone.haru_speaks, now.phone.assistant_last_voice);
+                words.heard_her = now.phone.assistant_last_voice;
                 words
             }
         };
@@ -594,9 +583,7 @@ impl SideTalk {
         if words.why == Why::Ear && !now.rules.same(text, &words.asked_about) {
             // Its yes was about fewer words: "고마워." alone is said to her, "고마워. 나는 설거지하고 누워 있을게" is not (1.2.0).
             words.why = Why::Nothing;
-            if !words.into_hers {
-                now.phone.orders.push(Order::WithholdHaru); // what she has begun to say to the first words waits for the new verdict
-            }
+            now.phone.invited_at = f64::NEG_INFINITY; // the new verdict is waited for
         }
         let weighed_from = if self.held(began) { began } else { words.began };
         self.weigh(now, &mut words, text, weighed_from);
@@ -724,9 +711,7 @@ impl SideTalk {
                 } else if !words.why.is_empty() && words.weak() && !words.known {
                     words.followed = words.why != Why::NoTalk;
                     words.why = Why::Nothing;
-                    if !words.into_hers {
-                        now.phone.orders.push(Order::WithholdHaru);
-                    }
+                    now.phone.invited_at = f64::NEG_INFINITY;
                 }
             }
         }
@@ -884,16 +869,12 @@ impl SideTalk {
         }
     }
 
+    /// His words are for her: a clip of hers that a sound has cut waits no longer to know what it was.
     pub fn invite(now: &mut Now<'_>) {
         now.phone.invited_at = now.at;
     }
 
-    /// Whether what Haru says now may be the answer to something that turns out to be for her.
-    pub fn undecided(&self, at: f64) -> bool {
-        self.weighing(at) || self.open_words(at).any(|words| words.why.is_empty())
-    }
-
-    /// What the router has not read yet. What Haru says to it is written down after it.
+    /// What the router has not read yet. What she says to it is written down after it.
     pub fn open_words(&self, at: f64) -> impl Iterator<Item = &Words> {
         self.waiting.iter().chain(self.speaking.as_ref().filter(move |words| at - words.heard_at < MERGING_S))
     }
@@ -1078,10 +1059,6 @@ impl SideTalk {
         }
         self.aside_at = Some(now.at);
         now.phone.transcript.retain(|line| words.line != Some(line.id));
-        if now.phone.assistant_last_voice > words.began {
-            now.phone.assistant_text.clear(); // what she says to it is no part of the conversation either
-            now.phone.said_aside = true;
-        }
         if words.unshow {
             now.phone.orders.push(Order::Unshow(words.id));
         }
@@ -1122,7 +1099,6 @@ mod tests {
             question: false,
             question_waits: false,
             has_guests: false,
-            haru_speaks: false,
             music_playing: false,
             boss_goes_on: false,
             voice_begins: false,
@@ -1135,8 +1111,6 @@ mod tests {
             utterance_began: 0.0,
             invited_at: f64::NEG_INFINITY,
             transcript: Vec::new(),
-            assistant_text: String::new(),
-            said_aside: false,
             turn: TurnClock::new(0.0),
             sing: None,
             orders: Vec::new(),
@@ -1155,11 +1129,12 @@ mod tests {
         talk.handed_over(&mut Now { at: 101.5, rules: &rules, phone: &mut phone }, words, 1, false, true, true);
         assert_eq!(talk.lets_in_before(phone.mode, id), Before::Wait(Some(0.6)));
         phone.orders.clear();
+        phone.invited_at = 101.5;
         talk.ear_says(&mut Now { at: 101.75, rules: &rules, phone: &mut phone }, id, Ok(false), 101.0);
         let heard = talk.waiting.first().unwrap();
         assert_eq!((&heard.why, heard.followed, heard.denied), (&Why::Nothing, true, true));
         assert_eq!(heard.ear, "the ear says no in 0.75 s");
-        assert_eq!(phone.orders, [Order::WithholdHaru]);
+        assert!(phone.orders.is_empty() && phone.invited_at == f64::NEG_INFINITY);
         talk.aside_at = Some(101.0);
         assert!(!talk.lets_in(&mut Now { at: 102.0, rules: &rules, phone: &mut phone }, id, words));
         assert!(talk.waiting.is_empty() && talk.refused.iter().eq([words]));

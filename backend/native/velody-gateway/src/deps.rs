@@ -1,7 +1,6 @@
 //! Python's `voice_gateway.Deps`: what the gateway asks of others. `server::make_deps` and `actions::phones::install`
-//! fill it; a test fills what it needs, as Python lets all of them but the ear and the voice file be `None`. Haru's two
-//! (`haru_factory`, `reference_wav`) come with Haru; the wake and stop words are `velody_logic::phrases`; `clock` is
-//! `Core::clock`.
+//! fill it; a test fills what it needs, as Python lets all of them but the ear be `None`. The wake and stop words are
+//! `velody_logic::phrases`; `clock` is `Core::clock`.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -50,7 +49,7 @@ pub struct Deps {
     /// `None` until `make_deps` (with the ear of O8).
     pub transcribe: Option<Transcribe>,
     pub overhear: Option<Overhear>,
-    /// `None`: Haru says it.
+    /// `None`: what she says is shown.
     pub synthesize: Option<Synthesize>,
     pub for_her: Option<ForHer>,
     pub singing: Option<Singing>,

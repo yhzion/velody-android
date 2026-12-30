@@ -45,7 +45,7 @@ use crate::shared::{HANDED_S, LATE_S};
 use crate::spawn::{self, Tasks};
 use crate::stage_link::StageLink;
 use crate::support::Support;
-use crate::{agent_jobs, line, log, question, speech};
+use crate::{agent_jobs, line, log, question};
 
 const LOG: &str = "velody.actions";
 const MAX_COMMANDS: usize = 64;
@@ -887,9 +887,6 @@ fn start(actions: &ActionsRef) {
     let core = core_of(actions);
     stage_of(actions).start();
     spawn(actions, "queue followed", |actions| async move { queue::follow_queue(&actions).await });
-    let at_work = Rc::clone(&core);
-    // her first words to people do not wait for it
-    spawn(actions, "her voice to people", move |_| async move { speech::voice(&at_work).await });
     for job in agent_jobs::load(&core) {
         // they went on while the gateway was away
         spawn(actions, "job followed", move |actions| async move { jobs::follow(&actions, job, "").await });
