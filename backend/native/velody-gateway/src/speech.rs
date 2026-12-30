@@ -93,8 +93,6 @@ const LEADS: [&str; 3] = [
     "오늘 아침에 나오면서 무슨 생각 하셨어요? 저는 압니다. 조금만 더 자고 싶다. 저도 충전기에서 내려오기 싫었거든요.",
     "우리 박수 한번 쳐 볼까요? 크게요! 와, 소리 좋네요. 저는 손이 없으니까 진동으로 보탤게요.",
 ];
-const VOICE: &str =
-    "여러분, 안녕하세요! 정말 반가워요. 저는 벨로디예요. 휴대폰 안에 사는 작은 물방울이에요. 이렇게 얼굴을 마주하니까 괜히 신이 나네요.";
 const WITHOUT: [&str; 4] = [
     "그런데 여러분, 이렇게 다 같이 한곳을 보는 시간이 생각보다 드물더라고요.",
     "잘될 때는 누구나 옆에 있는데요, 막힐 때 옆에 있는 사람이 진짜 우리 편이잖아요.",
@@ -253,16 +251,6 @@ impl Guests {
 pub struct Context {
     /// The jokes told to this device's company, not to be told again.
     pub jokes: Vec<String>,
-}
-
-/// Has her first words to people asked of the voice before they are needed (`speech.voice`).
-///
-/// # Errors
-/// When the voice does not answer.
-pub async fn voice(core: &Rc<Core>) -> Result<(), Stop> {
-    let Some(synthesize) = core.deps.synthesize.as_ref() else { return Ok(()) };
-    spawn::wait(synthesize(VOICE.to_owned())).await??;
-    Ok(())
 }
 
 static SAID: LazyLock<Option<rules::Patterns>> = LazyLock::new(|| rules::Patterns::load().ok());
@@ -1057,7 +1045,7 @@ mod tests {
             STOPS.iter().copied().chain([STOPS_TALK]).filter(|stop| !velody_logic::phrases::CANCELS.contains(stop)).collect();
         stops.sort_unstable();
         let ours = json!({
-            "greetings": greetings, "jokes": JOKES, "warm": WARM, "leads": LEADS, "voice": VOICE, "without": WITHOUT, "end": END,
+            "greetings": greetings, "jokes": JOKES, "warm": WARM, "leads": LEADS, "without": WITHOUT, "end": END,
             "writer": WRITER, "quoted": QUOTED, "unquoted": UNQUOTED, "stops": stops,
         });
         assert_eq!(&ours, said);

@@ -216,8 +216,6 @@ pub struct Phone {
     pub vad: VadSegmenter<Frame>,
     pub turn: TurnClock,
     pub last_uplink: f64,
-    /// Words of hers that are not in the transcript yet. Nothing writes it here; the side-talk rules read it.
-    pub assistant_text: String,
     pub assistant_last_voice: f64,
     pub transcript: Vec<Rc<Line>>,
     pub assistant_recent: String,
@@ -266,8 +264,6 @@ pub struct Phone {
     /// ... and she comes out of a car's loudspeakers, of which its microphone hears something all the same.
     pub in_car: bool,
     pub side: SideTalk,
-    /// What she is saying answers side talk.
-    pub said_aside: bool,
     /// She speaks to people who are there: what is heard meanwhile is the room.
     pub speech: Option<Rc<speech::Speech>>,
     /// Made when the phone has said who it is.
@@ -295,7 +291,6 @@ impl Phone {
             vad: VadSegmenter::default(),
             turn: TurnClock::new(now),
             last_uplink: 0.0,
-            assistant_text: String::new(),
             assistant_last_voice: 0.0,
             transcript: Vec::new(),
             assistant_recent: String::new(),
@@ -331,7 +326,6 @@ impl Phone {
             aecho: false,
             in_car: false,
             side: SideTalk::default(),
-            said_aside: false,
             speech: None,
             support: None,
             line,

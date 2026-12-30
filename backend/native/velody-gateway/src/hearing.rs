@@ -946,12 +946,12 @@ async fn speaks_to_her(phone: &PhoneRef, segment: &Segment) -> Result<bool, Stop
     let n = phrases.normalize(&heard);
     let id = {
         let phone = phone.borrow();
-        let saying = format!("{} {}", phone.assistant_text, phone.said);
+        let saying = &phone.said;
         // "네" is in many a word
         let hers = if n.chars().count() > 3 {
-            phrases.normalize(&saying).contains(&n)
+            phrases.normalize(saying).contains(&n)
         } else {
-            text::split(&saying).into_iter().any(|word| phrases.normalize(word) == n)
+            text::split(saying).into_iter().any(|word| phrases.normalize(word) == n)
         };
         let to_her = !n.is_empty()
             && !hers
@@ -1043,7 +1043,7 @@ fn approved_aloud(phone: &mut Phone, text: &str, began: Option<f64>) -> Result<b
     if !approves || phone.has_guests() {
         return Ok(false);
     }
-    let aloud = format!("{} {} {}", question.text, phone.assistant_text, phone.said);
+    let aloud = format!("{} {}", question.text, phone.said);
     Ok(!(consent.quotes_approval(&aloud) && phone.velody_spoke_around(began)))
 }
 

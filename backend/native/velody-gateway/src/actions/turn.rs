@@ -585,7 +585,7 @@ pub async fn begin(actions: &ActionsRef, phone: &PhoneRef, turn: &TurnRef) -> Re
         }
         // Words the mind took for somebody else's that are a request to Velody all the same.
         let (addressed, music) = (modes::addressed(phone), phone.borrow().music_playing());
-        if turns::asks_her(patterns, false, &turn.borrow().rule, addressed, music).map_err(wrong)? {
+        if turns::asks_her(patterns, &turn.borrow().rule, addressed, music).map_err(wrong)? {
             return Ok((false, format!("보스가 \"{heard}\"라고 부탁했는데 대답하지 않았다. 무엇을 하면 되는지 한 문장으로 묻는다")));
         }
         return aside(phone, turn).await;

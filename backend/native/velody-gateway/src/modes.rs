@@ -403,8 +403,3 @@ pub async fn distill(phone: &PhoneRef) -> Result<(), Stop> {
     tracing::warn!(target: log::GATEWAY, "distill failed: {failed}");
     Ok(())
 }
-
-/// What she is saying may be no answer to him after all: she is not invited to speak by what he said before.
-pub fn withhold(phone: &PhoneRef) {
-    phone.borrow_mut().invited_at = f64::NEG_INFINITY;
-}
