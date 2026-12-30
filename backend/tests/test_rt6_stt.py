@@ -15,7 +15,6 @@ import voice_gateway
 import voice_service
 from audio import FRAME_SAMPLES, SAMPLE_RATE
 from voice_gateway import EARLY_EVERY_FRAMES, EARLY_FIRST_FRAMES, Deps, PhoneSession
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_voice_gateway
@@ -161,7 +160,8 @@ class VoiceServiceTest(unittest.TestCase):
                 return iter([]), None
 
         fake = types.SimpleNamespace(WhisperModel=Model)
-        with mock.patch.dict(sys.modules, {"faster_whisper": fake}), mock.patch.object(voice_service, "WHISPER_DEVICE", "cuda:1"):
+        with mock.patch.dict(sys.modules, {"faster_whisper": fake}), \
+                mock.patch.object(voice_service, "WHISPER_DEVICE", "cuda:1"):
             voice_service.load_models()
         self.assertEqual(opened, [1, 0])
         self.assertEqual(voice_service._whisper_runtime, "cuda:0:float16")
@@ -215,7 +215,8 @@ class VoiceServiceTest(unittest.TestCase):
         self.assertEqual(given, ["RAG, 노바엣지"] * 2)
 
     def test_every_answer_reports_how_long_it_waited_and_ran(self) -> None:
-        with mock.patch.object(voice_service, "_whisper", object()), mock.patch.object(voice_service, "_run", lambda data, language, words="": ("네", "ko", 0.95)):
+        with mock.patch.object(voice_service, "_whisper", object()), \
+                mock.patch.object(voice_service, "_run", lambda data, language, words="": ("네", "ko", 0.95)):
             res = voice_service.transcribe_audio(np.zeros(16000, np.float32))
         self.assertEqual([res[k] for k in ("wait_ms", "infer_ms", "latency_ms", "passes")], [0, 0, 0, 1])
 

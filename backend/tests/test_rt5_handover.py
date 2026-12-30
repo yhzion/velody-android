@@ -81,15 +81,11 @@ class HandoverCase(FaultSetting, SideBySide):
     @classmethod
     @contextlib.contextmanager
     def for_all(cls):
-        with (
-            mock.patch.object(voice_gateway, "MERGE_GAP_S", WINDOW_S),
-            mock.patch.object(answer, "WAIT_S", 5.0),
-            mock.patch.object(actions, "load_state", dict),
-            mock.patch.object(actions, "save_state", lambda state: None),
-            # Which orders need a button is tested in ``test_consent`` and below; here every one goes out, in the words the guards read.
-            mock.patch.object(consent, "weigh", lambda words, order, kind, **about: consent.Verdict(consent.RUN, words)),
-            mock.patch.object(consent, "harmless", lambda kind, order: True),
-        ):
+        with (mock.patch.object(voice_gateway, "MERGE_GAP_S", WINDOW_S), mock.patch.object(answer, "WAIT_S", 5.0),
+              mock.patch.object(actions, "load_state", dict), mock.patch.object(actions, "save_state", lambda state: None),
+              # Which orders need a button is tested in ``test_consent`` and below; here every one goes out, in the words the guards read.
+              mock.patch.object(consent, "weigh", lambda words, order, kind, **about: consent.Verdict(consent.RUN, words)),
+              mock.patch.object(consent, "harmless", lambda kind, order: True)):
             yield
 
     def shorten(self):
@@ -124,7 +120,7 @@ class HandoverCase(FaultSetting, SideBySide):
 
         def loud(pitch):
             at = round(pitch * len(audio) / SAMPLE_RATE)
-            return power[at - 3 : at + 4].max() > 0.1 * power.max()
+            return power[at - 3:at + 4].max() > 0.1 * power.max()
 
         return " ".join(text for text, pitch in self.pitches.items() if text and loud(pitch))
 
@@ -155,7 +151,7 @@ class HandoverCase(FaultSetting, SideBySide):
         audio, start = np.concatenate(sound), time.monotonic()
         for n in range(len(audio) // FRAME_SAMPLES):
             await asyncio.sleep(start + (n + 1) * FRAME_S - time.monotonic())
-            await phone.ws.send(f32_to_pcm16(audio[n * FRAME_SAMPLES : (n + 1) * FRAME_SAMPLES]))
+            await phone.ws.send(f32_to_pcm16(audio[n * FRAME_SAMPLES:(n + 1) * FRAME_SAMPLES]))
         return [start + end for end in ends]
 
     def told(self):
@@ -175,10 +171,10 @@ class HandoverTest(HandoverCase):
             with self.subTest(mode):
                 self.handed.clear(), self.orders.clear()
                 phone, _ = await self.conversation(mode)
-                (ended,) = await self.says(phone, self.ORDER)
-                ((handed, _),) = self.handed
+                ended, = await self.says(phone, self.ORDER)
+                (handed, _), = self.handed
                 self.assertLess(handed - ended, 0.95, "0.40 to 0.53 s of silence and 0.2 s of recognition, no fixed wait on top")
-                ((acted, _),) = self.orders
+                (acted, _), = self.orders
                 self.assertGreater(acted - handed, WINDOW_S + 2 * FRAME_S - 0.1, "the order waits as long as with the slow detector")
                 self.assertLess(acted - handed, WINDOW_S + 2 * FRAME_S + 0.4)
                 await phone.drop()
@@ -192,13 +188,8 @@ class HandoverTest(HandoverCase):
 
         self.deps.polish = polish
         self.deps.memory = self.actions.deps.memory = SimpleNamespace(
-            record=lambda role, text, *a, **k: role == "user" and kept.append(text),
-            apply_corrections=lambda t: t,
-            recent_transcript=lambda n: "",
-            card_context=lambda *a, **k: "",
-            agent_context=lambda n: "",
-            distill=lambda: None,
-        )
+            record=lambda role, text, *a, **k: role == "user" and kept.append(text), apply_corrections=lambda t: t,
+            recent_transcript=lambda n: "", card_context=lambda *a, **k: "", agent_context=lambda n: "", distill=lambda: None)
         self.plan_orders()
         whole = f"{self.ORDER} {self.REST}"
         for mode, pause in (("tap", 1.0), ("continuous", 1.1)):
@@ -211,9 +202,8 @@ class HandoverTest(HandoverCase):
                 self.assertEqual([text for _, text in self.handed], [self.ORDER, whole], "the first half went out at once and was taken back")
                 self.assertEqual(self.mind_.sentences(), [self.ORDER, whole], "one call of the mind more, no other")
                 self.assertEqual(self.told(), [whole], "one order, and never the first half of it")
-                self.assertEqual(
-                    [(e["text"], e["seq"]) for e in phone.events if e["type"] == "user_text"], [(self.ORDER, 1), (whole, 1)], "the whole sentence takes the place of its half on the screen"
-                )
+                self.assertEqual([(e["text"], e["seq"]) for e in phone.events if e["type"] == "user_text"], [(self.ORDER, 1), (whole, 1)],
+                                 "the whole sentence takes the place of its half on the screen")
                 self.assertEqual([line for role, line in session.transcript if role == "user"], [whole])
                 self.assertEqual((kept, polished), ([whole], [whole]), "half a sentence is neither remembered nor worth a call")
                 await self.until(lambda: not session.quiet)
@@ -241,7 +231,7 @@ class HandoverTest(HandoverCase):
         drawn, show = [], self.stage.show
         self.stage.show = lambda *args, **how: drawn.append(time.monotonic()) or show(*args, **how)
         phone, _ = await self.conversation("tap")
-        (ended,) = await self.says(phone, rest)
+        ended, = await self.says(phone, rest)
         self.assertEqual((len(looks), len(drawn), phone.said()), (1, 1, ["모레는 맑아요."]))
         self.assertLess(looks[0] - ended, 1.1, "the forecast is fetched while he may still go on")
         self.assertGreater(drawn[0] - looks[0], WINDOW_S - 0.1, "and the screen waits")
@@ -259,7 +249,7 @@ class HandoverTest(HandoverCase):
         looks, look = [], self.actions.weather.look
         self.actions.weather.look = lambda *args: looks.append(time.monotonic()) or look(*args)
         phone, _ = await self.conversation("tap")
-        (ended,) = await self.says(phone, ask, quiet=5.0)
+        ended, = await self.says(phone, ask, quiet=5.0)
         self.assertEqual((len(looks), phone.said()[-1]), (1, "모레는 맑아요."))
         self.assertLess(looks[0] - ended, 2.6, "the word alone takes 2 s to write")
         written = " ".join(str(part) for part in self.mind_.written)
@@ -299,7 +289,8 @@ class HandoverTest(HandoverCase):
     async def test_what_follows_an_answer_already_begun_carries_what_he_said_before_and_nothing_undone_is_done_twice(self):
         half, rest = "시간 알려 주고 빌드 탭에 테스트 돌리라고 해", "그리고 배포는 하지 말라고 해"
         whole = f"{half} {rest}"
-        self.mind_.plans[half] = [{"requests": 2, "template": "time"}, {"say": "세 시예요."}, {"template": COMMAND}, {"action": {"order": half}, "say": "네, 전할게요."}]
+        self.mind_.plans[half] = [{"requests": 2, "template": "time"}, {"say": "세 시예요."}, {"template": COMMAND},
+                                  {"action": {"order": half}, "say": "네, 전할게요."}]
         self.mind_.plans[whole] = order(whole, "네, 배포는 빼고 전할게요.")
         self.clip_s = 0.25  # over before he goes on
         phone, session = await self.conversation("tap")
@@ -432,7 +423,8 @@ class HandoverTest(HandoverCase):
                 await settled(0.4)
                 self.assertEqual(self.told(), [] if goes_on else [self.ORDER])
                 back, again = await self.conversation("tap")
-                self.assertEqual([line for role, line in again.transcript if role == "user"], [] if goes_on else [self.ORDER], "what was not done is no part of the conversation that goes on")
+                self.assertEqual([line for role, line in again.transcript if role == "user"], [] if goes_on else [self.ORDER],
+                                 "what was not done is no part of the conversation that goes on")
                 await back.drop()
 
     async def test_an_answer_that_waits_for_him_is_told_soon_after_a_drop_in_the_middle_of_his_words(self):
@@ -546,18 +538,14 @@ class QuickEndTest(HandoverCase):
 
     async def test_a_stop_after_a_pause_is_found_in_the_whole_sentence(self):
         _, session = await self.conversation("tap")
-        for text, before, closing in (
-            ("빌드 탭에 테스트 돌려 줘 그만", "빌드 탭에 테스트 돌려 줘", ("cancel", "그만")),
-            ("빌드탭에 테스트를 돌려 줘. 그만해", "빌드 탭에 테스트 돌려 줘", ("cancel", "그만해")),
-            ("그만", "", ("cancel", "그만")),
-            ("테스트 돌려 줘 취소", "테스트 돌려 줘", ("cancel", "취소")),
-            ("테스트 돌리라고 전해 줘 잘자", "테스트 돌리라고 전해 줘", ("farewell", "잘자")),
-            ("테스트 돌려 줘 이만 갈게", "테스트 돌려 줘", ("farewell", "이만 갈게")),
-            ("테스트 돌려 줘 대화 종료", "테스트 돌려 줘", ("farewell", "대화 종료")),
-            ("빌드 탭에 테스트 돌리는 거 그만", "", ("", "")),
-            ("빌드 탭에 테스트 그리고 배포도 그만", "빌드 탭에 테스트", ("", "")),
-            ("빌드 탭에 테스트 돌려 줘 지금", "빌드 탭에 테스트 돌려 줘", ("", "")),
-        ):
+        for text, before, closing in (("빌드 탭에 테스트 돌려 줘 그만", "빌드 탭에 테스트 돌려 줘", ("cancel", "그만")),
+                                      ("빌드탭에 테스트를 돌려 줘. 그만해", "빌드 탭에 테스트 돌려 줘", ("cancel", "그만해")),
+                                      ("그만", "", ("cancel", "그만")), ("테스트 돌려 줘 취소", "테스트 돌려 줘", ("cancel", "취소")),
+                                      ("테스트 돌리라고 전해 줘 잘자", "테스트 돌리라고 전해 줘", ("farewell", "잘자")),
+                                      ("테스트 돌려 줘 이만 갈게", "테스트 돌려 줘", ("farewell", "이만 갈게")),
+                                      ("테스트 돌려 줘 대화 종료", "테스트 돌려 줘", ("farewell", "대화 종료")),
+                                      ("빌드 탭에 테스트 돌리는 거 그만", "", ("", "")), ("빌드 탭에 테스트 그리고 배포도 그만", "빌드 탭에 테스트", ("", "")),
+                                      ("빌드 탭에 테스트 돌려 줘 지금", "빌드 탭에 테스트 돌려 줘", ("", ""))):
             self.assertEqual(session.closing(text, before), closing, text)
 
     async def test_what_is_longer_than_recognition_can_hear_is_recognised_in_parts(self):
@@ -583,11 +571,8 @@ class OwnerTest(HandoverCase):
     async def test_an_order_is_carried_out_once_whatever_is_heard_after_it(self):
         self.mind_.plans = {words: order(words) for words in (self.A, self.B, f"{self.A} {self.B}")}
         cough = (NOISE, 0.4)
-        for name, after, told in (
-            ("two coughs", (0.9, cough, 0.9, cough), [self.A]),
-            ("a cough, and later the next order", (0.9, cough, 2.2, self.B), [self.A, self.B]),
-            ("a cough, and at once the next order", (0.9, cough, 0.7, self.B), [f"{self.A} {self.B}"]),
-        ):
+        for name, after, told in (("two coughs", (0.9, cough, 0.9, cough), [self.A]), ("a cough, and later the next order", (0.9, cough, 2.2, self.B), [self.A, self.B]),
+                                  ("a cough, and at once the next order", (0.9, cough, 0.7, self.B), [f"{self.A} {self.B}"])):
             with self.subTest(name):
                 phone, _ = await self.afresh()
                 await self.says(phone, self.A, *after, quiet=3.5)
@@ -615,12 +600,10 @@ class OwnerTest(HandoverCase):
     async def test_a_stop_withdraws_all_that_was_said_before_it(self):
         stop, lean = ("그만", 0.5), "하라고 빌드 탭에 전해"
         self.mind_.plans = {self.A: order(self.A), self.B: order(self.B), f"그만 {lean}": order(f"그만 {lean}")}
-        for name, self.recognition_s, parts, told in (
-            ("he goes on after it", 0.2, (self.A, 1.0, stop, 1.0, self.B), [self.B]),
-            ("and before it is recognised", 0.9, (self.A, 1.0, stop, 0.6, self.B), [self.B]),
-            ("the order is not recognised yet", 0.9, (self.A, 0.7, stop), []),
-            ("it is part of what follows", 0.2, (self.A, 1.0, stop, 0.7, lean), [f"그만 {lean}"]),
-        ):
+        for name, self.recognition_s, parts, told in (("he goes on after it", 0.2, (self.A, 1.0, stop, 1.0, self.B), [self.B]),
+                                                      ("and before it is recognised", 0.9, (self.A, 1.0, stop, 0.6, self.B), [self.B]),
+                                                      ("the order is not recognised yet", 0.9, (self.A, 0.7, stop), []),
+                                                      ("it is part of what follows", 0.2, (self.A, 1.0, stop, 0.7, lean), [f"그만 {lean}"])):
             with self.subTest(name):
                 phone, session = await self.afresh()
                 await self.says(phone, *parts, quiet=3.5)
@@ -744,7 +727,8 @@ class OwnerTest(HandoverCase):
                 await phone.drop()
 
     async def test_a_short_sound_counts_only_as_a_word_that_stands_alone_or_as_a_part_of_his_sentence(self):
-        for parts, handed in (([("아멘", 0.3)], []), ([("네", 0.3)], ["네"]), ([("아멘", 0.3), 0.5, self.A], [f"아멘 {self.A}"]), ([self.A, 0.6, ("꼭", 0.35)], [self.A, f"{self.A} 꼭"])):
+        for parts, handed in (([("아멘", 0.3)], []), ([("네", 0.3)], ["네"]), ([("아멘", 0.3), 0.5, self.A], [f"아멘 {self.A}"]),
+                              ([self.A, 0.6, ("꼭", 0.35)], [self.A, f"{self.A} 꼭"])):
             with self.subTest(parts=parts):
                 self.mind_.plans = {self.A: order(self.A)}
                 phone, _ = await self.afresh()
@@ -791,13 +775,8 @@ class RandomSentencesTest(HandoverCase):
         self.mind_.write, self.mind_.stream_role, self.deps.synthesize = write, slowly_written, slowly_spoken
         kept = []
         self.deps.memory = self.actions.deps.memory = SimpleNamespace(
-            record=lambda role, text, *a, **k: role == "user" and kept.append(text),
-            apply_corrections=lambda t: t,
-            recent_transcript=lambda n: "",
-            card_context=lambda *a, **k: "",
-            agent_context=lambda n: "",
-            distill=lambda: None,
-        )
+            record=lambda role, text, *a, **k: role == "user" and kept.append(text), apply_corrections=lambda t: t,
+            recent_transcript=lambda n: "", card_context=lambda *a, **k: "", agent_context=lambda n: "", distill=lambda: None)
         for _ in range(count):
             names, parts, since = rng.sample(self.WORDS, rng.choice((2, 3))), [], 9.0
             for name in names:
@@ -837,9 +816,10 @@ class SpeakingTest(HandoverCase):
                 telling = asyncio.create_task(session.report("다 됐어요."))
                 await self.until(lambda: "다 됐어요." in phone.said(), 14)
                 began = time.monotonic()
-                (ended,) = await speaking
+                ended, = await speaking
                 await telling
-                self.assertGreater(began - ended, 0.4 + 0.5 + WINDOW_S, "she waits for the end of his sentence, until it is known what he said, and until he has not gone on")
+                self.assertGreater(began - ended, 0.4 + 0.5 + WINDOW_S, "she waits for the end of his sentence, until it is known what "
+                                   "he said, and until he has not gone on")
                 await phone.drop()
 
     async def test_the_answer_to_the_whole_is_not_held_up_by_the_one_to_its_half(self):
@@ -895,6 +875,7 @@ class SpeakingTest(HandoverCase):
         self.assertEqual(self.spoken[:1], ["산책하셨어요."], "it was ready to be said")
         self.assertEqual(phone.said(), ["영화 보셨어요."])
         self.assertEqual([ask for _, ask, _ in self.stage.of("show")], [f"{half} {rest}"], "the screen is drawn for the whole sentence only")
+
 
     async def test_an_older_answer_is_not_said_between_two_halves(self):
         self.mind_.plans = {words: order(words) for words in ("빌드 돌려", "빌드 돌려 달라고 전해")}
@@ -976,7 +957,7 @@ class SpeakingTest(HandoverCase):
         telling = asyncio.create_task(session.report("다 됐어요."))
         await self.until(lambda: session.clip_playing, 8)
         began = time.monotonic()
-        (ended,) = await speaking
+        ended, = await speaking
         await telling
         self.assertGreater(began, ended)
 
@@ -1020,33 +1001,18 @@ class EffectsTest(ActionsCase):
     HARMLESS = ("working", "floor", "location", "place", "place_at", "words", "words_at")  # the request itself, whose turn it is to speak, where he is, that he has spoken
     SCREEN = {"screen": {"ask": "보여 줄 것", "data": {"값": 1}}}
     ANSWERS = {
-        "chat": [{}, {"say": "새 버전이 나왔어요. 지금 업데이트할까요?"}],
-        "recall": [SCREEN, {"say": "새 버전이 나왔어요. 지금 업데이트할까요?"}],
-        "time": [SCREEN],
-        "screen": [SCREEN],
-        "weather": [{"facts": [fact("weather")]}],
+        "chat": [{}, {"say": "새 버전이 나왔어요. 지금 업데이트할까요?"}], "recall": [SCREEN, {"say": "새 버전이 나왔어요. 지금 업데이트할까요?"}], "time": [SCREEN], "screen": [SCREEN], "weather": [{"facts": [fact("weather")]}],
         "schedule": [{"facts": [fact("calendar", when="오늘")]}],
         "rex_status": [{"facts": [fact("tabs")]}],
-        "unable": [
-            {"question": {"text": text, "buttons": [{"label": "네", "answer": "그렇게 해 줘"}, {"label": "아니요", "answer": "아니"}]}}
-            for text in ("메모로 남길까요?", "새 버전으로 지금 업데이트할까요?")
-        ],
+        "unable": [{"question": {"text": text, "buttons": [{"label": "네", "answer": "그렇게 해 줘"}, {"label": "아니요", "answer": "아니"}]}}
+                   for text in ("메모로 남길까요?", "새 버전으로 지금 업데이트할까요?")],
         "research": [{"facts": [fact("look_up", question="에펠탑 높이")]}, {"facts": [fact("memory")], "action": {"order": "에펠탑 높이 조사해 줘"}}],
         COMMAND: [{"action": {"order": "빌드 탭에 테스트 돌리라고 해"}}, {"action": {"order": "빌드 탭에 배포하라고 해"}}, {"action": {"order": "다운로드 폴더에서 계약서 찾아 줘"}}],
-        "job": [{"action": {"stop": 1}}],
-        "allow": [{"action": {"means": "mail", "on": True}}],
-        "dev": [{"action": {"order": "시계 글자를 키워 줘"}}],
-        "music": [
-            {"action": {"do": "stop"}},
-            {"action": {"do": "play"}},
-            {"action": {"do": "wish", "text": "글자를 더 크게"}},
-            {"facts": [fact("songs", query="겨울 노래")], "action": {"do": "play"}},
-        ],
-        "song": [{"action": {"do": "make"}}],
-        "clear": [{"action": {"do": "clear"}}],
+        "job": [{"action": {"stop": 1}}], "allow": [{"action": {"means": "mail", "on": True}}], "dev": [{"action": {"order": "시계 글자를 키워 줘"}}],
+        "music": [{"action": {"do": "stop"}}, {"action": {"do": "play"}}, {"action": {"do": "wish", "text": "글자를 더 크게"}}, {"facts": [fact("songs", query="겨울 노래")], "action": {"do": "play"}}],
+        "song": [{"action": {"do": "make"}}], "clear": [{"action": {"do": "clear"}}],
         "memory": [{"action": {"remember": "내일 저녁 약속이 있어"}}, {"action": {"correct": True}}],
-        "approve": [{"action": {"target": "update"}}],
-        "reject": [{"action": {"target": "pending"}}],
+        "approve": [{"action": {"target": "update"}}], "reject": [{"action": {"target": "pending"}}],
         "explain": [{"wait": "에펠탑, 설명을 준비할게요.", "facts": [fact("look_up", question="에펠탑이 왜 서 있는지")]}, {"kept": 1}],
         "speech": [{"speech": {"names": [], "to": "우리 팀원들", "occasion": "회의"}}],
         "archive": [{"facts": [fact("archive")]}],
@@ -1054,18 +1020,9 @@ class EffectsTest(ActionsCase):
         "navigate": [{"action": {"to": "서울역"}}],
         "none": [],
     }
-    WORDS = {
-        "chat": "오늘 좀 피곤하네",
-        COMMAND: "빌드 탭에 테스트 돌리라고 해",
-        "dev": "시계 글자를 키워 줘",
-        "memory": "내일 저녁 약속이 있어 기억해 줘",
-        "approve": "지금 업데이트해",
-        "research": "에펠탑 높이 조사해 줘",
-        "job": "그거 그만해",
-        "allow": "이제 메일 읽어도 돼",
-        "speech": "회의 시작하는데 우리 팀원들한테 인사 한마디 해 줘",
-        "later": "30분 뒤에 약 먹으라고 알려 줘",
-    }
+    WORDS = {"chat": "오늘 좀 피곤하네", COMMAND: "빌드 탭에 테스트 돌리라고 해", "dev": "시계 글자를 키워 줘", "memory": "내일 저녁 약속이 있어 기억해 줘",
+             "approve": "지금 업데이트해", "research": "에펠탑 높이 조사해 줘", "job": "그거 그만해", "allow": "이제 메일 읽어도 돼", "speech": "회의 시작하는데 우리 팀원들한테 인사 한마디 해 줘",
+             "later": "30분 뒤에 약 먹으라고 알려 줘"}
 
     def setUp(self):
         super().setUp()
@@ -1076,11 +1033,7 @@ class EffectsTest(ActionsCase):
 
     def test_nothing_happens_for_any_template_before_the_sentence_is_over(self):
         self.assertEqual(set(self.ANSWERS), set(answer.TEMPLATES), "a new template needs its answer here")
-        cases = [
-            (template, plan, plan["action"]["order"] if template == COMMAND and "탭" not in str(plan) else self.WORDS.get(template, "그거 해 줘"), True)
-            for template, answers in self.ANSWERS.items()
-            for plan in answers
-        ]
+        cases = [(template, plan, plan["action"]["order"] if template == COMMAND and "탭" not in str(plan) else self.WORDS.get(template, "그거 해 줘"), True) for template, answers in self.ANSWERS.items() for plan in answers]
         cases += [(template, {}, words, False) for words in self.BARE for template in ("none", "chat")]
 
         async def side_by_side():
@@ -1094,17 +1047,12 @@ class EffectsTest(ActionsCase):
     async def waits(self, template, plan, words, acts):
         """``acts``: something does happen once the sentence is over."""
         kept, asked = [], []
-        memory = SimpleNamespace(
-            record=lambda *a, **k: kept.append(a),
-            detect_correction=lambda text: ("리센스", "리센느"),
-            learn_correction=lambda *a: kept.append(a),
-            agent_context=lambda n: "기억",
-            hush=lambda *a: kept.append(a),
-            keep_task=lambda *a: None,
-            archive=lambda *a: {"talks": [], "tasks": []},
-        )
+        memory = SimpleNamespace(record=lambda *a, **k: kept.append(a), detect_correction=lambda text: ("리센스", "리센느"),
+                                 learn_correction=lambda *a: kept.append(a), agent_context=lambda n: "기억", hush=lambda *a: kept.append(a),
+                                 keep_task=lambda *a: None, archive=lambda *a: {"talks": [], "tasks": []})
         roles = FakeRoles(**{"template": template, "say": "네, 그래요.", **plan})
-        lane = self.make(roles=roles, stage=FakeStage({"web": "자료"}), devloop=FakeDevLoop(), memory=memory, agent=FakeAgent(heard=asked), diary=Diary())
+        lane = self.make(roles=roles, stage=FakeStage({"web": "자료"}), devloop=FakeDevLoop(), memory=memory,
+                         agent=FakeAgent(heard=asked), diary=Diary())
         lane.watch_dev = lambda: None
         lane.agent.running = True
         job = lane.agent.start("사진 정리해 줘", "\n보스의 부탁(음성): 사진 정리해 줘\n")
@@ -1115,15 +1063,8 @@ class EffectsTest(ActionsCase):
         session.music_playing = words in self.BARE or plan.get("action", {}).get("do") == "wish"
         session.called = True
         tracks = [{"id": "snow1aaa", "title": "Snowman", "artist": "Sia", "duration_ms": 1000}]
-        lane.offer(
-            session,
-            "action",
-            question="틀까요?",
-            buttons=[actions.YES, actions.NO],
-            tracks=tracks,
-            run=lambda phone: lane.play(phone, tracks, "눈"),
-            again=answer.Question("틀까요?", [actions.YES, actions.NO], [None, None]),
-        )
+        lane.offer(session, "action", question="틀까요?", buttons=[actions.YES, actions.NO], tracks=tracks, run=lambda phone: lane.play(phone, tracks, "눈"),
+                   again=answer.Question("틀까요?", [actions.YES, actions.NO], [None, None]))
 
         def effects():
             return repr(
@@ -1166,6 +1107,7 @@ class EffectsTest(ActionsCase):
             self.assertNotEqual(effects(), before, "and then it is done")
         working.cancel()
 
+
     def test_the_word_that_bridges_a_look_up_is_counted_from_its_beginning(self):
         async def look_up():
             lane = self.make({**LOOK_UP, "wait": "찾아볼게요."}, stage=FakeStage({"web": "330미터"}, delay=0.2))
@@ -1195,12 +1137,10 @@ class SaysMoreTest(HandoverCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.search_s, self.finds = 2.5, {self.ORDER: [self.FOUND], self.AGAIN: []}
-        self.mind_.plans = {
-            self.ORDER: {"template": "music", "facts": [fact("songs", query="쿠바투 엔젤 바이트")], "action": {"do": "play"}, "say": "네, 틀게요."},
-            self.MORE: {"template": "chat", "instead": 1, "say": "아, 그룹이군요."},
-            self.AGAIN: {"template": "music", "instead": 1, "facts": [fact("songs", query="호위 그룹 쿠바투 엔젤 바이트")], "action": {"do": "play"}, "say": "찾지 못했어요."},
-            "아니 됐어": {"template": "chat", "instead": 1, "say": "네."},
-        }
+        self.mind_.plans = {self.ORDER: {"template": "music", "facts": [fact("songs", query="쿠바투 엔젤 바이트")], "action": {"do": "play"}, "say": "네, 틀게요."},
+                            self.MORE: {"template": "chat", "instead": 1, "say": "아, 그룹이군요."},
+                            self.AGAIN: {"template": "music", "instead": 1, "facts": [fact("songs", query="호위 그룹 쿠바투 엔젤 바이트")], "action": {"do": "play"}, "say": "찾지 못했어요."},
+                            "아니 됐어": {"template": "chat", "instead": 1, "say": "네."}}
 
         async def curate(session, query, text, declined=(), count=6, alone=False):
             tracks = self.finds[text]
@@ -1255,13 +1195,8 @@ class SideTalkTest(HandoverCase):
             with self.subTest(reason):
                 kept = []
                 self.deps.memory = self.actions.deps.memory = SimpleNamespace(
-                    record=lambda role, text, *a, **k: role == "user" and kept.append(text),
-                    apply_corrections=lambda t: t,
-                    recent_transcript=lambda n: "",
-                    card_context=lambda *a, **k: "",
-                    agent_context=lambda n: "",
-                    distill=lambda: None,
-                )
+                    record=lambda role, text, *a, **k: role == "user" and kept.append(text), apply_corrections=lambda t: t,
+                    recent_transcript=lambda n: "", card_context=lambda *a, **k: "", agent_context=lambda n: "", distill=lambda: None)
                 self.mind_.plans = {words: {"template": template} for words in (half, whole)}
                 phone, session = await self.afresh("tap")
                 await phone.send(type="set_mode", mode="continuous", reason=reason)
@@ -1291,12 +1226,8 @@ class ButtonTest(HandoverCase):
     @classmethod
     @contextlib.contextmanager
     def for_all(cls):
-        with (
-            mock.patch.object(voice_gateway, "MERGE_GAP_S", WINDOW_S),
-            mock.patch.object(answer, "WAIT_S", 5.0),
-            mock.patch.object(actions, "load_state", dict),
-            mock.patch.object(actions, "save_state", lambda state: None),
-        ):
+        with (mock.patch.object(voice_gateway, "MERGE_GAP_S", WINDOW_S), mock.patch.object(answer, "WAIT_S", 5.0),
+              mock.patch.object(actions, "load_state", dict), mock.patch.object(actions, "save_state", lambda state: None)):
             yield
 
     async def asyncSetUp(self):
@@ -1407,10 +1338,8 @@ class CutShortTest(HandoverCase):
     async def test_a_button_is_read_alone_when_its_question_came_from_a_sentence_in_two_halves(self):
         half, rest = "시간 알려 주고", "노래도 골라 줘"
         buttons = [{"label": "첫째", "answer": "첫째 노래로 해 줘"}, {"label": "둘째", "answer": "둘째 노래로 해 줘"}]
-        self.mind_.plans = {
-            half: {"template": "time", "say": "세 시예요."},
-            f"{half} {rest}": {"template": "recall", "say": "두 곡이 있어요.", "question": {"text": "무엇으로 할까요?", "buttons": buttons}},
-        }
+        self.mind_.plans = {half: {"template": "time", "say": "세 시예요."},
+                            f"{half} {rest}": {"template": "recall", "say": "두 곡이 있어요.", "question": {"text": "무엇으로 할까요?", "buttons": buttons}}}
         self.clip_s = 0.25
         phone, _ = await self.conversation("tap")
         await self.says(phone, half, 1.25, rest)
@@ -1422,10 +1351,9 @@ class CutShortTest(HandoverCase):
     async def test_without_a_playback_reference_nothing_is_said_before_he_has_finished(self):
         self.aecho = False
         half, rest = "시간 알려 주고 빌드 탭에 배포하라고 해", "줄 필요 없어"
-        self.mind_.plans = {
-            half: [{"requests": 2, "template": "time"}, {"say": "세 시예요."}, {"template": COMMAND}, {"action": {"order": "빌드 탭에 배포하라고 해"}, "say": "네, 전할게요."}],
-            f"{half} {rest}": {"template": "recall", "say": "네, 그대로 둘게요?"},
-        }
+        self.mind_.plans = {half: [{"requests": 2, "template": "time"}, {"say": "세 시예요."}, {"template": COMMAND},
+                                   {"action": {"order": "빌드 탭에 배포하라고 해"}, "say": "네, 전할게요."}],
+                            f"{half} {rest}": {"template": "recall", "say": "네, 그대로 둘게요?"}}
         phone, _ = await self.conversation("tap")
         await self.says(phone, half, 1.25, (rest, 0.6))
         self.assertEqual([text for _, text in self.handed], [half, f"{half} {rest}"], "his short second half is not taken for her echo")
@@ -1507,7 +1435,7 @@ class CutShortTest(HandoverCase):
             await send_json(data)
 
         session.send_json = watched
-        (ended,) = await self.says(phone, 0.8, "지금 몇 시야")
+        ended, = await self.says(phone, 0.8, "지금 몇 시야")
         await telling
         self.assertLess(said[0] - ended, 1.1, "0.7 s to the hand-over; the window would add another")
 
@@ -1534,11 +1462,9 @@ class HandedTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.said, [])
 
     async def test_whether_words_are_a_request_by_themselves(self):
-        for whole, texts in (
-            (True, ("빌드 탭에 배포하라고 해", "내일 저녁 약속 기억해 줘", "테스트 돌려", "음악 꺼", "지금 몇 시야", "나 피곤해요")),
-            (False, ("빌드 탭에서 돌고 있는 테스트", "빌드 탭에는 배포 말고", "시간 알려 주고", "오늘은 이만", "노래", "이 카메라")),
-            (None, ("내일 비 와", "오늘 좀 피곤하네", "테스트 돌린다", "그리로 가자")),
-        ):
+        for whole, texts in ((True, ("빌드 탭에 배포하라고 해", "내일 저녁 약속 기억해 줘", "테스트 돌려", "음악 꺼", "지금 몇 시야", "나 피곤해요")),
+                             (False, ("빌드 탭에서 돌고 있는 테스트", "빌드 탭에는 배포 말고", "시간 알려 주고", "오늘은 이만", "노래", "이 카메라")),
+                             (None, ("내일 비 와", "오늘 좀 피곤하네", "테스트 돌린다", "그리로 가자"))):
             for text in texts:
                 self.assertIs(phrases.complete(text), whole, text)
 

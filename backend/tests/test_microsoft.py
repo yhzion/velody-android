@@ -105,17 +105,7 @@ class Microsoft:
         self.live.add(refresh)
         self.access[access] = wanted
         name = base64.urlsafe_b64encode(json.dumps({"preferred_username": self.account, "sub": "SECRET-sub"}).encode()).decode().rstrip("=")
-        return (
-            200,
-            {},
-            {
-                "access_token": access,
-                "refresh_token": refresh,
-                "expires_in": 3599,
-                "id_token": f"SECRET.{name}.SECRET",
-                "scope": " ".join([*(f"https://graph.microsoft.com/{one}" for one in sorted(wanted)), "openid", "profile"]),
-            },
-        )
+        return 200, {}, {"access_token": access, "refresh_token": refresh, "expires_in": 3599, "id_token": f"SECRET.{name}.SECRET", "scope": " ".join([*(f"https://graph.microsoft.com/{one}" for one in sorted(wanted)), "openid", "profile"])}
 
     def get(self, path, headers):
         place, query = unquote(urlsplit(path).path), {key: value[0] for key, value in parse_qs(urlsplit(path).query).items()}
@@ -130,32 +120,14 @@ class Microsoft:
 
 
 def event(title, hour, **more):
-    return {
-        "subject": title,
-        "start": {"dateTime": f"{TODAY}T{hour:02d}:00:00.0000000", "timeZone": "Asia/Seoul"},
-        "end": {"dateTime": f"{TODAY}T{hour:02d}:30:00.0000000", "timeZone": "Asia/Seoul"},
-        "isAllDay": False,
-        "isCancelled": False,
-        "sensitivity": "normal",
-        "location": {"displayName": ""},
-        **more,
-    }
+    return {"subject": title, "start": {"dateTime": f"{TODAY}T{hour:02d}:00:00.0000000", "timeZone": "Asia/Seoul"}, "end": {"dateTime": f"{TODAY}T{hour:02d}:30:00.0000000", "timeZone": "Asia/Seoul"},
+            "isAllDay": False, "isCancelled": False, "sensitivity": "normal", "location": {"displayName": ""}, **more}
 
 
 def post(n, subject="단가 인하 요청", days=0, **more):
     at = datetime.now(cc.HERE) - timedelta(days=days, minutes=n)
-    return {
-        "id": f"AQ{n}==",
-        "subject": subject,
-        "from": {"emailAddress": {"name": "김 대리", "address": "kim@partner.example"}},
-        "receivedDateTime": at.astimezone(ms.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "isRead": True,
-        "isDraft": False,
-        "hasAttachments": False,
-        "bodyPreview": "첫 줄\r\n둘째 줄",
-        "parentFolderId": "in",
-        **more,
-    }
+    return {"id": f"AQ{n}==", "subject": subject, "from": {"emailAddress": {"name": "김 대리", "address": "kim@partner.example"}}, "receivedDateTime": at.astimezone(ms.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "isRead": True, "isDraft": False,
+            "hasAttachments": False, "bodyPreview": "첫 줄\r\n둘째 줄", "parentFolderId": "in", **more}
 
 
 class Signed(Played, ActionsCase):
@@ -208,13 +180,9 @@ class SignInTest(Signed):
         with self.assertLogs("velody", logging.DEBUG) as logs:
             url, card = run(flow())
         asked = dict(parse_qsl(urlsplit(url).query))
-        self.assertEqual(
-            (asked["scope"], asked["code_challenge_method"], asked["response_type"], asked["client_id"], asked["redirect_uri"]),
-            ("openid profile offline_access", "S256", "code", CLIENT, "msauth://io.github.yhzion.velody/kV2GU8xT7ZPyjzpLzuv8%2F%2B9mDoA%3D"),
-        )
-        self.assertEqual(
-            (card["status"], card["account"], card["disconnect"], [(one["title"], one["on"]) for one in card["reads"]]), ("Active", BOSS, "Disconnect", [("email", True), ("calendar", True)])
-        )
+        self.assertEqual((asked["scope"], asked["code_challenge_method"], asked["response_type"], asked["client_id"], asked["redirect_uri"]),
+                         ("openid profile offline_access", "S256", "code", CLIENT, "msauth://io.github.yhzion.velody/kV2GU8xT7ZPyjzpLzuv8%2F%2B9mDoA%3D"))
+        self.assertEqual((card["status"], card["account"], card["disconnect"], [(one["title"], one["on"]) for one in card["reads"]]), ("Active", BOSS, "Disconnect", [("email", True), ("calendar", True)]))
         self.assertEqual({scope for form in self.there.tokens for scope in form["scope"].split()}, {"openid", "profile", "offline_access", "Mail.Read", "Calendars.Read"})
         self.assertFalse([form for form in self.there.tokens if "client_secret" in form])
         verifier = self.there.tokens[0]["code_verifier"]
@@ -460,26 +428,14 @@ class GraphTest(Signed):
             self.assertLess(slept.call_count, 5)
 
     def test_the_calendar_comes_whole_with_private_ones_shut_and_called_off_ones_left_out(self):
-        first = [
-            event("분기 회의", 9, location={"displayName": "3층 회의실"}),
-            event("병원", 10, sensitivity="private", location={"displayName": "서울"}),
-            event("면담", 11, sensitivity="confidential"),
-            event("취소", 12, isCancelled=True),
-        ]
-        self.there.graph["/me/calendarView"] = lambda query: (
-            {"value": [event("Canceled: 옛 회의", 13), event("저녁", 18)]} if "$skip" in query else {"value": first, "@odata.nextLink": f"{ms.GRAPH}/v1.0/me/calendarView?$skip=4"}
-        )
+        first = [event("분기 회의", 9, location={"displayName": "3층 회의실"}), event("병원", 10, sensitivity="private", location={"displayName": "서울"}), event("면담", 11, sensitivity="confidential"), event("취소", 12, isCancelled=True)]
+        self.there.graph["/me/calendarView"] = lambda query: {"value": [event("Canceled: 옛 회의", 13), event("저녁", 18)]} if "$skip" in query else {"value": first, "@odata.nextLink": f"{ms.GRAPH}/v1.0/me/calendarView?$skip=4"}
         (day,) = cc.Diary().look("오늘")["days"]
-        self.assertEqual(
-            [(one["title"], one.get("place"), one["clock"]) for one in day["events"]],
-            [("분기 회의", "3층 회의실", "09:00–09:30"), ("비공개 일정", None, "10:00–10:30"), ("비공개 일정", None, "11:00–11:30"), ("저녁", None, "18:00–18:30")],
-        )
+        self.assertEqual([(one["title"], one.get("place"), one["clock"]) for one in day["events"]], [("분기 회의", "3층 회의실", "09:00–09:30"), ("비공개 일정", None, "10:00–10:30"), ("비공개 일정", None, "11:00–11:30"), ("저녁", None, "18:00–18:30")])
         _, query, headers = self.there.asked[0]
         self.assertEqual(headers["Prefer"], 'outlook.timezone="Asia/Seoul"')
         self.assertTrue(query["startDateTime"].endswith("+09:00"))
-        self.assertEqual(
-            set(query["$select"].split(",")), {"subject", "start", "end", "isAllDay", "isCancelled", "sensitivity", "location"}, "what others write into an invitation is not even asked for"
-        )
+        self.assertEqual(set(query["$select"].split(",")), {"subject", "start", "end", "isAllDay", "isCancelled", "sensitivity", "location"}, "what others write into an invitation is not even asked for")
         self.assertEqual(self.noted("runs"), [], "Claude is not asked at all")
 
     def test_an_entry_whose_sensitivity_is_not_told_is_shut(self):
@@ -498,20 +454,15 @@ class GraphTest(Signed):
         self.assertFalse({"$filter", "$orderby"} & set(found), "Graph takes neither beside a search")
 
     def test_the_list_holds_what_fits(self):
-        self.there.graph |= {
-            "/me/mailFolders/junkemail": {"id": "junk"},
-            "/me/mailFolders/deleteditems": {"id": "bin"},
-            "/me/messages": {"value": [post(1), post(2, parentFolderId="junk"), post(3, parentFolderId="bin"), post(4, isDraft=True), post(5, days=9), post(6, isRead=False), post(7)]},
-        }
+        self.there.graph |= {"/me/mailFolders/junkemail": {"id": "junk"}, "/me/mailFolders/deleteditems": {"id": "bin"},
+                             "/me/messages": {"value": [post(1), post(2, parentFolderId="junk"), post(3, parentFolderId="bin"), post(4, isDraft=True), post(5, days=9), post(6, isRead=False), post(7)]}}
         found = ms.mails(private_read.search({"where": "all", "words": "단가", "days": 2, "max": 2}))
         self.assertEqual(([one["id"] for one in found["mails"]], found["more"]), (["microsoft:AQ1==", "microsoft:AQ6=="], True))
         self.assertEqual({key: found["mails"][1][key] for key in ("from", "unread", "begins")}, {"from": "김 대리 <kim@partner.example>", "unread": True, "begins": "첫 줄 둘째 줄"})
 
     def test_a_mail_has_its_text_bounded_and_of_what_is_attached_only_names(self):
-        self.there.graph |= {
-            "/me/messages/AQ1==": post(1, hasAttachments=True, body={"contentType": "text", "content": "가" * 50_000}, toRecipients=[{"emailAddress": {"address": BOSS}}]),
-            "/me/messages/AQ1==/attachments": {"value": [{"name": "견적서.pdf", "contentBytes": "SECRET"}, {"name": "logo.png", "isInline": True}]},
-        }
+        self.there.graph |= {"/me/messages/AQ1==": post(1, hasAttachments=True, body={"contentType": "text", "content": "가" * 50_000}, toRecipients=[{"emailAddress": {"address": BOSS}}]),
+                             "/me/messages/AQ1==/attachments": {"value": [{"name": "견적서.pdf", "contentBytes": "SECRET"}, {"name": "logo.png", "isInline": True}]}}
         told = ms.mail("microsoft:AQ1==")
         self.assertEqual((told["attachments"], told["to"]), (["견적서.pdf"], [BOSS]))
         self.assertLess(len(told["text"]), cr.BODY_CHARS + 10)

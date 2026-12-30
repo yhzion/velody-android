@@ -72,7 +72,7 @@ class Phone:
 
     async def sound(self, audio):
         for at in range(0, len(audio) - FRAME_SAMPLES + 1, FRAME_SAMPLES):
-            await self.ws.send(f32_to_pcm16(audio[at : at + FRAME_SAMPLES]))
+            await self.ws.send(f32_to_pcm16(audio[at:at + FRAME_SAMPLES]))
             await asyncio.sleep(0.02)
 
     def said(self):
@@ -99,13 +99,8 @@ class FaultSetting:
         """Waits and files that are other ones in a test."""
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        for module, name, value in (
-            (actions, "STATE_FILE", Path(self.tmp.name) / "state.json"),
-            (actions, "TOUCH_S", 0.0),
-            (answer, "WAIT_S", 5.0),
-            (voice_gateway, "MERGE_GAP_S", 0.1),
-            (actions, "datetime", SimpleNamespace(now=lambda: datetime(2026, 12, 27, 14))),
-        ):  # by night news makes no sound
+        for module, name, value in ((actions, "STATE_FILE", Path(self.tmp.name) / "state.json"), (actions, "TOUCH_S", 0.0), (answer, "WAIT_S", 5.0),
+                                    (voice_gateway, "MERGE_GAP_S", 0.1), (actions, "datetime", SimpleNamespace(now=lambda: datetime(2026, 12, 27, 14)))):  # by night news makes no sound
             patch = mock.patch.object(module, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -123,7 +118,8 @@ class FaultSetting:
             return tone(self.clip_s)
 
         self.deps = Deps(transcribe=transcribe, synthesize=synthesize, match_wake=phrases.match_wake, match_stop=phrases.match_stop, strip_wake=phrases.strip_wake)
-        self.actions = actions.Actions(self.deps, roles=FakeRoles(), agent=FakeAgent(), weather=FakeWeather(), stage=FakeStage(), music=FakeMusic())
+        self.actions = actions.Actions(self.deps, roles=FakeRoles(), agent=FakeAgent(), weather=FakeWeather(), stage=FakeStage(),
+                                       music=FakeMusic())
         self.deps.on_user_text, self.deps.on_control = self.actions.on_user_text, self.actions.on_control
         self.gateway = Gateway(self.deps, "secret")
         self.server = await websockets.serve(self.gateway.handler, "127.0.0.1", 0, process_request=self.gateway.process_request)
@@ -158,6 +154,7 @@ class FaultSetting:
             async with asyncio.timeout(limit):
                 while not condition():
                     await asyncio.sleep(0.01)
+
 
     async def read_out(self, session):
         """Until she has read aloud what is on the screen."""
@@ -235,9 +232,8 @@ class DroppedPhoneTest(FaultCase):
         self.mind(template="approve", action={"target": "pending"})
         phone = await self.phone()
         tracks = [{"id": f"vid{i}", "title": f"곡{i}", "artist": "가", "duration_ms": 1000, "url": f"http://x/vid{i}.mp3"} for i in range(3)]
-        self.actions.offer(
-            self.session(), "action", question="틀까요?", buttons=[], tracks=tracks, again=answer.Question("틀까요?", [], []), run=lambda phone: self.actions.play(phone, tracks, "겨울")
-        )
+        self.actions.offer(self.session(), "action", question="틀까요?", buttons=[], tracks=tracks, again=answer.Question("틀까요?", [], []),
+                           run=lambda phone: self.actions.play(phone, tracks, "겨울"))
         await self.session().unheard("응 틀어줘")
         await settled(0.1)
         await phone.drop()
@@ -255,15 +251,9 @@ class DroppedPhoneTest(FaultCase):
         session = self.session()
         session.ws = SimpleNamespace(send=mock.AsyncMock(side_effect=ConnectionClosedError(None, None)))
         for name in ("vid1", "vid2"):
-            await self.actions.send(
-                session,
-                protocol.msg(
-                    "music",
-                    action="queue",
-                    track={"id": name, "artist": "가", "title": "나", "duration_ms": 1000, "url": "http://x/a.mp3"},
-                    tracks=[{"id": name, "artist": "가", "title": "나", "duration_ms": 1000}],
-                ),
-            )
+            await self.actions.send(session, protocol.msg("music", action="queue",
+                                                          track={"id": name, "artist": "가", "title": "나", "duration_ms": 1000, "url": "http://x/a.mp3"},
+                                                          tracks=[{"id": name, "artist": "가", "title": "나", "duration_ms": 1000}]))
         self.assertFalse(session.closed)
         await phone.drop()
         back = await self.phone()
@@ -400,7 +390,7 @@ class OrderQuestionTest(FaultCase):
     async def test_an_action_that_asks_for_an_order_leaves_the_phone_listening(self):
         phone, session = await self.ordered()
         await settled(0.1)
-        (shown,) = phone.questions()
+        shown, = phone.questions()
         self.assertEqual((shown["text"], shown["buttons"]), (self.QUESTION, [actions.YES, actions.NO]))
         self.assertTrue(session.quiet, "a question holds the conversation while the order waits")
         self.assertEqual(session.state, "listening", "the phone must not be left on thinking while the order waits")
@@ -483,12 +473,8 @@ class OrderQuestionTest(FaultCase):
 
     def two(self):
         """The next request holds two orders that both need his yes."""
-        plan = [
-            {"requests": 2, "template": "agent"},
-            {"action": {"order": "테스트 돌려"}, "say": "전할게요."},
-            {"template": "agent"},
-            {"action": {"order": "열쇠를 서랍에 넣어"}, "say": "그것도 전할게요."},
-        ]
+        plan = [{"requests": 2, "template": "agent"}, {"action": {"order": "테스트 돌려"}, "say": "전할게요."},
+                {"template": "agent"}, {"action": {"order": "열쇠를 서랍에 넣어"}, "say": "그것도 전할게요."}]
         roles_, left = self.actions.roles, [plan]
         write = roles_.write
         roles_.write = lambda messages: left.pop() if left and "news of work he handed over" not in messages[-1]["content"] else write(messages)
@@ -810,7 +796,9 @@ class HoldAndClipTest(FaultCase):
     async def test_a_song_named_while_another_plays_is_announced_by_a_clip(self):
         phone = await self.phone()
         session = self.session()
-        self.actions.roles = FakeRoles(songs=SNOW[:1], named=True, template="music", facts=[fact("songs", query="스노우맨")], action={"do": "play"}, say="Sia의 Snowman 들려 드릴게요.")
+        self.actions.roles = FakeRoles(songs=SNOW[:1], named=True, template="music",
+                                        facts=[fact("songs", query="스노우맨")], action={"do": "play"},
+                                        say="Sia의 Snowman 들려 드릴게요.")
         with mock.patch.object(voice_gateway, "MUSIC_START_S", 30):
             await session.music_requested()
             await session.unheard("스노우맨 틀어줘")
@@ -851,7 +839,7 @@ class HoldAndClipTest(FaultCase):
         telling = asyncio.create_task(session.report(TWO_PIECES))
         await self.until(lambda: phone.voice_s > CLIP_HEARD_S + 0.1)  # the second piece has begun
         states = [event["state"] for event in phone.events if event["type"] == "state"]
-        self.assertEqual(states[states.index("speaking") :], ["speaking"], "the phone never showed listening while the clip went on")
+        self.assertEqual(states[states.index("speaking"):], ["speaking"], "the phone never showed listening while the clip went on")
         await asyncio.wait_for(telling, 8)
         await self.until(lambda: [e["state"] for e in phone.events if e["type"] == "state"][-1] == "listening")
         await phone.drop()
@@ -1245,7 +1233,7 @@ class HoldTest(FaultCase):
                     self.assertEqual(session.state, "speaking")
                 await speaking
                 self.assertEqual((talk.stopped, len(phone.loud) == 15), (reason if stops else "", not stops))
-                self.assertEqual("thinking" in [e.get("state") for e in phone.events[before : before + 2]], stops)
+                self.assertEqual("thinking" in [e.get("state") for e in phone.events[before:before + 2]], stops)
                 session.busy_actions -= 1
                 await phone.drop()
 
@@ -1453,7 +1441,8 @@ class DecisionTest(FaultCase):
 
     async def test_an_answer_to_another_question_never_applies_or_sends_back_a_change(self):
         """A change waits for hours. Meanwhile Velody asks other things, with numbered choices or about other approvals."""
-        for question in ("빌드 탭이 물어봐요. 첫 번째는 지우기, 두 번째는 남겨 두기예요.", "정리 탭이 승인을 기다려요. 승인할까요?", "빌드 탭이 보스를 기다리고 있어요."):
+        for question in ("빌드 탭이 물어봐요. 첫 번째는 지우기, 두 번째는 남겨 두기예요.", "정리 탭이 승인을 기다려요. 승인할까요?",
+                         "빌드 탭이 보스를 기다리고 있어요."):
             for words in ("첫 번째 걸로 해", "두 번째", "네", "응 그렇게 해", "승인해", "반려해"):
                 phone, session = await self.announced()
                 await session.report(question)

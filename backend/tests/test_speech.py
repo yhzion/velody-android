@@ -20,25 +20,15 @@ ASKED = "오늘 데이터메이커 직원들이 신년을 맞아 모였는데 �
 WHO = {"names": ["데이터메이커"], "to": "데이터메이커 직원들", "occasion": "신년 모임", "wish": "힘이 되는 말"}
 SOURCES = [{"name": "news.kr", "title": "데이터메이커, 장관 표창", "date": "2026-11-19", "text": "데이터메이커가 시냅스로 매출 150억원을 올려 장관 표창을 받았다."}]
 SECRET = "보스의 비밀 약속은 병원"
-LINES = [
-    {"thought": "사이를 잇는 사람들"},
-    {"say": "아니 근데 여러분, 시냅스를 만드셨잖아요.", "n": 1, "quote": "시냅스로"},
-    {"say": "저는 한 방울이라 사이가 없어요."},
-    {"say": "올해도 서로 이어 주세요."},
-]
+LINES = [{"thought": "사이를 잇는 사람들"}, {"say": "아니 근데 여러분, 시냅스를 만드셨잖아요.", "n": 1, "quote": "시냅스로"},
+         {"say": "저는 한 방울이라 사이가 없어요."}, {"say": "올해도 서로 이어 주세요."}]
 
 
 class SpeechTest(FaultCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        self.deps.memory = SimpleNamespace(
-            card_context=lambda *a, **k: SECRET,
-            agent_context=lambda *a: SECRET,
-            recent_transcript=lambda n: SECRET,
-            record=lambda *a: self.kept.append(a),
-            apply_corrections=lambda text: text,
-            hush=lambda s: None,
-        )
+        self.deps.memory = SimpleNamespace(card_context=lambda *a, **k: SECRET, agent_context=lambda *a: SECRET, recent_transcript=lambda n: SECRET, record=lambda *a: self.kept.append(a),
+                                           apply_corrections=lambda text: text, hush=lambda s: None)
         self.kept, self.prompts, self.lines, self.sources, self.searched = [], [], LINES, SOURCES, []
         self.write_s = self.search_s = 0.0
 
@@ -111,15 +101,8 @@ class SpeechTest(FaultCase):
         self.assertTrue(all("데이터메이커" in query and "비밀" not in query for query in self.searched[0]))
 
     async def test_a_sentence_with_something_that_was_not_found_is_left_out(self):
-        self.lines = [
-            LINES[1],
-            {"say": "시냅스로 150억을 해내셨잖아요.", "n": 1, "quote": "매출 150억원"},
-            {"say": "저는 150억 번 충전해도 못 해요."},
-            {"say": "매출이 900억이나 되시죠.", "n": 1, "quote": "매출 150억원"},
-            {"say": "Globex 고객도 좋아하잖아요."},
-            {"say": "대통령 표창도 받으셨고요.", "n": 1, "quote": "대통령 표창"},
-            *LINES[2:],
-        ]
+        self.lines = [LINES[1], {"say": "시냅스로 150억을 해내셨잖아요.", "n": 1, "quote": "매출 150억원"}, {"say": "저는 150억 번 충전해도 못 해요."}, {"say": "매출이 900억이나 되시죠.", "n": 1, "quote": "매출 150억원"}, {"say": "Globex 고객도 좋아하잖아요."},
+                      {"say": "대통령 표창도 받으셨고요.", "n": 1, "quote": "대통령 표창"}, *LINES[2:]]
         await self.asks()
         await self.over()
         for wrong in ("900", "Globex", "대통령"):
@@ -236,13 +219,11 @@ class SpeechTest(FaultCase):
         session = self.session()
         self.actions.roles.write = lambda messages: [{"template": "speech", "speech": WHO}]
         import handover
-
         handed = handover.Handed(ASKED, 0.0)
 
         async def request():
             handed.enter()
             await self.actions.on_user_text(session, handed.text)
-
         asking = asyncio.create_task(request())
         await settled(0.4)
         self.assertEqual(self.link.said(), [])
@@ -263,15 +244,8 @@ class WordsTest(unittest.TestCase):
         ok = lambda say, **more: speech.faults({"say": say, **more}, SOURCES, "신년")  # noqa: E731
         self.assertEqual(ok("시냅스로 150억을 해내셨잖아요.", n=1, quote="시냅스로 매출 150억원"), "")
         self.assertEqual(ok("새해엔 조금 천천히 걸어요."), "")
-        for wrong in (
-            {"say": "직원이 59명이시죠."},
-            {"say": "찾아보니 대단하시더라고요."},
-            {"say": "안녕하세요, 저는 벨로디예요."},
-            {"say": "보스가 좋아하실 거예요."},
-            {"say": "백오십 명이 모이셨네요."},
-            {"say": "표창을 받으셨죠.", "n": 2, "quote": "장관 표창"},
-            {"say": "교육부 장관상도 카이스트대학교도 받으셨죠."},
-        ):
+        for wrong in ({"say": "직원이 59명이시죠."}, {"say": "찾아보니 대단하시더라고요."}, {"say": "안녕하세요, 저는 벨로디예요."}, {"say": "보스가 좋아하실 거예요."},
+                      {"say": "백오십 명이 모이셨네요."}, {"say": "표창을 받으셨죠.", "n": 2, "quote": "장관 표창"}, {"say": "교육부 장관상도 카이스트대학교도 받으셨죠."}):
             self.assertTrue(speech.faults(wrong, SOURCES, "신년"), wrong)
 
     def test_the_skill_keeps_its_form_and_its_sources_stay_out_of_the_prompt(self):

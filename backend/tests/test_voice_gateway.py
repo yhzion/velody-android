@@ -27,7 +27,7 @@ def tone(seconds: float, amp: float = 0.2) -> np.ndarray:
 
 def frames(audio: np.ndarray) -> list[np.ndarray]:
     n = len(audio) // FRAME_SAMPLES
-    return [audio[i * FRAME_SAMPLES : (i + 1) * FRAME_SAMPLES] for i in range(n)]
+    return [audio[i * FRAME_SAMPLES:(i + 1) * FRAME_SAMPLES] for i in range(n)]
 
 
 class VadTest(unittest.TestCase):
@@ -150,6 +150,8 @@ class GatewayCase:
         c = asyncio.create_task(self.ask(session, "C?", ttl_s=0.8))
         return a, b, c
 
+
+
     @staticmethod
     def velody_speaks(session, seconds_ago=0.0):
         """Her voice was last heard [secondsAgo] seconds ago (and at that moment only)."""
@@ -180,7 +182,8 @@ class GatewayCase:
             await ws.send(bytes(FRAME_SAMPLES * 2))
             await asyncio.sleep(FRAME_SAMPLES / SAMPLE_RATE)
 
-    def run_session(self, scripted_texts, script, synthesize=None, on_user_text=None, holder=None, is_check=None, polish=None):
+    def run_session(self, scripted_texts, script, synthesize=None, on_user_text=None, holder=None, is_check=None,
+                    polish=None):
         async def main():
             texts = list(scripted_texts)
 
@@ -207,7 +210,6 @@ class GatewayCase:
             events = []
             try:
                 async with websockets.connect(f"ws://127.0.0.1:{port}/v1/voice?token=secret") as ws:
-
                     async def reader():
                         async for m in ws:
                             events.append(m if isinstance(m, bytes) else json.loads(m))
@@ -299,7 +301,8 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
             await asyncio.sleep(0.8)
 
         events = self.run_session(["헤이 벨로디"], script, synthesize=lambda text: asyncio.sleep(0, tone(0.3)))
-        self.assertTrue(any(isinstance(e, dict) and e.get("type") == "mode" and e.get("mode") == "continuous" and e.get("reason") == "wake" for e in events))
+        self.assertTrue(any(isinstance(e, dict) and e.get("type") == "mode" and e.get("mode") == "continuous"
+                            and e.get("reason") == "wake" for e in events))
         self.assertTrue(any(isinstance(e, dict) and e.get("delta", "").strip() in voice_gateway.GREETINGS for e in events))
         self.assertTrue(any(isinstance(e, bytes) and any(e) for e in events))
 
@@ -315,7 +318,8 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
             await self.stream(ws, np.concatenate([tone(1.0), np.zeros(SAMPLE_RATE * 5, np.float32)]))
             await asyncio.sleep(1.0)
 
-        self.run_session(["오늘 날씨", "오늘 날씨 어때?"], script, on_user_text=on_user_text, is_check=lambda text: "날씨" in text)
+        self.run_session(["오늘 날씨", "오늘 날씨 어때?"], script, on_user_text=on_user_text,
+                         is_check=lambda text: "날씨" in text)
         self.assertEqual(seen, [("오늘 날씨 어때?", True, True)], "held before the request is dispatched")
 
     def test_an_early_hold_that_no_request_follows_is_let_go_in_a_tap_exchange(self):
@@ -394,7 +398,6 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
 
     def test_no_reply_is_heard_when_only_noise_reached_the_microphone(self):
         """2026-12-22, 10:45 to 11:00: "완료했어요", "오늘 날씨는 어때요?" to a room where nobody had spoken."""
-
         async def script(ws):
             await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
             await settled(0.2)
@@ -615,7 +618,8 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
         texts = "".join(e.get("delta", "") for e in events if isinstance(e, dict) and e.get("type") == "assistant_text")
         self.assertIn("세션은 세 개예요.", texts)
 
-    def run_gateway_with_holder(self, script, synthesize, holder, is_check=None, scripted=None, match_wake=None, match_stop=None, on_user_text=None, to_stage=None, strip_wake=None):
+    def run_gateway_with_holder(self, script, synthesize, holder, is_check=None, scripted=None, match_wake=None,
+                                match_stop=None, on_user_text=None, to_stage=None, strip_wake=None):
         async def main():
             texts = list(scripted or [])
 
@@ -639,7 +643,6 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
             events = []
             try:
                 async with websockets.connect(f"ws://127.0.0.1:{port}/v1/voice?token=secret") as ws:
-
                     async def reader():
                         async for m in ws:
                             events.append(m if isinstance(m, bytes) else json.loads(m))
@@ -668,7 +671,6 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
             events = []
             try:
                 async with websockets.connect(f"ws://127.0.0.1:{port}/v1/voice?token=secret") as phone:
-
                     async def reader():
                         async for m in phone:
                             events.append(m if isinstance(m, bytes) else json.loads(m))
@@ -840,8 +842,8 @@ class LoopbackTest(GatewayCase, unittest.TestCase):
             await asyncio.sleep(1.2)
             session = next(iter(holder["gw"].sessions.values()))
             holder["state"] = (session.mode, session.held, session.addressed())
-
-        events = self.run_gateway_with_holder(script, synthesize, holder, scripted=["헤이 벨로디"], match_wake=lambda t: "벨로디" in t)
+        events = self.run_gateway_with_holder(script, synthesize, holder, scripted=["헤이 벨로디"],
+                                              match_wake=lambda t: "벨로디" in t)
         self.assertEqual(holder["state"], ("continuous", True, True))
         self.assertTrue(any(isinstance(e, bytes) and any(e) for e in events))
         self.assertEqual(spoken, [voice_gateway.GREETINGS[0]])
@@ -1211,7 +1213,8 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             self.assertEqual(await asyncio.wait_for(task, 1.0), "네 하세요", "a button is")
 
         with mock.patch.object(voice_gateway, "MUSIC_GAP_S", 0.2):
-            self.run_gateway_with_holder(script, lambda text: asyncio.sleep(0, tone(0.2)), holder, scripted=["네 좋아요"], on_user_text=on_user_text)
+            self.run_gateway_with_holder(script, lambda text: asyncio.sleep(0, tone(0.2)), holder, scripted=["네 좋아요"],
+                                         on_user_text=on_user_text)
 
     def test_words_begun_after_the_question_answer_it(self):
         holder = {}
@@ -1348,10 +1351,8 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             self.assertIsNone(session.question)
             self.assertFalse(session.quiet)
 
-        self.run_gateway_with_holder(
-            script, None, holder, scripted=["헤이 벨로디", "그만"], on_user_text=on_user_text, match_stop=lambda t: False, match_wake=lambda t: "벨로디" in t, strip_wake=phrases.strip_wake
-        )
-
+        self.run_gateway_with_holder(script, None, holder, scripted=["헤이 벨로디", "그만"], on_user_text=on_user_text,
+                                     match_stop=lambda t: False, match_wake=lambda t: "벨로디" in t, strip_wake=phrases.strip_wake)
     def test_cancelling_an_old_asker_ends_only_its_own_question(self):
         holder = {}
 
@@ -1430,7 +1431,8 @@ class QuestionTest(GatewayCase, unittest.TestCase):
                 self.assertEqual(await asyncio.wait_for(task, 1.0), "네 하세요", "a button is")
 
             with mock.patch.object(voice_gateway, "MUSIC_GAP_S", 0.2):
-                self.run_gateway_with_holder(script, lambda text: asyncio.sleep(0, tone(0.2)), holder, scripted=["사랑은 비를 타고"], on_user_text=on_user_text)
+                self.run_gateway_with_holder(script, lambda text: asyncio.sleep(0, tone(0.2)), holder, scripted=["사랑은 비를 타고"],
+                                             on_user_text=on_user_text)
         self.assertEqual(handled, ["사랑은 비를 타고", "사랑은 비를 타고"])
 
     def test_the_last_words_of_a_video_do_not_answer_a_question(self):
@@ -1459,7 +1461,8 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             await ws.send(json.dumps({"type": "answer", "id": session.question.id, "answer": "네 하세요"}))
             self.assertEqual(await asyncio.wait_for(task, 1.0), "네 하세요", "a button is")
 
-        self.run_gateway_with_holder(script, lambda text: asyncio.sleep(0, tone(0.2)), holder, scripted=["네 그렇게 하겠습니다"], on_user_text=on_user_text)
+        self.run_gateway_with_holder(script, lambda text: asyncio.sleep(0, tone(0.2)), holder, scripted=["네 그렇게 하겠습니다"],
+                                     on_user_text=on_user_text)
 
     def test_the_short_last_line_of_a_video_does_not_answer_a_question(self):
         """Under a second of words: the rule takes half of what he said, not a full second of sound."""
@@ -1505,7 +1508,8 @@ class QuestionTest(GatewayCase, unittest.TestCase):
             await asyncio.wait_for(task, 1.0)
 
         with mock.patch.object(voice_gateway, "MUSIC_GAP_S", 0.2):
-            self.run_gateway_with_holder(script, lambda text: asyncio.sleep(0, tone(0.2)), holder, scripted=["그만"], on_user_text=on_user_text, match_stop=lambda t: "그만" in t)
+            self.run_gateway_with_holder(script, lambda text: asyncio.sleep(0, tone(0.2)), holder, scripted=["그만"],
+                                         on_user_text=on_user_text, match_stop=lambda t: "그만" in t)
 
     def test_what_the_boss_says_in_reply_is_the_answer(self):
         handled = []
@@ -1534,7 +1538,6 @@ class QuestionTest(GatewayCase, unittest.TestCase):
 
 class CarTest(GatewayCase, unittest.TestCase):
     """In a car she comes out of its loudspeakers and back in through its microphone, 0.1 to 0.3 s later and in spite of the canceller."""
-
     __test__ = True
 
     async def in_car(self, ws, holder, car=True):
@@ -1648,7 +1651,8 @@ class EchoRuleTest(GatewayCase, unittest.TestCase):
 
     def say_while_velody_speaks(self, holder, aecho, handled, velody_speaks=True):
         async def script(ws):
-            await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "continuous", "wake": False, "aecho": aecho}))
+            await ws.send(json.dumps({"type": "hello", "device": "test", "mode": "continuous", "wake": False,
+                                      "aecho": aecho}))
             await asyncio.sleep(0.3)
             session = next(iter(holder["gw"].sessions.values()))
             session.assistant_recent = "보스, 세션은 세 개예요. 모두 작업 중이에요."

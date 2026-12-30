@@ -4,7 +4,6 @@
 
 Speech and recognition time are both shortened ten times (same ratio as the real thing).
 """
-
 import asyncio
 import sys
 

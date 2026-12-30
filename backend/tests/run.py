@@ -51,21 +51,16 @@ def part(name: str, nth: int, parts: int) -> int:
     """In a process of its own: every ``parts``-th class of the file, from the ``nth``. Together the parts are the whole file."""
     sys.path[:0] = [str(HERE), str(HERE.parent)]
     import apart  # before any test is loaded: from here on the live server's data and services are out of reach
-
     mine = [test for tests in of_file(name)[nth::parts] for test in tests]
     import contract_watch  # it is put on by its import, and only now: the tests set their environment while they load
-
     contract_watch.TEST = name
     result = unittest.TextTestRunner().run(unittest.TestSuite(mine))
     for direction, kind, path, place in contract_watch.REFUSALS:
         if direction == "watch/error":
             print(f"CONTRACT {direction} {kind} at {place}: the watch itself broke; the server went on", file=sys.stderr)
         else:
-            print(
-                f"CONTRACT {direction} {kind} at {place}: refused at {path} -- {contract_watch.see(direction)}, or fix the code at {place}; if a test made it up, "
-                "complete it or add a line to backend/tests/contract_excused.json (test, direction, type, path, reason)",
-                file=sys.stderr,
-            )
+            print(f"CONTRACT {direction} {kind} at {place}: refused at {path} -- {contract_watch.see(direction)}, or fix the code at {place}; if a test made it up, "
+                  "complete it or add a line to backend/tests/contract_excused.json (test, direction, type, path, reason)", file=sys.stderr)
     for nth_excuse, entry in enumerate(contract_watch.EXCUSES):
         if entry.get("test") == name and nth_excuse not in contract_watch.USED_EXCUSES:
             print(f"UNUSED EXCUSE {entry}", file=sys.stderr)
@@ -88,16 +83,8 @@ def run(file: Path, nth: int, parts: int) -> tuple[str, float, int, str, list[st
     the LEFT OUT rows that tell why: what this machine lacks)"""
     began = time.monotonic()
     try:
-        done = subprocess.run(
-            [sys.executable, str(HERE / "run.py"), "--part", file.stem, str(nth), str(parts)],
-            cwd=HERE.parent,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            errors="replace",
-            timeout=PATIENCE_S,
-        )
+        done = subprocess.run([sys.executable, str(HERE / "run.py"), "--part", file.stem, str(nth), str(parts)], cwd=HERE.parent,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=PATIENCE_S)
         said, code = done.stdout, done.returncode
     except subprocess.TimeoutExpired as exc:
         said, code = (exc.stdout or b"").decode(errors="replace"), "none: it took too long"
@@ -107,14 +94,7 @@ def run(file: Path, nth: int, parts: int) -> tuple[str, float, int, str, list[st
     lacked = [row for row in rows if MAY_BE_LEFT_OUT.search(row)]
     left_out = len(rows) - len(lacked)
     fine = code == 0 and count and not left_out
-    return (
-        file.stem + (f" {nth + 1}/{parts}" if parts > 1 else ""),
-        time.monotonic() - began,
-        count,
-        "" if fine else f"{said}\nexit code {code}, {count} tests, {left_out} left out",
-        re.findall(r"^UNUSED EXCUSE (.*)", said, re.MULTILINE),
-        lacked,
-    )
+    return file.stem + (f" {nth + 1}/{parts}" if parts > 1 else ""), time.monotonic() - began, count, "" if fine else f"{said}\nexit code {code}, {count} tests, {left_out} left out", re.findall(r"^UNUSED EXCUSE (.*)", said, re.MULTILINE), lacked
 
 
 def main(names: list[str]) -> int:

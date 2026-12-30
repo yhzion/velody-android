@@ -146,6 +146,8 @@ def opening_script(words: str, jokes: list[str]) -> list[str]:
     """What she begins with: about 40 s, more than she needs before the rest is ready. Its end leads over to them."""
     greeting = next(greeting for occasion, greeting in GREETINGS if re.search(occasion, words))
     return [greeting, "저는 벨로디예요. 휴대폰 안에 사는 작은 물방울이에요.", *jokes, random.choice(WARM), *random.sample(LEADS, len(LEADS))]
+
+
 def pick_jokes(words: str, lately: list[str] = ()) -> list[str]:
     """Two of hers for this time, not those of the last time. Rice cake soup is eaten at the new year only."""
     new_year = re.search(r"신년|새해|설날|시무", words)
@@ -312,10 +314,8 @@ async def invented(line: dict, audience: Audience) -> bool:
         log.warning("a sentence is checked by rules alone: %s", type(exc).__name__)
         return not quote and _DEED_RE.search(line["say"]) is not None
     return reply[:1] == "1"
-
-
-
 VOICED = 0.012
+
 
 # ------------------------------------------------------------------ the speech
 
