@@ -7,6 +7,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
+pub(super) const PENDING: &str = "back.pending.json";
+
 pub(super) struct Running {
     pub(super) service: Service,
     pub(super) since: u64,
@@ -19,6 +21,8 @@ pub(super) struct Plan {
     pub(super) starts: Starts,
     pub(super) before: Vec<Running>,
     pub(super) files: Files,
+    pub(super) keep: Vec<Service>,
+    pub(super) resumed: bool,
     pub(super) queue: Queue,
     pub(super) ill: bool,
     pub(super) degraded: bool,
@@ -32,9 +36,8 @@ impl Options {
 }
 
 impl Controller<'_> {
-    fn back_target(&self, old: &str) -> Result<String> {
-        let Some(record) = fs::read(self.paths.state.join("back.json")).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        else {
+    fn back_target(&self, old: &str, name: &str) -> Result<String> {
+        let Some(record) = fs::read(self.paths.state.join(name)).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) else {
             return refuse("no recorded roll to go --back from");
         };
         if record.get("to").and_then(Value::as_str) != Some(old) {
@@ -49,6 +52,31 @@ impl Controller<'_> {
 
     fn contains(&mut self, commit: &str, earlier: &str) -> Result<bool> {
         Ok(commit == earlier || self.git(&["rev-list", "-n1", &format!("{commit}..{earlier}")])?.is_empty())
+    }
+
+    fn recorded_from(&mut self, to: &str, name: &str) -> Result<Option<String>> {
+        let Ok(source) = self.back_target(to, name) else { return Ok(None) };
+        match self.contains(to, &source) {
+            Ok(true) => Ok(Some(source)),
+            Ok(false) | Err(Error::Command(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn unfinished_back(&mut self, old: &str, before: &[Running], stale: bool) -> Result<bool> {
+        for running in before {
+            let version = running.loaded.as_str();
+            if version.is_empty() || version == old || !self.contains("origin/main", version)? || !self.contains(version, old)? {
+                continue;
+            }
+            if stale
+                || self.recorded_from(version, "back.json")?.as_deref() == Some(old)
+                || self.recorded_from(version, PENDING)?.as_deref() == Some(old)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn running(&mut self, starts: &Starts, installed: bool, undo: bool) -> Result<Vec<Running>> {
@@ -102,7 +130,7 @@ impl Controller<'_> {
         }
         let old = self.git(&["rev-parse", "main"])?;
         let (requested, mut new) = match &options.direction {
-            Direction::Back { .. } => (String::new(), self.back_target(&old)?),
+            Direction::Back { .. } => (String::new(), self.back_target(&old, "back.json")?),
             Direction::To { revision, .. } => {
                 let requested = self.git(&["rev-parse", "--verify", "--end-of-options", &format!("{revision}^{{commit}}")])?;
                 if !hex(&requested, &[40, 64]) || !self.contains("origin/main", &requested)? {
@@ -114,6 +142,8 @@ impl Controller<'_> {
         let starts = units(&self.paths.live)?;
         let installed = self.paths.units.join("velody-queue.service").try_exists()?;
         let before = self.running(&starts, installed, options.undo())?;
+        let here = self.stale_units(&old)?;
+        let unfinished = requested == old && self.unfinished_back(&old, &before, !here.is_empty())?;
         let mut further = false;
         let back = if options.undo() {
             old.clone()
@@ -125,7 +155,7 @@ impl Controller<'_> {
                     }
                 }
             }
-            let proven = self.newest(&before)?;
+            let proven = if unfinished { None } else { self.newest(&before)? };
             if let Some(back) = proven {
                 if self.contains(back, &requested)? {
                     new = back.to_owned();
@@ -139,11 +169,13 @@ impl Controller<'_> {
             }
             proven.unwrap_or(&old).to_owned()
         };
-        let old_queue = self.has_queue(&old)?;
+        let pending = if old == new && new == back { self.recorded_from(&new, PENDING)? } else { None };
+        let resumed = pending.is_some();
+        let back = pending.unwrap_or(back);
         let present = self.has_queue(&new)?;
         let unit = if present && !installed {
             Unit::Install
-        } else if old_queue && !present && installed {
+        } else if !present && installed {
             Unit::Remove
         } else {
             Unit::Keep
@@ -171,8 +203,22 @@ impl Controller<'_> {
             }
         }
         let changed = |commit: &str, service| affected.get(commit).is_some_and(|services| services.contains(service));
-        let mut services: Vec<_> =
-            before.iter().filter(|s| s.loaded.is_empty() || changed(&s.loaded, s.service)).map(|s| s.service).collect();
+        let stale = self.stale_units(&new)?;
+        let adrift = |s: Service| (unfinished && CORE.contains(&s)) || here.contains_key(s) || stale.contains_key(s);
+        let mut services: Vec<_> = before
+            .iter()
+            .filter(|s| s.loaded.is_empty() || adrift(s.service) || changed(&s.loaded, s.service))
+            .map(|s| s.service)
+            .collect();
+        let behind: Vec<_> = services.iter().copied().filter(|s| adrift(s)).collect();
+        if !behind.is_empty() {
+            let short = new.get(..12).unwrap_or(&new);
+            self.runner
+                .notice(&format!("installed units are not those of the checkout or of {short}, to be restarted: {}", behind.join(", ")));
+        }
+        let keep =
+            stale.keys().copied().filter(|&s| here.contains_key(s) || before.iter().any(|p| p.service == s && p.loaded == old)).collect();
+        files.extend(stale.into_values());
         let degraded = queue.on && unit != Unit::Install && self.runner.queue_health() == QueueHealth::Degraded;
         let crossing = queue.crossing(self.paths);
         let ill = if let Some(running) = running_queue {
@@ -190,7 +236,7 @@ impl Controller<'_> {
             self.paths.backup_for(version, &Files::new(), options.drop_newer())?;
         }
         let told = Receipt { requested, from: back, to: new, services, ok: true, ..Receipt::default() };
-        Ok(Plan { old, further, starts, before, files, queue, ill, degraded, told })
+        Ok(Plan { old, further, starts, before, files, keep, resumed, queue, ill, degraded, told })
     }
 }
 
@@ -206,6 +252,11 @@ impl Plan {
         let new = &self.told.to;
         if ctl.git(&["rev-parse", "HEAD"])? != *new {
             return refuse("the live checkout moved during the roll");
+        }
+        let stale = ctl.stale_units(new)?;
+        if !stale.is_empty() {
+            let services = CORE.into_iter().filter(|s| stale.contains_key(s)).collect::<Vec<_>>().join(", ");
+            return refuse(format!("the installed unit of {services} is not the one {new} has"));
         }
         let dirty = touched(&ctl.diff(&[new, "--"])?, &self.starts, &ctl.paths.live)?;
         let record = ctl.moves()?;

@@ -2,12 +2,14 @@
 //! including a stop or move whose command timed out after it took effect. A failed --back never moves forward again.
 use super::build::Build;
 use super::checkout::{Files, names};
-use super::plan::{Plan, include_queue};
+use super::plan::{PENDING, Plan, include_queue};
 use super::queue::Unit;
 use super::services::{CORE, QUEUE, STAGE, Service, touched};
 use super::{Controller, Error, Options, QueueHealth, Receipt, Result, refuse};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
+use std::path::PathBuf;
 use std::time::Duration;
 use velody_logic::sys;
 
@@ -24,6 +26,7 @@ struct Journal {
     movement: Movement,
     stopped: bool,
     pre_migration: Files,
+    kept: BTreeMap<PathBuf, Vec<u8>>,
     done: Vec<Service>,
     problems: Vec<String>,
     loss: Option<String>,
@@ -39,16 +42,41 @@ struct Roll<'a> {
     journal: Journal,
 }
 
+fn note(ctl: &Controller<'_>, told: &Receipt, name: &str) -> Result<()> {
+    let record = serde_json::json!({"from": told.from, "to": told.to});
+    sys::replace_file(&ctl.paths.state.join(name), 0o600, &serde_json::to_vec(&record)?)?;
+    if name != PENDING {
+        clear_pending(ctl)?;
+    }
+    Ok(())
+}
+
+fn clear_pending(ctl: &Controller<'_>) -> Result<()> {
+    match fs::remove_file(ctl.paths.state.join(PENDING)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn unchanged(ctl: &mut Controller<'_>, mut plan: Plan, options: &Options) -> Result<Receipt> {
+    if !options.dry() {
+        plan.verify(ctl)?;
+        if plan.resumed {
+            ctl.interruptible = false;
+            note(ctl, &plan.told, "back.json")?;
+        }
+    }
+    Ok(plan.told)
+}
+
 pub(super) fn roll(ctl: &mut Controller<'_>, options: &Options) -> Result<Receipt> {
-    let mut plan = ctl.plan(options)?;
+    let plan = ctl.plan(options)?;
     let new = &plan.told.to;
     let back = &plan.told.from;
     let already = plan.old == *new && plan.told.services.is_empty();
     if already && !ctl.native_tree(new)? && ctl.what_holds(new, &mut None)?.is_empty() {
-        if !options.dry() {
-            plan.verify(ctl)?;
-        }
-        return Ok(plan.told);
+        return unchanged(ctl, plan, options);
     }
     let previous =
         if !options.dry() && !options.undo() && back != new && ctl.native_tree(back)? { ctl.look_at(back, false, true)? } else { None };
@@ -63,8 +91,7 @@ pub(super) fn roll(ctl: &mut Controller<'_>, options: &Options) -> Result<Receip
     let mut roll = Roll { options, plan, previous, next, members, held: String::new(), journal: Journal::default() };
     let blocked = roll.hold(ctl)?;
     if already && roll.next.is_some() && !blocked {
-        roll.plan.verify(ctl)?;
-        return Ok(roll.plan.told);
+        return unchanged(ctl, roll.plan, options);
     }
     if let Err(error) = roll.deploy(ctl, blocked) {
         ctl.interruptible = false;
@@ -172,6 +199,14 @@ impl Roll<'_> {
                 }
             }
         }
+        self.journal.kept.clear();
+        for &service in &self.plan.keep {
+            if ctl.healthy(service, false).unwrap_or(false) {
+                let dest = ctl.paths.units.join(format!("{service}.service"));
+                let bytes = fs::read(&dest)?;
+                self.journal.kept.insert(dest, bytes);
+            }
+        }
         ctl.check()?;
         ctl.interruptible = false;
         let result = self.move_checkout(ctl, &work.same);
@@ -199,6 +234,9 @@ impl Roll<'_> {
         }
         if self.plan.queue.on {
             self.journal.pre_migration = ctl.paths.backups()?;
+        }
+        if !self.options.undo() && self.plan.told.from != self.plan.told.to {
+            note(ctl, &self.plan.told, PENDING)?;
         }
         let result = ctl.note_matching(same).and_then(|()| {
             self.journal.movement = Movement::Attempted;
@@ -260,15 +298,21 @@ impl Roll<'_> {
         if self.options.undo() {
             fs::remove_file(ctl.paths.state.join("back.json"))?;
         } else if self.plan.told.from != self.plan.told.to {
-            self.remember(ctl)?;
+            note(ctl, &self.plan.told, "back.json")?;
         }
         Ok(())
     }
 
-    fn remember(&self, ctl: &Controller<'_>) -> Result<()> {
-        let record = serde_json::json!({"from": self.plan.told.from, "to": self.plan.told.to});
-        sys::replace_file(&ctl.paths.state.join("back.json"), 0o600, &serde_json::to_vec(&record)?)?;
-        Ok(())
+    fn begun(&mut self, ctl: &mut Controller<'_>) {
+        for running in &self.plan.before {
+            let service = running.service;
+            if !self.journal.done.contains(&service)
+                && !(service == QUEUE && self.plan.queue.unit == Unit::Remove)
+                && ctl.started(service).ok() != Some(running.since)
+            {
+                self.journal.done.push(service);
+            }
+        }
     }
 
     fn newer_once_stopped(&mut self, ctl: &mut Controller<'_>) -> Result<Option<i64>> {
@@ -331,17 +375,7 @@ impl Roll<'_> {
             }
             return;
         }
-        // A unit may have crashed and reloaded the new files while another unit was restarting.
-        for running in &self.plan.before {
-            let service = running.service;
-            if self.plan.told.services.contains(&service)
-                && !self.journal.done.contains(&service)
-                && !(service == QUEUE && self.plan.queue.unit == Unit::Remove)
-                && ctl.started(service).ok() != Some(running.since)
-            {
-                self.journal.done.push(service);
-            }
-        }
+        self.begun(ctl);
         if (self.journal.stopped || self.journal.done.contains(&QUEUE))
             && self.newer_once_stopped(ctl).is_ok_and(|v| v.is_some())
             && ctl.paths.runnable().unwrap_or(false)
@@ -349,28 +383,36 @@ impl Roll<'_> {
         {
             self.journal.problems.push(format!("{QUEUE}: a job can run on the new database, so the new version stays"));
             if self.plan.told.from != self.plan.told.to {
-                let remembered = self.remember(ctl);
+                let remembered = note(ctl, &self.plan.told, "back.json");
                 self.journal.attempt(remembered, "the way back could not be noted");
             }
             return;
         }
+        let failed = self.journal.problems.len();
         self.journal.attempt(ctl.go_back(&self.plan.told.from, &self.plan.told.to), "the checkout could not go back");
-        self.journal.attempt(ctl.put_units(&self.plan.files), "the old units could not be loaded");
-        self.journal.attempt(ctl.sleep(Duration::from_secs(1)), "could not wait before restarting");
+        let units = ctl.stale_units(&self.plan.told.from).and_then(|stale| {
+            self.plan.files.extend(stale.into_values());
+            ctl.install_units(&self.plan.files, &self.journal.kept)
+        });
+        self.journal.attempt(units, "the old units could not be loaded");
+        self.begun(ctl);
         for &service in &self.journal.done {
-            if service != QUEUE && ctl.ctl(&["restart", service]).is_err() {
-                self.journal.problems.push(format!("{service} could not be restarted"));
+            if service != QUEUE && ctl.restart(service, false).is_err() {
+                self.journal.problems.push(format!("{service} does not come back"));
             }
         }
-        if self.plan.queue.unit == Unit::Install && !self.plan.queue.back_unit {
+        if !self.plan.queue.back_unit {
             self.journal.attempt(ctl.queue_unit(false), format!("{QUEUE}: could not remove the new unit"));
         } else if self.plan.queue.on && (self.journal.stopped || self.journal.done.contains(&QUEUE)) {
             let recovered = self.recover_queue(ctl);
             self.journal.attempt(recovered, format!("{QUEUE}: could not restore or restart the old queue"));
-        } else if self.plan.queue.unit == Unit::Remove && self.plan.queue.back_unit {
+        } else if self.plan.queue.unit == Unit::Remove {
             let reinstalled =
                 ctl.queue_unit(true).and_then(|()| if self.plan.queue.on { ctl.restart(QUEUE, self.plan.degraded) } else { Ok(()) });
             self.journal.attempt(reinstalled, format!("{QUEUE}: could not reinstate the old unit"));
+        }
+        if self.journal.problems.len() == failed {
+            self.journal.attempt(clear_pending(ctl), format!("could not remove {PENDING}"));
         }
     }
 

@@ -101,6 +101,9 @@ pub(super) fn touched(files: &Files, starts: &Starts, root: &Path) -> Result<BTr
             }
         } else if let Some(member) = &start.member {
             let mut crates = path_crates(root, &format!("{RUST}/{member}"))?;
+            if member == GATEWAY {
+                crates.extend(path_crates(root, &format!("{RUST}/velody-work"))?);
+            }
             if CORE.contains(&member.as_str()) {
                 crates.extend(path_crates(root, &format!("{RUST}/velody-eyes"))?);
             }
@@ -127,7 +130,7 @@ pub(super) fn touched(files: &Files, starts: &Starts, root: &Path) -> Result<BTr
         }
     }
     for service in CORE {
-        if (native || shared || (service == STAGE && stage)) && !starts.get(service).is_some_and(|s| s.member.is_some()) {
+        if native || shared || (service == STAGE && stage) {
             found.insert(service);
         }
     }
@@ -257,16 +260,50 @@ impl Controller<'_> {
         Ok(())
     }
 
+    pub(super) fn stale_units(&mut self, commit: &str) -> Result<BTreeMap<Service, PathBuf>> {
+        let mut stale = BTreeMap::new();
+        for service in CORE {
+            let installed = self.paths.units.join(format!("{service}.service"));
+            if !installed.is_file() {
+                continue;
+            }
+            for folder in ["tools/systemd", "deploy/systemd"] {
+                let file = format!("{folder}/{service}.service");
+                let entry = self.git(&["ls-tree", commit, "--", &file])?;
+                if !entry.starts_with("100") {
+                    continue;
+                }
+                let blob = entry.split_whitespace().nth(2).ok_or_else(|| Error::Refused(format!("invalid unit entry for {service}")))?;
+                let hash =
+                    self.checked(Call::new(&self.paths.live, &["git", "hash-object", "--no-filters", "--"]).arg(&installed))?.text()?;
+                if hash != blob {
+                    stale.insert(service, file.into());
+                }
+                break;
+            }
+        }
+        Ok(stale)
+    }
+
     pub(super) fn put_units(&mut self, files: &Files) -> Result<()> {
+        self.install_units(files, &BTreeMap::new())
+    }
+
+    pub(super) fn install_units(&mut self, files: &Files, kept: &BTreeMap<PathBuf, Vec<u8>>) -> Result<()> {
         for file in files {
             if file.to_string_lossy().contains("systemd/")
                 && let Some(name) = file.file_name()
             {
                 let source = self.paths.live.join(file);
                 let dest = self.paths.units.join(name);
-                if source.is_file() && dest.is_file() {
+                if !kept.contains_key(&dest) && source.is_file() && dest.is_file() {
                     sys::replace_file(&dest, 0o644, &fs::read(source)?)?;
                 }
+            }
+        }
+        for (dest, bytes) in kept {
+            if dest.is_file() {
+                sys::replace_file(dest, 0o644, bytes)?;
             }
         }
         self.ctl(&["daemon-reload"])
