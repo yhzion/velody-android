@@ -97,7 +97,7 @@ SERVER_VERSION = "1.2.64"
 TAP_IDLE_SECONDS = 2.5
 MODES = ("idle", "tap", "continuous")
 STATES = ("idle", "listening", "thinking", "speaking")
-FEATURES = ("haru", "wake", "stop_phrase", "stage", "music", "memory", "models", "question", "connectors")
+FEATURES = ("wake", "stop_phrase", "stage", "music", "memory", "models", "question", "connectors")
 CONNECTING = ("connectors", "set_connector", "connect", "disconnect", "signed_in")  # what he does with them
 
 
