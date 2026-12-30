@@ -67,7 +67,7 @@ internal class Caster private constructor(private val owner: Context, private va
         if (asking !== activity) return
         asking = null
         val data = result.data
-        if (result.resultCode != Activity.RESULT_OK || data == null) {
+        if (controller.tasks.panel.value != null || result.resultCode != Activity.RESULT_OK || data == null) {
             stop()
         } else guard {
             service = true
@@ -81,7 +81,7 @@ internal class Caster private constructor(private val owner: Context, private va
 
     fun toggle(on: Boolean, stage: StageAddress?) {
         if (!on) return stop()
-        if (link != null || stage == null) return
+        if (link != null || stage == null || controller.tasks.panel.value != null) return
         address = stage.cast
         pages.values.forEach { it(true) }
         link = CastLink(stage.cast, ::order).also { it.connect() }
@@ -231,6 +231,8 @@ internal class Caster private constructor(private val owner: Context, private va
     private val heartbeat = object : Runnable {
         override fun run() = guard {
             if (link == null) return@guard
+            // A voice draft can arrive while the activity (and Compose) is paused.
+            if (controller.tasks.panel.value != null) return@guard stop()
             updateWindow()
             requestIfNeeded()
             sync()

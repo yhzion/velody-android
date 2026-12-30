@@ -16,6 +16,8 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import io.github.yhzion.velody.AppUpdater
 import io.github.yhzion.velody.VelodyService
+import io.github.yhzion.velody.tasks.TaskControl
+import io.github.yhzion.velody.tasks.hasTaskVpn
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,6 +71,10 @@ class VoiceController(
 
     private val _ui = MutableStateFlow(UiState(settings = settings))
     override val ui: StateFlow<UiState> = _ui
+    internal val tasks = TaskControl(
+        scope, origin = { if (powered) socket.origin else 0L },
+        send = { link, text -> powered && socket.sendFor(link, text) }, vpn = appContext::hasTaskVpn,
+    )
 
     @Volatile
     private var videoPlaying = false
@@ -118,6 +124,7 @@ class VoiceController(
                 onOpen = { handleConnected() },
                 onConnection = { connection ->
                     if (!powered) return@VoiceLinkHooks
+                    if (connection != Connection.ONLINE) tasks.linkLost()
                     _ui.update { it.linked(connection) }
                     main.removeCallbacks(giveUpWay)
                     if (connection != Connection.ONLINE) main.postDelayed(giveUpWay, WAY_LOST_MS)
@@ -129,6 +136,7 @@ class VoiceController(
                     }
                 },
                 onFailure = { message ->
+                    tasks.linkLost()
                     if (powered && !message.isNullOrBlank()) {
                         _ui.update { it.copy(error = "Voice server connection error: $message") }
                     }
@@ -225,6 +233,7 @@ class VoiceController(
             start()
             return
         }
+        tasks.bind(0)
         main.removeCallbacks(letGo)
         navigate(false)
         locating?.cancel()
@@ -500,7 +509,9 @@ class VoiceController(
         val payload = loc?.let { LocationPayload(it.latitude, it.longitude, it.accuracy.toDouble()) }
         // Hello first: it declares the reference a conversation would have. The audio session that starts next
         // reports what the phone really has, and that must come after the declaration, not before it.
-        socket.sendText(
+        val link = socket.origin
+        val greeted = socket.sendFor(
+            link,
             WireCodec.hello(
                 device = DEVICE_NAME,
                 appVersion = AppUpdater.versionName(appContext).ifEmpty { "unknown" },
@@ -510,6 +521,7 @@ class VoiceController(
                 navigating = follow != null,
             ),
         )
+        tasks.bind(if (greeted) link else 0L)
         synchronized(this) {
             signedIn?.let { (answer, at) ->
                 if (SystemClock.elapsedRealtime() - at < SIGNED_IN_KEPT_MS) socket.sendText(WireCodec.signedIn(answer))
@@ -526,6 +538,8 @@ class VoiceController(
     private fun handleServerEvent(event: ServerEvent) {
         if (!powered) return
         when (event) {
+            is ServerEvent.AndroidTask -> tasks.draft(event)
+
             is ServerEvent.ModeChanged ->
                 changeMode(InteractionMachine.Event.ServerMode(event.mode, event.reason))
 

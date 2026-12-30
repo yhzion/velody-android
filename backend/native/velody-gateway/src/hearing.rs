@@ -27,7 +27,7 @@ use crate::gateway::Core;
 use crate::handover::{self, Frame, Handed, Sentence, SentenceRef};
 use crate::passed::{Opening, Shows};
 use crate::phone::{Answer, ECHO_TAIL_S, Line, Mode, Phone, PhoneRef, Role, Segment, State as PhoneState, Words};
-use crate::{haru, line, log, question, side_talk, spawn, speak, support};
+use crate::{android_tasks, haru, line, log, question, side_talk, spawn, speak, support};
 
 /// `TurnClock`: an early stop that no request follows is lifted after this.
 const EARLY_HOLD_S: f64 = 5.0;
@@ -990,6 +990,10 @@ async fn speaks_to_her(phone: &PhoneRef, segment: &Segment) -> Result<bool, Stop
 /// # Errors
 /// What the request raises.
 pub async fn unheard(phone: &PhoneRef, text: &str, touched: bool) -> Result<(), Stop> {
+    // Neither a model-written button nor the operator's injection may open a task or answer a question with one.
+    if android_tasks::request(&phone.borrow(), text).is_some() {
+        return Ok(());
+    }
     let core = core_of(phone);
     if phone.borrow().silent() {
         return support::heard(phone, text, core.clock.wall(), true).await;
@@ -1060,6 +1064,16 @@ async fn on_user_text(phone: &PhoneRef, heard: &str, touched: bool, began: Optio
         .as_ref()
         .and_then(|memory| log::spared("the corrections he has taught her", false, memory.apply_corrections(heard)));
     let text = corrected.unwrap_or_else(|| heard.to_owned());
+    // Neither spelling may fall through to connector planning. Only the original can become a draft.
+    let task = android_tasks::request(&phone.borrow(), heard).or_else(|| {
+        if heard == text { None } else { android_tasks::request(&phone.borrow(), &text).map(android_tasks::Request::unclear) }
+    });
+    if task.is_some() && (typed || touched || over_sound || !android_tasks::private_voice(&phone.borrow())) {
+        if typed {
+            phone.borrow().context.borrow_mut().unheard = None;
+        }
+        return Ok(());
+    }
     if phrases.match_wake(&text) || phrases.called(&text) {
         phone.borrow_mut().called_at = core.clock.mono();
     }
@@ -1076,14 +1090,23 @@ async fn on_user_text(phone: &PhoneRef, heard: &str, touched: bool, began: Optio
         }
         // "헤이 벨로디, 날씨 알려줘": wake, then handle what was asked as if said next; or "날씨 알려줘 벨로디"
         request = phrases.strip_wake(&text).unwrap_or_else(|| phrases.without_call(&text));
-        speak::show_said(phone, &text, handed.clone()).await?;
-        shown = true;
+        if task.is_none() {
+            speak::show_said(phone, &text, handed.clone()).await?;
+            shown = true;
+        }
         phone.borrow_mut().wake_request.clone_from(&request);
         haru::set_mode(phone, Mode::Continuous, "wake", None).await?;
         phone.borrow_mut().wake_request.clear();
         if request.is_empty() {
             return Ok(());
         }
+    }
+    if let Some(task) = task {
+        let done = phone_request(phone, task, heard, &request).await;
+        if !handover::withdrawn() && std::mem::take(&mut phone.borrow_mut().early_held) {
+            haru::release_haru(phone, false).await?;
+        }
+        return done;
     }
     let supported = phone.borrow().support.is_some();
     if supported && core.patterns.support.wish(&text)?.is_some() {
@@ -1148,6 +1171,30 @@ async fn on_user_text(phone: &PhoneRef, heard: &str, touched: bool, began: Optio
         let _verdict = side_talk::judged(phone, &request, "nobody read them");
     }
     Ok(())
+}
+
+/// A task draft is not an answer to a standing question, a support switch or a conversational turn for the mind.
+/// Keep the normal side-talk checks and the handover window, but never put these words in recall or a later prompt.
+async fn phone_request(phone: &PhoneRef, task: android_tasks::Request, heard: &str, request: &str) -> Result<(), Stop> {
+    let Some(handed) = spawn::current() else { return Ok(()) };
+    // Side-talk settlement may consume the tap, and the call window may close while the sentence settles.
+    let addressed = haru::addressed(phone);
+    let entry = Line::new(Role::User, Words::Plain(heard.to_owned()));
+    request.clone_into(&mut handed.rule.borrow_mut().words);
+    *handed.line.borrow_mut() = Some(Rc::clone(&entry));
+    let shows = Shows { show: Box::new(|| {}), keep: Box::new(|| {}), unshow: None };
+    let words = side_talk::handed_over(phone, request, &entry, shows, false);
+    if !side_talk::lets_in(phone, words).await? {
+        return Ok(());
+    }
+    spawn::wait(handover::sentence_over(&Cancel::new())).await??;
+    if !side_talk::reads(phone, request, "agent").await? {
+        return Ok(());
+    }
+    if !addressed && !task.follows() {
+        return Ok(());
+    }
+    task.send(phone, heard).await
 }
 
 /// What `SideTalk` may do with the words `text` handed over to it: show them, keep them, take the caption down.
@@ -1278,6 +1325,8 @@ pub async fn act(phone: &PhoneRef, text: &str) -> Result<(), Stop> {
 async fn run_action(phone: &PhoneRef, text: &str) -> Result<(), Stop> {
     if let Some(handed) = spawn::current() {
         handed.enter()?;
+        // Even a lookup warms the calendar. A later stretch can still add “on my other phone”.
+        spawn::wait(handover::sentence_over(&Cancel::new())).await??;
     }
     let core = core_of(phone);
     let Some(on_user_text) = &core.deps.on_user_text else { return Err(Stop::Failed("there are no actions".into())) };
@@ -1391,3 +1440,6 @@ where
         }
     }));
 }
+
+#[cfg(test)]
+mod android_task_tests;

@@ -31,11 +31,36 @@ byte and the exception leaves `run` (`backend/haru_realtime.py:58` (`pcm16_to_f3
 From the gateway side the phone ignores the trailing byte
 (`app/src/main/java/io/github/yhzion/velody/voice/AudioMath.kt:81` (`bytesToShorts`)).
 One message may be at most 4 MiB (`backend/voice_gateway.py:2263` (`serve`)).
+## Owner-reviewed Android tasks
+
+This is an additive change gated by `hello.android_tasks` on the existing
+voice line, not by `app_version` or a new `welcome.features` value. Only the
+Rust gateway offers drafts. An older gateway ignores the capability and
+reports. Without the capability, an explicit phone request gets an unavailable
+notice, not a connector lookup. Neither an operator injection nor `say` is
+an owner's spoken request. A device named in the request stays in its text:
+only the originating phone gets it, and its owner selects and approves the
+local or remote destination there. No credentials, invitations, addresses,
+screen contents or findings travel back to the gateway.
+
+One start waits for review. The phone can decline it or send `active` upon
+confirmation; a manual start may instead open with `active` and a fresh id.
+Only an active task gets guide or cancel drafts, under its original id. Each
+requires confirmation; dismissing one leaves the task active. Stopping the
+voice conversation is not confirmation of cancellation. The first matching
+terminal state ends the task. `reply` means an answer is on the phone,
+not that an operation was completed. The gateway sends a fixed Korean
+`assistant_text` acknowledgment, never a new request. The phone shows the
+actual result locally. Invalid reports, including extra fields, are dropped.
+Ids cannot be reused, transferred between phones or resumed on a replacement
+socket. On disconnect the binding ends; drafts and notices are not queued.
+
 ## Messages
 | Message | Direction | Sent by | Read by |
 |---|---|---|---|
+| `android_task` | gateway-to-phone | `backend/native/velody-gateway/src/android_tasks.rs` (`draft`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
 | `app_update` | gateway-to-phone | `backend/actions.py` (`update`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
-| `assistant_text` | gateway-to-phone | `backend/speech.py` (`_begin`), `backend/speech.py` (`_tell`), `backend/voice_gateway.py` (`_speak_locked`), `backend/voice_gateway.py` (`open_haru`), `backend/voice_gateway.py` (`play_haru`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
+| `assistant_text` | gateway-to-phone | `backend/native/velody-gateway/src/android_tasks.rs` (`notice`), `backend/speech.py` (`_begin`), `backend/speech.py` (`_tell`), `backend/voice_gateway.py` (`_speak_locked`), `backend/voice_gateway.py` (`open_haru`), `backend/voice_gateway.py` (`play_haru`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
 | `connectors` | gateway-to-phone | `backend/actions.py` (`answer_connectors`), `backend/actions.py` (`switch`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
 | `error` | gateway-to-phone | `backend/voice_gateway.py` (`open_haru`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
 | `mode` | gateway-to-phone | `backend/voice_gateway.py` (`goes_silent`), `backend/voice_gateway.py` (`mute`), `backend/voice_gateway.py` (`report`), `backend/voice_gateway.py` (`run`), `backend/voice_gateway.py` (`set_mode`), `backend/voice_gateway.py` (`unheard`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
@@ -49,11 +74,12 @@ One message may be at most 4 MiB (`backend/voice_gateway.py:2263` (`serve`)).
 | `user_text` | gateway-to-phone | `backend/voice_gateway.py` (`show_polished`), `backend/voice_gateway.py` (`show_said`), `backend/voice_gateway.py` (`unshow_said`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
 | `welcome` | gateway-to-phone | `backend/voice_gateway.py` (`run`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
 | `aecho` | phone-to-gateway | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`aecho`) | `backend/voice_gateway.py` (`on_control`) |
+| `android_task_state` | phone-to-gateway | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`androidTaskState`) | `backend/native/velody-gateway/src/line.rs` (`on_control`), `backend/native/velody-gateway/src/android_tasks.rs` (`reported`) |
 | `answer` | phone-to-gateway | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`answer`) | `backend/voice_gateway.py` (`on_answer`), `backend/voice_gateway.py` (`on_control`) |
 | `connect` | phone-to-gateway | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`connect`) | `backend/actions.py` (`on_control`), `backend/connectors.py` (`answer`), `backend/voice_gateway.py` (`on_control`) |
 | `connectors` | phone-to-gateway | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`connectors`) | `backend/actions.py` (`on_control`), `backend/connectors.py` (`answer`), `backend/voice_gateway.py` (`on_control`) |
 | `disconnect` | phone-to-gateway | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`disconnect`) | `backend/actions.py` (`on_control`), `backend/connectors.py` (`answer`), `backend/voice_gateway.py` (`on_control`) |
-| `hello` | phone-to-gateway | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`hello`) | `backend/actions.py` (`on_control`), `backend/voice_gateway.py` (`on_control`) |
+| `hello` | phone-to-gateway | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`hello`) | `backend/native/velody-gateway/src/line.rs` (`hello`), `backend/actions.py` (`on_control`), `backend/voice_gateway.py` (`on_control`) |
 | `location` | phone-to-gateway | `app/src/main/java/io/github/yhzion/velody/voice/VoiceController.kt` (`power`), `app/src/main/java/io/github/yhzion/velody/voice/VoiceController.kt` (`requestLocationAndSend`), `app/src/main/java/io/github/yhzion/velody/voice/VoiceController.kt` (`unavailable`), `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`location`) | `backend/actions.py` (`on_control`), `backend/voice_gateway.py` (`on_control`) |
 | `models` | phone-to-gateway | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`models`) | `backend/actions.py` (`on_control`), `backend/voice_gateway.py` (`on_control`) |
 | `music` | phone-to-gateway | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`music`) | `backend/actions.py` (`on_control`), `backend/voice_gateway.py` (`on_control`) |

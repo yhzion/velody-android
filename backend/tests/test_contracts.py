@@ -38,6 +38,7 @@ STAGE_FILES = ["backend/stage/director.py", "backend/stage/cards.py",
 SCANS = {
     "phone-to-gateway": [(K + "/voice/WireCodec.kt", r'put\("type", "([A-Za-z_]+)"', 1)],
     "gateway-to-phone": [
+        ("backend/native/velody-gateway/src/**/*.rs", r'\bmsg\(\s*"([a-z_]+)"', 1),
         ("backend/*.py", r"\bmsg\(\"([a-z_]+)", 1),
         ("backend/connectors.py", r'return "([a-z_]+)",', 1),
         ("backend/navigation.py", r"\bmsg\(\"([a-z_]+)", 1),

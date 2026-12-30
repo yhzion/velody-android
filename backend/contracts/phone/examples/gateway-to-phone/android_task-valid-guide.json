@@ -1,0 +1,6 @@
+{
+  "type": "android_task",
+  "id": "0123456789abcdef0123456789abcdef",
+  "text": "내일 말고 모레로 바꿔 줘.",
+  "action": "guide"
+}

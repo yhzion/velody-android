@@ -4,6 +4,10 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+### Added
+
+- Ask Veloride to work in an Android app on this phone or another phone you approve. You can review the request, clarify it, stop it and see the result in the same conversation. If the selected phone cannot finish, Velody does not retry through another phone or a service connector.
+
 ## [1.2.63] - 2026-12-30
 
 ### Fixed
