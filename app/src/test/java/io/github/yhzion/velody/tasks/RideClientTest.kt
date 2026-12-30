@@ -137,6 +137,20 @@ class RideClientTest {
         }
     }
 
+    @Test fun everyFreshSocketNeedsItsOwnRouteBeforeConnecting() {
+        var routes = 0
+        session(claim, bind = { socket, address ->
+            assertFalse(socket.isConnected)
+            assertEquals("127.0.0.1", address)
+            if (++routes == 2) throw IOException("route removed")
+        }) { client ->
+            rejected { client.start("작업") }
+            assertEquals(2, routes)
+            rejected { client.start("작업") }
+            assertEquals(2, routes)
+        }
+    }
+
     @Test fun lostStartAndCancelAcksLeaveOnlyExplicitRecoveryOnTheOriginalTask() {
         session(claim, Exchange("start") { close() }, answer("status", "running", 2),
             Exchange("cancel") { close() }, answer("cancel", "cancelled", 3)) { client ->
@@ -270,10 +284,10 @@ class RideClientTest {
 
     // Keep accepting until the client finishes. A forbidden extra attempt must fail the test,
     // not time out against a vanished server and masquerade as the expected local rejection.
-    private fun session(vararg script: Exchange, rejectCertificate: Boolean = false, actions: (RideClient) -> Unit) {
+    private fun session(vararg script: Exchange, rejectCertificate: Boolean = false, bind: ((java.net.Socket, String) -> Unit)? = null, actions: (RideClient) -> Unit) {
         val local = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
         ServerSocket(0, 1, local).use { listener ->
-            val client = RideClient.parse(invitation(port = listener.localPort.toString()), false)
+            val client = RideClient.parse(invitation(port = listener.localPort.toString()), false, bind)
             val peer = FutureTask<Unit> {
                 var index = 0
                 var id: String? = null

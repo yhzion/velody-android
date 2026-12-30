@@ -70,7 +70,7 @@ internal fun TaskDialog(tasks: TaskControl) {
     }
     ModalBottomSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        onDismissRequest = { tasks.dismiss(view) },
+        onDismissRequest = { tasks.sheetClosed(view) },
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
     ) {
         // Text fields may install their own savers. Opt out for the entire private subtree.

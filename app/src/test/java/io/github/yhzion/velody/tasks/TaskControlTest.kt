@@ -134,6 +134,31 @@ class TaskControlTest {
     }
 
     @Test
+    fun crossedVoiceDraftDoesNotReplaceOrReopenAConfirmedManualTask() = with(f) {
+        control.open()
+        control.reviewStart(view, invitation, false, "수동 요청")
+        answer = { RideStatus(0, 1, 1, "running") }
+        control.confirm(view)
+        val manual = view.ticket.id
+        draft(id = "crossed")
+        draft("cancel", id = manual)
+        assertEquals(TaskAction.CANCEL, view.review?.action)
+        control.sheetClosed(view)
+        assertFalse(view.visible)
+        assertTrue(control.open())
+        assertTrue(view.visible)
+        assertNull(view.review)
+        assertEquals(manual, view.ticket.id)
+        answer = { RideStatus(0, 2, 1, "verified") }
+        tick()
+        control.dismiss(view)
+        draft(id = "crossed")
+        assertNull(control.panel.value)
+        assertEquals(listOf(manual, manual), gateway.map { it.second.getString("id") })
+        assertEquals(listOf("active", "verified"), states)
+    }
+
+    @Test
     fun disconnectWhileReadingNeverPublishesToAReusedIdOrCancelsTwice() = with(f) {
         review()
         control.confirm(view)

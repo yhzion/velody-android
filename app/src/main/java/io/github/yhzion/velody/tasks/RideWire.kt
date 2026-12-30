@@ -35,7 +35,7 @@ private fun decimal(value: String, range: IntRange): Int {
     return number
 }
 
-internal class RideWire(val address: String, port: String, pin: String, remote: Boolean) {
+internal class RideWire(val address: String, port: String, pin: String, private val remote: Boolean, private val bind: ((Socket, String) -> Unit)?) {
     private val target: InetSocketAddress
     private val digest = rideKeyBytes(pin)
     private var closed = false
@@ -92,6 +92,8 @@ internal class RideWire(val address: String, port: String, pin: String, remote: 
                 // SO_TIMEOUT alone bounds neither a slow trickle nor a blocked write.
                 val deadline = deadlines.schedule(Runnable { tcp.close() }, 8, TimeUnit.SECONDS)
                 try {
+                    if (remote) checkNotNull(bind)
+                    bind?.invoke(tcp, address)
                     tcp.connect(target, 3_000)
                     // New context per connection: a resumed TLS session cannot skip the pin check.
                     val trust = LeafPin(digest)

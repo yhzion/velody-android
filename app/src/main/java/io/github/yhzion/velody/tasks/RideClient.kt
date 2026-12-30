@@ -2,6 +2,7 @@ package io.github.yhzion.velody.tasks
 
 import java.io.IOException
 import java.math.BigInteger
+import java.net.Socket
 import java.security.SecureRandom
 
 // Deliberately not data classes: neither credentials nor findings belong in diagnostics.
@@ -26,12 +27,12 @@ internal class RideClient private constructor(private val wire: RideWire, privat
     private var recoveryOnly = false
 
     companion object {
-        fun parse(invitation: String, remote: Boolean): RideClient = privateIO {
+        fun parse(invitation: String, remote: Boolean, bind: ((Socket, String) -> Unit)? = null): RideClient = privateIO {
             require(invitation.length in 106..113)
             val parts = invitation.split(':')
             require(parts.size == 5 && parts[0] == "vr1")
             rideKeyBytes(parts[4])
-            RideClient(RideWire(parts[1], parts[2], parts[3], remote), parts[4])
+            RideClient(RideWire(parts[1], parts[2], parts[3], remote, bind), parts[4])
         }
     }
 

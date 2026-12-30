@@ -154,6 +154,27 @@ async fn a_named_destination_is_not_a_gateway_route_and_a_revision_is_not_anothe
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_manual_confirmation_crossing_a_draft_keeps_its_own_cancel_and_terminal() {
+    LocalSet::new().run_until(async {
+        let rig = Rig::new();
+        let mut caller = rig.open("origin", Some(json!(true))).await;
+        let mut other = rig.open("second", Some(json!(true))).await;
+        let unrelated = other.start(LOOKUP).await;
+        let draft = caller.start(LOOKUP).await;
+        caller.report(&unrelated, "active").await;
+        caller.report(MANUAL, "active").await;
+        caller.report(&draft, "declined").await;
+        caller.report(&draft, "verified").await;
+        caller.say("그 작업 취소해 줘").await;
+        assert_eq!(caller.messages().await, [json!({"type":"android_task", "id":MANUAL, "action":"cancel", "text":"그 작업 취소해 줘"})]);
+        caller.report(MANUAL, "cancelled").await;
+        assert_eq!(caller.messages().await, [json!({"type":"assistant_text", "delta":"휴대폰 작업이 취소됐어요."})]);
+        assert_ne!(caller.start(LOOKUP).await, draft);
+        assert!(rig.planned.borrow().is_empty());
+    }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_pending_draft_is_not_replaced_and_a_dropped_line_cannot_finish_it() {
     LocalSet::new()
         .run_until(async {

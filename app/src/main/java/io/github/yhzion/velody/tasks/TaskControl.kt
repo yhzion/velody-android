@@ -2,6 +2,7 @@ package io.github.yhzion.velody.tasks
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.RouteInfo
 import android.os.Build
@@ -21,20 +22,22 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** The address has already passed RideClient's canonical numeric IPv4 check. No name lookup. */
-internal fun Context.hasTaskVpn(address: String): Boolean = try {
+private fun Context.taskNetwork(address: String): Network? = try {
     val cm = requireNotNull(getSystemService(ConnectivityManager::class.java))
     val network = cm.activeNetwork
     val bound = cm.boundNetworkForProcess
     if (network == null || (bound != null && bound != network) ||
         cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true
-    ) false else {
+    ) null else {
         val ip = InetAddress.getByAddress(address.split('.').map { it.toInt().toByte() }.toByteArray())
         val route = cm.getLinkProperties(network)?.routes?.filter { it.matches(ip) }?.maxByOrNull { it.destination.prefixLength }
-        route != null && (Build.VERSION.SDK_INT < 33 || route.type == RouteInfo.RTN_UNICAST) && cm.activeNetwork == network
+        network.takeIf { route != null && (Build.VERSION.SDK_INT < 33 || route.type == RouteInfo.RTN_UNICAST) && cm.activeNetwork == network }
     }
 } catch (_: RuntimeException) {
-    false
+    null
 }
+
+internal fun Context.hasTaskVpn(address: String) = taskNetwork(address) != null
 
 /** Bound once, offline, at review. Neither this handle nor the invitation belongs in a UI snapshot. */
 internal class TaskDevice(
@@ -46,8 +49,17 @@ internal class TaskDevice(
     val close: () -> Unit,
 ) {
     companion object {
-        fun parse(invitation: String, remote: Boolean): TaskDevice {
-            val ride = RideClient.parse(invitation, remote)
+        fun parse(context: Context, invitation: String, remote: Boolean): TaskDevice {
+            var selected: Network? = null
+            val ride = RideClient.parse(invitation, remote) { socket, address ->
+                if (remote) {
+                    val network = requireNotNull(context.taskNetwork(address))
+                    check(selected == null || selected == network)
+                    selected = network
+                    network.bindSocket(socket)
+                    check(context.taskNetwork(address) == network)
+                }
+            }
             return TaskDevice(ride.address, ride::start, ride::status, ride::guide, ride::cancel, ride::close)
         }
     }
@@ -85,7 +97,7 @@ internal class TaskControl(
     private val origin: () -> Long,
     private val send: (Long, String) -> Boolean,
     private val vpn: (String) -> Boolean,
-    private val parse: (String, Boolean) -> TaskDevice = TaskDevice.Companion::parse,
+    private val parse: (String, Boolean) -> TaskDevice,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val pause: suspend () -> Unit = { delay(2_000) },
 ) {
@@ -161,7 +173,11 @@ internal class TaskControl(
         if (!live() || event.origin != conversation) return
         val view = current.value
         if (event.action == "start") {
-            if (event.id in used || view?.active == true || (view?.ticket?.spoken != null && !view.finished)) return
+            if (event.id in used) return
+            if (view?.active == true || (view?.ticket?.spoken != null && !view.finished)) {
+                used.add(event.id)
+                return
+            }
             release() // An unsent manual form is not approval for this incoming draft.
             used.add(event.id)
             current.value = TaskPanel(TaskTicket(conversation, event.id, event.text))
@@ -205,6 +221,15 @@ internal class TaskControl(
     fun reviewCancel(view: TaskPanel) {
         if (!owns(view) || !view.active || view.cancelling || view.review != null) return
         current.value = view.copy(review = TaskReview(TaskAction.CANCEL, "", submittedRev))
+    }
+
+    /** A sheet dismissal has already hidden its window. Reopening it must create a fresh sheet. */
+    @Synchronized
+    fun sheetClosed(view: TaskPanel) {
+        val latest = current.value ?: return
+        if (view.ticket !== latest.ticket || !live()) return
+        if (latest.active) current.value = latest.copy(visible = false, review = null)
+        else if (view.finished == latest.finished) dismiss(latest)
     }
 
     @Synchronized

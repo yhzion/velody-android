@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import io.github.yhzion.velody.AppUpdater
 import io.github.yhzion.velody.VelodyService
 import io.github.yhzion.velody.tasks.TaskControl
+import io.github.yhzion.velody.tasks.TaskDevice
 import io.github.yhzion.velody.tasks.hasTaskVpn
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +75,7 @@ class VoiceController(
     internal val tasks = TaskControl(
         scope, origin = { if (powered) socket.origin else 0L },
         send = { link, text -> powered && socket.sendFor(link, text) }, vpn = appContext::hasTaskVpn,
+        parse = { invitation, remote -> TaskDevice.parse(appContext, invitation, remote) },
     )
 
     @Volatile
