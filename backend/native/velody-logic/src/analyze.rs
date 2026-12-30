@@ -1,5 +1,11 @@
 //! Stage measurements after inference: float32 envelopes and the 50 Hz beat tracker’s decisions.
 
+mod envelopes;
+mod sections;
+
+pub use envelopes::{energy, fold};
+pub use sections::sections;
+
 use crate::align;
 use crate::py::num;
 use crate::series::{self, Fault};

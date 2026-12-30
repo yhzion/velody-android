@@ -12,7 +12,7 @@ mod beats;
 mod chunks;
 mod measure;
 pub use beats::{BeatTracker, Logits, MelFrame};
-pub use measure::Roots;
+pub use measure::{Features, Roots};
 
 /// MMS_FA without star, followed by the alignment wildcard.
 pub const WIDTH: usize = 29;
@@ -61,6 +61,7 @@ type Free = unsafe extern "C" fn(Handle);
 type Isolate = unsafe extern "C" fn(Handle, *const f32, usize, *mut f32, *mut Message) -> bool;
 type Infer = unsafe extern "C" fn(Handle, *const f32, *const f32, usize, *mut f32, usize, *mut usize, *mut f64, *mut Message) -> bool;
 type Exp = unsafe extern "C" fn(*const f32, usize, *mut f32, *mut f32, *mut Message) -> bool;
+type Voice16 = unsafe extern "C" fn(Handle, *const f32, usize, *mut f32, usize, *mut Message) -> bool;
 
 /// The handle is private to one listener. No shared model or last-error slot.
 pub struct Ear {
@@ -68,6 +69,7 @@ pub struct Ear {
     model: NonNull<c_void>,
     free: Free,
     isolate: Isolate,
+    voice16: Voice16,
     sounds: Infer,
     exp: Exp,
 }
@@ -95,6 +97,8 @@ impl Ear {
         let free = *unsafe { library.get::<Free>(b"velody_align_free") }.map_err(failed)?;
         // SAFETY: Isolate takes the handle, stereo input, frame count, mono output and error buffer.
         let isolate = *unsafe { library.get::<Isolate>(b"velody_align_isolate") }.map_err(failed)?;
+        // SAFETY: Voice16 takes a handle, mono input and count, mono output and count, and an error buffer.
+        let voice16 = *unsafe { library.get::<Voice16>(b"velody_align_voice16") }.map_err(failed)?;
         // SAFETY: Infer takes the handle, two inputs, length, output and capacity, shape, step and error buffer.
         let sounds = *unsafe { library.get::<Infer>(b"velody_align_sounds") }.map_err(failed)?;
         // SAFETY: Exp takes input, length, output, tail probability and error buffer.
@@ -111,7 +115,7 @@ impl Ear {
         // SAFETY: both buffers live through the call. No pointer into them is retained.
         let loaded = unsafe { load(dir.as_ptr(), &raw mut message) };
         let model = NonNull::new(loaded).ok_or_else(|| message.error())?;
-        Ok(Self { _library: library, model, free, isolate, sounds, exp })
+        Ok(Self { _library: library, model, free, isolate, voice16, sounds, exp })
     }
 
     /// Interleaved left/right frames at 44,100 Hz, as decoded by ffmpeg. Returns one mono sample per frame.
@@ -166,6 +170,22 @@ impl Ear {
         }
         log.truncate(frames);
         Ok(Sounds { log, step })
+    }
+
+    /// Resample the whole voice before taking any 16 kHz transcription windows.
+    pub fn voice16(&mut self, voice: &[f32]) -> Result<Vec<f32>, Error> {
+        if voice.is_empty() {
+            return Err(Error::InvalidInput("empty voice"));
+        }
+        let size = voice.len().checked_mul(160).ok_or(Error::InvalidInput("voice too long"))?.div_ceil(441);
+        let mut audio = vec![0.; size];
+        let mut message = Message([0; 1024]);
+        // SAFETY: the shim checks the output length before copying, and all pointers outlive the call.
+        let ok = unsafe { (self.voice16)(self.model.as_ptr(), voice.as_ptr(), voice.len(), audio.as_mut_ptr(), size, &raw mut message) };
+        if !ok {
+            return Err(message.error());
+        }
+        Ok(audio)
     }
 
     /// Torch's float probabilities and `exp(-7)` for `Emission::new`, after `hush`.

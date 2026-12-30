@@ -120,6 +120,35 @@ API bool velody_align_sounds(Ear* model, const float* voice, const float* mix, s
     });
 }
 
+// Keep the STFT's extra frame for the envelope percentiles, but not for the section projection.
+API bool velody_align_spectrum(const float* audio, size_t count, const float* fold, float* bands, float* colour, Error* error) noexcept {
+    return attempt(error, [&] {
+        constexpr int64_t hop = 1470, bins = 1025;
+        const auto frames = static_cast<int64_t>(count / hop);
+        const auto window = at::hann_window(2048, at::kFloat);
+        auto spec = at::stft(samples(audio, count), 2048, hop, 2048, window, true, "reflect", false, true, true).abs();
+        TORCH_CHECK(spec.sizes() == at::IntArrayRef({bins, frames + 1}), "unexpected spectrum shape");
+        auto hz = at::linspace(0, rate / 2, bins, at::kFloat);
+        auto band = [&](int lo, int hi) { return spec.index({(hz >= lo) & (hz < hi)}).mean(0); };
+        auto logs = at::log1p(spec * 4);
+        auto onset = (logs.narrow(1, 1, frames) - logs.narrow(1, 0, frames)).clamp_min_(0).mean(0);
+        auto out = at::from_blob(bands, {5, frames + 1}, at::kFloat);
+        at::stack_out(out, {band(20, 150), band(150, 2000), band(2000, 9000), spec.pow(2).sum(0).sqrt(),
+                            at::constant_pad_nd(onset, {1, 0})});
+        auto projected = at::from_blob(colour, {28, frames}, at::kFloat);
+        at::mm_out(projected, samples(fold, 28 * bins).view({28, bins}), spec.narrow(1, 0, frames));
+    });
+}
+
+API bool velody_align_voice16(Ear* model, const float* voice, size_t count, float* out, size_t expected, Error* error) noexcept {
+    return attempt(error, [&] {
+        auto audio = model->resample.forward({samples(voice, count)}).toTensor();
+        TORCH_CHECK(audio.dim() == 1 && audio.device().is_cpu() && static_cast<size_t>(audio.numel()) == expected,
+                    "unexpected resampled voice size");
+        std::memcpy(out, audio.contiguous().const_data_ptr<float>(), expected * sizeof(float));
+    });
+}
+
 // Use the same vector kernel as Tensor.sqrt(), including the wheel's MKL rounding.
 API bool velody_align_sqrt(float* values, size_t count, Error* error) noexcept {
     return attempt(error, [&] {
