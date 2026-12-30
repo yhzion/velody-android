@@ -865,6 +865,8 @@ class PhoneSession:
             self.words_begin(text).give()
             return await self.show_report(text)
         await self.let_boss_finish()
+        # Again: whoever waited at the same time has used up the patience they share, and this counts it anew.
+        await self.let_boss_finish()  # last: from here to the first sound nothing is waited for
         said = self.words_begin(text)
         line = ("assistant", said)
         self.transcript.append(line)  # at once: what he says into it must find it there

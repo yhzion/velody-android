@@ -524,6 +524,8 @@ async fn speak_locked(phone: &PhoneRef, synthesize: &Synthesize, text: &str, the
             return show_instead(phone, text).await;
         }
     };
+    let_boss_finish(phone, f64::INFINITY).await?;
+    // Again: whoever waited at the same time has used up the patience they share, and this counts it anew.
     let_boss_finish(phone, f64::INFINITY).await?; // last: from here to the first sound nothing is waited for
     let said = words_begin(phone, text)?;
     let entry = Line::new(Role::Assistant, Words::Spoken(Rc::clone(&said)));
