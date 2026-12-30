@@ -1,8 +1,9 @@
 //! `depth.py`: a JSON pair of paths in, an empty line or one short error out. The same CPU session serves every picture.
 
 mod processor;
+mod requests;
 
-use crate::asked::{Requests, say};
+use crate::asked::say;
 use crate::onnx::{Net, Runtime};
 use serde_json::Value;
 use std::fs;
@@ -63,29 +64,33 @@ fn file_error(why: io::Error) -> String {
     format!("{kind}({number}, {})", text::repr_str(said))
 }
 
-fn save(target: &Path, bytes: &[u8]) -> Result<(), String> {
+fn save(target: &Path, part: &Path, bytes: &[u8]) -> Result<(), String> {
     // Pillow does not make missing folders. Replace a stale part without following any link it may be.
     if let Some(parent) = target.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-        fs::metadata(parent).map_err(file_error)?;
+        // Look through the directory: a regular file here means ENOTDIR, not mkdir's EEXIST.
+        fs::metadata(parent.join(".")).map_err(file_error)?;
     }
-    let part = target.with_extension("part");
-    sys::replace_file(&part, 0o644, bytes).map_err(file_error)?;
-    if let Err(why) = sys::rename_file(&part, target) {
-        drop(fs::remove_file(&part));
+    sys::replace_file(part, 0o644, bytes).map_err(file_error)?;
+    if let Err(why) = sys::rename_file(part, target) {
+        drop(fs::remove_file(part));
         return Err(file_error(why));
     }
     Ok(())
 }
 
-fn measure(net: &mut Net, picture: &Path, target: &Path) -> Result<(), String> {
-    let part = target.with_extension("part");
-    if target.file_name().is_none() {
-        let path = if target.as_os_str().is_empty() { Path::new(".") } else { target };
-        let error = format!("PosixPath({}) has an empty name", text::repr_str(&path.to_string_lossy()));
-        return Err(format!("ValueError({})", text::repr_str(&error)));
-    }
+struct Input {
+    rgb: Picture,
+    size: (u32, u32),
+    half: (u32, u32),
+    part: PathBuf,
+}
+
+fn prepare(picture: &Path, target: &Path) -> Result<Input, String> {
     let source = picture.canonicalize().map_err(file_error)?;
-    if target == part || [target, &part].into_iter().any(|file| file.canonicalize().is_ok_and(|path| path == source)) {
+    // Refuse aliases before opening anything, even if the input isn't a regular image file.
+    let part = target.with_extension("part");
+    let named = target.file_name().is_some();
+    if named && (target == part || [target, &part].into_iter().any(|file| file.canonicalize().is_ok_and(|path| path == source))) {
         return Err("ValueError('expected distinct picture, map and part paths')".to_owned());
     }
     let rgb = open::open(&fs::read(picture).map_err(file_error)?).and_then(open::Source::into_rgb).map_err(|why| {
@@ -96,6 +101,8 @@ fn measure(net: &mut Net, picture: &Path, target: &Path) -> Result<(), String> {
             format!("OSError({})", text::repr_str(&why.to_string()))
         }
     })?;
+    // A very thin picture can round to zero patches before Pillow ever sees the half-size map.
+    let size = processor::size(rgb.width, rgb.height)?;
     let half = (rgb.width >> 1, rgb.height >> 1);
     if half.0 == 0 || half.1 == 0 {
         return Err("ValueError('height and width must be > 0')".to_owned());
@@ -103,11 +110,20 @@ fn measure(net: &mut Net, picture: &Path, target: &Path) -> Result<(), String> {
     if half.0 > 16383 || half.1 > 16383 {
         return Err("ValueError('map too large for WebP')".to_owned());
     }
-    let (width, height) = processor::size(rgb.width, rgb.height)?;
+    if !named {
+        let path = if target.as_os_str().is_empty() { Path::new(".") } else { target };
+        let error = format!("PosixPath({}) has an empty name", text::repr_str(&path.to_string_lossy()));
+        return Err(format!("ValueError({})", text::repr_str(&error)));
+    }
+    Ok(Input { rgb, size, half, part })
+}
+
+fn measure(net: &mut Net, picture: &Path, target: &Path) -> Result<(), String> {
+    let Input { rgb, size: (width, height), half, part } = prepare(picture, target)?;
     let data = processor::pixel_values(rgb, width, height).map_err(|why| why.to_string())?;
     let [near] = net.run(&[1, 3, height as usize, width as usize], &data, [0])?;
     let image = grey(&near, width, height)?;
-    save(target, &map(&image, half).map_err(|why| why.to_string())?)
+    save(target, &part, &map(&image, half).map_err(|why| why.to_string())?)
 }
 
 fn type_name(value: &Value) -> &'static str {
@@ -122,13 +138,46 @@ fn type_name(value: &Value) -> &'static str {
     }
 }
 
+/// `json.loads(bytes)` decodes the entire row before parsing JSON. The reply uses `repr`, not `str`.
+fn decode_error(row: &[u8], why: std::str::Utf8Error) -> String {
+    let start = why.valid_up_to();
+    let end = why.error_len().map_or(row.len(), |length| start.saturating_add(length));
+    let reason = match (why.error_len(), row.get(start)) {
+        (None, _) => "unexpected end of data",
+        (Some(_), Some(0xc2..=0xf4)) => "invalid continuation byte",
+        (Some(_), _) => "invalid start byte",
+    };
+    let quote = if row.contains(&b'\'') && !row.contains(&b'"') { '"' } else { '\'' };
+    let mut bytes = String::new();
+    for &byte in row {
+        if matches!(byte, b'\'' | b'"') && char::from(byte) != quote {
+            bytes.push(char::from(byte));
+        } else {
+            bytes.extend(byte.escape_ascii().map(char::from));
+        }
+    }
+    format!("UnicodeDecodeError('utf-8', b{quote}{bytes}{quote}, {start}, {end}, '{reason}')")
+}
+
 /// `measure(*json.loads(line))`. Only a pair of strings may name files, never the keys of an object.
 fn request(row: &[u8]) -> Result<[String; 2], String> {
     let row = row.strip_prefix(b"\xef\xbb\xbf").unwrap_or(row);
-    let value: Value = serde_json::from_slice(row).map_err(|why| {
-        let error = std::str::from_utf8(row).ok().and_then(json::loads_error).unwrap_or_else(|| why.to_string());
+    let line = std::str::from_utf8(row).map_err(|why| decode_error(row, why))?;
+    let value = serde_json::from_str(line).map_err(|why| {
+        // Python also reads NaN and infinities. Only borrow diagnostics from its more permissive
+        // parser: its lossy conversion of lone surrogates must never choose a file name.
+        if let Some(read) = json::parse(line)
+            && let Err(error) = arguments(read.serde())
+        {
+            return error;
+        }
+        let error = json::loads_error(line).unwrap_or_else(|| why.to_string());
         format!("JSONDecodeError({})", text::repr_str(&error))
     })?;
+    arguments(value)
+}
+
+fn arguments(value: Value) -> Result<[String; 2], String> {
     let count = match &value {
         Value::Array(args) => args.len(),
         Value::Object(fields) => fields.len(),
@@ -168,7 +217,7 @@ pub(crate) fn serve() -> Result<(), String> {
     let path = std::env::var_os("VELODY_DEPTH_MODEL").map_or_else(|| sys::home_dir().join(MODEL), PathBuf::from);
     let runtime = Runtime::load()?;
     let mut net = runtime.net(&path, THREADS, true)?;
-    for row in Requests::new(IDLE)? {
+    for row in requests::requests(IDLE)? {
         match request(&row).and_then(|[picture, target]| measure(&mut net, Path::new(&picture), Path::new(&target))) {
             Ok(()) => say("")?,
             Err(why) => say(&text::split(&why).join(" ").chars().take(300).collect::<String>())?,
@@ -191,10 +240,64 @@ mod tests {
     }
 
     #[test]
+    fn decode_bytes_before_json_and_never_repair_a_path() {
+        assert_eq!(request(b"\xff").unwrap_err(), r"UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')");
+        assert_eq!(
+            request(b"[\"\xc2!\"]").unwrap_err(),
+            r#"UnicodeDecodeError('utf-8', b'["\xc2!"]', 2, 3, 'invalid continuation byte')"#
+        );
+        assert_eq!(
+            request(b"'\xe2\x80").unwrap_err(),
+            r#"UnicodeDecodeError('utf-8', b"'\xe2\x80", 1, 3, 'unexpected end of data')"#
+        );
+        assert_eq!(request(br#"[NaN,"map"]"#).unwrap_err(), r#"AttributeError("'float' object has no attribute 'read'")"#);
+        assert!(request(br#"["picture","\ud800"]"#).is_err());
+        assert_eq!(request(b"\xef\xbb\xbf[\"picture\",\"map\"]\r").unwrap(), ["picture", "map"]);
+    }
+
+    #[test]
+    fn picture_errors_precede_map_errors_and_aliases_stay_protected() -> io::Result<()> {
+        use std::os::unix::fs::{DirBuilderExt, symlink};
+
+        let root = std::env::temp_dir().join(format!("velody-depth-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root)?;
+        let picture = root.join("picture.png");
+        let target = root.join("picture.depth.webp");
+        let part = target.with_extension("part");
+        let failure = |target: &Path| prepare(&picture, target).err().unwrap();
+        let png = |w, h| encode::encode_png(&Picture::zeros(Mode::RGB, w, h).unwrap()).unwrap();
+        let empty = Path::new("");
+        assert_eq!(failure(empty), "FileNotFoundError(2, 'No such file or directory')");
+        sys::replace_file(&picture, 0o600, &png(100, 1))?;
+        assert!(failure(empty).contains("SizeDict(height=0, width=392,"));
+        sys::replace_file(&picture, 0o600, &png(2, 1))?;
+        assert_eq!(failure(empty), "ValueError('height and width must be > 0')");
+        let original = png(17, 13);
+        sys::replace_file(&picture, 0o600, &original)?;
+        let input = prepare(&picture, &target).unwrap();
+        assert_eq!((input.size, input.half), ((392, 294), (8, 6)));
+        let distinct = "ValueError('expected distinct picture, map and part paths')";
+        assert_eq!(failure(&picture), distinct);
+        assert_eq!(failure(&part), distinct);
+        symlink(&picture, &part)?;
+        assert_eq!(failure(&target), distinct);
+        let nested = picture.join("map.webp");
+        assert_eq!(save(&nested, &nested.with_extension("part"), b"map").unwrap_err(), "NotADirectoryError(20, 'Not a directory')");
+        assert_eq!(fs::read(&picture)?, original);
+        // A link at the final destination is protected independently of the staging path.
+        fs::remove_file(&part)?;
+        symlink(&picture, &target)?;
+        assert_eq!(failure(&target), distinct);
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
     fn normalize_before_resizing_and_reject_invalid_predictions() {
         assert_eq!(grey(&[9.0, 9.0], 2, 1).unwrap().data, [0, 0]);
         assert_eq!(grey(&[0.0, 5e-7], 2, 1).unwrap().data, [0, 127]);
         assert_eq!(grey(&[-2.0, 0.0, 2.0], 3, 1).unwrap().data, [0, 127, 255]);
+        let boundary = 128.0_f32 / 255.0;
+        assert_eq!(grey(&[0.0, boundary.next_down(), boundary, 1.0], 4, 1).unwrap().data, [0, 127, 128, 255]);
         assert!(grey(&[1.0], 2, 1).is_err());
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             assert!(grey(&[1.0, bad], 2, 1).is_err());

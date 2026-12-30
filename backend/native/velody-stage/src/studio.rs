@@ -82,7 +82,10 @@ impl Staged for Stage {
                 table: PathBuf::from("/proc/self/mountinfo"),
             }),
             library: config.web.join("tiles"),
-            surveyor: vec![config.comfy.join(".venv/bin/python").into(), config.scripts.join("depth.py").into()],
+            surveyor: match &config.native_depth {
+                Some(eyes) => vec![eyes.into(), "depth".into()],
+                None => vec![config.comfy.join(".venv/bin/python").into(), config.scripts.join("depth.py").into()],
+            },
             patience: Patience::default(),
             stamp: painter::stamp,
         });
@@ -100,65 +103,145 @@ mod tests {
     use velody_logic::sys;
     use velody_serve::Clock;
 
-    const DEPTH: &str = r#"import json, os, pathlib, sys
-for row in sys.stdin:
-    source, target = map(pathlib.Path, json.loads(row))
-    assert os.environ['HF_HUB_OFFLINE'] == '1' and os.environ['CUDA_VISIBLE_DEVICES'] == ''
-    assert target == source.with_suffix('.depth.webp')
-    with (source.parent / 'requests').open('a') as log:
-        print(os.getpid(), source.name, file=log)
-    if source.read_bytes() == b'refuse':
-        print('bad image', flush=True)
-    else:
-        target.write_bytes(b'measured')
-        print(flush=True)
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    // Neither stand-in needs a model or a Python installation. Check the full JSON path pairs back in Rust.
+    const DEPTH: &[u8] = br#"#!/bin/sh
+set -eu
+[ "$HF_HUB_OFFLINE" = 1 ]
+[ -z "$CUDA_VISIBLE_DEVICES" ]
+case "${0##*/}" in
+    velody-eyes) [ "$#" -eq 1 ]; [ "$1" = depth ]; worker=native ;;
+    depth.py) [ "$#" -eq 0 ]; worker=python ;;
+    *) exit 2 ;;
+esac
+cd "${0%/*}"
+printf '%s\n' "$$" >> starts
+while IFS= read -r row; do
+    printf '%s\n' "$row" >> requests
+    case "$row" in
+        *pic-forest.webp*) pic=pic-forest ;;
+        *pic-lake.webp*) pic=pic-lake ;;
+        *) exit 2 ;;
+    esac
+    IFS= read -r data < "$pic.webp"
+    if [ "$data" = refuse ]; then
+        printf '%s' "$worker" > refused
+        printf '%s bad image\n' "$worker"
+    else
+        printf '%s %s' "$worker" "$data" > "$pic.depth.webp"
+        printf '\n'
+    fi
+done
 "#;
 
-    #[tokio::test]
-    async fn a_failed_depth_map_can_be_asked_for_again() -> Result<(), Box<dyn std::error::Error>> {
-        let room = tempfile::tempdir()?;
-        let root = room.path();
+    fn depth_config(root: &Path) -> TestResult<crate::Config> {
         let mut config = crate::Config::at(root)?;
+        config.native_palate = None;
         config.scripts = root.into();
         config.materials = root.into();
         let bin = config.comfy.join(".venv/bin");
         fs::create_dir_all(&bin)?;
-        std::os::unix::fs::symlink("/usr/bin/python3", bin.join("python"))?;
-        sys::replace_file(&root.join("depth.py"), 0o600, DEPTH.as_bytes())?;
+        // Leave a working incumbent in place even when native is selected. Mark invocation before reading any request.
+        sys::replace_file(&bin.join("python"), 0o700, b"#!/bin/sh\n: > \"$0.called\"\nexec /bin/sh \"$@\"\n")?;
+        sys::replace_file(&root.join("depth.py"), 0o600, DEPTH)?;
+        Ok(config)
+    }
+
+    #[tokio::test]
+    async fn a_failed_depth_map_can_be_asked_for_again() -> TestResult {
+        let room = tempfile::tempdir()?;
+        let mut config = depth_config(room.path())?;
+        config.native_palate = Some(room.path().join("velody-eyes"));
+        config.native_depth = None;
+        survey_maps(room.path(), config, "python").await
+    }
+
+    #[tokio::test]
+    async fn native_depth_stays_resident_across_rejection_retry_and_another_picture() -> TestResult {
+        let room = tempfile::tempdir()?;
+        let mut config = depth_config(room.path())?;
+        let eyes = room.path().join("velody-eyes");
+        sys::replace_file(&eyes, 0o700, DEPTH)?;
+        config.native_depth = Some(eyes);
+        survey_maps(room.path(), config, "native").await
+    }
+
+    async fn survey_maps(root: &Path, config: crate::Config, worker: &str) -> TestResult {
         let source = root.join("pic-forest.webp");
         let depth = root.join("pic-forest.depth.webp");
+        let lake = root.join("pic-lake.webp");
+        let lake_depth = root.join("pic-lake.depth.webp");
+        let called = config.comfy.join(".venv/bin/python.called");
         let stage = Stage::new(Arc::new(config), Clock::system());
         let studio = stage.studio();
         assert!(studio.job(&depth).is_none());
+        assert!(!root.join("starts").exists());
         let local = LocalSet::new();
         let survey = async {
-            sys::replace_file(&source, 0o600, b"refuse")?;
+            sys::replace_file(&source, 0o600, b"refuse\n")?;
             let mut first = studio.job(&depth).ok_or("no survey")?;
             assert!(first.same_channel(&studio.job(&depth).ok_or("survey went away")?));
             assert!(matches!(&*first.wait_for(Option::is_some).await?, Some(Err(_))));
+            assert_eq!(fs::read_to_string(root.join("refused"))?, worker);
             assert!(!depth.exists());
-            sys::replace_file(&source, 0o600, b"picture")?;
+            sys::replace_file(&source, 0o600, b"picture\n")?;
             let mut retry = studio.job(&depth).ok_or("no retry")?;
             assert!(!first.same_channel(&retry));
             assert!(matches!(&*retry.wait_for(Option::is_some).await?, Some(Ok(()))));
-            assert_eq!(fs::read(&depth)?, b"measured");
+            assert_eq!(fs::read_to_string(&depth)?, format!("{worker} picture"));
             assert!(retry.same_channel(&studio.job(&depth).ok_or("lost map")?));
+            sys::replace_file(&lake, 0o600, b"water\n")?;
+            let mut second = studio.job(&lake_depth).ok_or("no second survey")?;
+            assert!(matches!(&*second.wait_for(Option::is_some).await?, Some(Ok(()))));
+            assert_eq!(fs::read_to_string(&lake_depth)?, format!("{worker} water"));
             Ok::<(), Box<dyn std::error::Error>>(())
         };
         tokio::time::timeout(Duration::from_secs(6), local.run_until(survey)).await??;
+        assert_eq!(called.exists(), worker == "python");
         let log = fs::read_to_string(root.join("requests"))?;
-        let pid: u32 = log.split_whitespace().next().ok_or("no depth pid")?.parse()?;
-        assert_eq!(log, format!("{pid} pic-forest.webp\n").repeat(2));
+        let mut requests = log.lines().map(serde_json::from_str::<[PathBuf; 2]>);
+        for pair in [[&source, &depth], [&source, &depth], [&lake, &lake_depth]] {
+            let request = requests.next().ok_or("missing depth request")??;
+            assert_eq!(request.each_ref(), pair);
+        }
+        assert!(requests.next().is_none());
+        let starts = fs::read_to_string(root.join("starts"))?;
+        let pid: u32 = starts.lines().next().ok_or("no depth pid")?.parse()?;
+        assert_eq!(starts, format!("{pid}\n"));
+        let proc = PathBuf::from(format!("/proc/{pid}"));
+        assert!(proc.exists());
         drop(studio);
         drop(stage);
         drop(local);
-        let proc = PathBuf::from(format!("/proc/{pid}"));
         tokio::time::timeout(Duration::from_secs(3), async {
             while proc.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_missing_native_depth_worker_never_runs_python() -> TestResult {
+        let room = tempfile::tempdir()?;
+        let root = room.path();
+        let mut config = depth_config(root)?;
+        config.native_depth = Some(root.join("velody-eyes"));
+        let called = config.comfy.join(".venv/bin/python.called");
+        let stage = Stage::new(Arc::new(config), Clock::system());
+        let studio = stage.studio();
+        let depth = root.join("pic-forest.depth.webp");
+        sys::replace_file(&root.join("pic-forest.webp"), 0o600, b"picture\n")?;
+        let survey = async {
+            let mut job = studio.job(&depth).ok_or("no survey")?;
+            assert!(matches!(&*job.wait_for(Option::is_some).await?, Some(Err(_))));
+            Ok::<(), Box<dyn std::error::Error>>(())
+        };
+        tokio::time::timeout(Duration::from_secs(6), LocalSet::new().run_until(survey)).await??;
+        assert!(!called.exists());
+        assert!(!depth.exists());
         Ok(())
     }
 }

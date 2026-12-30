@@ -17,6 +17,8 @@ pub(crate) struct Config {
     pub scripts: PathBuf,
     /// Only `VELODY_NATIVE_PALATE=1` selects the worker from this stage's own build instead of `palate.py`.
     pub native_palate: Option<PathBuf>,
+    /// Only `VELODY_NATIVE_DEPTH=1` selects the sibling `velody-eyes depth` instead of `depth.py`.
+    pub native_depth: Option<PathBuf>,
     /// Fonts, materials, recordings (`CUE_DATA`).
     pub data: PathBuf,
     pub materials: PathBuf,
@@ -90,11 +92,8 @@ impl Config {
             port,
             web: scripts.join("web"),
             scripts,
-            native_palate: if env::var_os("VELODY_NATIVE_PALATE").is_some_and(|flag| flag == "1") {
-                Some(env::current_exe()?.with_file_name("velody-eyes"))
-            } else {
-                None
-            },
+            native_palate: native_eyes("VELODY_NATIVE_PALATE")?,
+            native_depth: native_eyes("VELODY_NATIVE_DEPTH")?,
             materials: data.join("materials"),
             recordings: data.join("recordings"),
             tiles: nas.as_ref().map_or_else(|| data.join("tiles"), |mount| mount.directory.clone()),
@@ -121,6 +120,14 @@ impl Config {
             trusted,
             files: files::Cache::load(),
         })
+    }
+}
+
+fn native_eyes(key: &str) -> io::Result<Option<PathBuf>> {
+    if env::var_os(key).is_some_and(|flag| flag == "1") {
+        Ok(Some(env::current_exe()?.with_file_name("velody-eyes")))
+    } else {
+        Ok(None)
     }
 }
 
