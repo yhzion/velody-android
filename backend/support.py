@@ -28,7 +28,7 @@ import numpy as np
 import growth
 import phrases
 import scripture
-from haru_realtime import FRAME_SECONDS, SAMPLE_RATE
+from audio import FRAME_SECONDS, SAMPLE_RATE
 from support_store import DAY_S, WORTH_CHARS
 
 log = logging.getLogger("velody.support")
