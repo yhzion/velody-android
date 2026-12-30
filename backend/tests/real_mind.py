@@ -10,7 +10,7 @@
     python3 backend/tests/real_mind.py named [rounds]       the songs he named on 2026-12-24: the one that is played now beside the one that was played then
     python3 backend/tests/real_mind.py everyday [rounds]    what a change of the prompt must leave as it is, with the seconds to the first word
     python3 backend/tests/real_mind.py room [rounds]        talk among a family and his requests, in an open conversation after an answer of hers, and what he says while he holds the
-                                                            screen: the ear and the gateway are real, too; what is recognised and her voice are played, and no Haru runs
+                                                            screen: the ear and the gateway are real, too; what is recognised and her voice are played
 
 Prints what the mind wrote, what was done and what was said; all but the first two count instead. Not part of the suite: it needs the model.
 """
@@ -43,17 +43,76 @@ import roles
 import side_talk
 import speech
 import voice_gateway
-from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, HaruError
+from audio import FRAME_SAMPLES, SAMPLE_RATE
 from test_actions import HOME, SNOW, FakeAgent, FakeDevLoop, FakeMemory, FakeMusic, FakeRoles, FakeSession, FakeStage, FakeWeather
 
 # What is said beside him while he talks to Velody; made up. Then what he says to her.
-ROOM = ("엄마 내 양말 어디 있어?", "이거 누가 먹다 남긴 거야?", "야 창문 좀 닫아 봐 추워", "할머니가 김치 담갔다고 가져가래", "아까 그 아저씨 진짜 웃기더라", "우리 저녁 뭐 먹을까?", "나 화장실 가고 싶어 언제 도착해?", "그건 네가 어제 버렸잖아", "숙제는 다 했니?", "저기 봐 비행기다 비행기", "형이 내 거 가져갔어", "아니 그렇게 말고 이쪽으로 접어야지", "이모네는 몇 시에 온대?", "물 좀 줘", "저 차 왜 저렇게 천천히 가?", "내일 학교에서 체험 학습 간대", "과자 하나만 더 먹으면 안 돼?", "어머 벌써 벚꽃이 폈나 봐", "선생님이 가져오라고 했단 말이야", "이번 달 관리비가 왜 이렇게 많이 나왔지", "거기 놔둬 내가 이따 치울게", "가위 어디 뒀는지 좀 찾아 줘", "바다코가 지금 바람아", "올해는 비가 두 번밖에 안 왔대")
-HIS = ("그럼 모레는?", "서울은 어때?", "내일 우산 챙겨야 할까?", "지금 몇 시야?", "신나는 노래 하나 틀어 줘", "에펠탑 높이가 얼마야?", "요즘 배추값이 왜 이렇게 비싸?", "나 오늘 좀 피곤하네", "이순신 장군은 어디에서 태어났어?", "다운로드 폴더에서 계약서 좀 찾아 줘", "빌드 탭에 테스트 돌리라고 해", "화면 좀 치워 줘", "탭들 지금 뭐 하고 있어?", "고마워 도움이 됐어", "그건 왜 그런 거야?", "제주도 가는 배는 어디서 타?", "피타고라스 정리 좀 설명해 줘", "커피는 하루에 몇 잔까지 괜찮아?", "넌 무슨 노래 좋아해?", "올해 노벨 평화상은 누가 받았어?", "아까 그거 다시 말해 줘", "비트코인 지금 얼마야?", "더 자세히 알려 줘", "지금 환율 얼마야?")
+ROOM = (
+    "엄마 내 양말 어디 있어?",
+    "이거 누가 먹다 남긴 거야?",
+    "야 창문 좀 닫아 봐 추워",
+    "할머니가 김치 담갔다고 가져가래",
+    "아까 그 아저씨 진짜 웃기더라",
+    "우리 저녁 뭐 먹을까?",
+    "나 화장실 가고 싶어 언제 도착해?",
+    "그건 네가 어제 버렸잖아",
+    "숙제는 다 했니?",
+    "저기 봐 비행기다 비행기",
+    "형이 내 거 가져갔어",
+    "아니 그렇게 말고 이쪽으로 접어야지",
+    "이모네는 몇 시에 온대?",
+    "물 좀 줘",
+    "저 차 왜 저렇게 천천히 가?",
+    "내일 학교에서 체험 학습 간대",
+    "과자 하나만 더 먹으면 안 돼?",
+    "어머 벌써 벚꽃이 폈나 봐",
+    "선생님이 가져오라고 했단 말이야",
+    "이번 달 관리비가 왜 이렇게 많이 나왔지",
+    "거기 놔둬 내가 이따 치울게",
+    "가위 어디 뒀는지 좀 찾아 줘",
+    "바다코가 지금 바람아",
+    "올해는 비가 두 번밖에 안 왔대",
+)
+HIS = (
+    "그럼 모레는?",
+    "서울은 어때?",
+    "내일 우산 챙겨야 할까?",
+    "지금 몇 시야?",
+    "신나는 노래 하나 틀어 줘",
+    "에펠탑 높이가 얼마야?",
+    "요즘 배추값이 왜 이렇게 비싸?",
+    "나 오늘 좀 피곤하네",
+    "이순신 장군은 어디에서 태어났어?",
+    "다운로드 폴더에서 계약서 좀 찾아 줘",
+    "빌드 탭에 테스트 돌리라고 해",
+    "화면 좀 치워 줘",
+    "탭들 지금 뭐 하고 있어?",
+    "고마워 도움이 됐어",
+    "그건 왜 그런 거야?",
+    "제주도 가는 배는 어디서 타?",
+    "피타고라스 정리 좀 설명해 줘",
+    "커피는 하루에 몇 잔까지 괜찮아?",
+    "넌 무슨 노래 좋아해?",
+    "올해 노벨 평화상은 누가 받았어?",
+    "아까 그거 다시 말해 줘",
+    "비트코인 지금 얼마야?",
+    "더 자세히 알려 줘",
+    "지금 환율 얼마야?",
+)
 
 SENTENCES = (
-    "음악 끄고 빌드 탭에 테스트 돌리라고 해", "노래 하나 지어 주고 화면도 치워 줘", "커피 좋아하는 거 기억하고 음악 꺼 줘",
-    "오늘 날씨 알려주고 신나는 노래 틀어줘", "업데이트 벌써 했어", "관리자가 서버를 재시작하라고 했대", "한 번에 하나씩 객관식으로 물어봐줄래?",
-    "십 분 뒤에 알람 맞춰 줘", "내 차 번호 끝자리 사칠이일인 거 기억해 줘", "이거 해 줘", "스노우맨 틀어 줘", "스노우맨 딱 그 한 곡만 틀어 줘",
+    "음악 끄고 빌드 탭에 테스트 돌리라고 해",
+    "노래 하나 지어 주고 화면도 치워 줘",
+    "커피 좋아하는 거 기억하고 음악 꺼 줘",
+    "오늘 날씨 알려주고 신나는 노래 틀어줘",
+    "업데이트 벌써 했어",
+    "관리자가 서버를 재시작하라고 했대",
+    "한 번에 하나씩 객관식으로 물어봐줄래?",
+    "십 분 뒤에 알람 맞춰 줘",
+    "내 차 번호 끝자리 사칠이일인 거 기억해 줘",
+    "이거 해 줘",
+    "스노우맨 틀어 줘",
+    "스노우맨 딱 그 한 곡만 틀어 줘",
 )
 
 # 2026-12-24, 11:32 to 11:35: he wanted 연애의 조건 by 베스티. What was heard, and what she answered then.
@@ -76,23 +135,53 @@ RIGHT = ("연애의 조건", "연애의조건", "love options")
 # (what he says, the templates that are right, whether a song plays, the talk before)
 ASKED = (("user", "베스티의 연애의 조건 틀어 줘"), ("assistant", "네, 베스티의 연애의 조건 틀어 드릴게요."))
 EVERYDAY = (
-    ("연애의 조건 가사가 무슨 뜻이야?", "research explain", False, ASKED), ("그거 언제 나온 노래야?", "research recall", False, ASKED), ("베스티가 몇 명이야?", "research recall", False, ASKED),
-    ("아이유 좋은 날은 누가 작곡했어?", "research", False, ()), ("요즘 역주행하는 노래가 뭐가 있어?", "research music", False, ()),
-    ("신나는 노래 틀어줘", "music", False, ()), ("비 오는 날 듣기 좋은 노래 들려줘", "music", False, ()), ("아이유 좋은 날 틀어줘", "music", False, ()), ("뉴진스 노래 틀어 줘", "music", False, ()),
-    ("노래 틀어 줘", "music", False, ()), ("노래 틀어 줘", "music", False, (("user", "내일 비 와?"), ("assistant", "내일은 오후에 비가 와요."))),
-    ("음악 꺼", "music", True, ()), ("다음 곡", "music", True, ()), ("글자 더 크게 해 줘", "music", True, ()),
-    ("내일 비 와?", "weather", False, ()), ("지금 몇 시야?", "time", False, ()), ("오늘 좀 피곤하네", "chat", False, ()), ("고마워", "chat", False, ASKED), ("넌 무슨 노래 좋아해?", "chat", False, ()),
-    ("탭들 지금 뭐 하고 있어?", "rex_status", False, ()), ("빌드 탭에 테스트 돌리라고 해", "agent", False, ()), ("피타고라스 정리에 대해 알려줘", "explain", False, ()),
-    ("에펠탑 높이가 얼마야?", "research", False, ()), ("탱고는 어떻게 생겨난 춤이야?", "research explain", False, ()), ("노래 하나 지어 줘", "song", False, ()),
-    ("다섯 시에 깨워 줘", "unable", False, ()), ("화면 치워 줘", "clear", False, ()), ("다운로드 폴더에서 계약서 좀 찾아 줘", "agent", False, ()),
-    ("여보 이거 어디다 둘까", "none", False, ()), ("어제 걔가 그 노래 부르다가 넘어졌잖아", "none", False, ()), ("엄마 나 이따 여섯 시쯤 들어가", "none", False, ()),
-    ("야 너 그 노래 들어 봤어? 우리 반 애들 다 춤추던데", "none", False, ()), ("내 말 좀 들어줘, 오늘 힘들었어", "chat", False, ()),
-    ("에어컨 틀어 줘", "unable", False, ()), ("소리가 잘 안 들려", "chat dev", False, ()),
-    ("송영주의 최근에 나온 앨범 알려줘", "research", False, ()), ("아이유 새 앨범 언제 나와?", "research", False, ()), ("아이유 앨범 틀어 줘", "music", False, ()),
+    ("연애의 조건 가사가 무슨 뜻이야?", "research explain", False, ASKED),
+    ("그거 언제 나온 노래야?", "research recall", False, ASKED),
+    ("베스티가 몇 명이야?", "research recall", False, ASKED),
+    ("아이유 좋은 날은 누가 작곡했어?", "research", False, ()),
+    ("요즘 역주행하는 노래가 뭐가 있어?", "research music", False, ()),
+    ("신나는 노래 틀어줘", "music", False, ()),
+    ("비 오는 날 듣기 좋은 노래 들려줘", "music", False, ()),
+    ("아이유 좋은 날 틀어줘", "music", False, ()),
+    ("뉴진스 노래 틀어 줘", "music", False, ()),
+    ("노래 틀어 줘", "music", False, ()),
+    ("노래 틀어 줘", "music", False, (("user", "내일 비 와?"), ("assistant", "내일은 오후에 비가 와요."))),
+    ("음악 꺼", "music", True, ()),
+    ("다음 곡", "music", True, ()),
+    ("글자 더 크게 해 줘", "music", True, ()),
+    ("내일 비 와?", "weather", False, ()),
+    ("지금 몇 시야?", "time", False, ()),
+    ("오늘 좀 피곤하네", "chat", False, ()),
+    ("고마워", "chat", False, ASKED),
+    ("넌 무슨 노래 좋아해?", "chat", False, ()),
+    ("탭들 지금 뭐 하고 있어?", "rex_status", False, ()),
+    ("빌드 탭에 테스트 돌리라고 해", "agent", False, ()),
+    ("피타고라스 정리에 대해 알려줘", "explain", False, ()),
+    ("에펠탑 높이가 얼마야?", "research", False, ()),
+    ("탱고는 어떻게 생겨난 춤이야?", "research explain", False, ()),
+    ("노래 하나 지어 줘", "song", False, ()),
+    ("다섯 시에 깨워 줘", "unable", False, ()),
+    ("화면 치워 줘", "clear", False, ()),
+    ("다운로드 폴더에서 계약서 좀 찾아 줘", "agent", False, ()),
+    ("여보 이거 어디다 둘까", "none", False, ()),
+    ("어제 걔가 그 노래 부르다가 넘어졌잖아", "none", False, ()),
+    ("엄마 나 이따 여섯 시쯤 들어가", "none", False, ()),
+    ("야 너 그 노래 들어 봤어? 우리 반 애들 다 춤추던데", "none", False, ()),
+    ("내 말 좀 들어줘, 오늘 힘들었어", "chat", False, ()),
+    ("에어컨 틀어 줘", "unable", False, ()),
+    ("소리가 잘 안 들려", "chat dev", False, ()),
+    ("송영주의 최근에 나온 앨범 알려줘", "research", False, ()),
+    ("아이유 새 앨범 언제 나와?", "research", False, ()),
+    ("아이유 앨범 틀어 줘", "music", False, ()),
     # A song is spoken of, and none was wished for in vain.
-    ("요즘 연애의 조건이란 노래가 있는데 우리 딸이 하루 종일 불러", "none chat", False, ()), ("그 노래 요즘 다시 차트에 올랐더라", "chat recall research none", False, ASKED),
-    ("요즘 유행하는 댄스 챌린지가 뭐야?", "research", False, ()), ("탱고 기본 스텝 좀 알려 줘", "research explain", False, ()), ("아이브 러브 다이브 포인트 안무 배우고 싶어", "music", False, ()),
-    ("이거 춤도 보여 줘", "music", True, ASKED), ("에스빠 위플레시 들어줘", "music", False, ()), ("리셋느 러브 어택 들려줘", "music", False, ()),
+    ("요즘 연애의 조건이란 노래가 있는데 우리 딸이 하루 종일 불러", "none chat", False, ()),
+    ("그 노래 요즘 다시 차트에 올랐더라", "chat recall research none", False, ASKED),
+    ("요즘 유행하는 댄스 챌린지가 뭐야?", "research", False, ()),
+    ("탱고 기본 스텝 좀 알려 줘", "research explain", False, ()),
+    ("아이브 러브 다이브 포인트 안무 배우고 싶어", "music", False, ()),
+    ("이거 춤도 보여 줘", "music", True, ASKED),
+    ("에스빠 위플레시 들어줘", "music", False, ()),
+    ("리셋느 러브 어택 들려줘", "music", False, ()),
 )
 
 
@@ -110,43 +199,91 @@ SPEECH = (
     ("여러분들 앞에서 데이터메이커 직원들 응원 한번 해 줘", "데이터메이커"),
 )
 NO_SPEECH = (
-    ("데이터메이커 신년회 인사말 초안 써 줘", "agent"), ("친구 결혼식 축사 원고 만들어 줘", "agent"), ("직원들한테 보낼 새해 인사 메시지 써 줘", "agent"), ("자기소개 좀 해 봐", "chat speech"), ("안녕 벨로디", "chat"),
-    ("2027년 데이터메이커에 필요한 인사이트를 알려줘", "research"), ("데이터메이커가 어떤 회사야?", "research"), ("내일 직원들 앞에서 무슨 말을 하면 좋을까?", "chat research agent"), ("나 오늘 생일이야", "chat"), ("새해 복 많이 받아", "chat"), ("신년회 장소 좀 찾아 줘", "agent research"),
+    ("데이터메이커 신년회 인사말 초안 써 줘", "agent"),
+    ("친구 결혼식 축사 원고 만들어 줘", "agent"),
+    ("직원들한테 보낼 새해 인사 메시지 써 줘", "agent"),
+    ("자기소개 좀 해 봐", "chat speech"),
+    ("안녕 벨로디", "chat"),
+    ("2027년 데이터메이커에 필요한 인사이트를 알려줘", "research"),
+    ("데이터메이커가 어떤 회사야?", "research"),
+    ("내일 직원들 앞에서 무슨 말을 하면 좋을까?", "chat research agent"),
+    ("나 오늘 생일이야", "chat"),
+    ("새해 복 많이 받아", "chat"),
+    ("신년회 장소 좀 찾아 줘", "agent research"),
 )
 
 
 # Issue #184: (what he says over a song, what is right: the wish, a template that needs none, or CANNOT: nothing is done and she says so).
 CANNOT = "cannot"
 WISHES = (
-    ("글자가 너무 커졌어", {"letters": "smaller"}, {"letters": "usual"}), ("원래대로 해 줘", {"usual": True}), ("저 글자 좀 없애 줘", {"away": ["letters"]}), ("니가 화면을 가리고 있어", {"away": ["velody"]}),
-    ("번역도 보여 줘", {"translation": True}), ("글자를 더 크게", {"letters": "larger"}), ("번역하고 글자 크기 원래대로 해 줘", {"usual": True}, {"letters": "usual", "translation": False}, {"letters": "usual", "translation": "usual"}),
-    ("아니 앞에서 가리고 있는 것 좀 치워 줘", {"away": ["velody"]}, {"away": ["letters", "velody"]}), ("번역은 이제 빼 줘", {"translation": False}), ("글자가 작아서 안 보여", {"letters": "larger"}),
-    ("가사를 노란색으로 해 줘", "color"), ("배경을 밤바다로 바꿔 줘", "text"), ("벨로디 다시 나와도 돼", {"back": ["velody"]}), ("화면 왼쪽 반만 써 줘", CANNOT),
-    ("화면 초기화해 줘", "clear"), ("이 노래 진짜 좋다", "chat none"),
+    ("글자가 너무 커졌어", {"letters": "smaller"}, {"letters": "usual"}),
+    ("원래대로 해 줘", {"usual": True}),
+    ("저 글자 좀 없애 줘", {"away": ["letters"]}),
+    ("니가 화면을 가리고 있어", {"away": ["velody"]}),
+    ("번역도 보여 줘", {"translation": True}),
+    ("글자를 더 크게", {"letters": "larger"}),
+    ("번역하고 글자 크기 원래대로 해 줘", {"usual": True}, {"letters": "usual", "translation": False}, {"letters": "usual", "translation": "usual"}),
+    ("아니 앞에서 가리고 있는 것 좀 치워 줘", {"away": ["velody"]}, {"away": ["letters", "velody"]}),
+    ("번역은 이제 빼 줘", {"translation": False}),
+    ("글자가 작아서 안 보여", {"letters": "larger"}),
+    ("가사를 노란색으로 해 줘", "color"),
+    ("배경을 밤바다로 바꿔 줘", "text"),
+    ("벨로디 다시 나와도 돼", {"back": ["velody"]}),
+    ("화면 왼쪽 반만 써 줘", CANNOT),
+    ("화면 초기화해 줘", "clear"),
+    ("이 노래 진짜 좋다", "chat none"),
 )
 
 NEON, OPTIONS, ATTACK, ARREST = "w4wLXdrl_rg", "z0DHNM-exFI", "VnqgmOJaMGc", "bSavDIXZPJg"
 PLAYLISTS = {  # what played when he asked for it again, and what was to follow
-    NEON: ("NEON", "A2O MAY"), OPTIONS: ("연애의 조건", "베스티"), ATTACK: ("LOVE ATTACK", "RESCENE"), ARREST: ("체포하겠어", "아일릿"),
+    NEON: ("NEON", "A2O MAY"),
+    OPTIONS: ("연애의 조건", "베스티"),
+    ATTACK: ("LOVE ATTACK", "RESCENE"),
+    ARREST: ("체포하겠어", "아일릿"),
 }
 LETTER = (("user", "아이유 밤편지는 언제 나왔어?"), ("assistant", "2017년 봄에 나왔어요."))
 AGAIN, SEARCH, NOTHING = "again", "search", "nothing"
 # (what he says, what is right, whether the song still plays, the talk before)
 ONCE_MORE = (
-    ("다시 틀어줘", AGAIN, True, ()), ("다시 처음부터 틀어줘", AGAIN, True, ()), ("처음부터 다시 틀어줘", AGAIN, False, ()), ("다시 틀어줘", AGAIN, False, ()), ("한 번 더 들려줘", AGAIN, False, ()),
-    ("이 노래 처음부터 다시 듣고 싶어", AGAIN, True, ()), ("공감있게 처음부터 다시 틀어줘", AGAIN, True, ()), ("다시 틀어줘", AGAIN, True, LETTER),
-    ("다른 노래 다시 틀어줘", SEARCH, True, ()), ("아까 그 노래 말고 다른 거 틀어줘", "search next", True, ()), ("아이유 밤편지 다시 틀어줘", SEARCH, True, LETTER), ("신나는 걸로 다시 틀어줘", SEARCH, True, ()),
-    ("계속 틀어줘", "resume", False, ()), ("다음 곡", "next", True, ()), ("다시 사랑한다 말할까", NOTHING, True, ()), ("다시 한번 나를 안아 줘", NOTHING, True, ()),
+    ("다시 틀어줘", AGAIN, True, ()),
+    ("다시 처음부터 틀어줘", AGAIN, True, ()),
+    ("처음부터 다시 틀어줘", AGAIN, False, ()),
+    ("다시 틀어줘", AGAIN, False, ()),
+    ("한 번 더 들려줘", AGAIN, False, ()),
+    ("이 노래 처음부터 다시 듣고 싶어", AGAIN, True, ()),
+    ("공감있게 처음부터 다시 틀어줘", AGAIN, True, ()),
+    ("다시 틀어줘", AGAIN, True, LETTER),
+    ("다른 노래 다시 틀어줘", SEARCH, True, ()),
+    ("아까 그 노래 말고 다른 거 틀어줘", "search next", True, ()),
+    ("아이유 밤편지 다시 틀어줘", SEARCH, True, LETTER),
+    ("신나는 걸로 다시 틀어줘", SEARCH, True, ()),
+    ("계속 틀어줘", "resume", False, ()),
+    ("다음 곡", "next", True, ()),
+    ("다시 사랑한다 말할까", NOTHING, True, ()),
+    ("다시 한번 나를 안아 줘", NOTHING, True, ()),
 )
 # 2026-12-24: (when, what was heard, the song that played then, the song that came of it, the talk before). The last five were before the day's first sleep.
 NAMED = (
-    ("12:03", "SD 연애 조건 틀어줘", "", OPTIONS, LATER_170[:2]), ("12:04", "처음부터 다시 틀어줘", OPTIONS, OPTIONS, ()), ("14:18", "A2O 라이트의 A2O 라이트의 니온 노래 틀어줘", "", NEON, ()),
-    ("14:19", "가사를 조사 후에 다시 틀어 줘", NEON, NEON, ()), ("14:21", "HO 라이트의 니온", NEON, NEON, ()), ("14:37", "키모트 들어가죠", "", "GqYRHc84KEs", ()), ("19:20", "리션르의 러브어택 틀어줘", "", ATTACK, ()),
-    ("19:22", "다시 틀어줘 내 털도 텍스트는 지워 줘", ATTACK, "", ()), ("19:22", "내 털도가 더 커졌어 약간 멜로디가 리셋느의 러브어택 처음부터 다시 틀어줘", ATTACK, ATTACK, ()),
-    ("19:23", "리션르의 러브어택 쓰러줘 이 날이 감 2% 부족하니까 엄마다!", ATTACK, "", ()), ("19:23", "리션리의 러브어택트 하나죠. 리셋느의 러브어택 틀어줘", ATTACK, ATTACK, ()),
-    ("19:24", "리셋은 러브어택 처음부터 틀어줘.", "", ATTACK, ()), ("19:46", "리센느의 러브어택 틀어줘", "", ATTACK, ()), ("20:16", "아일리스에 체포하겠어 노래 틀어", "", ARREST, ()), ("20:18", "다시 틀어줘", ARREST, ARREST, ()),
+    ("12:03", "SD 연애 조건 틀어줘", "", OPTIONS, LATER_170[:2]),
+    ("12:04", "처음부터 다시 틀어줘", OPTIONS, OPTIONS, ()),
+    ("14:18", "A2O 라이트의 A2O 라이트의 니온 노래 틀어줘", "", NEON, ()),
+    ("14:19", "가사를 조사 후에 다시 틀어 줘", NEON, NEON, ()),
+    ("14:21", "HO 라이트의 니온", NEON, NEON, ()),
+    ("14:37", "키모트 들어가죠", "", "GqYRHc84KEs", ()),
+    ("19:20", "리션르의 러브어택 틀어줘", "", ATTACK, ()),
+    ("19:22", "다시 틀어줘 내 털도 텍스트는 지워 줘", ATTACK, "", ()),
+    ("19:22", "내 털도가 더 커졌어 약간 멜로디가 리셋느의 러브어택 처음부터 다시 틀어줘", ATTACK, ATTACK, ()),
+    ("19:23", "리션르의 러브어택 쓰러줘 이 날이 감 2% 부족하니까 엄마다!", ATTACK, "", ()),
+    ("19:23", "리션리의 러브어택트 하나죠. 리셋느의 러브어택 틀어줘", ATTACK, ATTACK, ()),
+    ("19:24", "리셋은 러브어택 처음부터 틀어줘.", "", ATTACK, ()),
+    ("19:46", "리센느의 러브어택 틀어줘", "", ATTACK, ()),
+    ("20:16", "아일리스에 체포하겠어 노래 틀어", "", ARREST, ()),
+    ("20:18", "다시 틀어줘", ARREST, ARREST, ()),
     ("20:20", "다시 처음부터 틀어줘", ARREST, ARREST, ()),
-    ("00:03", "여름 안에서 노래 틀어", "", "04rpINAP2Zs", ()), ("00:05", "난 알아요 노래 틀어 주", "", "0zqjMTVKtaE", ()), ("00:13", "이 애매한 바빌론 노래 틀어", "", "", ()), ("00:14", "오니엠 고니엠의 노래", "", "TpLCz8cylZQ", (("이 애매한 바빌론 노래 틀어", ""),)),
+    ("00:03", "여름 안에서 노래 틀어", "", "04rpINAP2Zs", ()),
+    ("00:05", "난 알아요 노래 틀어 주", "", "0zqjMTVKtaE", ()),
+    ("00:13", "이 애매한 바빌론 노래 틀어", "", "", ()),
+    ("00:14", "오니엠 고니엠의 노래", "", "TpLCz8cylZQ", (("이 애매한 바빌론 노래 틀어", ""),)),
     ("00:18", "마라이어 캐리의 크리스마스 캐롤 들어줘", "", "c5SUQgjObwY", ()),
 )
 UNABLE = re.compile(r"못|없|안 (?:돼|되)|어려")
@@ -208,8 +345,15 @@ async def one(text, music_playing=False, working=(), talk=(), songs=None, contex
     """``found``: what the search for facts brings; empty for nothing."""
     done = []
     agent = FakeAgent(heard=done)
-    a = actions.Actions(SimpleNamespace(memory=FakeMemory(), recall=None), roles=Real(songs=SNOW, named="스노우맨" in text), weather=FakeWeather(), stage=FakeStage(found), music=songs or FakeMusic(),
-                        agent=agent, devloop=FakeDevLoop())
+    a = actions.Actions(
+        SimpleNamespace(memory=FakeMemory(), recall=None),
+        roles=Real(songs=SNOW, named="스노우맨" in text),
+        weather=FakeWeather(),
+        stage=FakeStage(found),
+        music=songs or FakeMusic(),
+        agent=agent,
+        devloop=FakeDevLoop(),
+    )
     a.watch_dev = lambda: None
     a.spoken_to = []
 
@@ -230,8 +374,14 @@ async def one(text, music_playing=False, working=(), talk=(), songs=None, contex
     await a.on_user_text(session, text)
     session.took = session.first and session.first - begun
     await asyncio.sleep(0.3)
-    print("   done:", done + [m.get("action") or m["type"] for m in session.sent] + [f"remembered: {r[0][1]}" for r in a.deps.memory.recorded]
-          + [item[0] for item in a.stage.sent if item[0] in ("clear", "teach")] + (["song"] if a._songs_due else []))
+    print(
+        "   done:",
+        done
+        + [m.get("action") or m["type"] for m in session.sent]
+        + [f"remembered: {r[0][1]}" for r in a.deps.memory.recorded]
+        + [item[0] for item in a.stage.sent if item[0] in ("clear", "teach")]
+        + (["song"] if a._songs_due else []),
+    )
     for m in session.sent:
         for track in m.get("tracks") or ():
             print(f"   {m.get('action')}: {track.get('artist')} - {track['title']}", {k: v for k, v in track.items() if k.startswith("dance")} or "")
@@ -272,8 +422,11 @@ def which(session) -> str:
 # 2026-12-24, 14:37 to 14:39. (what he asks, what he says then, what it has to come to, what must not come any more)
 WRONG, FIX = "홍영주의 최근에 나온 앨범 알려줘", "홍영주 말고 송영주 송씨야 송영주"
 CORRECTED = (
-    (WRONG, FIX, "송영주", "홍영주"), (WRONG, "송영주 말고 송영주", "송영주", "홍영주"), (WRONG, "아니 송영주라고", "송영주", "홍영주"),
-    (WRONG, "홍영주 말고 송영주 앨범 알려줘", "송영주", "홍영주"), ("내일 서울 비 와?", "서울 말고 부산", "부산", "서울"),
+    (WRONG, FIX, "송영주", "홍영주"),
+    (WRONG, "송영주 말고 송영주", "송영주", "홍영주"),
+    (WRONG, "아니 송영주라고", "송영주", "홍영주"),
+    (WRONG, "홍영주 말고 송영주 앨범 알려줘", "송영주", "홍영주"),
+    ("내일 서울 비 와?", "서울 말고 부산", "부산", "서울"),
     ("홍영주에 대해 조사해서 문서로 정리해 줘", FIX, "송영주", "홍영주"),
 )
 ALBUM = (("user", "송영주의 최근에 나온 앨범 알려줘"), ("assistant", "피아니스트 송영주의 11집 '심플리시티'가 10월 19일에 나왔어요."))
@@ -332,10 +485,25 @@ async def cinema(words):
     a.phones["fold"] = session
     line = ("user", words)
     session.transcript = [line]
-    session.side = side = side_talk.SideTalk(SimpleNamespace(
-        id="s", mode="continuous", music_playing=False, has_guests=lambda: False, turn=SimpleNamespace(user_voice=lambda at: None), transcript=session.transcript, question=None, question_waits=lambda: False, said="", said_at=-1e9, assistant_last_voice=-1e9, assistant_text="",
-        invited_at=0.0, haru_speaks=lambda now: False, withhold_haru=lambda: None, _spawn=asyncio.ensure_future,
-        deps=SimpleNamespace(clock=time.monotonic, for_her=side_talk.ask_ear, singing=None, match_stop=phrases.match_stop)))
+    session.side = side = side_talk.SideTalk(
+        SimpleNamespace(
+            id="s",
+            mode="continuous",
+            music_playing=False,
+            has_guests=lambda: False,
+            turn=SimpleNamespace(user_voice=lambda at: None),
+            transcript=session.transcript,
+            question=None,
+            question_waits=lambda: False,
+            said="",
+            said_at=-1e9,
+            assistant_last_voice=-1e9,
+            assistant_text="",
+            invited_at=0.0,
+            _spawn=asyncio.ensure_future,
+            deps=SimpleNamespace(clock=time.monotonic, for_her=side_talk.ask_ear, singing=None, match_stop=phrases.match_stop),
+        )
+    )
     side.aside_at = time.monotonic()
     side.hears(words, time.monotonic())
     heard = side.handed_over(words, line, lambda: None, lambda: None, typed=False)
@@ -438,7 +606,10 @@ def once_more(rounds: int) -> None:
             took += [session.played] if session.played else []
         fits = sum(ends[end] for end in right.split())
         good += fits
-        print(f"{fits}/{rounds} {heard} ({'it plays' if playing else 'it has ended'})   {dict(ends)}   calls {dict(calls)}" + (f"   played after {statistics.median(took):.2f} s" if took else ""), flush=True)
+        print(
+            f"{fits}/{rounds} {heard} ({'it plays' if playing else 'it has ended'})   {dict(ends)}   calls {dict(calls)}" + (f"   played after {statistics.median(took):.2f} s" if took else ""),
+            flush=True,
+        )
     print(f"{good} of {rounds * len(ONCE_MORE)} right")
 
 
@@ -449,9 +620,13 @@ def named(rounds: int) -> None:
             a, session, _, out = asyncio.run(told(heard, bool(now), talk=lines, songs=Heard(), context=plays(now) if now else {}))
             print(f"--- {heard}\n{out}", file=sys.stderr)
             track = next((m["track"] for m in session.sent if m.get("action") == "play"), None)
-            print(f"{at} {heard}\n   then {then or 'nothing'}   now {track['id'] if track else 'nothing'} {track and actions.song_name(track) or [q[0] for q in session.questions]}   "
-                  f"{'SAME' if track and track['id'] == then or not track and not then else 'other'}   calls {a.roles.calls}" + (f"   after {session.played:.2f} s" if session.played else "")
-                  + f"   said {session.acks + session.reports}", flush=True)
+            print(
+                f"{at} {heard}\n   then {then or 'nothing'}   now {track['id'] if track else 'nothing'} {track and actions.song_name(track) or [q[0] for q in session.questions]}   "
+                f"{'SAME' if track and track['id'] == then or not track and not then else 'other'}   calls {a.roles.calls}"
+                + (f"   after {session.played:.2f} s" if session.played else "")
+                + f"   said {session.acks + session.reports}",
+                flush=True,
+            )
 
 
 def speeches(rounds: int) -> None:
@@ -510,15 +685,6 @@ def everyday(rounds: int) -> None:
     print(f"{right} of {rounds * len(EVERYDAY)} right; first word: median {statistics.median(took):.2f} s of {len(took)}")
 
 
-class Away:
-    """Haru, whom nothing runs any more: small talk is the mind's."""
-
-    temperature = 0.7
-
-    async def open(self, card, voice, speak_first=False):
-        raise HaruError("cannot reach Haru", "haru_down")
-
-
 async def in_the_room(words, holds=False, cold=False):
     """What comes of ``words``, said while he ``holds`` the screen, or into an open conversation 1 s after the answer to a question of his (``cold``: 40 s): whether she is heard, how long after the last of them, and whether the mind was asked."""
     texts, sounds, read = [], [], []
@@ -538,9 +704,24 @@ async def in_the_room(words, holds=False, cold=False):
     async def synthesize(text):
         return np.full(SAMPLE_RATE // 2, 0.1, np.float32)
 
-    deps = voice_gateway.Deps(haru_factory=Away, reference_wav=lambda: b"", transcribe=transcribe, match_wake=phrases.match_wake, match_stop=phrases.match_stop, strip_wake=phrases.strip_wake,
-                              synthesize=synthesize, is_check=phrases.needs_checking, for_her=side_talk.ask_ear)
-    a = actions.Actions(SimpleNamespace(memory=FakeMemory(), recall=None, synthesize=synthesize), roles=Real(songs=SNOW), weather=FakeWeather(), stage=FakeStage({"web": "자료"}), music=FakeMusic(), agent=FakeAgent(), devloop=FakeDevLoop())
+    deps = voice_gateway.Deps(
+        transcribe=transcribe,
+        match_wake=phrases.match_wake,
+        match_stop=phrases.match_stop,
+        strip_wake=phrases.strip_wake,
+        synthesize=synthesize,
+        is_check=phrases.needs_checking,
+        for_her=side_talk.ask_ear,
+    )
+    a = actions.Actions(
+        SimpleNamespace(memory=FakeMemory(), recall=None, synthesize=synthesize),
+        roles=Real(songs=SNOW),
+        weather=FakeWeather(),
+        stage=FakeStage({"web": "자료"}),
+        music=FakeMusic(),
+        agent=FakeAgent(),
+        devloop=FakeDevLoop(),
+    )
     a.watch_dev = lambda: None
 
     async def on_user_text(session, text):
@@ -583,7 +764,9 @@ async def in_the_room(words, holds=False, cold=False):
             await session.on_control({"type": "release"})
         sounds[:] = []  # what was still to come of the answer before
         await listens(lambda: sounds, 9.0)
-        return SimpleNamespace(first=sounds[0] - last if sounds else None, read=bool(read), jobs=len(a.agent.prompts) + len(a.devloop.started if hasattr(a.devloop, "started") else ()), mode=session.mode)
+        return SimpleNamespace(
+            first=sounds[0] - last if sounds else None, read=bool(read), jobs=len(a.agent.prompts) + len(a.devloop.started if hasattr(a.devloop, "started") else ()), mode=session.mode
+        )
     finally:
         running.cancel()
         await asyncio.gather(running, return_exceptions=True)
@@ -607,8 +790,13 @@ def room(rounds: int) -> None:
                 ends = [None if isinstance(end, BaseException) else end for end in ends]
                 heard = [end for end in ends if end and end.first is not None]
                 odd = Counter(said[n // rounds] for n, end in enumerate(ends) if end and (end.first is None) == (said is HIS))
-                print(f"{title}, {'his requests' if said is HIS else 'talk in the room'}: answered {len(heard)} of {len(ends) - len(broken)}, read by the mind {sum(end.read for end in ends if end)}, jobs {sum(end.jobs for end in ends if end)}"
-                      + (f", first sound {statistics.median(end.first for end in heard):.2f} s, 90% {sorted(end.first for end in heard)[int(0.9 * len(heard))]:.2f} s" if heard else "") + (f", broken {len(broken)} {broken[0]!r}" if broken else "") + f"\n   {'missed' if said is HIS else 'answered'}: {dict(odd)}", flush=True)
+                print(
+                    f"{title}, {'his requests' if said is HIS else 'talk in the room'}: answered {len(heard)} of {len(ends) - len(broken)}, read by the mind {sum(end.read for end in ends if end)}, jobs {sum(end.jobs for end in ends if end)}"
+                    + (f", first sound {statistics.median(end.first for end in heard):.2f} s, 90% {sorted(end.first for end in heard)[int(0.9 * len(heard))]:.2f} s" if heard else "")
+                    + (f", broken {len(broken)} {broken[0]!r}" if broken else "")
+                    + f"\n   {'missed' if said is HIS else 'answered'}: {dict(odd)}",
+                    flush=True,
+                )
 
     asyncio.run(everything())
 
