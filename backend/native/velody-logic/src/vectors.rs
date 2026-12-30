@@ -4,6 +4,7 @@ pub mod curves;
 pub mod moments;
 pub mod path;
 pub mod quantize;
+pub mod regions;
 
 use crate::py::text;
 use sha1::{Digest, Sha1};

@@ -31,6 +31,40 @@ pub(crate) fn call(name: &str, args: &Args) -> Asked {
             args.read(2, "n", None)?,
             &args.read::<Vec<_>>(3, "lab", None)?,
         )),
+        "compact" => {
+            let mut labels = args.read::<Vec<_>>(0, "regions", None)?;
+            let old = vectors::regions::compact(&mut labels, args.read(1, "n", None)?);
+            measured(old.map(|old| (labels, old)))
+        }
+        "boxes" => measured(vectors::regions::boxes(
+            args.read(0, "width", None)?,
+            &args.read::<Vec<_>>(1, "regions", None)?,
+            args.read(2, "n", None)?,
+        )),
+        "borders" => measured(vectors::regions::borders(
+            args.read(0, "width", None)?,
+            &args.read::<Vec<_>>(1, "regions", None)?,
+            &args.read::<Vec<_>>(2, "owner", None)?,
+        )),
+        "merge" => {
+            let mut sums = args.read::<Vec<_>>(0, "sums", None)?;
+            let roots =
+                vectors::regions::merge(&mut sums, args.read(1, "edges", None)?, args.number(2, "floor")?, args.read(3, "shapes", None)?);
+            measured(roots.map(|roots| (roots, sums)))
+        }
+        "tidy" => {
+            let mut labels = args.read::<Vec<_>>(1, "regions", None)?;
+            let moved = vectors::regions::tidy(
+                args.read(0, "width", None)?,
+                &mut labels,
+                &args.read::<Vec<_>>(2, "owner", None)?,
+                &args.read::<Vec<_>>(3, "sums", None)?,
+                &args.read::<Vec<_>>(4, "lab", None)?,
+                args.number(5, "pull")?,
+                usize::from(args.read::<u8>(6, "rounds", None)?),
+            );
+            measured(moved.map(|()| labels))
+        }
         "model" => measured(vectors::moments::model(&args.read(0, "r", None)?)),
         "error" => measured(vectors::moments::error(&args.read(0, "p", None)?, &args.read(1, "q", None)?)),
         "named" => got(vectors::named(&args.read::<String>(0, "parts", None)?)),
