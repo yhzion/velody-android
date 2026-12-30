@@ -2528,7 +2528,7 @@ function syncSolids(dt) {
       if (!c.stale && /^3d-[0-9a-f]{12}\.glb$/.test(key)) activeSolids.set(key, f);
     }
   }
-  for (const [key, figure] of take?.modelCredits?.() ?? []) activeSolids.set(key, figure);
+  if (take?.able) for (const key of take.space.modelKeys) activeSolids.set(key, null);
   syncCredits(activeSolids); // the poster has the same credit, even without WebGL
   if (spots.size || solids?.state().length) solids?.sync(dt, spots, paint.colors[0], sig);
 }

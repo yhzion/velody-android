@@ -590,12 +590,14 @@ class Place {
     });
   }
 
-  /** One piece of it as bake.js made it. A piece that comes again only brings its light. */
-  piece({ id, bytes, n, runs, box, lit, moves, back, hold }) {
+  /** The worker sends a shape and later its light. A complete model replaces both at the same index. */
+  piece({ id, bytes, n, runs, box, lit, moves, back, key }) {
     const { gl } = this.space;
     let p = this.pieces[id];
-    if (!p) {
-      p = this.pieces[id] = { vao: gl.createVertexArray(), buffer: gl.createBuffer(), n, runs, box, moves, back, hold: !!hold };
+    if (p?.key) return;
+    if (!p || key) {
+      const previous = p;
+      p = { vao: gl.createVertexArray(), buffer: gl.createBuffer(), n, runs, box, moves, back, key };
       gl.bindVertexArray(p.vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, p.buffer);
       gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.STATIC_DRAW);
@@ -611,50 +613,22 @@ class Place {
         const r = Math.max(box[3] - box[0], box[5] - box[2], /swinging|toppling/.test(moves.kind) ? (box[4] - box[1]) * 1.7 : 0) * 0.6 + 0.3;
         p.box = [moves.x - r, box[1] - 0.5, moves.z - r, moves.x + r, box[4] + 0.5, moves.z + r];
       }
+      if (previous) {
+        if (gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE) !== bytes.byteLength) {
+          gl.deleteVertexArray(p.vao);
+          gl.deleteBuffer(p.buffer);
+          return;
+        }
+        gl.deleteVertexArray(previous.vao);
+        gl.deleteBuffer(previous.buffer);
+      }
+      this.pieces[id] = p;
       this.shadow = null;
     } else {
       gl.bindBuffer(gl.ARRAY_BUFFER, p.buffer);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, bytes);
     }
     p.lit = lit;
-  }
-
-  /** A real model in the place of a shape: its own piece, drawn with the same light and way. */
-  addModel({ bytes, n, runs, box, moves, back }) {
-    if (this.disposed) return null;
-    const { gl } = this.space;
-    this.nextModel ??= 10000;
-    const id = this.nextModel++;
-    const p = { vao: gl.createVertexArray(), buffer: gl.createBuffer(), n, runs, box, moves, back, lit: true, model: true };
-    gl.bindVertexArray(p.vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, p.buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.STATIC_DRAW);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, STRIDE, 0);
-    gl.vertexAttribPointer(1, 4, gl.BYTE, true, STRIDE, 12);
-    gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, STRIDE, 16);
-    gl.vertexAttribIPointer(3, 4, gl.UNSIGNED_BYTE, STRIDE, 20);
-    gl.vertexAttribPointer(4, 2, gl.FLOAT, false, STRIDE, 24);
-    gl.vertexAttribPointer(5, 4, gl.UNSIGNED_SHORT, true, STRIDE, 32);
-    for (let k = 0; k < 6; k++) gl.enableVertexAttribArray(k);
-    gl.bindVertexArray(null);
-    if (moves) { // it needs room for its way
-      const r = Math.max(box[3] - box[0], box[5] - box[2], /swinging|toppling/.test(moves.kind) ? (box[4] - box[1]) * 1.7 : 0) * 0.6 + 0.3;
-      p.box = [moves.x - r, box[1] - 0.5, moves.z - r, moves.x + r, box[4] + 0.5, moves.z + r];
-    }
-    this.pieces[id] = p;
-    return id;
-  }
-
-  /** The shape a model has taken the place of: kept, but never drawn again. */
-  dropPiece(id) {
-    const p = this.pieces[id];
-    if (p) { p.skip = true; p.hold = false; }
-  }
-
-  /** A shape whose model did not come: drawn as it was built. */
-  unhold(id) {
-    const p = this.pieces[id];
-    if (p) p.hold = false;
   }
 
   /** Lamps that shine through the air: [{x, y, z, r, color, glow}]. */
@@ -711,7 +685,7 @@ class Place {
     gl.useProgram(programs.shadow.program);
     gl.uniformMatrix4fv(programs.shadow.at.uView, false, m);
     this.pieces.forEach((p, k) => {
-      if (!p || !k || p.skip || p.moves || p.back) return; // the ground shades nothing, what is behind everything would take the sun from all, and what moves would leave its shadow behind
+      if (!p || !k || p.moves || p.back) return; // the ground shades nothing, what is behind everything would take the sun from all, and what moves would leave its shadow behind
       gl.bindVertexArray(p.vao);
       gl.drawArrays(gl.TRIANGLES, 0, p.n);
     });
@@ -771,6 +745,7 @@ export class Space {
     this.sung = new Float32Array(4);
     this.sungIs = new Float32Array([4, 2, 0.06, 1]);
     this.afar = [new Float32Array(4), new Float32Array(4)]; // the same for a scene that lies behind the one in which it is sung
+    this.modelKeys = new Set();
     this.shadows = []; // textures that nobody uses
     this.build();
   }
@@ -1078,7 +1053,7 @@ export class Space {
     gl.activeTexture(gl.TEXTURE0 + SHADOW);
     gl.bindTexture(gl.TEXTURE_2D, place.shadow);
     const parted = !flip && !layer.cut && this.matters.every((p) => p.at);
-    const seen = place.pieces.filter((p, id) => p && !p.skip && !p.hold && !(flip && id === 0) && this.inSight(layer, p.box, flip));
+    const seen = place.pieces.filter((p, id) => p && !(flip && id === 0) && this.inSight(layer, p.box, flip));
     for (let g = 0; g < (parted ? GROUPS : 1); g++) {
       if (parted && !seen.some((p) => p.runs[g])) continue;
       const at = this.use(parted ? `matter${g}` : 'world', layer, flip);
@@ -1112,6 +1087,7 @@ export class Space {
         gl.bindVertexArray(p.vao);
         gl.drawArrays(gl.TRIANGLES, parted ? p.runs.slice(0, g).reduce((a, k) => a + k, 0) : 0, n);
         if (!flip) this.drawn += n;
+        if (!flip && p.key) this.modelKeys.add(p.key);
       }
     }
     for (const p of place.pictures ?? []) {
@@ -1362,6 +1338,7 @@ export class Space {
    *  the place but in it. */
   draw(layers, { time, pulse, rich, detail, motes, scale, lens }, among) {
     const { gl, canvas } = this;
+    this.modelKeys.clear();
     Object.assign(this, { time, pulse, detail, scale, lens, drawn: 0 });
     this.rest(layers.find((l) => l.lamps), time);
     this.dw = Math.round(canvas.width * scale);

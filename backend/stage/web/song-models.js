@@ -1,67 +1,82 @@
-// Real 3D models for a song's props, beside the page. The worker keeps building the original shapes first; when a
-// model is there, this replaces one shape with the model in the same place, and when it is not, the shape stays.
+// A song never waits for a prop. The original shape stays on the card until a complete model can take its place.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import { group, STRIDE } from './forms.js';
+import { KINDS, Mesh, placed, STRIDE } from './forms.js';
 
-const MOST = 2; // models in flight at once
-const manager = new THREE.LoadingManager();
-manager.setURLModifier((url) => {
-  if (!url.startsWith('data:') && new URL(url, location.href).origin !== location.origin) throw new Error('Non-local model resource');
+const CORNERS = 512000; // at most 20 MiB of model vertices per scene, including repeated props
+const local = new THREE.LoadingManager().setURLModifier((url) => {
+  if (!url.startsWith('blob:') || new URL(url).origin !== location.origin) throw new Error('Expected embedded GLB resources');
   return url;
 });
-const loader = new GLTFLoader(manager).setMeshoptDecoder(MeshoptDecoder);
+const loader = new GLTFLoader(local).setMeshoptDecoder(MeshoptDecoder);
 
-const encode = (v) => Math.min(65535, Math.max(0, Math.sqrt(Math.max(0, v) / 8) * 65535));
-
-/** A GLB as triangles in its own measure: position, normal, way over the face, and how its material is known. */
-function extract(gltf) {
-  const scene = gltf.scene;
+function geometry(scene) {
+  const bounds = new THREE.Box3();
+  const parts = [];
+  let n = 0;
   scene.updateMatrixWorld(true);
-  const pool = [];
-  const tris = [];
-  const normal = new THREE.Matrix3();
-  const mats = new Map();
-  scene.traverse((o) => {
-    if (!o.isMesh || o.isSkinnedMesh || !o.geometry?.attributes?.position) return;
-    const material = Array.isArray(o.material) ? o.material[0] : o.material;
-    if (!material) return;
-    let mat = mats.get(material);
-    if (!mat) {
-      const [r, g, b] = material.color ? [material.color.r, material.color.g, material.color.b] : [0.8, 0.8, 0.8];
-      mat = {
-        k: material.metalness > 0.5 ? 7 : material.transmission > 0 || material.transparent ? 6 : 2,
-        shine: Math.round((1 - (material.roughness ?? 0.7)) * 255),
-        rgb: [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)],
-      };
-      mats.set(material, mat);
-    }
-    const { position, normal: normals, uv } = o.geometry.attributes;
-    const first = pool.length;
-    normal.getNormalMatrix(o.matrixWorld);
+  scene.traverseVisible((o) => {
+    if (!o.isMesh) return;
+    const { geometry, material } = o;
+    if (o.isSkinnedMesh || o.isInstancedMesh || Array.isArray(material)) throw new Error('Expected a static prop');
+    const { position, normal, uv } = geometry.attributes;
+    const count = geometry.index?.count ?? position.count;
+    n += count;
+    if (count % 3 || n > CORNERS) throw new Error('Invalid or oversized mesh');
+    const kind = material.metalness > 0.5 ? 'metal' : material.transmission > 0 || material.transparent ? 'glass' : 'plaster';
+    const { r, g, b } = material.color.clone().convertLinearToSRGB();
+    const matter = { k: KINDS.indexOf(kind), r, g, b, shine: 1 - material.roughness, glow: 0 };
+    const world = o.matrixWorld;
+    const normals = new THREE.Matrix3().getNormalMatrix(world);
+    const p = new THREE.Vector3();
+    const points = new Float32Array(position.count * 6);
     for (let i = 0; i < position.count; i++) {
-      const n = [normals?.getX(i) ?? 0, normals?.getY(i) ?? 1, normals?.getZ(i) ?? 0];
-      const [nx, ny, nz] = [n[0] * normal.elements[0] + n[1] * normal.elements[3] + n[2] * normal.elements[6],
-        n[0] * normal.elements[1] + n[1] * normal.elements[4] + n[2] * normal.elements[7],
-        n[0] * normal.elements[2] + n[1] * normal.elements[5] + n[2] * normal.elements[8]];
-      const l = Math.hypot(nx, ny, nz) || 1;
-      pool.push({ p: [position.getX(i), position.getY(i), position.getZ(i)], n: [nx / l, ny / l, nz / l], uv: uv ? [uv.getX(i), uv.getY(i)] : [0, 0], mat });
+      p.fromBufferAttribute(position, i).applyMatrix4(world).toArray(points, i * 6);
+      bounds.expandByPoint(p);
+      if (normal) p.fromBufferAttribute(normal, i).applyNormalMatrix(normals);
+      else p.set(0, 1, 0);
+      p.toArray(points, i * 6 + 3);
     }
-    const index = o.geometry.index;
-    const count = index ? index.count : position.count;
-    const at = (j) => first + (index ? index.getX(j) : j);
-    for (let j = 0; j + 2 < count; j += 3) tris.push([at(j), at(j + 1), at(j + 2)]);
+    parts.push({ points, uv, matter, count, index: geometry.index });
   });
-  if (!tris.length) throw new Error('no geometry');
-  return { pool, tris };
+  const size = bounds.getSize(new THREE.Vector3());
+  const wide = Math.max(size.x, size.z);
+  if (!n || !(size.y > 0 && wide > 0) || !Number.isFinite(size.y + wide)) throw new Error('Empty model');
+  const foot = bounds.getCenter(new THREE.Vector3());
+  return { parts, n, high: size.y, r: wide / 2, origin: { x: -foot.x, y: -bounds.min.y, z: -foot.z } };
+}
+
+function pack(model, item, light) {
+  const scale = item.size * Math.min(item.high / model.high, item.r / model.r);
+  if (!(scale > 0) || !Number.isFinite(scale)) throw new Error('Invalid placement');
+  const mesh = new Mesh(model.n);
+  mesh.at = placed(model.origin, { ...item, size: scale });
+  const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  for (const { points, uv, matter, count, index } of model.parts) {
+    mesh.of(matter, item.seed);
+    for (let j = 0; j < count; j++) {
+      const i = index ? index.getX(j) : j;
+      const a = i * 6;
+      const v = mesh.corner(points[a], points[a + 1], points[a + 2], points[a + 3], points[a + 4], points[a + 5], uv?.getX(i) ?? 0, uv?.getY(i) ?? 0);
+      const o = v * STRIDE;
+      const sky = Math.max(0, 0.35 + mesh.b[o + 13] / 254) ** 0.55;
+      for (let c = 0; c < 3; c++) {
+        const x = mesh.f[(o >> 2) + c];
+        box[c] = Math.min(box[c], x);
+        box[c + 3] = Math.max(box[c + 3], x);
+        const ambient = (light.low[c] * (1 - sky) + light.top[c] * sky) * 0.6 + light.fill[c];
+        mesh.s[(o >> 1) + 16 + c] = Math.min(65535, Math.sqrt(ambient / 8) * 65535);
+      }
+      mesh.s[(o >> 1) + 19] = 65535;
+    }
+  }
+  if (!box.every(Number.isFinite)) throw new Error('Invalid geometry');
+  return { bytes: mesh.bytes, n: mesh.n, runs: mesh.part(), box };
 }
 
 export class SongModels {
-  constructor(onReady, onRelease) {
-    this.onReady = onReady;
-    this.onRelease = onRelease;
-    this.gen = 0;
+  constructor() {
     this.keys = new Map();
     this.models = new Map();
     this.queue = [];
@@ -69,104 +84,68 @@ export class SongModels {
   }
 
   reset() {
-    this.gen++;
-    this.queue.length = 0;
+    this.controller?.abort();
+    this.controller = new AbortController();
+    this.keys.clear();
+    this.models.clear();
+    for (const job of this.queue.splice(0)) job.resolve(null);
   }
 
-  /** One placement the worker built as a shape. The model, when it comes, takes the shape's place; when it does not, the shape comes back. */
-  request(set, placement) {
-    const gen = this.gen;
-    this.resolve(placement.name).then((key) => {
-      if (gen !== this.gen) return;
-      if (!key) return this.onRelease(set, placement);
-      this.model(key).then((model) => {
-        if (gen !== this.gen) return;
-        try { this.onReady(set, placement, this.pack(model, placement, key)); } catch { this.onRelease(set, placement); }
-      }, () => this.onRelease(set, placement));
-    }, () => this.onRelease(set, placement));
-  }
-
-  resolve(name) {
-    let pending = this.keys.get(name);
-    if (!pending) {
-      pending = fetch(`/simready/props/${name}`, { mode: 'same-origin', redirect: 'error', cache: 'no-store' })
-        .then((r) => (r.ok && r.status !== 204 ? r.json() : {})).then((all) => all?.[name] ?? null).catch(() => null);
-      this.keys.set(name, pending);
+  forget(set) {
+    for (const [key, entry] of this.models) {
+      entry.sets.delete(set);
+      if (!entry.sets.size) this.models.delete(key);
     }
-    return pending;
   }
 
-  model(key) {
-    let pending = this.models.get(key);
-    if (!pending) {
-      pending = this.enqueue(async () => {
-        const response = await fetch(`/media/materials/${key}`, { mode: 'same-origin', redirect: 'error' });
-        if (!response.ok) throw new Error(`model ${response.status}`);
-        return extract(await loader.parseAsync(await response.arrayBuffer(), ''));
-      });
-      this.models.set(key, pending);
-      pending.catch(() => { if (this.models.get(key) === pending) this.models.delete(key); });
-    }
-    return pending;
-  }
-
-  enqueue(fn) {
-    return new Promise((resolve, reject) => {
-      this.queue.push({ fn, resolve, reject });
+  async request(set, { id, model: item, moves, back }) {
+    const { name } = item;
+    if (!/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$/.test(name)) return;
+    const { signal } = this.controller;
+    try {
+      if (!this.keys.has(name)) {
+        const request = this.fetch(`/simready/props/${name}`, signal).then(async (r) => r.status === 200 ? (await r.json())[name] : null);
+        this.keys.set(name, request);
+      }
+      const key = await this.keys.get(name);
+      if (set.disposed || signal.aborted || !/^3d-[0-9a-f]{12}\.glb$/.test(key)) return;
+      let entry = this.models.get(key);
+      if (!entry) {
+        const sets = new Set();
+        const pending = new Promise((resolve) => this.queue.push({ key, sets, signal, resolve }));
+        entry = { sets, pending };
+        this.models.set(key, entry);
+      }
+      entry.sets.add(set);
       this.pump();
-    });
+      const model = await entry.pending;
+      if (!model || set.disposed || signal.aborted || (set.modelCorners ?? 0) + model.n > CORNERS) return;
+      const packed = pack(model, item, set.scene.weather);
+      set.piece({ ...packed, key, id, moves, back, lit: true });
+      set.modelCorners = (set.modelCorners ?? 0) + model.n;
+    } catch { /* No replacement: keep drawing the worker's mesh. */ }
   }
 
-  pump() {
-    while (this.active < MOST && this.queue.length) {
-      const job = this.queue.shift();
-      this.active++;
-      job.fn().then(job.resolve, job.reject).finally(() => { this.active--; this.pump(); });
-    }
+  fetch(url, signal) {
+    return fetch(url, { mode: 'same-origin', redirect: 'error', cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]) });
   }
 
-  /** The model in the place of a shape: its foot on the ground, its front turned as the shape was, as large as the shape. */
-  pack(model, placement, key) {
-    const { pool, tris } = model;
-    let min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
-    for (const v of pool) for (let c = 0; c < 3; c++) { min[c] = Math.min(min[c], v.p[c]); max[c] = Math.max(max[c], v.p[c]); }
-    const height = max[1] - min[1];
-    const radius = Math.max((max[0] - min[0]) / 2, (max[2] - min[2]) / 2);
-    if (!(height > 0) || !(radius > 0)) throw new Error('empty bounds');
-    const scale = Math.min((placement.high * placement.size) / height, (placement.r * placement.size) / radius);
-    const [cx, cz] = [(min[0] + max[0]) / 2, (min[2] + max[2]) / 2];
-    const [yaw, x, y, z] = [placement.yaw ?? 0, placement.x, placement.y ?? 0, placement.z];
-    const [c, s] = [Math.cos(yaw), Math.sin(yaw)];
-    const ordered = tris.slice().sort((a, b) => group(pool[a[0]].mat.k) - group(pool[b[0]].mat.k));
-    const n = ordered.length * 3;
-    const bytes = new Uint8Array(n * STRIDE);
-    const f = new Float32Array(bytes.buffer);
-    const b = new Int8Array(bytes.buffer);
-    const u16 = new Uint16Array(bytes.buffer);
-    const runs = [0, 0, 0];
-    const sun = placement.light?.sun ?? [0, 1, 0];
-    const fill = placement.light?.fill ?? [0.2, 0.2, 0.2];
-    const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
-    let v = 0;
-    for (const tri of ordered) for (const j of tri) {
-      const src = pool[j];
-      const dx = (src.p[0] - cx) * scale, dz = (src.p[2] - cz) * scale;
-      const p = [x + c * dx + s * dz, y + (src.p[1] - min[1]) * scale, z - s * dx + c * dz];
-      const [nx, nz] = [c * src.n[0] + s * src.n[2], -s * src.n[0] + c * src.n[2]];
-      const o = v * STRIDE;
-      f[o >> 2] = p[0]; f[o >> 2 + 1] = p[1]; f[o >> 2 + 2] = p[2];
-      const nl = Math.hypot(nx, src.n[1], nz) || 1;
-      b[o + 12] = Math.round((nx / nl) * 127); b[o + 13] = Math.round((src.n[1] / nl) * 127); b[o + 14] = Math.round((nz / nl) * 127);
-      bytes[o + 16] = src.mat.rgb[0]; bytes[o + 17] = src.mat.rgb[1]; bytes[o + 18] = src.mat.rgb[2];
-      bytes[o + 20] = src.mat.k; bytes[o + 21] = 0; bytes[o + 22] = src.mat.shine; bytes[o + 23] = 128;
-      f[o >> 2 + 6] = src.uv[0]; f[o >> 2 + 7] = src.uv[1];
-      const d = Math.max(0, (nx / nl) * sun[0] + (src.n[1] / nl) * sun[1] + (nz / nl) * sun[2]);
-      const q = (o + 32) >> 1;
-      u16[q] = encode(fill[0] * 0.5 + d * 0.7); u16[q + 1] = encode(fill[1] * 0.5 + d * 0.7); u16[q + 2] = encode(fill[2] * 0.5 + d * 0.7); u16[q + 3] = 65535;
-      runs[group(src.mat.k)]++;
-      for (let k = 0; k < 3; k++) { box[k] = Math.min(box[k], p[k]); box[k + 3] = Math.max(box[k + 3], p[k]); }
-      v++;
-    }
-    return { bytes, n, runs, box, moves: placement.moves ?? null, back: !!placement.back, key, pieceId: placement.id };
+  async pump() {
+    if (this.active >= 2) return;
+    this.active++;
+    try {
+      while (this.queue.length) {
+        const { key, signal, sets, resolve } = this.queue.shift();
+        let model = null;
+        try {
+          if (!sets.size) continue;
+          const response = await this.fetch(`/media/materials/${key}`, signal);
+          if (!response.ok || !sets.size) continue;
+          const gltf = await loader.parseAsync(await response.arrayBuffer(), '');
+          if (sets.size && !signal.aborted) model = geometry(gltf.scene);
+        } catch { /* Missing or unreadable model. */ }
+        finally { resolve(model); }
+      }
+    } finally { this.active--; }
   }
 }

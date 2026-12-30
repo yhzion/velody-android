@@ -47,6 +47,8 @@ export class Take {
       for (const set of this.sets.values()) set.dispose();
       this.sets.clear();
       this.uploads = [];
+      this.models.reset();
+      this.space.modelKeys.clear();
       this.troupe?.dispose();
       this.troupe = null;
       this.able = false;
@@ -68,9 +70,7 @@ export class Take {
     this.witness = false; // a rehearsal sets it before the first scene is ordered: every Place then keeps as `stones` what the worker has built, as boxes
     this.scale = 0.8;
     this.rich = this.many = 1;
-    this.models = new SongModels((set, placement, packed) => this.modelPiece(set, placement, packed), (set, placement) => this.modelRelease(set, placement));
-    this._credits = new Set();
-    this._creditFigures = new Map();
+    this.models = new SongModels();
     this.end();
   }
 
@@ -96,8 +96,8 @@ export class Take {
     this.worker?.terminate();
     this.worker = null;
     this.beam = 0;
-    this.models?.reset();
-    this._credits?.clear();
+    this.models.reset();
+    this.space.modelKeys.clear();
     this.from = null;
     this.detail = 1;
     this.turned = false;
@@ -196,34 +196,9 @@ export class Take {
     const set = this.sets.get(s);
     this.sets.delete(s);
     this.worker?.postMessage({ drop: s.id });
-    for (const key of set._modelKeys ?? []) this._credits.delete(key);
+    this.models.forget(set);
     set.dispose();
     this.uploads = this.uploads.filter((u) => u.set !== set);
-  }
-
-  /** A model has come for a shape of a scene still on the card: it takes the shape's place, and its source joins the credits. */
-  modelPiece(set, placement, packed) {
-    if (!this.sets.has(set.scene) || set.disposed) return;
-    if (!set.addModel(packed)) return;
-    set.dropPiece(placement.id);
-    (set._modelKeys ??= []).push(packed.key);
-    this._credits.add(packed.key);
-  }
-
-  /** No model for a shape of a scene still on the card: the shape it was built as comes back. */
-  modelRelease(set, placement) {
-    if (this.sets.has(set.scene) && !set.disposed) set.unhold(placement.id);
-  }
-
-  /** The models now standing in a song, with a figure for the credits to hang on. */
-  modelCredits() {
-    const out = new Map();
-    for (const key of this._credits) {
-      let figure = this._creditFigures.get(key);
-      if (!figure) { figure = document.createElement('div'); figure.className = 'solid'; this._creditFigures.set(key, figure); }
-      out.set(key, figure);
-    }
-    return out;
   }
 
   /** Has the scenes built that are near, and lets go of those that lie behind. */
@@ -280,7 +255,7 @@ export class Take {
       if (last) set[last] = true;
       else {
         set.piece(data);
-        if (data.model && !data.lit) this.models?.request(set, data.model);
+        if (data.model) this.models.request(set, data);
         room -= data.bytes.byteLength;
       }
     }

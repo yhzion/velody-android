@@ -65,7 +65,12 @@ function furnished({ scene, light, stones }) {
   const items = thinned([...(clear ? hosts.filter(clear) : hosts), ...way.things(s, { ...own, ground }, clear)], matters, corners(behind, matters));
   const jumps = steps(way, s, items);
   items.push(...behind);
-  for (const it of items) it.model = !!it.name && it.name !== 'host' && !it.crossing && !s.own.forms[it.name]?.hole && it.name !== s.thing && it.name !== s.from?.thing;
+  for (const it of items) {
+    const form = own.forms[it.name];
+    if (form && !form.hole && it.name !== 'host' && !it.crossing && it.name !== s.thing && it.name !== s.from?.thing) {
+      it.model = { name: it.name, high: form.high, r: form.r, x: it.x, y: it.y, z: it.z, size: it.size, yaw: it.yaw, seed: it.seed };
+    }
+  }
   const [lamps, beams] = [[], []];
   for (const it of items) for (const p of it.parts) {
     const m = matters[p.matter];
@@ -245,10 +250,8 @@ function send(job, id, lit) {
   const bytes = lit && mesh.bytes.buffer.transferToFixedLength ? new Uint8Array(mesh.bytes.buffer.transferToFixedLength(mesh.n * STRIDE)) : mesh.bytes.slice(0, mesh.n * STRIDE); // with its light a mesh is done with
   const one = id ? job.lists[id - 1][0] : null;
   const moves = one?.moves ? { ...one.moves, x: one.x, y: one.moves.kind === 'swinging' ? box[4] : one.y, z: one.z, yaw: one.yaw, high: box[4] - box[1], half: ((box[3] - box[0]) * Math.abs(Math.cos(one.yaw)) + (box[5] - box[2]) * Math.abs(Math.sin(one.yaw))) / 2, seed: one.seed % 7 } : null;
-  const alone = !!one && job.lists[id - 1].length === 1;
-  const form = alone && one.model ? way.scenes.find((q) => q.id === job.scene)?.own.forms[one.name] : null;
-  const model = form ? { id, name: one.name, x: one.x, y: one.y, z: one.z, yaw: one.yaw, size: one.size, seed: one.seed, when: one.when, moves, back: !!one.back, high: form.high, r: form.r, light: job.light } : null;
-  postMessage({ scene: job.scene, id, n: mesh.n, runs: job.runs[id], bytes, lit, box, back: !!one?.back, moves, hold: !!model, ...(model && { model }) }, [bytes.buffer]);
+  const model = !lit && one?.model;
+  postMessage({ scene: job.scene, id, n: mesh.n, runs: job.runs[id], bytes, lit, box, back: !!one?.back, moves, ...(model && { model }) }, [bytes.buffer]);
 }
 const breath = () => new Promise((ok) => setTimeout(ok));
 

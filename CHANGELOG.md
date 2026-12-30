@@ -4,6 +4,8 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.67] - 2026-12-30
+
 ### Changed
 
 - When the server's NVIDIA SimReady library is on, 3D music videos use matching models for props and scenery. The original shapes stay in place while models load or if they're unavailable. Tap Credits to see the sources.
