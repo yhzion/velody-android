@@ -4,6 +4,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.64] - 2026-12-30
+
+### Added
+
+- When the NVIDIA SimReady library is enabled on the server, you can find any of its 2,428 3D models by its exact model ID. You can also find 632 representative models by their Korean or English names. Tap Credits to see the model's creator, source and license.
+
 ## [1.2.63] - 2026-12-30
 
 ### Fixed

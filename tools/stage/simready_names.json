@@ -1,0 +1,2530 @@
+{
+  "Xray_machine_HVgenerator_a01": {
+    "ko": ["엑스선 고전압 발생기", "엑스레이 고전압 발생기"],
+    "en": ["x-ray high voltage generator", "x-ray generator"]
+  },
+  "Xray_machine_buckyStand_a01": {
+    "ko": ["엑스레이 촬영대 스탠드", "버키 스탠드"],
+    "en": ["x-ray bucky stand", "bucky stand"]
+  },
+  "Xray_machine_buckyTable_a01": {
+    "ko": ["엑스레이 촬영 테이블", "버키 테이블", "엑스선 촬영대"],
+    "en": ["x-ray table", "x ray table", "bucky table", "radiography table"]
+  },
+  "airSystem_air_filter_a01": {
+    "ko": ["에어 필터", "공기 필터", "원통형 에어 필터"],
+    "en": ["air filter", "cylindrical air filter"]
+  },
+  "airSystem_air_filter_box_d01": {
+    "ko": ["에어 필터 박스", "에어 필터 하우징"],
+    "en": ["air filter box", "air filter housing"]
+  },
+  "appliance_dishwasher_a01": {
+    "ko": ["식기세척기", "식세기"],
+    "en": ["dishwasher", "dish washer"]
+  },
+  "appliance_extractor_a01": {
+    "ko": ["레인지 후드", "렌지 후드", "주방 후드", "가스레인지 후드"],
+    "en": ["range hood", "cooker hood", "extractor hood", "kitchen hood", "stove hood", "kitchen extractor fan"]
+  },
+  "appliance_handDryer_automatic_a01": {
+    "ko": ["핸드 드라이어", "핸드 드라이기", "손 건조기", "자동 손 건조기"],
+    "en": ["hand dryer", "automatic hand dryer", "electric hand dryer"]
+  },
+  "appliance_refrigerator_a01": {
+    "ko": ["냉장고", "가정용 냉장고"],
+    "en": ["refrigerator", "fridge", "kitchen refrigerator", "kitchen fridge"]
+  },
+  "appliance_toaster_a01": {
+    "ko": ["토스터", "토스터기", "식빵 토스터", "토스트기"],
+    "en": ["toaster", "bread toaster", "pop-up toaster"]
+  },
+  "bandage_medical_a03": {
+    "ko": ["붕대", "의료용 붕대", "붕대 한 롤"],
+    "en": ["bandage", "medical bandage", "bandage roll", "roll of bandage"]
+  },
+  "barrier_fence_metal_a02": {
+    "ko": ["금속 울타리", "철제 펜스", "철제 울타리"],
+    "en": ["metal fence", "metal fence panel"]
+  },
+  "barrier_gate_safety_a02": {
+    "ko": ["안전 게이트", "안전문"],
+    "en": ["safety gate"]
+  },
+  "barrier_wall_plastic_orange_a03": {
+    "ko": ["주황색 방호벽", "플라스틱 방호벽"],
+    "en": ["plastic barrier", "orange plastic barrier"]
+  },
+  "bed_hospital_standard_a02": {
+    "ko": ["병원 침대", "병원용 침대", "병상", "환자 침대", "환자용 침대", "의료용 침대"],
+    "en": ["hospital bed", "patient bed", "medical bed"]
+  },
+  "bedding_a01": {
+    "ko": ["침구", "침구 세트"],
+    "en": ["bedding", "bed linen"]
+  },
+  "blinds_window_2m_closed_a02": {
+    "ko": ["블라인드", "창문 블라인드", "닫힌 블라인드"],
+    "en": ["window blinds", "blinds", "closed blinds"]
+  },
+  "blinds_window_2m_open_a02": {
+    "ko": ["열린 블라인드"],
+    "en": ["open blinds", "open window blinds"]
+  },
+  "bodyPart_bumper_front_d01": {
+    "ko": ["범퍼", "자동차 범퍼", "앞 범퍼", "전면 범퍼", "프런트 범퍼"],
+    "en": ["car bumper", "front bumper", "front car bumper"]
+  },
+  "bodyPart_bumper_rear_c01": {
+    "ko": ["뒷범퍼", "뒤 범퍼", "후면 범퍼", "리어 범퍼"],
+    "en": ["rear bumper", "back bumper"]
+  },
+  "bodyPart_car_side_mirror_a01": {
+    "ko": ["사이드 미러", "자동차 사이드 미러", "측면 거울"],
+    "en": ["side mirror", "side view mirror", "side-view mirror", "wing mirror", "car side mirror"]
+  },
+  "bodyPart_car_view_mirror_a01": {
+    "ko": ["룸미러", "자동차 룸미러", "실내 후사경"],
+    "en": ["rearview mirror", "rear view mirror", "rear-view mirror", "interior rearview mirror"]
+  },
+  "bodyPart_door_front_b01": {
+    "ko": ["자동차 문", "차 문", "자동차 앞문", "차 앞문", "자동차 도어"],
+    "en": ["car door", "front car door"]
+  },
+  "bodyPart_door_rear_c01": {
+    "ko": ["자동차 뒷문", "차 뒷문"],
+    "en": ["rear car door", "back car door"]
+  },
+  "bodyPart_exterior_roof_panel_b01": {
+    "ko": ["자동차 지붕 패널", "차량 루프 패널"],
+    "en": ["car roof panel", "exterior roof panel"]
+  },
+  "bodyPart_fender_front_d01": {
+    "ko": ["앞 펜더", "자동차 펜더", "프런트 펜더"],
+    "en": ["front fender", "car fender"]
+  },
+  "bodyPart_fender_rear_a01": {
+    "ko": ["뒤 펜더", "리어 펜더"],
+    "en": ["rear fender"]
+  },
+  "bodyPart_grille_b01": {
+    "ko": ["자동차 그릴", "차량 전면 그릴", "라디에이터 그릴"],
+    "en": ["car grille", "front grille", "radiator grille"]
+  },
+  "bodyPart_headLight_left_a01": {
+    "ko": ["왼쪽 전조등", "왼쪽 헤드라이트"],
+    "en": ["left headlight", "left car headlight"]
+  },
+  "bodyPart_headlight_c01": {
+    "ko": ["전조등", "헤드라이트", "자동차 전조등", "자동차 헤드라이트", "자동차 헤드램프"],
+    "en": ["headlight", "car headlight", "automotive headlight", "car headlamp"]
+  },
+  "bodyPart_headlight_right_a01": {
+    "ko": ["오른쪽 전조등", "오른쪽 헤드라이트"],
+    "en": ["right headlight", "right car headlight"]
+  },
+  "bodyPart_hood_c01": {
+    "ko": ["자동차 보닛", "보닛", "자동차 본네트", "엔진 후드"],
+    "en": ["car hood", "car bonnet", "engine hood"]
+  },
+  "bodyPart_spoiler_b01": {
+    "ko": ["자동차 스포일러", "차량용 스포일러"],
+    "en": ["car spoiler", "automotive spoiler"]
+  },
+  "bodyPart_tailLight_b01": {
+    "ko": ["후미등", "미등", "테일 램프", "테일라이트", "자동차 후미등"],
+    "en": ["taillight", "tail light", "rear light", "car tail light"]
+  },
+  "bodyPart_trunk_lid_c01": {
+    "ko": ["트렁크 뚜껑", "트렁크 리드", "트렁크 덮개"],
+    "en": ["trunk lid", "boot lid", "car trunk lid"]
+  },
+  "bodyPart_windscreen_b01": {
+    "ko": ["앞 유리", "자동차 앞유리", "전면 유리", "차 앞유리"],
+    "en": ["windshield", "windscreen", "car windshield", "car windscreen"]
+  },
+  "bodyPart_wiper_blades_b01": {
+    "ko": ["와이퍼 블레이드", "자동차 와이퍼", "와이퍼", "앞유리 와이퍼"],
+    "en": ["wiper blade", "wiper blades", "windshield wiper", "windscreen wiper"]
+  },
+  "book_open_a01": {
+    "ko": ["책", "펼친 책", "펼쳐진 책", "열린 책"],
+    "en": ["book", "open book"]
+  },
+  "bottle_laboratory_a01": {
+    "ko": ["실험실용 병", "실험용 병", "실험실 시약병"],
+    "en": ["laboratory bottle", "lab bottle"]
+  },
+  "box_cardboard_folded_brown_a01": {
+    "ko": ["접어 놓은 상자", "접힌 종이 상자", "접힌 골판지 상자"],
+    "en": ["folded cardboard box", "flattened cardboard box", "flat packed box"]
+  },
+  "box_cardboard_open_a01": {
+    "ko": ["열린 상자", "열린 박스", "열린 종이 상자", "뚜껑 열린 상자", "열린 골판지 상자", "개봉한 상자"],
+    "en": ["open box", "open cardboard box", "open carton", "opened box"]
+  },
+  "box_corrugated_brown_b33": {
+    "ko": ["상자", "박스", "종이 상자", "골판지 상자", "골판지 박스", "종이 박스", "택배 상자", "택배 박스"],
+    "en": ["box", "cardboard box", "cardboard carton", "corrugated box", "corrugated cardboard box", "shipping box", "packing box", "brown cardboard box"]
+  },
+  "box_corrugated_white_a10": {
+    "ko": ["흰색 골판지 상자", "흰색 종이 상자"],
+    "en": ["white cardboard box", "white corrugated box"]
+  },
+  "box_cube_a07": {
+    "ko": ["정육면체 상자", "정육면체 박스"],
+    "en": ["cube box", "cube shaped box", "cubic box"]
+  },
+  "brakeSystem_brake_booster_b01": {
+    "ko": ["브레이크 부스터", "제동 배력 장치"],
+    "en": ["brake booster", "brake servo"]
+  },
+  "brakeSystem_brake_master_cylinder_b01": {
+    "ko": ["브레이크 마스터 실린더", "제동 주 실린더"],
+    "en": ["brake master cylinder"]
+  },
+  "brakeSystem_brake_pad_a01": {
+    "ko": ["브레이크 패드", "자동차 브레이크 패드", "제동 패드"],
+    "en": ["brake pad", "car brake pad", "disc brake pad"]
+  },
+  "brakeSystem_brakes_assembly_b01": {
+    "ko": ["자동차 브레이크", "브레이크 조립체", "브레이크 어셈블리"],
+    "en": ["brake assembly", "car brake", "automotive brake assembly"]
+  },
+  "brakeSystem_caliper_b01": {
+    "ko": ["브레이크 캘리퍼"],
+    "en": ["brake caliper", "brake calliper"]
+  },
+  "brakeSystem_hose_braided_b01": {
+    "ko": ["브레이크 호스", "편조 브레이크 호스"],
+    "en": ["brake hose", "braided brake hose"]
+  },
+  "brakeSystem_rotor_b01": {
+    "ko": ["브레이크 디스크", "브레이크 로터", "디스크 로터"],
+    "en": ["brake disc", "brake rotor", "brake disk", "disc brake rotor"]
+  },
+  "bucket_mop_yellow_b01": {
+    "ko": ["대걸레 통", "걸레 양동이", "노란 대걸레 통", "청소용 물통"],
+    "en": ["mop bucket", "yellow mop bucket"]
+  },
+  "bucket_utility_gray_a02": {
+    "ko": ["양동이", "물 양동이", "회색 양동이"],
+    "en": ["bucket", "pail", "utility bucket", "water bucket", "gray bucket", "grey bucket"]
+  },
+  "bucket_utility_red_a02": {
+    "ko": ["빨간 양동이", "빨간색 양동이"],
+    "en": ["red bucket", "red utility bucket"]
+  },
+  "cabinet_file_a03": {
+    "ko": ["서류함", "서류 캐비닛", "파일 캐비닛", "서류 보관함", "문서 보관함", "문서 보관 캐비닛", "서류장"],
+    "en": ["filing cabinet", "file cabinet", "document cabinet", "office filing cabinet"]
+  },
+  "cart_computer_a01": {
+    "ko": ["컴퓨터 카트", "이동식 컴퓨터 카트"],
+    "en": ["computer cart", "computer trolley", "mobile computer cart"]
+  },
+  "cart_luggage_platform_a01": {
+    "ko": ["수하물 카트", "짐수레", "짐 운반 카트", "플랫폼 카트"],
+    "en": ["luggage cart", "baggage cart", "luggage trolley", "platform cart"]
+  },
+  "chair_hospital_a01": {
+    "ko": ["병원용 의자", "병원 의자"],
+    "en": ["hospital chair"]
+  },
+  "chair_office_amf_black_a01": {
+    "ko": ["의자", "사무용 의자", "사무실 의자", "검은 의자", "검정 의자", "검은색 의자", "검은 사무용 의자"],
+    "en": ["chair", "office chair", "black chair", "black office chair"]
+  },
+  "chair_office_fabric_manager_a01": {
+    "ko": ["패브릭 의자", "회전 의자", "바퀴 달린 의자", "사무용 회전 의자", "컴퓨터 의자", "책상 의자", "관리자용 의자"],
+    "en": ["fabric chair", "fabric office chair", "swivel chair", "rolling chair", "swivel office chair", "desk chair", "computer chair", "manager chair"]
+  },
+  "cleaning_barSoap_b01": {
+    "ko": ["비누", "고체 비누", "비누 한 개"],
+    "en": ["soap", "bar of soap", "bar soap", "soap bar"]
+  },
+  "cleaning_brush_a01": {
+    "ko": ["청소용 솔", "청소 솔", "청소용 브러시", "세척 솔", "세척용 솔", "청소 브러시"],
+    "en": ["cleaning brush", "scrub brush", "scrubbing brush", "washing brush"]
+  },
+  "cleaning_bucket_iron_a01": {
+    "ko": ["철제 양동이", "쇠 양동이"],
+    "en": ["metal bucket", "iron bucket", "metal pail"]
+  },
+  "cleaning_caddy_a01": {
+    "ko": ["청소용품 바구니", "청소 도구함"],
+    "en": ["cleaning caddy", "cleaning supplies caddy"]
+  },
+  "cleaning_cloth_a01": {
+    "ko": ["걸레", "청소용 천", "청소용 걸레", "행주"],
+    "en": ["cleaning cloth", "cleaning rag", "rag"]
+  },
+  "cleaning_soapDispenser_d01": {
+    "ko": ["비누 디스펜서", "액체 비누 디스펜서", "손 세정제 디스펜서"],
+    "en": ["soap dispenser", "liquid soap dispenser", "hand soap dispenser"]
+  },
+  "cleaning_sponge_g01": {
+    "ko": ["스펀지", "스폰지", "수세미", "설거지 스펀지", "주방 수세미", "설거지 수세미", "노란 스펀지"],
+    "en": ["sponge", "kitchen sponge", "dish sponge", "cleaning sponge", "scrub sponge", "yellow sponge"]
+  },
+  "cleaning_squeegee_a01": {
+    "ko": ["스퀴지", "유리창 닦이", "유리 닦이", "물기 제거기"],
+    "en": ["squeegee", "window squeegee", "glass squeegee"]
+  },
+  "cleaning_towel_a01": {
+    "ko": ["수건", "타월", "타올", "흰 수건", "흰색 수건"],
+    "en": ["towel", "hand towel", "white towel"]
+  },
+  "climate_heater_dieselTorpedo_a01": {
+    "ko": ["디젤 열풍기"],
+    "en": ["diesel heater", "diesel torpedo heater"]
+  },
+  "climate_heater_portableElectric_a01": {
+    "ko": ["전기 히터", "전기 난로", "이동식 전기 히터", "휴대용 히터"],
+    "en": ["electric heater", "portable heater", "space heater", "portable electric heater", "electric space heater"]
+  },
+  "climate_shopFan_airMover_a01": {
+    "ko": ["송풍기", "산업용 송풍기"],
+    "en": ["air mover", "industrial air mover", "blower fan"]
+  },
+  "climate_shopFan_floorAxial_a01": {
+    "ko": ["산업용 선풍기", "공업용 선풍기", "산업용 팬", "바닥 선풍기", "바닥형 선풍기", "공장 선풍기"],
+    "en": ["industrial fan", "floor fan", "shop fan", "industrial floor fan", "axial floor fan"]
+  },
+  "climate_shopFan_pedestal_a01": {
+    "ko": ["선풍기", "스탠드 선풍기", "스탠드형 선풍기"],
+    "en": ["electric fan", "standing fan", "pedestal fan", "stand fan"]
+  },
+  "clogs_hospital_a01": {
+    "ko": ["병원용 신발", "의료용 클로그"],
+    "en": ["hospital clogs", "medical clogs"]
+  },
+  "computer_desktop_tower_a01": {
+    "ko": ["데스크톱 본체", "데스크탑 본체", "컴퓨터 본체", "PC 본체", "데스크톱 컴퓨터", "데스크탑 컴퓨터", "데스크톱", "컴퓨터"],
+    "en": ["desktop tower", "computer tower", "pc tower", "tower pc", "desktop pc", "desktop computer", "computer", "desktop computer tower"]
+  },
+  "computer_keyboard_a01": {
+    "ko": ["키보드", "컴퓨터 키보드", "컴퓨터 자판", "PC 키보드"],
+    "en": ["keyboard", "computer keyboard", "pc keyboard", "office keyboard"]
+  },
+  "computer_monitor_office_a01": {
+    "ko": ["모니터", "컴퓨터 모니터", "PC 모니터", "데스크톱 모니터"],
+    "en": ["monitor", "computer monitor", "pc monitor", "desktop monitor", "office monitor"]
+  },
+  "computer_mouse_office_b01": {
+    "ko": ["마우스", "컴퓨터 마우스", "PC 마우스", "마우스와 패드"],
+    "en": ["mouse", "computer mouse", "pc mouse", "office mouse", "mouse and mouse pad"]
+  },
+  "computer_printer_barcode_a01": {
+    "ko": ["바코드 프린터", "바코드 라벨 프린터"],
+    "en": ["barcode printer", "bar code printer", "barcode label printer"]
+  },
+  "computer_printer_office_a01": {
+    "ko": ["프린터", "사무용 프린터", "프린터기", "사무실 프린터", "복합기"],
+    "en": ["printer", "office printer", "computer printer", "multifunction printer"]
+  },
+  "computer_scanner_barcode_b01": {
+    "ko": ["바코드 스캐너", "바코드 리더기", "바코드 판독기", "바코드 스캐너 건"],
+    "en": ["barcode scanner", "barcode reader", "bar code scanner", "bar code reader", "handheld barcode scanner"]
+  },
+  "computer_terminal_pos_c01": {
+    "ko": ["포스기", "포스 단말기", "POS 단말기"],
+    "en": ["pos terminal", "point of sale terminal", "point-of-sale terminal"]
+  },
+  "construction_fireSafetyPoint_trolley_a01": {
+    "ko": ["이동식 소방 카트", "소방 안전 카트"],
+    "en": ["fire safety trolley", "fire point trolley"]
+  },
+  "construction_firstAidPoint_trolley_a01": {
+    "ko": ["이동식 구급 카트", "응급 처치용 수레"],
+    "en": ["first aid trolley", "first aid cart"]
+  },
+  "construction_wheelbarrow_metal_a01": {
+    "ko": ["외바퀴 손수레", "외발 손수레", "공사용 손수레"],
+    "en": ["wheelbarrow", "wheel barrow", "metal wheelbarrow"]
+  },
+  "consumable_absorbent_pad_stack_a01": {
+    "ko": ["흡수 패드 묶음", "흡착포 묶음"],
+    "en": ["stack of absorbent pads", "absorbent pads"]
+  },
+  "consumable_absorbent_roll_b01": {
+    "ko": ["흡수포 롤", "흡착포 롤"],
+    "en": ["absorbent roll", "roll of absorbent material"]
+  },
+  "consumable_air_filter_engine_b01": {
+    "ko": ["엔진 에어 필터", "자동차 에어 필터"],
+    "en": ["engine air filter", "car air filter"]
+  },
+  "consumable_bearing_ball_d01": {
+    "ko": ["베어링", "볼 베어링", "구름 베어링"],
+    "en": ["bearing", "ball bearing"]
+  },
+  "consumable_belt_timing_a01": {
+    "ko": ["타이밍 벨트", "엔진 타이밍 벨트"],
+    "en": ["timing belt", "engine timing belt"]
+  },
+  "consumable_cabin_filter_carbon_a01": {
+    "ko": ["캐빈 필터", "자동차 에어컨 필터", "차량용 에어컨 필터"],
+    "en": ["cabin filter", "cabin air filter", "carbon cabin filter"]
+  },
+  "consumable_fuse_mini_yellow_a01": {
+    "ko": ["자동차 퓨즈", "노란색 미니 퓨즈"],
+    "en": ["automotive fuse", "car fuse", "yellow mini fuse"]
+  },
+  "consumable_fuse_relay_a01": {
+    "ko": ["자동차 릴레이", "퓨즈 릴레이"],
+    "en": ["automotive relay", "fuse relay"]
+  },
+  "consumable_hose_coolant_a01": {
+    "ko": ["냉각수 호스"],
+    "en": ["coolant hose"]
+  },
+  "consumable_hose_fuel_a02": {
+    "ko": ["연료 호스"],
+    "en": ["fuel hose"]
+  },
+  "consumable_hose_hydraulic_a01": {
+    "ko": ["유압 호스"],
+    "en": ["hydraulic hose"]
+  },
+  "consumable_lightBulb_c5w_a01": {
+    "ko": ["C5W 전구"],
+    "en": ["c5w bulb"]
+  },
+  "consumable_lightBulb_h11_a01": {
+    "ko": ["H11 전구", "H11 헤드라이트 전구"],
+    "en": ["h11 bulb", "h11 headlight bulb"]
+  },
+  "consumable_lightBulb_h1_a01": {
+    "ko": ["H1 전구", "H1 헤드라이트 전구"],
+    "en": ["h1 bulb", "h1 headlight bulb"]
+  },
+  "consumable_lightBulb_h7_a01": {
+    "ko": ["H7 전구", "H7 헤드라이트 전구"],
+    "en": ["h7 bulb", "h7 headlight bulb"]
+  },
+  "consumable_lightBulb_p21w_clear_a01": {
+    "ko": ["P21W 전구"],
+    "en": ["p21w bulb"]
+  },
+  "consumable_lightBulb_w5w_a01": {
+    "ko": ["W5W 전구"],
+    "en": ["w5w bulb"]
+  },
+  "consumable_oil_seal_large_c01": {
+    "ko": ["오일 씰", "오일 실"],
+    "en": ["oil seal", "large oil seal"]
+  },
+  "consumable_paperTowel_roll_a01": {
+    "ko": ["키친타월", "키친타올", "종이 타월", "종이 수건"],
+    "en": ["paper towel roll", "roll of paper towels", "paper towels", "kitchen roll"]
+  },
+  "container_bottle_clay_a01": {
+    "ko": ["도자기 병", "토기 병"],
+    "en": ["clay bottle", "earthenware bottle"]
+  },
+  "container_bottle_glass_a01": {
+    "ko": ["유리병"],
+    "en": ["glass bottle"]
+  },
+  "container_jar_glass_silver_a01": {
+    "ko": ["유리 단지", "유리 저장 용기"],
+    "en": ["glass jar", "jar", "storage jar"]
+  },
+  "container_recycle_blue_wheeled_a01": {
+    "ko": ["재활용 수거함", "재활용 쓰레기통", "분리수거함", "재활용품 수거함", "파란 재활용 수거함", "파란 분리수거함", "바퀴 달린 재활용 수거함"],
+    "en": ["recycling bin", "recycle bin", "recycling container", "recycling can", "blue recycling bin", "wheeled recycling bin", "recycling cart"]
+  },
+  "container_recycle_green_a03": {
+    "ko": ["초록색 재활용 수거함", "녹색 분리수거함"],
+    "en": ["green recycling bin", "green recycle bin"]
+  },
+  "container_vial_glass_a01": {
+    "ko": ["유리 바이알", "바이알 병", "바이알"],
+    "en": ["glass vial", "vial"]
+  },
+  "conveyor_belt_a02": {
+    "ko": ["컨베이어 벨트", "컨베이어", "컨베어 벨트", "컨베이어 장치", "컨베어"],
+    "en": ["conveyor belt", "conveyor", "conveyer belt"]
+  },
+  "conveyor_belt_a35": {
+    "ko": ["롤러 컨베이어", "롤러 컨베어"],
+    "en": ["roller conveyor"]
+  },
+  "coolingSystem_coolant_reservoir_tank_e01": {
+    "ko": ["냉각수 보조 탱크", "냉각수 보조통", "냉각수 탱크"],
+    "en": ["coolant reservoir", "coolant reservoir tank", "coolant tank"]
+  },
+  "coolingSystem_fan_shroud_a01": {
+    "ko": ["냉각 팬 슈라우드", "팬 슈라우드"],
+    "en": ["fan shroud", "radiator fan shroud"]
+  },
+  "coolingSystem_radiator_a01": {
+    "ko": ["자동차 라디에이터", "자동차 방열기", "엔진 라디에이터"],
+    "en": ["car radiator", "engine radiator", "automotive radiator"]
+  },
+  "coolingSystem_thermostat_b01": {
+    "ko": ["냉각수 서모스탯", "엔진 서모스탯"],
+    "en": ["engine thermostat", "coolant thermostat", "car thermostat"]
+  },
+  "coolingSystem_windshield_washer_reservoir_a01": {
+    "ko": ["워셔액 통", "워셔액 탱크"],
+    "en": ["washer fluid reservoir", "windshield washer reservoir"]
+  },
+  "crate_black_a14": {
+    "ko": ["검은 운반 상자", "검은색 크레이트"],
+    "en": ["black crate"]
+  },
+  "crate_blue_a08": {
+    "ko": ["운반 상자", "파란 운반 상자", "파란 크레이트"],
+    "en": ["crate", "blue crate", "transport crate"]
+  },
+  "crate_green_a02": {
+    "ko": ["녹색 운반 상자", "초록색 크레이트"],
+    "en": ["green crate"]
+  },
+  "crate_plywood_a04": {
+    "ko": ["나무 상자", "나무 박스", "합판 상자", "목재 운반 상자"],
+    "en": ["wooden crate", "wood crate", "wooden box", "plywood crate"]
+  },
+  "crate_red_a01": {
+    "ko": ["빨간 운반 상자", "빨간 크레이트"],
+    "en": ["red crate"]
+  },
+  "crate_yellow_a07": {
+    "ko": ["노란 운반 상자", "노란 크레이트"],
+    "en": ["yellow crate"]
+  },
+  "decor_candle_i01": {
+    "ko": ["양초", "촛대와 양초", "촛대에 꽂힌 양초"],
+    "en": ["candle", "candle in a holder", "candle in a candlestick"]
+  },
+  "desk_a01": {
+    "ko": ["책상", "사무용 책상", "사무실 책상", "컴퓨터 책상"],
+    "en": ["desk", "office desk", "computer desk"]
+  },
+  "detector_smoke_fire_a01": {
+    "ko": ["화재 감지기", "연기 감지기", "연기 경보기", "화재경보기"],
+    "en": ["smoke detector", "smoke alarm", "fire detector", "fire alarm"]
+  },
+  "detector_thermal_fire_a01": {
+    "ko": ["열 감지기", "화재 열 감지기"],
+    "en": ["heat detector", "thermal fire detector"]
+  },
+  "device_otoscope_a01": {
+    "ko": ["이경"],
+    "en": ["otoscope", "auriscope"]
+  },
+  "digitalSystem_displayPanel_wall_a01": {
+    "ko": ["벽걸이 디스플레이", "벽면 디스플레이 패널"],
+    "en": ["wall mounted display", "wall-mounted display panel"]
+  },
+  "digitalSystem_infoKiosk_vertical_a01": {
+    "ko": ["키오스크", "안내 키오스크", "무인 안내기", "정보 키오스크"],
+    "en": ["kiosk", "information kiosk", "info kiosk", "digital kiosk"]
+  },
+  "digitalSystem_touchTerminal_standing_a01": {
+    "ko": ["터치 단말기", "터치스크린 단말기", "터치스크린 키오스크"],
+    "en": ["touchscreen terminal", "touch screen terminal", "touchscreen kiosk"]
+  },
+  "dishware_cup_paper_a01": {
+    "ko": ["종이컵", "일회용 컵"],
+    "en": ["paper cup", "disposable cup"]
+  },
+  "dishware_cup_paper_stacked_a01": {
+    "ko": ["종이컵 더미", "쌓아 놓은 종이컵", "종이컵 묶음"],
+    "en": ["stack of paper cups", "stacked paper cups"]
+  },
+  "dishware_cup_tea_a01": {
+    "ko": ["찻잔"],
+    "en": ["tea cup", "teacup"]
+  },
+  "dishware_glass_8oz_a01": {
+    "ko": ["유리컵", "유리잔", "물 잔", "8온스 유리컵"],
+    "en": ["drinking glass", "water glass", "glass cup", "8 oz glass", "8 ounce glass"]
+  },
+  "dishware_glass_tumbler_a01": {
+    "ko": ["텀블러 잔", "유리 텀블러"],
+    "en": ["tumbler glass", "glass tumbler"]
+  },
+  "dishware_glass_wineFlute_a01": {
+    "ko": ["샴페인 잔", "샴페인 플루트"],
+    "en": ["champagne glass", "champagne flute"]
+  },
+  "dishware_glass_wine_a01": {
+    "ko": ["와인 잔", "와인 글라스", "와인 글래스", "포도주 잔"],
+    "en": ["wine glass", "wineglass"]
+  },
+  "dishware_plastic_bigPlate_a01": {
+    "ko": ["접시", "플라스틱 접시", "큰 플라스틱 접시"],
+    "en": ["plate", "plastic plate", "large plastic plate"]
+  },
+  "dishware_plastic_cup_a01": {
+    "ko": ["플라스틱 컵"],
+    "en": ["plastic cup"]
+  },
+  "dishware_plastic_fork_a01": {
+    "ko": ["플라스틱 포크", "일회용 포크"],
+    "en": ["plastic fork", "disposable fork"]
+  },
+  "dishware_plastic_smallPlate_a01": {
+    "ko": ["작은 플라스틱 접시"],
+    "en": ["small plastic plate"]
+  },
+  "dishware_plastic_spoon_a01": {
+    "ko": ["플라스틱 숟가락", "플라스틱 스푼", "일회용 숟가락"],
+    "en": ["plastic spoon", "disposable spoon"]
+  },
+  "dishware_plastic_tray_a01": {
+    "ko": ["플라스틱 쟁반", "플라스틱 트레이"],
+    "en": ["plastic tray"]
+  },
+  "dishware_thermos_a01": {
+    "ko": ["보온병", "보온 물병", "보냉병"],
+    "en": ["thermos", "thermos bottle", "vacuum flask", "insulated bottle", "insulated water bottle", "insulated flask"]
+  },
+  "drivetrain_axle_shaft_d01": {
+    "ko": ["액슬 샤프트", "차축 샤프트"],
+    "en": ["axle shaft"]
+  },
+  "drivetrain_clutch_plate_a01": {
+    "ko": ["클러치 판", "클러치 디스크"],
+    "en": ["clutch plate", "clutch disc", "clutch disk"]
+  },
+  "drivetrain_differential_a01": {
+    "ko": ["차동 기어", "차동 장치", "디퍼렌셜"],
+    "en": ["car differential", "differential gear", "automotive differential"]
+  },
+  "drivetrain_drive_shaft_b01": {
+    "ko": ["구동축", "드라이브 샤프트", "동력 전달축"],
+    "en": ["drive shaft", "driveshaft", "propeller shaft"]
+  },
+  "drivetrain_front_axle_differential_a01": {
+    "ko": ["전륜 차동 장치"],
+    "en": ["front differential", "front axle differential"]
+  },
+  "drivetrain_transfer_case_a01": {
+    "ko": ["트랜스퍼 케이스"],
+    "en": ["transfer case"]
+  },
+  "drivetrain_transmission_auto_a01": {
+    "ko": ["변속기", "자동 변속기", "자동차 변속기", "오토 미션", "자동 변속 장치"],
+    "en": ["automatic transmission", "automatic gearbox", "car transmission", "car gearbox"]
+  },
+  "drivetrain_transmission_manual_a01": {
+    "ko": ["수동 변속기", "수동 미션", "수동 기어박스"],
+    "en": ["manual transmission", "manual gearbox", "manual gear box"]
+  },
+  "drum_fiber_a04": {
+    "ko": ["종이 드럼통", "섬유 드럼통"],
+    "en": ["fiber drum", "fibre drum"]
+  },
+  "drum_plastic_black_a05": {
+    "ko": ["검은색 플라스틱 드럼통"],
+    "en": ["black plastic drum", "black plastic barrel"]
+  },
+  "drum_plastic_blue_a01": {
+    "ko": ["플라스틱 드럼통", "파란 드럼통", "파란색 플라스틱 드럼통"],
+    "en": ["plastic drum", "plastic barrel", "blue drum", "blue plastic barrel", "blue plastic drum"]
+  },
+  "drum_steel_a02": {
+    "ko": ["드럼통", "강철 드럼통", "철제 드럼통", "금속 드럼통"],
+    "en": ["steel drum", "metal drum", "steel barrel", "metal barrel", "industrial drum"]
+  },
+  "electricalSystem_alternator_d01": {
+    "ko": ["자동차 발전기", "알터네이터", "교류 발전기"],
+    "en": ["alternator", "car alternator", "automotive alternator"]
+  },
+  "electricalSystem_battery_a01": {
+    "ko": ["자동차 배터리", "차량용 배터리", "차 배터리", "자동차 축전지"],
+    "en": ["car battery", "automotive battery", "vehicle battery"]
+  },
+  "electricalSystem_engine_control_module_a01": {
+    "ko": ["엔진 제어 모듈", "엔진 제어 장치", "엔진 제어 유닛"],
+    "en": ["engine control module", "engine control unit"]
+  },
+  "electricalSystem_starter_d01": {
+    "ko": ["시동 모터", "스타터 모터", "자동차 스타터"],
+    "en": ["starter motor", "car starter", "engine starter"]
+  },
+  "engineAssembly_electric_engine_a01": {
+    "ko": ["전기 모터", "전동기", "전기 엔진", "전기차 모터", "전기 자동차 모터", "전기 구동 모터"],
+    "en": ["electric motor", "electric engine", "ev motor", "electric car motor", "electric vehicle motor", "electric drive motor"]
+  },
+  "engineAssembly_v12_engine_a01": {
+    "ko": ["V12 엔진", "V형 12기통 엔진"],
+    "en": ["v12 engine", "v12 car engine"]
+  },
+  "engineAssembly_v6_engine_a01": {
+    "ko": ["V6 엔진", "V형 6기통 엔진"],
+    "en": ["v6 engine", "v6 car engine"]
+  },
+  "engineAssembly_v8_engine_a01": {
+    "ko": ["엔진", "자동차 엔진", "내연 기관", "V8 엔진", "브이 에이트 엔진", "8기통 엔진", "V형 8기통 엔진", "V8 자동차 엔진"],
+    "en": ["engine", "car engine", "internal combustion engine", "v8 engine", "v8 car engine", "eight cylinder engine", "8 cylinder engine", "8-cylinder engine"]
+  },
+  "engineComponent_belt_serpentine_a01": {
+    "ko": ["구동 벨트", "서펜타인 벨트", "엔진 구동 벨트"],
+    "en": ["serpentine belt", "engine drive belt", "accessory belt"]
+  },
+  "engineComponent_belt_tensioner_a01": {
+    "ko": ["벨트 텐셔너", "구동 벨트 텐셔너"],
+    "en": ["belt tensioner", "drive belt tensioner"]
+  },
+  "engineComponent_camshaft_b01": {
+    "ko": ["캠축", "캠 샤프트", "엔진 캠축", "엔진 캠 샤프트"],
+    "en": ["camshaft", "cam shaft", "engine camshaft"]
+  },
+  "engineComponent_crankshaft_b01": {
+    "ko": ["크랭크축", "크랭크 샤프트", "엔진 크랭크축", "엔진 크랭크 샤프트"],
+    "en": ["crankshaft", "crank shaft", "engine crankshaft"]
+  },
+  "engineComponent_cylinder_head_b01": {
+    "ko": ["실린더 헤드", "엔진 헤드"],
+    "en": ["cylinder head", "engine cylinder head"]
+  },
+  "engineComponent_cylinder_piston_b01": {
+    "ko": ["피스톤", "엔진 피스톤", "실린더 피스톤", "자동차 피스톤", "피스톤과 커넥팅 로드"],
+    "en": ["piston", "engine piston", "cylinder piston", "car piston", "piston and connecting rod"]
+  },
+  "engineComponent_engine_mount_c01": {
+    "ko": ["엔진 마운트", "엔진 지지대"],
+    "en": ["engine mount", "motor mount"]
+  },
+  "engineComponent_engine_oil_pan_c01": {
+    "ko": ["엔진 오일 팬", "오일 팬", "오일 섬프"],
+    "en": ["oil pan", "engine oil pan", "oil sump"]
+  },
+  "engineComponent_flywheel_c01": {
+    "ko": ["플라이휠", "관성 바퀴", "엔진 플라이휠"],
+    "en": ["flywheel", "fly wheel", "engine flywheel"]
+  },
+  "engineComponent_idler_pulley_a01": {
+    "ko": ["아이들러 풀리", "아이들 풀리"],
+    "en": ["idler pulley"]
+  },
+  "engineComponent_oil_filter_d01": {
+    "ko": ["오일 필터", "엔진 오일 필터", "자동차 오일 필터"],
+    "en": ["oil filter", "engine oil filter", "car oil filter"]
+  },
+  "engineComponent_oil_pump_c01": {
+    "ko": ["오일 펌프", "엔진 오일 펌프"],
+    "en": ["oil pump", "engine oil pump"]
+  },
+  "engineComponent_spark_plug_b01": {
+    "ko": ["점화 플러그", "스파크 플러그", "엔진 점화 플러그", "자동차 점화 플러그"],
+    "en": ["spark plug", "sparkplug", "engine spark plug", "car spark plug"]
+  },
+  "engineComponent_supercharger_c01": {
+    "ko": ["슈퍼차저", "기계식 과급기"],
+    "en": ["supercharger", "engine supercharger"]
+  },
+  "engineComponent_timing_chain_a01": {
+    "ko": ["타이밍 체인", "엔진 타이밍 체인"],
+    "en": ["timing chain", "engine timing chain"]
+  },
+  "engineComponent_timing_chain_camSprocket_a01": {
+    "ko": ["캠축 스프로킷", "캠 샤프트 스프로킷"],
+    "en": ["camshaft sprocket", "cam sprocket"]
+  },
+  "engineComponent_timing_chain_crankSprocket_a01": {
+    "ko": ["크랭크축 스프로킷"],
+    "en": ["crankshaft sprocket", "crank sprocket"]
+  },
+  "engineComponent_timing_chain_guide_b01": {
+    "ko": ["타이밍 체인 가이드"],
+    "en": ["timing chain guide"]
+  },
+  "engineComponent_timing_chain_tensioner_b01": {
+    "ko": ["타이밍 체인 텐셔너"],
+    "en": ["timing chain tensioner"]
+  },
+  "engineComponent_turbocompressor_b01": {
+    "ko": ["터보차저", "터보 과급기", "터보 컴프레서"],
+    "en": ["turbocharger", "turbo charger", "turbo compressor", "turbocompressor"]
+  },
+  "engineComponent_valve_lifter_a01": {
+    "ko": ["밸브 리프터"],
+    "en": ["valve lifter"]
+  },
+  "engineComponent_valve_rocker_arm_a01": {
+    "ko": ["로커 암", "밸브 로커 암"],
+    "en": ["rocker arm", "valve rocker arm"]
+  },
+  "engineComponent_water_pump_c01": {
+    "ko": ["엔진 워터 펌프", "자동차 워터 펌프", "냉각수 펌프"],
+    "en": ["engine water pump", "car water pump", "coolant pump"]
+  },
+  "engine_gasket_head_b01": {
+    "ko": ["헤드 개스킷", "헤드 가스켓", "실린더 헤드 개스킷"],
+    "en": ["head gasket", "cylinder head gasket"]
+  },
+  "engine_gasket_intakeManifold_a01": {
+    "ko": ["흡기 매니폴드 개스킷", "흡기 매니폴드 가스켓"],
+    "en": ["intake manifold gasket"]
+  },
+  "environment_barricade_a01": {
+    "ko": ["바리케이드", "안전 바리케이드", "안전 차단대"],
+    "en": ["barricade", "safety barricade"]
+  },
+  "equipment_3d_printer_b01": {
+    "ko": ["3D 프린터", "삼디 프린터", "쓰리디 프린터", "3차원 프린터"],
+    "en": ["3d printer"]
+  },
+  "equipment_airCompressor_a01": {
+    "ko": ["공기 압축기", "에어 컴프레서", "에어 컴프레셔", "공기압축 장치"],
+    "en": ["air compressor", "shop air compressor"]
+  },
+  "equipment_airDryer_b01": {
+    "ko": ["압축 공기 건조기", "에어 드라이어"],
+    "en": ["compressed air dryer"]
+  },
+  "equipment_airHoseReel_retractable_c01": {
+    "ko": ["에어 호스 릴", "자동 에어 호스 릴"],
+    "en": ["air hose reel", "retractable air hose reel"]
+  },
+  "equipment_alarm_siren_a01": {
+    "ko": ["경보 사이렌", "경보용 사이렌", "사이렌"],
+    "en": ["alarm siren", "warning siren", "siren"]
+  },
+  "equipment_bench_vise_a01": {
+    "ko": ["바이스", "탁상 바이스", "탁상용 바이스", "작업대 바이스", "벤치 바이스"],
+    "en": ["vise", "bench vise", "bench vice", "table vise", "workbench vise"]
+  },
+  "equipment_buffer_polisher_c01": {
+    "ko": ["광택기", "자동차 광택기", "폴리셔"],
+    "en": ["polisher", "car polisher", "buffer polisher"]
+  },
+  "equipment_cord_reel_electric_a01": {
+    "ko": ["전선 릴", "전기 릴선", "전기 코드 릴"],
+    "en": ["cord reel", "electric cord reel", "extension cord reel"]
+  },
+  "equipment_extensionCord_EV_type2_a01": {
+    "ko": ["전기차 충전 연장 케이블", "타입 2 충전 연장 케이블"],
+    "en": ["ev extension cable", "type 2 ev extension cable"]
+  },
+  "equipment_hoseReel_pressureWasher_c01": {
+    "ko": ["고압 세척기 호스 릴"],
+    "en": ["pressure washer hose reel"]
+  },
+  "equipment_liftTable_scissorMobile_a01": {
+    "ko": ["이동식 리프트", "리프트 테이블", "테이블 리프트", "이동식 리프트 테이블", "가위식 리프트 테이블", "승강 테이블"],
+    "en": ["mobile lift", "lift table", "lifting table", "scissor lift table", "mobile lift table", "mobile scissor lift table"]
+  },
+  "equipment_machine_vise_c01": {
+    "ko": ["기계 바이스", "머신 바이스"],
+    "en": ["machine vise", "machine vice"]
+  },
+  "equipment_mechanic_tool_cart_g01": {
+    "ko": ["정비용 카트", "공구 카트", "공구용 카트", "정비 카트", "공구 수레", "정비용 공구 카트"],
+    "en": ["tool cart", "mechanic cart", "mechanic tool cart", "tool trolley", "rolling tool cart"]
+  },
+  "equipment_mechanic_work_tray_cart_i01": {
+    "ko": ["이동식 공구 트레이", "트레이 카트"],
+    "en": ["work tray cart", "rolling tool tray"]
+  },
+  "equipment_multi_tier_bin_cart_c01": {
+    "ko": ["다단 부품 카트"],
+    "en": ["multi-tier bin cart", "multi level bin cart"]
+  },
+  "equipment_paintPressurePot_tank_a01": {
+    "ko": ["도료 압송 탱크", "페인트 압력 탱크"],
+    "en": ["paint pressure pot", "paint pressure tank"]
+  },
+  "equipment_paintPumpSystem_mobileCart_a01": {
+    "ko": ["이동식 도료 펌프"],
+    "en": ["mobile paint pump", "paint pump cart"]
+  },
+  "equipment_parts_washer_manual_c01": {
+    "ko": ["부품 세척기", "수동 부품 세척기"],
+    "en": ["parts washer", "manual parts washer"]
+  },
+  "equipment_parts_washer_rotary_a01": {
+    "ko": ["회전식 부품 세척기"],
+    "en": ["rotary parts washer"]
+  },
+  "equipment_powerOutlet_wallMount_b01": {
+    "ko": ["콘센트", "벽 콘센트", "전기 콘센트", "벽면 콘센트"],
+    "en": ["wall outlet", "power outlet", "electrical outlet", "wall socket", "electrical socket"]
+  },
+  "equipment_powerStrip_portable_c01": {
+    "ko": ["멀티탭", "휴대용 멀티탭", "전원 멀티탭"],
+    "en": ["power strip", "portable power strip", "extension block"]
+  },
+  "equipment_rolling_tool_cabinet_a01": {
+    "ko": ["이동식 공구 캐비닛", "공구 캐비닛", "바퀴 달린 공구함"],
+    "en": ["rolling tool cabinet", "tool cabinet", "mobile tool cabinet"]
+  },
+  "equipment_sprayGunCleaningStation_dualOpen_b01": {
+    "ko": ["스프레이 건 세척기"],
+    "en": ["spray gun cleaner", "spray gun cleaning station"]
+  },
+  "equipment_utility_cart_e01": {
+    "ko": ["다용도 카트", "운반용 카트", "다용도 운반 카트"],
+    "en": ["utility cart", "utility trolley", "service cart"]
+  },
+  "exhaustSystem_catalytic_converter_d01": {
+    "ko": ["촉매 변환기", "자동차 촉매 변환 장치"],
+    "en": ["catalytic converter", "exhaust catalyst"]
+  },
+  "exhaustSystem_exhaust_assembly_a01": {
+    "ko": ["자동차 배기 장치", "자동차 배기 시스템"],
+    "en": ["car exhaust", "exhaust assembly", "car exhaust system"]
+  },
+  "exhaustSystem_exhaust_manifold_c01": {
+    "ko": ["배기 매니폴드", "배기 다기관"],
+    "en": ["exhaust manifold"]
+  },
+  "exhaustSystem_muffler_c01": {
+    "ko": ["자동차 머플러", "배기 소음기", "자동차 소음기"],
+    "en": ["exhaust muffler", "car muffler", "exhaust silencer"]
+  },
+  "exhaustSystem_resonator_b01": {
+    "ko": ["배기 공명기", "배기 레조네이터"],
+    "en": ["exhaust resonator"]
+  },
+  "facemask_medical_a01": {
+    "ko": ["의료용 마스크", "수술용 마스크", "덴탈 마스크"],
+    "en": ["medical mask", "medical face mask", "surgical mask", "surgical face mask"]
+  },
+  "facilityEquipment_beverageFridge_display_a01": {
+    "ko": ["음료 냉장고", "음료수 냉장고", "쇼케이스 냉장고"],
+    "en": ["beverage fridge", "drink cooler", "display refrigerator", "beverage refrigerator"]
+  },
+  "facilityFurniture_lockerUnit_multiDoor_a01": {
+    "ko": ["사물함", "보관용 사물함", "로커", "개인 사물함"],
+    "en": ["locker", "lockers", "locker unit", "bank of lockers"]
+  },
+  "facilitySystem_kitchenette_module_a01": {
+    "ko": ["간이 주방", "소형 주방"],
+    "en": ["kitchenette", "kitchenette unit"]
+  },
+  "factory_bolt_m04_loose": {
+    "ko": ["M4 볼트"],
+    "en": ["m4 bolt"]
+  },
+  "factory_bolt_m20_tight": {
+    "ko": ["M20 볼트"],
+    "en": ["m20 bolt"]
+  },
+  "factory_bolt_m8_loose": {
+    "ko": ["볼트", "M8 볼트"],
+    "en": ["bolt", "m8 bolt"]
+  },
+  "factory_nut_m12_loose": {
+    "ko": ["M12 너트"],
+    "en": ["m12 nut"]
+  },
+  "factory_nut_m16_loose": {
+    "ko": ["M16 너트"],
+    "en": ["m16 nut"]
+  },
+  "factory_nut_m20_loose": {
+    "ko": ["M20 너트"],
+    "en": ["m20 nut"]
+  },
+  "factory_nut_m4_loose": {
+    "ko": ["M4 너트"],
+    "en": ["m4 nut"]
+  },
+  "factory_nut_m8_loose": {
+    "ko": ["너트", "육각 너트", "M8 너트"],
+    "en": ["hex nut", "hexagonal nut", "m8 nut"]
+  },
+  "fauset_bathroom_a01": {
+    "ko": ["욕실 수도꼭지", "세면대 수전", "욕실 수전"],
+    "en": ["bathroom faucet", "bathroom tap", "basin tap"]
+  },
+  "fireExtinguisher_abc_a03": {
+    "ko": ["소화기", "ABC 소화기", "빨간 소화기", "ABC 분말 소화기", "빨간색 소화기"],
+    "en": ["fire extinguisher", "extinguisher", "abc fire extinguisher", "abc extinguisher", "red fire extinguisher"]
+  },
+  "fireExtinguisher_stand_a01": {
+    "ko": ["소화기 받침대", "소화기 거치대"],
+    "en": ["fire extinguisher stand", "fire extinguisher holder"]
+  },
+  "fireProtection_extinguisher_portable_b01": {
+    "ko": ["휴대용 소화기"],
+    "en": ["portable fire extinguisher"]
+  },
+  "fireProtection_spillKit_bag_a01": {
+    "ko": ["유출 방제 가방"],
+    "en": ["spill kit bag"]
+  },
+  "fireProtection_spillKit_bucket_a01": {
+    "ko": ["유출 방제 키트", "유출 대응 키트"],
+    "en": ["spill kit", "spill kit bucket"]
+  },
+  "fireProtection_suppressionCylinder_fixed_a01": {
+    "ko": ["고정식 소화 설비 용기"],
+    "en": ["fire suppression cylinder"]
+  },
+  "fixture_cabinet_b01": {
+    "ko": ["수납장", "캐비닛"],
+    "en": ["cabinet", "storage cabinet"]
+  },
+  "fixture_faucet_singleLever_a01": {
+    "ko": ["수도꼭지", "레버식 수도꼭지"],
+    "en": ["faucet", "water tap", "single lever faucet", "single-lever faucet"]
+  },
+  "fixture_island_a01": {
+    "ko": ["주방 아일랜드", "아일랜드 식탁"],
+    "en": ["kitchen island", "island counter"]
+  },
+  "fixture_mirror_wallMounted_a01": {
+    "ko": ["벽걸이 거울", "벽 거울"],
+    "en": ["wall mirror", "wall-mounted mirror", "wall mounted mirror"]
+  },
+  "fixture_sink_basin_a01": {
+    "ko": ["싱크대 볼", "싱크볼"],
+    "en": ["sink basin", "sink bowl"]
+  },
+  "fixture_soapDispenser_wallMounted_a01": {
+    "ko": ["벽걸이 비누 디스펜서", "벽 부착형 비누 디스펜서"],
+    "en": ["wall soap dispenser", "wall mounted soap dispenser", "wall-mounted soap dispenser"]
+  },
+  "fixture_toiletPaperHolder_double_a01": {
+    "ko": ["휴지걸이", "화장지 걸이", "두루마리 휴지걸이", "이중 휴지걸이"],
+    "en": ["toilet paper holder", "toilet roll holder", "double toilet paper holder"]
+  },
+  "fixture_trashBin_wallMounted_a01": {
+    "ko": ["벽걸이 휴지통", "벽걸이 쓰레기통"],
+    "en": ["wall-mounted trash bin", "wall mounted waste bin"]
+  },
+  "food_beverage_coffeeCup_b01": {
+    "ko": ["테이크아웃 커피", "테이크아웃 컵", "테이크아웃 커피 컵", "일회용 커피 컵", "뚜껑 달린 커피 컵"],
+    "en": ["takeout coffee", "takeaway coffee", "coffee to go", "takeout coffee cup", "takeaway coffee cup", "disposable coffee cup", "coffee cup with lid"]
+  },
+  "food_dairy_cheese_i01": {
+    "ko": ["치즈", "치즈 조각", "치즈 덩어리"],
+    "en": ["cheese", "piece of cheese", "block of cheese"]
+  },
+  "food_egg_chicken_b04": {
+    "ko": ["달걀", "계란", "갈색 달걀"],
+    "en": ["egg", "chicken egg", "brown egg"]
+  },
+  "food_fish_blueTilapia_a01": {
+    "ko": ["틸라피아", "블루 틸라피아"],
+    "en": ["tilapia", "blue tilapia"]
+  },
+  "food_fish_rainbowTrout_a01": {
+    "ko": ["무지개송어", "송어", "생선", "물고기"],
+    "en": ["rainbow trout", "trout", "fish"]
+  },
+  "food_fish_spottedSardine_a01": {
+    "ko": ["정어리", "점박이 정어리"],
+    "en": ["sardine", "spotted sardine"]
+  },
+  "food_fish_stripedBass_a01": {
+    "ko": ["줄무늬농어"],
+    "en": ["striped bass"]
+  },
+  "food_prepared_bagel_e01": {
+    "ko": ["베이글"],
+    "en": ["bagel"]
+  },
+  "food_prepared_baguette_f01": {
+    "ko": ["바게트", "바게트 빵", "프랑스 빵"],
+    "en": ["baguette", "baguette bread", "french baguette"]
+  },
+  "food_prepared_bread_brioche_a01": {
+    "ko": ["빵", "브리오슈", "브리오슈 빵"],
+    "en": ["bread", "loaf of bread", "brioche", "brioche bread"]
+  },
+  "food_prepared_bread_cinnamonRaisinSwirl_a01": {
+    "ko": ["시나몬 건포도 빵"],
+    "en": ["cinnamon raisin bread", "cinnamon raisin swirl bread"]
+  },
+  "food_prepared_bread_darkRye_a01": {
+    "ko": ["호밀빵", "흑호밀빵"],
+    "en": ["rye bread", "dark rye bread"]
+  },
+  "food_prepared_bread_irishSoda_a01": {
+    "ko": ["아일랜드 소다빵", "소다빵"],
+    "en": ["irish soda bread", "soda bread"]
+  },
+  "food_prepared_bread_multigrain_a01": {
+    "ko": ["잡곡빵"],
+    "en": ["multigrain bread", "multi-grain bread"]
+  },
+  "food_prepared_bread_raisinOat_a01": {
+    "ko": ["건포도 귀리빵"],
+    "en": ["raisin oat bread", "oatmeal raisin bread"]
+  },
+  "food_prepared_bread_raisinRoll_a01": {
+    "ko": ["건포도 롤빵", "건포도 빵"],
+    "en": ["raisin roll", "raisin bun"]
+  },
+  "food_prepared_bread_sesameBreadRoll_a01": {
+    "ko": ["참깨빵", "참깨 롤빵"],
+    "en": ["sesame bun", "sesame bread roll"]
+  },
+  "food_prepared_bread_sourdoughDeepScore_a01": {
+    "ko": ["사워도우", "사워도우 빵"],
+    "en": ["sourdough", "sourdough bread", "sourdough loaf"]
+  },
+  "food_prepared_bread_tandyrNan_a01": {
+    "ko": ["탄디르 난"],
+    "en": ["tandyr nan"]
+  },
+  "food_prepared_cake_d01": {
+    "ko": ["케이크", "케익"],
+    "en": ["cake"]
+  },
+  "food_prepared_croissant_g01": {
+    "ko": ["크루아상", "크로와상", "크로아상"],
+    "en": ["croissant"]
+  },
+  "food_prepared_cupcake_g01": {
+    "ko": ["컵케이크", "컵케익"],
+    "en": ["cupcake"]
+  },
+  "food_prepared_donut_m01": {
+    "ko": ["도넛", "도너츠", "도넛츠", "도너트", "파란 도넛"],
+    "en": ["donut", "doughnut", "iced donut", "blue donut"]
+  },
+  "food_prepared_hot_dog_0": {
+    "ko": ["핫도그", "미국식 핫도그"],
+    "en": ["hot dog", "hotdog"]
+  },
+  "food_prepared_steak_h01": {
+    "ko": ["스테이크", "익히지 않은 스테이크"],
+    "en": ["steak", "raw steak"]
+  },
+  "food_prepared_waffle_d01": {
+    "ko": ["와플", "와플 더미", "쌓인 와플"],
+    "en": ["waffle", "waffles", "stack of waffles", "waffle stack"]
+  },
+  "food_produce_apple_grannySmith_a01": {
+    "ko": ["그래니 스미스", "그래니 스미스 사과", "청사과", "초록 사과"],
+    "en": ["granny smith apple", "granny smith", "green apple"]
+  },
+  "food_produce_apple_r01": {
+    "ko": ["사과", "빨간 사과", "빨간색 사과", "붉은 사과"],
+    "en": ["apple", "red apple"]
+  },
+  "food_produce_apple_redDelicous_a01": {
+    "ko": ["레드 딜리셔스 사과"],
+    "en": ["red delicious apple"]
+  },
+  "food_produce_avocado_g01": {
+    "ko": ["아보카도", "통아보카도"],
+    "en": ["avocado", "whole avocado"]
+  },
+  "food_produce_banana_bunch_a01": {
+    "ko": ["바나나 한 송이", "바나나 한 다발", "바나나 송이", "바나나 한 묶음", "바나나 다발", "바나나 묶음"],
+    "en": ["bunch of bananas", "banana bunch", "bananas", "bunch of yellow bananas"]
+  },
+  "food_produce_banana_e01": {
+    "ko": ["바나나", "바나나 한 개"],
+    "en": ["banana", "single banana"]
+  },
+  "food_produce_bellPepper_a01": {
+    "ko": ["피망", "파프리카"],
+    "en": ["bell pepper", "sweet pepper"]
+  },
+  "food_produce_bitterMelon_a01": {
+    "ko": ["여주", "쓴오이"],
+    "en": ["bitter melon", "bitter gourd"]
+  },
+  "food_produce_bocChoy_a03": {
+    "ko": ["청경채"],
+    "en": ["bok choy", "pak choi"]
+  },
+  "food_produce_broccoli_b01": {
+    "ko": ["브로콜리"],
+    "en": ["broccoli"]
+  },
+  "food_produce_carrot_f01": {
+    "ko": ["당근"],
+    "en": ["carrot"]
+  },
+  "food_produce_cornCob_a01": {
+    "ko": ["옥수수", "옥수수 한 개"],
+    "en": ["corn", "corn on the cob", "ear of corn", "corn cob"]
+  },
+  "food_produce_cucumber_c01": {
+    "ko": ["오이"],
+    "en": ["cucumber"]
+  },
+  "food_produce_dragonFruit_a01": {
+    "ko": ["용과"],
+    "en": ["dragon fruit", "dragonfruit", "pitaya"]
+  },
+  "food_produce_eggplant_a01": {
+    "ko": ["가지"],
+    "en": ["eggplant", "aubergine"]
+  },
+  "food_produce_garlic_bulb_a01": {
+    "ko": ["마늘", "통마늘", "마늘 한 통"],
+    "en": ["garlic", "garlic bulb", "bulb of garlic", "head of garlic"]
+  },
+  "food_produce_grape_a01": {
+    "ko": ["포도", "포도 한 송이", "포도송이", "적포도"],
+    "en": ["grapes", "bunch of grapes", "grape bunch", "red grapes"]
+  },
+  "food_produce_kiwi_a00": {
+    "ko": ["키위"],
+    "en": ["kiwi fruit", "kiwifruit", "kiwi"]
+  },
+  "food_produce_lemon_a14": {
+    "ko": ["레몬", "노란 레몬"],
+    "en": ["lemon", "yellow lemon"]
+  },
+  "food_produce_lime_b01": {
+    "ko": ["라임"],
+    "en": ["lime", "lime fruit"]
+  },
+  "food_produce_mango_a01": {
+    "ko": ["망고"],
+    "en": ["mango"]
+  },
+  "food_produce_mushroom_g01": {
+    "ko": ["버섯"],
+    "en": ["mushroom"]
+  },
+  "food_produce_onion_a01": {
+    "ko": ["양파"],
+    "en": ["onion"]
+  },
+  "food_produce_orange_f01": {
+    "ko": ["오렌지"],
+    "en": ["orange", "orange fruit"]
+  },
+  "food_produce_peach_a01": {
+    "ko": ["복숭아"],
+    "en": ["peach"]
+  },
+  "food_produce_pear_l01": {
+    "ko": ["서양배"],
+    "en": ["pear"]
+  },
+  "food_produce_potato_g01": {
+    "ko": ["감자"],
+    "en": ["potato"]
+  },
+  "food_produce_strawberry_a01": {
+    "ko": ["딸기", "딸기 한 알"],
+    "en": ["strawberry"]
+  },
+  "food_produce_sweetPotato_b01": {
+    "ko": ["고구마"],
+    "en": ["sweet potato"]
+  },
+  "food_produce_tangerine_a01": {
+    "ko": ["귤", "감귤", "만다린 오렌지"],
+    "en": ["tangerine", "mandarin orange"]
+  },
+  "food_produce_tomato_e01": {
+    "ko": ["토마토", "빨간 토마토"],
+    "en": ["tomato", "red tomato"]
+  },
+  "food_produce_zucchini_a01": {
+    "ko": ["주키니", "주키니 호박", "쥬키니"],
+    "en": ["zucchini", "courgette"]
+  },
+  "fuelSystem_carburetor_a01": {
+    "ko": ["기화기", "카뷰레터", "카뷰레타"],
+    "en": ["carburetor", "carburettor"]
+  },
+  "fuelSystem_fuel_injector_b01": {
+    "ko": ["연료 분사기", "연료 인젝터"],
+    "en": ["fuel injector", "fuel injection nozzle"]
+  },
+  "fuelSystem_fuel_pump_assembly_c01": {
+    "ko": ["연료 펌프", "자동차 연료 펌프"],
+    "en": ["fuel pump", "fuel pump assembly"]
+  },
+  "fuelSystem_fuel_tank_d01": {
+    "ko": ["연료 탱크", "자동차 연료 탱크", "자동차 기름통"],
+    "en": ["fuel tank", "gas tank", "car fuel tank", "petrol tank"]
+  },
+  "fuelSystem_intake_manifold_a01": {
+    "ko": ["흡기 매니폴드", "흡기 다기관"],
+    "en": ["intake manifold", "inlet manifold"]
+  },
+  "furniture_counter_coffeeStation_a01": {
+    "ko": ["커피 코너 카운터", "커피 스테이션 카운터"],
+    "en": ["coffee station counter"]
+  },
+  "furniture_table_coffee_low_a01": {
+    "ko": ["테이블", "커피 테이블", "거실 테이블", "소파 테이블", "낮은 테이블"],
+    "en": ["table", "coffee table", "low table", "living room table", "low coffee table"]
+  },
+  "furniture_workbench_modular_b01": {
+    "ko": ["모듈식 작업대", "조립식 작업대"],
+    "en": ["modular workbench"]
+  },
+  "furniture_workbench_standard_e01": {
+    "ko": ["작업대", "작업 테이블", "공구 작업대"],
+    "en": ["workbench", "work bench", "work table"]
+  },
+  "handTool_air_ratchet_a01": {
+    "ko": ["에어 라쳇", "에어 래칫 렌치", "공압 래칫 렌치"],
+    "en": ["air ratchet", "air ratchet wrench", "pneumatic ratchet"]
+  },
+  "handTool_breakerBar_long_a01": {
+    "ko": ["브레이커 바"],
+    "en": ["breaker bar", "long breaker bar"]
+  },
+  "handTool_extension_bar_a01": {
+    "ko": ["소켓 연장대", "복스 연장대"],
+    "en": ["socket extension", "socket extension bar"]
+  },
+  "handTool_hammer_crossPeen_b01": {
+    "ko": ["망치", "해머", "쇠망치", "철제 망치"],
+    "en": ["hammer", "metal hammer", "cross peen hammer", "cross-peen hammer", "cross pein hammer"]
+  },
+  "handTool_hammer_deadBlow_a01": {
+    "ko": ["무반동 망치", "무반동 해머"],
+    "en": ["dead blow hammer", "dead-blow hammer"]
+  },
+  "handTool_hammer_rubberMallet_a01": {
+    "ko": ["고무 망치", "고무 해머"],
+    "en": ["rubber mallet", "rubber hammer"]
+  },
+  "handTool_hammer_sledge_a01": {
+    "ko": ["큰 망치", "대형 망치", "슬레지 해머"],
+    "en": ["sledgehammer", "sledge hammer"]
+  },
+  "handTool_hammer_softFace_a01": {
+    "ko": ["연질 망치", "연질 해머"],
+    "en": ["soft face hammer", "soft-faced hammer"]
+  },
+  "handTool_hexDriver_tHandle_a01": {
+    "ko": ["T자 육각 드라이버", "T형 육각 드라이버"],
+    "en": ["t-handle hex driver", "t handle hex driver"]
+  },
+  "handTool_hexKey_lShape_assembled_a01": {
+    "ko": ["육각 렌치", "육각 키", "L자 렌치", "L형 육각 렌치"],
+    "en": ["hex key", "allen key", "allen wrench", "hex wrench", "l-shaped hex key"]
+  },
+  "handTool_knife_foldingUtility_a01": {
+    "ko": ["접이식 칼", "접칼", "접이식 커터칼", "접는 칼", "폴딩 나이프"],
+    "en": ["folding knife", "folding utility knife", "folding box cutter"]
+  },
+  "handTool_knife_retractableBlade_a01": {
+    "ko": ["커터칼", "커터 나이프", "박스 칼", "상자용 칼"],
+    "en": ["utility knife", "box cutter", "box knife", "retractable knife", "retractable utility knife"]
+  },
+  "handTool_pliers_circlip_a01": {
+    "ko": ["스냅링 플라이어", "서클립 플라이어"],
+    "en": ["circlip pliers", "snap ring pliers", "retaining ring pliers"]
+  },
+  "handTool_pliers_combination_b01": {
+    "ko": ["펜치", "펜찌", "플라이어", "콤비네이션 플라이어"],
+    "en": ["pliers", "pair of pliers", "combination pliers"]
+  },
+  "handTool_pliers_diagonal_cutting_a01": {
+    "ko": ["니퍼", "절단 니퍼", "커팅 플라이어", "전선 니퍼"],
+    "en": ["diagonal pliers", "diagonal cutters", "wire cutters", "side cutters", "diagonal cutting pliers"]
+  },
+  "handTool_pliers_groove_joint_a01": {
+    "ko": ["워터펌프 플라이어", "그루브 조인트 플라이어"],
+    "en": ["groove joint pliers", "tongue and groove pliers", "water pump pliers"]
+  },
+  "handTool_pliers_hoseClamp_a01": {
+    "ko": ["호스 클램프 플라이어", "호스 밴드 플라이어"],
+    "en": ["hose clamp pliers"]
+  },
+  "handTool_pliers_locking_a01": {
+    "ko": ["바이스 플라이어", "잠금 플라이어", "로킹 플라이어"],
+    "en": ["locking pliers", "locking grip pliers"]
+  },
+  "handTool_pliers_long_nose_a01": {
+    "ko": ["롱노즈 플라이어", "롱노즈", "라디오 펜치", "롱노우즈 플라이어"],
+    "en": ["needle nose pliers", "needle-nose pliers", "long nose pliers", "long-nose pliers"]
+  },
+  "handTool_pliers_long_nose_curved_a01": {
+    "ko": ["곡선형 롱노즈 플라이어", "끝이 휜 롱노즈"],
+    "en": ["curved long nose pliers", "bent nose pliers", "bent needle nose pliers"]
+  },
+  "handTool_pry_bar_flat_a01": {
+    "ko": ["납작한 지렛대", "평 지렛대"],
+    "en": ["flat pry bar"]
+  },
+  "handTool_pry_bar_hook_a01": {
+    "ko": ["갈고리형 지렛대", "갈고리 빠루"],
+    "en": ["hook pry bar", "hooked pry bar"]
+  },
+  "handTool_ratchet_b01": {
+    "ko": ["래칫 렌치", "라쳇 렌치", "래칫", "라쳇", "라칫 렌치", "깔깔이 렌치"],
+    "en": ["ratchet", "ratchet wrench", "socket wrench", "ratchet handle"]
+  },
+  "handTool_screwdriver_phillips_ph1_a01": {
+    "ko": ["십자 드라이버", "드라이버", "플러스 드라이버", "PH1 십자 드라이버"],
+    "en": ["phillips screwdriver", "screwdriver", "phillips head screwdriver", "phillips-head screwdriver", "cross head screwdriver", "crosshead screwdriver", "ph1 screwdriver", "ph1 phillips screwdriver"]
+  },
+  "handTool_screwdriver_phillips_ph2_a01": {
+    "ko": ["PH2 십자 드라이버", "2번 십자 드라이버"],
+    "en": ["ph2 screwdriver", "ph2 phillips screwdriver", "number 2 phillips screwdriver"]
+  },
+  "handTool_screwdriver_slotted_4mm_a01": {
+    "ko": ["일자 드라이버", "마이너스 드라이버", "4mm 일자 드라이버"],
+    "en": ["flathead screwdriver", "flat head screwdriver", "flat-head screwdriver", "slotted screwdriver", "flat blade screwdriver", "4mm slotted screwdriver"]
+  },
+  "handTool_screwdriver_torx_t10_a01": {
+    "ko": ["별 드라이버", "별 모양 드라이버", "톡스 드라이버", "T10 별 드라이버"],
+    "en": ["torx screwdriver", "torx driver", "t10 torx screwdriver"]
+  },
+  "handTool_screwdriver_torx_t20_a01": {
+    "ko": ["T20 별 드라이버", "T20 톡스 드라이버"],
+    "en": ["t20 torx screwdriver", "torx t20 screwdriver"]
+  },
+  "handTool_screwdriver_torx_t30_a01": {
+    "ko": ["T30 별 드라이버", "T30 톡스 드라이버"],
+    "en": ["t30 torx screwdriver", "torx t30 screwdriver"]
+  },
+  "handTool_wrench_adjustable_a01": {
+    "ko": ["조절식 렌치", "조절식 스패너", "가변 렌치", "조절 렌치"],
+    "en": ["adjustable wrench", "adjustable spanner"]
+  },
+  "handTool_wrench_basin_a01": {
+    "ko": ["세면대 렌치", "수전 렌치"],
+    "en": ["basin wrench", "sink wrench"]
+  },
+  "handTool_wrench_chain_a01": {
+    "ko": ["체인 렌치"],
+    "en": ["chain wrench"]
+  },
+  "handTool_wrench_combination_a01": {
+    "ko": ["렌치", "스패너", "콤비네이션 렌치", "콤비네이션 스패너", "조합 렌치"],
+    "en": ["wrench", "spanner", "combination wrench", "combination spanner"]
+  },
+  "handTool_wrench_dogBone_a01": {
+    "ko": ["도그본 렌치"],
+    "en": ["dog bone wrench", "dogbone wrench"]
+  },
+  "handTool_wrench_monkey_a01": {
+    "ko": ["몽키 스패너", "몽키 렌치", "멍키 스패너", "멍키 렌치"],
+    "en": ["monkey wrench"]
+  },
+  "handTool_wrench_pedal_a01": {
+    "ko": ["페달 렌치", "페달 스패너"],
+    "en": ["pedal wrench", "pedal spanner"]
+  },
+  "handTool_wrench_pipe_a01": {
+    "ko": ["파이프 렌치", "파이프용 렌치"],
+    "en": ["pipe wrench"]
+  },
+  "handTool_wrench_pliers_a01": {
+    "ko": ["플라이어 렌치"],
+    "en": ["pliers wrench"]
+  },
+  "handTool_wrench_spud_a01": {
+    "ko": ["스퍼드 렌치"],
+    "en": ["spud wrench"]
+  },
+  "handTool_wrench_tap_a01": {
+    "ko": ["탭 렌치", "탭 핸들"],
+    "en": ["tap wrench", "tap handle"]
+  },
+  "handTool_wrench_torque_a01": {
+    "ko": ["토크 렌치", "토크 스패너"],
+    "en": ["torque wrench"]
+  },
+  "handTruck_convertible_aluminum_a02": {
+    "ko": ["핸드카트", "핸드 트럭", "손수레", "알루미늄 핸드카트"],
+    "en": ["hand truck", "hand trolley", "sack truck", "convertible hand truck", "aluminum hand truck"]
+  },
+  "hardware_bracket_smallCorner_a01": {
+    "ko": ["코너 브래킷", "모서리 브래킷"],
+    "en": ["corner bracket", "angle bracket", "l bracket"]
+  },
+  "ibcTank_a02": {
+    "ko": ["IBC 탱크", "IBC 용기", "중형 벌크 용기"],
+    "en": ["ibc tank", "ibc container", "ibc tote", "intermediate bulk container"]
+  },
+  "ibcTank_heater_a01": {
+    "ko": ["IBC 탱크 히터"],
+    "en": ["ibc tank heater"]
+  },
+  "ibcTank_steel_stainless_a01": {
+    "ko": ["스테인리스 IBC 탱크"],
+    "en": ["stainless steel ibc tank"]
+  },
+  "instrument_adams_pliers_b01": {
+    "ko": ["아담스 플라이어"],
+    "en": ["adams pliers"]
+  },
+  "instrument_artery_forceps_b01": {
+    "ko": ["지혈 겸자", "동맥 겸자"],
+    "en": ["artery forceps", "hemostat", "hemostatic forceps"]
+  },
+  "instrument_artery_forceps_curved_b01": {
+    "ko": ["곡선형 지혈 겸자", "곡선형 동맥 겸자"],
+    "en": ["curved artery forceps", "curved hemostat"]
+  },
+  "instrument_bone_clamp_b01": {
+    "ko": ["뼈 고정 클램프", "골 고정 겸자"],
+    "en": ["bone clamp", "bone holding clamp"]
+  },
+  "instrument_bone_forceps_b01": {
+    "ko": ["골 겸자"],
+    "en": ["bone forceps"]
+  },
+  "instrument_bone_hook_b01": {
+    "ko": ["골 갈고리", "뼈 갈고리"],
+    "en": ["bone hook"]
+  },
+  "instrument_bone_mallet_b01": {
+    "ko": ["정형외과용 망치", "골 망치"],
+    "en": ["bone mallet", "orthopedic mallet"]
+  },
+  "instrument_hand_drill_b01": {
+    "ko": ["수술용 수동 드릴"],
+    "en": ["surgical hand drill"]
+  },
+  "instrument_knife_a01": {
+    "ko": ["수술용 칼", "수술칼"],
+    "en": ["surgical knife"]
+  },
+  "instrument_nasal_forceps_b01": {
+    "ko": ["비강 겸자"],
+    "en": ["nasal forceps"]
+  },
+  "instrument_wire_cutters_b01": {
+    "ko": ["수술용 와이어 커터"],
+    "en": ["surgical wire cutters"]
+  },
+  "interiorPart_armrest_assembly_d01": {
+    "ko": ["자동차 팔걸이", "차량용 팔걸이"],
+    "en": ["car armrest", "armrest assembly"]
+  },
+  "interiorPart_dashboard_panel_assembly_d01": {
+    "ko": ["자동차 대시보드", "차량용 대시보드", "대시보드 패널"],
+    "en": ["car dashboard", "dashboard panel", "dashboard assembly"]
+  },
+  "interiorPart_rear_seat_b01": {
+    "ko": ["자동차 뒷좌석", "차 뒷좌석"],
+    "en": ["rear car seat", "car back seat", "rear bench seat"]
+  },
+  "interiorPart_sun_visor_b01": {
+    "ko": ["자동차 햇빛 가리개", "차량용 선바이저", "선바이저"],
+    "en": ["car sun visor", "sun visor"]
+  },
+  "kitchenware_bowl_c01": {
+    "ko": ["그릇", "사발", "밥그릇", "밥공기", "대접", "무늬 그릇"],
+    "en": ["bowl", "rice bowl", "patterned bowl"]
+  },
+  "kitchenware_cup_b01": {
+    "ko": ["컵", "물컵"],
+    "en": ["cup", "drinking cup", "water cup"]
+  },
+  "kitchenware_cuttingBoard_g01": {
+    "ko": ["도마", "나무 도마", "목재 도마"],
+    "en": ["cutting board", "chopping board", "wooden cutting board", "wooden chopping board"]
+  },
+  "kitchenware_fork_i01": {
+    "ko": ["포크", "식사용 포크"],
+    "en": ["fork", "dinner fork", "table fork"]
+  },
+  "kitchenware_jug_g01": {
+    "ko": ["물 피처", "물 저그"],
+    "en": ["jug", "water jug", "pitcher", "water pitcher"]
+  },
+  "kitchenware_kettle_g01": {
+    "ko": ["주전자", "물주전자", "차 주전자", "은색 주전자"],
+    "en": ["kettle", "tea kettle", "teakettle", "stovetop kettle", "silver kettle"]
+  },
+  "kitchenware_knife_o01": {
+    "ko": ["식칼", "부엌칼", "주방칼", "요리용 칼", "칼"],
+    "en": ["kitchen knife", "knife", "cooking knife"]
+  },
+  "kitchenware_ladle_d01": {
+    "ko": ["국자", "국물 국자", "수프 국자"],
+    "en": ["ladle", "soup ladle"]
+  },
+  "kitchenware_mug_n01": {
+    "ko": ["머그잔", "머그컵", "머그", "커피 머그잔", "커피 머그컵", "커피잔", "커피컵", "파란 머그컵"],
+    "en": ["mug", "coffee mug", "coffee cup", "blue mug", "blue coffee mug"]
+  },
+  "kitchenware_pan_c01": {
+    "ko": ["프라이팬", "후라이팬", "프라이판", "빨간 프라이팬"],
+    "en": ["frying pan", "fry pan", "frypan", "skillet", "pan", "red frying pan"]
+  },
+  "kitchenware_rollingPin_d01": {
+    "ko": ["밀대", "반죽 밀대", "홍두깨"],
+    "en": ["rolling pin", "dough roller"]
+  },
+  "kitchenware_spatula_h01": {
+    "ko": ["뒤집개", "주방용 뒤집개", "주걱"],
+    "en": ["spatula", "kitchen spatula", "cooking spatula"]
+  },
+  "kitchenware_spoon_b01": {
+    "ko": ["숟가락", "스푼", "숟갈"],
+    "en": ["spoon"]
+  },
+  "kitchenware_tray_a01": {
+    "ko": ["쟁반", "트레이", "주방용 쟁반"],
+    "en": ["tray", "serving tray", "kitchen tray"]
+  },
+  "ladder_extention_fiberglass_a03": {
+    "ko": ["연장 사다리", "유리섬유 연장 사다리"],
+    "en": ["extension ladder", "fiberglass extension ladder"]
+  },
+  "ladder_multiPurpose_aluminium_a05": {
+    "ko": ["다목적 사다리", "다기능 사다리"],
+    "en": ["multipurpose ladder", "multi-purpose ladder"]
+  },
+  "ladder_rolling_yellow_a02": {
+    "ko": ["이동식 사다리", "바퀴 달린 사다리", "노란 이동식 사다리"],
+    "en": ["rolling ladder", "mobile ladder", "yellow rolling ladder"]
+  },
+  "ladder_step_aluminium_c03": {
+    "ko": ["알루미늄 사다리", "알루미늄 발판 사다리"],
+    "en": ["aluminum ladder", "aluminium ladder", "aluminum step ladder"]
+  },
+  "ladder_step_folding_a01": {
+    "ko": ["사다리", "접이식 사다리", "접는 사다리", "발판 사다리"],
+    "en": ["ladder", "folding ladder", "step ladder", "stepladder", "folding step ladder", "folding stepladder"]
+  },
+  "lamp_ceiling_1m_rectangle_a02": {
+    "ko": ["천장 조명", "천장등", "직사각형 천장등"],
+    "en": ["ceiling light", "ceiling lamp", "rectangular ceiling light"]
+  },
+  "lamp_ceiling_50cm_square_a01": {
+    "ko": ["정사각형 천장 조명"],
+    "en": ["square ceiling light"]
+  },
+  "lighting_candles_tea_a01": {
+    "ko": ["티라이트", "티라이트 캔들"],
+    "en": ["tea light", "tealight", "tea light candle"]
+  },
+  "lighting_overheadLed_hexGrid_a01": {
+    "ko": ["육각형 LED 조명", "벌집 조명"],
+    "en": ["hexagon lights", "hexagonal led lights", "honeycomb lights"]
+  },
+  "lighting_overheadLed_lightPanel_a01": {
+    "ko": ["천장 LED 패널", "LED 조명 패널"],
+    "en": ["led ceiling panel", "led light panel"]
+  },
+  "lighting_taskLight_adjustableArmBench_a01": {
+    "ko": ["작업용 스탠드", "책상 스탠드", "탁상용 스탠드", "책상 조명", "작업등", "관절 스탠드"],
+    "en": ["desk lamp", "task lamp", "adjustable desk lamp", "desk light", "work lamp", "bench lamp"]
+  },
+  "lighting_taskLight_cordedInspection_a01": {
+    "ko": ["유선 점검등", "유선 검사등"],
+    "en": ["corded inspection light", "corded inspection lamp"]
+  },
+  "lighting_taskLight_portableWork_a01": {
+    "ko": ["휴대용 작업등", "이동식 작업등"],
+    "en": ["portable work light", "portable work lamp"]
+  },
+  "lighting_taskLight_rigidInspection_a01": {
+    "ko": ["점검등", "검사등"],
+    "en": ["inspection light", "inspection lamp"]
+  },
+  "lighting_taskLight_tripodFlood_a01": {
+    "ko": ["삼각대 투광기", "투광기", "삼각대 작업등", "투광등"],
+    "en": ["floodlight", "flood light", "tripod floodlight", "tripod work light", "floodlight on tripod"]
+  },
+  "machine_coffee_vending_a01": {
+    "ko": ["커피 자판기", "커피 자동판매기"],
+    "en": ["coffee vending machine"]
+  },
+  "machine_vending_snacksDrinks_a01": {
+    "ko": ["자판기", "자동판매기", "과자 자판기", "음료 자판기", "스낵 자판기"],
+    "en": ["vending machine", "snack vending machine", "snack and drink vending machine", "snack machine"]
+  },
+  "magazines_stack_a01": {
+    "ko": ["잡지 더미", "잡지 묶음"],
+    "en": ["stack of magazines", "magazine stack", "magazines"]
+  },
+  "measurement_clock_alarm_a01": {
+    "ko": ["알람 시계", "자명종"],
+    "en": ["alarm clock"]
+  },
+  "measurement_ruler_speedsquare_a02": {
+    "ko": ["목공 삼각자", "스피드 스퀘어"],
+    "en": ["speed square", "rafter square", "rafter angle square"]
+  },
+  "medical_sample_bag_a01": {
+    "ko": ["검체 봉투", "검체 운반 봉투"],
+    "en": ["medical sample bag", "specimen bag"]
+  },
+  "mirror_bathroom_a01": {
+    "ko": ["거울", "욕실 거울", "화장실 거울"],
+    "en": ["mirror", "bathroom mirror"]
+  },
+  "misc_boards_wooden_a01": {
+    "ko": ["나무 판자", "목재 판자", "나무판"],
+    "en": ["wooden board", "wood plank", "wooden plank"]
+  },
+  "misc_bottle_corked_a01": {
+    "ko": ["코르크 마개 병", "코르크 마개가 있는 병"],
+    "en": ["corked bottle", "bottle with cork"]
+  },
+  "misc_eyeGlasses_b01": {
+    "ko": ["안경", "안경 한 쌍"],
+    "en": ["eyeglasses", "glasses", "spectacles", "pair of glasses", "eye glasses"]
+  },
+  "misc_glass_vase_a01": {
+    "ko": ["꽃병", "유리 꽃병", "화병"],
+    "en": ["vase", "glass vase", "flower vase"]
+  },
+  "misc_golfBall_a03": {
+    "ko": ["골프공", "골프볼"],
+    "en": ["golf ball"]
+  },
+  "misc_notebook_a01": {
+    "ko": ["공책", "필기 노트", "필기장", "종이 노트"],
+    "en": ["paper notebook", "writing notebook"]
+  },
+  "misc_printerPaper_a02": {
+    "ko": ["프린터 용지", "복사 용지", "복사용지 한 묶음", "인쇄용지"],
+    "en": ["printer paper", "copy paper", "ream of paper"]
+  },
+  "misc_tape_dispenser_a01": {
+    "ko": ["테이프 커터기", "테이프 디스펜서", "테이프 커터", "테이프 거치대"],
+    "en": ["tape dispenser", "desktop tape dispenser", "desk tape dispenser"]
+  },
+  "misc_tape_refill_a02": {
+    "ko": ["리필 테이프", "테이프 리필"],
+    "en": ["tape refill", "refill tape"]
+  },
+  "misc_toy_pongPaddle_ball_a01": {
+    "ko": ["탁구공"],
+    "en": ["ping pong ball", "ping-pong ball", "table tennis ball"]
+  },
+  "misc_toy_pongPaddle_bat_a01": {
+    "ko": ["탁구채", "탁구 라켓"],
+    "en": ["table tennis racket", "table tennis paddle", "ping pong paddle", "ping-pong paddle", "table tennis bat"]
+  },
+  "pail_plastic_green_a02": {
+    "ko": ["초록색 양동이", "녹색 플라스틱 양동이"],
+    "en": ["green bucket", "green plastic pail"]
+  },
+  "pail_plastic_red_a02": {
+    "ko": ["빨간 플라스틱 양동이"],
+    "en": ["red plastic bucket", "red plastic pail"]
+  },
+  "pail_plastic_yellow_a02": {
+    "ko": ["플라스틱 양동이", "노란 플라스틱 양동이", "노란 양동이"],
+    "en": ["plastic bucket", "plastic pail", "yellow bucket", "yellow plastic pail"]
+  },
+  "paint_container_bottle_blue_a01": {
+    "ko": ["물감 병", "파란 물감 병"],
+    "en": ["paint bottle", "blue paint bottle"]
+  },
+  "paint_container_bottle_green_a01": {
+    "ko": ["초록 물감 병"],
+    "en": ["green paint bottle"]
+  },
+  "paint_container_bottle_red_a01": {
+    "ko": ["빨간 물감 병"],
+    "en": ["red paint bottle"]
+  },
+  "paint_container_bottle_yellow_a01": {
+    "ko": ["노란 물감 병"],
+    "en": ["yellow paint bottle"]
+  },
+  "paint_container_jar_green_a01": {
+    "ko": ["물감 단지", "초록색 물감 통"],
+    "en": ["paint jar", "green paint jar"]
+  },
+  "paint_container_spraycan_a01": {
+    "ko": ["스프레이 페인트", "페인트 스프레이 캔"],
+    "en": ["paint spray can", "spray paint can", "can of spray paint"]
+  },
+  "paint_container_tube_b01": {
+    "ko": ["물감 튜브", "튜브 물감"],
+    "en": ["paint tube", "tube of paint"]
+  },
+  "paint_supplies_brush_a07": {
+    "ko": ["붓", "미술용 붓", "가는 붓"],
+    "en": ["paintbrush", "paint brush", "artist brush", "fine paintbrush"]
+  },
+  "paint_supplies_palletknife_a01": {
+    "ko": ["팔레트 나이프", "페인팅 나이프"],
+    "en": ["palette knife", "painting knife"]
+  },
+  "paint_supplies_spraygun_b01": {
+    "ko": ["스프레이 건", "페인트 스프레이 건", "페인트 분사기", "도장용 스프레이 건"],
+    "en": ["spray gun", "paint spray gun", "paint sprayer"]
+  },
+  "palletJack_heavyDuty_a01": {
+    "ko": ["중량물용 팔레트 잭", "고하중 팔레트 트럭"],
+    "en": ["heavy duty pallet jack", "heavy-duty pallet jack"]
+  },
+  "palletJack_lowProfile_a01": {
+    "ko": ["팔레트 잭", "파렛트 잭", "핸드 팔레트 트럭", "핸드 자키", "저상형 팔레트 잭"],
+    "en": ["pallet jack", "pallet truck", "hand pallet truck", "hand pallet jack", "low profile pallet jack"]
+  },
+  "palletJack_scale_a01": {
+    "ko": ["저울 달린 팔레트 잭", "계량 팔레트 트럭"],
+    "en": ["weighing pallet truck", "pallet jack with scale"]
+  },
+  "pallet_collar_wood_a06": {
+    "ko": ["목재 팔레트 칼라"],
+    "en": ["wooden pallet collar", "pallet collar"]
+  },
+  "pallet_rackable_solid_top_blue_a02": {
+    "ko": ["파란 팔레트", "파란색 파렛트"],
+    "en": ["blue pallet", "blue rackable pallet"]
+  },
+  "pallet_steel_galvanized_a01": {
+    "ko": ["철제 팔레트", "강철 팔레트", "아연 도금 팔레트"],
+    "en": ["steel pallet", "metal pallet", "galvanized steel pallet"]
+  },
+  "pallet_wood_recycled_a05": {
+    "ko": ["나무 팔레트", "목재 팔레트", "나무 파렛트", "목재 파렛트", "목재 팰릿", "적재용 팔레트", "파렛트", "팰릿"],
+    "en": ["pallet", "wood pallet", "wooden pallet", "shipping pallet", "warehouse pallet", "recycled wood pallet", "recycled wooden pallet"]
+  },
+  "paper_roll_a01": {
+    "ko": ["종이 롤", "두루마리 종이"],
+    "en": ["paper roll", "roll of paper"]
+  },
+  "paper_stack_a01": {
+    "ko": ["종이 더미", "종이 뭉치", "종이 묶음"],
+    "en": ["stack of paper", "paper stack", "pile of paper"]
+  },
+  "paperbag_a01": {
+    "ko": ["종이봉투", "종이 가방", "종이백"],
+    "en": ["paper bag", "paper sack"]
+  },
+  "powerTool_drill_a01": {
+    "ko": ["드릴", "전동 드릴", "전기 드릴", "충전 드릴", "충전식 드릴", "무선 드릴", "무선 전동 드릴"],
+    "en": ["drill", "power drill", "electric drill", "cordless drill", "cordless power drill"]
+  },
+  "powerTool_grinder_b01": {
+    "ko": ["그라인더", "앵글 그라인더", "핸드 그라인더", "전동 그라인더", "무선 그라인더"],
+    "en": ["grinder", "angle grinder", "power grinder", "cordless grinder", "cordless angle grinder"]
+  },
+  "powerTool_heatGun_cordless_a01": {
+    "ko": ["무선 열풍기", "충전식 열풍기", "무선 히트건"],
+    "en": ["cordless heat gun", "battery heat gun"]
+  },
+  "powerTool_heatGun_electric_a01": {
+    "ko": ["열풍기", "히트건", "전기 열풍기", "전동 히트건"],
+    "en": ["heat gun", "electric heat gun", "hot air gun"]
+  },
+  "powerTool_impact_wrench_a01": {
+    "ko": ["임팩트 렌치", "임팩 렌치", "충격 렌치"],
+    "en": ["impact wrench", "impact gun"]
+  },
+  "powerTool_saw_bodyAir_a01": {
+    "ko": ["에어 톱", "공압 톱", "차체용 에어 톱"],
+    "en": ["air saw", "air body saw", "pneumatic body saw"]
+  },
+  "powerTool_saw_reciprocating_a01": {
+    "ko": ["전동 톱", "왕복 톱", "전동 왕복 톱", "컷쏘", "컷소"],
+    "en": ["power saw", "reciprocating saw", "recip saw"]
+  },
+  "powerTool_welding_station_b01": {
+    "ko": ["용접기", "용접 장비", "용접 스테이션"],
+    "en": ["welding machine", "welding station"]
+  },
+  "power_battery_9v_a01": {
+    "ko": ["9볼트 건전지", "9V 건전지", "9V 배터리", "9볼트 배터리", "사각 건전지"],
+    "en": ["9v battery", "9 volt battery", "9-volt battery", "9 v battery"]
+  },
+  "power_battery_9v_case_a01": {
+    "ko": ["9V 배터리 케이스", "9볼트 건전지 홀더"],
+    "en": ["9v battery case", "9v battery holder"]
+  },
+  "ppe_eyeProtection_goggles_a01": {
+    "ko": ["보안경", "고글", "안전 고글", "보호 고글", "작업용 고글", "고글형 보안경"],
+    "en": ["safety goggles", "goggles", "protective goggles", "work goggles"]
+  },
+  "ppe_eyeProtection_safetyGlasses_a01": {
+    "ko": ["안경형 보안경", "안전 안경", "보호 안경"],
+    "en": ["safety glasses", "protective glasses", "safety spectacles"]
+  },
+  "ppe_faceProtection_faceShield_a01": {
+    "ko": ["안면 보호대", "페이스 실드", "보안면", "안면 보호구"],
+    "en": ["face shield", "face visor", "protective face shield"]
+  },
+  "ppe_gloves_chemical_a01": {
+    "ko": ["내화학 장갑", "화학 보호 장갑", "화학용 장갑"],
+    "en": ["chemical gloves", "chemical resistant gloves", "chemical-resistant gloves"]
+  },
+  "ppe_gloves_cloth_a01": {
+    "ko": ["천 장갑", "천 작업 장갑"],
+    "en": ["cloth gloves", "fabric gloves", "cloth work gloves"]
+  },
+  "ppe_gloves_leather_a01": {
+    "ko": ["가죽 장갑", "가죽 작업 장갑", "가죽 장갑 한 켤레"],
+    "en": ["leather gloves", "leather work gloves", "pair of leather gloves"]
+  },
+  "ppe_gloves_lightDuty_a01": {
+    "ko": ["작업 장갑", "작업용 장갑", "보호 장갑"],
+    "en": ["work gloves", "working gloves", "protective gloves", "light duty gloves"]
+  },
+  "ppe_hearingProtection_earMuffs_a01": {
+    "ko": ["귀마개", "방음 귀마개", "방음 귀덮개", "귀덮개", "소음 방지 귀덮개", "청력 보호구"],
+    "en": ["earmuffs", "ear muffs", "safety earmuffs", "hearing protection earmuffs", "ear defenders"]
+  },
+  "ppe_hearingProtection_earPlugs_a01": {
+    "ko": ["이어 플러그"],
+    "en": ["earplugs", "ear plugs", "safety earplugs"]
+  },
+  "ppe_helmet_hardHat_a01": {
+    "ko": ["안전모", "작업용 안전모", "공사장 안전모", "건설 안전모", "안전 헬멧", "노란 안전모", "노란색 안전모"],
+    "en": ["hard hat", "hardhat", "safety helmet", "construction helmet", "yellow hard hat", "yellow safety helmet", "construction hard hat"]
+  },
+  "ppe_helmet_hardHat_faceShield_a01": {
+    "ko": ["안면 보호대 달린 안전모", "보안면 부착 안전모"],
+    "en": ["hard hat with face shield", "safety helmet with face shield"]
+  },
+  "ppe_respirator_halfMask_a01": {
+    "ko": ["방진 마스크", "반면형 마스크", "호흡 보호구", "반면형 방진 마스크"],
+    "en": ["respirator", "respirator mask", "half mask respirator", "half face respirator", "dust respirator"]
+  },
+  "rack_large_empty_a01": {
+    "ko": ["창고 랙", "보관 랙", "적재 선반", "빈 랙"],
+    "en": ["warehouse rack", "storage rack", "empty rack", "empty storage rack"]
+  },
+  "rail_guard_a09": {
+    "ko": ["가드레일", "안전 난간", "보호 난간"],
+    "en": ["guardrail", "guard rail", "safety railing"]
+  },
+  "robot_surgical_c01": {
+    "ko": ["수술 로봇", "수술용 로봇"],
+    "en": ["surgical robot", "robotic surgery system"]
+  },
+  "robotics_small_bot_a01": {
+    "ko": ["소형 로봇", "작은 로봇", "이동 로봇", "소형 이동 로봇", "모바일 로봇", "이동식 로봇"],
+    "en": ["small robot", "mobile robot", "small mobile robot", "small bot"]
+  },
+  "safetyBoard_hseInformation_a01": {
+    "ko": ["안전 보건 게시판", "산업 안전 게시판"],
+    "en": ["safety notice board", "hse information board"]
+  },
+  "safety_eyewashStation_combo_shower_a01": {
+    "ko": ["비상 샤워기", "비상 세안 샤워기", "비상 샤워 세안기"],
+    "en": ["emergency shower", "safety shower", "eyewash shower", "combination shower and eyewash"]
+  },
+  "safety_eyewashStation_stand_selfContained_a01": {
+    "ko": ["세안대", "비상 세안기", "눈 세척기", "비상 눈 세척기"],
+    "en": ["eyewash station", "eye wash station", "emergency eyewash station"]
+  },
+  "safety_firstAidCabinet_wallMounted_a01": {
+    "ko": ["벽걸이 구급함", "벽걸이 구급상자"],
+    "en": ["first aid cabinet", "wall mounted first aid kit", "wall-mounted first aid cabinet"]
+  },
+  "safety_firstAidKit_box_plastic_a01": {
+    "ko": ["구급상자", "구급함", "응급 처치 키트", "응급 처치함", "구급 키트", "응급 키트"],
+    "en": ["first aid kit", "first-aid kit", "first aid box", "first-aid box", "plastic first aid box"]
+  },
+  "safety_firstAidKit_case_soft_a01": {
+    "ko": ["구급 가방", "응급 처치 가방"],
+    "en": ["first aid bag", "soft first aid kit"]
+  },
+  "safety_firstAidKit_pouch_tactical_a01": {
+    "ko": ["구급 파우치", "전술 구급 파우치"],
+    "en": ["first aid pouch", "tactical first aid pouch"]
+  },
+  "safety_msdsBinder_portable_a01": {
+    "ko": ["물질안전보건자료 바인더", "MSDS 바인더"],
+    "en": ["msds binder", "safety data sheet binder"]
+  },
+  "sanitary_sink_wallMounted_a01": {
+    "ko": ["세면대", "세면기", "화장실 세면대", "욕실 세면대", "벽걸이 세면대"],
+    "en": ["sink", "washbasin", "wash basin", "bathroom sink", "wall mounted sink", "wall-mounted sink"]
+  },
+  "sanitary_toilet_wallMounted_a01": {
+    "ko": ["변기", "양변기", "좌변기", "벽걸이 변기"],
+    "en": ["toilet", "toilet bowl", "wall-mounted toilet", "wall hung toilet"]
+  },
+  "sanitary_urinal_wallMounted_a01": {
+    "ko": ["소변기", "남자 소변기", "벽걸이 소변기"],
+    "en": ["urinal", "wall-mounted urinal"]
+  },
+  "scaffold_rolling_steel_a01": {
+    "ko": ["이동식 비계", "강철 비계", "이동식 작업 발판"],
+    "en": ["rolling scaffold", "mobile scaffold", "rolling scaffolding", "steel scaffold"]
+  },
+  "screen_hospital_b06": {
+    "ko": ["병원 칸막이", "병원 가림막", "의료용 가림막"],
+    "en": ["hospital screen", "hospital privacy screen", "medical privacy screen"]
+  },
+  "screw_high_res": {
+    "ko": ["나사", "나사못", "스크루"],
+    "en": ["screw"]
+  },
+  "serviceTool_ac_recharge_recovery_machine_a01": {
+    "ko": ["에어컨 냉매 회수기", "냉매 회수 충전기"],
+    "en": ["refrigerant recovery machine", "ac recovery machine"]
+  },
+  "serviceTool_brakeCaliper_pistonWindBackKit_a01": {
+    "ko": ["브레이크 피스톤 리턴 키트"],
+    "en": ["brake piston rewind kit", "caliper wind back kit"]
+  },
+  "serviceTool_brake_lathe_a01": {
+    "ko": ["브레이크 선반", "브레이크 디스크 연마기"],
+    "en": ["brake lathe", "brake disc lathe"]
+  },
+  "serviceTool_camera_inspectionKit_a01": {
+    "ko": ["검사 카메라 키트", "점검용 카메라 세트"],
+    "en": ["inspection camera kit"]
+  },
+  "serviceTool_camera_inspection_a01": {
+    "ko": ["검사용 카메라", "점검용 카메라", "검사 카메라"],
+    "en": ["inspection camera"]
+  },
+  "serviceTool_compressor_valveSpring_a01": {
+    "ko": ["밸브 스프링 압축기"],
+    "en": ["valve spring compressor"]
+  },
+  "serviceTool_engine_crane_a01": {
+    "ko": ["엔진 크레인", "엔진 인양기"],
+    "en": ["engine crane", "engine lifting crane"]
+  },
+  "serviceTool_engine_stand_b01": {
+    "ko": ["엔진 스탠드", "엔진 거치대"],
+    "en": ["engine stand", "engine support stand"]
+  },
+  "serviceTool_fluid_pump_b01": {
+    "ko": ["액체 펌프", "유체 펌프"],
+    "en": ["fluid pump", "liquid pump"]
+  },
+  "serviceTool_funnel_flexibleSpout_a01": {
+    "ko": ["깔때기", "주입용 깔때기", "호스 달린 깔때기"],
+    "en": ["funnel", "flexible spout funnel", "funnel with flexible spout"]
+  },
+  "serviceTool_gauge_pressureDigitalRemote_a01": {
+    "ko": ["디지털 압력계", "디지털 압력 게이지"],
+    "en": ["digital pressure gauge", "remote pressure gauge"]
+  },
+  "serviceTool_gauge_tirePressureDial_a01": {
+    "ko": ["타이어 공기압 게이지", "타이어 공기압 측정기", "타이어 압력계"],
+    "en": ["tire pressure gauge", "tyre pressure gauge", "dial tire pressure gauge"]
+  },
+  "serviceTool_greaseGun_lever_a01": {
+    "ko": ["그리스 건", "구리스 건", "그리스 주입기"],
+    "en": ["grease gun", "lever grease gun"]
+  },
+  "serviceTool_inflator_a01": {
+    "ko": ["타이어 공기 주입기", "타이어 공기압 주입기"],
+    "en": ["tire inflator", "tyre inflator"]
+  },
+  "serviceTool_oil_pan_a01": {
+    "ko": ["오일 받이", "폐유 받이"],
+    "en": ["oil drain pan", "oil catch pan"]
+  },
+  "serviceTool_pliers_oilFilter_a01": {
+    "ko": ["오일 필터 플라이어"],
+    "en": ["oil filter pliers"]
+  },
+  "serviceTool_puller_bearingSeparator_a01": {
+    "ko": ["베어링 분리기", "베어링 풀러"],
+    "en": ["bearing separator", "bearing puller"]
+  },
+  "serviceTool_pump_fluidTransferManual_a01": {
+    "ko": ["수동 이송 펌프", "수동 액체 이송 펌프"],
+    "en": ["manual transfer pump", "manual fluid transfer pump"]
+  },
+  "serviceTool_refrigerant_leak_detector_a01": {
+    "ko": ["냉매 누설 감지기", "냉매 누출 탐지기"],
+    "en": ["refrigerant leak detector"]
+  },
+  "serviceTool_scanner_diagnosticTablet_a01": {
+    "ko": ["자동차 진단 태블릿", "차량 진단 태블릿"],
+    "en": ["diagnostic tablet", "automotive diagnostic tablet"]
+  },
+  "serviceTool_separator_ballJointClamp_a01": {
+    "ko": ["볼 조인트 분리기"],
+    "en": ["ball joint separator"]
+  },
+  "serviceTool_sprayGunHolder_wallRack_a01": {
+    "ko": ["벽걸이 스프레이 건 거치대"],
+    "en": ["wall mounted spray gun holder", "spray gun wall rack"]
+  },
+  "serviceTool_sprayGunStand_benchMount_a01": {
+    "ko": ["탁상용 스프레이 건 거치대"],
+    "en": ["bench spray gun stand"]
+  },
+  "serviceTool_sprayGunStand_floorRack_a01": {
+    "ko": ["스프레이 건 거치대", "스프레이 건 스탠드"],
+    "en": ["spray gun stand", "spray gun floor stand"]
+  },
+  "serviceTool_sprayGun_gravityFeed_a01": {
+    "ko": ["중력식 스프레이 건", "중력식 도장 건"],
+    "en": ["gravity feed spray gun", "gravity-feed spray gun"]
+  },
+  "serviceTool_sprayGun_siphonFeed_a01": {
+    "ko": ["흡상식 스프레이 건", "흡입식 분무 건"],
+    "en": ["siphon feed spray gun", "suction feed spray gun"]
+  },
+  "serviceTool_tester_fuelPressureKit_a01": {
+    "ko": ["연료 압력 측정 키트", "연료 압력 테스터"],
+    "en": ["fuel pressure tester", "fuel pressure test kit"]
+  },
+  "serviceTool_vacuum_cleaner_b01": {
+    "ko": ["진공청소기", "산업용 청소기", "산업용 진공청소기", "업소용 청소기", "청소기"],
+    "en": ["vacuum cleaner", "industrial vacuum cleaner", "shop vacuum", "industrial vacuum"]
+  },
+  "serviceTool_waste_oil_tank_b01": {
+    "ko": ["폐유 탱크", "폐유 저장통"],
+    "en": ["waste oil tank", "used oil tank"]
+  },
+  "set_office_main_a01": {
+    "ko": ["사무실 세트", "사무실 전체 장면", "사무실 인테리어 세트"],
+    "en": ["office scene", "office interior scene", "office set"]
+  },
+  "shelve_steel_heavyDuty_a06": {
+    "ko": ["철제 선반", "중량물용 철제 선반"],
+    "en": ["steel shelf", "steel shelving", "heavy duty steel shelving"]
+  },
+  "sign_hospital_doNotEnter_a01": {
+    "ko": ["출입 금지 표지판", "출입 금지 안내판"],
+    "en": ["do not enter sign", "no entry sign"]
+  },
+  "sign_warning_a04": {
+    "ko": ["경고 표지판", "경고판", "주의 표지판"],
+    "en": ["warning sign", "caution sign"]
+  },
+  "sign_wetFloor_a01": {
+    "ko": ["미끄럼 주의 표지판", "미끄럼 주의 안내판", "물기 주의 표지판", "바닥 미끄럼 주의 표지판"],
+    "en": ["wet floor sign", "caution wet floor sign", "slippery floor sign"]
+  },
+  "sofa_visitor_a01": {
+    "ko": ["소파", "쇼파", "방문객용 소파", "대기실 소파"],
+    "en": ["sofa", "couch", "visitor sofa", "waiting room sofa"]
+  },
+  "stationary_pastel_blue_a01": {
+    "ko": ["파스텔", "파란 파스텔", "파란색 파스텔"],
+    "en": ["pastel stick", "blue pastel", "blue pastel stick"]
+  },
+  "stationary_pastel_mint_a01": {
+    "ko": ["민트색 파스텔"],
+    "en": ["mint pastel stick"]
+  },
+  "stationary_pastel_red_a01": {
+    "ko": ["빨간 파스텔", "빨간색 파스텔"],
+    "en": ["red pastel", "red pastel stick"]
+  },
+  "stationary_pastel_violet_a01": {
+    "ko": ["보라색 파스텔"],
+    "en": ["violet pastel", "purple pastel stick"]
+  },
+  "stationary_pastel_yellow_a01": {
+    "ko": ["노란 파스텔", "노란색 파스텔"],
+    "en": ["yellow pastel", "yellow pastel stick"]
+  },
+  "stationery_chalk_stick_a03": {
+    "ko": ["분필", "분필 한 개"],
+    "en": ["chalk", "stick of chalk", "chalk stick"]
+  },
+  "stationery_marker_alcohol_box_a01": {
+    "ko": ["마커 상자", "마커 케이스"],
+    "en": ["marker box", "marker case"]
+  },
+  "stationery_marker_alcohol_burntSienna_a01": {
+    "ko": ["번트 시에나 마커"],
+    "en": ["burnt sienna marker"]
+  },
+  "stationery_marker_alcohol_chromeOrange_a01": {
+    "ko": ["주황색 마커", "주황 마커"],
+    "en": ["orange marker", "chrome orange marker"]
+  },
+  "stationery_marker_alcohol_lemonYellow_a01": {
+    "ko": ["노란 마커", "레몬색 마커"],
+    "en": ["yellow marker", "lemon yellow marker"]
+  },
+  "stationery_marker_alcohol_pink_a01": {
+    "ko": ["알코올 마커", "분홍색 알코올 마커"],
+    "en": ["alcohol marker", "alcohol based marker", "alcohol-based marker", "pink alcohol marker"]
+  },
+  "stationery_marker_alcohol_prussianBlue_a01": {
+    "ko": ["프러시안 블루 마커", "감청색 마커"],
+    "en": ["prussian blue marker"]
+  },
+  "stationery_marker_alcohol_ultramarine_a01": {
+    "ko": ["군청색 마커"],
+    "en": ["ultramarine marker", "ultramarine blue marker"]
+  },
+  "stationery_marker_alcohol_vermilion_a01": {
+    "ko": ["주홍색 마커"],
+    "en": ["vermilion marker"]
+  },
+  "stationery_marker_alcohol_violet_a01": {
+    "ko": ["보라색 마커", "보라색 알코올 마커"],
+    "en": ["violet marker", "purple marker", "violet alcohol marker"]
+  },
+  "stationery_marker_alcohol_yellowGreen_a01": {
+    "ko": ["연두색 마커"],
+    "en": ["yellow green marker", "yellow-green marker"]
+  },
+  "stationery_marker_thin_blue_a01": {
+    "ko": ["마커", "마커펜", "파란 마커", "파란색 마커", "파란 마커펜", "가는 마커"],
+    "en": ["marker", "marker pen", "blue marker", "blue marker pen", "thin marker", "thin blue marker"]
+  },
+  "stationery_marker_thin_green_a01": {
+    "ko": ["초록색 마커", "초록 마커", "녹색 마커"],
+    "en": ["green marker", "green marker pen", "thin green marker"]
+  },
+  "stationery_marker_thin_peach_a01": {
+    "ko": ["복숭아색 마커", "피치색 마커"],
+    "en": ["peach marker", "thin peach marker"]
+  },
+  "stationery_marker_thin_pink_a01": {
+    "ko": ["분홍색 마커", "핑크 마커", "분홍 마커"],
+    "en": ["pink marker", "pink marker pen", "thin pink marker"]
+  },
+  "stationery_pen_metal_a01": {
+    "ko": ["펜", "금속 펜", "메탈 펜"],
+    "en": ["pen", "metal pen"]
+  },
+  "stationery_pen_plastic_a01": {
+    "ko": ["플라스틱 펜"],
+    "en": ["plastic pen"]
+  },
+  "stationery_pencil_watercolor_azure_a01": {
+    "ko": ["하늘색 색연필"],
+    "en": ["azure pencil", "sky blue colored pencil"]
+  },
+  "stationery_pencil_watercolor_black_a01": {
+    "ko": ["검정 색연필", "검은 색연필", "검은색 색연필"],
+    "en": ["black colored pencil", "black coloured pencil", "black watercolor pencil"]
+  },
+  "stationery_pencil_watercolor_burntSienna_a01": {
+    "ko": ["번트 시에나 색연필"],
+    "en": ["burnt sienna pencil"]
+  },
+  "stationery_pencil_watercolor_grassGreen_a01": {
+    "ko": ["초록 색연필", "초록색 색연필", "풀색 색연필"],
+    "en": ["green colored pencil", "green coloured pencil", "grass green pencil"]
+  },
+  "stationery_pencil_watercolor_orange_a01": {
+    "ko": ["주황 색연필", "주황색 색연필"],
+    "en": ["orange colored pencil", "orange coloured pencil"]
+  },
+  "stationery_pencil_watercolor_plum_a01": {
+    "ko": ["자두색 색연필"],
+    "en": ["plum colored pencil", "plum coloured pencil"]
+  },
+  "stationery_pencil_watercolor_red_a01": {
+    "ko": ["색연필", "수채 색연필", "수채화 색연필", "빨간 색연필", "빨간색 색연필", "빨강 색연필", "빨간 연필", "빨간 수채 색연필"],
+    "en": ["colored pencil", "coloured pencil", "watercolor pencil", "watercolour pencil", "red pencil", "red colored pencil", "red coloured pencil", "red watercolor pencil"]
+  },
+  "stationery_pencil_watercolor_softPeach_a01": {
+    "ko": ["복숭아색 색연필"],
+    "en": ["peach colored pencil", "peach coloured pencil"]
+  },
+  "stationery_pencil_watercolor_trueBlue_a01": {
+    "ko": ["파란 색연필", "파란색 색연필", "파랑 색연필"],
+    "en": ["blue colored pencil", "blue coloured pencil", "blue watercolor pencil"]
+  },
+  "stationery_pencil_watercolor_white_a01": {
+    "ko": ["흰 색연필", "흰색 색연필"],
+    "en": ["white colored pencil", "white coloured pencil", "white watercolor pencil"]
+  },
+  "stationery_pencil_watercolor_yellow_a01": {
+    "ko": ["노란 색연필", "노란색 색연필"],
+    "en": ["yellow colored pencil", "yellow coloured pencil", "yellow watercolor pencil"]
+  },
+  "steeringSystem_power_steering_pump_d01": {
+    "ko": ["파워 스티어링 펌프", "파워 핸들 펌프"],
+    "en": ["power steering pump"]
+  },
+  "steeringSystem_steering_gearbox_d01": {
+    "ko": ["조향 기어박스", "스티어링 기어박스"],
+    "en": ["steering gearbox", "steering gear box"]
+  },
+  "steeringSystem_steering_wheel_f01": {
+    "ko": ["운전대", "자동차 핸들", "스티어링 휠", "자동차 운전대", "자동차 스티어링 휠"],
+    "en": ["steering wheel", "car steering wheel"]
+  },
+  "steering_rack_boot_a01": {
+    "ko": ["스티어링 랙 부트", "조향 랙 부트"],
+    "en": ["steering rack boot"]
+  },
+  "steering_tieRod_inner_a01": {
+    "ko": ["이너 타이로드", "안쪽 타이로드"],
+    "en": ["inner tie rod"]
+  },
+  "steering_tieRod_outer_a01": {
+    "ko": ["타이로드 엔드", "아우터 타이로드", "바깥쪽 타이로드"],
+    "en": ["outer tie rod", "tie rod end"]
+  },
+  "stethoscope_electronic_a01": {
+    "ko": ["청진기", "전자 청진기", "디지털 청진기"],
+    "en": ["stethoscope", "electronic stethoscope", "digital stethoscope"]
+  },
+  "stool_mobile_padded_vinyl_a01": {
+    "ko": ["스툴", "등받이 없는 의자", "이동식 스툴", "바퀴 달린 스툴"],
+    "en": ["stool", "rolling stool", "padded stool", "mobile stool"]
+  },
+  "storageSystem_rack_heavyDuty_f01": {
+    "ko": ["중량물 보관 랙", "중량 랙"],
+    "en": ["heavy duty storage rack", "heavy-duty rack"]
+  },
+  "storage_basket_fruitHanger_a01": {
+    "ko": ["과일 바구니", "과일 걸이 바구니"],
+    "en": ["fruit basket", "fruit basket with hanger"]
+  },
+  "storage_basket_plastic_a01": {
+    "ko": ["바구니", "플라스틱 바구니", "수납 바구니", "파란 바구니", "플라스틱 바스켓"],
+    "en": ["basket", "plastic basket", "storage basket", "blue basket", "plastic storage basket"]
+  },
+  "storage_basket_plastic_mini_a01": {
+    "ko": ["작은 플라스틱 바구니", "미니 바구니"],
+    "en": ["small plastic basket", "mini basket"]
+  },
+  "storage_box_c01": {
+    "ko": ["수납 상자", "수납 박스", "보관 상자", "수납함", "정리함"],
+    "en": ["storage box", "storage bin", "storage container"]
+  },
+  "storage_locker_double_bench_b01": {
+    "ko": ["벤치형 사물함", "벤치 달린 사물함"],
+    "en": ["locker with bench"]
+  },
+  "storage_shelf_basic_c01": {
+    "ko": ["선반", "수납 선반", "진열 선반", "선반장", "창고 선반"],
+    "en": ["shelf", "shelving unit", "shelves", "storage shelf", "storage shelves", "warehouse shelf"]
+  },
+  "storage_tire_rack_b01": {
+    "ko": ["타이어 선반", "타이어 보관대", "타이어 거치대"],
+    "en": ["tire rack", "tyre rack", "tire storage rack"]
+  },
+  "storage_toolbox_carry_hardCase_b01": {
+    "ko": ["휴대용 공구함", "휴대용 공구 상자", "공구 케이스"],
+    "en": ["portable toolbox", "portable tool box", "tool carrying case", "tool case"]
+  },
+  "storage_toolbox_foldout_hardCase_a01": {
+    "ko": ["접이식 공구함", "펼치는 공구함", "접이식 공구 상자"],
+    "en": ["folding toolbox", "folding tool box", "foldout toolbox", "fold-out toolbox", "cantilever toolbox"]
+  },
+  "storage_toolbox_standard_hardCase_d01": {
+    "ko": ["공구함", "공구 상자", "공구 박스", "연장통", "연장 상자", "공구통"],
+    "en": ["toolbox", "tool box", "hard case toolbox"]
+  },
+  "suspension_controlArm_upper_a01": {
+    "ko": ["상부 컨트롤 암", "어퍼 암"],
+    "en": ["upper control arm"]
+  },
+  "suspension_shock_absorber_c01": {
+    "ko": ["쇼크 업소버", "쇼바", "자동차 완충기", "쇽 업소버"],
+    "en": ["shock absorber", "car shock absorber"]
+  },
+  "suspension_stabilizerLink_front_a01": {
+    "ko": ["앞 스태빌라이저 링크", "프런트 활대 링크"],
+    "en": ["front stabilizer link", "front sway bar link"]
+  },
+  "suspension_strut_assembly_b01": {
+    "ko": ["서스펜션 스트럿", "스트럿 어셈블리"],
+    "en": ["suspension strut", "strut assembly"]
+  },
+  "suspension_wheelHubABS_assembly_a01": {
+    "ko": ["휠 허브", "자동차 휠 허브", "휠 허브 어셈블리"],
+    "en": ["wheel hub", "wheel hub assembly", "abs wheel hub assembly"]
+  },
+  "syringe_insulin_b01": {
+    "ko": ["주사기", "인슐린 주사기", "인슐린용 주사기"],
+    "en": ["syringe", "insulin syringe"]
+  },
+  "table_metal_stainless_a03": {
+    "ko": ["스테인리스 테이블", "스테인리스 작업대", "금속 테이블"],
+    "en": ["stainless steel table", "stainless steel work table", "metal table"]
+  },
+  "table_packing_heavyduty_c01": {
+    "ko": ["포장 작업대", "포장 테이블"],
+    "en": ["packing table", "packing bench", "heavy duty packing table"]
+  },
+  "tape_clear_a02": {
+    "ko": ["투명 테이프", "투명 접착테이프", "접착테이프"],
+    "en": ["clear tape", "transparent tape", "adhesive tape"]
+  },
+  "testingTool_battery_analyzer_c01": {
+    "ko": ["배터리 분석기", "배터리 테스터", "배터리 검사기"],
+    "en": ["battery analyzer", "battery analyser", "battery tester"]
+  },
+  "testingTool_emission_tester_c01": {
+    "ko": ["배출가스 측정기", "배기가스 분석기"],
+    "en": ["emissions tester", "exhaust gas analyzer"]
+  },
+  "testingTool_multimeter_clamp_b01": {
+    "ko": ["클램프 미터", "클램프 멀티미터", "클램프 전류계"],
+    "en": ["clamp meter", "clamp multimeter", "clamp ammeter"]
+  },
+  "testingTool_multimeter_digital_b01": {
+    "ko": ["디지털 멀티미터", "멀티미터", "디지털 테스터기", "멀티 테스터", "회로 시험기"],
+    "en": ["multimeter", "digital multimeter", "digital multimeter with probes"]
+  },
+  "testingTool_obdII_scanner_b01": {
+    "ko": ["OBD2 스캐너", "OBD 스캐너", "자동차 진단기", "차량 진단 스캐너"],
+    "en": ["obd2 scanner", "obd scanner", "obd ii scanner", "obd-ii scanner", "car diagnostic scanner"]
+  },
+  "testingTool_oscilloscope_b01": {
+    "ko": ["오실로스코프"],
+    "en": ["oscilloscope"]
+  },
+  "testingTool_wheel_balancing_machine_a01": {
+    "ko": ["휠 밸런서", "휠 밸런싱 기계"],
+    "en": ["wheel balancer", "wheel balancing machine"]
+  },
+  "tireTool_bead_breaker_b01": {
+    "ko": ["타이어 비드 분리기", "비드 브레이커"],
+    "en": ["bead breaker", "tire bead breaker"]
+  },
+  "tireTool_tire_changer_c01": {
+    "ko": ["타이어 탈착기", "타이어 교환기", "타이어 체인저"],
+    "en": ["tire changer", "tyre changer", "tire changing machine"]
+  },
+  "tool_clamp_c01": {
+    "ko": ["클램프"],
+    "en": ["clamp", "work clamp"]
+  },
+  "tool_cutting_hobbyknife_a01": {
+    "ko": ["공작용 칼", "모형용 칼", "아트 나이프", "정밀 칼"],
+    "en": ["hobby knife", "craft knife", "precision knife"]
+  },
+  "tool_tape_duct_a02": {
+    "ko": ["덕트 테이프"],
+    "en": ["duct tape"]
+  },
+  "tools_fireExtinguisher_CO2_a01": {
+    "ko": ["이산화탄소 소화기", "CO2 소화기", "탄산가스 소화기"],
+    "en": ["co2 fire extinguisher", "co2 extinguisher", "carbon dioxide fire extinguisher"]
+  },
+  "tools_fireExtinguisher_powder_a01": {
+    "ko": ["분말 소화기", "분말식 소화기"],
+    "en": ["dry powder extinguisher", "powder fire extinguisher", "dry powder fire extinguisher"]
+  },
+  "toy_marble_a04": {
+    "ko": ["구슬", "장난감 구슬"],
+    "en": ["toy marble", "playing marble"]
+  },
+  "trashCan_office_beige_a03": {
+    "ko": ["베이지색 쓰레기통", "베이지색 휴지통"],
+    "en": ["beige trash can", "beige wastebasket"]
+  },
+  "trashCan_office_black_a03": {
+    "ko": ["쓰레기통", "휴지통", "사무실 휴지통", "사무용 쓰레기통", "검은 쓰레기통", "검정 휴지통"],
+    "en": ["trash can", "garbage can", "trash bin", "garbage bin", "rubbish bin", "wastebasket", "office trash can", "black trash can"]
+  },
+  "trashCan_office_gray_a03": {
+    "ko": ["회색 쓰레기통", "회색 휴지통"],
+    "en": ["gray trash can", "grey trash can", "gray wastebasket"]
+  },
+  "trashCan_wheeled_black_a01": {
+    "ko": ["바퀴 달린 쓰레기통", "이동식 쓰레기통", "검은색 이동식 쓰레기통"],
+    "en": ["wheelie bin", "wheeled trash can", "wheeled garbage bin", "black wheelie bin"]
+  },
+  "trashCan_wheeled_green_a01": {
+    "ko": ["초록색 이동식 쓰레기통", "녹색 바퀴 달린 쓰레기통"],
+    "en": ["green wheelie bin", "green wheeled bin"]
+  },
+  "tray_sterilization_instrument_c03": {
+    "ko": ["의료 기구 멸균 트레이", "멸균 트레이"],
+    "en": ["sterilization tray", "surgical instrument tray"]
+  },
+  "trolley_cleaning_b01": {
+    "ko": ["청소 카트", "청소용 카트", "청소용 수레", "청소 트롤리"],
+    "en": ["cleaning cart", "cleaning trolley", "janitor cart"]
+  },
+  "trolley_emergency_a01": {
+    "ko": ["응급 카트", "응급 처치 카트"],
+    "en": ["emergency trolley", "emergency cart"]
+  },
+  "ultrasound_b01": {
+    "ko": ["초음파 기기", "초음파 진단기", "초음파 검사기", "초음파 장비"],
+    "en": ["ultrasound machine", "ultrasound scanner", "ultrasound device"]
+  },
+  "utensil_fork_wooden_b01": {
+    "ko": ["나무 포크", "목제 포크", "나무 요리 포크"],
+    "en": ["wooden fork", "wooden cooking fork", "wooden serving fork"]
+  },
+  "utensil_spatula_silicone_a01": {
+    "ko": ["실리콘 주걱", "실리콘 스패출러", "실리콘 스파츌라", "실리콘 뒤집개"],
+    "en": ["silicone spatula"]
+  },
+  "utensil_spatula_wooden_a01": {
+    "ko": ["나무 주걱", "나무 뒤집개", "목제 주걱"],
+    "en": ["wooden spatula", "wood spatula"]
+  },
+  "utensil_spoon_slotted_a01": {
+    "ko": ["구멍 뚫린 스푼", "구멍 국자"],
+    "en": ["slotted spoon"]
+  },
+  "utensil_spoon_slotted_wooden_a01": {
+    "ko": ["구멍 뚫린 나무 스푼"],
+    "en": ["wooden slotted spoon", "slotted wooden spoon"]
+  },
+  "utensil_spoon_wooden_b01": {
+    "ko": ["나무 숟가락", "나무 스푼", "목제 스푼"],
+    "en": ["wooden spoon", "wood spoon", "wooden cooking spoon"]
+  },
+  "utensils_scissors_g01": {
+    "ko": ["가위"],
+    "en": ["scissors", "pair of scissors"]
+  },
+  "vehicleSupport_floor_jack_a01": {
+    "ko": ["자동차 잭", "차량용 잭", "플로어 잭", "자동차 작키"],
+    "en": ["car jack", "floor jack", "automotive jack", "trolley jack"]
+  },
+  "vehicleSupport_frame_straightening_crane_a01": {
+    "ko": ["차체 교정 크레인"],
+    "en": ["frame straightening crane"]
+  },
+  "vehicleSupport_jack_bottleHydraulic_a01": {
+    "ko": ["유압 잭", "병형 유압 잭", "유압 자키"],
+    "en": ["hydraulic jack", "bottle jack", "hydraulic bottle jack"]
+  },
+  "vehicleSupport_jack_stand_b01": {
+    "ko": ["잭 스탠드", "차량 받침대"],
+    "en": ["jack stand", "axle stand", "car jack stand"]
+  },
+  "vehicleSupport_portable_lift_a01": {
+    "ko": ["휴대용 차량 리프트", "이동식 자동차 리프트"],
+    "en": ["portable car lift", "portable vehicle lift"]
+  },
+  "vehicleSupport_transmission_jack_a01": {
+    "ko": ["변속기 잭", "미션 잭"],
+    "en": ["transmission jack", "gearbox jack"]
+  },
+  "vehicleSupport_wheel_chock_b01": {
+    "ko": ["고임목", "바퀴 고임목", "차량 고임목", "바퀴 받침대"],
+    "en": ["wheel chock", "tire chock", "wheel wedge"]
+  },
+  "vehicle_forklift_blue_a01": {
+    "ko": ["보행식 지게차", "팔레트 스태커", "보행식 스태커"],
+    "en": ["walkie stacker", "pallet stacker", "walk behind forklift", "walk-behind forklift"]
+  },
+  "vehicle_forklift_red_b01": {
+    "ko": ["지게차", "창고 지게차", "빨간 지게차", "빨간색 지게차"],
+    "en": ["forklift", "forklift truck", "fork lift", "lift truck", "warehouse forklift", "red forklift", "red forklift truck"]
+  },
+  "ventilation_ceilingFan_hvls_a01": {
+    "ko": ["천장 선풍기", "실링팬", "대형 천장 팬", "산업용 실링팬"],
+    "en": ["ceiling fan", "industrial ceiling fan", "hvls fan"]
+  },
+  "warehouse_fireAlarm_wallSwitch_a01": {
+    "ko": ["화재 경보 버튼", "화재 발신기", "화재 경보 스위치"],
+    "en": ["fire alarm switch", "fire alarm button", "manual fire alarm switch"]
+  },
+  "washBasin_long_a01": {
+    "ko": ["긴 세면대", "긴 세면기"],
+    "en": ["long wash basin", "long washbasin"]
+  },
+  "wasteManagement_recyclingBin_multiStream_a01": {
+    "ko": ["다칸 분리수거함", "분리형 재활용 수거함"],
+    "en": ["multi-stream recycling bin", "multi compartment recycling bin"]
+  },
+  "wasteManagement_trashCan_roundPlastic_a01": {
+    "ko": ["둥근 쓰레기통", "원형 플라스틱 쓰레기통"],
+    "en": ["round trash can", "round plastic trash can"]
+  },
+  "water_cooler_a01": {
+    "ko": ["냉수기", "물 디스펜서", "워터 쿨러"],
+    "en": ["water cooler", "water dispenser"]
+  },
+  "wheelAssembly_tire_d01": {
+    "ko": ["타이어", "자동차 타이어", "차 타이어", "차량용 타이어"],
+    "en": ["tire", "tyre", "car tire", "car tyre", "automobile tire", "rubber tire"]
+  },
+  "wheelAssembly_wheel_rim_d01": {
+    "ko": ["휠 림", "자동차 휠", "자동차 휠 림", "차량용 휠", "바퀴 림"],
+    "en": ["wheel rim", "car rim", "car wheel rim", "automotive rim"]
+  },
+  "wheelChair_c01": {
+    "ko": ["휠체어", "환자용 휠체어"],
+    "en": ["wheelchair", "wheel chair"]
+  },
+  "workshopSystem_scheduleBoard_service_a01": {
+    "ko": ["정비 일정표", "정비 일정 게시판"],
+    "en": ["service schedule board", "workshop schedule board"]
+  }
+}
