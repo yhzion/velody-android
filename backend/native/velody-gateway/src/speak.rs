@@ -1,8 +1,7 @@
 //! G3, speaking and the sounds of the phone (`voice_gateway.py`): `address`, `play_frame`, `music_requested`,
 //! `music_reported`, `video_reported`, `_sound`, `_sound_ended`, `ack`, `report`,
-//! `let_boss_finish`, `out_of_patience`, `words_begin`, `speak`, `watch_remute`,
-//! `mute_under_question`, `_speak_locked`, `play_clip`, `_stopped`, `was_noise`, `show_said` and the captions. Needs
-//! `haru` (G2) and `speech` (G22), which call into it.
+//! `let_boss_finish`, `out_of_patience`, `words_begin`, `speak`, `_speak_locked`, `play_clip`, `_stopped`, `was_noise`,
+//! `show_said` and the captions. Needs `modes` (G2) and `speech` (G22), which call into it.
 //!
 //! What plays is cut by what he says (`play_clip` looks before every frame), and nothing of hers begins while he speaks
 //! (`let_boss_finish`).
@@ -11,8 +10,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use serde_json::Value;
+use velody_logic::audio::f32_to_pcm16;
 use velody_logic::handover::Said;
-use velody_logic::haru_realtime::f32_to_pcm16;
 use velody_logic::memory::Role as Kept;
 use velody_logic::protocol::msg;
 use velody_logic::py::text;
@@ -28,7 +27,7 @@ use crate::phone::{Line, Mode, Phone, PhoneRef, Role, Sounds, State as PhoneStat
 use crate::shared::{ASSISTANT_TURN_GAP, PATIENCE_S, VOICE_RMS};
 use crate::spawn::{self, TaskRef};
 use crate::speech::Speech;
-use crate::{haru, line, log, support};
+use crate::{line, log, modes, support};
 
 /// Between two songs the phone reports a stop; the conversation reopens only after this.
 const MUSIC_GAP_S: f64 = 3.0;
@@ -38,9 +37,8 @@ const MUSIC_START_S: f64 = 15.0;
 const TALK_S: f64 = 15.0;
 /// Within this time Velody does not say the same sentence again.
 const REPEAT_S: f64 = 120.0;
-/// A report Haru should speak itself has this long to begin before it is given up: a second longer than Haru may start to
-/// speak after his words.
-const REPORT_START_S: f64 = 7.0;
+/// Words that are shown because they cannot be spoken have this long, unless a clip of hers begins meanwhile.
+const SHOWN_S: f64 = 7.0;
 
 /// Of `Phone`, what only this slice reads and writes.
 #[derive(Debug)]
@@ -90,8 +88,7 @@ fn sounds_at(phone: &mut Phone, now: f64) {
     phone.voice_heard(now);
 }
 
-/// `talk` has her voice until it is over. The talk with the boss is closed meanwhile: Haru serves two talks at a time,
-/// and this one needs a card of its own.
+/// `talk` has her voice until it is over. The talk with the boss rests meanwhile.
 ///
 /// # Errors
 /// What speaking raises.
@@ -101,14 +98,14 @@ pub async fn address(phone: &PhoneRef, talk: &Rc<Speech>) -> Result<(), Stop> {
     }
     let lock = phone.borrow().speak_lock.clone();
     let _floor = spawn::wait(lock.enter()).await?;
-    haru::close_haru(phone).await?;
+    modes::await_opening(phone).await?;
     {
         let mut phone = phone.borrow_mut();
         phone.speech = Some(Rc::clone(talk));
         phone.cut = false;
         (phone.held, phone.clip_playing) = (true, true);
     }
-    haru::set_state(phone, PhoneState::Speaking).await?;
+    modes::set_state(phone, PhoneState::Speaking).await?;
     let done = talk.perform(phone).await;
     {
         let mut phone = phone.borrow_mut();
@@ -117,7 +114,7 @@ pub async fn address(phone: &PhoneRef, talk: &Rc<Speech>) -> Result<(), Stop> {
         let now = phone.core.clock.mono();
         (phone.said_at, phone.assistant_last_voice) = (now, now);
     }
-    haru::rest(phone).await?;
+    modes::rest(phone).await?;
     done
 }
 
@@ -201,8 +198,8 @@ pub async fn video_reported(phone: &PhoneRef, playing: bool) -> Result<(), Stop>
     sound(phone, Source::Video, playing, (!playing).then_some(0.0)).await
 }
 
-/// The conversation hears a song through the microphone and answers it. While music plays it stays muted (one Haru
-/// session, #87) and Velody speaks only through clips (`report`).
+/// The microphone hears a song as well. While music plays the conversation is held (#87) and Velody speaks only through
+/// clips (`report`).
 async fn sound(phone: &PhoneRef, source: Source, playing: bool, ends_after: Option<f64>) -> Result<(), Stop> {
     let ending = source.ends(&mut phone.borrow_mut().speaking).take();
     if let Some(ending) = ending {
@@ -220,7 +217,7 @@ async fn sound(phone: &PhoneRef, source: Source, playing: bool, ends_after: Opti
         muted
     };
     if muted {
-        haru::hold_haru(phone).await?;
+        modes::hold(phone).await?;
     }
     let delay = ends_after.filter(|_| *source.playing(&mut phone.borrow_mut().sounds));
     if let Some(delay) = delay {
@@ -247,7 +244,7 @@ async fn sound_ended(phone: &PhoneRef, source: Source, delay: f64) -> Result<(),
         }
         tracing::info!(target: log::GATEWAY, "session {} {} stopped: conversation resumes", phone.id, source.as_str());
     }
-    haru::release_haru(phone, true).await
+    modes::release(phone, true).await
 }
 
 /// A short spoken acknowledgement while the action is still running; pointless once Velody is speaking anyway.
@@ -264,7 +261,7 @@ pub async fn ack(phone: &PhoneRef, text: &str) -> Result<(), Stop> {
     };
     speak(phone, text, false, false).await?;
     if resume {
-        haru::release_haru(phone, false).await?; // it may have ended without a word meanwhile
+        modes::release(phone, false).await?; // it may have ended without a word meanwhile
     }
     Ok(())
 }
@@ -272,8 +269,7 @@ pub async fn ack(phone: &PhoneRef, text: &str) -> Result<(), Stop> {
 /// Makes her say `speech` exactly, then keeps the conversation going. False when the phone went away before all of it was
 /// said.
 ///
-/// Facts go through the workstation TTS (the same voice Haru clones) so numbers and names are never paraphrased; a fresh
-/// Haru session that knows what was just said picks up the follow-up conversation. Sentences she has just said are left
+/// Facts go through the workstation TTS, so numbers and names are never paraphrased. Sentences she has just said are left
 /// out, unless the boss asked for them `again`. When all of it was just said, it is said again. `passing`: a word on the
 /// way (`navigation`), after which a muted conversation is muted again.
 ///
@@ -400,15 +396,15 @@ pub async fn speak(phone: &PhoneRef, text: &str, then_idle: bool, reopen: bool) 
     if phone.borrow().silent() {
         support::tell(phone, text).await?;
         if then_idle {
-            haru::set_mode(phone, Mode::Idle, "stop_phrase", None).await?;
+            modes::set_mode(phone, Mode::Idle, "stop_phrase").await?;
         }
         return Ok(true);
     }
     let core = core_of(phone);
     let Some(synthesize) = &core.deps.synthesize else {
         let_boss_finish(phone, f64::INFINITY).await?;
-        words_begin(phone, text)?.borrow_mut().give(); // Haru says it, and how far he gets is not known
-        return haru_says(phone, text).await;
+        words_begin(phone, text)?.borrow_mut().give(); // it is shown, and how far he reads is not known
+        return show_instead(phone, text).await;
     };
     let told = {
         let lock = phone.borrow().speak_lock.clone();
@@ -420,46 +416,44 @@ pub async fn speak(phone: &PhoneRef, text: &str, then_idle: bool, reopen: bool) 
         (reopen && phone.mode != Mode::Idle && phone.busy_actions == 0).then(|| phone.question_waits())
     };
     match asks {
-        Some(true) => haru::rest(phone).await?,
-        Some(false) => haru::open_haru(phone, Opening::default()).await?,
+        Some(true) => modes::rest(phone).await?,
+        Some(false) => modes::open(phone, Opening::default()).await?,
         None => {}
     }
     Ok(told)
 }
 
-/// Haru says `text` itself; false when the phone has gone.
-async fn haru_says(phone: &PhoneRef, text: &str) -> Result<bool, Stop> {
-    haru::open_haru(phone, Opening { report: Some(text.to_owned()), ..Opening::default() }).await?;
-    watch_remute(phone);
+/// Shows `text`, which cannot be spoken; false when the phone has gone.
+async fn show_instead(phone: &PhoneRef, text: &str) -> Result<bool, Stop> {
+    modes::open(phone, Opening { report: Some(text.to_owned()), ..Opening::default() }).await?;
+    watch_shown(phone);
     Ok(!phone.borrow().closed)
 }
 
-/// One watcher for the latest report Haru speaks itself: an older one would mute this one in its place.
-fn watch_remute(phone: &PhoneRef) {
-    let older = phone.borrow_mut().remute_task.take();
+/// One watcher for the words shown last: an older one would hold the conversation too early.
+fn watch_shown(phone: &PhoneRef) {
+    let older = phone.borrow_mut().shown_task.take();
     if let Some(older) = older {
         older.cancel();
     }
-    let task = crate::phone::spawn(phone, "mute under a question", |phone| async move { mute_under_question(&phone).await });
-    phone.borrow_mut().remute_task = Some(task);
+    let task = crate::phone::spawn(phone, "hold after shown words", |phone| async move { hold_after_shown(&phone).await });
+    phone.borrow_mut().shown_task = Some(task);
 }
 
-/// A report Haru speaks itself (no synthesis) is heard whatever is asked for. Once it has been said, a question that
-/// still waits mutes the conversation again.
-async fn mute_under_question(phone: &PhoneRef) -> Result<(), Stop> {
+/// Words are shown whatever a question or an action holds. While this runs, an exchange he has let go of does not end
+/// (`hearing::exchange_over`); then a question that still waits holds the conversation again.
+async fn hold_after_shown(phone: &PhoneRef) -> Result<(), Stop> {
     let clock = phone.borrow().core.clock.clone();
     let start = clock.mono();
     while clock.mono() - start < 30.0 {
         let voice = phone.borrow().assistant_last_voice;
         if voice > start {
-            // A pause longer than one between sentences ends the report. Text Haru sends without voice is stray and is
-            // not waited for; a voice that begins after such a pause reaches the phone only when the boss said something
-            // meanwhile (`heard_from_haru`), and his words start whatever is to follow by themselves.
+            // a clip began meanwhile: a pause longer than one between sentences ends it
             if clock.mono() - voice > ASSISTANT_TURN_GAP {
                 break;
             }
-        } else if clock.mono() - start > REPORT_START_S {
-            break; // Haru was invited to speak and has not begun: the report is not coming
+        } else if clock.mono() - start > SHOWN_S {
+            break;
         }
         spawn::wait(clock.sleep(0.1)).await?;
     }
@@ -470,7 +464,7 @@ async fn mute_under_question(phone: &PhoneRef) -> Result<(), Stop> {
         mutes
     };
     if mutes {
-        haru::rest(phone).await?;
+        modes::rest(phone).await?;
     }
     Ok(())
 }
@@ -527,7 +521,7 @@ async fn speak_locked(phone: &PhoneRef, synthesize: &Synthesize, text: &str, the
             }
             let_boss_finish(phone, f64::INFINITY).await?;
             words_begin(phone, text)?.borrow_mut().give();
-            return haru_says(phone, text).await;
+            return show_instead(phone, text).await;
         }
     };
     let_boss_finish(phone, f64::INFINITY).await?; // last: from here to the first sound nothing is waited for
@@ -536,11 +530,11 @@ async fn speak_locked(phone: &PhoneRef, synthesize: &Synthesize, text: &str, the
     {
         let mut phone = phone.borrow_mut();
         phone.transcript.push(Rc::clone(&entry)); // at once: what he says into it must find it there
-        // the live session stays open and muted while the clip plays (#87)
+        // the conversation is held while the clip plays (#87)
         phone.held = true;
         phone.clip_playing = true;
     }
-    haru::set_state(phone, PhoneState::Speaking).await?;
+    modes::set_state(phone, PhoneState::Speaking).await?;
     line::send_json(phone, msg("assistant_text", [("delta", Value::from(format!("{text} ")))])).await?;
     {
         let mut phone = phone.borrow_mut();
@@ -567,14 +561,14 @@ async fn speak_locked(phone: &PhoneRef, synthesize: &Synthesize, text: &str, the
     } else {
         said.borrow_mut().give();
     }
-    haru::rest(phone).await?;
+    modes::rest(phone).await?;
     if let Some(memory) = &core.deps.memory {
         let id = phone.borrow().id.clone();
         log::spared("keeping what she said", false, memory.record(Kept::Assistant, text, &id, "voice", core.clock.wall()));
     }
     if then_idle && !cut {
         spawn::wait(core.clock.sleep(2.0 * FRAME_SECONDS)).await?; // what was sent ahead is still being played
-        haru::set_mode(phone, Mode::Idle, "stop_phrase", None).await?;
+        modes::set_mode(phone, Mode::Idle, "stop_phrase").await?;
     }
     // Reopening (when wanted) happens in `speak` after the speech lock is released.
     Ok(true)

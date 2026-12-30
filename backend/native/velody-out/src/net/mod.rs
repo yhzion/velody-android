@@ -23,4 +23,4 @@ pub use stranger::{
     PiecesMeta, PiecesReq, StrangerMode, StrangerReq, StrangerResp, Streamed, fetch_pieces, fetch_pieces_file, open_streamed, stranger,
 };
 pub use velody_logic::py::text::utf8_ignore;
-pub use websocket::{HaruFrame, HaruReq, HaruSession, WsClient, WsMessage, WsReq, haru_open, ws_connect};
+pub use websocket::{WsClient, WsMessage, WsReq, ws_connect};

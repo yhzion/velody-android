@@ -9,7 +9,7 @@ from collections import deque
 from pathlib import Path
 
 import websockets
-from haru_realtime import FRAME_SECONDS
+from audio import FRAME_SECONDS
 
 PLAY = runpy.run_path(str(Path(__file__).resolve().parents[3] / "backend/contracts/play/__main__.py"), run_name="play")
 matches = PLAY["matches"]

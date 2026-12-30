@@ -1,0 +1,5 @@
+{"call":"audio.f32_to_pcm16","args":[{"$list":[]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":""}}
+{"call":"audio.f32_to_pcm16","args":[{"$list":[2.0,-3.0]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"/38BgA=="}}
+{"call":"audio.f32_to_pcm16","args":[{"$list":[0.0,1.0,-1.0,0.5,-0.5]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"AAD/fwGA/z8BwA=="}}
+{"call":"audio.f32_to_pcm16","args":[{"$list":[0.25,-0.25,0.125]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"/x8B4P8P"}}
+{"call":"audio.f32_to_pcm16","args":[{"$list":[0.0,0.999969482421875]}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"AAD+fw=="}}

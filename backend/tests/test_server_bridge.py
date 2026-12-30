@@ -25,13 +25,13 @@ def free_port() -> int:
 
 
 class Dependency(BaseHTTPRequestHandler):
-    """Answers well on every path but haru's, which says 500; under /stall and /break the head goes out and the body never does."""
+    """Answers well on every path but those under /down, which say 500; under /stall and /break the head goes out and the body never does."""
 
     def log_message(self, *args) -> None:
         pass
 
     def do_GET(self) -> None:
-        if self.path == "/haru/health":
+        if self.path.startswith("/down/"):
             self.send_error(500)
             return
         if self.path.startswith(("/stall/", "/break/")):
@@ -92,7 +92,7 @@ class ServerBridgeTest(unittest.TestCase):
         self.base = f"http://127.0.0.1:{self.port}"
         self.env = {"HOME": str(home), "PATH": f"{home / 'bin'}:/usr/bin:/bin", "VELODY_HOST": "127.0.0.1", "VELODY_PORT": str(self.port),
                     "VELODY_LLM_HEALTH": f"{dependency_base}/healthz", "VELODY_VOICE_HEALTH": f"{dependency_base}/voice",
-                    "VELODY_TTS_URL": f"{dependency_base}/tts", "VELODY_HARU_HEALTH": f"{dependency_base}/haru/health",
+                    "VELODY_TTS_URL": f"{dependency_base}/tts",
                     "VELODY_GATEWAY_HEALTH": f"{dependency_base}/gateway"}
         self.dependency_base = dependency_base
         self.command = [os.environ["BRIDGE_TEST_BIN"]] if "BRIDGE_TEST_BIN" in os.environ else None
@@ -133,11 +133,19 @@ class ServerBridgeTest(unittest.TestCase):
     def test_health_reports_each_dependency(self) -> None:
         status, body = self.get_json("/health")
         self.assertEqual(status, 200)
-        self.assertEqual(set(body.keys()), {"ok", "rex", "llm", "llm_model", "voice", "tts", "haru", "gateway"})
+        self.assertEqual(set(body.keys()), {"ok", "rex", "llm", "llm_model", "voice", "tts", "gateway"})
         for key in ("ok", "rex", "llm", "voice", "tts", "gateway"):
             self.assertTrue(body[key], key)
-        self.assertFalse(body["haru"])
         self.assertTrue(body["llm_model"])
+
+    def test_a_dependency_that_says_500_is_the_only_one_that_is_false(self) -> None:
+        for key, setting in (("llm", "VELODY_LLM_HEALTH"), ("voice", "VELODY_VOICE_HEALTH"),
+                             ("tts", "VELODY_TTS_URL"), ("gateway", "VELODY_GATEWAY_HEALTH")):
+            with self.subTest(key=key):
+                port, _ = self.another(extra_env={setting: f"{self.dependency_base}/down/{key}"})
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=30) as r:
+                    body = json.loads(r.read().decode("utf-8"))
+                self.assertEqual([name for name, value in body.items() if value is False], [key])
 
     def test_voice_that_stalls_or_breaks_off_is_false_and_health_answers(self) -> None:
         # Today a voice body that never comes, or comes cut, is voice false (`IncompleteRead`, a socket timeout): never a dropped line.

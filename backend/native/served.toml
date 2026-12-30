@@ -21,6 +21,10 @@ functions = ["Job.folder", "Job.memory", "Job.acts_dir", "outcomes", "Job.read",
 from = "146caf26"
 functions = ["tell_about", "Voice.__init__", "Voice.done", "Answer._done", "Answer._finish", "told_about", "Answer._object_ends", "Voice._get_ready", "written", "Voice._more", "Question.unread", "Voice._speak", "Answer._tell", "Answer._take", "Answer._checked", "Answer._open", "Answer._teach", "Answer._asked_aloud", "Voice._cut", "Answer._draws", "Answer._run", "Turn.draw", "ObjectReader.__init__", "Answer._as_long_as_needed", "Answer._served", "Answer._look_up", "Answer._wait_word", "said_by", "Answer._words", "Answer.run", "Answer._complete", "Answer._act", "Answer._read", "Answer._run_calls", "Answer._play", "Answer.__init__", "Answer._find", "Answer._begin", "Voice.hush", "_raon_stream"]
 
+["backend/audio.py"]
+from = "dd4642f6"
+functions = ["pcm16_to_f32", "FrameAssembler.push", "FrameAssembler.__init__"]
+
 ["backend/context_monitor.py"]
 from = "146caf26"
 functions = ["ContextMonitor.start", "ContextMonitor.stop", "ContextMonitor._run"]
@@ -36,10 +40,6 @@ functions = ["DevLoop.speech", "DevTask.unsure"]
 ["backend/handover.py"]
 from = "146caf26"
 functions = ["Handed.enter", "is_over", "Handed.gone", "withdrawn", "current", "sentence_over", "Handed.goes_on"]
-
-["backend/haru_realtime.py"]
-from = "146caf26"
-functions = ["HaruSession._read", "pcm16_to_f32", "wav_bytes_to_f32", "HaruSession.open", "HaruSession.close", "FrameAssembler.pending", "HaruSession.step", "FrameAssembler.push", "HaruError.__init__", "FrameAssembler.__init__"]
 
 ["backend/job_queue.py"]
 from = "146caf26"

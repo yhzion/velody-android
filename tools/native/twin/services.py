@@ -26,7 +26,7 @@ import wave
 from urllib.parse import urlsplit
 
 import numpy as np
-from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, f32_to_pcm16, pcm16_to_f32
+from audio import FRAME_SAMPLES, SAMPLE_RATE, f32_to_pcm16, pcm16_to_f32
 from outside import Outside
 
 PORTS = [80, 443, 10100, 8130, 8131, 18765]

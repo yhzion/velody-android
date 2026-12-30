@@ -1,6 +1,5 @@
 //! Her ears, her voice and her senses, asked as `stt_transcribe`, `overhear` and `tts_synthesize` of `voice_gateway.py` and
 //! `senses.py` ask them. What is asked and what the answers mean stands in `velody_logic::{voice_gateway::services, senses}`.
-//! The full-duplex conversation with Haru is not here: its line is `net::haru_open`.
 
 use crate::{
     behind::Behind,
@@ -95,7 +94,7 @@ impl Voice {
         heard.await.unwrap_or(Err(VoiceError::Lost))
     }
 
-    /// `text` in the voice of Haru's reference, at 24 kHz. A sound is kept once somebody has waited for it to its end.
+    /// `text` in her voice, at 24 kHz. A sound is kept once somebody has waited for it to its end.
     pub async fn synthesize(&self, text: &str) -> Result<Arc<Vec<f32>>, VoiceError> {
         if let Some(sound) = self.kept(text) {
             return Ok(sound);

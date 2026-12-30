@@ -30,7 +30,7 @@ pub struct Shows {
     pub unshow: Option<Box<dyn FnOnce()>>,
 }
 
-/// Why a conversation of Haru's is opened (`open_haru`).
+/// What the conversation opens for (`modes::open`).
 #[derive(Debug, Default)]
 pub struct Opening {
     pub report: Option<String>,

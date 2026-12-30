@@ -26,7 +26,7 @@ use crate::phone::{Answer, Button, PhoneRef, Role, Words};
 use crate::promise::Promise;
 use crate::shared::{HANDED_S, LATE_S, NO_MODEL, PRESS, QUESTION_TTL_S, READING_S, TOUCH_ONLY, WAITS, YES_NO};
 use crate::spawn::{self, Tasks};
-use crate::{agent_jobs, haru, hearing, question};
+use crate::{agent_jobs, hearing, modes, question};
 
 const LOG: &str = "velody.actions";
 /// So often she begins to read an order, whatever cuts her.
@@ -118,7 +118,7 @@ async fn work_line(actions: &ActionsRef, session: &PhoneRef, shown: &Cancel) -> 
     // `finally`
     shown.cancel();
     if let Some(phone) = let_go(actions, session) {
-        haru::release_haru(&phone, true).await?;
+        modes::release(&phone, true).await?;
     }
     done
 }
@@ -378,7 +378,7 @@ async fn put_one(
         if quiet.as_ref().is_some_and(|quiet| quiet()) {
             question.borrow_mut().hushed = true;
             if let Some(kept) = kept {
-                haru::release_haru(&kept, true).await?;
+                modes::release(&kept, true).await?;
             }
             return Ok(false);
         }
@@ -504,7 +504,7 @@ async fn put_one(
         }
         stop(reading.as_ref());
         phone.borrow_mut().early_held = false; // as with any request: from here on the answer decides when the conversation resumes
-        haru::hold_haru(&phone).await?;
+        modes::hold(&phone).await?;
         if settled(actions, &phone, &question, offer.as_ref(), reply).await? {
             break;
         }

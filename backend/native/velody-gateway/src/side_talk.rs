@@ -2,7 +2,7 @@
 //! `velody_logic::side_talk`, and `Phone::side` holds it. Here are the calls that stand around it: the question to the
 //! ear and to the judge of singing, the waits, and what the rules order to be done. A rule is called with the phone as it
 //! is now (`design.md` section 5) inside one borrow; its orders are performed when the borrow is over. The requests'
-//! course is `handover` (there already). Haru speaks never here until Haru: `haru_speaks` is false.
+//! course is `handover` (there already).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -17,7 +17,7 @@ use velody_serve::{Cancel, Stop, Task};
 use crate::gateway::Core;
 use crate::passed::Shows;
 use crate::phone::{Line, Mode, Phone, PhoneRef, Role};
-use crate::{handover, haru, spawn};
+use crate::{handover, modes, spawn};
 
 /// The Python's logger of this module.
 const LOG: &str = "velody.side_talk";
@@ -145,7 +145,7 @@ fn rule<T>(shared: &PhoneRef, lines: Lines, run: impl FnOnce(&mut SideTalk, &mut
     drop(borrowed);
     // the Python withholds before it invites anew, within one call
     for _ in seen.orders.iter().filter(|order| **order == Order::WithholdHaru) {
-        haru::withhold_haru(shared);
+        modes::withhold(shared);
     }
     if !seen.invited_at.is_nan() {
         shared.borrow_mut().invited_at = seen.invited_at;

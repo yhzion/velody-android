@@ -69,11 +69,7 @@ pub(crate) fn failure(error: &OutError) -> Failure {
         OutError::Incomplete(_) if error.body_cut() => other("IncompleteRead"),
         OutError::Incomplete(_) => other("ConnectionResetError"),
         OutError::CutShort(_) => other("CutShort"),
-        OutError::Refused(_)
-        | OutError::ModelRefused { .. }
-        | OutError::Declined(_)
-        | OutError::HaruError { .. }
-        | OutError::TooLarge(_) => other(error.kind()),
+        OutError::Refused(_) | OutError::ModelRefused { .. } | OutError::Declined(_) | OutError::TooLarge(_) => other(error.kind()),
     }
 }
 

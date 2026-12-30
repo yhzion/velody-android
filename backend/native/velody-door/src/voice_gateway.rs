@@ -2,9 +2,6 @@ use crate::args::{Answer, Args, Asked, NotAsked, base64, got};
 use crate::side_talk::{changed, float, number};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
-use std::collections::VecDeque;
-use velody_logic::voice_gateway::card::{self, Card};
-use velody_logic::voice_gateway::gate::{HearingGate, Passed};
 use velody_logic::voice_gateway::segments::VadSegmenter;
 use velody_logic::voice_gateway::sound::{self, SAMPLE_RATE, WavError};
 use velody_logic::voice_gateway::turns::{TAP_IDLE_SECONDS, TurnClock};
@@ -86,38 +83,6 @@ fn vad_fields(vad: &VadSegmenter<Frame>) -> Fields {
     fields
 }
 
-fn gate(given: &Fields) -> Result<HearingGate<Frame>, NotAsked> {
-    let count = |name: &str| part::<usize>(given, name);
-    let measure = |name: &str| number(given.get(name).ok_or_else(|| no(name))?);
-    let mut gate = HearingGate::new(measure("ratio")?, measure("absolute")?, measure("floor")?, [0.0; 4]);
-    gate.window = count("window")?;
-    gate.open_frames = count("open_frames")?;
-    gate.hang_frames = count("hang_frames")?;
-    gate.preroll = count("preroll")?;
-    let levels = given.get("_levels").and_then(Value::as_array).ok_or_else(|| no("_levels"))?;
-    gate.levels = levels.iter().map(number).collect::<Result<VecDeque<f64>, _>>()?;
-    gate.recent = frames(given, "_recent")?;
-    gate.voiced_run = count("_voiced_run")?;
-    gate.quiet_run = count("_quiet_run")?;
-    gate.is_open = part(given, "is_open")?;
-    if gate.preroll == 0 {
-        return Err(no("a pre-roll of no frames"));
-    }
-    Ok(gate)
-}
-
-fn gate_fields(gate: &HearingGate<Frame>) -> Fields {
-    let levels: Vec<Value> = gate.levels.iter().map(|level| float(*level)).collect();
-    let Value::Object(fields) = json!({
-        "ratio": float(gate.ratio), "absolute": float(gate.absolute), "floor": float(gate.floor), "window": gate.window,
-        "open_frames": gate.open_frames, "hang_frames": gate.hang_frames, "preroll": gate.preroll, "_levels": levels,
-        "_recent": shown(&gate.recent), "_voiced_run": gate.voiced_run, "_quiet_run": gate.quiet_run, "is_open": gate.is_open
-    }) else {
-        return Fields::new();
-    };
-    fields
-}
-
 /// What a method answered, and what is different in its object.
 fn after(answer: Value, before: &Fields, now: Fields) -> Answer {
     let new = changed(before, now);
@@ -160,33 +125,6 @@ fn segmenter(name: &str, args: &Args) -> Asked {
         _ => return Err(NotAsked(format!("VadSegmenter.{name} is not ported"))),
     };
     Ok(after(answer, &before, vad_fields(&vad)))
-}
-
-fn hearing(name: &str, args: &Args) -> Asked {
-    let mut gate = gate(object(args)?)?;
-    let before = gate_fields(&gate);
-    let answer = match name {
-        "noise_floor" => float(gate.noise_floor()),
-        "threshold" => float(gate.threshold()),
-        "set_floor" => {
-            gate.set_floor(argument(args, 1, "floor")?);
-            Value::Null
-        }
-        "feed" => {
-            // A list of the case grows where the deque of the product drops its oldest.
-            if gate.levels.len() >= gate.window {
-                return Err(no("more levels than the window has"));
-            }
-            let silence = |samples| json!([vec![0.0; samples]]);
-            match gate.feed(frame(argument(args, 1, "frame")?)?) {
-                Passed::Silence(samples) => silence(samples),
-                Passed::Preroll(frames) => shown(&frames),
-                Passed::Frame(frame) => json!([frame.as_given]),
-            }
-        }
-        _ => return Err(NotAsked(format!("HearingGate.{name} is not ported"))),
-    };
-    Ok(after(answer, &before, gate_fields(&gate)))
 }
 
 fn turn_clock(given: &Fields) -> Result<TurnClock, NotAsked> {
@@ -245,7 +183,6 @@ fn clock(name: &str, args: &Args) -> Asked {
 pub(crate) fn call(name: &str, args: &Args) -> Asked {
     match name.split_once('.') {
         Some(("VadSegmenter", name)) => return segmenter(name, args),
-        Some(("HearingGate", name)) => return hearing(name, args),
         Some(("TurnClock", name)) => return clock(name, args),
         _ => {}
     }
@@ -262,22 +199,6 @@ pub(crate) fn call(name: &str, args: &Args) -> Asked {
                 // Python fails in `struct` there; no case can hold so much sound.
                 Err(wrong @ WavError::TooLong) => Err(no(wrong.text())),
             }
-        }
-        "without_velody_words" => got(card::without_velody_words(&args.text(0, "transcript")?)),
-        "build_card" => {
-            let word = |name: &str| args.read::<String>(usize::MAX, name, Some(String::new()));
-            let is = |name: &str| args.flag(usize::MAX, name, false);
-            let report = args.read::<Option<String>>(usize::MAX, "report", Some(None))?;
-            got(card::build_card(&Card {
-                boss_context: &word("boss_context")?,
-                transcript: &word("transcript")?,
-                report: report.as_deref(),
-                situation_extra: &word("situation_extra")?,
-                greeting: is("greeting")?,
-                farewell: is("farewell")?,
-                past: is("past")?,
-                steering: &word("steering")?,
-            }))
         }
         _ => Err(NotAsked(format!("voice_gateway.{name} is not ported"))),
     }

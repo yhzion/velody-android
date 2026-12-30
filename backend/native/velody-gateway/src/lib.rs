@@ -27,8 +27,8 @@ pub mod acts;
 pub mod line;
 pub mod server;
 // G2, G3, G4, G5
-pub mod haru;
 pub mod hearing;
+pub mod modes;
 pub mod question;
 pub mod side_talk;
 pub mod speak;

@@ -27,7 +27,7 @@ phone returns `null` from `decodeServerEvent`
 and the gateway has no branch for it in `on_control`
 (`backend/voice_gateway.py:2101` (`on_control`)). An odd-byte binary frame
 ends the session from the phone side: `pcm16_to_f32` raises on the trailing
-byte and the exception leaves `run` (`backend/haru_realtime.py:58` (`pcm16_to_f32`)).
+byte and the exception leaves `run` (`backend/audio.py:11` (`pcm16_to_f32`)).
 From the gateway side the phone ignores the trailing byte
 (`app/src/main/java/io/github/yhzion/velody/voice/AudioMath.kt:81` (`bytesToShorts`)).
 One message may be at most 4 MiB (`backend/voice_gateway.py:2263` (`serve`)).
@@ -35,9 +35,9 @@ One message may be at most 4 MiB (`backend/voice_gateway.py:2263` (`serve`)).
 | Message | Direction | Sent by | Read by |
 |---|---|---|---|
 | `app_update` | gateway-to-phone | `backend/actions.py` (`update`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
-| `assistant_text` | gateway-to-phone | `backend/speech.py` (`_begin`), `backend/speech.py` (`_tell`), `backend/voice_gateway.py` (`_speak_locked`), `backend/voice_gateway.py` (`open_haru`), `backend/voice_gateway.py` (`play_haru`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
+| `assistant_text` | gateway-to-phone | `backend/speech.py` (`_tell`), `backend/voice_gateway.py` (`speak`), `backend/voice_gateway.py` (`_speak_locked`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
 | `connectors` | gateway-to-phone | `backend/actions.py` (`answer_connectors`), `backend/actions.py` (`switch`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
-| `error` | gateway-to-phone | `backend/voice_gateway.py` (`open_haru`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
+| `error` | gateway-to-phone | nobody in this tree | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
 | `mode` | gateway-to-phone | `backend/voice_gateway.py` (`goes_silent`), `backend/voice_gateway.py` (`mute`), `backend/voice_gateway.py` (`report`), `backend/voice_gateway.py` (`run`), `backend/voice_gateway.py` (`set_mode`), `backend/voice_gateway.py` (`unheard`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
 | `models` | gateway-to-phone | `backend/actions.py` (`answer_models`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
 | `music` | gateway-to-phone | `backend/actions.py` (`_radio`), `backend/actions.py` (`control`), `backend/actions.py` (`decline`), `backend/actions.py` (`enqueue`), `backend/actions.py` (`offer_for`), `backend/actions.py` (`start`), `backend/actions.py` (`stop_music`), `backend/speech.py` (`run`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |

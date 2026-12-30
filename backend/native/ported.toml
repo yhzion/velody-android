@@ -192,7 +192,7 @@ functions = ["_sounds", "sung", "Words.weak", "SideTalk.begins", "SideTalk.held"
 [voice_gateway]
 from = "b37d3f1"
 file = "backend/voice_gateway.py"
-functions = ["rms", "wav_bytes", "without_velody_words", "build_card", "VadSegmenter.__init__", "VadSegmenter.threshold", "VadSegmenter.quiet", "VadSegmenter.begins", "VadSegmenter.feed", "VadSegmenter.flush", "HearingGate.noise_floor", "HearingGate.threshold", "HearingGate.set_floor", "HearingGate.feed", "TurnClock.user_voice", "TurnClock.assistant_voice", "TurnClock.finished"]
+functions = ["rms", "wav_bytes", "VadSegmenter.__init__", "VadSegmenter.threshold", "VadSegmenter.quiet", "VadSegmenter.begins", "VadSegmenter.feed", "VadSegmenter.flush", "TurnClock.user_voice", "TurnClock.assistant_voice", "TurnClock.finished"]
 outside = ["overhear", "stt_transcribe", "tts_synthesize"]
 
 [answer]
@@ -394,10 +394,10 @@ file = "backend/podcast_media.py"
 functions = ["_sign", "episode_file", "authorized_file"]
 outside = ["signing_key", "playback_url"]
 
-[haru_realtime]
-from = "6f30b2c"
-file = "backend/haru_realtime.py"
-functions = ["render_card", "f32_to_pcm16", "wav_data_uri", "_error_message", "_error_code"]
+[audio]
+from = "dd4642f6"
+file = "backend/audio.py"
+functions = ["f32_to_pcm16"]
 
 [growth]
 from = "6f30b2c"

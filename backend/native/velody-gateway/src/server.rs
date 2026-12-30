@@ -49,7 +49,7 @@ const LIMITS: Limits = Limits { max_message: 1 << 22, ping_every: 20.0, ping_tim
 type Answered = io::Result<Response<Full<Bytes>>>;
 
 /// `make_deps`: her memory, her ears, her voice and the quick looks at whom words are for. What the actions do is
-/// added by `actions::phones::install`. Haru's two come with Haru.
+/// added by `actions::phones::install`.
 #[must_use]
 pub fn make_deps(config: &Config) -> Deps {
     let memory = log::spared("her whole memory", false, Memory::new(&config.memory_db)).map(Arc::new);

@@ -1,6 +1,5 @@
 //! `voice_gateway.py` `PhoneSession`: one connection of a phone. Here is what more than one slice reads or writes; what
-//! one slice alone uses is in its file and held here as a whole (`line`, `modes`, `speaking`, `hearing`). Haru's fields
-//! come with Haru.
+//! one slice alone uses is in its file and held here as a whole (`line`, `modes`, `speaking`, `hearing`).
 //!
 //! A `Phone` is borrowed for one stretch without an await, never across one.
 
@@ -22,7 +21,7 @@ use crate::gateway::Core;
 use crate::handover::{Frame, Handed, SaidRef, SentenceRef};
 use crate::promise::Promise;
 use crate::spawn::Tasks;
-use crate::{haru, hearing, line, side_talk, speak, speech, support};
+use crate::{hearing, line, modes, side_talk, speak, speech, support};
 
 /// What ``self.on_clip`` is told: a piece of what she says, its sound, and in how many seconds it begins to sound.
 pub type OnClip = Rc<dyn Fn(&str, &[f32], f64)>;
@@ -217,7 +216,7 @@ pub struct Phone {
     pub vad: VadSegmenter<Frame>,
     pub turn: TurnClock,
     pub last_uplink: f64,
-    /// What Haru is saying. Nothing writes it here (there is no Haru session); the side-talk rules read it.
+    /// Words of hers that are not in the transcript yet. Nothing writes it here; the side-talk rules read it.
     pub assistant_text: String,
     pub assistant_last_voice: f64,
     pub transcript: Vec<Rc<Line>>,
@@ -255,8 +254,8 @@ pub struct Phone {
     pub called_at: f64,
     /// A question with buttons that waits for him.
     pub question: Option<Rc<Question>>,
-    /// The one watcher that mutes again after Haru's own report.
-    pub remute_task: Option<Task>,
+    /// The one watcher over the words that were shown last because they could not be spoken.
+    pub shown_task: Option<Task>,
     voice_marks: VecDeque<f64>,
     /// When he started to say the utterance that is open.
     pub voiced_since: f64,
@@ -267,14 +266,14 @@ pub struct Phone {
     /// ... and she comes out of a car's loudspeakers, of which its microphone hears something all the same.
     pub in_car: bool,
     pub side: SideTalk,
-    /// What Haru is saying answers side talk.
+    /// What she is saying answers side talk.
     pub said_aside: bool,
     /// She speaks to people who are there: what is heard meanwhile is the room.
     pub speech: Option<Rc<speech::Speech>>,
     /// Made when the phone has said who it is.
     pub support: Option<Rc<support::Support>>,
     pub line: line::State,
-    pub modes: haru::State,
+    pub modes: modes::State,
     pub speaking: speak::State,
     pub hearing: hearing::State,
     pub asides: side_talk::State,
@@ -324,7 +323,7 @@ impl Phone {
             words_at: f64::NEG_INFINITY,
             called_at: f64::NEG_INFINITY,
             question: None,
-            remute_task: None,
+            shown_task: None,
             voice_marks: VecDeque::new(),
             voiced_since: 0.0,
             voiced_at: 0.0,
@@ -335,7 +334,7 @@ impl Phone {
             speech: None,
             support: None,
             line,
-            modes: haru::State::default(),
+            modes: modes::State::default(),
             speaking: speak::State::default(),
             hearing: hearing::State::default(),
             asides: side_talk::State::default(),

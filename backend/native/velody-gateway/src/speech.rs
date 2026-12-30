@@ -5,9 +5,6 @@
 //!
 //! Other people hear this. So nothing goes into any prompt here but his own words of this moment and what strangers have
 //! published: no memory, no mail, no calendar, no tabs, no place, no earlier talk ([`Audience::of`]).
-//!
-//! Haru is not ported: what the Python does with it (`Monologue`, `_begin`, the card, and the levelling of her voice to
-//! Haru's loudness) comes with it. Until then the speech is the Python's without a `haru_factory`.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -54,7 +51,7 @@ const STALLS_S: f64 = 3.0;
 /// The silence between two pieces of a sentence and between two sentences, 0.12 s and 0.38 s at 24 kHz.
 const BREATH_SAMPLES: usize = 2880;
 const STOP_SAMPLES: usize = 9120;
-/// A frame of her voice (`haru_realtime.FRAME_SAMPLES`).
+/// A frame of her voice (`audio.FRAME_SAMPLES`).
 const FRAME_SAMPLES: usize = 3200;
 const VOICED: f32 = 0.012;
 /// Kept of her voice before its first sound and after its last.
@@ -258,8 +255,7 @@ pub struct Context {
     pub jokes: Vec<String>,
 }
 
-/// Has her first words to people asked of the voice before they are needed (`speech.voice`). The sound is also what
-/// Haru takes her voice from; it is kept here once Haru is ported.
+/// Has her first words to people asked of the voice before they are needed (`speech.voice`).
 ///
 /// # Errors
 /// When the voice does not answer.
@@ -483,8 +479,8 @@ impl Speech {
         }
     }
 
-    /// Has her first words ready. Nothing of it can be seen or heard. Without Haru they are said in her other voice,
-    /// and asked of it here so that it has them.
+    /// Has her first words ready. Nothing of it can be seen or heard: they are asked of the voice here so that it has
+    /// them.
     async fn open(&self) -> Result<(), Stop> {
         let core = self.around.core();
         let greeting = {
@@ -530,7 +526,7 @@ impl Speech {
             let mut phone = phone.borrow_mut();
             phone.busy_actions = phone.busy_actions.saturating_sub(1);
         }
-        let released = self.around.release_haru(&phone).await;
+        let released = self.around.release(&phone).await;
         spoken?;
         released
     }
@@ -890,7 +886,7 @@ impl Speech {
     async fn go_on(&self, phone: &PhoneRef) -> Result<(), Stop> {
         let core = self.around.core();
         let lines = Rc::clone(&self.course.borrow().lines);
-        // Haru has broken off, or was never there: nobody waits in silence
+        // what was ready has been said, or there was nothing: nobody waits in silence
         let rest: Vec<&str> = if self.ready_to_go_on() {
             Vec::new()
         } else {

@@ -29,7 +29,7 @@ pub struct State {
     pub holding: bool,
     /// Whether the conversation was open when she fell silent for conversation support.
     pub open_before: bool,
-    /// `haru_lock`: whoever opens the conversation holds it while the phone is told, and whoever closes it waits.
+    /// Whoever opens the conversation holds it while the phone is told, and whoever ends it waits.
     pub lock: Turnstile,
 }
 
@@ -53,7 +53,7 @@ pub async fn goes_silent(phone: &PhoneRef) -> Result<(), Stop> {
         phone.vad = Default::default();
     }
     question::end_question(phone, None, None).await?;
-    close_haru(phone).await?;
+    await_opening(phone).await?;
     {
         let mut phone = phone.borrow_mut();
         phone.mode = Mode::Continuous;
@@ -76,8 +76,8 @@ pub async fn may_speak(phone: &PhoneRef) -> Result<(), Stop> {
     };
     match mode {
         Mode::Idle => Ok(()),
-        _ if open_before => open_haru(phone, Opening::default()).await,
-        Mode::Tap | Mode::Continuous => set_mode(phone, Mode::Idle, "support", None).await,
+        _ if open_before => open(phone, Opening::default()).await,
+        Mode::Tap | Mode::Continuous => set_mode(phone, Mode::Idle, "support").await,
     }
 }
 
@@ -129,11 +129,9 @@ fn restart_turn(phone: &mut Phone, held: Option<bool>) {
     phone.turn = turn;
 }
 
-/// `report`: what Haru is to say first.
-///
 /// # Errors
 /// What changing the mode raises.
-pub async fn set_mode(phone: &PhoneRef, mode: Mode, reason: &str, report: Option<String>) -> Result<(), Stop> {
+pub async fn set_mode(phone: &PhoneRef, mode: Mode, reason: &str) -> Result<(), Stop> {
     let silent = phone.borrow().silent();
     if reason == "mute" && !silent {
         mute(phone).await?;
@@ -169,7 +167,7 @@ pub async fn set_mode(phone: &PhoneRef, mode: Mode, reason: &str, report: Option
         phone.borrow_mut().vad = Default::default();
         hearing::sentence_ends(phone, false).await?;
         question::end_question(phone, None, None).await?;
-        close_haru(phone).await?;
+        await_opening(phone).await?;
         set_state(phone, PhoneState::Idle).await?;
     } else if previous == Mode::Idle || {
         let phone = phone.borrow();
@@ -182,9 +180,9 @@ pub async fn set_mode(phone: &PhoneRef, mode: Mode, reason: &str, report: Option
             phone.busy_actions > 0
         };
         if busy {
-            hold_haru(phone).await?; // an answer is on its way; the conversation opens after it
+            hold(phone).await?; // an answer is on its way; the conversation opens after it
         } else {
-            open_haru(phone, Opening { report, greeting: reason == "wake", farewell: false }).await?;
+            open(phone, Opening { greeting: reason == "wake", ..Opening::default() }).await?;
         }
     }
     if mode == Mode::Tap && previous != Mode::Tap && !(muted && previous == Mode::Continuous) {
@@ -224,20 +222,19 @@ async fn mute(phone: &PhoneRef) -> Result<(), Stop> {
     Ok(())
 }
 
-/// She stops at once: while she sounds, a phone without the playback reference sends nothing of him. What waits of
-/// Haru's voice is a session's and there is none.
+/// She stops at once: while she sounds, a phone without the playback reference sends nothing of him.
 pub fn fall_silent(phone: &PhoneRef) {
     let mut phone = phone.borrow_mut();
     phone.stop_clip();
     phone.invited_at = f64::NEG_INFINITY;
 }
 
-/// The conversation opens for what `opening` asks. Without Haru that is: she listens, what she must report is shown,
-/// a goodbye ends the exchange and a greeting is spoken.
+/// The conversation opens for what `opening` asks: she listens, what she must report is shown, a goodbye ends the
+/// exchange and a greeting is spoken.
 ///
 /// # Errors
 /// What opening the conversation raises.
-pub async fn open_haru(phone: &PhoneRef, opening: Opening) -> Result<(), Stop> {
+pub async fn open(phone: &PhoneRef, opening: Opening) -> Result<(), Stop> {
     let report = opening.report.filter(|report| !report.is_empty());
     // what she must say is heard whatever an action or a question asked for
     let answers = report.is_some() || opening.farewell;
@@ -277,7 +274,7 @@ pub async fn open_haru(phone: &PhoneRef, opening: Opening) -> Result<(), Stop> {
     };
     if ends {
         let phone = Rc::clone(phone);
-        tasks.spawn("set mode", |_| async move { set_mode(&phone, Mode::Idle, "stop_phrase", None).await });
+        tasks.spawn("set mode", |_| async move { set_mode(&phone, Mode::Idle, "stop_phrase").await });
     } else if let Some(greeting) = greeting {
         let phone = Rc::clone(phone);
         tasks.spawn("greeting", move |_| async move { speak::speak(&phone, greeting, false, true).await.map(drop) });
@@ -285,11 +282,12 @@ pub async fn open_haru(phone: &PhoneRef, opening: Opening) -> Result<(), Stop> {
     set_state(phone, PhoneState::Listening).await
 }
 
-/// Without a session there is nothing to close: whoever opens one is waited for.
+/// Waits until whoever is opening the conversation has told the phone, so that its "listening" does not come after what
+/// ends the conversation.
 ///
 /// # Errors
 /// When the wait cannot go on.
-pub async fn close_haru(phone: &PhoneRef) -> Result<(), Stop> {
+pub async fn await_opening(phone: &PhoneRef) -> Result<(), Stop> {
     let lock = phone.borrow().modes.lock.clone();
     let _lock = spawn::wait(lock.enter()).await?;
     Ok(())
@@ -299,7 +297,7 @@ pub async fn close_haru(phone: &PhoneRef) -> Result<(), Stop> {
 ///
 /// # Errors
 /// What muting raises.
-pub async fn hold_haru(phone: &PhoneRef) -> Result<(), Stop> {
+pub async fn hold(phone: &PhoneRef) -> Result<(), Stop> {
     {
         let mut phone = phone.borrow_mut();
         phone.held = true;
@@ -308,7 +306,7 @@ pub async fn hold_haru(phone: &PhoneRef) -> Result<(), Stop> {
     rest(phone).await
 }
 
-/// What she is doing while neither she nor Haru speaks.
+/// What she is doing while she does not speak.
 ///
 /// # Errors
 /// What telling the phone raises.
@@ -324,12 +322,12 @@ pub async fn rest(phone: &PhoneRef) -> Result<(), Stop> {
 }
 
 /// The conversation goes on once nothing is being worked on any more. While she speaks, whoever lets her speak does
-/// this afterwards, or Haru would talk into her words. `action_done`: false after a word of acknowledgement, while the
-/// action that asked for the hold may still be registered.
+/// this afterwards. `action_done`: false after a word of acknowledgement, while the action that asked for the hold may
+/// still be registered.
 ///
 /// # Errors
 /// What opening it raises.
-pub async fn release_haru(phone: &PhoneRef, action_done: bool) -> Result<(), Stop> {
+pub async fn release(phone: &PhoneRef, action_done: bool) -> Result<(), Stop> {
     let waits = {
         let mut phone = phone.borrow_mut();
         if !action_done && !phone.context.borrow().working.is_empty() || phone.busy_actions > 0 {
@@ -344,7 +342,7 @@ pub async fn release_haru(phone: &PhoneRef, action_done: bool) -> Result<(), Sto
     if waits {
         rest(phone).await // the phone must not stay on "thinking" while the question waits for his answer
     } else {
-        open_haru(phone, Opening::default()).await
+        open(phone, Opening::default()).await
     }
 }
 
@@ -406,8 +404,7 @@ pub async fn distill(phone: &PhoneRef) -> Result<(), Stop> {
     Ok(())
 }
 
-/// What she is saying may be no answer to him after all: she is not invited to speak by what he said before. What
-/// waits of Haru's voice is a session's and there is none.
-pub fn withhold_haru(phone: &PhoneRef) {
+/// What she is saying may be no answer to him after all: she is not invited to speak by what he said before.
+pub fn withhold(phone: &PhoneRef) {
     phone.borrow_mut().invited_at = f64::NEG_INFINITY;
 }

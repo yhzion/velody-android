@@ -117,7 +117,7 @@ class Server:
                     s.bind(("127.0.0.1", 0))
                     away = f"http://127.0.0.1:{s.getsockname()[1]}"
                 env.update(PATH=f"{self.home}/bin:/usr/bin:/bin", VELODY_LLM_HEALTH=f"{away}/healthz", VELODY_VOICE_HEALTH=f"{away}/health", VELODY_TTS_URL=away,
-                           VELODY_HARU_HEALTH=f"{away}/health", VELODY_GATEWAY_HEALTH=f"{away}/health")
+                           VELODY_GATEWAY_HEALTH=f"{away}/health")
             with open(self.home / "server.log", "wb") as log:
                 self.process = subprocess.Popen(command, cwd=BACKEND, env=env, stdin=subprocess.PIPE, stdout=log, stderr=log)
             deadline = time.monotonic() + 60

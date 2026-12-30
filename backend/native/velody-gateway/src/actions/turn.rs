@@ -31,7 +31,7 @@ use crate::phone::PhoneRef;
 use crate::shared::{BUSY, LASTS, NO_MODEL, PRIVATE_S, SHOWN_LESSONS};
 use crate::spawn;
 use crate::speech::{Audience, Speech};
-use crate::{agent_jobs, haru, log, navigation, question, side_talk};
+use crate::{agent_jobs, log, modes, navigation, question, side_talk};
 
 const LOG: &str = "velody.actions";
 /// Said while music plays, and nothing else: it stops.
@@ -290,7 +290,7 @@ async fn handle(
     if speaks_to_people {
         let speech = Speech::new(actions, phone, &words);
         turn.borrow_mut().talk = Some(speech);
-        haru::hold_haru(phone).await?; // she would begin to answer him
+        modes::hold(phone).await?; // it is they who are to hear her first word
     }
     let started = core.clock.mono();
     let answer = Answer::new(actions, phone, Rc::clone(&turn));
@@ -576,7 +576,7 @@ pub async fn begin(actions: &ActionsRef, phone: &PhoneRef, turn: &TurnRef) -> Re
             return Ok((false, format!("보스가 \"{heard}\" 버튼을 눌러 대답했는데 답하지 않았다. 그 대답에 답한다")));
         }
         // Words the mind took for somebody else's that are a request to Velody all the same.
-        let (addressed, music) = (haru::addressed(phone), phone.borrow().music_playing());
+        let (addressed, music) = (modes::addressed(phone), phone.borrow().music_playing());
         if turns::asks_her(patterns, false, &turn.borrow().rule, addressed, music).map_err(wrong)? {
             return Ok((false, format!("보스가 \"{heard}\"라고 부탁했는데 대답하지 않았다. 무엇을 하면 되는지 한 문장으로 묻는다")));
         }
@@ -584,7 +584,7 @@ pub async fn begin(actions: &ActionsRef, phone: &PhoneRef, turn: &TurnRef) -> Re
     }
     // Lyrics do not switch the music off: words with such an order in them are his.
     let sounded = turn.borrow().rule.sounded;
-    let overheard = sounded && !haru::addressed(phone) && !patterns.switches_off(&turn.borrow().rule.heard)?;
+    let overheard = sounded && !modes::addressed(phone) && !patterns.switches_off(&turn.borrow().rule.heard)?;
     turn.borrow_mut().rule.overheard = overheard;
     if overheard && matches!(template, "chat" | "recall" | "memory") {
         return aside(phone, turn).await; // the microphone hears lyrics too
@@ -660,7 +660,7 @@ pub async fn begin(actions: &ActionsRef, phone: &PhoneRef, turn: &TurnRef) -> Re
         return ends("화면의 버튼만으로는 할 수 없는 일이다. 보스가 직접 말해야 한다.");
     }
     if template == "speech" {
-        haru::hold_haru(phone).await?; // she would answer him, and it is they who are to hear her
+        modes::hold(phone).await?; // it is they who are to hear her, and not he
         let talk = turn.borrow().talk.clone();
         let talk = talk.unwrap_or_else(|| {
             let turn = turn.borrow();
@@ -668,20 +668,20 @@ pub async fn begin(actions: &ActionsRef, phone: &PhoneRef, turn: &TurnRef) -> Re
             Speech::new(actions, phone, words)
         });
         turn.borrow_mut().talk = Some(talk);
-        haru::close_haru(phone).await?; // she serves two talks at a time
+        modes::await_opening(phone).await?;
         let talk = turn.borrow().talk.clone();
         if let Some(talk) = talk {
             phones::spawn(actions, "speaking to people", move |_| speaks(talk));
         }
     } else if template != "chat" || core.phrases.needs_checking(&turn.borrow().rule.heard) {
-        haru::hold_haru(phone).await?;
+        modes::hold(phone).await?;
     }
     if template != "chat" {
         return Ok((false, String::new()));
     }
     let unheard = turn.borrow().unheard;
     if !phone.borrow().held && !unheard {
-        haru::hold_haru(phone).await?; // the mind answers the chat turn
+        modes::hold(phone).await?; // the mind answers the chat turn
     }
     Ok((false, String::new()))
 }
