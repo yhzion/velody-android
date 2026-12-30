@@ -50,7 +50,11 @@ const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true,
 renderer.toneMapping = THREE.NeutralToneMapping; // keeps hues; only the brightest highlights are rolled off
 renderer.autoClear = false;
 renderer.debug.checkShaderErrors = false; // waiting for a link report stalls a frame; compileAsync waits better
-const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+const local = new THREE.LoadingManager().setURLModifier((url) => {
+  if (!url.startsWith('data:') && new URL(url, location.href).origin !== location.origin) throw new Error('Non-local solid resource');
+  return url;
+});
+const loader = new GLTFLoader(local).setMeshoptDecoder(MeshoptDecoder);
 const camera = new THREE.PerspectiveCamera(FOV, 1, FAR - 1.8, FAR + 1.8);
 camera.position.z = FAR;
 const solids = new Map();
@@ -243,6 +247,7 @@ function survey(model, mixer, length) {
       sum.push(total);
     }
   }
+  if (!Number.isFinite(total) || total <= 0) throw new Error('No drawable surface');
   const N = 7000;
   const points = new Float64Array(N * 3); // a small thing far from its origin would crumble in 32 bits
   const normals = new Float32Array(N * 3);
@@ -389,6 +394,26 @@ function footprint(body) {
 const matrix = new THREE.Matrix4();
 const euler = new THREE.Euler();
 
+/** GLTFLoader owns its decoded bitmaps, not just the GPU copies that Three releases. */
+function releaseMeshes(root) {
+  const textures = new Set();
+  root.traverse((o) => {
+    o.geometry?.dispose();
+    o.skeleton?.dispose();
+    if (o.isInstancedMesh) o.dispose();
+    if (!o.material) return;
+    for (const m of [o.material].flat()) {
+      for (const t of Object.values(m)) if (t?.isTexture) textures.add(t);
+      for (const u of Object.values(m.uniforms ?? {})) if (u.value?.isTexture) textures.add(u.value);
+      m.dispose();
+    }
+  });
+  for (const t of textures) {
+    t.dispose();
+    t.image?.close?.();
+  }
+}
+
 class Solid {
   constructor(id) {
     this.id = id;
@@ -417,16 +442,25 @@ class Solid {
     this.rest.renderOrder = -1;
     this.rest.frustumCulled = this.rest.visible = false;
     this.scene.add(this.key, this.turn, this.rest);
-    loader.loadAsync(`media/materials/${id}`).then((g) => this.take(g)).catch((e) => {
-      this.failed = true;
-      console.warn(`solid ${id}: ${e.message}`);
-    });
+    loader.loadAsync(`media/materials/${id}`).then((g) => this.take(g)).catch((e) => this.fail(e));
+  }
+
+  fail(error) {
+    if (this.dead) return;
+    this.failed = true;
+    this.ready = false;
+    this.dispose();
+    this.turn.clear();
+    this.body = this.mixer = null;
+    console.warn(`solid ${this.id}: ${error?.message ?? 'unavailable'}`);
   }
 
   async take(gltf) {
+    const model = gltf.scene;
+    if (this.dead) return releaseMeshes(model);
+    this.turn.add(model); // own the resources before the first yield, including on a failed survey
     const pose = gltf.asset.extras?.pose; // a thing made from a photograph knows from where that was taken
     if (pose) [this.front.yaw, this.front.pitch] = pose;
-    const model = gltf.scene;
     model.traverse((o) => {
       o.frustumCulled = false; // it is always looked at
       if (!o.isMesh) return;
@@ -440,6 +474,7 @@ class Solid {
     }
     const body = survey(model, this.mixer, clip?.duration);
     await breath();
+    if (this.dead) return;
     const unit = new THREE.Group();
     unit.scale.setScalar(1 / body.r);
     unit.add(model);
@@ -455,9 +490,10 @@ class Solid {
     for (const t of textures) { // one upload per frame, so that nothing on the screen stutters
       renderer.initTexture(t);
       await new Promise(requestAnimationFrame);
+      if (this.dead) return;
     }
     await renderer.compileAsync(this.scene, camera);
-    this.body = body;
+    if (!this.dead) this.body = body;
   }
 
   /** The solid is ready and its flat picture stands still: everything needed to begin exactly as that picture. */
@@ -475,8 +511,8 @@ class Solid {
       const map = new THREE.Texture(pic.img);
       map.generateMipmaps = true;
       map.needsUpdate = true;
-      renderer.initTexture(map);
       this.uniforms.uPic.value = map;
+      renderer.initTexture(map);
       this.uniforms.uAlike.value = this.fit > FITS ? 1 : 0;
       this.uniforms.uPicAt.value.set(pic.cx / pic.w, 1 - pic.cy / pic.h, 1 / (pic.w * per), 1 / (pic.h * per));
       this.rest.scale.set(pic.w * per, pic.h * per, 1);
@@ -498,6 +534,7 @@ class Solid {
     if (figure === this.figure) return;
     const before = this.tags;
     this.figure = figure;
+    drawn = null;
     this.tags = [...figure.querySelectorAll('[data-at]')].map((el) => new Tag(el, this, before));
     leaving.push(...before.filter((t) => !t.heir));
   }
@@ -682,15 +719,11 @@ class Solid {
   }
 
   dispose() {
+    if (this.dead) return;
     this.dead = true;
-    this.scene.traverse((o) => {
-      if (!o.isMesh) return;
-      o.geometry.dispose();
-      for (const m of [o.material].flat()) {
-        for (const t of [...Object.values(m), ...Object.values(m.uniforms ?? {}).map((u) => u.value)]) if (t?.isTexture) t.dispose();
-        m.dispose();
-      }
-    });
+    releaseMeshes(this.scene);
+    for (const [pointer, t] of touches) if (t.s === this) touches.delete(pointer);
+    if (tapped?.s === this) tapped = null;
     this.figure?.classList.remove('solid');
   }
 }
@@ -920,7 +953,10 @@ export function sync(dt, spots, glow, beat) {
   if (!solids.size && !spots.size) return;
   const W = innerWidth;
   const H = innerHeight;
-  for (const id of spots.keys()) if (!solids.has(id)) solids.set(id, new Solid(id));
+  for (const [id, f] of spots) {
+    const old = solids.get(id);
+    if (!old || (old.failed && old.figure !== f)) solids.set(id, new Solid(id));
+  }
   if (!lost) air.step(dt);
   let top = null; // it stands in front of the layer that holds it, and behind the words of the layers above
   const show = [];
@@ -949,13 +985,14 @@ export function sync(dt, spots, glow, beat) {
       solids.delete(id);
       continue;
     }
-    if (f && !s.begun) {
+    if (f && !s.begun && !lost) {
       const calm = settled(s, f);
-      if (s.body && (calm || (s.waited += dt) > 2)) s.begin();
+      if (!s.failed && s.body && (calm || (s.waited += dt) > 2)) {
+        try { s.begin(); } catch (e) { s.fail(e); }
+      }
     }
     if (!s.ready || lost) continue;
     s.step(dt, W, H, beat);
-    s.figure.classList.add('solid'); // its flat picture gives way to the same picture in space
     show.push(s);
   }
   if (top && top.nextElementSibling !== canvas) {
@@ -971,12 +1008,20 @@ export function sync(dt, spots, glow, beat) {
     renderer.clear();
     show.forEach((s, i) => {
       if (i) renderer.clearDepth();
-      s.draw(W, H);
+      try {
+        s.draw(W, H);
+        if (!s.figure.classList.contains('solid')) { // only a drawn object takes the place of its poster
+          s.figure.classList.add('solid');
+          s.figure.dispatchEvent(new Event('solid'));
+        }
+      } catch (e) {
+        s.fail(e);
+      }
     });
     drawn = now;
     draws++;
   }
-  canvas.style.visibility = show.length ? 'visible' : 'hidden';
+  canvas.style.visibility = show.some((s) => s.ready) ? 'visible' : 'hidden';
   placeTags(dt, W, H);
 }
 
@@ -986,7 +1031,7 @@ const touches = new Map();
 let tapped = null;
 const wrap = { passive: false, capture: true };
 addEventListener('pointerdown', (e) => {
-  if (e.target.closest?.('[data-say]')) return;
+  if (e.target.closest?.('[data-say], #solid-credits')) return;
   const id = e.target.closest?.('[data-material$=".glb"]')?.dataset.material;
   const s = solids.get(id) ?? [...solids.values()].reverse().find((o) => o.zoom > 1.1 && Math.hypot(e.clientX - o.x, e.clientY - o.y) < o.s * 0.9);
   if (!s?.ready || lost) return;

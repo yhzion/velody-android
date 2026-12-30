@@ -87,7 +87,7 @@ impl Others for Neighbours {
 
     fn solid(&self, en: String, ko: String) -> Later<Result<Option<Object>, Fail>> {
         let stage = self.stage();
-        Box::pin(async move { finder::solid::solid(&stage?, en, ko, &Cancel::new()).await.map_err(stopped) })
+        Box::pin(async move { finder::solid::solid(&stage?, crate::simready::catalog(), en, ko, &Cancel::new()).await.map_err(stopped) })
     }
 
     fn order(&self, source: String) -> Later<Result<Option<String>, Fail>> {

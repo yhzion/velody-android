@@ -386,10 +386,23 @@ fn kept(kit: &Kit, note: &Path) -> Result<Option<Option<Object>>, Wrong> {
 /// Nobody waits longer than `PATIENCE`: a slower search goes on by itself, and its find is there the next time.
 pub(crate) async fn solid(
     stage: &Rc<RefCell<impl Staged>>,
+    catalog: Option<&crate::simready::Catalog>,
     name_en: String,
     name_ko: String,
     cancel: &Cancel,
 ) -> Result<Option<Object>, Stop> {
+    if let Some(model) = catalog.and_then(|catalog| catalog.named(&name_en, &name_ko)) {
+        // Do not even consult `known`: the library can now answer yesterday's negative, without a search or a local copy.
+        let name = if name_ko.trim().is_empty() { name_en } else { name_ko };
+        return Ok(Some(Object::from_iter([
+            ("key".to_owned(), Value::from(format!("{}.glb", model.stem()))),
+            ("of".to_owned(), Value::from(name)),
+            ("by".to_owned(), Value::from("NVIDIA Corporation")),
+            ("license".to_owned(), Value::from("CC-BY-4.0")),
+            ("source".to_owned(), Value::from("SimReady Assets")),
+            ("page".to_owned(), Value::from(model.page())),
+        ])));
+    }
     let kit = Staged::kit(stage);
     let note = known(&kit, &name_en, &name_ko);
     if let Some(thing) = kept(&kit, &note)? {

@@ -211,7 +211,8 @@ fn open(path: &Path, episode: bool) -> io::Result<Option<Source>> {
         Err(error) => return Err(error.into()),
     };
     let stat = file.metadata()?;
-    if !stat.is_file() {
+    // Canonicalizing a path cannot distinguish a hard link to a private index or credential.
+    if !stat.is_file() || (!episode && stat.nlink() > 1) {
         return Ok(None);
     }
     let body = Payload::Disk(file, stat.len());

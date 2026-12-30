@@ -33,6 +33,7 @@ mod paper;
 mod performance;
 mod serve;
 mod signed;
+mod simready;
 mod solids;
 mod songs;
 mod state;
@@ -86,6 +87,7 @@ fn files_runtime() -> io::Result<Runtime> {
 fn run() -> io::Result<()> {
     velody_serve::journal::init(false).map_err(io::Error::other)?;
     let config = Arc::new(Config::load()?);
+    simready::start(&config);
     let runtime = files_runtime()?;
     let mut stage = Loop::start(Arc::clone(&config))?;
     let result = runtime.block_on(async {

@@ -4,6 +4,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.64] - 2026-12-30
+
+### Added
+
+- When the server has the NVIDIA SimReady library enabled, Velody can search its 2,428 3D models by name. Tap Credits on a SimReady model to see its creator, source and license.
+
 ## [1.2.63] - 2026-12-30
 
 ### Fixed
