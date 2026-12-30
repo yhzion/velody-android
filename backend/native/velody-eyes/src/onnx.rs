@@ -120,6 +120,11 @@ impl Net {
         Ok(Self { session, input, outputs })
     }
 
+    /// The place of the output of that name.
+    pub(crate) fn named(&self, name: &str) -> Option<usize> {
+        self.outputs.iter().position(|output| output == name)
+    }
+
     /// The lines and columns of the pictures it takes.
     pub(crate) fn picture(&self) -> Option<(usize, usize)> {
         let sides = self.session.inputs().first()?.dtype().tensor_shape()?;

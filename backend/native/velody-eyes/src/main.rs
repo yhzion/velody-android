@@ -5,8 +5,10 @@
 mod asked;
 mod depth;
 mod ffmpeg;
+mod local;
 mod onnx;
 mod palate;
+mod road;
 mod senses;
 mod watch;
 
@@ -21,11 +23,12 @@ fn main() -> ExitCode {
     let done = match (known(&word).as_deref(), known(&more).as_deref()) {
         (Some("palate"), None) => palate::serve(),
         (Some("depth"), None) => depth::serve(),
+        (Some("road"), None) => road::serve(),
         (Some("senses"), None) => senses::serve(),
         (Some("watch"), None) => watch::serve(),
         (Some("watch"), Some("--install")) => watch::install(),
         _ => {
-            sys::report(format_args!("usage: velody-eyes palate|depth|senses|watch"));
+            sys::report(format_args!("usage: velody-eyes palate|depth|road|senses|watch"));
             return ExitCode::from(2);
         }
     };

@@ -1,14 +1,22 @@
 //! Real HTTP/1 exchanges through Hyper and the serial worker, on in-memory streams only.
 
 use super::*;
+use crate::local::{self, Job, WAITING, serve};
+use http_body_util::Full;
+use hyper::Request;
+use hyper::header::CONTENT_LENGTH;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot};
+use velody_logic::sys;
 
 fn run(test: impl Future<Output = ()>) {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     runtime.block_on(async { tokio::time::timeout(Duration::from_secs(10), test).await.unwrap() });
 }
 
-async fn exchange(jobs: &mpsc::Sender<Job>, target: &str, headers: &str, body: &[u8]) -> (u16, Value) {
+async fn exchange(jobs: &mpsc::Sender<Job<Task>>, target: &str, headers: &str, body: &[u8]) -> (u16, Value) {
     let (mut client, socket) = tokio::io::duplex(4096);
     let caller = async {
         let head = format!("{target} HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n");
@@ -18,7 +26,7 @@ async fn exchange(jobs: &mpsc::Sender<Job>, target: &str, headers: &str, body: &
         client.read_to_string(&mut response).await.unwrap();
         response
     };
-    let (raw, ()) = tokio::join!(caller, connection(socket, jobs.clone()));
+    let (raw, ()) = tokio::join!(caller, local::connection::<Both<Synthetic>>(socket, jobs.clone()));
     let (head, data) = raw.split_once("\r\n\r\n").unwrap();
     let head = head.to_ascii_lowercase();
     let length = format!("content-length: {}", data.len());
@@ -29,7 +37,7 @@ async fn exchange(jobs: &mpsc::Sender<Job>, target: &str, headers: &str, body: &
     (status, serde_json::from_str(data).unwrap())
 }
 
-async fn post(jobs: &mpsc::Sender<Job>, target: &str, body: &[u8]) -> (u16, Value) {
+async fn post(jobs: &mpsc::Sender<Job<Task>>, target: &str, body: &[u8]) -> (u16, Value) {
     exchange(jobs, target, &format!("Content-Length: {}\r\n", body.len()), body).await
 }
 
@@ -74,7 +82,7 @@ impl Models for Synthetic {
 fn health_pcm_and_little_endian_rows() {
     run(async {
         let (jobs, queued) = mpsc::channel(WAITING);
-        let worker = sys::blocking(move || work(Synthetic, queued));
+        let worker = sys::blocking(move || local::work(Both(Synthetic), queued));
         let sounds = ["speech", "singing", "music", "hymn", "sermon", "meeting", "chat", "crowd", "car"];
         assert_eq!(exchange(&jobs, "GET /health", "", b"").await, (200, json!({"ok":true,"sounds":sounds})));
         let pcm = [0x00, 0x80, 0xff, 0x7f].repeat(6000);
@@ -96,7 +104,7 @@ fn health_pcm_and_little_endian_rows() {
 fn invalid_requests_and_model_errors_do_not_disclose_input() {
     run(async {
         let (jobs, queued) = mpsc::channel(WAITING);
-        let worker = sys::blocking(move || work(Synthetic, queued));
+        let worker = sys::blocking(move || local::work(Both(Synthetic), queued));
         for target in ["GET /mean", "POST /health", "GET /health?private", "POST /private", "GET http://example.invalid/health"] {
             assert_eq!(exchange(&jobs, target, "", b"").await, (404, json!({})));
         }
@@ -136,7 +144,7 @@ fn invalid_requests_and_model_errors_do_not_disclose_input() {
 fn text_limits_are_inclusive_and_apply_before_inference() {
     run(async {
         let (jobs, queued) = mpsc::channel(WAITING);
-        let worker = sys::blocking(move || work(Synthetic, queued));
+        let worker = sys::blocking(move || local::work(Both(Synthetic), queued));
         // The synthetic model reports OOM at the exact boundaries, independently of transport admission.
         for texts in [vec!["x".to_owned(); 1024], vec!["x".repeat(65_536)]] {
             let body = json!({"texts":texts}).to_string();
@@ -158,7 +166,7 @@ fn recall_receives_the_ordered_rows_and_handles_a_failed_model() {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let client = velody_out::voice::Senses::at(format!("http://{}", listener.local_addr().unwrap()));
         let (stop, stopped) = oneshot::channel();
-        let service = sys::task(serve(Synthetic, listener, async move { stopped.await.unwrap() }));
+        let service = sys::task(serve(Both(Synthetic), listener, async move { stopped.await.unwrap() }));
         let rows = client.mean(&["first", "둘"], true, 3.0).await.unwrap();
         assert_eq!(rows, [[1.0; WIDTH], [-2.5; WIDTH]]);
         assert!(client.mean(&["failure"], false, 3.0).await.unwrap_err().letters_must_do());
@@ -193,14 +201,14 @@ fn blocked_inference_leaves_health_and_admission_live_and_shutdown_joins_the_wor
         let (started, mut calls) = mpsc::channel(2);
         let (release, gate) = std::sync::mpsc::sync_channel(1);
         let (jobs, queued) = mpsc::channel(1);
-        let worker = sys::blocking(move || work(Gated { started, release: gate }, queued));
+        let worker = sys::blocking(move || local::work(Both(Gated { started, release: gate }), queued));
         let active = jobs.clone();
         let sound = sys::task(async move { post(&active, "POST /sound", b"pcm").await });
         assert_eq!(calls.recv().await, Some("sound"));
         {
             let body = Bytes::from_static(br#"{"texts":["queued"]}"#);
             let request = Request::post("/mean").header(CONTENT_LENGTH, body.len()).body(Full::new(body)).unwrap();
-            let mut next = std::pin::pin!(handle(&jobs, request));
+            let mut next = std::pin::pin!(local::handle::<Both<Synthetic>>(&jobs, request));
             tokio::select! {
                 biased;
                 _reply = &mut next => panic!("second inference finished before the first"),
@@ -237,13 +245,13 @@ fn cancelled_work_stays_bounded_and_is_skipped_on_shutdown() {
         let request = Request::post("/mean").header(CONTENT_LENGTH, body.len()).body(Full::new(body)).unwrap();
         tokio::select! {
             biased;
-            _reply = handle(&jobs, request) => panic!("reply before worker started"),
+            _reply = local::handle::<Both<Synthetic>>(&jobs, request) => panic!("reply before worker started"),
             () = std::future::ready(()) => {}
         }
         // The first caller is gone, but its body still occupies the only slot until the worker takes it.
         assert_eq!(post(&jobs, "POST /mean", br#"{"texts":[]}"#).await, (503, json!({"error":"service busy"})));
         drop(jobs);
         // Synthetic rejects the abandoned input if the worker tries to run inference after cancellation.
-        sys::blocking(move || work(Synthetic, queued)).await.unwrap();
+        sys::blocking(move || local::work(Both(Synthetic), queued)).await.unwrap();
     });
 }

@@ -1,6 +1,6 @@
 //! `depth.py`: a JSON pair of paths in, an empty line or one short error out. The same CPU session serves every picture.
 
-mod processor;
+pub(crate) mod processor;
 mod requests;
 mod torch;
 
@@ -17,6 +17,8 @@ use velody_pil::{Mode, Picture, PilError, encode, filter, open, resize};
 
 const IDLE: Duration = Duration::from_secs(300);
 const THREADS: usize = 8;
+/// The longer side of what the model takes, before it is fitted to the picture.
+const SIDE: f64 = 392.0;
 const MODEL: &str = ".local/share/velody/depth/depth-anything-v2-small.onnx";
 
 /// The nearest point is white. NumPy truncates to bytes before Pillow resizes the map.
@@ -99,7 +101,7 @@ fn prepare(picture: &Path, target: &Path) -> Result<Input, String> {
         }
     })?;
     // A very thin picture can round to zero patches before Pillow ever sees the half-size map.
-    let size = processor::size(rgb.width, rgb.height)?;
+    let size = processor::size(rgb.width, rgb.height, SIDE)?;
     let half = (rgb.width >> 1, rgb.height >> 1);
     if half.0 == 0 || half.1 == 0 {
         return Err("ValueError('height and width must be > 0')".to_owned());
