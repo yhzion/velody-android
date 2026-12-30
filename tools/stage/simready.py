@@ -95,7 +95,23 @@ def package(root, asset, row):
     return original["package_id"]
 
 
+def private_directory(path: Path) -> Path:
+    # Stage serves the web, media and songs trees as the same user, even through a root symlink.
+    share = Path.home() / ".local/share/velody"
+    roots = [share / "stage", share / "songs/stage", POSTERS.parents[2] / "backend/stage/web"]
+    roots.extend(Path(os.environ[key]) for key in ("CUE_DATA", "CUE_TEXTURES") if key in os.environ)
+    roots.extend(Path(os.environ[key]) for key in ("VELODY_STAGE_WEB", "XDG_CACHE_HOME") if os.environ.get(key))
+    actual = path.resolve(strict=True)
+    require(
+        not {"materials", "cache", ".cache", "web", "media", "tiles"} & set(actual.parts)
+        and not any(actual.is_relative_to(root.absolute()) or actual.is_relative_to(root.resolve()) for root in roots),
+        "keep private producer state and ingest outside Stage serving roots",
+    )
+    return actual
+
+
 def census(root):
+    root = private_directory(root)
     # The sealed transfer is the exact, case-sensitive intersection, not a download receipt.
     transfer = by_key(map(json.loads, pinned(root / "transfer.jsonl", TRANSFER).splitlines()), "asset")
     licenses = by_key(map(json.loads, pinned(root / "licenses.jsonl", LICENSES).splitlines()), "asset")
@@ -224,16 +240,8 @@ def generation(args):
     state = args.state
     require(re.fullmatch(r"simready-" + CONVERSION[:8] + r"-v[1-9][0-9]{0,5}", args.generation), "unsafe generation")
     require(args.parent == args.mount / "velody/assets", "expected assets parent, not a subdirectory")
-    served = [Path.home() / ".local/share/velody/stage"]
-    served.extend(Path(os.environ[key]) for key in ("CUE_DATA", "CUE_TEXTURES", "XDG_CACHE_HOME") if os.environ.get(key))
     require(
-        state.is_absolute()
-        and state == state.resolve(strict=True)
-        and state.name == "producer"
-        and state.parent == args.ingest.resolve(strict=True).parent
-        and not state.is_relative_to(args.mount)
-        and not any(state.is_relative_to(root.absolute()) for root in served)
-        and not {"materials", "cache", ".cache", "web", "media", "tiles"} & set(state.parts),
+        state.is_absolute() and state == private_directory(state) and state.name == "producer" and state.parent == private_directory(args.ingest).parent and not state.is_relative_to(args.mount),
         "use a private local producer directory beside ingest",
     )
     create = args.action == "fetch" and not args.resume

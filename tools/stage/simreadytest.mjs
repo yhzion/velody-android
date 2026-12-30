@@ -236,6 +236,7 @@ async function trial(host, viewport, row, fault, check) {
   const { asset, stem } = row;
   const p = await host.browser.newPage({ viewport, deviceScaleFactor: 2, hasTouch: true, serviceWorkers: 'block' });
   const errors = [], credits = [], notices = [], responses = [], paths = [];
+  const attempts = [];
   p.on('pageerror', (e) => errors.push(e.message));
   p.on('response', (r) => {
     const path = new URL(r.url()).pathname;
@@ -261,6 +262,9 @@ async function trial(host, viewport, row, fault, check) {
       if (host.fixture) return route.fulfill({ body: host.fixture[ext], contentType: ext === 'png' ? 'image/png' : 'model/gltf-binary' });
     }
     if (host.fixture && path.startsWith('/simready/credit/')) {
+      attempts.push(performance.now());
+      if (fault === 'retry' && attempts.length === 1) return route.abort('failed');
+      if (fault === 'outage' || fault === 'retired' || (fault === 'retry' && attempts.length === 2)) return route.fulfill({ status: 503 });
       if (fault === 'legacy') return route.fulfill({ status: 204 });
       if (fault === 'old') return route.fulfill({ status: 404 });
       if (fault === 'html') return route.fulfill({ contentType: 'text/html', body: credit(asset) });
@@ -281,8 +285,14 @@ async function trial(host, viewport, row, fault, check) {
     const expected = `/simready/credit/${stem}.txt`;
     const wanted = /^3d-[a-f0-9]{12}$/.test(stem) ? [expected] : [];
     if (fault === 'late') wanted.unshift('/simready/credit/3d-000000000001.txt');
-    assert.deepEqual(credits, wanted, 'one credit request per active candidate');
-    if (!['legacy', 'old', 'html'].includes(fault)) assert.equal(await notices.at(-1), credit(asset), 'exact local response');
+    if (fault === 'retry' || fault === 'outage') {
+      assert.equal(attempts.length, 3, 'initial credit request and two retries only');
+      assert.ok(attempts[1] - attempts[0] >= 400 && attempts[2] - attempts[1] >= 1200, 'credit retries back off');
+      wanted.push(expected); // first request has no response on transport failure
+      if (fault === 'outage') wanted.push(expected);
+    } else if (host.fixture) assert.equal(attempts.length, wanted.length, 'no extra requests after completion or retirement');
+    assert.deepEqual(credits, wanted, 'credit responses for the active candidates');
+    if (!['legacy', 'old', 'html', 'outage', 'retired'].includes(fault)) assert.equal(await notices.at(-1), credit(asset), 'exact local response');
     for (const ext of ['png', 'glb']) {
       const path = `/media/materials/${stem}.${ext}`;
       assert.equal(paths.includes(path), !(fault === 'noGL' && ext === 'glb'), `${path} requested`);
@@ -292,9 +302,9 @@ async function trial(host, viewport, row, fault, check) {
       for (const data of await Promise.all(responses)) assert.deepEqual(data, row.png);
     }
     const loaded = fault === 'noGL' ? [] : await p.evaluate(() => Promise.all(models));
-    const expectedModels = fault === 'late' ? [row.glb, row.glb] : ['glb', 'both', 'noGL'].includes(fault) ? [] : [row.glb];
+    const expectedModels = ['late', 'tagged'].includes(fault) ? [row.glb, row.glb] : ['glb', 'both', 'noGL'].includes(fault) ? [] : [row.glb];
     assert.deepEqual(loaded, expectedModels, 'decoded the intended GLB bytes');
-    return { ...result, renderer, credits, paths, loaded };
+    return { ...result, renderer, credits, paths, loaded, attempts: host.fixture ? attempts : undefined };
   } finally {
     await p.close();
   }
@@ -387,6 +397,44 @@ async function late(p, row) {
   return { released, notice };
 }
 
+// Lose a draw after the poster has acquired a visible tag and the solid has coordinates, but before
+// formation ends. The next tag layout must not try to project that tag against a disposed body.
+async function taggedFailure(p, { stem, asset }) {
+  await p.evaluate(async () => {
+    const { Scene } = await import('three');
+    const after = Scene.prototype.onAfterRender;
+    Scene.prototype.onAfterRender = function (renderer, ...args) {
+      after.call(this, renderer, ...args);
+      if (renderer.domElement.id !== 'solids' || renderer.getRenderTarget()) return;
+      const [s] = __stage.solids;
+      if (!s?.at || s.form <= 0 || s.form >= 0.8 || !document.querySelector('.solid-tag:popover-open')) return;
+      Scene.prototype.onAfterRender = after;
+      const render = renderer.render;
+      renderer.render = (scene, ...args) => {
+        if (scene !== this) return render.call(renderer, scene, ...args);
+        renderer.render = render;
+        window.failedDraw = { form: s.form, at: s.at, label: s.tags[0].text };
+        throw new Error('fixture draw failed');
+      };
+    };
+  });
+  const m = thing(stem);
+  m.xml = m.xml.replace('</figure>', '<span data-at="0 0 1">Front</span></figure>');
+  await cue(p, m);
+  const draw = await until(p, 'draw failed with an active tag', () => __stage.solids[0]?.failed && window.failedDraw);
+  assert.equal(draw.label, 'Front');
+  const image = await poster(p, stem);
+  const [failed] = await state(p);
+  assert.equal(failed.at, null);
+  assert.deepEqual(failed.tags, []);
+  assert.equal(await p.locator('.solid-tag:popover-open').count(), 0, 'no orphaned popover');
+  const notice = await disclose(p, asset, 'tagged-fallback');
+  await cue(p, thing('guest'));
+  await formed(p, 'guest');
+  assert.ok(!await button(p).isVisible());
+  return { draw, image, notice, views: await drag(p, 'guest', 'after-failure') };
+}
+
 async function controls(host, viewport, row) {
   const { asset, stem } = row;
   const noPoster = await trial(host, viewport, row, 'png', async (p) => {
@@ -420,7 +468,30 @@ async function controls(host, viewport, row) {
     }));
   }
   const replacement = await trial(host, viewport, row, 'late', (p) => late(p, row));
-  return { noPoster, noGL, both, legacy, replacement };
+  const retry = await trial(host, viewport, row, 'retry', async (p) => {
+    await cue(p, row.cue);
+    await formed(p, stem);
+    return { notice: await disclose(p, asset, 'retry') };
+  });
+  const outage = await trial(host, viewport, row, 'outage', async (p) => {
+    await cue(p, row.cue);
+    await formed(p, stem);
+    await delay(1700); // past another backoff: no rolling retries while this figure stays
+    assert.ok(!await button(p).isVisible());
+  });
+  const retired = await trial(host, viewport, row, 'retired', async (p) => {
+    const response = p.waitForResponse((r) => r.url().endsWith(`/credit/${stem}.txt`) && r.status() === 503);
+    await cue(p, row.cue);
+    await (await response).finished();
+    await p.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => {
+      __stage.handle({ type: 'moment' });
+      resolve();
+    })));
+    await delay(750); // a retired figure must not try again
+    assert.ok(!await button(p).isVisible());
+  });
+  const tagged = await trial(host, viewport, row, 'tagged', (p) => taggedFailure(p, row));
+  return { noPoster, noGL, both, legacy, replacement, retry, outage, retired, tagged };
 }
 
 assert.ok(out && !readdirSync(out).length, 'require empty SIMREADY_OUT');

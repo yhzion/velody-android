@@ -51,15 +51,21 @@ function disclosure() {
   return { root, notes, show };
 }
 
-async function request(key, entry) {
+const BACKOFF = [500, 1500]; // two more chances for the same figure, never a request per frame
+async function request(key, entry, attempt = 0) {
   const url = `/simready/credit/${key.slice(0, -4)}.txt`;
   const { signal } = entry.controller;
+  if (signal.aborted) return;
+  const retry = () => {
+    if (!signal.aborted && attempt < BACKOFF.length) entry.retry = setTimeout(request, BACKOFF[attempt], key, entry, attempt + 1);
+  };
   let text;
   try {
     const response = await fetch(url, { mode: 'same-origin', redirect: 'error', cache: 'no-store', signal });
-    if (response.status !== 200 || !/^text\/plain(?:;|$)/i.test(response.headers.get('content-type'))) return;
+    if (response?.status >= 500) return retry();
+    if (response?.status !== 200 || !/^text\/plain(?:;|$)/i.test(response.headers.get('content-type'))) return;
     text = await response.text();
-  } catch { return; } // cue replaced, offline or an older server
+  } catch { return retry(); } // network failure, including a broken response body
   if (signal.aborted || !text?.includes('SimReady Assets') || !text.includes('CC BY 4.0')) return;
 
   // Whichever arrives first, the picture or the first draw. If neither comes, there is nothing to credit.
@@ -81,6 +87,7 @@ export function syncCredits(active) {
   if (!active?.size && !credits.size) return;
   for (const [key, entry] of credits) {
     if (active?.get(key) === entry.figure) continue;
+    clearTimeout(entry.retry);
     entry.controller.abort();
     entry.note?.remove();
     credits.delete(key);

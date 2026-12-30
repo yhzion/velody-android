@@ -11,6 +11,9 @@ use std::sync::LazyLock;
 pub(crate) const FRESH: &str = "no-cache";
 pub(crate) const LASTING: &str = "public, max-age=31536000, immutable";
 static TILE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\Atile-[\p{L}\p{N}_-]+\.webp\z").ok());
+static PRIVATE: LazyLock<PrivatePaths> = LazyLock::new(|| {
+    PrivatePaths::new(crate::config::nonempty_path("CUE_SIMREADY_INDEX"), crate::config::nonempty_path("CUE_SIMREADY_ROOT"))
+});
 
 pub(crate) struct Found {
     pub path: PathBuf,
@@ -33,7 +36,11 @@ pub(crate) fn nas_tile(config: &Config, path: &[u8]) -> Option<Found> {
     if !TILE.as_ref()?.is_match(name) {
         return None;
     }
-    Some(Found { path: mount.directory.join(name), keep: LASTING, tile: true, may_be_made: true, shared: true })
+    let path = mount.directory.join(name);
+    if PRIVATE.contains(&path) {
+        return None;
+    }
+    Some(Found { path, keep: LASTING, tile: true, may_be_made: true, shared: true })
 }
 
 pub(crate) fn locate(config: &Config, path: &[u8]) -> io::Result<Option<Found>> {
@@ -95,15 +102,37 @@ fn confined(root: &Path, rest: &OsStr) -> io::Result<bool> {
     }
 }
 
+struct PrivatePaths {
+    index: Option<PathBuf>,
+    generation: Option<PathBuf>,
+}
+
+impl PrivatePaths {
+    fn new(index: Option<PathBuf>, generation: Option<PathBuf>) -> Self {
+        // Even invalid settings reserve their paths. Never canonicalize or probe the share to normalize them.
+        let lexical = |path: PathBuf| {
+            let mut clean = PathBuf::new();
+            for part in std::path::absolute(path).ok()?.components() {
+                if part == Component::ParentDir {
+                    clean.pop();
+                } else {
+                    clean.push(part);
+                }
+            }
+            Some(clean)
+        };
+        Self { index: index.and_then(lexical), generation: generation.and_then(lexical) }
+    }
+
+    fn contains(&self, file: &Path) -> bool {
+        self.index.as_deref() == Some(file) || self.generation.as_ref().is_some_and(|root| file.starts_with(root))
+    }
+}
+
 // These are never public, including when an invalid index setting has disabled the catalog.
 fn private(served: &Path, file: &Path) -> bool {
-    static INDEX: LazyLock<Option<PathBuf>> = LazyLock::new(|| crate::config::nonempty_path("CUE_SIMREADY_INDEX"));
-    static GENERATION: LazyLock<Option<PathBuf>> = LazyLock::new(|| crate::config::nonempty_path("CUE_SIMREADY_ROOT"));
     let relative = file.strip_prefix(served).unwrap_or(file);
-    if relative.components().any(|part| matches!(part.as_os_str().as_bytes(), b".config" | b".env"))
-        || INDEX.as_deref() == Some(file)
-        || GENERATION.as_deref().is_some_and(|root| under(root, served) && file.starts_with(root))
-    {
+    if PRIVATE.contains(file) || relative.components().any(|part| matches!(part.as_os_str().as_bytes(), b".config" | b".env")) {
         return true;
     }
     let Some(name) = file.file_name() else { return false };
@@ -168,4 +197,14 @@ pub(crate) fn resolve(path: &Path) -> io::Result<PathBuf> {
 
 fn parts(path: &Path) -> VecDeque<OsString> {
     path.components().filter(|part| *part != Component::CurDir).map(|part| part.as_os_str().to_owned()).collect()
+}
+
+#[test]
+fn invalid_settings_still_reserve_the_generation_and_index_across_served_roots() {
+    let paths = PrivatePaths::new(Some("/stage/./archive/../records.bin".into()), Some("/stage/archive/.././generation".into()));
+    assert!(paths.contains(Path::new("/stage/records.bin")));
+    assert!(paths.contains(Path::new("/stage/generation/Cup.glb")));
+    assert!(paths.contains(Path::new("/stage/generation/fonts/Cup.png")));
+    assert!(!paths.contains(Path::new("/stage/records.bin.webp")));
+    assert!(!paths.contains(Path::new("/stage/generation-old/Cup.glb")));
 }

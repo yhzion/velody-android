@@ -141,6 +141,34 @@ class ImportTest(unittest.TestCase):
             with producer.generation(self.args):
                 self.fail("served producer state")
 
+    def test_configured_site_cannot_serve_either_private_sibling(self):
+        site = self.state.parent / "site"
+        site.symlink_to(self.state, target_is_directory=True)
+        with patch.object(producer.asset_mount, "directory") as mount:
+            for root in (self.state, site, self.args.ingest):
+                with self.subTest(root=root), patch.dict(os.environ, VELODY_STAGE_WEB=str(root)), self.assertRaisesRegex(ValueError, "private"):
+                    with producer.generation(self.args):
+                        self.fail("private files exposed by Stage web root")
+            mount.assert_not_called()
+        with patch.dict(os.environ, VELODY_STAGE_WEB=str(self.args.ingest)), self.assertRaisesRegex(ValueError, "private"):
+            producer.census(self.args.ingest)
+
+    def test_default_songs_and_media_roots_refuse_private_files(self):
+        home = self.state.parent / "home"
+        with patch.dict(os.environ, HOME=str(home)), patch.object(producer.asset_mount, "directory") as mount:
+            for relative in ("songs/stage", "stage"):
+                folder = home / ".local/share/velody" / relative / "import"
+                self.args.state = folder / "producer"
+                self.args.state.mkdir(mode=0o700, parents=True)
+                self.args.ingest = folder / "ingest"
+                self.args.ingest.mkdir(mode=0o700)
+                with self.subTest(root=relative), self.assertRaisesRegex(ValueError, "private"):
+                    with producer.generation(self.args):
+                        self.fail("served receipts")
+                with self.subTest(ingest=relative), self.assertRaisesRegex(ValueError, "private"):
+                    producer.census(self.args.ingest)
+            mount.assert_not_called()
+
     def test_source_hashes_and_resume_never_overwrite_a_mismatch(self):
         item, data = model("Box")
         git = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()

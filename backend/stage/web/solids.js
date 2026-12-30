@@ -449,6 +449,15 @@ class Solid {
     if (this.dead) return;
     this.failed = true;
     this.ready = false;
+    // The poster stays, but even tags still projecting onto it no longer have a surface to outline.
+    for (const t of this.tags) t.box.remove();
+    this.tags.length = 0;
+    for (let i = leaving.length - 1; i >= 0; i--) {
+      if (leaving[i].solid !== this) continue;
+      leaving[i].box.remove();
+      leaving.splice(i, 1);
+    }
+    this.x = this.y = this.s = this.at = null;
     this.dispose();
     this.turn.clear();
     this.body = this.mixer = null;
@@ -985,9 +994,9 @@ export function sync(dt, spots, glow, beat) {
       solids.delete(id);
       continue;
     }
-    if (f && !s.begun && !lost) {
+    if (f && !s.begun && !lost && !s.failed) {
       const calm = settled(s, f);
-      if (!s.failed && s.body && (calm || (s.waited += dt) > 2)) {
+      if (s.body && (calm || (s.waited += dt) > 2)) {
         try { s.begin(); } catch (e) { s.fail(e); }
       }
     }
