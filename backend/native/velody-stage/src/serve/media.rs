@@ -18,10 +18,13 @@ use velody_logic::{mac, sys};
 
 #[cfg(test)]
 mod guard_media;
+#[cfg(test)]
+mod simready_props;
 
 const READS: usize = 4;
 const MATERIALS: &[u8] = b"/media/materials/";
 const CREDITS: &[u8] = b"/simready/credit/";
+const PROPS: &[u8] = b"/simready/props/";
 
 pub(super) struct Library<'a> {
     catalog: Option<&'a Catalog>,
@@ -58,6 +61,9 @@ impl Library<'_> {
     pub(super) async fn answer(&self, path: &[u8], target: &[u8]) -> Option<Answer> {
         // Url::split also accepts authorities, schemes, whitespace and fragments. Only an origin-form path may select a member.
         let exact = || target.split(|b| *b == b'?').next() == Some(path) && !target.contains(&b'#');
+        if let Some(names) = path.strip_prefix(PROPS).filter(|_| exact()) {
+            return Some(no_store(props(self.catalog, names)));
+        }
         if path.starts_with(b"/simready/") {
             let key = path.strip_prefix(CREDITS).and_then(|name| name.strip_suffix(b".txt")).and_then(stem);
             let Some(key) = key.filter(|_key| exact()) else {
@@ -141,6 +147,31 @@ impl Kind {
             Some((stem(name.strip_suffix(b".png")?)?, Self::Png))
         }
     }
+}
+
+/// A song already has names and fallback shapes. Resolve just those names, without visiting the share or the public finder.
+fn props(catalog: Option<&Catalog>, names: &[u8]) -> Answer {
+    let Ok(names) = std::str::from_utf8(names) else { return http::missing() };
+    if names.split(',').count() > 24 {
+        return http::missing();
+    }
+    let mut keys = std::collections::BTreeMap::new();
+    for name in names.split(',') {
+        if !simready::identifier(name) {
+            return http::missing();
+        }
+        if let Some(model) = catalog.and_then(|library| library.prop(name)) {
+            keys.insert(name.to_owned(), format!("{}.glb", model.stem()));
+        }
+    }
+    if catalog.is_none() {
+        return Head::new(StatusCode::NO_CONTENT).finish(http::full(Bytes::new()));
+    }
+    let Ok(bytes) = serde_json::to_vec(&keys) else { return http::internal() };
+    let mut head = Head::new(StatusCode::OK);
+    head.static_field(CONTENT_TYPE, "application/json");
+    head.field(CONTENT_LENGTH, &bytes.len().to_string())?;
+    head.finish(http::full(bytes))
 }
 
 fn credit(model: Option<&Model>) -> Answer {

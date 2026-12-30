@@ -1,5 +1,5 @@
 {
-  "baseline": "v1.2.66",
+  "baseline": "v1.2.67",
   "why": "Accepted by the owner on 2026-12-30: Haru is no longer used and is removed. The bridge /health response no longer probes or reports the Haru dependency, and the gateway no longer advertises the haru feature. No in-tree caller reads the removed field.",
   "examples": {
     "new:bridge/examples/exchange/get-health-200-valid.json": "/response/body/haru"

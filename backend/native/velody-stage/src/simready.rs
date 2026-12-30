@@ -129,7 +129,7 @@ struct Record {
     en: Vec<String>,
 }
 
-fn identifier(text: &str) -> bool {
+pub(crate) fn identifier(text: &str) -> bool {
     (1..=64).contains(&text.len()) && !text.starts_with('-') && text.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 
@@ -251,6 +251,31 @@ impl Catalog {
 
     pub(crate) fn by_id(&self, asset: &str) -> Option<&Model> {
         self.models.get(*self.ids.get(asset)?)
+    }
+
+    /// Scene forms use hyphenated English names. Never match fragments (a drum is not a steel drum).
+    pub(crate) fn prop(&self, name: &str) -> Option<&Model> {
+        if let Some(model) = self.by_id(name) {
+            return Some(model);
+        }
+        let words = name.replace('-', " ");
+        if self.en.contains_key(&Language::English.normalize(&words)) {
+            return self.named(&words, "");
+        }
+        let alias = match name {
+            "barrier" => "plastic barrier",
+            "fence" => "metal fence",
+            "table-lamp" => "desk lamp",
+            "clock" => "alarm clock",
+            "pencil" => "colored pencil",
+            "bottle" => "glass bottle",
+            "battery" => "9v battery",
+            "school-desk" => "desk",
+            "giant-spoon" => "spoon",
+            "teacup" => "tea cup",
+            _ => name,
+        };
+        self.named(alias, "")
     }
 
     pub(crate) fn named(&self, en: &str, ko: &str) -> Option<&Model> {
