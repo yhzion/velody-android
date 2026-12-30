@@ -14,6 +14,7 @@ import { Singer } from './singer.js';
 import { Painter, PICTURE, Velody } from './velody.js';
 import { Verses } from './verses.js';
 import { lens, linesOf, surface, toward, Way } from './way.js';
+import { SongModels } from './song-models.js';
 
 const HER = { x: PICTURE / 2, y: PICTURE * 0.54, r: 92 }; // where and how large she is in the picture of her
 const AHEAD = 2; // scenes that are built before the camera is in them
@@ -46,6 +47,8 @@ export class Take {
       for (const set of this.sets.values()) set.dispose();
       this.sets.clear();
       this.uploads = [];
+      this.models.reset();
+      this.space.modelKeys.clear();
       this.troupe?.dispose();
       this.troupe = null;
       this.able = false;
@@ -67,6 +70,7 @@ export class Take {
     this.witness = false; // a rehearsal sets it before the first scene is ordered: every Place then keeps as `stones` what the worker has built, as boxes
     this.scale = 0.8;
     this.rich = this.many = 1;
+    this.models = new SongModels();
     this.end();
   }
 
@@ -92,6 +96,8 @@ export class Take {
     this.worker?.terminate();
     this.worker = null;
     this.beam = 0;
+    this.models.reset();
+    this.space.modelKeys.clear();
     this.from = null;
     this.detail = 1;
     this.turned = false;
@@ -190,6 +196,7 @@ export class Take {
     const set = this.sets.get(s);
     this.sets.delete(s);
     this.worker?.postMessage({ drop: s.id });
+    this.models.forget(set);
     set.dispose();
     this.uploads = this.uploads.filter((u) => u.set !== set);
   }
@@ -248,6 +255,7 @@ export class Take {
       if (last) set[last] = true;
       else {
         set.piece(data);
+        if (data.model) this.models.request(set, data);
         room -= data.bytes.byteLength;
       }
     }

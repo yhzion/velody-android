@@ -76,6 +76,7 @@ async function request(key, entry, attempt = 0) {
     panel.notes.append(entry.note);
     panel.root.hidden = false;
   };
+  if (entry.figure === null) return reveal(); // a song has drawn this model directly into the scene
   const img = entry.figure.querySelector(':scope > img');
   if (img?.naturalWidth || entry.figure.classList.contains('solid')) return reveal();
   img?.addEventListener('load', reveal, { once: true, signal });
