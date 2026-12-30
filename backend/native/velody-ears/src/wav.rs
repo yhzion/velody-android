@@ -35,11 +35,25 @@ pub fn decode_wav(file: &[u8]) -> Result<Vec<f32>, String> {
     if !samples.is_multiple_of(channels) {
         return Err(format!("cannot reshape array of size {samples} into shape ({channels})"));
     }
-    let mut mono: Vec<f32> = pairs.iter().map(|pair| f32::from(i16::from_le_bytes(*pair)) / 32768.0).collect();
-    if channels > 1 {
+    // Validate the entire payload above, but never queue the discarded tail of a long native-rate recording. Resampling
+    // still sees the input beyond the cut, since the last output samples depend on it.
+    let frames = pairs.chunks_exact(channels);
+    let keep = if sound.rate == 16_000 { frames.len().min(LONGEST) } else { frames.len() };
+    let sample = |pair: &[u8; 2]| f32::from(i16::from_le_bytes(*pair)) / 32768.0;
+    let mut mono: Vec<f32> = if channels == 1 {
+        pairs.iter().take(keep).map(sample).collect()
+    } else {
         let count = f32::from(sound.channels);
-        mono = mono.chunks_exact(channels).map(|frame| resample::pairwise(frame, |a, b| a + b) / count).collect();
-    }
+        let mut values = Vec::with_capacity(channels);
+        frames
+            .take(keep)
+            .map(|frame| {
+                values.clear();
+                values.extend(frame.iter().map(sample));
+                resample::pairwise(&values, |a, b| a + b) / count
+            })
+            .collect()
+    };
     if sound.rate != 16_000 {
         mono = resample::poly(&mono, sound.rate, 16_000, LONGEST)?;
     }
