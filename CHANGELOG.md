@@ -4,6 +4,30 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.67] - 2026-12-30
+
+### Changed
+
+- When the server's NVIDIA SimReady library is on, 3D music videos use matching models for props and scenery. The original shapes stay in place while models load or if they're unavailable. Tap Credits to see the sources.
+
+## [1.2.66] - 2026-12-30
+
+### Changed
+
+- To prepare a new group dance for review, Velody now needs a continuous record of each dancer's movements while they're on stage. When dancers crowd together, Velody can raise the camera slightly in wide shots to show more of the group.
+
+## [1.2.65] - 2026-12-30
+
+### Added
+
+- Ask Veloride to work in an Android app on this phone or another phone you approve. You can review the request, clarify it, stop it and see the result in the same conversation. If the selected phone cannot finish, Velody does not retry through another phone or a service connector.
+
+## [1.2.64] - 2026-12-30
+
+### Added
+
+- When the NVIDIA SimReady library is enabled on the server, you can find any of its 2,428 3D models by its exact model ID. You can also find 632 representative models by their Korean or English names. Tap Credits to see the model's creator, source and license.
+
 ## [1.2.63] - 2026-12-30
 
 ### Fixed

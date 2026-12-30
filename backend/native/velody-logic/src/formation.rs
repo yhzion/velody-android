@@ -268,8 +268,24 @@ pub fn spans(used: &[bool], changed: impl Fn(usize) -> bool) -> Vec<(usize, usiz
     out
 }
 
+/// Historical Python comparisons allow holds and short bridges. A new edition needs continuous support.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Policy {
+    Parity,
+    Candidate,
+}
+
 /// See above.
 pub fn recover(sources: Vec<Source>, members: &[String], frames: i64) -> Result<Recovered, &'static str> {
+    recover_with(sources, members, frames, Policy::Parity)
+}
+
+/// Recover a new edition from source observations, without carrying an identity or a measurement through a gap.
+pub fn recover_candidate(sources: Vec<Source>, members: &[String], frames: i64) -> Result<Recovered, &'static str> {
+    recover_with(sources, members, frames, Policy::Candidate)
+}
+
+fn recover_with(sources: Vec<Source>, members: &[String], frames: i64, policy: Policy) -> Result<Recovered, &'static str> {
     let named: Vec<&str> = members.iter().map(String::as_str).collect();
     let frames = usize::try_from(frames).ok().filter(|n| *n > 0).ok_or(NO_CAST)?;
     if members.is_empty() || !distinct(&named) {
@@ -300,8 +316,11 @@ pub fn recover(sources: Vec<Source>, members: &[String], frames: i64) -> Result<
     let mut told = Vec::new();
     for (mut source, entry) in sources.into_iter().zip(&mut report) {
         let calibration = std::mem::take(&mut source.calibration);
-        let made =
-            if edition.is_none() || source.edition != edition { Err("edition") } else { Clip::new(source, members, frames, &mut log) };
+        let made = if edition.is_none() || source.edition != edition {
+            Err("edition")
+        } else {
+            Clip::read(source, members, frames, &mut log, policy)
+        };
         match made {
             Ok(clip) => {
                 clips.push(clip);
@@ -311,7 +330,7 @@ pub fn recover(sources: Vec<Source>, members: &[String], frames: i64) -> Result<
         }
     }
     for clip in &mut clips {
-        clip.untangle(&mut log);
+        clip.untangle_for(&mut log, policy);
         clip.settle();
     }
     let used = stage::in_time(&clips, &mut report, &mut log);
@@ -324,7 +343,7 @@ pub fn recover(sources: Vec<Source>, members: &[String], frames: i64) -> Result<
             dropped.push((i, clip));
         }
     }
-    let cast = together::cast(&mut kept, &order, members, frames, &mut log);
+    let cast = together::cast(&mut kept, &order, members, frames, &mut log, policy);
     let mut blockers: Vec<Blocker> = report
         .iter()
         .filter(|r| !r.used)

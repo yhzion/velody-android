@@ -21,7 +21,7 @@ env:
 
 jobs:
   guards:
-    runs-on: [self-hosted, linux, x64, velody]
+    runs-on: [self-hosted, linux, x64, velody-isolated]
     timeout-minutes: 10
     outputs:
       general: ${{ steps.general.outcome }}
@@ -287,7 +287,7 @@ jobs:
     if: needs.guards.outputs.rust == 'true'
     outputs:
       replay: ${{ steps.replay.outcome }}
-    runs-on: [self-hosted, linux, x64, velody]
+    runs-on: [self-hosted, linux, x64, velody-isolated]
     timeout-minutes: 60  # the proof ends itself after 40, so that its verdict is still written
     steps:
       - name: Checkout
@@ -334,7 +334,7 @@ jobs:
     if: needs.guards.outputs.app == 'true' && needs.test.outputs.android == 'success'
     outputs:
       replay: ${{ steps.replay.outcome }}
-    runs-on: [self-hosted, linux, x64, velody]
+    runs-on: [self-hosted, linux, x64, velody-isolated]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -363,7 +363,7 @@ jobs:
   evidence:
     needs: [guards, test, prove, prove-rust, prove_app]
     if: always()
-    runs-on: [self-hosted, linux, x64, velody]
+    runs-on: [self-hosted, linux, x64, velody-isolated]
     timeout-minutes: 5
     steps:
       - name: Record the scope decision and actual results, including omissions

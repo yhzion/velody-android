@@ -40,6 +40,7 @@ pub struct Core {
     pub patterns: Patterns,
     /// `agent_jobs._jobs`: his agent's jobs.
     pub jobs: RefCell<Jobs>,
+    pub(crate) android_tasks: crate::android_tasks::Registry,
     /// His accounts and what is done outside for him.
     pub accounts: Accounts,
     /// `model_choice.py`: the models of the gateway, the boss's choice of them and what has been learnt since the start.
@@ -90,6 +91,7 @@ impl Core {
             phrases: phrases::Patterns::load()?,
             patterns: Patterns::load()?,
             jobs: RefCell::default(),
+            android_tasks: crate::android_tasks::Registry::default(),
             learning: Tasks::new(&Cancel::new()),
         }))
     }

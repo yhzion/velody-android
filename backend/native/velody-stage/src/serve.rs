@@ -1,3 +1,5 @@
+mod media;
+
 use crate::{
     blocking,
     config::Config,
@@ -19,13 +21,19 @@ static FILE_IO: Semaphore = Semaphore::const_new(48);
 
 pub(crate) async fn answer(config: Arc<Config>, to_loop: mpsc::Sender<ToLoop>, call: Arc<Call>, extensions: Extensions) -> Answer {
     // Like the reference handshake hook, a failed operation doesn't leak the request or error.
-    match route(config, to_loop, call, extensions).await {
+    match route(config, to_loop, call, extensions, media::stage).await {
         Ok(answer) => Ok(answer),
         Err(_) => http::internal(),
     }
 }
 
-async fn route(config: Arc<Config>, to_loop: mpsc::Sender<ToLoop>, call: Arc<Call>, extensions: Extensions) -> Answer {
+async fn route<'a>(
+    config: Arc<Config>,
+    to_loop: mpsc::Sender<ToLoop>,
+    call: Arc<Call>,
+    extensions: Extensions,
+    library: impl FnOnce() -> media::Library<'a>,
+) -> Answer {
     let url = gate::Url::split(&call.target);
     let path = url.path;
     if path.starts_with(signed::PREFIX) {
@@ -37,8 +45,10 @@ async fn route(config: Arc<Config>, to_loop: mpsc::Sender<ToLoop>, call: Arc<Cal
         };
         return send(config, call, Found::file(file, "no-store"), true, None).await;
     }
-    if !gate::welcome(&config, &call, path).await.map_err(|()| io::Error::other("invalid access headers"))? {
-        return http::forbidden();
+    match gate::welcome(&config, &call, path).await {
+        Ok(true) => {}
+        Ok(false) => return media::denied(path, http::forbidden()),
+        Err(()) => return media::denied(path, http::internal()),
     }
     if path == b"/"
         && let Some(location) = hooks::beside_the_phone(&to_loop, url.query).await
@@ -61,6 +71,11 @@ async fn route(config: Arc<Config>, to_loop: mpsc::Sender<ToLoop>, call: Arc<Cal
     if let Some(map) = path.strip_prefix(b"/ofm/") {
         return ofm::answer(map, files::accepts_gzip(&call)?).await;
     }
+    // http::read_head rejects every method but GET before it constructs a Call.
+    let library = library();
+    if let Some(answer) = library.answer(path, &call.target).await {
+        return answer;
+    }
     let found = if path == b"/cover" {
         let Some(file) = hooks::cover(&to_loop, url.query).await else {
             return http::missing();
@@ -79,6 +94,10 @@ async fn route(config: Arc<Config>, to_loop: mpsc::Sender<ToLoop>, call: Arc<Cal
     let Some(found) = found else {
         return http::forbidden();
     };
+    // A local symlink or a normalized path must not recover a shadow under a different URL.
+    if library.reserved(&found.path) {
+        return media::no_store(http::forbidden());
+    }
     let mounted = if found.tile {
         let mut tile = tiles::read(Arc::clone(&config), found.path.clone()).await;
         if matches!(tile, Err(tiles::Error::Missing))

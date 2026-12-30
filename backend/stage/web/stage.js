@@ -13,6 +13,7 @@ import { shownAt, spell as readSpelling, sungAt } from './spell.js';
 import { Lesson } from './lesson.js';
 import { Take } from './take.js';
 import { Cards, el } from './cards.js';
+import { syncCredits } from './credits.js';
 import { Queue } from './queue.js';
 import { Records } from './records.js';
 import { Archive } from './archive.js';
@@ -771,8 +772,9 @@ class Cue {
       const { img, ready } = picture(key);
       const own = img.cloneNode();
       own.decoding = 'sync'; // left to the browser's leisure, a picture on a layer of its own may never appear
-      if (document.querySelector(`.solid[data-material="${key}"]`)) f.classList.add('solid'); // the thing itself is there already
+      if (key.endsWith('.glb')) f.classList.remove('solid'); // only the renderer can take the poster away
       f.prepend(own);
+      if (key.endsWith('.glb')) own.addEventListener('error', () => own.remove(), { once: true });
       if (/^vec-[0-9a-f]+\.svg$/.test(f.dataset.drawing ?? '')) redraw(f, f.dataset.drawing, this);
       if (seen.has(key)) continue;
       own.style.opacity = '0';
@@ -1546,6 +1548,7 @@ function later(fn, ms) {
 /** What is on screen becomes the past of the next moment; it stays until the new moment has grown out of it. */
 function carry() {
   moment++;
+  syncCredits();
   sceneStart = wall();
   account();
   if (media.audio) fadeOut(media.audio);
@@ -2512,12 +2515,21 @@ const alphabet = lettersReady().then(() => {
   if (take.able) take.size(V.w, V.h, devicePixelRatio);
   if (media.data) enterSpace();
 }).catch((e) => console.warn('letters', e)); // without them words are text
+const activeSolids = new Map(); // current figures, apart from those still in transition
 function syncSolids(dt) {
   const spots = new Map();
+  if (activeSolids.size) activeSolids.clear();
   for (const c of cues.values()) {
     if (c.leaving != null) continue;
-    for (const f of c.body.querySelectorAll('[data-material$=".glb"]')) if (!spots.has(f.dataset.material) || !c.stale) spots.set(f.dataset.material, f);
+    for (const f of c.body.querySelectorAll('[data-material$=".glb"]')) {
+      const key = f.dataset.material;
+      if (!/^[\w.-]+\.glb$/.test(key)) continue; // a material name, never a path
+      if (!spots.has(key) || !c.stale) spots.set(key, f);
+      if (!c.stale && /^3d-[0-9a-f]{12}\.glb$/.test(key)) activeSolids.set(key, f);
+    }
   }
+  if (take?.able) for (const key of take.space.modelKeys) activeSolids.set(key, null);
+  syncCredits(activeSolids); // the poster has the same credit, even without WebGL
   if (spots.size || solids?.state().length) solids?.sync(dt, spots, paint.colors[0], sig);
 }
 
@@ -2728,7 +2740,7 @@ function light(x, y) {
 
 let press = null;
 addEventListener('pointerdown', (e) => {
-  if (e.target.closest('#sheet, #gear, #question, #cards, #sign, #onair, #support, #player, #kept, #archive, #queue button')) return;
+  if (e.target.closest('#sheet, #gear, #question, #cards, #sign, #onair, #support, #player, #kept, #archive, #queue button, #solid-credits')) return;
   const say = e.target.closest('button[data-say]');
   const thing = e.target.closest('#dock button, [data-material]');
   const find = resting() && base.placeExpr?.startsWith('perch ') && !song.id && !question && !say && !e.target.closest('button, a, input, #dock, #records, #queue, #archive');
@@ -2913,7 +2925,7 @@ const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get(
 // The page lives as long as the app. When the server comes back with other files, the page makes room for its successor as
 // soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading, now or
 // when he comes back.
-const FILES = ['./', 'stage.js', 'player.js', 'player.css', 'lesson.js', 'pace.js', 'velody.js', 'liquid.js', 'body.js', 'clearance.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'core.js', 'core.wasm', 'tumble.js', 'spell.js', 'take.js', 'way.js', 'blocking.js', 'obstacles.js', 'encore.js', 'ensemble.js', 'spectacle.js', 'singalong.js', 'singer.js', 'verses.js', 'space.js', 'matter.webp', 'forms.js', 'bake.js', 'cards.js', 'cards.css', 'records.js', 'archive.js', 'queue.js', 'fit.js'];
+const FILES = ['./', 'stage.js', 'player.js', 'player.css', 'lesson.js', 'pace.js', 'velody.js', 'liquid.js', 'body.js', 'clearance.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'credits.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'core.js', 'core.wasm', 'tumble.js', 'spell.js', 'take.js', 'song-models.js', 'way.js', 'blocking.js', 'obstacles.js', 'encore.js', 'ensemble.js', 'spectacle.js', 'singalong.js', 'singer.js', 'verses.js', 'space.js', 'matter.webp', 'forms.js', 'bake.js', 'cards.js', 'cards.css', 'records.js', 'archive.js', 'queue.js', 'fit.js'];
 const versions = () => Promise.all(FILES.map((f) => fetch(f, { cache: 'no-cache' }).then((r) => (r.ok ? r.headers.get('etag') : null)))).then((v) => (v.includes(null) ? null : v.join()), () => null);
 let version = versions();
 let outgrown = 0;
