@@ -376,7 +376,7 @@ fn word<'a>(of: &'a Value, key: &str) -> &'a str {
     of.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// What `formation::recover` is given, and the files it came from.
+/// What `formation::recover_candidate` is given, and the files it came from.
 fn sources(m: &Value, asked: &[Requested<'_>], blockers: &mut Blockers) -> (Vec<Source>, BTreeMap<String, Files>) {
     let members = m.get("roster").map_or(&[][..], |roster| items(roster, "members"));
     let sure = |who: &str, name: &str| {
@@ -524,7 +524,7 @@ struct Candidate<'a> {
 impl Candidate<'_> {
     /// The package, the independent reference and the moments of the camera.
     fn build(&self, request: &Value, recovered: &Recovered, report: &mut Map<String, Value>, blockers: &mut Blockers) -> Result<(), Wrong> {
-        match scorebook::compose(self.told, recovered) {
+        match scorebook::compose_candidate(self.told, recovered) {
             Ok(package) => match keep(self.home, "package", &package) {
                 Ok(mark) => drop(report.insert("package".to_owned(), Value::String(mark))),
                 Err(Wrong::Refused(why)) if why == "ValueError" => blockers.add("package", "not_composed", why),
@@ -619,7 +619,7 @@ fn prepare(folder: &Path, request: &Value, source: &str, archives: &[(String, St
         blockers.add("source", "no_sources", "there is nothing to measure");
     } else if frames != 0 && !cast.is_empty() {
         // without them the ledger says so
-        let recovered = formation::recover(given, &cast, frames).map_err(refused)?;
+        let recovered = formation::recover_candidate(given, &cast, frames).map_err(refused)?;
         let told = |value: Result<Value, serde_json::Error>| value.map_err(|wrong| Wrong::Fault(wrong.to_string()));
         report.insert("gaps".to_owned(), told(serde_json::to_value(&recovered.gaps))?);
         report.insert("conflicts".to_owned(), told(serde_json::to_value(&recovered.conflicts))?);

@@ -2,8 +2,8 @@
 
 use super::camera::V3;
 use super::clip::{Clip, mix};
-use super::stage::{Merged, NEAR, Placed, Teller, merged};
-use super::{Actor, BRIDGE, Blocker, Camera, Conflict, FPS, Gap, Kind, Points, SEEN, at, put, runs, spans};
+use super::stage::{Merged, NEAR, Placed, Teller, merged_between};
+use super::{Actor, BRIDGE, Blocker, Camera, Conflict, FPS, Gap, Kind, Points, Policy, SEEN, at, put, runs, spans};
 use crate::series::{self, maximum, median, minimum};
 use crate::skeleton::POINTS;
 
@@ -166,6 +166,10 @@ pub fn bodies(clips: &[Clip], order: &[String], member: &str, n: usize, bad: &[(
 
 /// Off stage: a calibrated wide video shows everybody by name, and this one is not among them, nor went behind somebody.
 pub fn absent(clips: &[Clip], member: &str, place: &Merged, n: usize) -> Vec<bool> {
+    absent_for(clips, member, place, n, Policy::Parity)
+}
+
+fn absent_for(clips: &[Clip], member: &str, place: &Merged, n: usize, policy: Policy) -> Vec<bool> {
     let (mut watched, mut seen, mut near) = (vec![false; n], vec![false; n], vec![false; n]);
     for c in clips {
         if c.kind == Kind::Wide {
@@ -183,7 +187,10 @@ pub fn absent(clips: &[Clip], member: &str, place: &Merged, n: usize) -> Vec<boo
     for (s, e) in runs(&gone) {
         let length = e.saturating_sub(s);
         let touched = |a: usize, b: usize| near.get(a..b.min(n)).is_some_and(|near| near.contains(&true));
-        if length < AWAY || touched(s.saturating_sub(3), s) || touched(e.min(n), e.saturating_add(3)) {
+        // A clear wide shot can establish a late entrance or early exit even near the edge of the song.
+        // Candidate composition separately requires every key of the operator's declared dance.
+        let edge = policy == Policy::Candidate && (s == 0 || e == n);
+        if (!edge && length < AWAY) || touched(s.saturating_sub(3), s) || touched(e.min(n), e.saturating_add(3)) {
             continue;
         }
         let before = place.ok.iter().take(s).rposition(|ok| *ok);
@@ -278,13 +285,25 @@ fn tellers<'a>(clips: &'a mut [Clip], places: &'a [Vec<Placed>], member: &str) -
 }
 
 pub(super) struct Cast {
+    policy: Policy,
     pub(super) actors: Vec<(String, Actor)>,
     pub(super) gaps: Vec<Gap>,
     pub(super) blockers: Vec<Blocker>,
 }
 
 /// The cameras that are still missing, and then everybody of the cast. `clips` are the videos that are used.
-pub(super) fn cast(clips: &mut [Clip], order: &[String], members: &[String], frames: usize, log: &mut Vec<Conflict>) -> Cast {
+pub(super) fn cast(
+    clips: &mut [Clip],
+    order: &[String],
+    members: &[String],
+    frames: usize,
+    log: &mut Vec<Conflict>,
+    policy: Policy,
+) -> Cast {
+    let cuts: Vec<bool> = match policy {
+        Policy::Parity => Vec::new(),
+        Policy::Candidate => (0..frames).map(|i| clips.iter().any(|c| c.link.get(i) != c.link.get(i.saturating_sub(1)))).collect(),
+    };
     let mut places: Vec<Vec<Placed>> = clips.iter().map(Clip::place).collect();
     // a dancer who stands up is about one standing height: else the marks are in another unit, or wrong
     for (clip, places) in clips.iter_mut().zip(&mut places) {
@@ -301,7 +320,7 @@ pub(super) fn cast(clips: &mut [Clip], order: &[String], members: &[String], fra
     let known: Option<Vec<(String, Merged)>> = clips
         .iter()
         .any(|c| !c.how.is_empty())
-        .then(|| members.iter().map(|m| (m.clone(), merged(&mut tellers(clips, &places, m), frames))).collect());
+        .then(|| members.iter().map(|m| (m.clone(), merged_between(&mut tellers(clips, &places, m), frames, &cuts))).collect());
     for (clip, places) in clips.iter_mut().zip(&mut places) {
         let before = clip.how.len();
         clip.fit(known.as_deref());
@@ -309,9 +328,9 @@ pub(super) fn cast(clips: &mut [Clip], order: &[String], members: &[String], fra
             *places = clip.place();
         }
     }
-    let mut out = Cast { actors: Vec::with_capacity(members.len()), gaps: Vec::new(), blockers: Vec::new() };
+    let mut out = Cast { policy, actors: Vec::with_capacity(members.len()), gaps: Vec::new(), blockers: Vec::new() };
     for (number, member) in (1_i64..).zip(members) {
-        let place = merged(&mut tellers(clips, &places, member), frames);
+        let place = merged_between(&mut tellers(clips, &places, member), frames, &cuts);
         let views: Vec<View> = clips
             .iter()
             .zip(&places)
@@ -362,7 +381,7 @@ impl Cast {
         let observed: Vec<bool> = place.ok.iter().zip(&points.who).map(|(&ok, &who)| ok && who >= 0).collect();
         let seen: Vec<bool> = (0..frames).map(|i| many.iter().any(|(_, p, _)| at(&p.have, i))).collect();
         let on: Vec<bool> = if seen.contains(&true) {
-            absent(clips, member, place, frames).into_iter().map(|off| !off).collect()
+            absent_for(clips, member, place, frames, self.policy).into_iter().map(|off| !off).collect()
         } else {
             vec![false; frames]
         };
@@ -394,7 +413,12 @@ impl Cast {
         let mut interpolated = vec![false; frames];
         for (s, e) in runs(&missed) {
             let length = e.saturating_sub(s);
-            let filled = length <= BRIDGE && s > 0 && e < frames && at(&observed, s.saturating_sub(1)) && at(&observed, e);
+            let filled = self.policy == Policy::Parity
+                && length <= BRIDGE
+                && s > 0
+                && e < frames
+                && at(&observed, s.saturating_sub(1))
+                && at(&observed, e);
             interpolated.iter_mut().skip(s).take(length).for_each(|to| *to = filled);
             let why = why.get(s..e).unwrap_or(&[]);
             for (a, b) in spans(&vec![true; length], |i| why.get(i) != why.get(i.saturating_sub(1))) {

@@ -4,7 +4,7 @@
 use super::camera::{M3, V3, Z, held, views};
 use super::fit::{Fit, fitted};
 use super::stage::{Merged, Placed, placed};
-use super::{BODY, Calibration, Conflict, FPS, HIPS, Kind, SEEN, Source, at, index, put, runs, spans};
+use super::{BODY, Calibration, Conflict, FPS, HIPS, Kind, Policy, SEEN, Source, at, index, put, runs, spans};
 use crate::py::num;
 use crate::series::{self, maximum, median, minimum};
 use crate::skeleton::{self, POINTS, TALL};
@@ -13,6 +13,9 @@ use std::collections::BTreeMap;
 
 mod cameras;
 mod follow;
+mod identity;
+#[cfg(test)]
+mod observations;
 mod people;
 
 /// `camera_score`; `group_watch.py` gives 0.35 to a background that may be a wall of lights.
@@ -301,6 +304,16 @@ pub fn tall(body: &[[f64; 2]; BODY], conf: &[f64; BODY], [_, top, _, bottom]: [f
 impl Clip {
     /// Why a source is not used, or the source in the time of the song.
     pub fn new(source: Source, members: &[String], frames: usize, log: &mut Vec<Conflict>) -> Result<Clip, &'static str> {
+        Self::read(source, members, frames, log, Policy::Parity)
+    }
+
+    pub(super) fn read(
+        source: Source,
+        members: &[String],
+        frames: usize,
+        log: &mut Vec<Conflict>,
+        policy: Policy,
+    ) -> Result<Clip, &'static str> {
         let kind = source.kind.as_deref().and_then(Kind::of).ok_or("kind")?;
         let (Some(offset), Some(tracks)) = (source.offset.filter(|o| o.is_finite()), source.tracks) else {
             return Err("offset_or_tracks");
@@ -318,9 +331,9 @@ impl Clip {
             }
         }
         clip.named.retain(|(_, member)| members.contains(member));
-        clip.cut(log);
-        clip.sample();
-        clip.people = members.iter().filter_map(|m| clip.person(m, log)).collect();
+        clip.cut_for(log, policy);
+        clip.sample(policy);
+        clip.people = members.iter().filter_map(|m| clip.person_for(m, log, policy)).collect();
         clip.f = vec![f64::NAN; frames];
         clip.r = vec![[[f64::NAN; 3]; 3]; frames];
         clip.c = vec![[f64::NAN; 3]; frames];

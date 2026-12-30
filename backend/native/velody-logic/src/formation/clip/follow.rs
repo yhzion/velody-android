@@ -4,6 +4,8 @@ use super::*;
 
 /// Seconds between two pictures over which a movement is a straight line.
 const APART_S: f64 = 0.07;
+/// Roundoff in subtracting the source offset, not a window in which to borrow a picture.
+const ROUND_S: f64 = 1e-9;
 /// Pictures without a measured movement of the camera that may be bridged.
 const PATCH: usize = 3;
 /// Standing heights in one picture: nobody moves so, only a cut does.
@@ -12,6 +14,10 @@ const LEAP: f64 = 0.35;
 impl Clip {
     /// Shots and links, and who may no longer be who they were.
     pub fn cut(&mut self, log: &mut Vec<Conflict>) {
+        self.cut_for(log, Policy::Parity);
+    }
+
+    pub(super) fn cut_for(&mut self, log: &mut Vec<Conflict>, policy: Policy) {
         let n = self.time.len();
         let [h, w] = self.data.size;
         let d = &self.data;
@@ -114,8 +120,9 @@ impl Clip {
             self.suspect("track_across_cut", track, row, log);
         }
         let mut known = vec![true; n];
+        let apart = if policy == Policy::Candidate { APART_S + ROUND_S } else { APART_S };
         let mut edge: Vec<bool> = (0..n)
-            .map(|r| at(&cut, r) || at(&broken, r) || r == 0 || at(&self.time, r) - at(&self.time, r.saturating_sub(1)) > APART_S)
+            .map(|r| at(&cut, r) || at(&broken, r) || r == 0 || at(&self.time, r) - at(&self.time, r.saturating_sub(1)) > apart)
             .collect();
         for ((m, &cut), &broken) in moves.iter_mut().zip(&cut).zip(&broken) {
             if cut || broken {
@@ -165,9 +172,12 @@ impl Clip {
             }
         }
         (self.row_shot, self.row_link, self.row_moves, self.row_known) = (shot, link, moves, known);
+        if policy == Policy::Candidate {
+            self.check_tracks(&mut order, log);
+        }
     }
 
-    fn suspect(&mut self, kind: &str, track: i64, row: usize, log: &mut Vec<Conflict>) {
+    pub(super) fn suspect(&mut self, kind: &str, track: i64, row: usize, log: &mut Vec<Conflict>) {
         if row < self.doubtful.get(&track).copied().unwrap_or(self.time.len()) {
             self.doubtful.insert(track, row);
             let who: Vec<String> = self.named.iter().filter(|(t, _)| *t == track).map(|(_, m)| m.clone()).collect();
@@ -176,19 +186,24 @@ impl Clip {
     }
 
     /// What every frame of the song sees of the pictures.
-    pub(super) fn sample(&mut self) {
+    pub(super) fn sample(&mut self, policy: Policy) {
         let (s, n) = (&self.time, self.n);
         let link = &self.row_link;
         let (mut valid, mut low, mut high, mut part) =
             (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
+        let (snap, hold, apart) = match policy {
+            Policy::Parity => (0.004, 0.045, APART_S),
+            Policy::Candidate => (ROUND_S, ROUND_S, APART_S + ROUND_S),
+        };
         for frame in 0..n {
             let now = frame as f64 / FPS as f64;
-            let below = series::place_of(s, now + 0.004, true).checked_sub(1);
+            let below = series::place_of(s, now + snap, true).checked_sub(1);
             let lo = below.unwrap_or(0);
-            let hi = lo.saturating_add(1).min(s.len().saturating_sub(1));
+            let exact = (now - at(s, lo)).abs() <= hold;
+            let hi = if policy == Policy::Candidate && exact { lo } else { lo.saturating_add(1).min(s.len().saturating_sub(1)) };
             let far = at(s, hi) - at(s, lo);
-            let inside = hi > lo && at(link, hi) == at(link, lo) && far <= APART_S;
-            valid.push(below.is_some() && (inside || (now - at(s, lo)).abs() <= 0.045));
+            let inside = hi > lo && at(link, hi) == at(link, lo) && far <= apart;
+            valid.push(below.is_some() && (inside || exact));
             low.push(lo);
             high.push(hi);
             part.push(if inside { series::clip((now - at(s, lo)) / maximum(far, 1e-9), 0.0, 1.0) } else { 0.0 });
