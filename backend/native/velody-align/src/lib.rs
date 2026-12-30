@@ -8,6 +8,9 @@ use std::ptr::NonNull;
 
 use libloading::Library;
 
+mod measure;
+pub use measure::Roots;
+
 /// MMS_FA without star, followed by the alignment wildcard.
 pub const WIDTH: usize = 29;
 

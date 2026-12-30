@@ -601,3 +601,8 @@ functions = ["_settled", "_sources", "_actors", "_pieces", "_seen", "_bridged", 
 from = "34bb99ba"
 file = "backend/stage/align.py"
 functions = ["spell", "tight", "certainty", "phrase", "rise", "finish", "Ear.singing", "Ear.glide"]
+
+[analyze]
+from = "7d835b28"
+file = "backend/stage/analyze.py"
+functions = ["level", "loudness"]

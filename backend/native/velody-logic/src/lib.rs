@@ -14,6 +14,7 @@ pub mod agent_jobs;
 pub mod agent_reach;
 pub mod agent_secrets;
 pub mod align;
+pub mod analyze;
 pub mod answer;
 pub mod atmosphere;
 pub mod booked;

@@ -2441,6 +2441,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "toml",
+ "velody-align",
  "velody-logic",
  "velody-pil",
  "velody-store",

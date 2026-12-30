@@ -9,6 +9,7 @@ name = "velody-door"
 path = "src/main.rs"
 
 [dependencies]
+velody-align = { path = "../velody-align" }
 velody-logic = { path = "../velody-logic", features = ["line"] }
 velody-pil = { path = "../velody-pil" }
 velody-store = { path = "../velody-store" }

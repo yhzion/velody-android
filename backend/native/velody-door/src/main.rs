@@ -18,6 +18,7 @@ mod agent_jobs;
 mod agent_reach;
 mod agent_secrets;
 mod align;
+mod analyze;
 mod answer;
 mod args;
 #[allow(dead_code, reason = "the arrays of a case, shared with the parts of the other modules of numbers")]
@@ -148,6 +149,7 @@ fn answer(case: &Value) -> Answer {
         Some(("mails", name)) => asked(mails::call(name, &Args::from_line(case))),
         Some(("agent_secrets", name)) => asked(agent_secrets::call(name, &Args::from_line(case))),
         Some(("align", name)) => asked(align::call(name, &Args::from_line(case))),
+        Some(("analyze", name)) => asked(analyze::call(name, &Args::from_line(case))),
         Some(("means", name)) => asked(means::call(name, &Args::from_line(case))),
         Some(("microsoft", name)) => asked(microsoft::call(name, &Args::from_line(case))),
         Some(("model_scout", name)) => asked(model_scout::call(name, &Args::from_line(case))),

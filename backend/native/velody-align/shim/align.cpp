@@ -120,6 +120,13 @@ API bool velody_align_sounds(Ear* model, const float* voice, const float* mix, s
     });
 }
 
+// Use the same vector kernel as Tensor.sqrt(), including the wheel's MKL rounding.
+API bool velody_align_sqrt(float* values, size_t count, Error* error) noexcept {
+    return attempt(error, [&] {
+        at::from_blob(values, {static_cast<int64_t>(count)}, at::kFloat).sqrt_();
+    });
+}
+
 // Called after the timing code has hushed the log scores.
 API bool velody_align_exp(const float* log, size_t count, float* prob, float* unlikely, Error* error) noexcept {
     return attempt(error, [&] {
