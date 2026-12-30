@@ -71,12 +71,8 @@ fn save(target: &Path, part: &Path, bytes: &[u8]) -> Result<(), String> {
         // Look through the directory: a regular file here means ENOTDIR, not mkdir's EEXIST.
         fs::metadata(parent.join(".")).map_err(file_error)?;
     }
-    sys::replace_file(part, 0o644, bytes).map_err(file_error)?;
-    if let Err(why) = sys::rename_file(part, target) {
-        drop(fs::remove_file(part));
-        return Err(file_error(why));
-    }
-    Ok(())
+    // A map that a power loss takes is drawn again.
+    sys::replace_file_by(part, target, 0o644, bytes).map_err(file_error)
 }
 
 struct Input {

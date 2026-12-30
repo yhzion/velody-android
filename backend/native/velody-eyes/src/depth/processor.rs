@@ -77,6 +77,9 @@ fn pass(bytes: Vec<u8>, input: u32, output: u32, stride: usize) -> Result<Vec<u8
         return Ok(bytes);
     }
     let (bits, rows) = kernels(input, output);
+    if stride == 3 {
+        return across(&bytes, input, bits, &rows);
+    }
     let groups = bytes.chunks_exact(stride.saturating_mul(input as usize));
     let mut result = Vec::with_capacity(groups.len().saturating_mul(output as usize).saturating_mul(stride));
     let mut sums = vec![0_i32; stride];
@@ -91,6 +94,25 @@ fn pass(bytes: Vec<u8>, input: u32, output: u32, stride: usize) -> Result<Vec<u8
             }
             #[expect(clippy::cast_sign_loss, reason = "clipped byte after the fixed-point pass")]
             result.extend(sums.iter().map(|sum| (sum >> bits).clamp(0, 255) as u8));
+        }
+    }
+    Ok(result)
+}
+
+/// [`pass`] along the rows, a pixel at a time.
+fn across(bytes: &[u8], input: u32, bits: u32, kernels: &[Kernel]) -> Result<Vec<u8>, PilError> {
+    let rows = bytes.as_chunks::<3>().0.chunks_exact(input as usize);
+    let mut result = Vec::with_capacity(rows.len().saturating_mul(kernels.len()).saturating_mul(3));
+    for row in rows {
+        for kernel in kernels {
+            let mut sums = [(1 << bits) >> 1; 3];
+            for (&weight, sample) in kernel.weights.iter().zip(row.get(kernel.first..).ok_or(PilError::BadSize)?) {
+                for (sum, &value) in sums.iter_mut().zip(sample) {
+                    *sum = i32::wrapping_add(*sum, i32::from(weight).wrapping_mul(i32::from(value)));
+                }
+            }
+            #[expect(clippy::cast_sign_loss, reason = "clipped byte after the fixed-point pass")]
+            result.extend_from_slice(&sums.map(|sum| (sum >> bits).clamp(0, 255) as u8));
         }
     }
     Ok(result)
