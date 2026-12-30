@@ -17,7 +17,7 @@ import scripture
 import support
 from support import Support
 from support_store import Store
-from test_voice_gateway import FakeHaru, GatewayCase, tone
+from test_voice_gateway import GatewayCase, tone
 from waits import settled
 
 
@@ -57,7 +57,11 @@ class Model:
 
 
 def cue(kind="term", term="RAG", situation="", sure=0.0, **more):
-    return {"situation": situation, "sure": sure, "card": {"kind": kind, "term": term, "title": term, "text": "찾은 글로 답하는 방법이에요.", "ask": f"{term}가 뭐야?", "search": True, "see": None, **more}}
+    return {
+        "situation": situation,
+        "sure": sure,
+        "card": {"kind": kind, "term": term, "title": term, "text": "찾은 글로 답하는 방법이에요.", "ask": f"{term}가 뭐야?", "search": True, "see": None, **more},
+    }
 
 
 async def until(true, limit=5.0):
@@ -152,21 +156,33 @@ class SilenceTest(Room):
         await session.speak("회의가 곧 시작돼요.")
         await session.report("맡기신 일이 끝났어요.")
         await session.ack("찾아볼게요.")
-        await session.open_haru(greeting=True)
-        await session.open_haru(farewell=True)
-        await session.send_json(json.dumps({"type": "music", "action": "play",
-                                            "track": {"id": "a", "artist": "가", "title": "나", "duration_ms": 1000, "url": "http://x/a.mp3"},
-                                            "tracks": [{"id": "a", "artist": "가", "title": "나", "duration_ms": 1000}]}))
-        await session.send_json(json.dumps({"type": "music", "action": "offer",
-                                            "track": {"id": "a", "artist": "가", "title": "나", "duration_ms": 1000, "url": "http://x/a.mp3"},
-                                            "tracks": [{"id": "a", "artist": "가", "title": "나", "duration_ms": 1000}]}))
+        await session.send_json(
+            json.dumps(
+                {
+                    "type": "music",
+                    "action": "play",
+                    "track": {"id": "a", "artist": "가", "title": "나", "duration_ms": 1000, "url": "http://x/a.mp3"},
+                    "tracks": [{"id": "a", "artist": "가", "title": "나", "duration_ms": 1000}],
+                }
+            )
+        )
+        await session.send_json(
+            json.dumps(
+                {
+                    "type": "music",
+                    "action": "offer",
+                    "track": {"id": "a", "artist": "가", "title": "나", "duration_ms": 1000, "url": "http://x/a.mp3"},
+                    "tracks": [{"id": "a", "artist": "가", "title": "나", "duration_ms": 1000}],
+                }
+            )
+        )
         await self.listen(ws, 2.0)
 
     def test_nothing_sounds_while_it_is_on(self):
         events = self.room(self.everything)
         self.assertEqual(self.sounds(events), 0)
         self.assertEqual([e for e in events if isinstance(e, dict) and e["type"] == "music"], [])
-        self.assertEqual(FakeHaru.opened, [])
+        self.assertEqual(self.reached, [])
         self.assertEqual([card["text"] for card in self.screen.cards], ["회의가 곧 시작돼요.", "맡기신 일이 끝났어요."])
 
     def test_the_same_sounds_while_it_is_off(self):
@@ -226,7 +242,7 @@ class ListeningTest(Room):
 
         events = self.room(script, heard=["불 꺼 줘 그리고 메일 보내", "다음 안건으로 넘어갑시다"])
         self.assertEqual([line["text"] for line in self.lines()], ["불 꺼 줘 그리고 메일 보내", "다음 안건으로 넘어갑시다"])
-        self.assertEqual((self.reached, FakeHaru.opened, self.sounds(events)), ([], [], 0))
+        self.assertEqual((self.reached, self.sounds(events)), ([], 0))
 
     def test_the_recogniser_is_told_what_the_cards_were_about(self):
         self.model.cues = [cue(term="노바엣지")]
@@ -302,7 +318,15 @@ class ListeningTest(Room):
             await until(lambda: "summary" in self.screen.kinds())
             self.assertEqual(session.mode, "continuous")  # the conversation was open before
 
-        self.room(script, heard=["지금 회의 중이니까 대화 지원 켜 줘", "이번 분기 예산은 삼백만 원으로 하고 담당은 김 대리가 맡아서 다음 주 금요일까지 정리하기로 합시다 그리고 나머지는 다음에 봅시다", "대화 지원 꺼"], on=False)
+        self.room(
+            script,
+            heard=[
+                "지금 회의 중이니까 대화 지원 켜 줘",
+                "이번 분기 예산은 삼백만 원으로 하고 담당은 김 대리가 맡아서 다음 주 금요일까지 정리하기로 합시다 그리고 나머지는 다음에 봅시다",
+                "대화 지원 꺼",
+            ],
+            on=False,
+        )
         (record,) = self.store.records("test")
         self.assertEqual((record["title"], record["situation"], record["said"]), ("예산 회의", "meeting", 1))
         self.assertIsNotNone(record["ended"])
@@ -323,6 +347,7 @@ class ListeningTest(Room):
 class CardsTest(Room):
     def shown(self, *said, playing=False, lyrics="", sounds=None, before=None, after=None):
         """The cards that come of the words ``said``, one after another."""
+
         async def script(ws, session):
             if playing:
                 session.sounds.add("music")
@@ -356,9 +381,16 @@ class CardsTest(Room):
         self.assertIn("못 들었어요", cards[1]["title"])
 
     def test_what_the_model_only_believes_is_looked_up(self):
-        for kind, asked, text, looked_up in (("person", "", "주한 대사예요.", True), ("thing", "", "전통찻집이에요.", True), ("answer", "", "2016년이에요.", True),
-                                             ("number", "", "약 105만 원이에요.", True), ("term", "", "틈을 채우는 재료예요.", True), ("point", "", "", False),
-                                             ("answer", "지난주에 뭐라고 했지?", "화요일에 만나기로 했어요.", False), ("answer", "이게 뭐야?", "", True)):
+        for kind, asked, text, looked_up in (
+            ("person", "", "주한 대사예요.", True),
+            ("thing", "", "전통찻집이에요.", True),
+            ("answer", "", "2016년이에요.", True),
+            ("number", "", "약 105만 원이에요.", True),
+            ("term", "", "틈을 채우는 재료예요.", True),
+            ("point", "", "", False),
+            ("answer", "지난주에 뭐라고 했지?", "화요일에 만나기로 했어요.", False),
+            ("answer", "이게 뭐야?", "", True),
+        ):
             card = support.Support._shaped({"kind": kind, "term": "이름", "text": text, "search": False}, asked)
             self.assertEqual(card["search"], looked_up, (kind, asked))
 
@@ -417,8 +449,12 @@ class CardsTest(Room):
         self.assertIn("mostly puts away cards of kind term", self.model.asked[0][2])
 
     def test_the_situation_needs_the_same_answer_twice(self):
-        self.model.cues = [{"situation": "worship", "sure": 0.9, "card": None}, {"situation": "talk", "sure": 0.9, "card": None},
-                           {"situation": "worship", "sure": 0.9, "card": None}, {"situation": "worship", "sure": 0.9, "card": None}]
+        self.model.cues = [
+            {"situation": "worship", "sure": 0.9, "card": None},
+            {"situation": "talk", "sure": 0.9, "card": None},
+            {"situation": "worship", "sure": 0.9, "card": None},
+            {"situation": "worship", "sure": 0.9, "card": None},
+        ]
         seen = []
         real = Screen.support
         with mock.patch.object(Screen, "support", lambda s, d, state: (seen.append(state["situation"]), real(s, d, state))[1]):
@@ -483,12 +519,33 @@ class LogTest(Room):
             await session.support.touched("off", "")
             await until(lambda: not session.support.record and any("summary of record" in line for line in self.said), 20)
 
-        log = self.logged(script, on=False, heard=["노바엣지 제안서를 다시 검토해 보도록 합시다 예산은 삼백만 원입니다", "노바엣지 담당은 김 대리가 맡기로 합시다",
-                                                    "그러면 다음 주 금요일까지 정리해서 다시 모이는 것으로 합시다", "뚝 뚝 뚝"])
-        for step in ("touched on", "conversation support on", "sound from the microphone arrives", "of sound understood in", "line written (said,",
-                     "looked at 1 new line(s)", ": card of kind term (situation meeting 0.80)", " card term ", "card of kind term held back: it was explained a short while ago",
-                     "nobody could look", "not written down (a phrase the recogniser makes up)", "touched off", "conversation support off after",
-                     "3 lines written, 1 not written down, 3 looks (1 failed), 1 cards", "summary of record"):
+        log = self.logged(
+            script,
+            on=False,
+            heard=[
+                "노바엣지 제안서를 다시 검토해 보도록 합시다 예산은 삼백만 원입니다",
+                "노바엣지 담당은 김 대리가 맡기로 합시다",
+                "그러면 다음 주 금요일까지 정리해서 다시 모이는 것으로 합시다",
+                "뚝 뚝 뚝",
+            ],
+        )
+        for step in (
+            "touched on",
+            "conversation support on",
+            "sound from the microphone arrives",
+            "of sound understood in",
+            "line written (said,",
+            "looked at 1 new line(s)",
+            ": card of kind term (situation meeting 0.80)",
+            " card term ",
+            "card of kind term held back: it was explained a short while ago",
+            "nobody could look",
+            "not written down (a phrase the recogniser makes up)",
+            "touched off",
+            "conversation support off after",
+            "3 lines written, 1 not written down, 3 looks (1 failed), 1 cards",
+            "summary of record",
+        ):
             self.assertIn(step, log)
         for word in ("노바엣지", "예산", "김 대리", "금요일", "뚝"):
             self.assertNotIn(word, log)
@@ -579,8 +636,12 @@ class DayTest(Room):
 
     def test_it_is_written_from_the_minutes_of_its_records_and_the_words_of_those_that_have_none(self):
         meeting = self.said(9, "제안서는 팀장님이 다음 주까지 다시 쓰기로 했고 예산은 그대로 가기로 했습니다")
-        self.store.summarise(meeting, "제안 회의", {"title": "제안 회의", "overview": "제안서를 다시 쓰기로 했습니다.", "points": ["예산은 그대로입니다."], "details": [], "next": ["팀장: 제안서"]},
-                             self.store.lines(meeting)[-1]["id"])
+        self.store.summarise(
+            meeting,
+            "제안 회의",
+            {"title": "제안 회의", "overview": "제안서를 다시 쓰기로 했습니다.", "points": ["예산은 그대로입니다."], "details": [], "next": ["팀장: 제안서"]},
+            self.store.lines(meeting)[-1]["id"],
+        )
         self.said(12, "점심은 국수로 하고 오후에는 도서관에 들러서 빌린 책을 돌려주고 새 책도 몇 권 빌려 오겠습니다")
         self.said(13, "후렴만 되풀이되는 노래 가사입니다", kind="song")
         self.said(25, "다음 날의 이야기입니다")

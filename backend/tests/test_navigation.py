@@ -1,4 +1,5 @@
 """The way he is on: what she says at which turn, when he has left it or arrived, and how a request starts and ends it."""
+
 import asyncio
 import math
 import threading
@@ -25,17 +26,31 @@ def at(north: float, east: float = 0.0) -> tuple[float, float]:
 def osrm(steps: list[tuple], corners: list[tuple[float, float]]) -> dict:
     """An answer of the router: ``steps`` as (type, modifier, road, metres, place), ``corners`` of the line in metres north and east."""
     line = [at(*c) for c in corners]
-    return {"code": "Ok", "routes": [{
-        "distance": sum(s[3] for s in steps), "duration": 180.0,
-        "geometry": {"coordinates": [[lon, lat] for lat, lon in line]},
-        "legs": [{"steps": [{"maneuver": {"type": kind, "modifier": modifier, "location": [at(*place)[1], at(*place)[0]]}, "name": road, "distance": metres}
-                            for kind, modifier, road, metres, place in steps]}]}]}
+    return {
+        "code": "Ok",
+        "routes": [
+            {
+                "distance": sum(s[3] for s in steps),
+                "duration": 180.0,
+                "geometry": {"coordinates": [[lon, lat] for lat, lon in line]},
+                "legs": [
+                    {
+                        "steps": [
+                            {"maneuver": {"type": kind, "modifier": modifier, "location": [at(*place)[1], at(*place)[0]]}, "name": road, "distance": metres}
+                            for kind, modifier, road, metres, place in steps
+                        ]
+                    }
+                ],
+            }
+        ],
+    }
 
 
 # 500 m north, then 1000 m east along 세종대로, on whose way its name changes.
-CORNER = osrm([("depart", "straight", "", 500, (0, 0)), ("turn", "right", "세종대로", 500, (500, 0)),
-               ("new name", "straight", "종로", 500, (500, 500)), ("arrive", "right", "종로", 0, (500, 1000))],
-              [(0, 0), (500, 0), (500, 500), (500, 1000)])
+CORNER = osrm(
+    [("depart", "straight", "", 500, (0, 0)), ("turn", "right", "세종대로", 500, (500, 0)), ("new name", "straight", "종로", 500, (500, 500)), ("arrive", "right", "종로", 0, (500, 1000))],
+    [(0, 0), (500, 0), (500, 500), (500, 1000)],
+)
 
 
 def guide(walk: bool = False, data: dict = CORNER) -> navigation.Guide:
@@ -89,13 +104,14 @@ class GuideTest(unittest.TestCase):
         self.assertEqual(said, [None, None, "250미터 앞에서 우회전해서 세종대로로 가세요.", None, "곧 우회전해서 세종대로로 가세요.", None])
 
     def test_a_road_that_ends_in_a_consonant_takes_the_other_particle(self):
-        data = osrm([("depart", "straight", "", 100, (0, 0)), ("end of road", "left", "남산", 100, (100, 0)), ("arrive", None, "", 0, (100, -100))],
-                    [(0, 0), (100, 0), (100, -100)])
+        data = osrm([("depart", "straight", "", 100, (0, 0)), ("end of road", "left", "남산", 100, (100, 0)), ("arrive", None, "", 0, (100, -100))], [(0, 0), (100, 0), (100, -100)])
         self.assertEqual(fix(guide(data=data), 60).say, "곧 좌회전해서 남산으로 가세요.")
 
     def test_two_turns_close_together_are_told_together(self):
-        data = osrm([("depart", "straight", "", 200, (0, 0)), ("turn", "right", "", 30, (200, 0)), ("turn", "left", "", 200, (200, 30)),
-                     ("arrive", None, "", 0, (400, 30))], [(0, 0), (200, 0), (200, 30), (400, 30)])
+        data = osrm(
+            [("depart", "straight", "", 200, (0, 0)), ("turn", "right", "", 30, (200, 0)), ("turn", "left", "", 200, (200, 30)), ("arrive", None, "", 0, (400, 30))],
+            [(0, 0), (200, 0), (200, 30), (400, 30)],
+        )
         self.assertEqual(fix(guide(data=data), 150).say, "곧 우회전하세요. 이어서 바로 좌회전이에요.")
 
     def test_where_he_is_on_it_and_where_he_is_headed(self):
@@ -111,8 +127,7 @@ class GuideTest(unittest.TestCase):
         self.assertEqual(later.at["step"], 1)
 
     def test_a_long_stretch_after_a_turn_is_told(self):
-        data = osrm([("depart", "straight", "", 200, (0, 0)), ("turn", "right", "", 2000, (200, 0)), ("arrive", None, "", 0, (200, 2000))],
-                    [(0, 0), (200, 0), (200, 2000)])
+        data = osrm([("depart", "straight", "", 200, (0, 0)), ("turn", "right", "", 2000, (200, 0)), ("arrive", None, "", 0, (200, 2000))], [(0, 0), (200, 0), (200, 2000)])
         g = guide(data=data)
         fix(g, 160)
         self.assertEqual(fix(g, 200, 30).say, "2킬로미터 동안 직진하세요.")
@@ -218,6 +233,7 @@ class NavigateTest(Navigating):
             self.assertEqual(self.told(session), [{"type": "navigation", "on": True}])
             self.assertEqual(session.reports, ["서울역까지 1.5킬로미터, 차로 약 3분 걸리는 길로 안내할게요."])
             self.assertNotIn("show", [sent[0] for sent in a.stage.sent])  # no drawn answer lies over the map
+
         asyncio.run(day())
 
     def test_what_the_phone_reports_moves_the_map_and_she_tells_the_turns_and_the_arrival(self):
@@ -230,6 +246,7 @@ class NavigateTest(Navigating):
             self.assertEqual([next(iter(m)) for m in a.stage.shown()], ["route", "at", "at", "at", "arrived"])
             self.assertEqual(self.told(session)[-1], {"type": "navigation", "on": False})
             self.assertEqual(a.navigator.trips, {})
+
         asyncio.run(day())
 
     def test_a_way_left_is_found_anew_from_where_he_is(self):
@@ -241,6 +258,7 @@ class NavigateTest(Navigating):
             self.assertEqual(self.fetch.call_args.args[0], at(300, -200))
             self.assertEqual(session.reports[-1], "길을 벗어나서 새 길로 안내할게요.")
             self.assertEqual([m for m in a.stage.shown() if "route" in m][1:], [a.stage.shown()[0]])
+
         asyncio.run(day())
 
     def test_it_ends_by_his_word_and_by_the_button_of_the_screen(self):
@@ -285,6 +303,7 @@ class NavigateTest(Navigating):
             await self.say(a, session, "서울역까지 안내해 줘")
             self.assertEqual((a.navigator.trips, a.stage.shown(), self.destination.call_count), ({}, [], 0))
             self.assertEqual(session.reports, [a.roles.refusal])
+
         asyncio.run(day())
 
     def held_back(self, name: str) -> threading.Event:
@@ -314,6 +333,7 @@ class NavigateTest(Navigating):
             await until(lambda: "fold" in a.navigator.trips and session.reports)
             self.assertEqual(a.navigator.trips["fold"].goal["name"], "서울역")
             self.assertEqual(session.reports, ["서울역까지 1.5킬로미터, 차로 약 3분 걸리는 길로 안내할게요."])
+
         asyncio.run(day())
 
     def test_ending_the_way_also_ends_the_one_that_is_still_looked_for(self):
@@ -327,6 +347,7 @@ class NavigateTest(Navigating):
             gate.set()
             self.assertEqual((await first, a.navigator.trips, a.stage.shown()), ("", {}, []))
             self.assertFalse(a.navigator.stop("fold"))
+
         asyncio.run(day())
 
     def test_a_phone_that_cannot_follow_is_told_so(self):
@@ -336,6 +357,7 @@ class NavigateTest(Navigating):
             await a.on_control(session, {"type": "hello", "device": "fold"})
             await self.say(a, session, "서울역까지 안내해 줘")
             self.assertIn("업데이트", session.reports[-1])
+
         asyncio.run(day())
 
     def test_a_phone_that_still_follows_a_way_nobody_knows_is_told_to_stop(self):
@@ -345,6 +367,7 @@ class NavigateTest(Navigating):
             await a.on_control(session, {"type": "hello", "device": "fold", "navigation": True, "navigating": True})
             await until(lambda: self.told(session))
             self.assertEqual(self.told(session), [{"type": "navigation", "on": False}])
+
         asyncio.run(day())
 
 
@@ -383,6 +406,7 @@ class ModeTest(Navigating):
             await a.on_control(session, {"type": "location", **HERE, "car": True})
             await self.say(a, session, "편의점까지 안내해 줘")
             self.assertEqual(self.walked(), [False])
+
         asyncio.run(day())
 
     def test_what_a_left_behind_line_of_the_phone_says_does_not_count(self):
@@ -393,6 +417,7 @@ class ModeTest(Navigating):
             await a.on_control(left, {"type": "location", **HERE, "speed": 15.0, "car": True})
             await self.say(a, session, "편의점까지 안내해 줘")
             self.assertEqual(self.walked(), [True])
+
         asyncio.run(day())
 
     def test_what_he_says_counts_and_is_not_changed_by_how_he_moves(self):
@@ -400,16 +425,19 @@ class ModeTest(Navigating):
             a, session = await self.going({**PLAN, "action": {"to": "서울역", "walk": True}})
             await self.move(a, session, 15.0, 8, car=True)
             self.assertEqual(self.walked(), [True])
+
         asyncio.run(day())
 
     def test_getting_into_the_car_or_going_fast_changes_the_way_to_the_road(self):
         for speed, n, car in ((0.0, 1, True), (8.0, 4, False)):
+
             async def day():
                 a, session = await self.going(goal={**GOAL, "lat": at(900)[0], "lon": at(900)[1]})
                 await self.move(a, session, speed, n, car)
                 self.assertEqual(self.walked()[-2:], [True, False])
                 self.assertIn("자동차 길", session.reports[-1])
                 self.assertFalse(a.stage.shown()[-1]["route"]["walk"])
+
             with self.subTest(speed=speed, car=car):
                 asyncio.run(day())
 
@@ -419,21 +447,23 @@ class ModeTest(Navigating):
             await self.move(a, session, 0.0, 40, car=True)
             await self.move(a, session, 1.5, 40, car=True)
             self.assertEqual(self.walked(), [False])
+
         asyncio.run(day())
 
     def far(self, metres: int) -> dict:
         """The router answers with a straight way of ``metres``; returns its goal."""
-        self.fetch.return_value = navigation.parse_route(osrm([("depart", "straight", "", metres, (0, 0)), ("arrive", None, "", 0, (metres, 0))],
-                                                              [(0, 0), (metres, 0)]))
+        self.fetch.return_value = navigation.parse_route(osrm([("depart", "straight", "", metres, (0, 0)), ("arrive", None, "", 0, (metres, 0))], [(0, 0), (metres, 0)]))
         return {"name": "서울역", "lat": at(metres)[0], "lon": at(metres)[1]}
 
     def test_a_crawl_on_a_way_by_car_is_not_taken_for_walking(self):
         for speed, metres in ((2.0, 5000), (2.0, 2000), (1.5, 10000)):
+
             async def day():
                 a, session = await self.going(goal=self.far(metres))
                 await self.move(a, session, speed, 40)
                 self.assertEqual(self.walked()[-1], False)
                 self.assertFalse(a.navigator.trips["fold"].walk)
+
             with self.subTest(speed=speed, metres=metres):
                 asyncio.run(day())
 
@@ -442,6 +472,7 @@ class ModeTest(Navigating):
             a, session = await self.going(goal=self.far(2000))
             await self.move(a, session, 1.3, 40)
             self.assertEqual(self.walked(), [False, True])
+
         asyncio.run(day())
 
     def test_getting_out_of_the_car_and_walking_on_changes_the_way_to_the_path(self):
@@ -451,6 +482,7 @@ class ModeTest(Navigating):
             await self.move(a, session, 1.3, 12)
             self.assertEqual(self.walked(), [False, True])
             self.assertIn("걷는 길", session.reports[-1])
+
         asyncio.run(day())
 
     def test_the_switch_on_the_screen_decides_from_then_on(self):
@@ -460,6 +492,7 @@ class ModeTest(Navigating):
             await asyncio.sleep(0.1)
             await self.move(a, session, 15.0, 8, car=True)
             self.assertEqual(self.walked(), [False, True])
+
         asyncio.run(day())
 
 
@@ -490,6 +523,7 @@ class SwitchTest(Navigating):
 
     def test_the_last_touch_counts(self):
         for ways, walk in ((("walk", "drive"), False), (("walk", "drive", "walk"), True)):
+
             async def day():
                 gate = self.held_back(walk=True)
                 a, session = await self.began()
@@ -497,6 +531,7 @@ class SwitchTest(Navigating):
                 gate.set()
                 await asyncio.sleep(0.1)
                 self.ends(a, session, walk)
+
             with self.subTest(ways=ways):
                 asyncio.run(day())
 
@@ -512,6 +547,7 @@ class SwitchTest(Navigating):
             await asyncio.sleep(0.1)
             self.ends(a, session, True)
             self.assertEqual(self.fetch.call_args.args[0], at(300, -200))
+
         asyncio.run(day())
 
 
@@ -521,7 +557,8 @@ class GatewayTest(FaultCase):
         session = self.session()
         await session.report("곧 우회전하세요.", passing=True)
         self.assertEqual((phone.said(), session.mode), (["곧 우회전하세요."], "idle"))
-        self.assertIsNone(session.haru)
+        self.assertFalse(session.held)
+        self.assertFalse(session.quiet)
         await phone.drop()
 
     async def test_the_phone_can_end_the_way_itself(self):

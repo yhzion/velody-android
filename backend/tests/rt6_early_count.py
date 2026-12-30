@@ -4,6 +4,7 @@
 
 Speech and recognition time are both shortened ten times (same ratio as the real thing).
 """
+
 import asyncio
 import sys
 
@@ -11,7 +12,7 @@ import numpy as np
 
 backend = sys.argv[1]
 sys.path.insert(0, backend)
-from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE  # noqa: E402
+from audio import FRAME_SAMPLES, SAMPLE_RATE  # noqa: E402
 from voice_gateway import Deps, PhoneSession  # noqa: E402
 
 FPS = SAMPLE_RATE / FRAME_SAMPLES
@@ -27,8 +28,7 @@ def session_with(texts, delay):
             await asyncio.sleep(delay)
         return texts.pop(0) if texts else ""
 
-    deps = Deps(haru_factory=None, reference_wav=lambda: b"", transcribe=transcribe,
-                match_wake=lambda t: False, match_stop=lambda t: False, is_check=lambda text: False)
+    deps = Deps(transcribe=transcribe, match_wake=lambda t: False, match_stop=lambda t: False, is_check=lambda text: False)
     session = PhoneSession(None, deps)
     session.mode = "tap"
     session.vad.active = True
