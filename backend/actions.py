@@ -4488,7 +4488,6 @@ def install(deps) -> Actions:
     def start() -> None:
         stage.start()
         actions.spawn(actions.follow_queue())
-        actions.spawn(speech.voice(deps))  # her first words to people do not wait for it
         for job in agent_jobs.load():  # they went on while the gateway was away
             actions.spawn(actions.follow(job))
         actions.spawn(asyncio.to_thread(model_choice.catalog))  # the first look at the list is slow
