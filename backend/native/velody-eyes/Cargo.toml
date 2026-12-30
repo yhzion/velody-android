@@ -7,11 +7,17 @@ description = "The programs that load a trained model on the processor: how a re
 publish = false
 
 [dependencies]
+base64 = "=0.22.1"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.13.1", default-features = false, features = ["http1", "server"] }
+libloading = "=0.8.9"
 # The ONNX Runtime is never built or downloaded: the very library that the Python uses is loaded when a program starts.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["float_roundtrip", "preserve_order"] } # the order of a dict is heard by who reads it
-tokio = { version = "=1.55.0", default-features = false, features = ["rt"] }
-velody-logic = { path = "../velody-logic" }
+tokenizers = { version = "=0.23.2", default-features = false, features = ["onig"] }
+tokio = { version = "=1.55.0", default-features = false, features = ["rt", "io-util", "net", "signal", "sync", "time", "macros"] }
+velody-logic = { path = "../velody-logic", features = ["line"] }
 velody-out = { path = "../velody-out" }
 velody-pil = { path = "../velody-pil" }
 velody-store = { path = "../velody-store" } # `npz`, the reader of what numpy writes

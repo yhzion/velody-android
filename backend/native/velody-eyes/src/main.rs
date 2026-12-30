@@ -7,6 +7,7 @@ mod depth;
 mod ffmpeg;
 mod onnx;
 mod palate;
+mod senses;
 
 use std::process::ExitCode;
 use velody_logic::sys;
@@ -17,8 +18,9 @@ fn main() -> ExitCode {
     let done = match (word.as_deref().and_then(|word| word.to_str()), words.next()) {
         (Some("palate"), None) => palate::serve(),
         (Some("depth"), None) => depth::serve(),
+        (Some("senses"), None) => senses::serve(),
         _ => {
-            sys::report(format_args!("usage: velody-eyes palate|depth"));
+            sys::report(format_args!("usage: velody-eyes palate|depth|senses"));
             return ExitCode::from(2);
         }
     };
