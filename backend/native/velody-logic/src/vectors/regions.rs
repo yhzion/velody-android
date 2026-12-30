@@ -1,7 +1,6 @@
 //! Region topology and edge prices for `tools/stage/vectors/regions.py`.
 
 use super::moments::{error, model};
-use std::collections::HashMap;
 
 type Sums = [f64; 16];
 
@@ -81,33 +80,162 @@ pub fn borders(width: usize, cells: &[usize], owners: &[i32]) -> Option<Vec<Bord
     Some(table.into_iter().flatten().collect())
 }
 
-fn coalesce(edges: &mut Vec<Border>, parents: &[usize], fresh: &mut [bool], costs: &mut [f64]) -> Option<()> {
-    let mut slots = HashMap::with_capacity(edges.len());
-    let mut kept = 0;
-    for e in 0..edges.len() {
-        let Border(a, b, length) = *edges.get(e)?;
-        let (a, b) = (*parents.get(a)?, *parents.get(b)?);
-        if a == b {
-            continue;
-        }
-        let pair = (a.min(b), a.max(b));
-        if let Some(&previous) = slots.get(&pair) {
-            let edge: &mut Border = edges.get_mut(previous)?;
-            edge.2 += length;
-            *fresh.get_mut(pair.0)? = true;
-        } else {
-            slots.insert(pair, kept);
-            *edges.get_mut(kept)? = Border(pair.0, pair.1, length);
-            *costs.get_mut(kept)? = *costs.get(e)?;
-            kept = kept.checked_add(1)?;
-        }
-    }
-    edges.truncate(kept);
-    Some(())
+/// No edge at all: dearer than every other.
+const NOTHING: (f64, usize) = (f64::INFINITY, usize::MAX);
+
+/// The regions and the price of joining two of them. An edge without length is gone; it leaves the lists when they are read.
+struct Mesh<'a> {
+    sums: &'a mut [Sums],
+    residual: Vec<f64>,
+    edges: Vec<Border>,
+    costs: Vec<f64>,
+    beside: Vec<Vec<usize>>,
+    /// The cheapest edge of every region and its price; of equal prices the first edge wins.
+    best: Vec<(f64, usize)>,
 }
 
-/// Only mutual cheapest neighbours can join in a round. Retain the smaller label and update its sums.
-pub fn merge(sums: &mut [Sums], mut edges: Vec<Border>, floor: f64, shapes: usize) -> Option<Vec<usize>> {
+impl<'a> Mesh<'a> {
+    fn new(sums: &'a mut [Sums], edges: Vec<Border>) -> Option<Self> {
+        let residual = sums.iter().map(|r| model(r).map(|fit| fit[11])).collect::<Option<_>>()?;
+        let (mut beside, mut best) = (vec![Vec::new(); sums.len()], vec![NOTHING; sums.len()]);
+        for (e, &Border(a, b, _)) in edges.iter().enumerate() {
+            beside.get_mut(a)?.push(e);
+            beside.get_mut(b)?.push(e);
+        }
+        let mut mesh = Self { sums, residual, costs: vec![0.0; edges.len()], edges, beside, best: Vec::new() };
+        for e in 0..mesh.edges.len() {
+            let cost = mesh.price(e)?;
+            let Border(a, b, _) = *mesh.edges.get(e)?;
+            for i in [a, b] {
+                let choice = best.get_mut(i)?;
+                if (cost, e) < *choice {
+                    *choice = (cost, e);
+                }
+            }
+        }
+        mesh.best = best;
+        Some(mesh)
+    }
+
+    fn there(&self, e: usize) -> bool {
+        self.edges.get(e).is_some_and(|edge| edge.2 > 0.0)
+    }
+
+    /// What is lost for every pixel of an edge that goes.
+    fn price(&mut self, e: usize) -> Option<f64> {
+        let Border(a, b, length) = *self.edges.get(e)?;
+        let cost = (error(self.sums.get(a)?, self.sums.get(b)?)? - self.residual.get(a)? - self.residual.get(b)?) / length;
+        *self.costs.get_mut(e)? = cost;
+        cost.is_finite().then_some(cost)
+    }
+
+    /// Asks all edges of a region for the cheapest.
+    fn look(&mut self, i: usize) -> Option<()> {
+        let mut own = std::mem::take(self.beside.get_mut(i)?);
+        own.retain(|&e| self.there(e));
+        let mut best = NOTHING;
+        for &e in &own {
+            let choice = (*self.costs.get(e)?, e);
+            if choice < best {
+                best = choice;
+            }
+        }
+        *self.best.get_mut(i)? = best;
+        *self.beside.get_mut(i)? = own;
+        Some(())
+    }
+
+    /// `j` becomes a part of `i`.
+    fn join(&mut self, i: usize, j: usize) -> Option<()> {
+        let other = *self.sums.get(j)?;
+        let row = self.sums.get_mut(i)?;
+        for (a, b) in row.iter_mut().zip(other) {
+            *a += b;
+        }
+        *self.residual.get_mut(i)? = model(row)?[11];
+        let mut edges = std::mem::take(self.beside.get_mut(j)?);
+        self.beside.get_mut(i)?.append(&mut edges);
+        Some(())
+    }
+
+    /// Gives the edges of `i` their new ends and makes one of those that lead to the same region: the first of them. Returns
+    /// how many are gone. `first` is empty before and after.
+    fn rename(&mut self, i: usize, root: &[usize], first: &mut [usize]) -> Option<usize> {
+        let mut gone = 0_usize;
+        let mut twins = Vec::new();
+        let mut own = std::mem::take(self.beside.get_mut(i)?);
+        for &e in &own {
+            let edge = self.edges.get_mut(e)?;
+            if edge.2 <= 0.0 {
+                continue;
+            }
+            let (a, b) = (*root.get(edge.0)?, *root.get(edge.1)?);
+            if a == b {
+                edge.2 = 0.0;
+                gone = gone.checked_add(1)?;
+                continue;
+            }
+            (edge.0, edge.1) = (a.min(b), a.max(b));
+            let to = first.get_mut(if a == i { b } else { a })?;
+            if *to == usize::MAX {
+                *to = e;
+            } else {
+                twins.extend([(a.max(b), a.min(b), *to), (a.max(b), a.min(b), e)]);
+            }
+        }
+        own.retain(|&e| self.there(e));
+        for &e in &own {
+            let Border(a, b, _) = *self.edges.get(e)?;
+            *first.get_mut(if a == i { b } else { a })? = usize::MAX;
+        }
+        if !twins.is_empty() {
+            // The lengths are added in the order of the edges.
+            twins.sort_unstable();
+            twins.dedup();
+            let mut kept = *twins.first()?;
+            for &twin in twins.iter().skip(1) {
+                if (twin.0, twin.1) == (kept.0, kept.1) {
+                    let length = std::mem::take(&mut self.edges.get_mut(twin.2)?.2);
+                    self.edges.get_mut(kept.2)?.2 += length;
+                    gone = gone.checked_add(1)?;
+                } else {
+                    kept = twin;
+                }
+            }
+            own.retain(|&e| self.there(e));
+        }
+        *self.beside.get_mut(i)? = own;
+        Some(gone)
+    }
+
+    /// New prices for all edges of a region that has grown. A region at the other end looks around only when its best edge is
+    /// gone or has become dearer.
+    fn refresh(&mut self, i: usize) -> Option<()> {
+        let own = std::mem::take(self.beside.get_mut(i)?);
+        let mut best = NOTHING;
+        for &e in &own {
+            let choice = (self.price(e)?, e);
+            if choice < best {
+                best = choice;
+            }
+            let Border(a, b, _) = *self.edges.get(e)?;
+            let k = if a == i { b } else { a };
+            let old = *self.best.get(k)?;
+            if !self.there(old.1) || (old.1 == e && choice.0 > old.0) {
+                self.look(k)?;
+            } else if choice < old {
+                *self.best.get_mut(k)? = choice;
+            }
+        }
+        *self.best.get_mut(i)? = best;
+        *self.beside.get_mut(i)? = own;
+        Some(())
+    }
+}
+
+/// Only mutual cheapest neighbours can join in a round. Retain the smaller label and update its sums. The outcome is that of
+/// asking every edge again in every round.
+pub fn merge(sums: &mut [Sums], edges: Vec<Border>, floor: f64, shapes: usize) -> Option<Vec<usize>> {
     let n = sums.len();
     let mut price = floor / 256.0;
     if !(price.is_finite() && price > 0.0)
@@ -117,45 +245,22 @@ pub fn merge(sums: &mut [Sums], mut edges: Vec<Border>, floor: f64, shapes: usiz
     }
     let mut root: Vec<_> = (0..n).collect();
     let mut live = root.clone();
-    let mut residual: Vec<_> = sums.iter().map(|r| model(r).map(|fit| fit[11])).collect::<Option<_>>()?;
-    let mut fresh = vec![true; n];
-    let mut best = vec![(f64::INFINITY, 0); n];
-    let mut costs = vec![0.0; edges.len()];
-    while !edges.is_empty() {
+    let mut left = edges.len();
+    let mut mesh = Mesh::new(sums, edges)?;
+    let mut first = vec![usize::MAX; n];
+    let mut joined = Vec::new();
+    while left > 0 {
         for &i in &live {
-            *best.get_mut(i)? = (f64::INFINITY, i);
-        }
-        for (&Border(a, b, length), cost) in edges.iter().zip(&mut costs) {
-            if *fresh.get(a)? || *fresh.get(b)? {
-                *cost = (error(sums.get(a)?, sums.get(b)?)? - residual.get(a)? - residual.get(b)?) / length;
-                if !cost.is_finite() {
-                    return None;
-                }
-            }
-            for (i, j) in [(a, b), (b, a)] {
-                let choice = best.get_mut(i)?;
-                if *cost < choice.0 {
-                    *choice = (*cost, j);
+            let &(cost, e) = mesh.best.get(i)?;
+            if cost < price {
+                let &Border(a, b, _) = mesh.edges.get(e)?;
+                if a == i && mesh.best.get(b)?.1 == e {
+                    joined.push((i, b));
                 }
             }
         }
-        let mut joined = false;
-        for &i in &live {
-            let &(cost, j) = best.get(i)?;
-            let take = cost < price && j > i && best.get(j)?.1 == i;
-            *fresh.get_mut(i)? = take;
-            if take {
-                let other = *sums.get(j)?;
-                let row = sums.get_mut(i)?;
-                for (a, b) in row.iter_mut().zip(other) {
-                    *a += b;
-                }
-                *residual.get_mut(i)? = model(row)?[11];
-                *root.get_mut(j)? = i;
-                joined = true;
-            }
-        }
-        if !joined {
+        if joined.is_empty() {
+            // Until a pair can be afforded, only the price changes.
             if price >= floor && live.len() <= shapes {
                 break;
             }
@@ -166,8 +271,17 @@ pub fn merge(sums: &mut [Sums], mut edges: Vec<Border>, floor: f64, shapes: usiz
             price = next;
             continue;
         }
+        for &(i, j) in &joined {
+            mesh.join(i, j)?;
+            *root.get_mut(j)? = i;
+        }
         live.retain(|&i| root.get(i) == Some(&i));
-        coalesce(&mut edges, &root, &mut fresh, &mut costs)?;
+        for &(i, _) in &joined {
+            left = left.checked_sub(mesh.rename(i, &root, &mut first)?)?;
+        }
+        for (i, _) in joined.drain(..) {
+            mesh.refresh(i)?;
+        }
     }
     for i in 0..n {
         let parent = *root.get(i)?;
@@ -191,10 +305,15 @@ fn replacement(
     if *owners.get(me)? < 0 {
         return Some(me);
     }
+    let same = |k: Option<usize>| k.and_then(|k| cells.get(k)).is_none_or(|&r| r == me);
+    let left = if x == 0 { None } else { centre.checked_sub(1) };
+    let right = centre.checked_add(1).filter(|k| !k.is_multiple_of(width));
+    if same(left) && same(right) && same(centre.checked_sub(width)) && same(centre.checked_add(width)) {
+        return Some(me);
+    }
     let mut seen = [(0usize, 0.0); 8];
     let mut used = 0;
     let mut around = 0.0;
-    let mut border = false;
     let h = cells.len().checked_div(width)?;
     for j in y.saturating_sub(1)..y.saturating_add(2).min(h) {
         for i in x.saturating_sub(1)..x.saturating_add(2).min(width) {
@@ -202,9 +321,7 @@ fn replacement(
                 continue;
             }
             let r = *cells.get(j.checked_mul(width)?.checked_add(i)?)?;
-            let side = j == y || i == x;
-            border |= side && r != me;
-            let near = if side { 1.0 } else { 0.7 };
+            let near = if j == y || i == x { 1.0 } else { 0.7 };
             around += near;
             if *owners.get(r)? < 0 {
                 continue;
@@ -216,9 +333,6 @@ fn replacement(
                 used = used.checked_add(1)?;
             }
         }
-    }
-    if !border {
-        return Some(me);
     }
     let (mut best, mut to) = (1e30, me);
     for &(r, cost) in seen.get(..used)? {

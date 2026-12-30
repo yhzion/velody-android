@@ -13,6 +13,23 @@ pub(crate) fn call(name: &str, args: &Args) -> Asked {
             args.number(2, "tol")?,
         )),
         "path" => measured(vectors::path::path(&args.read::<Vec<_>>(0, "curves", None)?)),
+        "outline" => measured(vectors::curves::outline(
+            args.read(0, "width", None)?,
+            &args.read::<Vec<_>>(1, "shape", None)?,
+            &args.read::<Vec<_>>(2, "later", None)?,
+            &args.read::<Vec<_>>(3, "loose", None)?,
+            args.number(4, "tol")?,
+        )),
+        "trace" => {
+            let rgb = args.read::<Vec<_>>(1, "rgb", None)?;
+            let alpha = args.read::<Option<Vec<u8>>>(2, "alpha", None)?;
+            let named = args.read::<Vec<(String, Vec<bool>)>>(3, "parts", None)?;
+            let near = args.read::<Vec<_>>(4, "near", None)?;
+            let parts: Vec<_> = named.iter().map(|(name, mask)| vectors::layers::Part { name, mask }).collect();
+            let picture = vectors::tracer::Picture { width: args.read(0, "width", None)?, rgb: &rgb, alpha: alpha.as_deref(), near: &near };
+            let (shapes, limit) = (args.read(6, "shapes", Some(260))?, args.read(7, "limit", Some(60_000))?);
+            measured(vectors::tracer::trace(&picture, &parts, &args.text(5, "tag")?, shapes, limit))
+        }
         "purify" => {
             let mut lab = args.read::<Vec<_>>(1, "lab", None)?;
             let mut change = args.read::<Vec<_>>(2, "change", None)?;

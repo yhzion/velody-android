@@ -1,5 +1,7 @@
 //! Fit the half-pixel contours from `tools/stage/vectors/curves.py` before SVG rounding.
 
+use super::cv::contours::{area, bounds, components, filled};
+use super::cv::morph::double;
 use crate::py::num;
 
 const REACH: usize = 10;
@@ -14,17 +16,21 @@ fn smooth<const D: usize>(p: &[[f64; D]], sigma: f64) -> Option<Vec<[f64; D]>> {
     for weight in &mut kernel {
         *weight /= total;
     }
-    let mut out = vec![[0.0; D]; p.len()];
-    for (i, point) in out.iter_mut().enumerate() {
-        let start = i.checked_sub(radius).unwrap_or_else(|| p.len().saturating_sub(radius.saturating_sub(i)));
-        let (before, after) = p.split_at_checked(start)?;
-        for (&weight, sample) in kernel.iter().zip(after.iter().chain(before)) {
+    // The curve is closed: its end comes before its beginning.
+    let mut round = Vec::with_capacity(p.len().checked_add(kernel.len())?);
+    round.extend_from_slice(p.get(p.len().checked_sub(radius)?..)?);
+    round.extend_from_slice(p);
+    round.extend_from_slice(p.get(..radius)?);
+    let mean = |near: &[[f64; D]]| {
+        let mut point = [0.0; D];
+        for (&weight, sample) in kernel.iter().zip(near) {
             for (sum, value) in point.iter_mut().zip(sample) {
                 *sum += weight * value;
             }
         }
-    }
-    Some(out)
+        point
+    };
+    Some(round.windows(kernel.len()).map(mean).collect())
 }
 
 fn corners(p: &[Point], ease: &[[f64; 1]]) -> Option<Vec<usize>> {
@@ -229,6 +235,46 @@ pub fn closed(raw: &[Point], loose: &[f64], tol: f64) -> Option<Vec<Cubic>> {
         lo = hi;
     }
     Some(out)
+}
+
+/// All closed curves of a mask of 0 and 1. Holes that later shapes will cover are not cut out.
+pub fn outline(width: usize, shape: &[u8], later: &[bool], loose: &[f32], tol: f64) -> Option<Vec<Vec<Cubic>>> {
+    let big = double(width, shape)?;
+    let wide = width.checked_mul(2)?;
+    let cell = |x: usize, y: usize| (y >> 1).checked_mul(width)?.checked_add(x >> 1);
+    let mut curves = Vec::new();
+    for contour in components(wide, &big)? {
+        let points = &contour.points;
+        if contour.parent.is_some() {
+            let [left, top, ..] = bounds(points)?;
+            let (left, top) = (usize::try_from(left).ok()?, usize::try_from(top).ok()?);
+            let (across, hole) = filled(points)?;
+            let (mut size, mut covered) = (0_usize, true);
+            for (y, row) in hole.chunks_exact(across).enumerate() {
+                let y = y.checked_add(top)?;
+                for (x, _) in row.iter().enumerate().filter(|(_, on)| **on != 0) {
+                    let x = x.checked_add(left)?;
+                    if *big.get(y.checked_mul(wide)?.checked_add(x)?)? == 0 {
+                        size = size.checked_add(1)?;
+                        covered &= *later.get(cell(x, y)?)?;
+                    }
+                }
+            }
+            if size < 24 || covered {
+                continue;
+            }
+        } else if points.len() < 8 || area(points) < 12.0 {
+            continue;
+        }
+        let raw: Vec<Point> = points.iter().map(|p| p.map(|v| (f64::from(v) + 0.5) / 2.0)).collect();
+        let slack = |&[x, y]: &[i32; 2]| loose.get(cell(usize::try_from(x).ok()?, usize::try_from(y).ok()?)?).map(|v| f64::from(*v));
+        let slack: Vec<f64> = points.iter().map(slack).collect::<Option<_>>()?;
+        let pieces = closed(&raw, &slack, tol)?;
+        if !pieces.is_empty() {
+            curves.push(pieces);
+        }
+    }
+    Some(curves)
 }
 
 #[cfg(test)]

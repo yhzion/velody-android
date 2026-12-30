@@ -1,10 +1,15 @@
 //! Picture keys for the stage, and the numeric drawing operations from `tools/stage/vectors`.
 
+pub mod axis;
 pub mod curves;
+pub mod cv;
+pub mod disc;
+pub mod layers;
 pub mod moments;
 pub mod path;
 pub mod quantize;
 pub mod regions;
+pub mod tracer;
 
 use crate::py::text;
 use sha1::{Digest, Sha1};
