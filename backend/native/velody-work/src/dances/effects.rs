@@ -39,7 +39,10 @@ impl Lessons {
         let config = Config::new(home, helper);
         let songs = Arc::new(Songs::new(config.clone()));
         let words = Arc::new(Words::without_reader(Arc::clone(&songs)));
-        let listeners = Listeners::new(&share, &scripts);
+        let native_palate = (std::env::var_os("VELODY_NATIVE_PALATE").as_deref() == Some(std::ffi::OsStr::new("1")))
+            .then(|| std::env::current_exe().map(|path| path.with_file_name("velody-eyes")))
+            .transpose()?;
+        let listeners = Listeners::new(&share, &scripts, native_palate.as_deref());
         let dancing = Arc::new(Dancing {
             places: Places::new(&data, dance, scripts),
             songs,

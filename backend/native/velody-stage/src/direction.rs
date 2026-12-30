@@ -58,8 +58,13 @@ fn kit(stage: &Rc<RefCell<Stage>>) -> Rc<Kit> {
     let made = || {
         let config = &stage.config;
         let models = Models::new(stage.models.clone(), stage.clock.clone(), &config.chat_url);
-        let python = config.share.join("palate/venv/bin/python");
-        let palate = songs::Resident::new(python, config.scripts.join("palate.py"), Vec::new(), stage.clock.clone());
+        let palate = match &config.native_palate {
+            Some(worker) => songs::Resident::native_palate(worker, stage.clock.clone()),
+            None => {
+                let python = config.share.join("palate/venv/bin/python");
+                songs::Resident::new(python, config.scripts.join("palate.py"), Vec::new(), stage.clock.clone())
+            }
+        };
         Rc::new(Kit::new(models, config.models_file.clone(), config.web.clone(), Rc::new(Listener(palate))))
     };
     Rc::clone(stage.direction.kit.get_or_init(made))

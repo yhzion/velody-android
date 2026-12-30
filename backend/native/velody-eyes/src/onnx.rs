@@ -1,19 +1,27 @@
 //! The ONNX Runtime, loaded as it is: the library of the version that the Python's wheel carries, so that the same kernels
-//! reckon. `tools/stage/eyes/install.sh` puts it in place.
+//! reckon. The stage installer already puts it in the palate's environment.
 
-use ort::session::Session;
 use ort::session::builder::SessionBuilder;
+use ort::session::Session;
 use ort::value::TensorRef;
 use std::path::{Path, PathBuf};
 use velody_logic::sys;
 
-const LIBRARY: &str = ".local/share/velody/onnxruntime/libonnxruntime.so.1.32.0";
+const LIBRARY: &str = "libonnxruntime.so.1.32.0";
 
 pub(crate) struct Runtime(ort::environment::Environment);
 
-/// Where the library is: `VELODY_ONNXRUNTIME`, or where the installer puts it.
+/// An explicit path wins even when broken. Otherwise use a standalone copy or the pinned wheel from `tools/stage/install.sh`.
 fn library() -> PathBuf {
-    std::env::var_os("VELODY_ONNXRUNTIME").map_or_else(|| sys::home_dir().join(LIBRARY), PathBuf::from)
+    if let Some(path) = std::env::var_os("VELODY_ONNXRUNTIME") {
+        return path.into();
+    }
+    let share = sys::home_dir().join(".local/share/velody");
+    let standalone = share.join("onnxruntime").join(LIBRARY);
+    if standalone.is_file() {
+        return standalone;
+    }
+    share.join("palate/venv/lib/python3.12/site-packages/onnxruntime/capi").join(LIBRARY)
 }
 
 impl Runtime {
@@ -21,7 +29,7 @@ impl Runtime {
         let at = library();
         let missing = |why: &dyn std::fmt::Display| {
             format!(
-                "no ONNX Runtime at {} ({why}); tools/stage/eyes/install.sh puts it there, VELODY_ONNXRUNTIME names another",
+                "no ONNX Runtime at {} ({why}); tools/stage/install.sh installs the palate wheel, VELODY_ONNXRUNTIME names another library",
                 at.display()
             )
         };

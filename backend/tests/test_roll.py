@@ -80,6 +80,8 @@ class WhomItConcernsTest(unittest.TestCase):
                     ("velody-stage", [s]),
                     ("velody-gateway", [g]),
                     ("velody-work", both),  # the gateway starts it from its own build folder
+                    ("velody-eyes", both),
+                    ("velody-eyes-extra", []),
                 )
             ),
             ("backend/workers/podcast.py", []),

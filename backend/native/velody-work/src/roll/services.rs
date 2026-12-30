@@ -99,10 +99,14 @@ pub(super) fn touched(files: &Files, starts: &Starts, root: &Path) -> Result<BTr
             }) {
                 found.insert(QUEUE);
             }
-        } else if let Some(member) = &start.member
-            && crate_changed(files, &path_crates(root, &format!("{RUST}/{member}"))?)
-        {
-            found.insert(service);
+        } else if let Some(member) = &start.member {
+            let mut crates = path_crates(root, &format!("{RUST}/{member}"))?;
+            if CORE.contains(&member.as_str()) {
+                crates.extend(path_crates(root, &format!("{RUST}/velody-eyes"))?);
+            }
+            if crate_changed(files, &crates) {
+                found.insert(service);
+            }
         }
     }
     let native = crate_changed(files, &path_crates(root, "backend/native/velody-native")?);

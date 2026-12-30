@@ -11,7 +11,7 @@ fn engines(ear: &str, palate: &str) -> io::Result<(tempfile::TempDir, Listeners)
         std::os::unix::fs::symlink("/usr/bin/python3", bin.join("python"))?;
         sys::replace_file(&root.path().join(script), 0o600, source.as_bytes())?;
     }
-    let listeners = Listeners::new(root.path(), root.path());
+    let listeners = Listeners::new(root.path(), root.path(), None);
     Ok((root, listeners))
 }
 
@@ -83,6 +83,30 @@ async fn first_beats_then_lines_and_two_tastes_release_both_processes() -> Resul
         let pid = helper.get(0).and_then(Value::as_u64).ok_or("no pid")?;
         assert!(!Path::new(&format!("/proc/{pid}")).exists(), "a listening helper was not reaped");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_measurements_share_one_worker_and_never_retry_through_python() -> Result<(), Box<dyn std::error::Error>> {
+    let (room, _) = engines("", "from pathlib import Path; Path(__file__).with_name('retried').touch()")?;
+    let here = room.path();
+    let native = here.join("velody-eyes");
+    let program = format!("#!/usr/bin/python3\nimport sys\nassert sys.argv[1:] == ['palate']\nprint('{{\"ready\":true}}',flush=True)\n{PALATE}");
+    sys::replace_file(&native, 0o700, program.as_bytes())?;
+    let engine = Listeners::new(here, here, Some(&native));
+    let row = engine.taste(&track("fail"), &json!({})).await.ok_or("lost the preview")?;
+    assert_eq!(row.get("from"), Some(&json!("part")));
+    engine.stop().await?;
+    let requests = fs::read_to_string(here.join("tasted"))?;
+    let rows = requests.lines().map(serde_json::from_str::<Value>).collect::<Result<Vec<_>, _>>()?;
+    let [preview, full] = rows.as_slice() else { return Err("expected one preview and one full request".into()) };
+    assert_eq!(preview.get(0), full.get(0));
+    assert_eq!(preview.pointer("/1/part"), Some(&json!([6.0, 15.0])));
+    assert_eq!(full.pointer("/1/part"), Some(&Value::Null));
+    let absent = Listeners::new(here, here, Some(&here.join("uninstalled")));
+    assert!(absent.taste(&track("in"), &json!({})).await.is_none());
+    absent.stop().await?;
+    assert!(!here.join("retried").exists());
     Ok(())
 }
 
