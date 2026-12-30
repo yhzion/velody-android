@@ -1065,9 +1065,8 @@ async fn on_user_text(phone: &PhoneRef, heard: &str, touched: bool, began: Optio
         .and_then(|memory| log::spared("the corrections he has taught her", false, memory.apply_corrections(heard)));
     let text = corrected.unwrap_or_else(|| heard.to_owned());
     // Neither spelling may fall through to connector planning. Only the original can become a draft.
-    let task = android_tasks::request(&phone.borrow(), heard).or_else(|| {
-        if heard == text { None } else { android_tasks::request(&phone.borrow(), &text).map(android_tasks::Request::unclear) }
-    });
+    let task = android_tasks::request(&phone.borrow(), heard)
+        .or_else(|| if heard == text { None } else { android_tasks::request(&phone.borrow(), &text).map(android_tasks::Request::unclear) });
     if task.is_some() && (typed || touched || over_sound || !android_tasks::private_voice(&phone.borrow())) {
         if typed {
             phone.borrow().context.borrow_mut().unheard = None;

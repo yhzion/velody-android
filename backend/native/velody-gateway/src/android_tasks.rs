@@ -124,7 +124,12 @@ impl Session {
             }
             // A confirmed manual start can cross a draft still in transit. Only a fresh manual ID can win;
             // a previous draft (including one on another connection) has already been reserved.
-            Binding::Review(_) if matches!(state, Status::Active) && id.0.len() == 32 && id.0.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) && registry.reserve(&id) => {
+            Binding::Review(_)
+                if matches!(state, Status::Active)
+                    && id.0.len() == 32
+                    && id.0.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    && registry.reserve(&id) =>
+            {
                 self.binding = Binding::Active(id);
                 return None;
             }

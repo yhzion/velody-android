@@ -55,7 +55,8 @@ impl Rig {
         let phone = Rc::new(RefCell::new(Phone::new(Rc::clone(&self.core), device.to_owned(), state, &Cancel::new())));
         let peer = WebSocketStream::from_raw_socket(far, Side::Client, None).await;
         let client = Client { phone, peer, _incoming: incoming };
-        let mut hello = json!({"type":"hello", "device":device, "app_version":"test", "wake":false, "aecho":true, "mode":"idle", "location":null});
+        let mut hello =
+            json!({"type":"hello", "device":device, "app_version":"test", "wake":false, "aecho":true, "mode":"idle", "location":null});
         if let Some(value) = capability {
             hello["android_tasks"] = value;
         }
@@ -125,53 +126,61 @@ impl Client {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_named_destination_is_not_a_gateway_route_and_a_revision_is_not_another_start() {
-    LocalSet::new().run_until(async {
-        let rig = Rig::new();
-        let mut caller = rig.open("origin", Some(json!(true))).await;
-        let mut other = rig.open("별빛", Some(json!(true))).await;
-        let id = caller.start(LOOKUP).await;
-        other.report(&id, "active").await;
-        other.report(&id, "verified").await;
-        assert!(other.messages().await.is_empty());
-        caller.report(&id, "verified").await; // not active yet.
-        caller.report("wrong", "active").await;
-        caller.report(&id, "active").await;
-        caller.report("wrong", "cancelled").await;
-        caller.report(MANUAL, "active").await;
-        assert!(caller.messages().await.is_empty());
-        for (words, action) in [("아니, 모레로 바꿔 줘", "guide"), ("오후 세 시 말고 네 시로", "guide"), ("취소해 주세요", "cancel")] {
-            caller.say(words).await;
-            assert_eq!(caller.messages().await, [json!({"type":"android_task", "id":id, "action":action, "text":words})]);
-        }
-        caller.report(&id, "cancelled").await;
-        caller.report(&id, "verified").await;
-        caller.report(&id, "active").await;
-        caller.report(&id, "reply").await;
-        assert_eq!(caller.messages().await, [json!({"type":"assistant_text", "delta":"휴대폰 작업이 취소됐어요."})]);
-        assert!(rig.planned.borrow().is_empty());
-        assert!(caller.phone.borrow().transcript.is_empty());
-    }).await;
+    LocalSet::new()
+        .run_until(async {
+            let rig = Rig::new();
+            let mut caller = rig.open("origin", Some(json!(true))).await;
+            let mut other = rig.open("별빛", Some(json!(true))).await;
+            let id = caller.start(LOOKUP).await;
+            other.report(&id, "active").await;
+            other.report(&id, "verified").await;
+            assert!(other.messages().await.is_empty());
+            caller.report(&id, "verified").await; // not active yet.
+            caller.report("wrong", "active").await;
+            caller.report(&id, "active").await;
+            caller.report("wrong", "cancelled").await;
+            caller.report(MANUAL, "active").await;
+            assert!(caller.messages().await.is_empty());
+            for (words, action) in [("아니, 모레로 바꿔 줘", "guide"), ("오후 세 시 말고 네 시로", "guide"), ("취소해 주세요", "cancel")]
+            {
+                caller.say(words).await;
+                assert_eq!(caller.messages().await, [json!({"type":"android_task", "id":id, "action":action, "text":words})]);
+            }
+            caller.report(&id, "cancelled").await;
+            caller.report(&id, "verified").await;
+            caller.report(&id, "active").await;
+            caller.report(&id, "reply").await;
+            assert_eq!(caller.messages().await, [json!({"type":"assistant_text", "delta":"휴대폰 작업이 취소됐어요."})]);
+            assert!(rig.planned.borrow().is_empty());
+            assert!(caller.phone.borrow().transcript.is_empty());
+        })
+        .await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_manual_confirmation_crossing_a_draft_keeps_its_own_cancel_and_terminal() {
-    LocalSet::new().run_until(async {
-        let rig = Rig::new();
-        let mut caller = rig.open("origin", Some(json!(true))).await;
-        let mut other = rig.open("second", Some(json!(true))).await;
-        let unrelated = other.start(LOOKUP).await;
-        let draft = caller.start(LOOKUP).await;
-        caller.report(&unrelated, "active").await;
-        caller.report(MANUAL, "active").await;
-        caller.report(&draft, "declined").await;
-        caller.report(&draft, "verified").await;
-        caller.say("그 작업 취소해 줘").await;
-        assert_eq!(caller.messages().await, [json!({"type":"android_task", "id":MANUAL, "action":"cancel", "text":"그 작업 취소해 줘"})]);
-        caller.report(MANUAL, "cancelled").await;
-        assert_eq!(caller.messages().await, [json!({"type":"assistant_text", "delta":"휴대폰 작업이 취소됐어요."})]);
-        assert_ne!(caller.start(LOOKUP).await, draft);
-        assert!(rig.planned.borrow().is_empty());
-    }).await;
+    LocalSet::new()
+        .run_until(async {
+            let rig = Rig::new();
+            let mut caller = rig.open("origin", Some(json!(true))).await;
+            let mut other = rig.open("second", Some(json!(true))).await;
+            let unrelated = other.start(LOOKUP).await;
+            let draft = caller.start(LOOKUP).await;
+            caller.report(&unrelated, "active").await;
+            caller.report(MANUAL, "active").await;
+            caller.report(&draft, "declined").await;
+            caller.report(&draft, "verified").await;
+            caller.say("그 작업 취소해 줘").await;
+            assert_eq!(
+                caller.messages().await,
+                [json!({"type":"android_task", "id":MANUAL, "action":"cancel", "text":"그 작업 취소해 줘"})]
+            );
+            caller.report(MANUAL, "cancelled").await;
+            assert_eq!(caller.messages().await, [json!({"type":"assistant_text", "delta":"휴대폰 작업이 취소됐어요."})]);
+            assert_ne!(caller.start(LOOKUP).await, draft);
+            assert!(rig.planned.borrow().is_empty());
+        })
+        .await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -182,7 +191,10 @@ async fn a_pending_draft_is_not_replaced_and_a_dropped_line_cannot_finish_it() {
             let mut caller = rig.open("caller", Some(json!(true))).await;
             let id = caller.start(LOOKUP).await;
             caller.say("내 폰에서 다시 읽어 줘").await;
-            assert_eq!(caller.messages().await, [json!({"type":"assistant_text", "delta":"먼저 휴대폰에서 대기 중인 요청을 확인하거나 닫아 주세요."})]);
+            assert_eq!(
+                caller.messages().await,
+                [json!({"type":"assistant_text", "delta":"먼저 휴대폰에서 대기 중인 요청을 확인하거나 닫아 주세요."})]
+            );
             caller.report(&id, "active").await;
             assert!(crate::android_tasks::request(&caller.phone.borrow(), "대화 종료").is_none());
             assert!(crate::android_tasks::request(&caller.phone.borrow(), "그만").is_none());
@@ -200,31 +212,37 @@ async fn a_pending_draft_is_not_replaced_and_a_dropped_line_cannot_finish_it() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn only_complete_directed_requests_bypass_the_planner() {
-    LocalSet::new().run_until(async {
-        let rig = Rig::new();
-        let mut caller = rig.open("caller", Some(json!(true))).await;
-        for partial in ["내일 일정 알려줘", "이 폰에서 메일 찾아 줘"] {
-            let unfinished = caller.begin(partial, false);
-            for _ in 0..4 { tokio::task::yield_now().await; }
-            super::take_back(&caller.phone, &unfinished);
-            unfinished.gone().await;
-        }
-        assert!(!caller.messages().await.iter().any(|m| m["type"] == "android_task"));
-        for words in [
-            "커넥터 쓰지 말고 휴대폰 앱에서 내일 일정 확인해 줘",
-            "캘린더 앱에 Café  Bleu 모임을 비공개 일정으로 추가해 줘",
-            "보조 기기에서 그 모임을 다음 주 금요일로 옮겨 줘",
-            "내 폰으로 오늘 온 메일 읽어 줄래?",
-        ] {
-            let id = caller.start(words).await;
-            caller.report(&id, "declined").await;
-            assert_eq!(caller.messages().await, [json!({"type":"assistant_text", "delta":"휴대폰 작업이 승인되지 않았어요."})]);
-        }
-        assert!(rig.planned.borrow().is_empty());
-        let ordinary = ["내일 일정 알려줘", "이어폰으로 노래 틀어 줘", "어떤 휴대폰이 좋아", "서울 날씨 알려줘"];
-        for words in ordinary { caller.say(words).await; }
-        assert_eq!(rig.planned.borrow().as_slice(), ordinary);
-    }).await;
+    LocalSet::new()
+        .run_until(async {
+            let rig = Rig::new();
+            let mut caller = rig.open("caller", Some(json!(true))).await;
+            for partial in ["내일 일정 알려줘", "이 폰에서 메일 찾아 줘"] {
+                let unfinished = caller.begin(partial, false);
+                for _ in 0..4 {
+                    tokio::task::yield_now().await;
+                }
+                super::take_back(&caller.phone, &unfinished);
+                unfinished.gone().await;
+            }
+            assert!(!caller.messages().await.iter().any(|m| m["type"] == "android_task"));
+            for words in [
+                "커넥터 쓰지 말고 휴대폰 앱에서 내일 일정 확인해 줘",
+                "캘린더 앱에 Café  Bleu 모임을 비공개 일정으로 추가해 줘",
+                "보조 기기에서 그 모임을 다음 주 금요일로 옮겨 줘",
+                "내 폰으로 오늘 온 메일 읽어 줄래?",
+            ] {
+                let id = caller.start(words).await;
+                caller.report(&id, "declined").await;
+                assert_eq!(caller.messages().await, [json!({"type":"assistant_text", "delta":"휴대폰 작업이 승인되지 않았어요."})]);
+            }
+            assert!(rig.planned.borrow().is_empty());
+            let ordinary = ["내일 일정 알려줘", "이어폰으로 노래 틀어 줘", "어떤 휴대폰이 좋아", "서울 날씨 알려줘"];
+            for words in ordinary {
+                caller.say(words).await;
+            }
+            assert_eq!(rig.planned.borrow().as_slice(), ordinary);
+        })
+        .await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -273,32 +291,40 @@ async fn no_fallback_for_missing_capability_guests_sound_buttons_injection_or_bu
 
 #[tokio::test(flavor = "current_thread")]
 async fn strict_status_frames_do_not_cross_reconnects_or_become_commands() {
-    LocalSet::new().run_until(async {
-        let rig = Rig::new();
-        let mut first = rig.open("same", Some(json!(true))).await;
-        first.report(MANUAL, "active").await;
-        for key in ["text", "findings", "endpoint", "pin", "token", "rev"] {
-            let mut frame = json!({"type":"android_task_state", "id":MANUAL, "state":"reply"});
-            frame[key] = json!(LOOKUP);
-            first.control(&frame).await;
-        }
-        let duplicate = format!(r#"{{"type":"android_task_state","id":"{MANUAL}","state":"blocked","state":"reply"}}"#);
-        line::on_control(&first.phone, &duplicate).await.unwrap();
-        first.say("그 작업 취소해 줘").await;
-        assert_eq!(first.messages().await, [json!({"type":"android_task", "id":MANUAL, "action":"cancel", "text":"그 작업 취소해 줘"})]);
-        let mut next = rig.open("same", Some(json!(true))).await;
-        first.report(MANUAL, "verified").await;
-        next.report(MANUAL, "active").await;
-        next.report(MANUAL, "verified").await;
-        for invalid in ["", "비밀", "with space", &"x".repeat(65)] {
-            next.report(invalid, "active").await;
-            next.report(invalid, "verified").await;
-        }
-        next.report("voice_1-a:42!", "active").await;
-        next.report("voice_1-a:42!", "reply").await;
-        assert!(first.messages().await.is_empty());
-        assert_eq!(next.messages().await, [json!({"type":"assistant_text", "delta":"휴대폰에 답이 도착했어요. 화면에서 확인해 주세요."})]);
-        assert!(rig.planned.borrow().is_empty());
-        assert!(next.phone.borrow().transcript.is_empty());
-    }).await;
+    LocalSet::new()
+        .run_until(async {
+            let rig = Rig::new();
+            let mut first = rig.open("same", Some(json!(true))).await;
+            first.report(MANUAL, "active").await;
+            for key in ["text", "findings", "endpoint", "pin", "token", "rev"] {
+                let mut frame = json!({"type":"android_task_state", "id":MANUAL, "state":"reply"});
+                frame[key] = json!(LOOKUP);
+                first.control(&frame).await;
+            }
+            let duplicate = format!(r#"{{"type":"android_task_state","id":"{MANUAL}","state":"blocked","state":"reply"}}"#);
+            line::on_control(&first.phone, &duplicate).await.unwrap();
+            first.say("그 작업 취소해 줘").await;
+            assert_eq!(
+                first.messages().await,
+                [json!({"type":"android_task", "id":MANUAL, "action":"cancel", "text":"그 작업 취소해 줘"})]
+            );
+            let mut next = rig.open("same", Some(json!(true))).await;
+            first.report(MANUAL, "verified").await;
+            next.report(MANUAL, "active").await;
+            next.report(MANUAL, "verified").await;
+            for invalid in ["", "비밀", "with space", &"x".repeat(65)] {
+                next.report(invalid, "active").await;
+                next.report(invalid, "verified").await;
+            }
+            next.report("voice_1-a:42!", "active").await;
+            next.report("voice_1-a:42!", "reply").await;
+            assert!(first.messages().await.is_empty());
+            assert_eq!(
+                next.messages().await,
+                [json!({"type":"assistant_text", "delta":"휴대폰에 답이 도착했어요. 화면에서 확인해 주세요."})]
+            );
+            assert!(rig.planned.borrow().is_empty());
+            assert!(next.phone.borrow().transcript.is_empty());
+        })
+        .await;
 }
