@@ -824,7 +824,7 @@ fn hand_files(shots: &Path, (from, to): (f64, f64)) -> Result<HandFiles, Halt> {
             continue;
         }
         let Some((second, kind)) = stem.split_once('-').filter(|(_, kind)| !kind.contains('-')) else {
-            return Err(Halt::Broken("ValueError('too many values to unpack (expected 2)')".to_owned()));
+            return Err(Halt::Broken(format!("ValueError('too many values to unpack (expected 2, got {})')", stem.split('-').count())));
         };
         let stamp = number(second)?;
         let moment = f64::from(i32::try_from(stamp).unwrap_or(i32::MAX));
