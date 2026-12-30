@@ -80,6 +80,7 @@ pub mod private_read;
 pub mod prompts;
 pub mod protocol;
 pub mod py;
+pub mod reading;
 pub mod recall;
 pub mod remote_phone;
 pub mod rex_observer;

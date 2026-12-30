@@ -85,6 +85,7 @@ mod private_read;
 mod prompts;
 mod protocol;
 mod py;
+mod reading;
 mod recall;
 mod remote_phone;
 mod rex_observer;
@@ -216,6 +217,7 @@ fn answer(case: &Value) -> Answer {
         Some(("premium_build", name)) => asked(premium_build::call(name, &Args::from_line(case))),
         Some(("premium_scout", name)) => asked(premium_scout::call(name, &Args::from_line(case))),
         Some(("py", name)) => py::call(name, &Args::from_line(case)),
+        Some(("reading", name)) => asked(reading::call(name, &Args::from_line(case))),
         Some(("roles", name)) => asked(roles::call(name, &Args::from_line(case))),
         Some(("song_library", name)) => asked(song_library::call(name, &Args::from_song_line(case))),
         Some(("songs", name)) => asked(songs::call(name, &Args::from_line(case))),
