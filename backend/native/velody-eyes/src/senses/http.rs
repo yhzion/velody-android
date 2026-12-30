@@ -11,10 +11,11 @@ use hyper::header::{CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, TRANSFER_ENCODING}
 use hyper::{Method, Request, Response, StatusCode};
 use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, mpsc, oneshot};
+use velody_logic::py::num;
 use velody_logic::{line, sys};
 
 use super::{Error, Models, SOUNDS};
@@ -98,7 +99,7 @@ fn mean(models: &mut impl Models, body: &[u8]) -> Result<Bytes, Failure> {
     }
     let Mean { texts, question } = serde_json::from_str(body).map_err(|_invalid| BAD_MEAN)?;
     if texts.is_empty() {
-        return Ok(Bytes::from_static(br#"{"vectors":""}"#));
+        return Ok(Bytes::from_static(br#"{"vectors": ""}"#));
     }
     let expected = texts.len().checked_mul(ROW_BYTES).ok_or(BAD_MEAN)?;
     let values = models.mean(&texts, question)?;
@@ -106,10 +107,10 @@ fn mean(models: &mut impl Models, body: &[u8]) -> Result<Bytes, Failure> {
         return Err(MODEL);
     }
     // A row is a multiple of three bytes. Append its base64 without padding or a second matrix-sized buffer.
-    let length = base64::encoded_len(expected, true).and_then(|n| n.checked_add(br#"{"vectors":""}"#.len())).ok_or(MODEL)?;
+    let length = base64::encoded_len(expected, true).and_then(|n| n.checked_add(br#"{"vectors": ""}"#.len())).ok_or(MODEL)?;
     let mut encoded = String::new();
     encoded.try_reserve_exact(length).map_err(|_full| BUSY)?;
-    encoded.push_str(r#"{"vectors":""#);
+    encoded.push_str(r#"{"vectors": ""#);
     let mut row = [0; ROW_BYTES];
     for vector in values.as_chunks::<WIDTH>().0 {
         for (value, bytes) in vector.iter().zip(row.as_chunks_mut::<{ size_of::<f32>() }>().0) {
@@ -124,13 +125,17 @@ fn mean(models: &mut impl Models, body: &[u8]) -> Result<Bytes, Failure> {
     Ok(encoded.into())
 }
 
+fn dumps(answer: &Value) -> Bytes {
+    num::json_dumps(answer, true, false, false).into()
+}
+
 fn sound(models: &mut impl Models, body: &[u8]) -> Result<Bytes, Failure> {
     let shares = models.sound(body)?;
     if !shares.iter().all(|share| (0.0..=1.0).contains(share)) {
         return Err(MODEL);
     }
-    let scores = SOUNDS.into_iter().zip(shares).map(|(key, share)| (key.to_owned(), Value::from(share))).collect();
-    Ok(Value::Object(scores).to_string().into())
+    let scores: Map<_, _> = SOUNDS.into_iter().zip(shares).map(|(key, share)| (key.to_owned(), Value::from(share))).collect();
+    Ok(num::json_dumps_object(&scores).into())
 }
 
 enum Task {
@@ -262,7 +267,7 @@ async fn handle(
     let path =
         if uri.scheme().is_none() && uri.authority().is_none() && uri.query().is_none() { uri.path().trim_start_matches('/') } else { "" };
     let result = match (request.method(), path) {
-        (&Method::GET, "health") => Ok(json!({"ok": !jobs.is_closed(), "sounds": SOUNDS}).to_string().into()),
+        (&Method::GET, "health") => Ok(dumps(&json!({"ok": !jobs.is_closed(), "sounds": SOUNDS}))),
         (&Method::POST, "mean") => submit(jobs, Task::Mean, request).await,
         (&Method::POST, "sound") => submit(jobs, Task::Sound, request).await,
         (&Method::GET | &Method::POST, _) => Err(Failure(StatusCode::NOT_FOUND, "")),
@@ -271,7 +276,7 @@ async fn handle(
     let (status, body) = match result {
         Ok(body) => (StatusCode::OK, body),
         Err(Failure(StatusCode::NOT_FOUND, _)) => (StatusCode::NOT_FOUND, Bytes::from_static(b"{}")),
-        Err(Failure(code, message)) => (code, json!({"error": message}).to_string().into()),
+        Err(Failure(code, message)) => (code, dumps(&json!({"error": message}))),
     };
     Response::builder()
         .status(status)
