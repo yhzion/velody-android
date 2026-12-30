@@ -50,7 +50,7 @@ pub fn decode_wav(file: &[u8]) -> Result<Vec<f32>, String> {
             .map(|frame| {
                 values.clear();
                 values.extend(frame.iter().map(sample));
-                resample::pairwise(&values, |a, b| a + b) / count
+                velody_logic::series::pairwise(&values, |a, b| a + b) / count
             })
             .collect()
     };

@@ -604,7 +604,7 @@ pub fn ways(looks: &[Look], shot: &[i32], flow: &[[f64; 4]], score: &[f64], size
         let still: Vec<Vec<[f64; 4]>> =
             here.iter().map(|look| laid(&look.boxes, at_or(&grow, look.frame, C::ONE), at(&shift, look.frame), size)).collect();
         let seen: Vec<watch::Seen<'_>> = still.iter().zip(&here).map(|(boxes, look)| (boxes.as_slice(), look.worn.as_slice())).collect();
-        let own: Vec<Way> = watch::follow(&seen).into_iter().map(|t| Way { at: t.at, boxes: t.boxes, worn: t.worn }).collect();
+        let own: Vec<Way> = watch::follow(&seen, false).into_iter().map(|t| Way { at: t.at, boxes: t.boxes, worn: t.worn }).collect();
         for (times, places) in parted(&own) {
             // seen once or twice where one could have been seen more often: a poster, a shadow
             if times.len() < here.len().min(3) {

@@ -39,9 +39,11 @@ mod consent;
 mod context_monitor;
 mod coordinator;
 mod cues;
+mod cv;
 mod dance_judge;
 mod dance_review;
 mod dance_sync;
+mod dance_watch;
 mod darkroom;
 mod dev_delivery;
 mod dev_loop;
@@ -217,6 +219,8 @@ fn answer(case: &Value) -> Answer {
         Some(("premium_build", name)) => asked(premium_build::call(name, &Args::from_line(case))),
         Some(("premium_scout", name)) => asked(premium_scout::call(name, &Args::from_line(case))),
         Some(("py", name)) => py::call(name, &Args::from_line(case)),
+        Some(("cv", name)) => asked(cv::call(name, &Args::from_line(case))),
+        Some(("dance_watch", name)) => asked(dance_watch::call(name, &Args::from_line(case))),
         Some(("reading", name)) => asked(reading::call(name, &Args::from_line(case))),
         Some(("roles", name)) => asked(roles::call(name, &Args::from_line(case))),
         Some(("song_library", name)) => asked(song_library::call(name, &Args::from_song_line(case))),

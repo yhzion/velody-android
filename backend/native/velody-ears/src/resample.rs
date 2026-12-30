@@ -3,34 +3,11 @@
 use std::f64::consts::PI;
 
 use velody_logic::py::num::to_f32;
+use velody_logic::series::pairwise;
 
 /// The largest rate ratio a filter is made for (its length is 20 times this): no recording comes near, and SciPy would
 /// ask for gigabytes.
 const RATIO: u32 = 400_000;
-
-/// NumPy's pairwise sum, in the precision of the values.
-pub(crate) fn pairwise<T: Copy + Default>(values: &[T], add: impl Fn(T, T) -> T + Copy) -> T {
-    let count = values.len();
-    if count <= 128 {
-        let (blocks, tail) = values.as_chunks::<8>();
-        let Some((first, rest)) = blocks.split_first() else {
-            return tail.iter().copied().fold(T::default(), add);
-        };
-        let mut lanes = *first;
-        for block in rest {
-            for (lane, value) in lanes.iter_mut().zip(block) {
-                *lane = add(*lane, *value);
-            }
-        }
-        let [a, b, c, d, e, f, g, h] = lanes;
-        let left = add(add(a, b), add(c, d));
-        let right = add(add(e, f), add(g, h));
-        return tail.iter().copied().fold(add(left, right), add);
-    }
-    let half = count.div_euclid(2);
-    let (left, right) = values.split_at(half.saturating_sub(half % 8));
-    add(pairwise(left, add), pairwise(right, add))
-}
 
 fn gcd(a: u32, b: u32) -> u32 {
     if b == 0 { a } else { gcd(b, a.rem_euclid(b)) }
