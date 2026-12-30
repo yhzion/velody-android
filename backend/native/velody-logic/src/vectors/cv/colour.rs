@@ -1,6 +1,7 @@
 //! Lab colours and the small filters on them, rounded where OpenCV rounds: `float32` with fused sums.
 
 use crate::py::num;
+use crate::vectors::hands;
 use std::fmt::Write;
 use std::sync::LazyLock;
 
@@ -71,21 +72,22 @@ pub fn lab(rgb: &[[u8; 3]]) -> Vec<Pixel> {
     let (red, green, blue) = (around(1), around(STEPS), around(STEPS * STEPS));
     let near = |steps: &[[(usize, f64); 2]], v: u8| steps.get(usize::from(v)).copied().unwrap_or_default();
     let table = TABLE.as_slice();
-    rgb.iter()
-        .map(|&[r, g, b]| {
-            let mut sums = [2048.0; 3];
-            for (b, of_b) in near(&blue, b) {
-                for (g, of_g) in near(&green, g) {
-                    for (r, of_r) in near(&red, r) {
-                        let cell = table.get(b.saturating_add(g).saturating_add(r)).copied().unwrap_or_default();
-                        sums.iter_mut().zip(cell).for_each(|(sum, v)| *sum += of_b * of_g * of_r * f64::from(v));
-                    }
+    let mixed = |&[r, g, b]: &[u8; 3]| {
+        let mut sums = [2048.0; 3];
+        for (b, of_b) in near(&blue, b) {
+            for (g, of_g) in near(&green, g) {
+                for (r, of_r) in near(&red, r) {
+                    let cell = table.get(b.saturating_add(g).saturating_add(r)).copied().unwrap_or_default();
+                    sums.iter_mut().zip(cell).for_each(|(sum, v)| *sum += of_b * of_g * of_r * f64::from(v));
                 }
             }
-            let [l, a, b] = sums.map(|sum| num::to_f32((sum / 4096.0).floor()) / 16384.0);
-            [l * 100.0, a * 256.0 - 128.0, b * 256.0 - 128.0]
-        })
-        .collect()
+        }
+        let [l, a, b] = sums.map(|sum| num::to_f32((sum / 4096.0).floor()) / 16384.0);
+        [l * 100.0, a * 256.0 - 128.0, b * 256.0 - 128.0]
+    };
+    let mut out = vec![[0.0; 3]; rgb.len()];
+    hands::rows(1, &mut out, |first, out| out.iter_mut().zip(rgb.iter().skip(first)).for_each(|(out, rgb)| *out = mixed(rgb)));
+    out
 }
 
 /// The pieces of the cubic spline through sRGB's curve at 0/1024 to 1024/1024.
@@ -162,25 +164,34 @@ fn values(width: usize, image: &[Pixel]) -> Option<&[f32]> {
 
 /// Every value from the `N` around it in its row. `f` also learns the place of the value in the row: OpenCV works in lanes,
 /// and what is left at the end of a row is rounded in another way.
-fn across<const N: usize>(width: usize, image: &[f32], f: impl Fn([f32; N], usize) -> f32) -> Vec<f32> {
+fn across<const N: usize>(width: usize, image: &[f32], f: impl Fn([f32; N], usize) -> f32 + Sync) -> Vec<f32> {
     let channels = |near: [usize; N]| [0, 1, 2].map(|c| near.map(|x| x.saturating_mul(3).saturating_add(c)));
     let places: Vec<[usize; N]> = around::<N>(width).into_iter().flat_map(channels).collect();
-    let mut out = Vec::with_capacity(image.len());
-    for row in image.chunks_exact(places.len()) {
-        out.extend(places.iter().enumerate().map(|(at, near)| f(near.map(|k| row.get(k).copied().unwrap_or_default()), at)));
-    }
+    let mut out = vec![0.0; image.len()];
+    hands::rows(places.len(), &mut out, |first, out| {
+        for (row, out) in image.chunks_exact(places.len()).skip(first).zip(out.chunks_exact_mut(places.len())) {
+            for (at, (out, near)) in out.iter_mut().zip(&places).enumerate() {
+                *out = f(near.map(|k| row.get(k).copied().unwrap_or_default()), at);
+            }
+        }
+    });
     out
 }
 
 /// Every value from the `N` around it in its column.
-fn down<const N: usize>(width: usize, image: &[f32], f: impl Fn([f32; N], usize) -> f32) -> Vec<f32> {
+fn down<const N: usize>(width: usize, image: &[f32], f: impl Fn([f32; N], usize) -> f32 + Sync) -> Vec<f32> {
     let values = width.saturating_mul(3);
     let rows: Vec<&[f32]> = image.chunks_exact(values).collect();
-    let mut out = Vec::with_capacity(image.len());
-    for near in around::<N>(rows.len()) {
-        let near = near.map(|y| rows.get(y).copied().unwrap_or_default());
-        out.extend((0..values).map(|at| f(near.map(|row| row.get(at).copied().unwrap_or_default()), at)));
-    }
+    let places = around::<N>(rows.len());
+    let mut out = vec![0.0; image.len()];
+    hands::rows(values, &mut out, |first, out| {
+        for (near, out) in places.iter().skip(first).zip(out.chunks_exact_mut(values)) {
+            let near = near.map(|y| rows.get(y).copied().unwrap_or_default());
+            for (at, out) in out.iter_mut().enumerate() {
+                *out = f(near.map(|row| row.get(at).copied().unwrap_or_default()), at);
+            }
+        }
+    });
     out
 }
 
@@ -242,20 +253,25 @@ fn sorted([a, b, c]: [f32; 3]) -> [f32; 3] {
 pub fn median(width: usize, image: &[Pixel]) -> Option<Vec<Pixel>> {
     let long = width.checked_mul(3)?;
     let rows: Vec<&[f32]> = values(width, image)?.chunks_exact(long).collect();
-    let mut out = Vec::with_capacity(image.len().checked_mul(3)?);
-    for (y, &row) in rows.iter().enumerate() {
+    let mut out = vec![0.0; image.len().checked_mul(3)?];
+    let one = |y: usize, row: &[f32], out: &mut [f32]| {
         let above = rows.get(y.saturating_sub(1)).copied().unwrap_or(row);
         let below = rows.get(y.saturating_add(1)).copied().unwrap_or(row);
         let columns: Vec<[f32; 3]> = above.iter().zip(row).zip(below).map(|((&a, &b), &c)| sorted([a, b, c])).collect();
-        for (at, &here) in columns.iter().enumerate() {
+        for (at, (&here, out)) in columns.iter().zip(out).enumerate() {
             let left = at.checked_sub(3).and_then(|k| columns.get(k)).unwrap_or(&here);
             let right = columns.get(at.saturating_add(3)).unwrap_or(&here);
             // The middle of nine lies between the largest low, the middle middle and the smallest high.
             let low = left[0].max(here[0]).max(right[0]);
             let high = left[2].min(here[2]).min(right[2]);
-            out.push(sorted([low, sorted([left[1], here[1], right[1]])[1], high])[1]);
+            *out = sorted([low, sorted([left[1], here[1], right[1]])[1], high])[1];
         }
-    }
+    };
+    hands::rows(long, &mut out, |first, out| {
+        for ((y, row), out) in rows.iter().enumerate().skip(first).zip(out.chunks_exact_mut(long)) {
+            one(y, row, out);
+        }
+    });
     Some(out.as_chunks().0.to_vec())
 }
 

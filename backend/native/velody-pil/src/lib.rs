@@ -238,15 +238,14 @@ fn round_aspect(value: f64, key: impl Fn(i32) -> f64) -> i32 {
     if key(ceil_v) < key(floor_v) { ceil_v } else { floor_v }
 }
 
-/// `Image.thumbnail`: in-place semantics, returns the (possibly) resized
-/// picture; the caller's size is floored first.
-pub fn thumbnail(pic: &Picture, size: (f64, f64), filter_name: &str, reducing_gap: Option<f64>) -> Result<Picture> {
+/// The size `Image.thumbnail` gives a picture so that it fits into this one, which is floored first; none when it does already.
+pub(crate) fn thumbnail_size(whole: (u32, u32), size: (f64, f64)) -> Option<(u32, u32)> {
     let x = size.0.floor() as i32;
     let y = size.1.floor() as i32;
-    if x >= pic.width as i32 && y >= pic.height as i32 {
-        return Ok(pic.clone());
+    if x >= whole.0 as i32 && y >= whole.1 as i32 {
+        return None;
     }
-    let aspect = pic.width as f64 / pic.height as f64;
+    let aspect = whole.0 as f64 / whole.1 as f64;
     let (x, y) = if x as f64 / y as f64 >= aspect {
         let nx = round_aspect(y as f64 * aspect, |n| (aspect - n as f64 / y as f64).abs());
         (nx.max(1), y)
@@ -254,10 +253,15 @@ pub fn thumbnail(pic: &Picture, size: (f64, f64), filter_name: &str, reducing_ga
         let ny = round_aspect(x as f64 / aspect, |n| if n == 0 { 0.0 } else { (aspect - x as f64 / n as f64).abs() });
         (x, ny.max(1))
     };
-    if x == pic.width as i32 && y == pic.height as i32 {
-        return Ok(pic.clone());
+    Some((x.max(0) as u32, y.max(0) as u32))
+}
+
+/// `Image.thumbnail`: in-place semantics, returns the (possibly) resized picture.
+pub fn thumbnail(pic: &Picture, size: (f64, f64), filter_name: &str, reducing_gap: Option<f64>) -> Result<Picture> {
+    match thumbnail_size((pic.width, pic.height), size) {
+        Some(size) if size != (pic.width, pic.height) => resize(pic, size, filter_name, None, reducing_gap),
+        _ => Ok(pic.clone()),
     }
-    resize(pic, (x.max(0) as u32, y.max(0) as u32), filter_name, None, reducing_gap)
 }
 
 /// `ImageOps.contain` with `BICUBIC`.

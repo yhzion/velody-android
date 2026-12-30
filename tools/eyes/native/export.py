@@ -7,7 +7,9 @@ from pathlib import Path
 
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parents[2] / "stage/eyes")]
+from depth_head import head  # noqa: E402
+
 import server  # noqa: E402  the pinned models
 
 
@@ -31,14 +33,6 @@ class Depth(torch.nn.Module):
 
     def forward(self, pixels):
         return self.model(pixel_values=pixels).predicted_depth
-
-
-def head(self, hidden_states, patch_height, patch_width):
-    """`DepthAnythingDepthEstimationHead.forward`, but for `int()`: with it the graph keeps the size of the one picture it was traced with."""
-    depth = self.conv1(hidden_states[self.head_in_index])
-    depth = torch.nn.functional.interpolate(depth, (patch_height * self.patch_size, patch_width * self.patch_size), mode="bilinear", align_corners=True)
-    depth = self.conv3(self.activation1(self.conv2(depth)))
-    return (self.activation2(depth) * self.max_depth).squeeze(dim=1)
 
 
 def save(model, path, examples):

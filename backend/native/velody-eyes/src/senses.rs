@@ -50,5 +50,5 @@ pub(super) fn serve() -> Result<(), String> {
     let folder =
         std::env::var_os("VELODY_SENSES_DIR").map_or_else(|| sys::home_dir().join(".local/share/velody/senses/native"), PathBuf::from);
     let devices = sys::env_var("VELODY_SENSES_DEVICE").unwrap_or_else(|_unset| "cuda:0,cpu".to_owned());
-    local::run(http::Both(local::somewhere("senses", &folder, &devices, load)?), port)
+    local::run(vec![http::Both(local::somewhere("senses", &folder, &devices, load)?)], port)
 }

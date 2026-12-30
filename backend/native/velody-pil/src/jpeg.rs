@@ -183,6 +183,7 @@ pub(crate) fn read(data: &[u8], load: bool, draft: Option<(u32, u32)>) -> Result
             return Err(PilError::Truncated);
         }
         let scale = draft.map_or(1, |size| draft_scale(source.width, source.height, size));
+        source.drafted = Some(((source.width, source.height), scale));
         (source.width, source.height) = (source.width.div_ceil(scale), source.height.div_ceil(scale));
         source.data = decode(data, &source, (usize::from(width), usize::from(height)), scale as usize)?;
     }

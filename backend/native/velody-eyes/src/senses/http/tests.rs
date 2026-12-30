@@ -5,11 +5,16 @@ use crate::local::{self, Job, WAITING, serve};
 use http_body_util::Full;
 use hyper::Request;
 use hyper::header::CONTENT_LENGTH;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use velody_logic::sys;
+
+fn one<T>(queued: T) -> Arc<Mutex<T>> {
+    Arc::new(Mutex::new(queued))
+}
 
 fn run(test: impl Future<Output = ()>) {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
@@ -82,7 +87,7 @@ impl Models for Synthetic {
 fn health_pcm_and_little_endian_rows() {
     run(async {
         let (jobs, queued) = mpsc::channel(WAITING);
-        let worker = sys::blocking(move || local::work(Both(Synthetic), queued));
+        let worker = sys::blocking(move || local::work(Both(Synthetic), &one(queued)));
         let sounds = ["speech", "singing", "music", "hymn", "sermon", "meeting", "chat", "crowd", "car"];
         assert_eq!(exchange(&jobs, "GET /health", "", b"").await, (200, json!({"ok":true,"sounds":sounds})));
         let pcm = [0x00, 0x80, 0xff, 0x7f].repeat(6000);
@@ -104,7 +109,7 @@ fn health_pcm_and_little_endian_rows() {
 fn invalid_requests_and_model_errors_do_not_disclose_input() {
     run(async {
         let (jobs, queued) = mpsc::channel(WAITING);
-        let worker = sys::blocking(move || local::work(Both(Synthetic), queued));
+        let worker = sys::blocking(move || local::work(Both(Synthetic), &one(queued)));
         for target in ["GET /mean", "POST /health", "GET /health?private", "POST /private", "GET http://example.invalid/health"] {
             assert_eq!(exchange(&jobs, target, "", b"").await, (404, json!({})));
         }
@@ -144,7 +149,7 @@ fn invalid_requests_and_model_errors_do_not_disclose_input() {
 fn text_limits_are_inclusive_and_apply_before_inference() {
     run(async {
         let (jobs, queued) = mpsc::channel(WAITING);
-        let worker = sys::blocking(move || local::work(Both(Synthetic), queued));
+        let worker = sys::blocking(move || local::work(Both(Synthetic), &one(queued)));
         // The synthetic model reports OOM at the exact boundaries, independently of transport admission.
         for texts in [vec!["x".to_owned(); 1024], vec!["x".repeat(65_536)]] {
             let body = json!({"texts":texts}).to_string();
@@ -166,7 +171,7 @@ fn recall_receives_the_ordered_rows_and_handles_a_failed_model() {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let client = velody_out::voice::Senses::at(format!("http://{}", listener.local_addr().unwrap()));
         let (stop, stopped) = oneshot::channel();
-        let service = sys::task(serve(Both(Synthetic), listener, async move { stopped.await.unwrap() }));
+        let service = sys::task(serve(vec![Both(Synthetic)], listener, async move { stopped.await.unwrap() }));
         let rows = client.mean(&["first", "둘"], true, 3.0).await.unwrap();
         assert_eq!(rows, [[1.0; WIDTH], [-2.5; WIDTH]]);
         assert!(client.mean(&["failure"], false, 3.0).await.unwrap_err().letters_must_do());
@@ -201,7 +206,7 @@ fn blocked_inference_leaves_health_and_admission_live_and_shutdown_joins_the_wor
         let (started, mut calls) = mpsc::channel(2);
         let (release, gate) = std::sync::mpsc::sync_channel(1);
         let (jobs, queued) = mpsc::channel(1);
-        let worker = sys::blocking(move || local::work(Both(Gated { started, release: gate }), queued));
+        let worker = sys::blocking(move || local::work(Both(Gated { started, release: gate }), &one(queued)));
         let active = jobs.clone();
         let sound = sys::task(async move { post(&active, "POST /sound", b"pcm").await });
         assert_eq!(calls.recv().await, Some("sound"));
@@ -252,6 +257,6 @@ fn cancelled_work_stays_bounded_and_is_skipped_on_shutdown() {
         assert_eq!(post(&jobs, "POST /mean", br#"{"texts":[]}"#).await, (503, json!({"error":"service busy"})));
         drop(jobs);
         // Synthetic rejects the abandoned input if the worker tries to run inference after cancellation.
-        sys::blocking(move || local::work(Both(Synthetic), queued)).await.unwrap();
+        sys::blocking(move || local::work(Both(Synthetic), &one(queued))).await.unwrap();
     });
 }

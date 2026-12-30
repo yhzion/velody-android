@@ -193,6 +193,10 @@ functions = ["shared", "area", "overlap", "near", "pairs", "Track.__init__", "Tr
 from = "e03cff3a"
 functions = ["Eyes.__init__", "Eyes.see", "Eyes._draw", "Handler._answer", "Handler.do_GET", "Handler.do_POST", "Handler.log_message", "main"]
 
+["tools/stage/vectors/server.py"]
+from = "1f917808"
+functions = ["Eyes.__init__", "Eyes.look", "drawing", "Handler.do_POST", "Handler.log_message", "main"]
+
 ["backend/stage/dance_judge.py"]
 from = "a1c30f85"
 functions = ["ask", "picture", "pick"]

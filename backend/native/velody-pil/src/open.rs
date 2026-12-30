@@ -83,6 +83,8 @@ pub struct Source {
     pub palette: Vec<u8>,
     pub trans: Option<Trans>,
     pub meta: Meta,
+    /// Of a JPEG that was decoded smaller: how large it is, and how many of its pixels became one along a side.
+    pub(crate) drafted: Option<((u32, u32), u32)>,
 }
 
 impl Source {
@@ -94,7 +96,7 @@ impl Source {
         if width == 0 || height == 0 {
             return Err(PilError::BadSize);
         }
-        Ok(Self { format, kind, width, height, data: Vec::new(), palette: Vec::new(), trans: None, meta: Meta::default() })
+        Ok(Self { format, kind, width, height, data: Vec::new(), palette: Vec::new(), trans: None, meta: Meta::default(), drafted: None })
     }
 
     /// The bytes that [`Source::data`] has once it is loaded.
@@ -123,41 +125,48 @@ impl Source {
         }
     }
 
-    /// `Image.thumbnail((wide, high))`, BICUBIC with a reducing gap of 2, of a picture that was drafted where it could be.
-    /// The picture stays in its mode: `1` and `P` are sampled nearest, `LA` and `RGBA` premultiplied, `CMYK` band by band.
-    pub fn thumbnail(mut self, wide: u32, high: u32) -> Result<Self> {
-        let size = (f64::from(wide), f64::from(high));
-        let fit = |pic: &Picture, filter| crate::thumbnail(pic, size, filter, Some(2.0));
+    /// `Image.thumbnail((wide, high))` with a reducing gap of 2, of a picture that was drafted before. The picture stays in its mode: `1`
+    /// and `P` are sampled nearest, `LA` and `RGBA` premultiplied, `CMYK` band by band.
+    pub fn thumbnail(mut self, wide: u32, high: u32, filter: &str) -> Result<Self> {
         let (width, height) = (self.width, self.height);
+        let (whole, scale) = self.drafted.unwrap_or(((width, height), 1));
+        let Some(size) = crate::thumbnail_size(whole, (f64::from(wide), f64::from(high))) else { return Ok(self) };
+        if size == (width, height) {
+            return Ok(self);
+        }
+        // the edge of a drafted picture may lie within its last pixels
+        let side = |side: u32| (f64::from(side) / f64::from(scale)) as f32;
+        let part = Some((0.0, 0.0, side(whole.0), side(whole.1)));
+        let fit = |pic: &Picture, filter: &str| crate::resize(pic, size, filter, part, Some(2.0));
         let data = std::mem::take(&mut self.data);
         let (shrunk, data) = match self.kind {
             Kind::Bit | Kind::P | Kind::L => {
-                let filter = if self.kind == Kind::L { "BICUBIC" } else { "NEAREST" };
+                let filter = if self.kind == Kind::L { filter } else { "NEAREST" };
                 let small = fit(&Picture::new(Mode::L, width, height, data)?, filter)?;
                 ((small.width, small.height), small.data)
             }
             Kind::Rgb => {
-                let small = fit(&Picture::new(Mode::RGB, width, height, data)?, "BICUBIC")?;
+                let small = fit(&Picture::new(Mode::RGB, width, height, data)?, filter)?;
                 ((small.width, small.height), small.data)
             }
             Kind::Rgba => {
-                let small = fit(&Picture::new(Mode::RGBA, width, height, data)?, "BICUBIC")?;
+                let small = fit(&Picture::new(Mode::RGBA, width, height, data)?, filter)?;
                 ((small.width, small.height), small.data)
             }
             Kind::La => {
                 let spread = spread(&data, 2, |v| [v[0], v[0], v[0], v[1]]);
-                let small = fit(&Picture::new(Mode::RGBA, width, height, spread)?, "BICUBIC")?;
+                let small = fit(&Picture::new(Mode::RGBA, width, height, spread)?, filter)?;
                 ((small.width, small.height), small.data.as_chunks::<4>().0.iter().flat_map(|&[v, _, _, a]| [v, a]).collect())
             }
             // Nothing is multiplied by the fourth band.
             Kind::Cmyk => {
                 let whole = Picture::new(Mode::RGBA, width, height, data)?;
-                let [c, m, y, k] = [0, 1, 2, 3].map(|band| fit(&crate::convert::band(&whole, band)?, "BICUBIC"));
+                let [c, m, y, k] = [0, 1, 2, 3].map(|band| fit(&crate::convert::band(&whole, band)?, filter));
                 let (c, m, y, k) = (c?, m?, y?, k?);
                 let data = (0..c.data.len()).flat_map(|at| [c.data[at], m.data[at], y.data[at], k.data[at]]).collect();
                 ((c.width, c.height), data)
             }
-            Kind::I16 => deep_thumbnail(width, height, data, size)?,
+            Kind::I16 => (size, deep_thumbnail((width, height), data, size, ResampleFilter::from_name(filter).ok_or(PilError::BadValue)?)?),
         };
         (self.width, self.height) = shrunk;
         self.data = data;
@@ -254,18 +263,12 @@ impl Source {
 }
 
 /// `thumbnail` of `I;16`: Pillow cannot reduce it, and resamples its 16 bits in doubles.
-fn deep_thumbnail(width: u32, height: u32, data: Vec<u8>, size: (f64, f64)) -> Result<((u32, u32), Vec<u8>)> {
-    // The size is Pillow's for any mode.
-    let fit = crate::thumbnail(&Picture::zeros(Mode::L, width, height)?, size, "NEAREST", None)?;
-    let (w, h) = (fit.width, fit.height);
-    if (w, h) == (width, height) {
-        return Ok(((width, height), data));
-    }
+fn deep_thumbnail((width, height): (u32, u32), data: Vec<u8>, (w, h): (u32, u32), filter: ResampleFilter) -> Result<Vec<u8>> {
     if (f64::from(width) / f64::from(w) / 2.0) as u32 > 1 || (f64::from(height) / f64::from(h) / 2.0) as u32 > 1 {
         return Err(PilError::BadMode);
     }
-    let across = resample::weights(width as usize, w as usize, ResampleFilter::Bicubic)?;
-    let down = resample::weights(height as usize, h as usize, ResampleFilter::Bicubic)?;
+    let across = resample::weights(width as usize, w as usize, filter)?;
+    let down = resample::weights(height as usize, h as usize, filter)?;
     let value = |sum: f64| (if sum >= 0.0 { sum + 0.5 } else { sum - 0.5 } as i64).clamp(0, 65535) as u16;
     // The pass that leaves less to do goes first, as in `ImagingResample`.
     let downward_first = i64::from(height) - i64::from(h) > 0 && i64::from(height) - i64::from(h) > (i64::from(width) - i64::from(w)) * 2;
@@ -289,7 +292,7 @@ fn deep_thumbnail(width: u32, height: u32, data: Vec<u8>, size: (f64, f64)) -> R
         let half = if w == width { data } else { columns(&data, width as usize, height as usize) };
         if h == height { half } else { rows(&half, w as usize) }
     };
-    Ok(((w, h), out.into_iter().flat_map(u16::to_le_bytes).collect()))
+    Ok(out.into_iter().flat_map(u16::to_le_bytes).collect())
 }
 
 /// `I;16` to eight bits: what does not fit is white.
@@ -348,5 +351,11 @@ pub fn open(data: &[u8]) -> Result<Source> {
 /// `Image.open`, `draft("RGB", size)` and `load`: a JPEG is decoded no larger than this size asks for; the others heed
 /// no draft.
 pub fn open_drafted(data: &[u8], size: (u32, u32)) -> Result<Source> {
-    read(data, true, Some(size))
+    // from here on the picture is as large as it was decoded
+    Ok(Source { drafted: None, ..read(data, true, Some(size))? })
+}
+
+/// `Image.open` and `thumbnail(size)`, which drafts by itself and does not forget how large the picture is.
+pub fn thumbnail(data: &[u8], (wide, high): (u32, u32), filter: &str) -> Result<Source> {
+    read(data, true, Some((wide.saturating_mul(2), high.saturating_mul(2))))?.thumbnail(wide, high, filter)
 }

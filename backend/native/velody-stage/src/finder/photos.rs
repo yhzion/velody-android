@@ -259,7 +259,7 @@ async fn shrunk(kit: Rc<Kit>, url: String) -> Option<Picture> {
     let data = get(&url, 2.5, 8_000_000).await.ok()?;
     let small = blocking(move || {
         header(&data)?;
-        Ok(open::open_drafted(&data, (480, 480))?.thumbnail(480, 480)?.into_rgba()?)
+        Ok(open::open_drafted(&data, (480, 480))?.thumbnail(480, 480, "BICUBIC")?.into_rgba()?)
     });
     small.await.ok()
 }
@@ -490,7 +490,7 @@ async fn bring_photo(materials: PathBuf, url: String, key: String) -> Result<Bro
                 (key + kind, data)
             }
             _ => {
-                let picture = open::open_drafted(&data, (1920, 1920))?.thumbnail(1920, 1920)?;
+                let picture = open::open_drafted(&data, (1920, 1920))?.thumbnail(1920, 1920, "BICUBIC")?;
                 // `ImageOps.exif_transpose`; a turn moves whole pixels, before or after the frame is converted.
                 let turn = picture.turn()?;
                 let frame = picture.into_webp_frame()?;

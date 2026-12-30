@@ -10,6 +10,7 @@ mod onnx;
 mod palate;
 mod road;
 mod senses;
+mod vectors;
 mod watch;
 
 use std::ffi::OsString;
@@ -25,10 +26,11 @@ fn main() -> ExitCode {
         (Some("depth"), None) => depth::serve(),
         (Some("road"), None) => road::serve(),
         (Some("senses"), None) => senses::serve(),
+        (Some("vectors"), None) => vectors::serve(),
         (Some("watch"), None) => watch::serve(),
         (Some("watch"), Some("--install")) => watch::install(),
         _ => {
-            sys::report(format_args!("usage: velody-eyes palate|depth|road|senses|watch"));
+            sys::report(format_args!("usage: velody-eyes palate|depth|road|senses|vectors|watch"));
             return ExitCode::from(2);
         }
     };

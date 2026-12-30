@@ -1,5 +1,7 @@
 //! First regions from `tools/stage/vectors/regions.py`, on a row-major Lab grid.
 
+use super::hands;
+
 /// Height of a row-major grid, or `None` when the shape is not a nonempty rectangle.
 fn grid_height(width: usize, pixels: usize) -> Option<usize> {
     pixels.checked_div(width).filter(|&height| height != 0 && pixels.is_multiple_of(width))
@@ -22,29 +24,35 @@ pub fn purify(width: usize, lab: &mut [[f32; 3]], change: &mut [f32], rounds: us
     }
     let mut old = lab.to_vec();
     let mut calm = change.to_vec();
+    let mut from = vec![0; lab.len()];
     for round in 0..rounds {
         if round != 0 {
             old.copy_from_slice(lab);
             calm.copy_from_slice(change);
         }
-        for y in 0..height {
-            for x in 0..width {
-                let centre = flat(width, y, x)?;
-                let mut best_index = centre;
-                let mut best = *calm.get(centre)?;
-                for j in y.saturating_sub(1)..y.saturating_add(2).min(height) {
-                    for i in x.saturating_sub(1)..x.saturating_add(2).min(width) {
-                        let index = flat(width, j, i)?;
-                        let value = *calm.get(index)?;
-                        if value < best {
-                            best_index = index;
-                            best = value;
-                        }
+        let calmest = |y: usize, x: usize| {
+            let mut best = flat(width, y, x).and_then(|centre| Some((centre, *calm.get(centre)?)))?;
+            for j in y.saturating_sub(1)..y.saturating_add(2).min(height) {
+                for i in x.saturating_sub(1)..x.saturating_add(2).min(width) {
+                    let index = flat(width, j, i)?;
+                    let value = *calm.get(index)?;
+                    if value < best.1 {
+                        best = (index, value);
                     }
                 }
-                *lab.get_mut(centre)? = *old.get(best_index)?;
-                *change.get_mut(centre)? = best;
             }
+            Some(best.0)
+        };
+        hands::rows(width, &mut from, |first, from| {
+            for (y, from) in from.chunks_exact_mut(width).enumerate() {
+                for (x, from) in from.iter_mut().enumerate() {
+                    // no index is as large as the picture's length
+                    *from = calmest(first.saturating_add(y), x).unwrap_or(usize::MAX);
+                }
+            }
+        });
+        for ((lab, change), &from) in lab.iter_mut().zip(&mut *change).zip(&from) {
+            (*lab, *change) = (*old.get(from)?, *calm.get(from)?);
         }
     }
     Some(())

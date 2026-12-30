@@ -190,7 +190,7 @@ pub(crate) fn serve() -> Result<(), String> {
     let place = |key: &str, or: &str| std::env::var_os(key).map_or_else(|| home.join(or), PathBuf::from);
     let (folder, lanes) = (place("VELODY_EYES_DIR", "native"), place("VELODY_EYES_LANES", "yolop-640-640.onnx"));
     let devices = sys::env_var("VELODY_EYES_DEVICE").unwrap_or_else(|_unset| "cuda:0,cpu".to_owned());
-    local::run(local::somewhere("road", &folder, &devices, |folder| Eyes::load(folder, &lanes))?, port)
+    local::run(vec![local::somewhere("road", &folder, &devices, |folder| Eyes::load(folder, &lanes))?], port)
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::io;
 use std::net::Ipv4Addr;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
@@ -50,6 +50,8 @@ pub(crate) trait Site: Send + 'static {
     const NAME: &'static str;
     /// The longest body in bytes.
     const LONGEST: u64;
+    /// What its answers are. An error has words only where they are JSON.
+    const CONTENT: &'static str = "application/json";
 
     /// `alive`: the models still answer.
     fn route(method: &Method, path: &str, headers: &HeaderMap, alive: bool) -> Result<Route<Self::Task>, Failure>;
@@ -63,9 +65,12 @@ pub(crate) struct Job<T> {
     answer: oneshot::Sender<Result<Bytes, Failure>>,
 }
 
-/// One owner for all models, including decoding and encoding away from the event loop.
-pub(crate) fn work<S: Site>(mut site: S, mut queued: mpsc::Receiver<Job<S::Task>>) {
-    while let Some(Job { task, body, answer }) = queued.blocking_recv() {
+type Queue<T> = Arc<Mutex<mpsc::Receiver<Job<T>>>>;
+
+/// Decoding and encoding are done here too, away from the event loop.
+pub(crate) fn work<S: Site>(mut site: S, queued: &Queue<S::Task>) {
+    let next = || queued.lock().unwrap_or_else(PoisonError::into_inner).blocking_recv();
+    while let Some(Job { task, body, answer }) = next() {
         if answer.is_closed() {
             continue;
         }
@@ -108,8 +113,8 @@ pub(crate) fn port(key: &str, or: u16) -> Result<u16, String> {
     sys::env_var(key).map_or(Ok(or), |port| port.parse().map_err(|why| format!("invalid {key}: {why}")))
 }
 
-/// Serves until a signal ends it.
-pub(crate) fn run(site: impl Site, port: u16) -> Result<(), String> {
+/// Serves until a signal ends it. Each of the sites answers one request at a time.
+pub(crate) fn run<S: Site>(sites: Vec<S>, port: u16) -> Result<(), String> {
     let executor = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|why| why.to_string())?;
     executor.block_on(async {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|why| why.to_string())?;
@@ -121,21 +126,28 @@ pub(crate) fn run(site: impl Site, port: u16) -> Result<(), String> {
                 _signal = interrupt.recv() => (),
             }
         };
-        serve(site, listener, stop).await.map_err(|why| why.to_string())
+        serve(sites, listener, stop).await.map_err(|why| why.to_string())
     })
 }
 
 /// Stop accepting, cancel the connections and wait for the last inference and model teardown.
-pub(crate) async fn serve<S: Site>(site: S, listener: TcpListener, stop: impl Future<Output = ()>) -> io::Result<()> {
+pub(crate) async fn serve<S: Site>(sites: Vec<S>, listener: TcpListener, stop: impl Future<Output = ()>) -> io::Result<()> {
     if !listener.local_addr()?.ip().is_loopback() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "this service requires a loopback listener"));
     }
     let (jobs, queued) = mpsc::channel(WAITING);
-    let mut worker = sys::blocking(move || work(site, queued));
+    let queued = Arc::new(Mutex::new(queued));
+    let mut workers = tokio::task::JoinSet::new();
+    for site in sites {
+        let queued = Arc::clone(&queued);
+        let work = sys::blocking(move || work(site, &queued));
+        workers.spawn(work);
+    }
+    drop(queued);
     let sockets = Arc::new(Semaphore::new(CONNECTIONS));
     let result = tokio::select! {
         () = stop => Ok(()),
-        _ended = &mut worker => return Err(io::Error::other("the worker of the models ended")),
+        _ended = workers.join_next() => return Err(io::Error::other("the worker of the models ended")),
         () = line::accept(listener, |stream, peer| {
             let jobs = jobs.clone();
             let slot = Arc::clone(&sockets).try_acquire_owned();
@@ -147,7 +159,9 @@ pub(crate) async fn serve<S: Site>(site: S, listener: TcpListener, stop: impl Fu
         }, |_error| {}) => Err(io::Error::other("the listener ended")),
     };
     drop(jobs);
-    worker.await.map_err(|_died| io::Error::other("the worker of the models failed"))?;
+    while let Some(worker) = workers.join_next().await {
+        worker.map_err(io::Error::other)?.map_err(|_died| io::Error::other("the worker of the models failed"))?;
+    }
     result
 }
 
@@ -235,12 +249,13 @@ pub(crate) async fn handle<S: Site>(
     };
     let (status, body) = match result {
         Ok(body) => (StatusCode::OK, body),
+        Err(Failure(status, _)) if S::CONTENT != "application/json" => (status, Bytes::new()),
         Err(Failure(status, "")) => (status, Bytes::from_static(b"{}")),
         Err(Failure(status, message)) => (status, dumps(&json!({"error": message}))),
     };
     Response::builder()
         .status(status)
-        .header(CONTENT_TYPE, "application/json")
+        .header(CONTENT_TYPE, S::CONTENT)
         .header(CONTENT_LENGTH, body.len())
         .header(CONNECTION, "close")
         .body(Full::new(body))

@@ -143,11 +143,20 @@ pub(crate) fn shares(rgb: Picture, width: u32, height: u32) -> Result<Vec<f32>, 
 /// NCHW, with rescaling folded into the ImageNet means and standard deviations in float32.
 pub(crate) fn pixel_values(rgb: Picture, width: u32, height: u32) -> Result<Vec<f32>, PilError> {
     let resized = resized(rgb, width, height, CUBIC)?;
+    Ok(normalized(&resized, [(0.485, 0.229), (0.456, 0.224), (0.406, 0.225)]))
+}
+
+/// NCHW for SAM (`Sam3ImageProcessor`): from -1 to 1.
+pub(crate) fn evened(rgb: Picture, width: u32, height: u32) -> Result<Vec<f32>, PilError> {
+    Ok(normalized(&resized(rgb, width, height, LINEAR)?, [(0.5, 0.5); 3]))
+}
+
+fn normalized(resized: &[u8], channels: [(f32, f32); 3]) -> Vec<f32> {
     let mut values = Vec::with_capacity(resized.len());
-    for (channel, mean, deviation) in [(0, 0.485_f32, 0.229_f32), (1, 0.456, 0.224), (2, 0.406, 0.225)] {
+    for (channel, (mean, deviation)) in channels.into_iter().enumerate() {
         values.extend(resized.iter().skip(channel).step_by(3).map(|&byte| (f32::from(byte) - mean * 255.0) / (deviation * 255.0)));
     }
-    Ok(values)
+    values
 }
 
 #[cfg(test)]

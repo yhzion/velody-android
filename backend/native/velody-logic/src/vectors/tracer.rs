@@ -6,6 +6,7 @@ use super::cv::colour::{blur, lab, median, shade, slopes};
 use super::cv::contours::outer;
 use super::cv::morph::dilate;
 use super::disc::{Disc, disc};
+use super::hands;
 use super::layers::{Layer, Part, absorb, arrange, bands, fill, reclaim, settle, stack, uncover};
 use super::moments::{model, moments};
 use super::path::path;
@@ -143,13 +144,14 @@ impl Canvas {
         let (first, last) = (slack.get(..across)?.to_vec(), slack.get(slack.len().checked_sub(across)?..)?.to_vec());
         let slack = [first.repeat(3), slack, last.repeat(3)].concat();
 
-        for (k, &region) in order.iter().enumerate() {
+        let shape = |k: usize, &region: &usize| {
+            let mut out = String::new();
             let fill = fills.get(region)?;
             if let Some((_, [x, y, r])) = disc.filter(|(whole, _)| *whole == region) {
                 // a sun or a moon is a true circle
                 let [x, y] = [x, y].map(|p| num::fixed(p - 8.0, 1));
                 write!(out, "<circle fill=\"{fill}\" cx=\"{x}\" cy=\"{y}\" r=\"{}\"/>", num::fixed(*r, 1)).ok()?;
-                continue;
+                return Some(out);
             }
             let [a, b, c, d] = *self.reach.get(region)?;
             let (a, b) = (a.checked_sub(top)?, b.checked_sub(top)?.checked_add(6)?);
@@ -168,7 +170,7 @@ impl Canvas {
             }
             let mut curves = outline(wide, &shape, &later, &view, tolerance)?;
             if curves.is_empty() {
-                continue;
+                return Some(out);
             }
             // three pixels of padding here and `EDGE` around the picture
             let shift = |from: usize, at: usize| from.checked_add(at).map(|p| p as f64 - 11.0);
@@ -182,7 +184,9 @@ impl Canvas {
                 }
             }
             write!(out, "<path fill=\"{fill}\" d=\"{}\"/>", path(&curves)?).ok()?;
-        }
+            Some(out)
+        };
+        out.extend(hands::each(&order, shape)?);
         Some(())
     }
 }
@@ -202,10 +206,13 @@ fn padded<T: Copy>(width: usize, cells: &[T]) -> Option<Vec<T>> {
 
 /// `np.median` of `float32`.
 fn middle(mut v: Vec<f32>) -> Option<f64> {
-    v.sort_unstable_by(f32::total_cmp);
     let half = v.len() >> 1;
-    let high = *v.get(half)?;
-    let value = if v.len().is_multiple_of(2) { (*v.get(half.checked_sub(1)?)? + high) / 2.0 } else { high };
+    let even = v.len().is_multiple_of(2);
+    if v.is_empty() {
+        return None;
+    }
+    let (below, &mut high, _) = v.select_nth_unstable_by(half, f32::total_cmp);
+    let value = if even { (below.iter().copied().max_by(f32::total_cmp)? + high) / 2.0 } else { high };
     Some(f64::from(value))
 }
 
