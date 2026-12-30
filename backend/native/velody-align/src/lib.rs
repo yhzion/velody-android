@@ -1,5 +1,5 @@
-//! CPU models for `Ear.isolate` and `Ear.sounds`. The listener keeps one [`Ear`] between requests.
-#![allow(unsafe_code, reason = "local libtorch shim in shim/align.cpp")]
+//! CPU models for the singing voice, letter scores and beats. A listener keeps the handles between requests.
+#![allow(unsafe_code, reason = "local libtorch and soxr bindings in shim/align.cpp and shim/beats.cpp")]
 
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_void};
@@ -8,7 +8,10 @@ use std::ptr::NonNull;
 
 use libloading::Library;
 
+mod beats;
+mod chunks;
 mod measure;
+pub use beats::{BeatTracker, Logits, MelFrame};
 pub use measure::Roots;
 
 /// MMS_FA without star, followed by the alignment wildcard.
