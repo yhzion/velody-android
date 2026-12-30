@@ -1,0 +1,6 @@
+{
+  "type": "android_task",
+  "id": "0123456789abcdef0123456789abcdef",
+  "text": "다른 폰의 달력 앱에서 내일 별빛 모임 시간을 확인해 줘.",
+  "action": "start"
+}

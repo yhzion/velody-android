@@ -97,6 +97,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.collectAsState
 import io.github.yhzion.velody.eyes.RoadEyes
 import io.github.yhzion.velody.ui.orb.Orb
 import io.github.yhzion.velody.voice.Connection
@@ -151,6 +152,11 @@ fun VelodyRoot(
     var showPermissionIntro by rememberSaveable { mutableStateOf(startWithPermissionIntro) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     val stage = remember { StageState() }
+    val tasks = (controller as? VoiceController)?.tasks
+    val taskOpen = tasks?.let {
+        remember(it) { it.panel.map { panel -> panel != null }.distinctUntilChanged() }
+            .collectAsState(remember(it) { it.panel.value != null }).value
+    } == true
 
     val context = LocalContext.current
     LaunchedEffect(signIn) {
@@ -278,27 +284,36 @@ fun VelodyRoot(
             )
         }
 
+        val caster = (activity as? io.github.yhzion.velody.MainActivity)?.caster
+        val native = android.os.Build.VERSION.SDK_INT >= 37 && caster != null
+        val broadcast = if (android.os.Build.VERSION.SDK_INT >= 37 && caster != null) {
+            caster.broadcast(address != null && stage.ready)
+        } else stage.broadcast
+        fun cast(on: Boolean) {
+            if (on && tasks?.panel?.value != null) return
+            if (android.os.Build.VERSION.SDK_INT >= 37 && caster != null) caster.toggle(on, address)
+            else stage.broadcastTo(on)
+        }
+        LaunchedEffect(taskOpen, broadcast?.enabled, native) {
+            if (taskOpen && broadcast?.enabled == true) cast(false)
+        }
         if (showSettings) {
             // Without the levels, or the whole sheet would be composed anew thirty times a second while she speaks.
             val ui by controller.part {
                 it.copy(micLevel = 0f, voiceLevel = 0f, micWave = NO_WAVE, voiceWave = NO_WAVE, music = MusicState(), words = HerWords())
             }
-            val caster = (LocalActivity.current as? io.github.yhzion.velody.MainActivity)?.caster
             SettingsSheet(
                 ui = ui,
                 controller = controller,
                 onRequestPermissions = onRequestPermissions,
-                broadcast = if (android.os.Build.VERSION.SDK_INT >= 37 && caster != null) {
-                    caster.broadcast(address != null && stage.ready)
-                } else stage.broadcast,
-                onBroadcast = { on ->
-                    if (android.os.Build.VERSION.SDK_INT >= 37 && caster != null) {
-                        caster.toggle(on, address)
-                    } else stage.broadcastTo(on)
-                },
+                broadcast = broadcast,
+                onBroadcast = ::cast,
+                taskOpen = taskOpen,
+                openTasks = tasks?.let { { if (it.open()) showSettings = false } },
                 onDismiss = { showSettings = false },
             )
         }
+        if (tasks != null && !showPermissionIntro) TaskDialog(tasks)
     }
 }
 

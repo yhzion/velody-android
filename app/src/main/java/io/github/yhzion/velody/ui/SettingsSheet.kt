@@ -70,6 +70,8 @@ internal fun SettingsSheet(
     onDismiss: () -> Unit,
     onRequestPermissions: () -> Unit,
     checkAtOnce: Boolean = controller is VoiceController,
+    openTasks: (() -> Unit)? = null,
+    taskOpen: Boolean = false,
 ) {
     var confirmOff by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -173,7 +175,7 @@ internal fun SettingsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         properties = ModalBottomSheetProperties(
-            securePolicy = if (broadcast?.enabled == true) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit,
+            securePolicy = SecureFlagPolicy.SecureOn,
         ),
         containerColor = Color(0xFF0E121C),
         contentColor = Color(0xFFF2F4FF),
@@ -200,6 +202,7 @@ internal fun SettingsSheet(
             SettingsToggle(
                 title = "Cast screen",
                 subtitle = when {
+                    taskOpen -> "Unavailable during an Android task"
                     broadcast == null -> "Available when the screen is ready"
                     !broadcast.enabled -> "Share your phone's screen and audio on the presentation display"
                     broadcast.watching -> "Casting to the presentation display"
@@ -211,8 +214,15 @@ internal fun SettingsSheet(
                     onBroadcast(on)
                 },
                 modifier = Modifier.semantics { contentDescription = "Cast screen" },
-                enabled = broadcast != null,
+                enabled = broadcast != null && (!taskOpen || broadcast.enabled),
             )
+
+            if (openTasks != null) {
+                OutlinedButton(onClick = openTasks, enabled = ui.connection == Connection.ONLINE, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (taskOpen) "View Android task" else "Android task", fontSize = 20.sp)
+                }
+                if (ui.connection != Connection.ONLINE) Text("대화에 연결한 뒤 시작할 수 있어요.")
+            }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Connection status", fontSize = 20.sp, modifier = Modifier.weight(1f))

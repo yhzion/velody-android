@@ -36,6 +36,27 @@ class WireCodecTest {
     }
 
     @Test
+    fun androidTaskDraftIsBoundedTypedAndNeverTheStatePayload() {
+        fun draft(id: Any = "t7", action: Any = "start", text: Any = "  목록\nBébé  ") = JSONObject()
+            .put("type", "android_task").put("id", id).put("action", action).put("text", text)
+        fun decode(obj: JSONObject) = WireCodec.decodeServerEvent(obj.toString(), 27)
+        for (action in listOf("start", "guide", "cancel")) {
+            val accepted = decode(draft(action = action)) as ServerEvent.AndroidTask
+            assertEquals("  목록\nBébé  ", accepted.text)
+            assertEquals(27L, accepted.origin)
+            assertEquals(action, accepted.action)
+            assertFalse(accepted.toString().contains("Bébé"))
+        }
+        assertNotNull(decode(draft(id = "q".repeat(64), text = "z".repeat(1600))))
+        for (id in listOf(4, "", "x\t", "가", "q".repeat(65))) assertNull(decode(draft(id = id)))
+        for (text in listOf(3, "\n  ", "x\t", "z".repeat(1601), "vr1:invite")) assertNull(decode(draft(text = text)))
+        assertNull(decode(draft(action = "share")))
+        assertNull(decode(draft().put("target", "phone")))
+        assertNull(decode(draft().apply { remove("text") }))
+        assertTrue(runCatching { WireCodec.androidTaskState("t7", "Bébé") }.isFailure)
+    }
+
+    @Test
     fun encodesQuestionsAndAnswers() {
         val hello = JSONObject(WireCodec.hello("d", "1", Mode.CONTINUOUS, null, aecho = true))
         assertTrue(hello.getBoolean("aecho"))

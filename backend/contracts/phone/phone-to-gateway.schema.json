@@ -31,6 +31,38 @@
       },
       "additionalProperties": false
     },
+    "android_task_state": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "state"
+      ],
+      "properties": {
+        "type": {
+          "const": "android_task_state"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "The originating draft id on this socket. Endpoints require graphic ASCII (U+0021 through U+007E). A manual start chooses a fresh 32-character lowercase hexadecimal id."
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "active",
+            "verified",
+            "reply",
+            "blocked",
+            "uncertain",
+            "cancelled",
+            "declined"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "answer": {
       "type": "object",
       "required": [
@@ -112,6 +144,11 @@
         },
         "aecho": {
           "type": "boolean"
+        },
+        "android_tasks": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent on phones without owner-reviewed Android tasks; the gateway then sends no drafts and does not delegate through a connector instead."
         },
         "app_version": {
           "type": "string"
@@ -553,6 +590,9 @@
   "oneOf": [
     {
       "$ref": "#/$defs/aecho"
+    },
+    {
+      "$ref": "#/$defs/android_task_state"
     },
     {
       "$ref": "#/$defs/answer"
