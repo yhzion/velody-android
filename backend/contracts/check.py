@@ -323,9 +323,13 @@ def pinning_defs(schema, inst):
                                                       for k in ("method", "path"))]
 def check_part(schema, name, part, inst, loose, keys=None):
     """(True, "") when the `part` subschema of the $def `name` accepts the example's `part`, else (False, its first refusal).
-    With `keys`, only those properties of `part` are judged, each by its own subschema: the method and the path of a request, the status of a response."""
+    With `keys`, only those properties of `part` are judged, each by its own subschema: the method and the path of a request, the status of a response.
+    A part of several shapes (oneOf) says them in each shape."""
     sub = (nav(schema["$defs"][name], "properties") or {}).get(part, False)
-    if keys is not None: sub = {"type": "object", "properties": {k: (nav(sub, "properties") or {}).get(k, False) for k in keys}}
+    if keys is not None:
+        shapes = [sub] if nav(sub, "properties") else nav(sub, "oneOf") or [sub]
+        shapes = [{"type": "object", "properties": {k: (nav(one, "properties") or {}).get(k, False) for k in keys}} for one in shapes]
+        sub = shapes[0] if len(shapes) == 1 else {"anyOf": shapes}
     frag = {"$schema": URI, "$defs": defs_of(schema), "type": "object", "required": [part], "properties": {part: sub}}
     try: errors = list(Draft202012Validator(lenient(frag) if loose else frag).iter_errors({part: nav(inst, part)}))
     except Exception as e: return False, f"bad $def {name}: {one_line(e)}"
@@ -342,14 +346,15 @@ def played(rows, src, pre, line, d, fmt):
         except OSError as ex: ok, v, why = False, None, str(ex)
         if ok: yield path, v
         else: rows.append(("FAIL", path, [why]))
-def play_messages(rows, src, pre, target, own, receives, line, d):
-    """Every -valid example of `src` against `target`: loosened where the older side receives, strict where it sends."""
+def play_messages(rows, src, pre, target, own, receives, line, d, files=False):
+    """Every -valid example of `src` against `target`: loosened where the older side receives, strict where it sends.
+    A message says its $def in `type`; `files` say it in their name alone."""
     size, side = frame_size(target.get("binary")), pre[:-1]
     for path, data in played(rows, src, pre, line, d, "pcm"):
         why = f"no usable binary descriptor in the {side} schema"
         rows.append(frame_row(path, data, size, "valid") if size else ("FAIL", path, [why]))
     for path, v in played(rows, src, pre, line, d, "json"):
-        name = v.get("type") if isinstance(v, dict) else None
+        name = (classify(path.rsplit("/", 1)[1]) or (None, None))[1] if files else v.get("type") if isinstance(v, dict) else None
         if not isinstance(name, str): rows.append(("FAIL", path, ["/type"])); continue
         if receives:
             if name not in defs_of(own): rows.append(("FAIL", path, ["/type"])); continue
@@ -396,11 +401,12 @@ def compat_mode(old, new, root):
                 for part, keys in (("request", ("method", "path")), ("response", ("status",))):
                     if not (verdict := check_part(nsch, n, part, v, False, keys))[0]: rs.append(f"{n} takes another route than {path}: {verdict[1]}")
         rows.append(("FAIL", f"new:{rel}", rs) if rs else ("ok", f"new:{rel}", []))
+        files = spec.get("kind") == "files"
         if spec.get("kind") == "exchange":
             play_exchange(rows, new, "new:", osch, nsch, True, line, d)
             play_exchange(rows, old, "released:", nsch, osch, False, line, d)
-        elif spec.get("older") == spec.get("to"): play_messages(rows, new, "new:", osch, nsch, True, line, d)
-        elif spec.get("older") == spec.get("from"): play_messages(rows, old, "released:", nsch, osch, False, line, d)
+        elif spec.get("older") == spec.get("to"): play_messages(rows, new, "new:", osch, nsch, True, line, d, files)
+        elif spec.get("older") == spec.get("from"): play_messages(rows, old, "released:", nsch, osch, False, line, d, files)
     return rows
 
 def report(rows):

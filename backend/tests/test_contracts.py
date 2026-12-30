@@ -258,7 +258,8 @@ class CheckerTest(unittest.TestCase):
 
     def test_lint_examples_and_compat(self):
         released = str(ROOT / "backend/contracts/rules/compat/released")
-        for args in (["lint"], ["examples"], ["compat", released]):
+        # The contract with itself: a line or a form that compat cannot read would stop every change after its first release.
+        for args in (["lint"], ["examples"], ["compat", released], ["compat", str(ROOT / "backend/contracts")]):
             with self.subTest(mode=args[0]):
                 said = subprocess.run([sys.executable, str(ROOT / "backend/contracts/check.py"), *args],
                                       capture_output=True, text=True, cwd=ROOT).stdout

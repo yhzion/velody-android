@@ -257,6 +257,35 @@ class CompatTest(unittest.TestCase):
         self.assertEqual([], said["rules/compat/released/bridge/exchange.schema.json"])
         self.assertEqual(["rules schema names no line and direction"], said["rules/compat/released/unknown/foo.schema.json"])
 
+    def test_a_file_says_its_name_and_not_a_type(self):
+        """A line of files has no `type` in what it holds: an example belongs to the $def of its file name. The same record passes, one that lost a
+        field the older reader requires does not, whichever side lags."""
+        whole, thin = (direction({"exit": closed({n: field() for n in fields}, fields)}) for fields in (["code", "at"], ["code"]))
+        for older, side, released, new in (("worker", "new", whole, thin), ("queue", "released", thin, whole)):
+            lines = {"line": {"older": older, "directions": {"d": {"kind": "files", "from": "queue", "to": "worker"}}}}
+            example = "line/examples/d/exit-valid.json"
+            with self.subTest(older=older):
+                full = {"line/d.schema.json": whole, example: {"code": "0", "at": "x"}}
+                self.assertEqual(("ok", []), compat(full, full, lines)[f"{side}:{example}"])
+                record = {"code": "0", "at": "x"} if released is whole else {"code": "0"}
+                other = {"code": "0"} if new is thin else {"code": "0", "at": "x"}
+                said = compat({"line/d.schema.json": released, example: record}, {"line/d.schema.json": new, example: other}, lines)
+                self.assertEqual(("FAIL", ["/at"]), said[f"{side}:{example}"])
+
+    def test_the_status_of_an_answer_of_several_shapes_is_found_in_them(self):
+        """An answer that is one of several shapes pins its status in each: the same contract passes, another status is another route."""
+
+        def refused(status):
+            shapes = [closed({"status": {"const": status}, "body": closed({n: field()}, (n,))}, ("status", "body")) for n in ("signed", "plain")]
+            whole = route("health")
+            return direction({"health": {**whole, "properties": {**whole["properties"], "response": {"type": "object", "required": ["status", "body"], "oneOf": shapes}}}})
+
+        example = {"bridge/examples/exchange/health-valid.json": {**answer("health"), "response": {"status": 400, "body": {"plain": "x"}}}}
+        released = {"bridge/exchange.schema.json": refused(400), **example}
+        self.assertEqual({("ok", ())}, {(status, tuple(why)) for status, why in compat(released, released, CLIENT_LAGS).values()})
+        said = compat(released, {"bridge/exchange.schema.json": refused(422), **example}, CLIENT_LAGS)
+        self.assertEqual("FAIL", said["new:bridge/exchange.schema.json"][0])
+
     def test_the_loosening_reaches_array_elements(self):
         """Where the older side receives, a new field inside an array element is free: the closed element is loosened
         wherever it stands, under items, prefixItems, anyOf or oneOf. A field the released element requires is still
