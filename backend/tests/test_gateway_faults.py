@@ -85,6 +85,9 @@ class Phone:
     def music(self, action):
         return [e["track"]["id"] for e in self.events if e["type"] == "music" and e["action"] == action]
 
+    def states(self):
+        return [e["state"] for e in self.events if e["type"] == "state"]
+
     def errors(self):
         return [e for e in self.events if e["type"] == "error"]
 
@@ -937,6 +940,128 @@ class HoldAndClipTest(FaultCase):
         await self.until(lambda: not session.held)  # the wake greeting clip reopens listening when it ends
         self.assertFalse(session.quiet)
         await phone.drop()
+
+    async def test_a_greeting_does_not_lift_the_hold_of_a_running_action(self):
+        phone = await self.phone()
+        session = self.session()
+        voice, synthesize = asyncio.Event(), self.deps.synthesize
+
+        async def slow(text):
+            await voice.wait()
+            return await synthesize(text)
+
+        self.deps.synthesize = slow
+        await session.hold()
+        session.busy_actions += 1
+        await session.listen(greeting=True)
+        self.assertTrue(session.quiet, "the action still runs, and the clip of the greeting has not begun")
+        voice.set()
+        await self.until(lambda: phone.states()[-2:] == ["speaking", "thinking"])
+        self.assertEqual(phone.states()[-2:], ["speaking", "thinking"], "the greeting is heard, and the action still runs")
+        session.busy_actions -= 1
+        await session.release()
+        await self.until(lambda: phone.states()[-1] == "listening")
+        self.assertEqual(phone.states()[-1], "listening")
+        self.assertFalse(session.quiet)
+        await phone.drop()
+
+
+class ShownReportTest(FaultCase):
+    """What she must tell him is shown when it cannot be spoken."""
+
+    async def fails(self, text):
+        raise RuntimeError("tts down")
+
+    async def test_a_waiting_question_holds_the_conversation_again_once_the_last_shown_report_has_had_its_time(self):
+        later = 0.0
+        self.deps.clock = lambda: time.monotonic() + later
+        for synthesize in (None, self.fails):
+            with self.subTest("no speech" if synthesize is None else "speech fails"):
+                self.deps.synthesize = synthesize
+                phone = await self.phone()
+                session = self.session()
+                session.busy_actions += 1  # the action that asks
+                asking = asyncio.create_task(session.ask("정말 할까요?", [{"label": "네", "answer": "네 하세요"}]))
+                await self.until(lambda: phone.states()[-1:] == ["thinking"])
+                await session.report("첫 번째 보고예요.")
+                await self.until(lambda: phone.states()[-1] == "listening")
+                later += voice_gateway.REPORT_SHOWN_S - 2
+                await session.report("두 번째 보고예요.")
+                later += 3  # the time of the first is over, that of the second is not
+                await settled(0.4)  # a watcher looks every 0.1 s
+                self.assertEqual(phone.said(), ["첫 번째 보고예요.", "두 번째 보고예요."])
+                self.assertEqual(phone.states()[-1], "listening", "the second report is not cut short by the first one's watcher")
+                later += voice_gateway.REPORT_SHOWN_S
+                await self.until(lambda: phone.states()[-1] == "thinking", 5.0)
+                self.assertEqual(phone.states()[-1], "thinking", "the question still waits")
+                await self.press(phone, "네 하세요")
+                self.assertEqual(await asyncio.wait_for(asking, 5.0), "네 하세요")
+                session.busy_actions -= 1
+                await session.release()
+                await self.until(lambda: phone.states()[-1] == "listening")
+                self.assertEqual(phone.states()[-1], "listening")
+                await phone.drop()
+
+    async def test_what_comes_while_a_report_is_still_being_shown_has_the_last_word_on_the_phone(self):
+        self.deps.synthesize = None
+        for comes, last in (("he ends the conversation", "idle"), ("she speaks to people who are there", "speaking")):
+            with self.subTest(comes):
+                phone = await self.phone("idle")
+                session = self.session()
+                await phone.send(type="set_mode", mode="continuous", reason="orb_long_press")
+                await self.until(lambda: phone.states() == ["listening"])
+                await session.set_state("thinking")
+                sending, sent, send = asyncio.Event(), asyncio.Event(), session.send_json
+
+                async def slow(payload, sending=sending, sent=sent, send=send):
+                    if json.loads(payload)["type"] == "assistant_text":
+                        sending.set()
+                        await sent.wait()
+                    return await send(payload)
+
+                session.send_json = slow
+                showing = asyncio.create_task(session.report("결과는 세 개예요."))
+                await asyncio.wait_for(sending.wait(), 5.0)
+                speaking, over = None, asyncio.Event()
+                if last == "idle":
+                    await phone.send(type="set_mode", mode="idle", reason="orb_tap")
+                    await self.until(lambda: session.mode == "idle")
+                else:
+                    speaking = asyncio.create_task(session.address(SimpleNamespace(perform=lambda link, over=over: over.wait())))
+                await settled(0.1)  # time to overtake the report
+                sent.set()
+                await showing
+                await self.until(lambda: {"listening", last} <= set(phone.states()[2:]), 5.0)
+                self.assertEqual(phone.states(), ["listening", "thinking", "listening", last])
+                over.set()
+                if speaking is not None:
+                    await speaking
+                await phone.drop()
+
+
+class SoundWithoutWordsTest(FaultCase):
+    async def test_two_answers_that_wait_at_once_do_not_halve_her_patience(self):
+        with mock.patch.object(voice_gateway, "PATIENCE_S", 2.0):
+            phone = await self.phone()
+            session = self.session()
+
+            async def rattles():
+                while True:
+                    await phone.sound(tone(FRAME_SAMPLES / SAMPLE_RATE, 0.3))
+                    await asyncio.sleep(FRAME_SAMPLES / SAMPLE_RATE)
+
+            rattling = asyncio.create_task(rattles())
+            await self.until(lambda: session.vad.active)
+            telling = asyncio.create_task(session.report("결과는 세 개예요."))
+            await self.until(lambda: self.spoken)  # it is ready to be said, and waits
+            began = time.monotonic()
+            song = asyncio.create_task(session.let_boss_finish())  # as a song that has been found does (``Actions``)
+            await self.until(lambda: "speaking" in phone.states())
+            self.assertGreater(time.monotonic() - began, 0.9 * voice_gateway.PATIENCE_S)
+            self.assertIn("speaking", phone.states())
+            await asyncio.gather(telling, song)
+            rattling.cancel()
+            await phone.drop()
 
 
 class HoldTest(FaultCase):

@@ -1213,7 +1213,11 @@ class SideTalkTest(HandoverCase):
                 else:
                     self.assertEqual((kept, [line for _, line in session.transcript]), ([], []))
                     self.assertEqual([text for text in shown.values() if text], [])
-                self.assertEqual((session.side.waiting, session.side.unsettled, session.side.undecided), ([], [], False))
+                self.assertEqual((session.side.waiting, session.side.unsettled), ([], []))
+                await phone.send(type="set_mode", mode="tap", reason="mute")  # with words of his still open she would owe him an answer, and stay
+                ended = {"type": "mode", "mode": "idle", "reason": "turn_end"}
+                await self.until(lambda: phone.events[-1] == ended, voice_gateway.TAP_NO_SPEECH_SECONDS - 2)
+                self.assertEqual(phone.events[-1], ended)
                 await phone.drop()
 
 

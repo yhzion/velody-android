@@ -313,6 +313,7 @@ class PhoneSession:
         self.context: dict[str, Any] = {}
         self._send_lock = asyncio.Lock()
         self._speak_lock = asyncio.Lock()
+        self._listen_lock = asyncio.Lock()  # held while the phone is told that she listens
         self.held = False
         self.holding = False  # an action asked to hold the conversation (#87)
         self.wake_request = ""
@@ -398,6 +399,7 @@ class PhoneSession:
         self.fall_silent()
         self._sentence, self.vad = None, self._new_vad()
         await self.end_question(None)
+        await self.listening_told()
         self.mode, self.turn = "continuous", TurnClock(started=self.deps.clock())
         await self.send_json(msg("mode", mode="continuous", reason="support"))
         await self.set_state("listening")
@@ -450,6 +452,7 @@ class PhoneSession:
             self.vad = self._new_vad()
             await self.sentence_ends()
             await self.end_question(None)
+            await self.listening_told()
             await self.set_state("idle")
         elif previous == "idle" or not (self.speech is not None and reason == "orb_unmute"):  # her speech goes on, and listening resumes after it
             self.turn = TurnClock(started=self.deps.clock(), held=held)
@@ -491,18 +494,24 @@ class PhoneSession:
             self.held = True  # what one of them says is answered by the mind, which knows what stays between her and the boss
             await self.set_state("listening")
             return
-        if self.closed:
-            return
-        self.held = self.music_playing or (self.holding or self.question_waits()) and not (report or farewell)
-        if report:
-            await self.send_json(msg("assistant_text", delta=report + " "))
-            self.transcript.append(("assistant", report))
-        if farewell or self.close_after_speech:
-            self.close_after_speech = False  # the goodbye could not be spoken: end the conversation now
-            self._spawn(self.set_mode("idle", "stop_phrase"))
-        elif greeting and not self.wake_request and self.deps.synthesize is not None:
-            self._spawn(self.speak(phrases.another(GREETINGS, self.said)))
-        await self.set_state("listening")
+        async with self._listen_lock:
+            if self.closed:
+                return
+            self.held = self.music_playing or (self.holding or self.question_waits()) and not (report or farewell)
+            if report:
+                await self.send_json(msg("assistant_text", delta=report + " "))
+                self.transcript.append(("assistant", report))
+            if farewell or self.close_after_speech:
+                self.close_after_speech = False  # the goodbye could not be spoken: end the conversation now
+                self._spawn(self.set_mode("idle", "stop_phrase"))  # not awaited: it waits for this lock
+            elif greeting and not self.wake_request and self.deps.synthesize is not None:
+                self._spawn(self.speak(phrases.another(GREETINGS, self.said)))
+            await self.set_state("listening")
+
+    async def listening_told(self) -> None:
+        """Wait until whoever lets her listen has told the phone: its "listening" must not come after what ends or replaces the listening."""
+        async with self._listen_lock:
+            pass
 
     async def hold(self) -> None:
         """Stop answering while an action checks facts, so she cannot guess them.
@@ -557,6 +566,7 @@ class PhoneSession:
         if self.silent:
             return await self.support.tell("대화 지원 중에는 소리 내어 말하지 않아요. 끄고 다시 부탁해 주세요.")
         async with self._speak_lock:
+            await self.listening_told()
             self.speech, self._cut = talk, False
             self.held = self.clip_playing = True
             await self.set_state("speaking")

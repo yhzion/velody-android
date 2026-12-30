@@ -441,11 +441,6 @@ class SideTalk:
         """His words are for her: a clip of hers that a sound has cut waits no longer to know what it was (``was_noise``)."""
         self.session.invited_at = self.now()
 
-    @property
-    def undecided(self) -> bool:
-        """Whether something he has said may still turn out to be for her."""
-        return self.weighing or any(not words.why for words in self.open_words())
-
     def open_words(self) -> list[Words]:
         """What the router has not read yet. What she says to it is written down after it."""
         words = self.speaking

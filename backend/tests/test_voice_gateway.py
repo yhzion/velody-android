@@ -14,7 +14,7 @@ import websockets
 
 import handover
 import voice_gateway
-from audio import FRAME_SAMPLES, SAMPLE_RATE, f32_to_pcm16
+from audio import FRAME_SAMPLES, SAMPLE_RATE, FrameAssembler, f32_to_pcm16
 import phrases
 from voice_gateway import Deps, Gateway, TurnClock, VadSegmenter, rms
 from waits import settled
@@ -28,6 +28,17 @@ def tone(seconds: float, amp: float = 0.2) -> np.ndarray:
 def frames(audio: np.ndarray) -> list[np.ndarray]:
     n = len(audio) // FRAME_SAMPLES
     return [audio[i * FRAME_SAMPLES:(i + 1) * FRAME_SAMPLES] for i in range(n)]
+
+
+class FramingTest(unittest.TestCase):
+    def test_what_is_left_of_a_frame_begins_the_next_one(self) -> None:
+        assembler = FrameAssembler()
+        sound = np.arange(3 * FRAME_SAMPLES, dtype=np.float32)
+        self.assertEqual(assembler.push(sound[:1000]), [])
+        whole = assembler.push(sound[1000:2 * FRAME_SAMPLES + 700])
+        self.assertEqual([len(frame) for frame in whole], [FRAME_SAMPLES] * 2)
+        whole += assembler.push(sound[2 * FRAME_SAMPLES + 700:])
+        np.testing.assert_array_equal(np.concatenate(whole), sound)
 
 
 class VadTest(unittest.TestCase):
