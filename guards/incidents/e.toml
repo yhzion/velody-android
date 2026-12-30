@@ -27,11 +27,7 @@ fixed = "1.1.9"
 says = '벨로디 목소리 엔진에 연결하지 못했어요'
 cause = "Haru was taken from the workstation but its address stayed the default, so make_deps still gave every session a conversation to open and the phone showed the error each time (14efecf)"
 kind = "dead-name"
-guards = ["test:test_voice_gateway.DepsTest.test_no_server_for_the_voice_conversation_is_no_conversation_to_open"]
-[incident.replant]
-file = "backend/voice_gateway.py"
-old = 'haru_factory=(lambda: HaruSession(HARU_URL)) if HARU_URL else None,'
-new = 'haru_factory=lambda: HaruSession(HARU_URL or "ws://127.0.0.1:8110/v1/realtime?duplex=1"),'
+unguarded = "Haru is gone from the code, and with it the address, the conversation that was opened there and the message that it could not be"
 
 [[incident]]
 fixed = "1.1.8"
@@ -65,11 +61,11 @@ fixed = "1.1.8"
 says = '상시 대화의 잠담이 침묵으로 끝나지 않습니다'
 cause = "with Haru gone, small talk in the open conversation was left to 'the conversation, which answers' and nothing answered it; a session without a conversation must hold and let the mind answer (3a0f81c)"
 kind = "silent"
-guards = ["test:test_actions.AnswerTest.test_small_talk_is_answered_by_the_mind_when_no_voice_conversation_runs"]
+guards = ["test:test_actions.ConversationTest.test_small_talk_is_answered_by_the_mind_which_holds_the_conversation_for_it"]
 [incident.replant]
 file = "backend/actions.py"
-old = '''        elif turn.template == "chat" and not session.held and not turn.unheard and getattr(session, "haru", None) is None:
-            await session.hold_haru()  # no conversation is running to answer it: the mind answers instead of silence
+old = '''        if turn.template == "chat" and not session.held and not turn.unheard:
+            await session.hold()  # he has tapped or said something: he is not left without a reply
 '''
 new = ''
 
