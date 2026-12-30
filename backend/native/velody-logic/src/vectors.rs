@@ -1,5 +1,9 @@
-//! Pictures redrawn as living vector art, from `backend/stage/vectors.py`: what a cue names as movable, and the key
-//! of its drawing. Drawing it, and asking the service, reach a file and a program.
+//! Picture keys for the stage, and the numeric drawing operations from `tools/stage/vectors`.
+
+pub mod curves;
+pub mod moments;
+pub mod path;
+pub mod quantize;
 
 use crate::py::text;
 use sha1::{Digest, Sha1};
