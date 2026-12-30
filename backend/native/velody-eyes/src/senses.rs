@@ -1,4 +1,4 @@
-//! Local `/sound` and `/mean` with the original CPU models resident in one worker.
+//! Local `/sound` and `/mean` with the original models resident in one worker.
 
 mod http;
 mod mean;
@@ -39,13 +39,30 @@ impl Models for Senses {
     }
 }
 
-fn load(folder: &Path, devices: &str) -> Result<Senses, String> {
-    if !devices.split(',').any(|name| name.trim() == "cpu") {
-        return Err("the native senses require cpu in VELODY_SENSES_DEVICE".to_owned());
-    }
+/// The models on one device. What was traced for a card lies in the folder of its name, what was for the processor beside it.
+fn load(folder: &Path, device: &str) -> Result<Senses, String> {
+    let folder = match device {
+        "cpu" => folder.to_owned(),
+        card if card.strip_prefix("cuda:").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => folder.join(card),
+        other => return Err(format!("no such device: {other:?}")),
+    };
     let tokenizer = Tokenizer::from_file(folder.join("tokenizer.json")).map_err(|why| why.to_string())?;
-    let graphs = torch::Graphs::load(folder)?;
+    let graphs = torch::Graphs::load(&folder)?;
     Ok(Senses { graphs, tokenizer })
+}
+
+/// On the first of the devices that has room.
+fn somewhere(folder: &Path, devices: &str) -> Result<Senses, String> {
+    let mut rest = devices.split(',').peekable();
+    loop {
+        let device = rest.next().unwrap_or_default();
+        match load(folder, device) {
+            Err(why) if rest.peek().is_some() => {
+                sys::report(format_args!("senses: not on {device}: {}", why.chars().take(160).collect::<String>()));
+            }
+            done => return done,
+        }
+    }
 }
 
 pub(super) fn serve() -> Result<(), String> {
@@ -55,8 +72,8 @@ pub(super) fn serve() -> Result<(), String> {
         .map_err(|why| format!("invalid senses port: {why}"))?;
     let folder =
         std::env::var_os("VELODY_SENSES_DIR").map_or_else(|| sys::home_dir().join(".local/share/velody/senses/native"), PathBuf::from);
-    let devices = sys::env_var("VELODY_SENSES_DEVICE").unwrap_or_else(|_unset| "cpu".to_owned());
-    let models = load(&folder, &devices)?;
+    let devices = sys::env_var("VELODY_SENSES_DEVICE").unwrap_or_else(|_unset| "cuda:0,cpu".to_owned());
+    let models = somewhere(&folder, &devices)?;
     let executor = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|why| why.to_string())?;
     executor.block_on(async {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|why| why.to_string())?;
@@ -78,9 +95,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_card_only_request_must_not_start_the_cpu_worker() {
-        for devices in ["cuda:1", "cuda:0,cuda:1", "", "not-a-cpu"] {
-            assert!(matches!(load(Path::new("/missing"), devices), Err(why) if why.contains("require cpu")));
+    fn the_last_device_says_why_and_no_name_leaves_the_folder() {
+        for devices in ["", "not-a-cpu", "cpu,cuda:../x", "cuda:0,cuda:", "cpu,cuda"] {
+            assert!(matches!(somewhere(Path::new("/missing"), devices), Err(why) if why.contains("no such device")), "{devices}");
         }
+        assert!(matches!(somewhere(Path::new("/missing"), "cuda:0,cpu"), Err(why) if !why.contains("no such device")));
     }
 }

@@ -3,13 +3,13 @@
 
 use super::{Error, SOUNDS, sound::HOP};
 use libloading::Library;
-use std::ffi::{CString, c_char, c_void};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::Path;
 use std::ptr::NonNull;
 use velody_logic::senses::DIM;
 
 type Handle = *mut c_void;
-type Open = unsafe extern "C" fn(*const c_char) -> Handle;
+type Open = unsafe extern "C" fn(*const c_char, *mut c_char, usize) -> Handle;
 type Close = unsafe extern "C" fn(Handle);
 type Sound = unsafe extern "C" fn(Handle, *mut f32, i64, *mut f32) -> i32;
 type Mean = unsafe extern "C" fn(Handle, *mut i64, *mut i64, i64, i64, *mut f32) -> i32;
@@ -22,7 +22,7 @@ pub(super) struct Graphs {
     mean: Mean,
 }
 
-// SAFETY: the CPU modules have no thread affinity. Ownership moves to a single worker; all calls require exclusive access.
+// SAFETY: the modules have no thread affinity. Ownership moves to a single worker; all calls require exclusive access.
 unsafe impl Send for Graphs {}
 
 impl Drop for Graphs {
@@ -54,8 +54,14 @@ impl Graphs {
         let sound = *unsafe { library.get::<Sound>(b"velody_senses_sound") }.map_err(library_error)?;
         // SAFETY: Mean takes a handle, two token matrices, their dimensions and an output matrix.
         let mean = *unsafe { library.get::<Mean>(b"velody_senses_mean") }.map_err(library_error)?;
-        // SAFETY: Open reads the terminated directory only during the call. No fallible setup follows a successful Open.
-        let models = NonNull::new(unsafe { open(dir.as_ptr()) }).ok_or("cannot load the senses graphs")?;
+        let mut why = [0_u8; 512];
+        // SAFETY: Open reads the terminated directory and writes at most the given bytes, only during the call. No fallible setup
+        // follows a successful Open.
+        let opened = unsafe { open(dir.as_ptr(), why.as_mut_ptr().cast(), why.len()) };
+        let models = NonNull::new(opened).ok_or_else(|| {
+            let why = CStr::from_bytes_until_nul(&why).map(CStr::to_string_lossy).unwrap_or_default();
+            format!("cannot load the senses graphs: {}", why.lines().next().unwrap_or_default())
+        })?;
         Ok(Self { _library: library, models, close, sound, mean })
     }
 
