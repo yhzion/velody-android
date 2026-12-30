@@ -521,7 +521,6 @@ class GatewayTest(FaultCase):
         session = self.session()
         await session.report("곧 우회전하세요.", passing=True)
         self.assertEqual((phone.said(), session.mode), (["곧 우회전하세요."], "idle"))
-        self.assertIsNone(session.haru)
         await phone.drop()
 
     async def test_the_phone_can_end_the_way_itself(self):

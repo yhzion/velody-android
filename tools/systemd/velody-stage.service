@@ -18,7 +18,7 @@ RestartSteps=6
 RestartMaxDelaySec=60
 TimeoutStopSec=10
 # It also starts web searches, song timing and song analysis. When the machine is busy those give way to
-# Haru and the gateway (weight 100), and at most half of the 32 cores is ever theirs.
+# the gateway (weight 100), and at most half of the 32 cores is ever theirs.
 CPUWeight=50
 CPUQuota=1600%
 MemoryHigh=12G

@@ -62,7 +62,7 @@ def load_models() -> None:
     from faster_whisper import WhisperModel
 
     t0 = time.time()
-    # The wanted GPU first (recognition has it to itself beside Haru, #89); the other GPU when that
+    # The wanted GPU first (#89); the other GPU when that
     # one is full or fails; the CPU last (measured 2026-12-23: 5 s per utterance, int8, 16 threads).
     for kwargs, compute, label in _places(WHISPER_DEVICE, WHISPER_COMPUTE):
         whisper = None

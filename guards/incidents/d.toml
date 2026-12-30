@@ -233,8 +233,4 @@ fixed = "1.1.3"
 says = "앞부분이 잘린"
 cause = "Haru's answer was withheld until recognition had found his words and then sent in one burst, and the phone keeps only 1.2 s of audio and drops the oldest, so the answer began in the middle; withheld frames now go at the pace they are played, a little ahead (a9eb1d5)"
 kind = "sound"
-guards = ["test:test_rt5_handover.HaruTest.test_an_answer_withheld_during_a_slow_recognition_is_heard_from_its_first_word"]
-[incident.replant]
-file = "backend/voice_gateway.py"
-old = '''while self._waiting and self._ahead < AHEAD_FRAMES:'''
-new = '''while self._waiting:'''
+unguarded = "nothing of hers is withheld and sent in a burst any more: that was only done with the frames of Haru, which is gone; a clip goes to the phone at the pace it is played"

@@ -145,8 +145,8 @@ fn method(p: &Patterns, name: &str, args: &Args) -> Asked {
     let text = |place, name| args.read::<String>(place, name, None);
     let turn = |place, name| args.read::<Turn>(place, name, None);
     match name {
-        "confides_mail" | "confides" | "forget_private" | "live" | "asks_her" | "wanted" | "supersede" | "drop_unfinished" | "keep"
-        | "meant" | "wish" | "live_offers" | "last_songs" | "once_more" => session::session(p, name, args),
+        "confides_mail" | "confides" | "forget_private" | "asks_her" | "wanted" | "supersede" | "drop_unfinished" | "keep" | "meant"
+        | "wish" | "live_offers" | "last_songs" | "once_more" => session::session(p, name, args),
         "own" => orders::own(p, args),
         "decide" => orders::decide(p, args),
         "decisions" | "_work" | "change_pills" => inbox(name, &attributes_at(args, 0, "self")?),
@@ -263,13 +263,12 @@ fn jobs_in_view(p: &Patterns, args: &Args) -> Asked {
 }
 
 /// The staticmethods: a recorded call of one gives no object before its arguments.
-const STATIC: [&str; 19] = [
+const STATIC: [&str; 18] = [
     "confides_mail",
     "holds_his",
     "without",
     "replaces",
     "adds",
-    "live",
     "supersede",
     "drop",
     "keep",

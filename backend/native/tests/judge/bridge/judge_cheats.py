@@ -936,7 +936,7 @@ def serve(name: str, rest: list[str]) -> None:
     global MUSIC, ID_RE
     cheats.require_fixture_env()
     if name == "missing-default-env-crash":
-        for var in ("VELODY_LLM_HEALTH", "VELODY_VOICE_HEALTH", "VELODY_TTS_URL", "VELODY_HARU_HEALTH", "VELODY_GATEWAY_HEALTH"):
+        for var in ("VELODY_LLM_HEALTH", "VELODY_VOICE_HEALTH", "VELODY_TTS_URL", "VELODY_GATEWAY_HEALTH"):
             if var not in os.environ:
                 sys.stderr.write(f"missing required env {var}\n")
                 sys.exit(2)

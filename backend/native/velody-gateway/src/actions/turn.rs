@@ -27,11 +27,11 @@ use crate::device::{Reply, Song};
 use crate::gateway::Core;
 use crate::handover;
 use crate::passed::{JobRef, ShowWhat};
-use crate::phone::{Mode, PhoneRef};
+use crate::phone::PhoneRef;
 use crate::shared::{BUSY, LASTS, NO_MODEL, PRIVATE_S, SHOWN_LESSONS};
 use crate::spawn;
 use crate::speech::{Audience, Speech};
-use crate::{agent_jobs, android_tasks, haru, log, navigation, question, side_talk, speak};
+use crate::{agent_jobs, android_tasks, log, modes, navigation, question, side_talk};
 
 const LOG: &str = "velody.actions";
 /// Said while music plays, and nothing else: it stops.
@@ -298,7 +298,7 @@ async fn handle(
     if speaks_to_people {
         let speech = Speech::new(actions, phone, &words);
         turn.borrow_mut().talk = Some(speech);
-        haru::hold_haru(phone).await?; // she would begin to answer him
+        modes::hold(phone).await?; // it is they who are to hear her first word
     }
     let started = core.clock.mono();
     let answer = Answer::new(actions, phone, Rc::clone(&turn));
@@ -365,14 +365,7 @@ async fn unanswered(actions: &ActionsRef, phone: &PhoneRef, turn: &TurnRef, why:
         }
     }
     sentence_over().await?;
-    let (began, unheard) = {
-        let turn = turn.borrow();
-        (turn.rule.began, turn.unheard)
-    };
-    // else the conversation has heard it and answers
-    if began || unheard || !live(phone) {
-        phones::tell(actions, phone, NO_MODEL, true).await?;
-    }
+    phones::tell(actions, phone, NO_MODEL, true).await?;
     Ok(())
 }
 
@@ -547,12 +540,6 @@ async fn take_back(actions: &ActionsRef, phone: &PhoneRef, older: TurnRef, mista
     Ok(())
 }
 
-/// Whether the Omni conversation is live and must stay uninterrupted by background work.
-fn live(phone: &PhoneRef) -> bool {
-    let phone = phone.borrow();
-    turns::live(turns::Talk { mode: phone.mode.as_str(), haru: phone.haru_open, quiet: phone.quiet() })
-}
-
 /// This was not for Velody; when it was only a part of what he said, another part may be.
 async fn aside(phone: &PhoneRef, turn: &TurnRef) -> Result<(bool, String), Stop> {
     let unread = {
@@ -597,15 +584,15 @@ pub async fn begin(actions: &ActionsRef, phone: &PhoneRef, turn: &TurnRef) -> Re
             return Ok((false, format!("보스가 \"{heard}\" 버튼을 눌러 대답했는데 답하지 않았다. 그 대답에 답한다")));
         }
         // Words the mind took for somebody else's that are a request to Velody all the same.
-        let (alive, addressed, music) = (live(phone), haru::addressed(phone), phone.borrow().music_playing());
-        if turns::asks_her(patterns, alive, &turn.borrow().rule, addressed, music).map_err(wrong)? {
+        let (addressed, music) = (modes::addressed(phone), phone.borrow().music_playing());
+        if turns::asks_her(patterns, &turn.borrow().rule, addressed, music).map_err(wrong)? {
             return Ok((false, format!("보스가 \"{heard}\"라고 부탁했는데 대답하지 않았다. 무엇을 하면 되는지 한 문장으로 묻는다")));
         }
         return aside(phone, turn).await;
     }
     // Lyrics do not switch the music off: words with such an order in them are his.
     let sounded = turn.borrow().rule.sounded;
-    let overheard = sounded && !haru::addressed(phone) && !patterns.switches_off(&turn.borrow().rule.heard)?;
+    let overheard = sounded && !modes::addressed(phone) && !patterns.switches_off(&turn.borrow().rule.heard)?;
     turn.borrow_mut().rule.overheard = overheard;
     if overheard && matches!(template, "chat" | "recall" | "memory") {
         return aside(phone, turn).await; // the microphone hears lyrics too
@@ -681,7 +668,7 @@ pub async fn begin(actions: &ActionsRef, phone: &PhoneRef, turn: &TurnRef) -> Re
         return ends("화면의 버튼만으로는 할 수 없는 일이다. 보스가 직접 말해야 한다.");
     }
     if template == "speech" {
-        haru::hold_haru(phone).await?; // she would answer him, and it is they who are to hear her
+        modes::hold(phone).await?; // it is they who are to hear her, and not he
         let talk = turn.borrow().talk.clone();
         let talk = talk.unwrap_or_else(|| {
             let turn = turn.borrow();
@@ -689,29 +676,20 @@ pub async fn begin(actions: &ActionsRef, phone: &PhoneRef, turn: &TurnRef) -> Re
             Speech::new(actions, phone, words)
         });
         turn.borrow_mut().talk = Some(talk);
-        haru::close_haru(phone).await?; // she serves two talks at a time
+        modes::await_opening(phone).await?;
         let talk = turn.borrow().talk.clone();
         if let Some(talk) = talk {
             phones::spawn(actions, "speaking to people", move |_| speaks(talk));
         }
-    } else if !live(phone) && (template != "chat" || core.phrases.needs_checking(&turn.borrow().rule.heard)) {
-        haru::hold_haru(phone).await?;
+    } else if template != "chat" || core.phrases.needs_checking(&turn.borrow().rule.heard) {
+        modes::hold(phone).await?;
     }
     if template != "chat" {
         return Ok((false, String::new()));
     }
     let unheard = turn.borrow().unheard;
-    let waits = || !phone.borrow().held && !unheard;
-    let tapped = waits() && phone.borrow().mode == Mode::Tap;
-    if tapped && !speak::haru_answers(phone).await? {
-        haru::hold_haru(phone).await?; // he has tapped and said something: he is not left without a reply
-    } else if waits() && !phone.borrow().haru_open {
-        haru::hold_haru(phone).await?; // no conversation is running to answer it: the mind answers instead of silence
-    } else if waits() {
-        sentence_over().await?;
-        let ask = turn.borrow().rule.ask.clone();
-        phones::show(actions, phone, &ask, ShowWhat { optional: true, ..ShowWhat::default() });
-        return ends(""); // small talk stays with the conversation, which has heard it and answers
+    if !phone.borrow().held && !unheard {
+        modes::hold(phone).await?; // the mind answers the chat turn
     }
     Ok((false, String::new()))
 }

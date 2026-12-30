@@ -10,7 +10,7 @@
     python3 backend/tests/real_mind.py named [rounds]       the songs he named on 2026-12-24: the one that is played now beside the one that was played then
     python3 backend/tests/real_mind.py everyday [rounds]    what a change of the prompt must leave as it is, with the seconds to the first word
     python3 backend/tests/real_mind.py room [rounds]        talk among a family and his requests, in an open conversation after an answer of hers, and what he says while he holds the
-                                                            screen: the ear and the gateway are real, too; what is recognised and her voice are played, and no Haru runs
+                                                            screen: the ear and the gateway are real, too; what is recognised and her voice are played
 
 Prints what the mind wrote, what was done and what was said; all but the first two count instead. Not part of the suite: it needs the model.
 """
@@ -43,7 +43,7 @@ import roles
 import side_talk
 import speech
 import voice_gateway
-from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, HaruError
+from audio import FRAME_SAMPLES, SAMPLE_RATE
 from test_actions import HOME, SNOW, FakeAgent, FakeDevLoop, FakeMemory, FakeMusic, FakeRoles, FakeSession, FakeStage, FakeWeather
 
 # What is said beside him while he talks to Velody; made up. Then what he says to her.
@@ -332,10 +332,25 @@ async def cinema(words):
     a.phones["fold"] = session
     line = ("user", words)
     session.transcript = [line]
-    session.side = side = side_talk.SideTalk(SimpleNamespace(
-        id="s", mode="continuous", music_playing=False, has_guests=lambda: False, turn=SimpleNamespace(user_voice=lambda at: None), transcript=session.transcript, question=None, question_waits=lambda: False, said="", said_at=-1e9, assistant_last_voice=-1e9, assistant_text="",
-        invited_at=0.0, haru_speaks=lambda now: False, withhold_haru=lambda: None, _spawn=asyncio.ensure_future,
-        deps=SimpleNamespace(clock=time.monotonic, for_her=side_talk.ask_ear, singing=None, match_stop=phrases.match_stop)))
+    session.side = side = side_talk.SideTalk(
+        SimpleNamespace(
+            id="s",
+            mode="continuous",
+            music_playing=False,
+            has_guests=lambda: False,
+            turn=SimpleNamespace(user_voice=lambda at: None),
+            transcript=session.transcript,
+            question=None,
+            question_waits=lambda: False,
+            said="",
+            said_at=-1e9,
+            assistant_last_voice=-1e9,
+            assistant_text="",
+            invited_at=0.0,
+            _spawn=asyncio.ensure_future,
+            deps=SimpleNamespace(clock=time.monotonic, for_her=side_talk.ask_ear, singing=None, match_stop=phrases.match_stop),
+        )
+    )
     side.aside_at = time.monotonic()
     side.hears(words, time.monotonic())
     heard = side.handed_over(words, line, lambda: None, lambda: None, typed=False)
@@ -510,15 +525,6 @@ def everyday(rounds: int) -> None:
     print(f"{right} of {rounds * len(EVERYDAY)} right; first word: median {statistics.median(took):.2f} s of {len(took)}")
 
 
-class Away:
-    """Haru, whom nothing runs any more: small talk is the mind's."""
-
-    temperature = 0.7
-
-    async def open(self, card, voice, speak_first=False):
-        raise HaruError("cannot reach Haru", "haru_down")
-
-
 async def in_the_room(words, holds=False, cold=False):
     """What comes of ``words``, said while he ``holds`` the screen, or into an open conversation 1 s after the answer to a question of his (``cold``: 40 s): whether she is heard, how long after the last of them, and whether the mind was asked."""
     texts, sounds, read = [], [], []
@@ -538,8 +544,15 @@ async def in_the_room(words, holds=False, cold=False):
     async def synthesize(text):
         return np.full(SAMPLE_RATE // 2, 0.1, np.float32)
 
-    deps = voice_gateway.Deps(haru_factory=Away, reference_wav=lambda: b"", transcribe=transcribe, match_wake=phrases.match_wake, match_stop=phrases.match_stop, strip_wake=phrases.strip_wake,
-                              synthesize=synthesize, is_check=phrases.needs_checking, for_her=side_talk.ask_ear)
+    deps = voice_gateway.Deps(
+        transcribe=transcribe,
+        match_wake=phrases.match_wake,
+        match_stop=phrases.match_stop,
+        strip_wake=phrases.strip_wake,
+        synthesize=synthesize,
+        is_check=phrases.needs_checking,
+        for_her=side_talk.ask_ear,
+    )
     a = actions.Actions(SimpleNamespace(memory=FakeMemory(), recall=None, synthesize=synthesize), roles=Real(songs=SNOW), weather=FakeWeather(), stage=FakeStage({"web": "자료"}), music=FakeMusic(), agent=FakeAgent(), devloop=FakeDevLoop())
     a.watch_dev = lambda: None
 

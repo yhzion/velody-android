@@ -24,7 +24,6 @@ Server-side dependencies (not bundled in the APK):
 - YOLOX-m (HumanArt), RTMW3D-x and RTMPose-m (hand5) of MMPose (OpenMMLab) — Apache License 2.0; ONNX Runtime — MIT License; OpenCV — Apache License 2.0.
   They read a dancer's joints from a video (backend/stage/dance_watch.py). What is read this way stays on the machine that read it:
   no video, picture or movement of a choreography is part of this repository.
-- Haru (higurashi-ai) model and runtime — see the model card for its license.
 - Pixal3D (Tencent ARC Lab), the TRELLIS.2 VAEs (Microsoft) and MoGe-2 (Microsoft), all as repackaged by Comfy-Org — MIT License;
   its image encoder DINOv3 (Meta) — DINOv3 License; BiRefNet — MIT License; ComfyUI — GPL-3.0, run as a program of its own.
   They make a thing in a picture into 3D (backend/stage/solids.py); none of them is part of this repository.

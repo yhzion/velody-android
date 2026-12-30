@@ -22,7 +22,6 @@
       "llm_model": "local/demo-model",
       "voice": true,
       "tts": true,
-      "haru": true,
       "gateway": true
     }
   }

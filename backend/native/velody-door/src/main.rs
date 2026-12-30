@@ -23,6 +23,7 @@ mod args;
 #[allow(dead_code, reason = "the arrays of a case, shared with the parts of the other modules of numbers")]
 mod arrays;
 mod atmosphere;
+mod audio;
 mod booked;
 mod calendars;
 mod cards;
@@ -54,7 +55,6 @@ mod google_read;
 mod group_watch;
 mod growth;
 mod handover;
-mod haru_realtime;
 mod helpers;
 mod job_queue;
 mod kept;
@@ -144,7 +144,7 @@ fn answer(case: &Value) -> Answer {
         Some(("dev_review", name)) => asked(dev_review::call(name, &Args::from_line(case))),
         Some(("google_read", name)) => asked(google_read::call(name, &Args::from_line(case))),
         Some(("growth", name)) => asked(growth::call(name, &Args::from_line(case))),
-        Some(("haru_realtime", name)) => asked(haru_realtime::call(name, &Args::from_line(case))),
+        Some(("audio", name)) => asked(audio::call(name, &Args::from_line(case))),
         Some(("mails", name)) => asked(mails::call(name, &Args::from_line(case))),
         Some(("agent_secrets", name)) => asked(agent_secrets::call(name, &Args::from_line(case))),
         Some(("align", name)) => asked(align::call(name, &Args::from_line(case))),

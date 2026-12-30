@@ -58,8 +58,7 @@ impl Voice {
         self.task.map(|task| task.done && !task.cancelled)
     }
 
-    /// Whether he has heard it, but for its last word at most. What Haru says herself does not stand there, and is not cut
-    /// by a sound. `None`: the task's own answer, which it has not got.
+    /// Whether he has heard it, but for its last word at most. `None`: the task's own answer, which it has not got.
     #[must_use]
     pub fn whole(&self) -> Option<bool> {
         if let Some((_, said)) = self.spoken().last().and_then(|&at| self.line.as_ref()?.transcript.get(at)) {

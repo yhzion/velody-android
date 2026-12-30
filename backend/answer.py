@@ -264,7 +264,7 @@ class Turn:
     unsure: bool = False  # the model that wrote its answer does not think: nothing weighty is done without a button
     sounded: bool = False  # music or a video could be heard: the words may be theirs, and decide nothing
     no_answer: bool = False  # said while a question waited, and not taken as the reply to it
-    unheard: bool = False  # Haru did not hear them, so it cannot answer them
+    unheard: bool = False  # not heard through the microphone, so the mind answers them
     instead: int = 0  # which of the requests still being worked on it corrects, from 1
     said: str = ""  # what he really said, when ``heard`` is an older request with the word he has corrected
     redoes: Any = None  # that older request
@@ -575,7 +575,7 @@ class Voice:
 
     @property
     def whole(self) -> bool:
-        """Whether he has heard it, but for its last word at most. What Haru says herself does not stand there, and is not cut by a sound."""
+        """Whether he has heard it, but for its last word at most. What Velody says herself does not stand there, and is not cut by a sound."""
         if spoken := self._spoken():
             said = spoken[-1][1]
             return said.rpartition(" ")[0] in getattr(said, "heard", said)
@@ -610,7 +610,7 @@ class Voice:
 
     async def _get_ready(self, words: str) -> None:
         if (synthesize := getattr(self.actions.deps, "synthesize", None)) is not None:
-            with spared("the voice of the first words, made ahead"):  # then Haru says it
+            with spared("the voice of the first words, made ahead"):  # then Velody says it
                 await synthesize(phrases.breaths(phrases.spoken(words))[0])
         await self.actions.phone(self.session).let_boss_finish()
 
@@ -1091,11 +1091,8 @@ class Answer:
         elif ready.after_words:
             for sentence in phrases.sentences(step.say)[:2 if ready.aloud else 1]:
                 if misstates(step, sentence) or deed(sentence):
-                    pass  # it has not begun yet, and may fail; the song itself is the answer
-                elif actions.live(session) and not ready.aloud:
-                    session.steer(step.say.strip())  # the talk is not cut for announcing it
-                else:
-                    step.voice.add(sentence)
+                    continue  # it has not begun yet, and may fail; the song itself is the answer
+                step.voice.add(sentence)
             await step.voice.done()
             if not await self._run(step, ready):
                 return

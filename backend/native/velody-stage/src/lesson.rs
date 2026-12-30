@@ -569,7 +569,7 @@ impl Course<'_> {
                     | OutError::CutShort(_)
                     | OutError::TooLarge(_)
                     | OutError::Tls(_) => Raised::Connection(format!("{} was lost: {said}", who.model)),
-                    OutError::HaruError { .. } | OutError::Forbidden(_) => Raised::Other(said),
+                    OutError::Forbidden(_) => Raised::Other(said),
                 })
             }
         }

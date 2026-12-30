@@ -5,7 +5,7 @@ Shared contract for everyone building the generated screen. Read all of it; your
 ## The product in five sentences
 
 Velody is the boss's personal voice assistant on a Galaxy Z Fold8 (cover 475x751 css px portrait-ish, inner 932x704).
-The boss speaks; Haru (full-duplex speech model) answers by voice; the whole screen becomes the answer at the same time.
+The boss speaks; Velody answers by voice; the whole screen becomes the answer at the same time.
 The screen is written live by Claude Opus 5.6 as a stream of cues (HTML/SVG fragments) and nothing about its look is
 preset: the code states physics and intent, the model decides form. The screen is one continuous matter: nothing ever cuts,
 everything transforms into what follows. Voice and screen use the same looked-up facts, in short natural Korean, and never
@@ -29,7 +29,7 @@ start on a line they cannot read or a file that others can write. Its address do
 `Origin` by it, the stage only one whose `Origin`, if any, is its own `Host`, and that an IP address, not a name.
 The stage server asks this machine itself for none as well, as long as it is called
 `127.0.0.1` or `localhost`: a tunnel or proxy that ends here brings another name. `/control` opens only from here, and never for a page in a browser.
-GPU 0 holds the generators (about 60 GB free before 3D) and the mind model. GPU 1 belongs to Haru; speech recognition is the only other tenant (about 2.3 GB of 11 GB free, #89).
+GPU 0 holds the generators (about 60 GB free before 3D) and the mind model. Speech recognition runs on GPU 1 (about 2.3 GB), where the mind model does not slow it (#89).
 
 ## Phone page (stage web) <-> native app
 
@@ -45,7 +45,7 @@ A cue may contain `<button data-say="words">...</button>`. Its words may come fr
 ### Questions and approvals
 
 `PhoneSession.ask(text, buttons, ttl_s=180.0, by_word=False)` in [`voice_gateway.py`](../backend/voice_gateway.py) displays one question
-with a fresh ID. Haru stays open and muted. There are two ways to return a `protocol.Pressed` for that ID:
+with a fresh ID. The session is held meanwhile. There are two ways to return a `protocol.Pressed` for that ID:
 
 - **Touch:** `on_answer` requires the current ID and an `answer` from that question's buttons, not a label or an index. A wrong ID,
   an unknown answer or a late duplicate is ignored. A button can also mean **no**.
@@ -143,7 +143,7 @@ among the deeds that the stage has (`wish` below), and what the stage cannot do 
 ## Phone <-> gateway (additions to `backend/protocol.py`; `card`, `card_patch`, `scene`, `card_action` are removed)
 
 - phone -> gateway: `{"type":"say","text"}` passes on a page tap, not a microphone reply or approval; `{"type":"video","playing":bool}` is
-  treated like music playing (the Haru session stays open and muted meanwhile); `{"type":"models"}`; `{"type":"set_model","slot":role id,"id":str}`
+  treated like music playing (the session is held meanwhile); `{"type":"models"}`; `{"type":"set_model","slot":role id,"id":str}`
 - gateway -> phone: `{"type":"models","items":[{"id","name","provider"}],"roles":[{"id","title","about"}],"current":{role id: model id},"error":str|null}` as the answer to both; the phone shows the roles as they come, and `error` is the Korean reason why a choice was refused
 - phone -> gateway: `{"type":"connectors"}` asks how the services stand that she reads for him (#182), also when he comes back to the settings; `{"type":"set_connector","id":str,"name":str,"on":bool}`
   is the switch of one thing read there; `{"type":"connect","id":str}`, `{"type":"disconnect","id":str}`; `{"type":"signed_in","state":str,"code":str?,"error":str?,"error_description":str?}`
@@ -169,7 +169,7 @@ among the deeds that the stage has (`wish` below), and what the stage cannot do 
   arrives with almost no delay, words that ended 0.13 to 0.2 s before her voice cannot be told from it and are lost. Nothing is ever dropped for sharing words with her
   last sentence
 - `set_mode` with the reason `orb_hold` opens a `tap` exchange for as long as he holds the screen of a muted phone, and `{"type":"release"}` says that he has let go: his words are taken as whole.
-  All he says while he holds is for her. From the release on the phone sends silence, because the Haru session steps with the sound that comes in and has to go on to its answer; the gateway ends
+  All he says while he holds is for her. From the release on the phone sends silence, and the gateway goes on to her answer; it ends
   the exchange after it, or a second after the release when no words were recognised. The reason `mute` turns a continuous conversation into such an exchange without his voice, so an answer under
   way is not cut off; what was said before it is judged as in the conversation. Without a playback reference `orb_hold` also stops her clip, because his voice alone could not, and she says nothing until he lets go
 - phone -> gateway `{"type":"aecho","aecho":bool}`: what the phone's conversation audio really has now, sent whenever its audio session starts or ends
@@ -196,7 +196,7 @@ among the deeds that the stage has (`wish` below), and what the stage cannot do 
   be the middle of the sentence. Until 0.8 s have passed after a recognition without another word (1.07 s where the end of his words is found after 0.40 s: with `aecho`, no music and no video) nothing is
   done for them: no action, no screen (so no look-up by the stage), no answer to a question, no goodbye. What only reads (the weather, his tabs, the search for songs) and her spoken answer may begin, the
   answer not without `aecho`. New code that has an effect waits with `await handover.sentence_over()`. `EffectsTest` runs one answer of every template, and a bare "꺼", "그만" and "멈춰" over a song, and fails when the
-  screen, the phone, an agent, the memory, the music, a question, a note for Haru or the saved state is touched before. An effect that only comes with other words, or in the gateway itself, it does not see.
+  screen, the phone, an agent, the memory, the music, a question or the saved state is touched before. An effect that only comes with other words, or in the gateway itself, it does not see.
   All that is kept of a sentence (sound, words, request) belongs to one `handover.Sentence` and ends with it, so no sound is acted on twice
   - A sound without words ("음", a cough) begins the wait again, twice at most until he says a word (`THINKS_TIMES`); it is no text of the request
   - He goes on and she has said nothing: the request is taken back, and the whole sentence is one request

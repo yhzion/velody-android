@@ -25,7 +25,7 @@ The bridge is a small HTTP server beside the voice gateway: one request, one ans
 Every response field is read by the caller, which is not in this tree. The places below are where the two ends disagree, decided by the code; they are stated, not repaired.
 
 - `GET /health 200.request.headers`, `GET * 404.request.headers`: present, none of them read by the route (`backend/native/velody-bridge/src/http.rs`, `answer`, the GET branch and final 404).
-- `GET /health 200.response.body.rex`, `GET /health 200.response.body.llm`, `GET /health 200.response.body.voice`, `GET /health 200.response.body.tts`, `GET /health 200.response.body.haru`, `GET /health 200.response.body.gateway`: each is one dependency probe's result, false or true; the boolean carries no closed value set (`backend/native/velody-bridge/src/health.rs`, `body`).
+- `GET /health 200.response.body.rex`, `GET /health 200.response.body.llm`, `GET /health 200.response.body.voice`, `GET /health 200.response.body.tts`, `GET /health 200.response.body.gateway`: each is one dependency probe's result, false or true; the boolean carries no closed value set (`backend/native/velody-bridge/src/health.rs`, `body`).
 - `GET /media/{id} 200.response.body`, `GET /media/{id} 206.response.body`: the raw bytes of the cached file, written after the headers; an example shows them as a placeholder string (`backend/native/velody-bridge/src/media.rs`, `send` and `Song`).
 - `GET /media/{id} 206.request.headers`: a nonempty `Range` header is what makes the answer 206 (`media.rs`, `send`).
 - `GET /media/{id} 404.request.headers`: present, with no effect on the 404 (`media.rs`, `send`).

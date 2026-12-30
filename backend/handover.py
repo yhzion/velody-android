@@ -4,7 +4,7 @@ He is answered from the first transcript on, and a pause in the middle of a sent
 window has passed without another word of his (``sentence_over``), a request may be thought about, may read what it needs
 (the weather, his tabs, songs) and may be answered aloud, but it touches nothing: no action, nothing on the screen, no answer
 to a question, no goodbye. So it can be taken back at any moment, an action never runs twice, and none runs on half a
-sentence. What does not wait can be undone: Haru's mute, "thinking" on the phone, the caption and the line in the conversation.
+sentence. What does not wait can be undone: the mute, "thinking" on the phone, the caption and the line in the conversation.
 
     a cough, or "어", "음"          -> he may still be thinking: the window begins again, twice at most
     he goes on, nothing said yet    -> taken back; both halves are handed over as one request

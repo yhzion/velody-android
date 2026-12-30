@@ -186,7 +186,14 @@ def materialize(dest: Path) -> Path:
     data = _pinned(REF_REV, "archive", "--format=tar", REF_REV, *REF_FILES)
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
         archive.extractall(dest, filter="data")
-    return dest / "backend"
+    backend = dest / "backend"
+    # The one thing the bridge does otherwise than at REF_REV: it does not ask the conversation server that is gone.
+    server = (backend / "server.py").read_text()
+    kept = [line for line in server.splitlines(keepends=True) if "HARU_HEALTH" not in line]
+    if len(kept) != len(server.splitlines()) - 2:
+        sys.exit(f"{REF_REV}: server.py does not name the removed dependency in two lines")
+    (backend / "server.py").write_text("".join(kept))
+    return backend
 
 
 # --- what a caller sees --------------------------------------------------------------
@@ -521,10 +528,10 @@ class StubServer(ThreadingHTTPServer):
         pass
 
 
-PATHS = {"llm": "/llm", "voice": "/voice", "tts": "/tts/health", "haru": "/haru", "gateway": "/gateway"}
+PATHS = {"llm": "/llm", "voice": "/voice", "tts": "/tts/health", "gateway": "/gateway"}
 # Pinned backend/server.py:26-32. Fixed ports are opened only inside alone().
 DEFAULT_PORT = 8120
-DEFAULT_PROBES = dict(llm=(10100, "/healthz"), voice=(8130, "/health"), tts=(18765, "/health"), haru=(8110, "/health"), gateway=(8121, "/health"))
+DEFAULT_PROBES = dict(llm=(10100, "/healthz"), voice=(8130, "/health"), tts=(18765, "/health"), gateway=(8121, "/health"))
 
 
 def env_for(home: Path, stub_port: int) -> dict[str, str]:
@@ -540,7 +547,6 @@ def env_for(home: Path, stub_port: int) -> dict[str, str]:
         "VELODY_LLM_HEALTH": f"{base}/llm",
         "VELODY_VOICE_HEALTH": f"{base}/voice",
         "VELODY_TTS_URL": f"{base}/tts/",
-        "VELODY_HARU_HEALTH": f"{base}/haru",
         "VELODY_GATEWAY_HEALTH": f"{base}/gateway",
     }
 

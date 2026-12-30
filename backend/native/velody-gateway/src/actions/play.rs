@@ -30,7 +30,7 @@ use crate::phone::{Mode, PhoneRef};
 use crate::promise::Promise;
 use crate::shared::{HANDED_S, LATE_S, NO_MODEL};
 use crate::spawn::{self, Tasks};
-use crate::{agent_jobs, haru, line, navigation, speak, support};
+use crate::{agent_jobs, line, navigation, speak, support};
 
 const LOG: &str = "velody.actions";
 /// The next songs of a list that is playing are good for so long.
@@ -148,12 +148,6 @@ impl Start {
         self.actions.borrow_mut().songs_due.remove(&device);
         songs::perform(&self.actions, &device, Rc::clone(&self.first), true);
         remember_played(&self.actions, &self.first.borrow())?;
-        let told = {
-            let first = self.first.borrow();
-            let field = |key| first.get(key).map(value::str).unwrap_or_default();
-            format!("노래가 재생되기 시작했다: {} - {}", field("title"), field("artist"))
-        };
-        haru::steer(&phone, &told);
         let (actions, rest, playlist, token) =
             (Rc::clone(&self.actions), self.tracks.iter().skip(1).cloned().collect(), self.playlist, self.token.clone());
         background(&self.actions).spawn("next songs", move |_| async move { prefetch(&actions, &phone, rest, playlist, &token).await });
@@ -186,12 +180,8 @@ pub async fn play(actions: &ActionsRef, phone: &PhoneRef, mut tracks: Vec<Song>,
         Ok(first) => first,
         Err(SongError::Stop(Stop::Cancelled)) => return Err(SongError::Stop(Stop::Cancelled)),
         Err(why) => {
-            let (id, title) = {
-                let head = head.borrow();
-                (head.get("id").map_or_else(|| "None".to_owned(), value::str), value::said(&head, "title"))
-            };
+            let id = head.borrow().get("id").map_or_else(|| "None".to_owned(), value::str);
             tracing::warn!(target: LOG, "music prepare failed for {id}: {}", songs::said(&why));
-            haru::unsteer(phone, &title); // the card must not keep promising a song that will not play
             if matches!(why, SongError::SignIn { .. }) {
                 return Err(why); // he is told why, in so many words
             }

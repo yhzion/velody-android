@@ -1,4 +1,4 @@
-//! `/health` asks rex and the five HTTP dependencies in today's order and reads the current model between LLM and voice.
+//! `/health` asks rex and the four HTTP dependencies in today's order and reads the current model between LLM and voice.
 //! A failed probe is false; where today's handler raises instead, `None` closes the line without an answer.
 
 use nix::sys::signal::{Signal, killpg};
@@ -34,7 +34,6 @@ pub(crate) struct Config {
     pub llm: String,
     pub voice: String,
     pub tts: String,
-    pub haru: String,
     pub gateway: String,
 }
 
@@ -51,7 +50,6 @@ impl Config {
             llm: setting("VELODY_LLM_HEALTH", "http://127.0.0.1:10100/healthz"),
             voice: setting("VELODY_VOICE_HEALTH", "http://127.0.0.1:8130/health"),
             tts: format!("{tts}/health"),
-            haru: setting("VELODY_HARU_HEALTH", "http://127.0.0.1:8110/health"),
             gateway: setting("VELODY_GATEWAY_HEALTH", "http://127.0.0.1:8121/health"),
         }
     }
@@ -74,10 +72,9 @@ pub(crate) async fn body(config: &Config) -> Option<String> {
     let model = blocking(&MODEL_IO, move || model(&models)).ok()?.await.ok()??;
     let voice = voice(dependency(&config.voice)).await?;
     let tts = probe(dependency(&config.tts)).await;
-    let haru = probe(dependency(&config.haru)).await;
     let gateway = probe(dependency(&config.gateway)).await;
     Some(format!(
-        "{{\"ok\": true, \"rex\": {rex}, \"llm\": {llm}, \"llm_model\": {model}, \"voice\": {voice}, \"tts\": {tts}, \"haru\": {haru}, \"gateway\": {gateway}}}"
+        "{{\"ok\": true, \"rex\": {rex}, \"llm\": {llm}, \"llm_model\": {model}, \"voice\": {voice}, \"tts\": {tts}, \"gateway\": {gateway}}}"
     ))
 }
 
@@ -207,7 +204,6 @@ mod guard_disk {
             llm: String::new(),
             voice: String::new(),
             tts: String::new(),
-            haru: String::new(),
             gateway: String::new(),
         };
         let free = body(&config).await.is_some();

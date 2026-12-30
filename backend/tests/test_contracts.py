@@ -75,6 +75,7 @@ EXCEPTIONS = {
     ("page-to-stage", "rest"): "no page sender; stage keeps a branch that clears the screen",
     ("stage-to-page", "models"): "no stage sender in this tree",
     ("app-to-page", "postcard"): "nobody in this tree sends it; the page reads it",
+    ("gateway-to-phone", "error"): "nobody in this tree sends it; the app reads it",
     ("receiver-to-stage", "hears"): "the presentation sends it, outside this repository",
     ("receiver-to-stage", "key"): "the presentation sends it, outside this repository",
     ("receiver-to-stage", "clock"): "the presentation sends it, outside this repository",

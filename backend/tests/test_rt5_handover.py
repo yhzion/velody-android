@@ -28,12 +28,12 @@ import means
 import phrases
 import voice_gateway
 from handover import Handed, Said
-from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, Frame, f32_to_pcm16, pcm16_to_f32
+from audio import FRAME_SAMPLES, SAMPLE_RATE, f32_to_pcm16, pcm16_to_f32
 from roles import RoleError
 from test_actions import HOME, LOOK_UP, ActionsCase, FakeAgent, FakeDevLoop, FakeRoles, FakeStage, FakeTabs, fact
 from test_company_calendar import Diary
 from side_by_side import SideBySide
-from test_gateway_faults import FaultSetting, Haru, tone
+from test_gateway_faults import FaultSetting
 from waits import settled
 
 FRAME_S = FRAME_SAMPLES / SAMPLE_RATE
@@ -358,13 +358,13 @@ class HandoverTest(HandoverCase):
         phone, session = await self.conversation()
         session.wake = True
         holds = []
-        hold_haru = session.hold_haru
+        hold_session = session.hold
 
         async def hold():
             holds.append(1)
-            await hold_haru()
+            await hold_session()
 
-        session.hold_haru = hold
+        session.hold = hold
         telling = asyncio.create_task(self.actions.tell(session, "부탁하신 정리가 끝났어요."))
         await self.until(lambda: session.clip_playing)
         slow = self.deps.synthesize
@@ -379,25 +379,29 @@ class HandoverTest(HandoverCase):
         self.assertTrue(holds, "the first half did mute the conversation")
         self.assertEqual((session.mode, session.holding, session.busy_actions), ("idle", False, 0))
         await self.says(phone, "벨로디", quiet=2.5)
+        await self.until(lambda: not session.quiet)  # the wake greeting clip reopens listening when it ends
         self.assertEqual((session.mode, session.quiet), ("continuous", False), "the next conversation is not muted")
 
     async def test_the_conversation_stays_muted_from_one_half_to_the_whole(self):
         self.plan_orders()
         phone, session = await self.conversation("tap")
         unmuted = []
-        resume = session.resume_session
-        session.resume_session = lambda: (unmuted.append(len(self.orders)), resume())
+        listen = session.listen
+
+        async def listens(**how):
+            await listen(**how)
+            if not session.held:
+                unmuted.append(len(self.orders))
+
+        session.listen = listens
         await self.says(phone, self.ORDER, 1.0, self.REST)
         self.assertEqual(self.told(), [f"{self.ORDER} {self.REST}"])
+        await self.until(lambda: unmuted)  # she may still be speaking
+        self.assertTrue(unmuted, "the conversation is given back")
         self.assertNotIn(0, unmuted, "it is given back once, after the whole sentence has been acted on")
 
     async def test_requests_are_taken_up_in_the_order_he_said_them(self):
-        """Haru takes long to open after the wake call; what he says next must not overtake what he said with it."""
-        class SlowHaru(Haru):
-            async def open(self, card, ref, speak_first=False):
-                await asyncio.sleep(3.0)
-
-        self.deps.haru_factory = SlowHaru
+        """What he says next must not overtake what he said with the wake call."""
         phone, session = await self.conversation("idle")
         session.wake = True
         await self.says(phone, "벨로디 부산 날씨 알려줘", 1.9, "모레는 어때", quiet=4.0)
@@ -940,26 +944,24 @@ class SpeakingTest(HandoverCase):
         self.assertFalse(next(line for role, line in session.transcript if role == "assistant").given, "he spoke into it")
         talk.cancel()
 
-    async def test_he_begins_while_she_waits_for_haru(self):
+    async def test_he_begins_while_she_waits_for_a_clip(self):
         phone, session = await self.conversation()
+        spoken = self.deps.synthesize
+
+        async def synthesize(text):
+            await asyncio.sleep(1.0)
+            return await spoken(text)
+
+        self.deps.synthesize = synthesize
         speaking = asyncio.create_task(self.says(phone, 0.5, "잠깐만"))
-
-        async def haru_talks():
-            while time.monotonic() < start + 1.0:
-                session.assistant_last_voice = session.deps.clock()
-                await asyncio.sleep(0.05)
-
-        start = time.monotonic()
-        talking = asyncio.create_task(haru_talks())
-        await settled(0.05)
         telling = asyncio.create_task(session.report("다 됐어요."))
         await self.until(lambda: session.clip_playing, 8)
         began = time.monotonic()
         ended, = await speaking
-        await asyncio.gather(talking, telling)
+        await telling
         self.assertGreater(began, ended)
 
-    async def test_haru_does_not_speak_for_half_a_sentence_in_the_place_of_the_synthesizer(self):
+    async def test_a_failed_synthesizer_does_not_answer_half_a_sentence(self):
         half, rest = "오늘 뭐 했더라", "아니 어제 뭐 했더라"
 
         async def fails(text):
@@ -972,15 +974,16 @@ class SpeakingTest(HandoverCase):
                 self.actions.phones.clear(), self.mind_.minds.clear()
                 self.deps.synthesize = synthesize
                 phone, session = await self.conversation("tap")
-                reports, open_haru = [], session.open_haru
+                reports, listen = [], session.listen
 
-                async def opened(report=None, **how):
+                async def listens(report=None, listen=listen, reports=reports, session=session, **how):
                     if report:
                         reports.append((report, session.boss_goes_on()))
-                    await open_haru(report=report, **how)
+                    await listen(report=report, **how)
 
-                session.open_haru = opened
+                session.listen = listens
                 await self.says(phone, half, 1.0 if synthesize else 1.2, rest)
+                self.assertEqual(phone.said(), [report for report, _ in reports], "it is shown")
                 if synthesize:
                     self.assertEqual(reports, [("영화 보셨어요.", False)])
                 else:
@@ -1064,10 +1067,24 @@ class EffectsTest(ActionsCase):
                    again=answer.Question("틀까요?", [actions.YES, actions.NO], [None, None]))
 
         def effects():
-            return repr((lane.stage.sent, session.sent, session.questions, lane.music.prepared, getattr(lane.music, "queries", []), asked, kept,
-                         lane.devloop.decisions, lane.devloop.task.request, session.mode, getattr(session, "steered", []), job.state, template == "allow" and means.PATH.exists(),
-                         {key: value for key, value in lane.state.items() if key not in self.HARMLESS},
-                         {key: value for key, value in session.context.items() if key not in self.HARMLESS}))
+            return repr(
+                (
+                    lane.stage.sent,
+                    session.sent,
+                    session.questions,
+                    lane.music.prepared,
+                    getattr(lane.music, "queries", []),
+                    asked,
+                    kept,
+                    lane.devloop.decisions,
+                    lane.devloop.task.request,
+                    session.mode,
+                    job.state,
+                    template == "allow" and means.PATH.exists(),
+                    {key: value for key, value in lane.state.items() if key not in self.HARMLESS},
+                    {key: value for key, value in session.context.items() if key not in self.HARMLESS},
+                )
+            )
 
         session.transcript.append(("user", words))
         before = effects()
@@ -1187,11 +1204,20 @@ class SideTalkTest(HandoverCase):
                 session.side.for_her_at = session.side.pressed_at = session.deps.clock() - (0 if hers else 99)
                 session.side.aside_at = None if hers else session.deps.clock()
                 await self.says(phone, half, 1.0, rest)
-                self.assertEqual([text for _, text in self.handed], [half, whole])
-                self.assertEqual((kept, [line for _, line in session.transcript]), ([whole], [whole]) if hers else ([], []))
+                self.assertEqual([text for _, text in self.handed], [half, rest] if hers else [half, whole])
                 shown = {e["seq"]: e["text"] for e in phone.events if e["type"] == "user_text"}
-                self.assertEqual([text for text in shown.values() if text], [whole] if hers else [])
-                self.assertEqual((session.side.waiting, session.side.unsettled, session.side.undecided), ([], [], False))
+                if hers:
+                    # The first half is answered at once; the second arrives as its own request with the first as context.
+                    self.assertEqual((kept, [line for _, line in session.transcript]), ([half, rest], [half, "요약된 답이에요.", rest, "요약된 답이에요."]))
+                    self.assertEqual([text for text in shown.values() if text], [half, rest])
+                else:
+                    self.assertEqual((kept, [line for _, line in session.transcript]), ([], []))
+                    self.assertEqual([text for text in shown.values() if text], [])
+                self.assertEqual((session.side.waiting, session.side.unsettled), ([], []))
+                await phone.send(type="set_mode", mode="tap", reason="mute")  # with words of his still open she would owe him an answer, and stay
+                ended = {"type": "mode", "mode": "idle", "reason": "turn_end"}
+                await self.until(lambda: phone.events[-1] == ended, voice_gateway.TAP_NO_SPEECH_SECONDS - 2)
+                self.assertEqual(phone.events[-1], ended)
                 await phone.drop()
 
 
@@ -1455,283 +1481,6 @@ class HandedTest(unittest.IsolatedAsyncioTestCase):
         third = second.goes_on("셋", False)
         self.assertEqual((third.follows.all_words, third.follows.answers), ("하나 둘", ["첫째.", "둘째."]))
         self.assertEqual([said.given for said in third.follows.answers], [True, False])
-
-
-class HaruTest(HandoverCase):
-    """Haru's own voice in the live conversation: numbered by its loudness, so that a missing frame is seen."""
-
-    async def asyncSetUp(self):
-        await super().asyncSetUp()
-        self.voiced = 0  # frames Haru still has to say
-        self.number = 0
-        test = self
-
-        class CountingHaru(Haru):
-            async def step(self, frame):
-                self.index += 1
-                if not test.voiced:
-                    return Frame(np.zeros(FRAME_SAMPLES, np.float32), "", self.index)
-                test.voiced -= 1
-                test.number += 1
-                return Frame(tone(FRAME_S, 0.1 + 0.01 * test.number), "하", self.index)
-
-        self.deps.haru_factory = CountingHaru
-        small_talk = ("오늘 좀 피곤하네", "내일은 쉬어야지", "오늘 좀 피곤하네 내일은 쉬어야지")
-        self.mind_.plans = {words: {"template": "chat"} for words in small_talk}
-
-    def heard_numbers(self, phone):
-        return [round((peak / 32767 - 0.1) * 100) for peak in phone.loud if peak]
-
-    async def begins_to_talk(self, frames):
-        self.voiced, self.number = frames, 0
-
-    async def test_an_answer_withheld_during_a_slow_recognition_is_heard_from_its_first_word(self):
-        self.recognition_s = 1.7
-        phone, session = await self.conversation()
-        arrivals = []
-
-        async def send_audio(pcm):
-            arrivals.append((time.monotonic(), any(pcm)))
-            await type(session).send_audio(session, pcm)
-
-        session.send_audio = send_audio
-        speaking = asyncio.create_task(self.says(phone, "오늘 좀 피곤하네", quiet=6.0))
-        await self.until(lambda: session.vad.active)
-        await self.until(lambda: not session.vad.active)
-        await self.begins_to_talk(22)
-        await speaking
-        self.assertEqual(self.heard_numbers(phone), list(range(1, 23)), "every frame of it, in order")
-        # The phone keeps 1.2 s (9 frames) and drops the oldest of more (PcmJitterBuffer).
-        waiting = most = 0.0
-        last = arrivals[0][0]
-        for at, _ in arrivals:
-            waiting = max(0.0, waiting - (at - last) / FRAME_S) + 1
-            most, last = max(most, waiting), at
-        self.assertLessEqual(most, 8, "nothing of it is dropped on the phone")
-        self.assertTrue(any(loud for _, loud in arrivals))
-        self.assertGreater(most, 3, "it was withheld, and is sent a little ahead of its playing")
-
-    async def test_small_talk_in_a_tap_turn_is_answered_by_her_when_haru_is_silent(self):
-        self.mind_.plans["오늘 좀 피곤하네"] = {"template": "chat", "say": "푹 쉬세요."}
-        for mode, talks, said in (("tap", False, ["푹 쉬세요."]), ("tap", True, []), ("continuous", False, [])):
-            with self.subTest(mode, haru_talks=talks):
-                phone, session = await self.afresh(mode)
-                speaking = asyncio.create_task(self.says(phone, "오늘 좀 피곤하네", quiet=3.0))
-                await self.until(lambda: session.vad.active)
-                await self.until(lambda: not session.vad.active)
-                if talks:
-                    await self.begins_to_talk(8)
-                spoken = []
-                await self.until(lambda: session.clip_playing and not spoken.append(time.monotonic()), 2.0)
-                ended, = await speaking
-                clips = [text for text in phone.said() if text != "하" * len(text)]
-                self.assertEqual((clips, self.heard_numbers(phone)[:8] == list(range(1, 9))), (said, talks))
-                if said:
-                    self.assertLess(spoken[0] - ended, voice_gateway.HARU_BEGINS_S + 0.4)
-                await phone.drop()
-
-    async def test_what_haru_began_before_his_words_is_no_answer_to_them(self):
-        self.recognition_s = 0.05
-        phone, session = await self.conversation()
-        speaking = asyncio.create_task(self.says(phone, (NOISE, 0.3), 0.6, ("오늘 좀 피곤하네", 0.75), quiet=3.0))
-        await self.until(lambda: session.vad.active)
-        await self.begins_to_talk(30)  # it answers the noise, and is still at it when he is understood
-        await self.until(lambda: self.handed, 6)
-        self.assertLess(time.monotonic() - session._withheld_since, voice_gateway.WITHHELD_FRAMES * FRAME_S, "not the limit is what drops it")
-        await speaking
-        self.assertGreater(self.number, 20)
-        self.assertEqual(self.heard_numbers(phone), [], "neither from its beginning nor from its middle")
-
-    async def test_haru_does_not_begin_to_answer_while_he_goes_on(self):
-        for self.recognition_s in (RECOGNITION_S, 0.9):
-            with self.subTest("the first half is recognised " + ("in his pause" if self.recognition_s < 0.5 else "after he has gone on")):
-                self.actions.phones.clear(), self.stage.sent.clear()
-                phone, session = await self.conversation()
-                talking_over = []
-                send_audio = session.send_audio
-
-                async def watched(pcm):
-                    if any(pcm) and session.vad.active:
-                        talking_over.append(pcm)
-                    await send_audio(pcm)
-
-                session.send_audio = watched
-                speaking = asyncio.create_task(self.says(phone, "오늘 좀 피곤하네", 1.1, "내일은 쉬어야지", quiet=4.0))
-                await self.until(lambda: session.vad.active)
-                await self.until(lambda: not session.vad.active)
-                await self.until(lambda: session.vad.active)
-                await asyncio.sleep(0.4)
-                await self.begins_to_talk(12)  # invited by the first half, it begins in the middle of the second
-                await speaking
-                self.assertEqual(talking_over, [], "nothing is heard over his sentence")
-                self.assertEqual(self.heard_numbers(phone), list(range(1, 13)), "it is heard once he has finished")
-                self.assertEqual(len(self.stage.of("show")), 1, "small talk is drawn once, for the whole sentence")
-                await phone.drop()
-
-    async def test_harus_answer_to_the_whole_sentence_is_heard_from_its_first_word(self):
-        # Haru answers half a second after he has stopped, before he is understood. He goes on before Haru's answer to the
-        # first half may be heard, while it is heard, and while the rest of it, late, still waits.
-        for self.recognition_s, pause in ((0.6, 0.95), (0.6, 1.3), (0.9, 1.7)):
-            with self.subTest(pause=pause):
-                self.actions.phones.clear()
-                phone, session = await self.conversation()
-                speaking = asyncio.create_task(self.says(phone, "오늘 좀 피곤하네", pause, "내일은 쉬어야지", quiet=4.0))
-                for half in (1, 2):
-                    await self.until(lambda: session.vad.active)
-                    self.voiced = 0  # Haru stops when he goes on
-                    await self.until(lambda: not session.vad.active)
-                    heard = len(phone.loud)
-                    await asyncio.sleep(0.13)
-                    await self.begins_to_talk(15)
-                await speaking
-                after = [round((peak / 32767 - 0.1) * 100) for peak in phone.loud[heard:] if peak]
-                self.assertEqual(after, list(range(1, 16)))
-                await phone.drop()
-
-    async def test_the_limit_of_what_is_withheld_does_not_silence_harus_next_answer(self):
-        _, session = await self.conversation()
-        session.vad.active, limit = True, voice_gateway.WITHHELD_FRAMES
-        voiced, quiet = Frame(tone(FRAME_S, 0.2), "", 1), Frame(np.zeros(FRAME_SAMPLES, np.float32), "", 1)
-        stale, answer_ = [voiced] * 3 + [quiet] * (limit - 2), [Frame(voiced.audio, "", n) for n in range(4)]
-        for n, frame in enumerate([*stale, *answer_]):  # he is speaking all the while, and what he says is not known yet
-            self.assertEqual(session.heard_from_haru(frame, 100.0 + n * FRAME_S), [])
-        session.invited_at = now = 100.0 + (len(stale) + len(answer_)) * FRAME_S
-        self.assertEqual(session.heard_from_haru(quiet, now), [*answer_, quiet], "all of it, and nothing of what was stale")
-
-    async def test_a_late_answer_ends_when_he_speaks_into_it(self):
-        self.recognition_s = 1.7
-        phone, session = await self.conversation()
-        speaking = asyncio.create_task(self.says(phone, "오늘 좀 피곤하네", 3.6, "내일은 쉬어야지", quiet=3.0))
-        await self.until(lambda: session.vad.active)
-        await self.until(lambda: not session.vad.active)
-        await self.begins_to_talk(40)
-        await self.until(lambda: phone.loud and max(phone.loud) > 0)
-        await self.until(lambda: session.vad.active)
-        await settled(0.05)
-        heard = len(self.heard_numbers(phone))
-        self.assertGreater(self.number, heard + 4, "part of what Haru said was still waiting")
-        await asyncio.sleep(1.0)
-        self.assertEqual(len(self.heard_numbers(phone)), heard, "what was still waiting is not played over him")
-        await speaking
-        self.assertEqual(len(self.heard_numbers(phone)), heard, "nor after his words")
-
-    async def test_a_sound_without_words_does_not_end_a_late_answer(self):
-        self.recognition_s = 0.9
-        for self.aecho, sound in ((True, "a door"), (False, "her own echo")):
-            with self.subTest(sound):
-                self.actions.phones.clear()
-                phone, session = await self.conversation()
-                speaking = asyncio.create_task(self.says(phone, "오늘 좀 피곤하네", 2.4, (NOISE, 0.3), quiet=6.0))
-                await self.until(lambda: session.vad.active)
-                await self.until(lambda: not session.vad.active)
-                await self.begins_to_talk(30)
-                await self.until(lambda: session.vad.active)
-                self.assertTrue(session._waiting, "it is late, and part of it is still on its way")
-                self.assertEqual(bool(session._paused_at), self.aecho, "she does not fall silent at her own echo")
-                await speaking
-                self.assertEqual(self.heard_numbers(phone), list(range(1, 31)))
-                await phone.drop()
-
-    async def test_his_words_to_haru_are_answered_before_an_older_answer_is_said(self):
-        phone, session = await self.conversation()
-        speaking = asyncio.create_task(self.says(phone, "오늘 좀 피곤하네", quiet=5.0))
-        await self.until(lambda: session.vad.active)
-        telling = asyncio.create_task(session.report("다 됐어요."))
-        await self.until(lambda: not session.vad.active)
-        await self.begins_to_talk(18)
-        await self.until(lambda: session.clip_playing, 8)
-        self.assertEqual(self.heard_numbers(phone)[:18], list(range(1, 19)), "Haru's reply is heard to its end")
-        await speaking
-        await telling
-
-    async def test_playing_a_late_answer_does_not_use_up_his_next_invitation(self):
-        _, session = await self.conversation()
-        voiced = Frame(tone(FRAME_S, 0.2), "", 1)
-        session.invited_at = 99.0
-        self.assertEqual(session.heard_from_haru(voiced, 100.0), [voiced])
-        session.invited_at = 101.0  # he asks something else while that answer is still on its way to the phone
-        await session.play_haru(voiced, 102.0)
-        self.assertEqual(session.heard_from_haru(voiced, 103.5), [voiced], "Haru's answer to it is heard")
-
-    async def test_nothing_of_a_late_answer_is_heard_over_a_long_sentence_of_his(self):
-        self.recognition_s = 0.9
-        self.deps.is_check = lambda text: False  # as in service, a long sentence is recognised while he says it
-        phone, session = await self.conversation()
-        speaking = asyncio.create_task(self.says(phone, "오늘 좀 피곤하네", 2.4, ("내일은 쉬어야지", 7.0), quiet=2.0))
-        await self.until(lambda: session.vad.active)
-        await self.until(lambda: not session.vad.active)
-        await self.begins_to_talk(30)
-        await self.until(lambda: session.vad.active)
-        self.assertTrue(session._waiting, "it is late, and part of it is still on its way")
-        await settled(0.05)
-        heard, self.voiced = len(self.heard_numbers(phone)), 0
-        await speaking
-        self.assertEqual(len(self.heard_numbers(phone)), heard)
-
-    async def test_what_haru_said_before_he_spoke_stands_before_his_words(self):
-        phone, session = await self.conversation()
-        speaking = asyncio.create_task(self.says(phone, "오늘 좀 피곤하네", 2.0, ("내일은 쉬어야지", 0.8)))
-        await self.until(lambda: self.handed)
-        await self.begins_to_talk(13)
-        await speaking
-        self.assertEqual([role for role, _ in session.transcript][:3], ["user", "assistant", "user"])
-
-    async def test_a_sound_that_goes_on_stops_harus_late_answer_for_5_s_at_most(self):
-        self.recognition_s = 0.9
-        phone, session = await self.conversation()
-        speaking = asyncio.create_task(self.says(phone, "오늘 좀 피곤하네", 2.4, (NOISE, 9.0)))
-        await self.until(lambda: session.vad.active)
-        await self.until(lambda: not session.vad.active)
-        await self.begins_to_talk(30)
-        await self.until(lambda: session._paused_at)
-        start, heard = time.monotonic(), len(self.heard_numbers(phone))
-        await self.until(lambda: len(self.heard_numbers(phone)) > heard + 5, 9)
-        self.assertLess(time.monotonic() - start, 7.0)
-        speaking.cancel()
-
-    async def test_a_late_answer_is_played_to_its_end_when_the_microphone_falls_silent(self):
-        self.recognition_s = 1.7
-        phone, session = await self.conversation()
-        speaking = asyncio.create_task(self.says(phone, "오늘 좀 피곤하네", quiet=2.6))
-        await self.until(lambda: session.vad.active)
-        await self.until(lambda: not session.vad.active)
-        await self.begins_to_talk(12)
-        await speaking
-        self.assertLess(len(self.heard_numbers(phone)), 12, "part of it still waits when the last frame has been sent")
-        await self.until(lambda: len(self.heard_numbers(phone)) == 12, 3)
-        self.assertEqual(self.heard_numbers(phone), list(range(1, 13)))
-
-    async def test_a_late_answer_ends_with_its_conversation_and_the_phone_is_told_so(self):
-        self.recognition_s = 1.7
-        for ends in ("idle", "a new tap", "a mute"):
-            with self.subTest(ends):
-                self.actions.phones.clear()
-                phone, session = await self.conversation()
-                speaking = asyncio.create_task(self.says(phone, "오늘 좀 피곤하네", quiet=6.0))
-                await self.until(lambda: session.vad.active)
-                await self.until(lambda: not session.vad.active)
-                await self.begins_to_talk(40)
-                await self.until(lambda: self.heard_numbers(phone))
-                self.assertTrue(session._waiting, "part of it is still on its way")
-                self.voiced = 0  # Haru itself says no more
-                if ends == "idle":
-                    await phone.send(type="set_mode", mode="idle", reason="orb_tap_cancel")
-                elif ends == "a new tap":
-                    await phone.send(type="set_mode", mode="tap", reason="orb_tap")
-                else:
-                    session.busy_actions += 1
-                    await session.hold_haru()
-                await self.until(lambda: session.mode == {"idle": "idle", "a new tap": "tap", "a mute": session.mode}[ends])
-                await settled(0.25)  # what was on its way arrives
-                heard = len(self.heard_numbers(phone))
-                if ends == "idle":
-                    speaking.cancel()  # the phone sends nothing more
-                await asyncio.sleep(1.2)
-                self.assertEqual(len(self.heard_numbers(phone)), heard, "nothing more of it is sent")
-                self.assertEqual([e["state"] for e in phone.events if e["type"] == "state"][-1], session.state)
-                self.assertEqual(session.state, {"idle": "idle", "a new tap": "listening", "a mute": "thinking"}[ends])
-                speaking.cancel()
-                await phone.drop()
 
 
 if __name__ == "__main__":

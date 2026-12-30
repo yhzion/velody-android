@@ -2,8 +2,8 @@
 //! (`line`), `track_speech`, `early_check`, `hold_if_checked`, `early_watchdog`, `began`, `piece_begins`,
 //! `piece_ends`, `close_speech`, `open_sentence`, `enqueue_segment`, `recognise`, `hearing`, `still_thinks`, `follow`,
 //! `window`, `advance`, `hand_over`, `closing`, `take_back`, `take`, `on_user_text` and what stands around it, and the
-//! workers `ticker` and `hearing` with `guarded`; `make_deps` asks `velody_out::voice` itself. Needs `haru` (G2), `speak` (G3), `side_talk` (G5), `support`
-//! (G18) and B1. What of them is Haru's (the frames to it, its withheld voice, `pump`) comes with Haru.
+//! workers `ticker` and `hearing` with `guarded`; `make_deps` asks `velody_out::voice` itself. Needs `modes` (G2), `speak`
+//! (G3), `side_talk` (G5), `support` (G18) and B1.
 //!
 //! The log never says his words.
 
@@ -11,8 +11,8 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 use serde_json::{Map, Value};
+use velody_logic::audio::{Frames, pcm16_to_f32};
 use velody_logic::handover::Stretch;
-use velody_logic::haru_realtime::{Frames, pcm16_to_f32};
 use velody_logic::memory::Role as Kept;
 use velody_logic::phrases::{ALONE_LIST, CANCELS, Patterns};
 use velody_logic::protocol::{SAMPLE_RATE, TAP_IDLE_SECONDS, msg};
@@ -27,7 +27,7 @@ use crate::gateway::Core;
 use crate::handover::{self, Frame, Handed, Sentence, SentenceRef};
 use crate::passed::{Opening, Shows};
 use crate::phone::{Answer, ECHO_TAIL_S, Line, Mode, Phone, PhoneRef, Role, Segment, State as PhoneState, Words};
-use crate::{android_tasks, haru, line, log, question, side_talk, spawn, speak, support};
+use crate::{android_tasks, line, log, modes, question, side_talk, spawn, speak, support};
 
 /// `TurnClock`: an early stop that no request follows is lifted after this.
 const EARLY_HOLD_S: f64 = 5.0;
@@ -132,7 +132,7 @@ pub async fn on_audio(phone: &PhoneRef, sound: Bytes) -> Result<(), Stop> {
         let mut phone = phone.borrow_mut();
         let now = phone.core.clock.mono();
         (phone.last_active, phone.last_uplink) = (now, now);
-        (now, phone.hearing.uplink.push_as::<Frame>(&audio))
+        (now, phone.hearing.uplink.push::<Frame>(&audio))
     };
     for frame in frames {
         let (silent, held) = {
@@ -264,15 +264,11 @@ async fn early_check(phone: &PhoneRef, audio: &[f32]) -> Result<(), Stop> {
         (both(&sentence, &heard), began(&phone, phone.voiced_since))
     };
     side_talk::hears(phone, &words, began);
-    haru::end_late_answer(phone);
     hold_if_checked(phone, &heard).await
 }
 
-/// Stops the conversation the moment what he is saying needs checking or asks something, so it cannot answer first with a
-/// guess. In continuous mode the Omni conversation stays live; the action runs in the background and steers it.
-///
-/// The mind decides later than Haru speaks: of 24 questions and orders put to the real Haru without this, it had begun
-/// to answer 11 by 1.2 s after his last word, 4 of them with a wrong or invented fact ("오후의 비 소식은 없어요").
+/// Holds the conversation the moment what he is saying needs checking or asks something: the phone shows that she thinks
+/// before the mind has decided. In continuous mode it goes on, and the action runs beside it.
 async fn hold_if_checked(phone: &PhoneRef, heard: &str) -> Result<(), Stop> {
     {
         let mut phone = phone.borrow_mut();
@@ -291,7 +287,7 @@ async fn hold_if_checked(phone: &PhoneRef, heard: &str) -> Result<(), Stop> {
         tracing::info!(target: log::GATEWAY, "session {} early hold", phone.id);
         phone.early_held = true;
     }
-    haru::hold_haru(phone).await?;
+    modes::hold(phone).await?;
     drop(crate::phone::spawn(phone, "early watchdog", |phone| async move { early_watchdog(&phone).await }));
     Ok(())
 }
@@ -302,7 +298,7 @@ async fn early_watchdog(phone: &PhoneRef) -> Result<(), Stop> {
     if !std::mem::take(&mut phone.borrow_mut().early_held) {
         return Ok(());
     }
-    haru::release_haru(phone, true).await
+    modes::release(phone, true).await
 }
 
 /// When the sentence began that goes on with the utterance that began at `piece`. Once she has begun to answer it, what
@@ -489,7 +485,7 @@ async fn take_in(phone: &PhoneRef, segment: &Segment) -> Result<(), Stop> {
         Err(Stop::Cancelled) => return Err(Stop::Cancelled),
         Err(Stop::Failed(why)) => {
             tracing::warn!(target: log::GATEWAY, "stt failed: {why}");
-            phone.borrow_mut().invited_at = core.clock.mono(); // without ears of our own, Haru's must do
+            phone.borrow_mut().invited_at = core.clock.mono(); // what he said is not known: she need not wait for it
             return Ok(());
         }
     };
@@ -621,7 +617,6 @@ async fn merge(phone: &PhoneRef, segment: &Segment, heard: String) -> Result<(),
         rule.fresh = was_fresh || !matches!(closed, Some(Closing::Farewell(_)));
         both(&rule.text(), farewell)
     };
-    haru::end_late_answer(phone);
     {
         let now = core.clock.mono();
         let mut sentence = sentence.borrow_mut();
@@ -629,7 +624,7 @@ async fn merge(phone: &PhoneRef, segment: &Segment, heard: String) -> Result<(),
         phone.borrow_mut().words_at = now;
     }
     let began = began(&phone.borrow(), segment.began);
-    side_talk::hears(phone, &joined, began); // invites Haru to answer when they are for her
+    side_talk::hears(phone, &joined, began); // invites her to answer when they are for her
     let text = sentence.borrow().rule.text();
     hold_if_checked(phone, &text).await?;
     advance(phone, sentence);
@@ -653,7 +648,7 @@ fn answers_at_once(phone: &PhoneRef) -> bool {
         let phone = phone.borrow();
         (phone.mode, phone.music_playing())
     };
-    mode == Mode::Tap || mode == Mode::Continuous && (!music || haru::addressed(phone))
+    mode == Mode::Tap || mode == Mode::Continuous && (!music || modes::addressed(phone))
 }
 
 /// Looks again and again whether the sentence is over.
@@ -951,12 +946,12 @@ async fn speaks_to_her(phone: &PhoneRef, segment: &Segment) -> Result<bool, Stop
     let n = phrases.normalize(&heard);
     let id = {
         let phone = phone.borrow();
-        let saying = format!("{} {}", phone.assistant_text, phone.said);
+        let saying = &phone.said;
         // "네" is in many a word
         let hers = if n.chars().count() > 3 {
-            phrases.normalize(&saying).contains(&n)
+            phrases.normalize(saying).contains(&n)
         } else {
-            text::split(&saying).into_iter().any(|word| phrases.normalize(word) == n)
+            text::split(saying).into_iter().any(|word| phrases.normalize(word) == n)
         };
         let to_her = !n.is_empty()
             && !hers
@@ -1024,7 +1019,7 @@ pub async fn unheard(phone: &PhoneRef, text: &str, touched: bool) -> Result<(), 
 async fn as_said(phone: &PhoneRef, text: &str, touched: bool) -> Result<(), Stop> {
     let muted = touched || phone.borrow().mode != Mode::Continuous;
     if muted {
-        haru::hold_haru(phone).await?;
+        modes::hold(phone).await?;
     }
     let (now, over_sound) = {
         let phone = phone.borrow();
@@ -1048,7 +1043,7 @@ fn approved_aloud(phone: &mut Phone, text: &str, began: Option<f64>) -> Result<b
     if !approves || phone.has_guests() {
         return Ok(false);
     }
-    let aloud = format!("{} {} {}", question.text, phone.assistant_text, phone.said);
+    let aloud = format!("{} {}", question.text, phone.said);
     Ok(!(consent.quotes_approval(&aloud) && phone.velody_spoke_around(began)))
 }
 
@@ -1094,7 +1089,7 @@ async fn on_user_text(phone: &PhoneRef, heard: &str, touched: bool, began: Optio
             shown = true;
         }
         phone.borrow_mut().wake_request.clone_from(&request);
-        haru::set_mode(phone, Mode::Continuous, "wake", None).await?;
+        modes::set_mode(phone, Mode::Continuous, "wake").await?;
         phone.borrow_mut().wake_request.clear();
         if request.is_empty() {
             return Ok(());
@@ -1103,7 +1098,7 @@ async fn on_user_text(phone: &PhoneRef, heard: &str, touched: bool, began: Optio
     if let Some(task) = task {
         let done = phone_request(phone, task, heard, &request).await;
         if !handover::withdrawn() && std::mem::take(&mut phone.borrow_mut().early_held) {
-            haru::release_haru(phone, false).await?;
+            modes::release(phone, false).await?;
         }
         return done;
     }
@@ -1177,7 +1172,7 @@ async fn on_user_text(phone: &PhoneRef, heard: &str, touched: bool, began: Optio
 async fn phone_request(phone: &PhoneRef, task: android_tasks::Request, heard: &str, request: &str) -> Result<(), Stop> {
     let Some(handed) = spawn::current() else { return Ok(()) };
     // Side-talk settlement may consume the tap, and the call window may close while the sentence settles.
-    let addressed = haru::addressed(phone);
+    let addressed = modes::addressed(phone);
     let entry = Line::new(Role::User, Words::Plain(heard.to_owned()));
     request.clone_into(&mut handed.rule.borrow_mut().words);
     *handed.line.borrow_mut() = Some(Rc::clone(&entry));
@@ -1239,7 +1234,7 @@ async fn say_goodbye(phone: &PhoneRef) -> Result<(), Stop> {
         speak::speak(phone, words, true, true).await?;
     } else {
         phone.borrow_mut().close_after_speech = true;
-        haru::open_haru(phone, Opening { farewell: true, ..Opening::default() }).await?;
+        modes::open(phone, Opening { farewell: true, ..Opening::default() }).await?;
     }
     Ok(())
 }
@@ -1298,7 +1293,7 @@ fn keep_said(phone: &PhoneRef, text: &str, touched: bool) {
     if turns.is_multiple_of(DISTILL_EVERY) {
         // not one of the session: it goes on when the phone hangs up
         let phone = Rc::clone(phone);
-        core.learning.spawn("distill", |_| async move { haru::distill(&phone).await });
+        core.learning.spawn("distill", |_| async move { modes::distill(&phone).await });
     }
 }
 
@@ -1338,13 +1333,13 @@ async fn work_ends(phone: &PhoneRef) -> Result<(), Stop> {
         let mut phone = phone.borrow_mut();
         phone.busy_actions = phone.busy_actions.saturating_sub(1);
     }
-    haru::release_haru(phone, true).await?;
+    modes::release(phone, true).await?;
     let thinks = {
         let phone = phone.borrow();
         phone.state == PhoneState::Thinking && phone.busy_actions == 0
     };
     if thinks {
-        haru::rest(phone).await?; // a conversation that was not muted has nothing to be given back
+        modes::rest(phone).await?; // a conversation that was not muted has nothing to be given back
     }
     Ok(())
 }
@@ -1368,7 +1363,7 @@ async fn ticker(phone: PhoneRef) -> Result<(), Stop> {
             (phone.mode == Mode::Tap || phone.turn.held == Some(false)) && !phone.clip_playing
         };
         if exchange && exchange_over(&phone, now) {
-            haru::set_mode(&phone, Mode::Idle, "turn_end", None).await?;
+            modes::set_mode(&phone, Mode::Idle, "turn_end").await?;
         }
         let farewell = {
             let mut phone = phone.borrow_mut();
@@ -1382,7 +1377,7 @@ async fn ticker(phone: PhoneRef) -> Result<(), Stop> {
             due
         };
         if farewell {
-            haru::set_mode(&phone, Mode::Idle, "stop_phrase", None).await?;
+            modes::set_mode(&phone, Mode::Idle, "stop_phrase").await?;
         }
     }
 }
@@ -1400,7 +1395,7 @@ fn exchange_over(phone: &PhoneRef, now: f64) -> bool {
                 || phone.boss_goes_on()
                 || phone.sentence.is_some()
                 || phone.speak_lock.locked()
-                || phone.remute_task.as_ref().is_some_and(|task| !task.is_done());
+                || phone.shown_task.as_ref().is_some_and(|task| !task.is_done());
             phone.turn.last_words = phone.side.last_words(phone.words_at);
             return phone.turn.finished(now, TAP_IDLE_SECONDS); // and no guest is heard either
         }
@@ -1411,7 +1406,7 @@ fn exchange_over(phone: &PhoneRef, now: f64) -> bool {
     finished && !side_talk::holds(phone, until)
 }
 
-/// `run`'s workers, which end with the line. `pump` is Haru's.
+/// `run`'s workers, which end with the line.
 pub fn workers(phone: &PhoneRef) {
     guarded(phone, "ticker", ticker);
     guarded(phone, "hearing", hearing);

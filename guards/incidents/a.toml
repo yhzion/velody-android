@@ -153,14 +153,7 @@ fixed = "1.0.7"
 says = "앞서 한 보고를 되풀이"
 cause = "the speech model re-speaks whatever of Velody's own words it finds in its card, so it repeated the last report and echoed the boss; it is given only a mark that he was answered (0ee3e39)"
 kind = "model-words"
-guards = ["test:test_voice_gateway.CardTest.test_each_velody_answer_becomes_one_mark", "test:test_voice_gateway.CardTest.test_earlier_sessions_keep_only_what_the_boss_asked"]
-[incident.replant]
-file = "backend/voice_gateway.py"
-old = '''            if not out or out[-1] != SAID_MARK:
-                out.append(SAID_MARK)
-            continue'''
-new = '''            out.append(line)
-            continue'''
+unguarded = "the speech model and its card are gone with Haru: no model speaks from a record of her own words any more, she says only what the mind wrote and TTS reads"
 
 [[incident]]
 fixed = "1.0.7"
@@ -243,7 +236,7 @@ fixed = "1.0.7"
 says = "Thank you."
 cause = "speech recognition writes 'Thank you.' or '감사합니다.' on silence and noise, and nobody had spoken: it was taken for a request (0ee3e39)"
 kind = "model-words"
-guards = ["test:test_phrases.PhantomTest.test_phrases_recognition_invents_from_noise_are_dropped_only_when_said_alone", "test:test_voice_gateway.LoopbackTest.test_haru_is_not_heard_when_only_noise_reached_the_microphone"]
+guards = ["test:test_phrases.PhantomTest.test_phrases_recognition_invents_from_noise_are_dropped_only_when_said_alone", "test:test_voice_gateway.LoopbackTest.test_no_reply_is_heard_when_only_noise_reached_the_microphone"]
 [incident.replant]
 file = "backend/phrases.py"
 old = '''    return (n in _PHANTOMS or _SUBTITLE_RE'''
@@ -285,7 +278,7 @@ file = "backend/voice_gateway.py"
 old = '''        await asyncio.sleep(EARLY_HOLD_S)
         if self.early_held:
             self.early_held = False
-            await self.release_haru()'''
+            await self.release()'''
 new = '''        await asyncio.sleep(EARLY_HOLD_S)'''
 
 [[incident]]
@@ -300,7 +293,7 @@ fixed = "0.2.1"
 says = "끼어들기"
 cause = "her own voice came back through the microphone and was taken for the boss, again and again; today a phone without the playback reference drops what is heard while she speaks (0.2.1 judged by the text of the audio that played; 1.1.x by timing)"
 kind = "sound"
-guards = ["test:test_voice_gateway.QuestionTest.test_her_reply_does_not_swallow_his_words_when_her_echo_joins_the_microphone"]
+guards = ["test:test_voice_gateway.EchoRuleTest.test_without_a_reference_words_that_end_while_velody_speaks_are_dropped_by_timing_alone"]
 [incident.replant]
 file = "backend/voice_gateway.py"
 old = '''            if not self.aecho and self.velody_spoke_around(seg.ended):'''

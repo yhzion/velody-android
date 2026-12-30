@@ -274,7 +274,7 @@ impl Voice {
         if let Some(synthesize) = self.core.deps.synthesize.clone()
             && let Some(breath) = self.core.phrases.breaths(&self.core.phrases.spoken(words)).into_iter().next()
         {
-            // then Haru says it
+            // a failure is only logged: `speak` asks again, and shows the words when that fails too
             match synthesize(breath).await {
                 Ok(_) => {}
                 Err(Stop::Cancelled) => return Err(Stop::Cancelled),

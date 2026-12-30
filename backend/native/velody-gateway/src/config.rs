@@ -1,6 +1,5 @@
 //! What the gateway is started with: the environment names, files and addresses of today (`voice_gateway.py`,
 //! `access.py`, `actions.py`, `stage_link.py`, `job_queue.py`, `agent_jobs.py`, `podcast.py`), read once at the start.
-//! Haru's (`VELODY_ROLLOVER_FRAMES`, his voice file) and Raon's (`VELODY_RAON_URL`) come with them.
 
 use std::env::VarError;
 use std::path::PathBuf;
@@ -86,7 +85,6 @@ pub enum Wrong {
     NoBackend,
     NotUnicode(&'static str),
     Port(&'static str),
-    Haru,
 }
 
 impl std::fmt::Display for Wrong {
@@ -96,9 +94,6 @@ impl std::fmt::Display for Wrong {
             Self::NoBackend => out.write_str("cannot locate the installed backend"),
             Self::NotUnicode(name) => write!(out, "{name} is not text"),
             Self::Port(name) => write!(out, "{name} is not a port"),
-            Self::Haru => {
-                out.write_str("VELODY_HARU_WS is set, but a Haru conversation server is not ported: unset it, or run the Python gateway")
-            }
         }
     }
 }
@@ -138,10 +133,6 @@ impl Config {
     ///
     /// What Python would not start with.
     pub fn read() -> Result<Self, Wrong> {
-        // `VELODY_HARU_WS` asks for conversations with a Haru server, which are not ported: better no gateway than one that ignores it.
-        if filled("VELODY_HARU_WS")?.is_some() {
-            return Err(Wrong::Haru);
-        }
         let home = std::env::home_dir().ok_or(Wrong::NoHome)?;
         let share = home.join(".local/share/velody");
         let public_host = or("VELODY_PUBLIC_HOST", "100.97.34.29")?;

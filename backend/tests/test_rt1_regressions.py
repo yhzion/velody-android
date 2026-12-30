@@ -1,12 +1,11 @@
 """Regressions from the first review of PR #92.
 
 Each test names a behaviour that the review found wrong or unguarded: the name waking inside other
-words, the fast song path taking any search hit, a live conversation held while the boss still speaks,
-and a stale song note staying in the conversation card. No model, no phone and no Haru is started.
+words, the fast song path taking any search hit, and a live conversation held while the boss
+still speaks. No model and no phone is started.
 """
 
 import sys
-import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import phrases
 from test_actions import ActionsCase, FakeMusic, FakeRoles, FakeSession, run
-from voice_gateway import PhoneSession, STEER_S
+from voice_gateway import PhoneSession
 
 
 class NameTest(unittest.TestCase):
@@ -88,20 +87,6 @@ class EarlyHoldTest(unittest.TestCase):
             session.deps = SimpleNamespace(is_check=lambda said: True)
             run(session.hold_if_checked(text))
             self.assertFalse(session.early_held, text)
-
-
-class SteeringTest(unittest.TestCase):
-    def session(self):
-        session = PhoneSession.__new__(PhoneSession)
-        session.steering = []
-        return session
-
-    def test_a_note_is_news_for_a_while_and_then_dropped(self):
-        session = self.session()
-        session.steer("노래가 재생되기 시작했다")
-        self.assertIn("재생되기 시작했다", session.steered())
-        session.steering[0] = (time.time() - STEER_S - 1, session.steering[0][1])
-        self.assertEqual(session.steered(), "")
 
 
 if __name__ == "__main__":

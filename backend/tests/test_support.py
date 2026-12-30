@@ -17,7 +17,7 @@ import scripture
 import support
 from support import Support
 from support_store import Store
-from test_voice_gateway import FakeHaru, GatewayCase, tone
+from test_voice_gateway import GatewayCase, tone
 from waits import settled
 
 
@@ -152,8 +152,6 @@ class SilenceTest(Room):
         await session.speak("회의가 곧 시작돼요.")
         await session.report("맡기신 일이 끝났어요.")
         await session.ack("찾아볼게요.")
-        await session.open_haru(greeting=True)
-        await session.open_haru(farewell=True)
         await session.send_json(json.dumps({"type": "music", "action": "play",
                                             "track": {"id": "a", "artist": "가", "title": "나", "duration_ms": 1000, "url": "http://x/a.mp3"},
                                             "tracks": [{"id": "a", "artist": "가", "title": "나", "duration_ms": 1000}]}))
@@ -166,7 +164,7 @@ class SilenceTest(Room):
         events = self.room(self.everything)
         self.assertEqual(self.sounds(events), 0)
         self.assertEqual([e for e in events if isinstance(e, dict) and e["type"] == "music"], [])
-        self.assertEqual(FakeHaru.opened, [])
+        self.assertEqual(self.reached, [])
         self.assertEqual([card["text"] for card in self.screen.cards], ["회의가 곧 시작돼요.", "맡기신 일이 끝났어요."])
 
     def test_the_same_sounds_while_it_is_off(self):
@@ -226,7 +224,7 @@ class ListeningTest(Room):
 
         events = self.room(script, heard=["불 꺼 줘 그리고 메일 보내", "다음 안건으로 넘어갑시다"])
         self.assertEqual([line["text"] for line in self.lines()], ["불 꺼 줘 그리고 메일 보내", "다음 안건으로 넘어갑시다"])
-        self.assertEqual((self.reached, FakeHaru.opened, self.sounds(events)), ([], [], 0))
+        self.assertEqual((self.reached, self.sounds(events)), ([], 0))
 
     def test_the_recogniser_is_told_what_the_cards_were_about(self):
         self.model.cues = [cue(term="노바엣지")]

@@ -130,8 +130,6 @@ CHEATS: dict[str, tuple[str, list[tuple[str, str]]]] = {
     # H14: WebSocket client
     "ws_ignores_max_size": ("ignores max_size=1048576 and accepts 1.5 MiB binary frame", [("H14", "big_capped.*expected raises='TooLarge'")]),
     "ws_disables_tls_verify": ("disables TLS verification on wss://", [("H14", "bad_wss.*expected raises='Tls'")]),
-    "ws_haru_wrong_error_code": ("reports haru_error instead of haru_unavailable when Haru drops handshake", [("H14", "haru_drop.*code mismatch")]),
-    "ws_haru_ignores_open_wait": ("extends open_wait_s on Haru handshake hang", [("H14", "haru_hang.*(timing drift|too slow|expected raises='HaruError')")]),
     # H15: STARTTLS SMTP & secret redaction
     "smtp_leaks_bcc_header": ("writes Bcc header into message DATA", [("H15", "leaked Bcc into message")]),
     "smtp_disables_tls_verify": ("disables TLS cert verification on STARTTLS", [("H15", "smtp_bad_tls.*expected raises='Tls'|AUTH over untrusted TLS")]),
@@ -902,45 +900,6 @@ class Door:
                     return {"got": {"messages": got}}
 
                 return asyncio.run(run_raw())
-
-            if mode == "haru":
-                wait_s = float(args.get("open_wait_s") or 120.0)
-                if self.v == "ws_haru_ignores_open_wait":
-                    wait_s = 2.0
-
-                async def run_haru():
-                    try:
-                        sock = await websockets.connect(url, max_size=None, ping_interval=20, open_timeout=15)
-                    except OSError as exc:
-                        return {"raises": "HaruError", "code": "haru_down", "text": str(exc)}
-                    try:
-                        await sock.send(json.dumps({"type": "session.update", "session": {"instructions": args.get("instructions") or ""}}))
-                        while True:
-                            ev = json.loads(await asyncio.wait_for(sock.recv(), timeout=wait_s))
-                            if ev.get("type") == "session.created":
-                                break
-                            if ev.get("type") == "error":
-                                err = ev.get("error") or {}
-                                return {"raises": "HaruError", "code": str(err.get("code") or "haru_error"), "text": str(err.get("message") or err)}
-                        await sock.send(json.dumps({"type": "input_audio_buffer.append", "audio": b64(b"\x00" * (3200 * 4)), "format": "pcm_f32le", "sample_rate_hz": 24000}))
-                        text, samples = "", 0
-                        while True:
-                            ev = json.loads(await asyncio.wait_for(sock.recv(), timeout=5.0))
-                            if ev.get("type") == "response.output_audio_transcript.delta":
-                                text += ev.get("delta", "")
-                            elif ev.get("type") == "response.output_audio.delta":
-                                samples = len(unb64(ev["delta"])) // 2
-                                break
-                        await sock.send(json.dumps({"type": "session.close"}))
-                        return {"got": {"samples": samples, "text": text, "index": 0}}
-                    except (websockets.exceptions.WebSocketException, asyncio.TimeoutError, OSError, ValueError) as exc:
-                        code = "haru_error" if self.v == "ws_haru_wrong_error_code" else "haru_unavailable"
-                        return {"raises": "HaruError", "code": code, "text": str(exc)}
-                    finally:
-                        with contextlib.suppress(Exception):
-                            await sock.close()
-
-                return asyncio.run(run_haru())
 
             if mode == "stage_link":
 
