@@ -261,6 +261,10 @@ fn stays<const N: usize>(way: &[[f64; N]], most: f64) -> bool {
 
 /// None where the videos contradict each other and no majority settles it.
 pub fn merged(many: &mut [Teller], n: usize) -> Merged {
+    merged_between(many, n, &[])
+}
+
+pub(super) fn merged_between(many: &mut [Teller], n: usize, cuts: &[bool]) -> Merged {
     // after an unclear crossing a name counts again, but only where a video that was never in doubt says the same for long enough
     let told: Vec<(&Placed, &[bool], &[i64])> = many.iter().map(|t| (t.placed, t.suspect, t.piece)).collect();
     for (t, &(p, suspect, piece)) in many.iter_mut().zip(&told) {
@@ -346,7 +350,7 @@ pub fn merged(many: &mut [Teller], n: usize) -> Merged {
         });
         put(&mut out.feet, i, feet);
     }
-    for (s, e) in runs(&out.ok) {
+    for (s, e) in spans(&out.ok, |i| at(cuts, i)) {
         let Some(place) = out.root.get_mut(s..e) else { continue };
         if let Ok(soft) = series::by_column(place, |column| skeleton::soft(column, 1.0)) {
             place.copy_from_slice(&soft);
@@ -354,7 +358,7 @@ pub fn merged(many: &mut [Teller], n: usize) -> Merged {
     }
     for j in 0..2 {
         let planted: Vec<bool> = out.planted.iter().map(|p| at_of(*p, j)).collect();
-        for (s, e) in runs(&planted) {
+        for (s, e) in spans(&planted, |i| at(cuts, i)) {
             let Some(feet) = out.feet.get_mut(s..e) else { continue };
             let way: Vec<V3> = feet.iter().map(|feet| at_of(*feet, j)).collect();
             if stays(&way, 0.12) {

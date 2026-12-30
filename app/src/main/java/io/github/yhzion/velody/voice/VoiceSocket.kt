@@ -89,6 +89,10 @@ class VoiceLinkHooks(
 /** The gateway link as the controller uses it. */
 interface VoiceLink {
     val isOnline: Boolean
+    /** A new generation for each gateway link. Zero is never a live conversation. */
+    val origin: Long get() = if (isOnline) 1L else 0L
+
+    fun sendFor(origin: Long, text: String): Boolean = origin != 0L && origin == this.origin && sendText(text)
 
     fun connect(host: String, token: String)
     fun disconnect()
@@ -108,7 +112,7 @@ class VoiceSocket(
     private val onOpen: () -> Unit,
     private val onConnection: (Connection) -> Unit,
     private val onFailure: (String?) -> Unit,
-    private val client: OkHttpClient = defaultClient(),
+    private val client: WebSocket.Factory = defaultClient(),
 ) : VoiceLink {
 
     private val lock = Any()
@@ -124,6 +128,14 @@ class VoiceSocket(
 
     override val isOnline: Boolean
         get() = synchronized(lock) { webSocket != null && wanted }
+
+    override val origin: Long
+        get() = synchronized(lock) { if (wanted && webSocket != null) generation else 0L }
+
+    /** A reconnect cannot slip between checking the owner and queueing its state. */
+    override fun sendFor(origin: Long, text: String): Boolean = synchronized(lock) {
+        wanted && generation == origin && webSocket?.send(text) == true
+    }
 
     override fun connect(host: String, token: String) {
         val target = VoiceEndpoint.buildUrl(host, token)
@@ -178,11 +190,11 @@ class VoiceSocket(
         return ws.send(bytes.toByteString())
     }
 
-    private fun openNow() {
+    private fun openNow(retrying: Long? = null) {
         val target: String
         val gen: Long
         synchronized(lock) {
-            if (!wanted) return
+            if (!wanted || (retrying != null && generation != retrying)) return
             generation++
             gen = generation
             target = url
@@ -211,7 +223,7 @@ class VoiceSocket(
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (!isCurrent(gen)) return
-                WireCodec.decodeServerEvent(text)?.let { onEvent(it) }
+                WireCodec.decodeServerEvent(text, gen)?.let { onEvent(it) }
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
@@ -220,7 +232,7 @@ class VoiceSocket(
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                Log.i(TAG, "socket closing from server: $code $reason")
+                handleLost(gen, "closed ($code)")
                 webSocket.close(1000, null)
             }
 
@@ -229,8 +241,8 @@ class VoiceSocket(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                Log.i(TAG, "socket failed: ${t.javaClass.simpleName}: ${t.message} http=${response?.code}")
-                handleLost(gen, t.message ?: t.javaClass.simpleName)
+                Log.i(TAG, "socket failed: ${t.javaClass.simpleName} http=${response?.code}")
+                handleLost(gen, t.javaClass.simpleName)
             }
         })
     }
@@ -240,12 +252,14 @@ class VoiceSocket(
     private fun handleLost(gen: Long, message: String?) {
         synchronized(lock) {
             if (!wanted || generation != gen) return
+            generation++ // closing, closed and failure can all describe the same loss
             webSocket = null
             val delayMs = VoiceEndpoint.backoffMs(attempt)
             attempt++
             reconnectFuture?.cancel(false)
+            val retrying = generation
             reconnectFuture = scheduler.schedule(
-                { openNow() },
+                { openNow(retrying) },
                 delayMs,
                 TimeUnit.MILLISECONDS,
             )

@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use serde::Deserializer as _;
 use serde_json::{Map, Value, json};
 use velody_logic::py::{text, value};
 use velody_serve::socket::{Bytes, Data, Incoming, Sender};
@@ -10,7 +11,7 @@ use velody_serve::{Cancel, Stop};
 
 use crate::phone::{Mode, PhoneRef};
 use crate::spawn::{self, Tasks};
-use crate::{hearing, log, modes, question, speak, support};
+use crate::{android_tasks, hearing, log, modes, question, speak, support};
 use velody_logic::protocol::{CONNECTING, FEATURES, msg, server_version};
 
 /// Of `Phone`, what only this file reads and writes.
@@ -77,6 +78,7 @@ async fn hang_up(phone: &PhoneRef) -> Result<(), Stop> {
     {
         let mut phone = phone.borrow_mut();
         phone.closed = true;
+        android_tasks::disconnect(&mut phone);
         phone.last_active = phone.core.clock.mono();
     }
     hearing::sentence_ends(phone, true).await?;
@@ -113,12 +115,7 @@ async fn converse(phone: &PhoneRef, incoming: &mut Incoming) -> Result<(), Stop>
                 }
                 hearing::on_audio(phone, sound).await?;
             }
-            Some(Data::Text(message)) => {
-                // what is no JSON, or no object, is dropped in silence
-                if let Ok(Value::Object(data)) = serde_json::from_str(&message) {
-                    on_control(phone, data).await?;
-                }
-            }
+            Some(Data::Text(message)) => on_control(phone, &message).await?,
             None => {
                 let phone = phone.borrow();
                 // Which side closed first, with which code: the first thing to look at when a phone "drops" (a close
@@ -132,7 +129,34 @@ async fn converse(phone: &PhoneRef, incoming: &mut Incoming) -> Result<(), Stop>
     }
 }
 
-async fn on_control(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop> {
+/// A frame has only one meaning. Do not let duplicate keys turn a task report into a connector command,
+/// or a negative capability into a positive one, before dispatch even sees it.
+struct Control;
+
+impl<'de> serde::de::Visitor<'de> for Control {
+    type Value = Map<String, Value>;
+
+    fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("a phone control object")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut input: A) -> Result<Self::Value, A::Error> {
+        let mut fields = Map::new();
+        while let Some((name, value)) = input.next_entry::<String, Value>()? {
+            if fields.insert(name, value).is_some() {
+                return Err(serde::de::Error::custom("duplicate control field"));
+            }
+        }
+        Ok(fields)
+    }
+}
+
+pub(crate) async fn on_control(phone: &PhoneRef, message: &str) -> Result<(), Stop> {
+    let mut decoder = serde_json::Deserializer::from_str(message);
+    let Ok(data) = decoder.deserialize_map(Control) else { return Ok(()) };
+    if decoder.end().is_err() {
+        return Ok(());
+    }
     let kind = data.get("type").and_then(Value::as_str).unwrap_or_default();
     {
         let mut phone = phone.borrow_mut();
@@ -140,6 +164,7 @@ async fn on_control(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), St
     }
     match kind {
         "hello" => return hello(phone, data).await,
+        "android_task_state" => return android_tasks::reported(phone, Value::Object(data)).await,
         "set_mode" => return set_mode(phone, data).await,
         "release" => return release(phone).await,
         "location" => {
@@ -194,6 +219,8 @@ fn mode_of(word: &str) -> Option<Mode> {
 }
 
 async fn hello(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop> {
+    let device = data.get("device").and_then(Value::as_str).unwrap_or_default();
+    android_tasks::hello(phone, device, data.get("android_tasks").and_then(Value::as_bool) == Some(true));
     let support = {
         let mut phone = phone.borrow_mut();
         phone.device = value::str_or(data.get("device"), "");

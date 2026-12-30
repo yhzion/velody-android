@@ -273,6 +273,7 @@ pub struct Phone {
     /// Made when the phone has said who it is.
     pub support: Option<Rc<support::Support>>,
     pub line: line::State,
+    pub(crate) android_tasks: crate::android_tasks::Session,
     pub modes: modes::State,
     pub speaking: speak::State,
     pub hearing: hearing::State,
@@ -334,6 +335,7 @@ impl Phone {
             speech: None,
             support: None,
             line,
+            android_tasks: crate::android_tasks::Session::default(),
             modes: modes::State::default(),
             speaking: speak::State::default(),
             hearing: hearing::State::default(),

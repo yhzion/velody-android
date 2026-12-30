@@ -27,6 +27,9 @@ sealed interface ServerEvent {
 
     /** A question with its buttons, or with [done] the end of the question [id]. */
     data class Question(val id: String, val text: String, val buttons: List<Choice>, val done: Boolean) : ServerEvent
+
+    /** Not speech or an instruction. Only the phone owner can turn this draft into a request. */
+    class AndroidTask(val id: String, val action: String, val text: String, val origin: Long) : ServerEvent
 }
 
 /** Phone <-> gateway JSON wire codec. Mirrors backend/protocol.py. */
@@ -53,6 +56,7 @@ object WireCodec {
             .put("wake", false) // a phone that says nothing of it waits for "헤이 벨로디"; this one is muted or in a conversation
             .put("aecho", aecho)
             .put("navigation", true) // this phone can report where it is as it moves
+            .put("android_tasks", true)
             .put("navigating", navigating)
             .put(
                 "location",
@@ -83,6 +87,28 @@ object WireCodec {
     /** The boss touched a button of the question [id]. */
     fun answer(id: String, answer: String): String =
         JSONObject().put("type", "answer").put("id", id).put("answer", answer).toString()
+
+    /** Never serialize task data (especially the provider's reply) onto the voice socket. */
+    internal fun androidTaskState(id: String, state: String): String {
+        require(taskId(id) && (state == "active" || state in taskOutcomes))
+        return JSONObject().put("type", "android_task_state").put("id", id).put("state", state).toString()
+    }
+
+    internal val taskOutcomes = setOf("verified", "reply", "blocked", "uncertain", "cancelled", "declined")
+
+    private fun taskId(id: String) = id.length in 1..64 && id.all { it in '!'..'~' }
+
+    internal fun taskText(text: String): Boolean {
+        if (text.length !in 1..1600 || text.isBlank() || text.contains("vr1:", ignoreCase = true)) return false
+        var i = 0
+        while (i < text.length) {
+            val c = text[i++]
+            if (c != '\n' && c.isISOControl()) return false
+            if (c.isLowSurrogate()) return false
+            if (c.isHighSurrogate() && (i == text.length || !text[i++].isLowSurrogate())) return false
+        }
+        return true
+    }
 
     /** [speed] in m/s and [heading] in degrees from north, where the fix has them. */
     fun location(lat: Double, lon: Double, accuracy: Double, speed: Double? = null, heading: Double? = null, car: Boolean = false): String =
@@ -131,9 +157,18 @@ object WireCodec {
 
     // ---- Gateway -> phone ----
 
-    fun decodeServerEvent(text: String): ServerEvent? = try {
+    fun decodeServerEvent(text: String, origin: Long = 0): ServerEvent? = try {
         val obj = JSONObject(text)
         when (obj.optText("type")) {
+            "android_task" -> {
+                val id = obj.opt("id")
+                val action = obj.opt("action")
+                val draft = obj.opt("text")
+                if (obj.length() == 4 && id is String && taskId(id) && draft is String && taskText(draft) &&
+                    action is String && (action == "start" || action == "guide" || action == "cancel")
+                ) ServerEvent.AndroidTask(id, action, draft, origin) else null
+            }
+
             "welcome" -> ServerEvent.Welcome(
                 session = obj.optText("session"),
                 serverVersion = obj.optText("server_version"),

@@ -10,13 +10,16 @@
 //! dancer, and it stays upright, as `formation` takes it to be. The way over the floor is the root alone, so a table never moves
 //! anybody aside. Each pose uses the calibration of the camera that supplied it, even when the director was looking elsewhere.
 //!
-//! At most `formation::BRIDGE` frames without a body are bridged, never through a time off stage. The reference says that they
-//! were not observed.
+//! Only the Python parity path bridges up to `formation::BRIDGE` missing frames. [`compose_candidate`] requires
+//! uninterrupted measurements and adjusts the package lens without changing the independent reference.
+
+mod continuity;
+mod framing;
 
 use crate::answer::reader::Json;
 use crate::dance_review::{self, Report};
 use crate::editions::{self as rules, Manifest, Role};
-use crate::formation::{self, Actor, BODY, BRIDGE, Recovered};
+use crate::formation::{self, Actor, BODY, BRIDGE, Policy, Recovered};
 use crate::motion::{self, BONES, Pose, SIZE};
 use crate::series::{self, V3, interp, maximum, minimum};
 use crate::skeleton::{self, POINTS, Posture, SHORT, Seen, TALL};
@@ -100,7 +103,7 @@ fn actor_of<'a>(recovered: &'a Recovered, who: &str) -> Option<&'a Actor> {
     recovered.actors.iter().find(|(name, _)| name == who).map(|(_, actor)| actor)
 }
 
-fn settled<'a>(manifest: &Value, recovered: &'a Recovered) -> Result<Settled<'a>, Refused> {
+fn settled<'a>(manifest: &Value, recovered: &'a Recovered, policy: Policy) -> Result<Settled<'a>, Refused> {
     let m = rules::check(manifest).map_err(|wrong| rule(wrong, "manifest: not one of an edition"))?;
     let blockers = rules::blockers(&m).map_err(|wrong| rule(wrong, "manifest: not one of an edition"))?;
     if let Some(b) = blockers.first() {
@@ -124,6 +127,9 @@ fn settled<'a>(manifest: &Value, recovered: &'a Recovered) -> Result<Settled<'a>
         return Err(refused(format!("footage: {} from {} to {}: {}", g.member, g.from, g.till, g.why)));
     }
     sources(&m, recovered)?;
+    if policy == Policy::Candidate {
+        continuity::required(&m, recovered)?;
+    }
     let actors = actors(&m, recovered, n, &cast)?;
     Ok(Settled { m, n, cast, actors })
 }
@@ -481,20 +487,42 @@ fn roles(m: &Manifest) -> Value {
 /// # Errors
 /// A `ValueError` that names what is not settled, or whose body is missing and when.
 pub fn compose(manifest: &Value, recovered: &Recovered) -> Result<Value, Refused> {
-    let Settled { m, cast, actors, .. } = settled(manifest, recovered)?;
+    package(manifest, recovered, Policy::Parity)
+}
+
+/// Compose a newly measured edition. Only the package gets the rehearsal lens, never the evidence.
+pub fn compose_candidate(manifest: &Value, recovered: &Recovered) -> Result<Value, Refused> {
+    package(manifest, recovered, Policy::Candidate)
+}
+
+fn package(manifest: &Value, recovered: &Recovered, policy: Policy) -> Result<Value, Refused> {
+    let Settled { m, cast, actors, .. } = settled(manifest, recovered, policy)?;
     let camera = recovered.camera.as_ref().ok_or_else(|| refused("footage: no directed camera"))?;
     let mut members = Vec::with_capacity(cast.len());
+    let mut framing_cast = Vec::new();
     for ((p, who), actor) in m.roster.members.iter().zip(&cast).zip(&actors) {
         let there: Vec<bool> = actor.track.iter().map(|&t| t > 0).collect();
         let (on, dancer) = (formation::runs(&there), seen(actor)?);
-        let spans = formation::spans(&there, |i| camera.shot.get(i) != camera.shot.get(i.saturating_sub(1)));
+        let spans = formation::spans(&there, |i| {
+            let before = i.saturating_sub(1);
+            camera.shot.get(i) != camera.shot.get(before)
+                || (policy == Policy::Candidate && actor.points.who.get(i) != actor.points.who.get(before))
+        });
         let mut one = Map::new();
         one.insert("id".to_owned(), json!(who));
         one.insert("shoe".to_owned(), json!(p.shoe));
         one.insert("accent".to_owned(), json!(p.accent));
         one.insert("on".to_owned(), json!(on.iter().map(|&(a, b)| [a, b]).collect::<Vec<_>>()));
         one.insert("root".to_owned(), rounded(&actor.root));
-        one.insert("table".to_owned(), json!(motion::pack(&bridged(who, &dancer, &spans)?)));
+        let table = match policy {
+            Policy::Parity => motion::pack(&bridged(who, &dancer, &spans)?),
+            Policy::Candidate => {
+                continuity::supported(who, actor, &dancer.known)?;
+                framing_cast.push(framing::Member::new(actor, &dancer.rows));
+                motion::pack(&dancer.rows)
+            }
+        };
+        one.insert("table".to_owned(), json!(table));
         if let Some(fingers) = fingers(&dancer, &spans) {
             one.insert("fingers".to_owned(), json!(motion::pack_bytes(&fingers)));
         }
@@ -504,9 +532,13 @@ pub fn compose(manifest: &Value, recovered: &Recovered) -> Result<Value, Refused
         }
         members.push(Value::Object(one));
     }
+    let rail = match policy {
+        Policy::Parity => rounded(&camera.rail),
+        Policy::Candidate => rounded(framing::rail(camera, &framing_cast).as_ref()),
+    };
     let package = json!({"version": 1, "recording": m.recording.id, "edition": m.evidence.edition, "frames": recovered.frames,
         "fps": RATE, "members": members, "roles": roles(&m),
-        "camera": {"rail": rounded(&camera.rail), "shot": shots(&camera.shot), "aim": rounded(&camera.aim)}});
+        "camera": {"rail": rail, "shot": shots(&camera.shot), "aim": rounded(&camera.aim)}});
     rules::unpacked(&package, &m).map_err(|wrong| rule(wrong, "package: not one of this edition"))?;
     Ok(package)
 }
@@ -583,7 +615,7 @@ fn told<'a>(views: &'a Value, view: &str, who: &str) -> Result<&'a Value, Refuse
 /// # Errors
 /// As [`compose`]; what is malformed in the sections or views is refused in Python's words.
 pub fn reference(manifest: &Value, recovered: &Recovered, sections: &Value, views: &Value) -> Result<Value, Refused> {
-    let Settled { m, n, cast, actors } = settled(manifest, recovered)?;
+    let Settled { m, n, cast, actors } = settled(manifest, recovered, Policy::Parity)?;
     let camera = recovered.camera.as_ref().ok_or_else(|| refused("footage: no directed camera"))?;
     let shot = shots(&camera.shot);
     let used: Vec<&str> = recovered.sources.iter().filter(|s| s.used).map(|s| s.id.as_str()).collect();

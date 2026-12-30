@@ -31,7 +31,7 @@ use crate::phone::PhoneRef;
 use crate::shared::{BUSY, LASTS, NO_MODEL, PRIVATE_S, SHOWN_LESSONS};
 use crate::spawn;
 use crate::speech::{Audience, Speech};
-use crate::{agent_jobs, log, modes, navigation, question, side_talk};
+use crate::{agent_jobs, android_tasks, log, modes, navigation, question, side_talk};
 
 const LOG: &str = "velody.actions";
 /// Said while music plays, and nothing else: it stops.
@@ -191,6 +191,11 @@ async fn handle(
             words.clone_from(&text);
         }
     }
+    // A reply resubmitted by `asking::go_on` or assembled across turns did not come through the voice-only
+    // draft path. It must not acquire either a draft or a connector by reaching this caller instead.
+    if android_tasks::request(&phone.borrow(), &text).is_some() {
+        return Ok(false);
+    }
     // What is still being looked for and is asked again, impatiently or after a drop, is answered once.
     let asked = patterns.norm(&text)?;
     let working: Vec<TurnRef> = context.borrow().working.clone();
@@ -206,6 +211,9 @@ async fn handle(
     if follows.is_none() && !touched && !guests {
         let on = reply.as_ref().and_then(|reply| reply.on.clone());
         if let Some((turn, (mistaken, right, now_wanted))) = corrects(actions, phone, &text, on.as_ref()).await? {
+            if android_tasks::request(&phone.borrow(), &now_wanted).is_some() {
+                return Ok(false);
+            }
             // A request of his own: that he corrects a word of it tells so, whatever could be heard meanwhile.
             older = Some((turn, mistaken, right));
             said_as = std::mem::replace(&mut text, now_wanted.clone());

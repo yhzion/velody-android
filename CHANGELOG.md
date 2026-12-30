@@ -4,6 +4,18 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.66] - 2026-12-30
+
+### Changed
+
+- To prepare a new group dance for review, Velody now needs a continuous record of each dancer's movements while they're on stage. When dancers crowd together, Velody can raise the camera slightly in wide shots to show more of the group.
+
+## [1.2.65] - 2026-12-30
+
+### Added
+
+- Ask Veloride to work in an Android app on this phone or another phone you approve. You can review the request, clarify it, stop it and see the result in the same conversation. If the selected phone cannot finish, Velody does not retry through another phone or a service connector.
+
 ## [1.2.64] - 2026-12-30
 
 ### Added

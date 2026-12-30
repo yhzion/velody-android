@@ -2,6 +2,41 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "phone: gateway-to-phone",
   "$defs": {
+    "android_task": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "text",
+        "action"
+      ],
+      "properties": {
+        "type": {
+          "const": "android_task"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Endpoints require graphic ASCII (U+0021 through U+007E)."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1600,
+          "description": "The original nonblank request for owner review, at most 1600 UTF-16 units, without control characters except LF."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "start",
+            "guide",
+            "cancel"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "app_update": {
       "type": "object",
       "required": [
@@ -840,6 +875,9 @@
     }
   },
   "oneOf": [
+    {
+      "$ref": "#/$defs/android_task"
+    },
     {
       "$ref": "#/$defs/app_update"
     },

@@ -15,6 +15,10 @@ const FEET: [([usize; 3], usize); 2] = [([20, 21, 22], 16), ([17, 18, 19], 15)];
 impl Clip {
     /// The member as this video shows them; `None`: nowhere.
     pub fn person(&self, member: &str, log: &mut Vec<Conflict>) -> Option<Person> {
+        self.person_for(member, log, Policy::Parity)
+    }
+
+    pub(super) fn person_for(&self, member: &str, log: &mut Vec<Conflict>, policy: Policy) -> Option<Person> {
         let (d, n) = (&self.data, self.n);
         let (mut a, mut b, mut track) = (vec![None; n], vec![0; n], vec![0_i64; n]);
         let (mut dup, mut doubt) = (vec![false; n], vec![false; n]);
@@ -25,6 +29,10 @@ impl Clip {
             }
             for i in 0..n {
                 let (part, mut one, two) = (at(&self.part, i), at(&own, at(&self.low, i)), at(&own, at(&self.high, i)));
+                // For a candidate the sampler uses the same picture twice only at an exact observation.
+                if policy == Policy::Candidate && (one.is_none() || two.is_none()) {
+                    continue;
+                }
                 if one.is_none() && part > 0.5 {
                     one = two;
                 }
@@ -36,7 +44,8 @@ impl Clip {
                 put(&mut a, i, Some(one));
                 put(&mut b, i, two);
                 put(&mut track, i, t);
-                if self.doubtful.get(&t).is_some_and(|&from| at(&d.frame, one) >= from) {
+                let last = if policy == Policy::Candidate { two } else { one };
+                if self.doubtful.get(&t).is_some_and(|&from| at(&d.frame, last) >= from) {
                     put(&mut doubt, i, true);
                 }
             }
@@ -102,18 +111,28 @@ impl Clip {
 
     /// Two who are before each other: whose points are those of the other, and whether they came out as they went in.
     pub fn untangle(&mut self, log: &mut Vec<Conflict>) {
+        self.untangle_for(log, Policy::Parity);
+    }
+
+    pub(in crate::formation) fn untangle_for(&mut self, log: &mut Vec<Conflict>, policy: Policy) {
         let mut people = std::mem::take(&mut self.people);
         let mut rest = people.as_mut_slice();
         while let Some((p, others)) = rest.split_first_mut() {
             for q in others.iter_mut() {
-                self.cross(p, q, log);
+                self.cross(p, q, log, policy);
             }
             rest = others;
+        }
+        if policy == Policy::Candidate {
+            // Do not let two uncertain views vouch for each other, or smooth their rows into a measured run.
+            for p in &mut people {
+                p.hidden.clone_from(&p.doubt);
+            }
         }
         self.people = people;
     }
 
-    fn cross(&self, p: &mut Person, q: &mut Person, log: &mut Vec<Conflict>) {
+    fn cross(&self, p: &mut Person, q: &mut Person, log: &mut Vec<Conflict>, policy: Policy) {
         let n = self.n;
         let both: Vec<bool> = (0..n).map(|i| at(&p.have, i) && at(&q.have, i) && !at(&p.dup, i) && !at(&q.dup, i)).collect();
         if !both.contains(&true) {
@@ -123,6 +142,12 @@ impl Clip {
         for (i, &both) in both.iter().enumerate() {
             let (bp, bq) = (at_of(&p.boxes, i), at_of(&q.boxes, i));
             let part = if both { share(bp, bq) } else { 0.0 };
+            if policy == Policy::Candidate {
+                // Identity was checked on the original joints, including unnamed neighbours. A box overlap alone
+                // can prompt a check for a swap, but it cannot hide a measured dancer or extend an entrance.
+                put(&mut touch, i, part > TOUCH && !at(&p.doubt, i) && !at(&q.doubt, i));
+                continue;
+            }
             let size = (at(&p.tall, i) + at(&q.tall, i)) / 2.0;
             let (mine, theirs) = (at_of(&p.body, i), at_of(&q.body, i));
             let (cp, cq) = (at_of(&p.conf, i), at_of(&q.conf, i));
