@@ -1,12 +1,4 @@
-//! G2, the modes of a phone, and of the Haru conversation what runs while no Haru is set (`voice_gateway.py`):
-//! `goes_silent`, `may_speak`, `lyrics_now`, `set_state`, `set_mode`, `mute`, `fall_silent`, `open_haru`, `close_haru`,
-//! `hold_haru`, `rest`, `release_haru`, `addressed`, `distill`, `withhold_haru`, `end_late_answer`, `steer`, `unsteer`.
-//! The state queries of the Python are in `phone`.
-//!
-//! A Haru conversation server is not ported: the gateway does not start with `VELODY_HARU_WS` set (`config`). Nothing
-//! opens a conversation here: the mind answers and her words are synthesized. What only a session reaches is not here:
-//! `pump`, `play_waiting`, `heard_from_haru`, `next_answer`, `haru_speaks`, `play_haru`, `resume_session`,
-//! `drain_frames`, `transcript_text`, `boss_context`, `steered`, `flush_assistant_turn`, and `build_card`'s call.
+//! Phone modes, microphone holds, and state transitions. The mind answers and local synthesis supplies speech.
 
 use std::rc::Rc;
 
@@ -182,7 +174,7 @@ pub async fn set_mode(phone: &PhoneRef, mode: Mode, reason: &str, report: Option
     } else if previous == Mode::Idle || {
         let phone = phone.borrow();
         // her speech goes on, and the conversation opens after it
-        !phone.haru_open && !(phone.speech.is_some() && reason == "orb_unmute")
+        !(phone.speech.is_some() && reason == "orb_unmute")
     } {
         let busy = {
             let mut phone = phone.borrow_mut();
@@ -239,13 +231,6 @@ pub fn fall_silent(phone: &PhoneRef) {
     phone.stop_clip();
     phone.invited_at = f64::NEG_INFINITY;
 }
-
-/// Haru is told a fact while it talks. The Python reads such facts into the card of a session alone, so without one
-/// nobody would read what is kept here.
-pub fn steer(_phone: &PhoneRef, _text: &str) {}
-
-/// The facts about something that did not happen are taken back (`unsteer`); as for [`steer`], nothing keeps them.
-pub fn unsteer(_phone: &PhoneRef, _needle: &str) {}
 
 /// The conversation opens for what `opening` asks. Without Haru that is: she listens, what she must report is shown,
 /// a goodbye ends the exchange and a greeting is spoken.
@@ -426,7 +411,3 @@ pub async fn distill(phone: &PhoneRef) -> Result<(), Stop> {
 pub fn withhold_haru(phone: &PhoneRef) {
     phone.borrow_mut().invited_at = f64::NEG_INFINITY;
 }
-
-/// He has spoken into an answer of Haru's that is late already: the rest of it is stale. Only a session has such an
-/// answer (`_paused_at`), so there is nothing to do.
-pub fn end_late_answer(_phone: &PhoneRef) {}

@@ -27,11 +27,11 @@ use crate::device::{Reply, Song};
 use crate::gateway::Core;
 use crate::handover;
 use crate::passed::{JobRef, ShowWhat};
-use crate::phone::{Mode, PhoneRef};
+use crate::phone::PhoneRef;
 use crate::shared::{BUSY, LASTS, NO_MODEL, PRIVATE_S, SHOWN_LESSONS};
 use crate::spawn;
 use crate::speech::{Audience, Speech};
-use crate::{agent_jobs, haru, log, navigation, question, side_talk, speak};
+use crate::{agent_jobs, haru, log, navigation, question, side_talk};
 
 const LOG: &str = "velody.actions";
 /// Said while music plays, and nothing else: it stops.
@@ -357,14 +357,7 @@ async fn unanswered(actions: &ActionsRef, phone: &PhoneRef, turn: &TurnRef, why:
         }
     }
     sentence_over().await?;
-    let (began, unheard) = {
-        let turn = turn.borrow();
-        (turn.rule.began, turn.unheard)
-    };
-    // else the conversation has heard it and answers
-    if began || unheard || !live(phone) {
-        phones::tell(actions, phone, NO_MODEL, true).await?;
-    }
+    phones::tell(actions, phone, NO_MODEL, true).await?;
     Ok(())
 }
 
@@ -539,12 +532,6 @@ async fn take_back(actions: &ActionsRef, phone: &PhoneRef, older: TurnRef, mista
     Ok(())
 }
 
-/// Whether the Omni conversation is live and must stay uninterrupted by background work.
-fn live(phone: &PhoneRef) -> bool {
-    let phone = phone.borrow();
-    turns::live(turns::Talk { mode: phone.mode.as_str(), haru: phone.haru_open, quiet: phone.quiet() })
-}
-
 /// This was not for Velody; when it was only a part of what he said, another part may be.
 async fn aside(phone: &PhoneRef, turn: &TurnRef) -> Result<(bool, String), Stop> {
     let unread = {
@@ -589,8 +576,8 @@ pub async fn begin(actions: &ActionsRef, phone: &PhoneRef, turn: &TurnRef) -> Re
             return Ok((false, format!("보스가 \"{heard}\" 버튼을 눌러 대답했는데 답하지 않았다. 그 대답에 답한다")));
         }
         // Words the mind took for somebody else's that are a request to Velody all the same.
-        let (alive, addressed, music) = (live(phone), haru::addressed(phone), phone.borrow().music_playing());
-        if turns::asks_her(patterns, alive, &turn.borrow().rule, addressed, music).map_err(wrong)? {
+        let (addressed, music) = (haru::addressed(phone), phone.borrow().music_playing());
+        if turns::asks_her(patterns, false, &turn.borrow().rule, addressed, music).map_err(wrong)? {
             return Ok((false, format!("보스가 \"{heard}\"라고 부탁했는데 대답하지 않았다. 무엇을 하면 되는지 한 문장으로 묻는다")));
         }
         return aside(phone, turn).await;
@@ -686,24 +673,15 @@ pub async fn begin(actions: &ActionsRef, phone: &PhoneRef, turn: &TurnRef) -> Re
         if let Some(talk) = talk {
             phones::spawn(actions, "speaking to people", move |_| speaks(talk));
         }
-    } else if !live(phone) && (template != "chat" || core.phrases.needs_checking(&turn.borrow().rule.heard)) {
+    } else if template != "chat" || core.phrases.needs_checking(&turn.borrow().rule.heard) {
         haru::hold_haru(phone).await?;
     }
     if template != "chat" {
         return Ok((false, String::new()));
     }
     let unheard = turn.borrow().unheard;
-    let waits = || !phone.borrow().held && !unheard;
-    let tapped = waits() && phone.borrow().mode == Mode::Tap;
-    if tapped && !speak::haru_answers(phone).await? {
-        haru::hold_haru(phone).await?; // he has tapped and said something: he is not left without a reply
-    } else if waits() && !phone.borrow().haru_open {
-        haru::hold_haru(phone).await?; // no conversation is running to answer it: the mind answers instead of silence
-    } else if waits() {
-        sentence_over().await?;
-        let ask = turn.borrow().rule.ask.clone();
-        phones::show(actions, phone, &ask, ShowWhat { optional: true, ..ShowWhat::default() });
-        return ends(""); // small talk stays with the conversation, which has heard it and answers
+    if !phone.borrow().held && !unheard {
+        haru::hold_haru(phone).await?; // the mind answers the chat turn
     }
     Ok((false, String::new()))
 }

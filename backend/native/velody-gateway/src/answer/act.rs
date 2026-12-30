@@ -8,8 +8,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use serde_json::{Map, Value, json};
-use velody_logic::actions::turns::{self as turn_rules, Talk};
 use velody_logic::answer::{self as rules, claims, flow, talk};
+use velody_logic::actions::turns as turn_rules;
 use velody_logic::py::{num::json_dumps, text, value};
 use velody_serve::{Cancel, Stop};
 
@@ -18,8 +18,7 @@ use crate::answer::mind::{self, parts};
 use crate::answer::voice::Voice;
 use crate::answer::{Answer, AnswerRef, Checked, Finding, Question, QuestionRef, Ready, Refused, Turn, TurnRef, Unanswered};
 use crate::gateway::Core;
-use crate::haru;
-use crate::phone::{Button, PhoneRef};
+use crate::phone::Button;
 use crate::promise::Promise;
 use crate::shared::{AGREED, DELEGATED, PREPARES};
 use crate::spawn::{self, Tasks};
@@ -540,7 +539,7 @@ pub async fn act(answer: &AnswerRef, step: &TurnRef) -> Result<(), Stop> {
                 question.borrow_mut().heard = if last.ends_with('?') { last } else { String::new() };
                 ask_later(answer, step, question);
             } else if ready.after_words {
-                say_first(&core, &session, step, &ready)?;
+                say_first(&core, step, &ready)?;
                 voice_of(step)?.done().await?;
                 if !run_ready(answer, step, &ready).await? {
                     return Ok(());
@@ -557,7 +556,7 @@ pub async fn act(answer: &AnswerRef, step: &TurnRef) -> Result<(), Stop> {
 }
 
 /// What is said before an action that is heard itself.
-fn say_first(core: &Core, session: &PhoneRef, step: &TurnRef, ready: &Ready) -> Result<(), Stop> {
+fn say_first(core: &Core, step: &TurnRef, ready: &Ready) -> Result<(), Stop> {
     let patterns = &core.patterns.actions.answer;
     let voice = voice_of(step)?;
     let say = step.borrow().rule.say.clone();
@@ -565,15 +564,7 @@ fn say_first(core: &Core, session: &PhoneRef, step: &TurnRef, ready: &Ready) -> 
         if claims::misstates(patterns, &step.borrow().rule, &sentence, "")? || claims::deed(patterns, &sentence)? {
             continue; // it has not begun yet, and may fail; the song itself is the answer
         }
-        let live = {
-            let phone = session.borrow();
-            turn_rules::live(Talk { mode: phone.mode.as_str(), haru: phone.haru_open, quiet: phone.quiet() })
-        };
-        if live && !ready.aloud {
-            haru::steer(session, text::strip(&say)); // the talk is not cut for announcing it
-        } else {
-            voice.add(&sentence);
-        }
+        voice.add(&sentence);
     }
     Ok(())
 }

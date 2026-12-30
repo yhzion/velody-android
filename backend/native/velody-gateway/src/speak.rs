@@ -1,6 +1,6 @@
 //! G3, speaking and the sounds of the phone (`voice_gateway.py`): `address`, `play_frame`, `music_requested`,
-//! `music_reported`, `video_reported`, `_sound`, `_sound_ended`, `ack`, `report`, `let_haru_finish`,
-//! `let_boss_finish`, `haru_answers`, `out_of_patience`, `words_begin`, `speak`, `watch_remute`,
+//! `music_reported`, `video_reported`, `_sound`, `_sound_ended`, `ack`, `report`,
+//! `let_boss_finish`, `out_of_patience`, `words_begin`, `speak`, `watch_remute`,
 //! `mute_under_question`, `_speak_locked`, `play_clip`, `_stopped`, `was_noise`, `show_said` and the captions. Needs
 //! `haru` (G2) and `speech` (G22), which call into it.
 //!
@@ -36,12 +36,8 @@ const MUSIC_GAP_S: f64 = 3.0;
 const MUSIC_START_S: f64 = 15.0;
 /// An answer waits this long in all for somebody who goes on talking (of the boss's utterances 99% are under 9 s).
 const TALK_S: f64 = 15.0;
-/// Haru has this long after his last word to begin its answer to small talk.
-const HARU_BEGINS_S: f64 = 1.3;
 /// Within this time Velody does not say the same sentence again.
 const REPEAT_S: f64 = 120.0;
-/// Seconds of Haru silence before a spoken report takes over.
-const HANDOFF_PAUSE: f64 = 0.45;
 /// A report Haru should speak itself has this long to begin before it is given up: a second longer than Haru may start to
 /// speak after his words.
 const REPORT_START_S: f64 = 7.0;
@@ -264,7 +260,7 @@ pub async fn ack(phone: &PhoneRef, text: &str) -> Result<(), Stop> {
         if phone.closed || phone.silent() || phone.speak_lock.locked() {
             return Ok(());
         }
-        phone.busy_actions > 0 || phone.haru_open
+        phone.busy_actions > 0
     };
     speak(phone, text, false, false).await?;
     if resume {
@@ -318,22 +314,6 @@ pub async fn report(phone: &PhoneRef, speech: &str, again: bool, passing: bool) 
     // a question keeps the conversation, and would end with it
     let back = passing && muted && !phone.borrow().question_waits();
     speak(phone, &speech, back, !back).await
-}
-
-/// Does not cut Haru mid-sentence: waits for a short pause in its voice.
-async fn let_haru_finish(phone: &PhoneRef) -> Result<(), Stop> {
-    let clock = phone.borrow().core.clock.clone();
-    let deadline = clock.mono() + 4.0;
-    loop {
-        {
-            let phone = phone.borrow();
-            let now = clock.mono();
-            if !phone.haru_open || now >= deadline || now - phone.assistant_last_voice > HANDOFF_PAUSE {
-                return Ok(());
-            }
-        }
-        spawn::wait(clock.sleep(0.05)).await?;
-    }
 }
 
 fn out_of_patience(state: &State) -> bool {
@@ -390,25 +370,6 @@ pub async fn let_boss_finish(phone: &PhoneRef, unless_words_since: f64) -> Resul
         let words = phone.words_at > then || phone.early_held && phone.vad.active;
         phone.speaking.wordless_s = if words && !phone.music_playing() { 0.0 } else { phone.speaking.wordless_s + now - then };
         then = now;
-    }
-}
-
-/// Whether Haru has begun to answer his last words `HARU_BEGINS_S` after their end. In a tap turn Velody says her own
-/// answer otherwise: of ten remarks of small talk Haru answered one within 1.3 s, five after 1.7 to 4.1 s, and four not
-/// at all. What Haru has begun comes with Haru.
-///
-/// # Errors
-/// When the wait cannot go on.
-pub async fn haru_answers(phone: &PhoneRef) -> Result<bool, Stop> {
-    let clock = phone.borrow().core.clock.clone();
-    loop {
-        {
-            let phone = phone.borrow();
-            if !phone.haru_open || clock.mono() - phone.voiced_at > HARU_BEGINS_S {
-                return Ok(false);
-            }
-        }
-        spawn::wait(clock.sleep(0.05)).await?;
     }
 }
 
@@ -569,8 +530,6 @@ async fn speak_locked(phone: &PhoneRef, synthesize: &Synthesize, text: &str, the
             return haru_says(phone, text).await;
         }
     };
-    let_boss_finish(phone, f64::INFINITY).await?;
-    let_haru_finish(phone).await?; // his words may be for Haru, who answers them first
     let_boss_finish(phone, f64::INFINITY).await?; // last: from here to the first sound nothing is waited for
     let said = words_begin(phone, text)?;
     let entry = Line::new(Role::Assistant, Words::Spoken(Rc::clone(&said)));
