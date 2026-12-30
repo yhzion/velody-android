@@ -1,4 +1,6 @@
-// The model operations of stage/align.py. All tensors stay on CPU. Rust owns the input and output buffers.
+// The model operations of stage/align.py, on the processor or on the first card. Rust owns the input and output buffers.
+#include <c10/core/CachingDeviceAllocator.h>
+#include <torch/csrc/jit/runtime/graph_executor.h>
 #include <torch/script.h>
 
 #include <cstdio>
@@ -11,17 +13,25 @@ using at::Tensor;
 using torch::jit::Module;
 constexpr int64_t rate = 44100;
 
-Module load(const std::string& dir, const char* file) {
-    auto model = torch::jit::load(dir + file, at::kCPU);
+at::Device place(bool cuda) {
+    return cuda ? at::Device(at::kCUDA, 0) : at::Device(at::kCPU);
+}
+
+// Loaded as it was saved. Asked for a device, load() takes the constants of a graph along, and the card reckons with a constant of its
+// own other than with one that is a plain number: the voice would come out another.
+Module load(const std::string& dir, const char* file, at::Device device) {
+    auto model = torch::jit::load(dir + file);
+    for (const auto& weight : model.parameters()) TORCH_CHECK(weight.device() == device, file, " was traced for ", weight.device());
     model.eval();
     return model;
 }
 
 struct Ear {
+    at::Device device;
     Module unmix, phones, resample;
 
-    explicit Ear(const std::string& dir)
-        : unmix(load(dir, "/demucs.pt")), phones(load(dir, "/mms.pt")), resample(load(dir, "/resample.pt")) {}
+    Ear(const std::string& dir, at::Device on)
+        : device(on), unmix(load(dir, "/demucs.pt", on)), phones(load(dir, "/mms.pt", on)), resample(load(dir, "/resample.pt", on)) {}
 };
 
 // The extra window at an exact multiple matters: MMS normalizes the whole batch together.
@@ -70,7 +80,7 @@ struct Error {
 template<class F>
 bool attempt(Error* error, F call) noexcept {
     try {
-        at::NoGradGuard guard;
+        c10::InferenceMode guard;
         call();
         return true;
     } catch (const std::exception& e) {
@@ -89,10 +99,20 @@ Tensor samples(const float* data, int64_t count) {
 
 #define API extern "C" __attribute__((visibility("default")))
 
-API Ear* velody_align_load(const char* dir, Error* error) noexcept {
+API Ear* velody_align_load(const char* dir, bool cuda, Error* error) noexcept {
     Ear* model = nullptr;
-    attempt(error, [&] { model = new Ear(dir); });
+    attempt(error, [&] {
+        // Fused kernels round other than the single operations of the eager model.
+        if (cuda) torch::jit::setGraphExecutorOptimize(false);
+        model = new Ear(dir, place(cuda));
+    });
     return model;
+}
+
+// torch.cuda.empty_cache(): between two songs the card is for whoever else needs it. It also gives back what the beats took.
+API void velody_align_rest(Ear* model) noexcept {
+    Error lost;
+    if (model->device.is_cuda()) attempt(&lost, [] { at::getDeviceAllocator(at::kCUDA)->emptyCache(); });
 }
 
 API void velody_align_free(Ear* model) noexcept {
@@ -101,8 +121,8 @@ API void velody_align_free(Ear* model) noexcept {
 
 API bool velody_align_isolate(Ear* model, const float* stereo, size_t frames, float* out, Error* error) noexcept {
     return attempt(error, [&] {
-        auto mix = samples(stereo, frames * 2).reshape({-1, 2}).t();
-        auto voice = isolate(*model, mix).contiguous();
+        auto mix = samples(stereo, frames * 2).reshape({-1, 2}).t().to(model->device);
+        auto voice = isolate(*model, mix).cpu().contiguous();
         std::memcpy(out, voice.const_data_ptr<float>(), frames * sizeof(float));
     });
 }
@@ -110,40 +130,42 @@ API bool velody_align_isolate(Ear* model, const float* stereo, size_t frames, fl
 API bool velody_align_sounds(Ear* model, const float* voice, const float* mix, size_t count,
                             float* out, size_t capacity, size_t* frames, double* seconds, Error* error) noexcept {
     return attempt(error, [&] {
-        auto a = letters(*model, samples(voice, count));
-        auto b = letters(*model, samples(mix, count));
+        auto a = letters(*model, samples(voice, count).to(model->device));
+        auto b = letters(*model, samples(mix, count).to(model->device));
         auto p = at::constant_pad_nd(at::maximum(a, b), {0, 1}); // The last column is '*'.
         TORCH_CHECK(static_cast<size_t>(p.numel()) <= capacity, "too many letter scores");
         *frames = p.size(0);
         *seconds = step;
-        if (*frames) std::memcpy(out, p.contiguous().const_data_ptr<float>(), p.numel() * sizeof(float));
+        if (*frames) std::memcpy(out, p.cpu().contiguous().const_data_ptr<float>(), p.numel() * sizeof(float));
     });
 }
 
 // Keep the STFT's extra frame for the envelope percentiles, but not for the section projection.
-API bool velody_align_spectrum(const float* audio, size_t count, const float* fold, float* bands, float* colour, Error* error) noexcept {
+API bool velody_align_spectrum(const float* audio, size_t count, const float* fold, float* bands, float* colour, bool cuda,
+                              Error* error) noexcept {
     return attempt(error, [&] {
+        const auto device = place(cuda);
         constexpr int64_t hop = 1470, bins = 1025;
         const auto frames = static_cast<int64_t>(count / hop);
-        const auto window = at::hann_window(2048, at::kFloat);
-        auto spec = at::stft(samples(audio, count), 2048, hop, 2048, window, true, "reflect", false, true, true).abs();
+        const auto window = at::hann_window(2048, at::TensorOptions(at::kFloat).device(device));
+        auto spec = at::stft(samples(audio, count).to(device), 2048, hop, 2048, window, true, "reflect", false, true, true).abs();
         TORCH_CHECK(spec.sizes() == at::IntArrayRef({bins, frames + 1}), "unexpected spectrum shape");
-        auto hz = at::linspace(0, rate / 2, bins, at::kFloat);
+        auto hz = at::linspace(0, rate / 2, bins, at::TensorOptions(at::kFloat).device(device));
         auto band = [&](int lo, int hi) { return spec.index({(hz >= lo) & (hz < hi)}).mean(0); };
         auto logs = at::log1p(spec * 4);
         auto onset = (logs.narrow(1, 1, frames) - logs.narrow(1, 0, frames)).clamp_min_(0).mean(0);
-        auto out = at::from_blob(bands, {5, frames + 1}, at::kFloat);
-        at::stack_out(out, {band(20, 150), band(150, 2000), band(2000, 9000), spec.pow(2).sum(0).sqrt(),
-                            at::constant_pad_nd(onset, {1, 0})});
-        auto projected = at::from_blob(colour, {28, frames}, at::kFloat);
-        at::mm_out(projected, samples(fold, 28 * bins).view({28, bins}), spec.narrow(1, 0, frames));
+        at::from_blob(bands, {5, frames + 1}, at::kFloat)
+            .copy_(at::stack({band(20, 150), band(150, 2000), band(2000, 9000), spec.pow(2).sum(0).sqrt(),
+                              at::constant_pad_nd(onset, {1, 0})}));
+        at::from_blob(colour, {28, frames}, at::kFloat)
+            .copy_(at::mm(samples(fold, 28 * bins).view({28, bins}).to(device), spec.narrow(1, 0, frames)));
     });
 }
 
 API bool velody_align_voice16(Ear* model, const float* voice, size_t count, float* out, size_t expected, Error* error) noexcept {
     return attempt(error, [&] {
-        auto audio = model->resample.forward({samples(voice, count)}).toTensor();
-        TORCH_CHECK(audio.dim() == 1 && audio.device().is_cpu() && static_cast<size_t>(audio.numel()) == expected,
+        auto audio = model->resample.forward({samples(voice, count).to(model->device)}).toTensor().cpu();
+        TORCH_CHECK(audio.dim() == 1 && static_cast<size_t>(audio.numel()) == expected,
                     "unexpected resampled voice size");
         std::memcpy(out, audio.contiguous().const_data_ptr<float>(), expected * sizeof(float));
     });
@@ -156,11 +178,19 @@ API bool velody_align_sqrt(float* values, size_t count, Error* error) noexcept {
     });
 }
 
-// Called after the timing code has hushed the log scores.
-API bool velody_align_exp(const float* log, size_t count, float* prob, float* unlikely, Error* error) noexcept {
+// The root of the mean square of every hop, on the card: its sums are in another order than the processor's.
+API bool velody_align_loudness(const float* wave, size_t rows, size_t hop, float* out, Error* error) noexcept {
     return attempt(error, [&] {
-        auto out = at::from_blob(prob, {static_cast<int64_t>(count)}, at::kFloat);
-        at::exp_out(out, samples(log, count));
-        *unlikely = at::full({1}, -7.0, at::kFloat).exp().item<float>();
+        const auto n = static_cast<int64_t>(rows), step = static_cast<int64_t>(hop);
+        auto x = samples(wave, n * step).to(place(true)).reshape({n, step});
+        at::from_blob(out, {n}, at::kFloat).copy_(x.pow(2).mean(1).sqrt());
+    });
+}
+
+// Called after the timing code has hushed the log scores.
+API bool velody_align_exp(Ear* model, const float* log, size_t count, float* prob, float* unlikely, Error* error) noexcept {
+    return attempt(error, [&] {
+        at::from_blob(prob, {static_cast<int64_t>(count)}, at::kFloat).copy_(samples(log, count).to(model->device).exp());
+        *unlikely = at::full({1}, -7.0, at::TensorOptions(at::kFloat).device(model->device)).exp().item<float>();
     });
 }

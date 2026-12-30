@@ -2,12 +2,12 @@
 
 use crate::helper;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::io::{self, Write};
 use std::num::NonZeroU16;
 use std::path::Path;
 use std::time::{Duration, Instant};
-use velody_align::{BeatTracker, Ear, Roots, WIDTH};
+use velody_align::{BeatTracker, Ear, Roots, WIDTH, on_card};
 use velody_logic::align::{self, Emission, Words};
 use velody_logic::analyze::{self, LoudnessError};
 use velody_logic::py::num;
@@ -81,7 +81,8 @@ impl Request {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Measurements {
-    tempo: f64,
+    /// A plain 0 without beats.
+    tempo: Value,
     beats: Vec<f64>,
     downbeats: Vec<usize>,
     downbeat_phase: usize,
@@ -112,6 +113,9 @@ fn phase(bars: &[usize]) -> usize {
 }
 
 fn volume(roots: &Roots, voice: &[f32], hop: usize) -> Result<Vec<f32>, Error> {
+    if let Some(rms) = roots.loudness(voice, hop)? {
+        return Ok(analyze::level(rms)?);
+    }
     analyze::loudness(voice, hop, |v| roots.apply(v)).map_err(|error| match error {
         LoudnessError::Input(fault) => Error::Input(fault),
         LoudnessError::Kernel(error) => Error::Tensor(error),
@@ -149,9 +153,9 @@ impl Meter {
             if period == 0.0 {
                 return Err(Fault::ZeroDivision.into());
             }
-            round(60.0 / period, 2)?
+            round(60.0 / period, 2)?.into()
         } else {
-            0.0
+            0.into()
         };
         let rounded = |row: Vec<f32>| row.into_iter().take(n).map(|q| round(f64::from(q), 3)).collect::<Result<Vec<_>, _>>();
         for q in &mut energy {
@@ -216,6 +220,7 @@ struct Listener {
     meter: Meter,
     pulse: BeatTracker,
     ear: Ear,
+    card: bool,
     port: NonZeroU16,
 }
 
@@ -233,7 +238,7 @@ impl Listener {
         let env = volume(&self.meter.roots, &voice, RATE.div_euclid(align::FINE))?;
         align::hush(sounds.log.as_flattened_mut(), WIDTH, sounds.step, &env)?;
         let (prob, unlikely) = self.ear.probabilities(&sounds)?;
-        let emission = Emission::new(sounds.log.as_flattened(), &prob, WIDTH, unlikely, false)?;
+        let emission = Emission::new(sounds.log.as_flattened(), &prob, WIDTH, unlikely, self.card)?;
         let mut resampled: Option<Vec<f32>> = None;
         align::words(&emission, sounds.step, &env, &request.words(), measurements.duration, |start, end| {
             let audio = match &resampled {
@@ -254,7 +259,8 @@ fn send(out: &mut impl Write, answer: &impl Serialize) -> io::Result<()> {
 
 /// A request may fail after the first reply; the next request still uses the same models.
 pub fn serve(native: &Path, port: NonZeroU16) -> Result<(), Error> {
-    let mut listener = Listener { meter: Meter::load(native)?, pulse: BeatTracker::load(native)?, ear: Ear::load(native)?, port };
+    let mut listener =
+        Listener { meter: Meter::load(native)?, pulse: BeatTracker::load(native)?, ear: Ear::load(native)?, card: on_card(native), port };
     let mut out = io::stdout().lock();
     let outside = |e: io::Error| Error::Outside(e.to_string());
     send(&mut out, &json!({"ready": true})).map_err(outside)?;
@@ -265,16 +271,17 @@ pub fn serve(native: &Path, port: NonZeroU16) -> Result<(), Error> {
         let took = || round(start.elapsed().as_secs_f64(), 2).unwrap_or_default();
         let result = listener.hear(request, |beats| send(&mut out, &json!({"id": id, "took": took(), "beats": beats})));
         match result {
-            Ok(mut answer) => {
-                let fields = answer.as_object_mut().ok_or(Fault::Value)?;
-                fields.insert("id".into(), id.into());
-                fields.insert("took".into(), took().into());
+            Ok(words) => {
+                let Value::Object(words) = words else { return Err(Fault::Value.into()) };
+                let mut answer = Map::from_iter([("id".to_owned(), id.into()), ("took".to_owned(), took().into())]);
+                answer.extend(words);
                 send(&mut out, &answer).map_err(outside)?;
             }
             Err(error) => {
                 send(&mut out, &json!({"id": id, "error":error.to_string().chars().take(300).collect::<String>()})).map_err(outside)?
             }
         }
+        listener.ear.rest();
     }
     Ok(())
 }

@@ -1,4 +1,5 @@
-//! CPU models for the singing voice, letter scores and beats. A listener keeps the handles between requests.
+//! Models for the singing voice, letter scores and beats, on the processor or on the first card. A listener keeps the handles between
+//! requests.
 #![allow(unsafe_code, reason = "local libtorch and soxr bindings in shim/align.cpp and shim/beats.cpp")]
 
 use std::ffi::{CStr, CString};
@@ -56,12 +57,19 @@ impl Message {
 }
 
 type Handle = *mut c_void;
-type Load = unsafe extern "C" fn(*const c_char, *mut Message) -> Handle;
+type Load = unsafe extern "C" fn(*const c_char, bool, *mut Message) -> Handle;
 type Free = unsafe extern "C" fn(Handle);
 type Isolate = unsafe extern "C" fn(Handle, *const f32, usize, *mut f32, *mut Message) -> bool;
 type Infer = unsafe extern "C" fn(Handle, *const f32, *const f32, usize, *mut f32, usize, *mut usize, *mut f64, *mut Message) -> bool;
-type Exp = unsafe extern "C" fn(*const f32, usize, *mut f32, *mut f32, *mut Message) -> bool;
+type Exp = unsafe extern "C" fn(Handle, *const f32, usize, *mut f32, *mut f32, *mut Message) -> bool;
 type Voice16 = unsafe extern "C" fn(Handle, *const f32, usize, *mut f32, usize, *mut Message) -> bool;
+
+/// Whether the graphs of this installation were traced for the card (`export.py --cuda` leaves a file `device`): one traced for the
+/// processor cannot run there, nor the other way round.
+#[must_use]
+pub fn on_card(native: &Path) -> bool {
+    std::fs::read(native.join("device")).is_ok_and(|name| name.trim_ascii() == b"cuda")
+}
 
 /// The handle is private to one listener. No shared model or last-error slot.
 pub struct Ear {
@@ -72,6 +80,7 @@ pub struct Ear {
     voice16: Voice16,
     sounds: Infer,
     exp: Exp,
+    rest: Free,
 }
 
 impl Drop for Ear {
@@ -101,8 +110,10 @@ impl Ear {
         let voice16 = *unsafe { library.get::<Voice16>(b"velody_align_voice16") }.map_err(failed)?;
         // SAFETY: Infer takes the handle, two inputs, length, output and capacity, shape, step and error buffer.
         let sounds = *unsafe { library.get::<Infer>(b"velody_align_sounds") }.map_err(failed)?;
-        // SAFETY: Exp takes input, length, output, tail probability and error buffer.
+        // SAFETY: Exp takes the handle, input, length, output, tail probability and error buffer.
         let exp = *unsafe { library.get::<Exp>(b"velody_align_exp") }.map_err(failed)?;
+        // SAFETY: like Free, it takes the opaque handle and nothing else.
+        let rest = *unsafe { library.get::<Free>(b"velody_align_rest") }.map_err(failed)?;
         let dir = native.join("align");
         for file in ["demucs.pt", "mms.pt", "resample.pt"] {
             let model = dir.join(file);
@@ -113,9 +124,15 @@ impl Ear {
         let dir = CString::new(dir.as_os_str().as_encoded_bytes()).map_err(|_nul| Error::InvalidInput("NUL in model directory"))?;
         let mut message = Message([0; 1024]);
         // SAFETY: both buffers live through the call. No pointer into them is retained.
-        let loaded = unsafe { load(dir.as_ptr(), &raw mut message) };
+        let loaded = unsafe { load(dir.as_ptr(), on_card(native), &raw mut message) };
         let model = NonNull::new(loaded).ok_or_else(|| message.error())?;
-        Ok(Self { _library: library, model, free, isolate, voice16, sounds, exp })
+        Ok(Self { _library: library, model, free, isolate, voice16, sounds, exp, rest })
+    }
+
+    /// Gives the memory of the card back that no song needs until the next one.
+    pub fn rest(&mut self) {
+        // SAFETY: the handle is live and nobody else uses it.
+        unsafe { (self.rest)(self.model.as_ptr()) }
     }
 
     /// Interleaved left/right frames at 44,100 Hz, as decoded by ffmpeg. Returns one mono sample per frame.
@@ -198,7 +215,8 @@ impl Ear {
         let mut unlikely = 0.0;
         let mut message = Message([0; 1024]);
         // SAFETY: input and output have the same length and are distinct. All pointers are borrowed for this call only.
-        let ok = unsafe { (self.exp)(log.as_ptr(), log.len(), prob.as_mut_ptr(), &raw mut unlikely, &raw mut message) };
+        let ok =
+            unsafe { (self.exp)(self.model.as_ptr(), log.as_ptr(), log.len(), prob.as_mut_ptr(), &raw mut unlikely, &raw mut message) };
         if !ok {
             return Err(message.error());
         }

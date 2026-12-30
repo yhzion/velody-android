@@ -1,4 +1,4 @@
-"""Export the pinned CPU Beat This! front end and frame model, then compare both with eager inference."""
+"""Export the pinned Beat This! front end and frame model, then compare both with eager inference. With --cuda for the card, in half precision."""
 
 import argparse
 import hashlib
@@ -32,12 +32,12 @@ class BeatOutputs(torch.nn.Module):
         return outputs["beat"], outputs["downbeat"]
 
 
-def verified_model(checkpoint: Path) -> BeatThis:
+def verified_model(checkpoint: Path, device: str) -> BeatThis:
     data = checkpoint.read_bytes()
     if hashlib.sha256(data).hexdigest() != EXPECTED_SHA256:
         raise ValueError("wrong Beat This! checkpoint")
     # load_model passes this stream to torch.load(weights_only=True), so it cannot fall back to a URL.
-    return load_model(io.BytesIO(data), device="cpu")
+    return load_model(io.BytesIO(data), device=device)
 
 
 def _require_equal(actual: torch.Tensor, expected: torch.Tensor, label: str) -> None:
@@ -46,45 +46,50 @@ def _require_equal(actual: torch.Tensor, expected: torch.Tensor, label: str) -> 
 
 
 @torch.inference_mode()
-def verify(mel_path: Path, beats_path: Path, mel: LogMelSpect, reference: BeatThis) -> None:
-    loaded_mel = torch.jit.load(str(mel_path), map_location="cpu").eval()
-    loaded_beats = torch.jit.load(str(beats_path), map_location="cpu").eval()
+def verify(mel_path: Path, beats_path: Path, mel: LogMelSpect, reference: BeatThis, device: str) -> None:
+    if device == "cuda":
+        torch._C._set_graph_executor_optimize(False)  # as shim/beats.cpp
+    loaded_mel = torch.jit.load(str(mel_path)).eval()
+    loaded_beats = torch.jit.load(str(beats_path)).eval()
     generator = torch.Generator().manual_seed(SEED)
     for length in WAVEFORM_LENGTHS:
-        waveform = torch.randn(length, generator=generator, dtype=torch.float32) * 0.1
+        waveform = (torch.randn(length, generator=generator, dtype=torch.float32) * 0.1).to(device)
         _require_equal(loaded_mel(waveform), mel(waveform), f"mel length={length}")
     for frames in BEAT_LENGTHS:
-        x = torch.randn(1, frames, MEL_BINS, generator=generator, dtype=torch.float32)
+        x = torch.randn(1, frames, MEL_BINS, generator=generator, dtype=torch.float32).to(device)
         beat, downbeat = loaded_beats(x)
-        expected = reference(x)
+        with torch.autocast(device, enabled=device == "cuda"):
+            expected = reference(x)
         _require_equal(beat, expected["beat"], f"beat frames={frames}")
         _require_equal(downbeat, expected["downbeat"], f"downbeat frames={frames}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cuda", action="store_true")
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("output_dir", type=Path)
     args = parser.parse_args()
 
-    reference = verified_model(args.checkpoint)
+    device = "cuda" if args.cuda else "cpu"
+    reference = verified_model(args.checkpoint, device)
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
-    export_model = verified_model(args.checkpoint)
+    export_model = verified_model(args.checkpoint, device)
     # Caching would hard-code a branch on the length already seen when tracing the shared rotary embedding.
     for module in export_model.modules():
         if isinstance(module, RotaryEmbedding):
             module.cache_if_possible = False
 
-    mel = LogMelSpect().eval()
+    mel = LogMelSpect(device=device).eval()
     with tempfile.TemporaryDirectory(dir=args.output_dir) as folder:
         tmp = Path(folder)
         # TorchScript requires a float for the power parameter. Compare against the unchanged eager constructor.
-        torch.jit.script(LogMelSpect(power=1.0).eval()).save(str(tmp / "mel.pt"))
-        with torch.inference_mode():
-            trace = torch.jit.trace(BeatOutputs(export_model).eval(), torch.zeros(1, 65, MEL_BINS), check_trace=False)
+        torch.jit.script(LogMelSpect(power=1.0, device=device).eval()).save(str(tmp / "mel.pt"))
+        with torch.inference_mode(), torch.autocast(device, enabled=args.cuda, cache_enabled=False):
+            trace = torch.jit.trace(BeatOutputs(export_model).eval(), torch.zeros(1, 65, MEL_BINS, device=device), check_trace=False)
             trace.save(str(tmp / "beats.pt"))
-        verify(tmp / "mel.pt", tmp / "beats.pt", mel, reference)
+        verify(tmp / "mel.pt", tmp / "beats.pt", mel, reference, device)
         for name in ("mel.pt", "beats.pt"):
             (tmp / name).replace(args.output_dir / name)
 

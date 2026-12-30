@@ -1,5 +1,6 @@
-// CPU tensor and sample-rate operations for the Beat This! frame model.
+// Tensor and sample-rate operations for the Beat This! frame model, on the processor or on the first card.
 #include <soxr.h>
+#include <torch/csrc/jit/runtime/graph_executor.h>
 #include <torch/script.h>
 
 #include <cstdio>
@@ -8,10 +9,12 @@
 
 namespace {
 struct Models {
+    at::Device device;
     torch::jit::Module mel, beats;
 
-    explicit Models(const std::string& dir)
-        : mel(torch::jit::load(dir + "/mel.pt", at::kCPU)), beats(torch::jit::load(dir + "/beats.pt", at::kCPU)) {
+    Models(const std::string& dir, at::Device on)
+        : device(on), mel(torch::jit::load(dir + "/mel.pt")), beats(torch::jit::load(dir + "/beats.pt")) {  // as saved: see align.cpp
+        for (const auto& weight : beats.parameters()) TORCH_CHECK(weight.device() == on, "beats.pt was traced for ", weight.device());
         mel.eval();
         beats.eval();
     }
@@ -36,15 +39,19 @@ bool attempt(Error* error, F action) noexcept {
 }
 
 void require_shape(const at::Tensor& t, at::IntArrayRef dims) {
-    TORCH_CHECK(t.device().is_cpu() && t.scalar_type() == at::kFloat && t.sizes() == dims, "unexpected beat model tensor");
+    TORCH_CHECK(t.sizes() == dims, "unexpected beat model tensor");
 }
 } // namespace
 
 #define API extern "C" __attribute__((visibility("default")))
 
-API Models* velody_beats_load(const char* directory, Error* error) noexcept {
+API Models* velody_beats_load(const char* directory, bool cuda, Error* error) noexcept {
     Models* models = nullptr;
-    attempt(error, [&] { models = new Models(directory); });
+    attempt(error, [&] {
+        // Fused kernels round other than the single operations of the eager model.
+        if (cuda) torch::jit::setGraphExecutorOptimize(false);
+        models = new Models(directory, cuda ? at::Device(at::kCUDA, 0) : at::Device(at::kCPU));
+    });
     return models;
 }
 
@@ -64,8 +71,8 @@ API bool velody_beats_resample(const float* in, size_t count, float* out, size_t
 
 API bool velody_beats_mel(Models* models, float* audio, int64_t count, float* out, int64_t rows, Error* error) noexcept {
     return attempt(error, [&] {
-        auto input = at::from_blob(audio, {count}, at::kFloat);
-        auto mel = models->mel.forward({input}).toTensor();
+        auto input = at::from_blob(audio, {count}, at::kFloat).to(models->device);
+        auto mel = models->mel.forward({input}).toTensor().to(at::kCPU, at::kFloat);
         require_shape(mel, {rows, 128});
         std::memcpy(out, mel.contiguous().const_data_ptr<float>(), mel.nbytes());
     });
@@ -74,14 +81,14 @@ API bool velody_beats_mel(Models* models, float* audio, int64_t count, float* ou
 API bool velody_beats_frames(Models* models, float* mel, int64_t rows, int64_t left, int64_t right,
                              int64_t first, int64_t count, float* beats, float* bars, Error* error) noexcept {
     return attempt(error, [&] {
-        auto input = at::from_blob(mel, {1, rows, 128}, at::kFloat);
+        auto input = at::from_blob(mel, {1, rows, 128}, at::kFloat).to(models->device);
         if (left || right) input = at::constant_pad_nd(input, {0, 0, left, right});
         auto pair = models->beats.forward({input}).toTuple();
         TORCH_CHECK(pair->elements().size() == 2, "expected beat and downbeat scores");
         auto copy = [&](size_t index, float* out) {
             auto scores = pair->elements()[index].toTensor();
             require_shape(scores, {1, input.size(1)});
-            auto fresh = scores.narrow(1, first, count).contiguous();
+            auto fresh = scores.narrow(1, first, count).to(at::kCPU, at::kFloat).contiguous();
             std::memcpy(out, fresh.const_data_ptr<float>(), fresh.nbytes());
         };
         copy(0, beats);

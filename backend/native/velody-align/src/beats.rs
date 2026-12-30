@@ -1,7 +1,7 @@
-//! Beat This! CPU inference. All model paths come from the trusted installation, not the audio request.
+//! Beat This! inference. All model paths come from the trusted installation, not the audio request.
 
 use super::chunks::{BORDER, chunks};
-use super::{Error, Free, Handle, Load, Message};
+use super::{Error, Free, Handle, Load, Message, on_card};
 use libloading::Library;
 use std::ffi::CString;
 use std::path::Path;
@@ -41,7 +41,7 @@ fn size(n: usize) -> Result<i64, Error> {
 }
 
 impl BeatTracker {
-    /// Load the two CPU graphs once per listener, independently of the voice and letter models.
+    /// Load the two graphs once per listener, independently of the voice and letter models.
     pub fn load(native: &Path) -> Result<Self, Error> {
         if !native.is_absolute() {
             return Err(Error::InvalidInput("expected an absolute beat model directory"));
@@ -69,7 +69,7 @@ impl BeatTracker {
         let frames = *unsafe { library.get::<Frames>(b"velody_beats_frames") }.map_err(failed)?;
         let mut message = Message([0; 1024]);
         // SAFETY: the path is terminated, both arguments live through load, and neither is retained.
-        let model = NonNull::new(unsafe { load(directory.as_ptr(), &raw mut message) }).ok_or_else(|| message.error())?;
+        let model = NonNull::new(unsafe { load(directory.as_ptr(), on_card(native), &raw mut message) }).ok_or_else(|| message.error())?;
         Ok(Self { _library: library, model, free, resample, mel, frames })
     }
 

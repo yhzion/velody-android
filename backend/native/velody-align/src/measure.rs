@@ -1,11 +1,12 @@
 //! Tensor operations used without loading the separation and letter models.
 
-use super::{Error, Message};
+use super::{Error, Message, on_card};
 use libloading::Library;
 use std::path::Path;
 
 type Sqrt = unsafe extern "C" fn(*mut f32, usize, *mut Message) -> bool;
-type Spectrum = unsafe extern "C" fn(*const f32, usize, *const f32, *mut f32, *mut f32, *mut Message) -> bool;
+type Spectrum = unsafe extern "C" fn(*const f32, usize, *const f32, *mut f32, *mut f32, bool, *mut Message) -> bool;
+type Loudness = unsafe extern "C" fn(*const f32, usize, usize, *mut f32, *mut Message) -> bool;
 
 /// Bass, mid, high, RMS and onset, then the raw section features. Each buffer is row-major.
 pub struct Features {
@@ -17,10 +18,12 @@ pub struct Roots {
     _library: Library,
     sqrt: Sqrt,
     spectrum: Spectrum,
+    loudness: Loudness,
+    card: bool,
 }
 
 impl Roots {
-    /// Load the CPU kernel from the trusted installation directory, never from a request.
+    /// Load the kernels from the trusted installation directory, never from a request.
     pub fn load(native: &Path) -> Result<Self, Error> {
         if !native.is_absolute() {
             return Err(Error::InvalidInput("expected an absolute alignment directory"));
@@ -33,7 +36,9 @@ impl Roots {
         let sqrt = *unsafe { library.get::<Sqrt>(b"velody_align_sqrt") }.map_err(failed)?;
         // SAFETY: matches the mono input, filter bank, and two output arrays in shim/align.cpp.
         let spectrum = *unsafe { library.get::<Spectrum>(b"velody_align_spectrum") }.map_err(failed)?;
-        Ok(Self { _library: library, sqrt, spectrum })
+        // SAFETY: matches the input, its rows and hop, the output and the error slot in shim/align.cpp.
+        let loudness = *unsafe { library.get::<Loudness>(b"velody_align_loudness") }.map_err(failed)?;
+        Ok(Self { _library: library, sqrt, spectrum, loudness, card: on_card(native) })
     }
 
     /// Replace each mean square with the corresponding RMS amplitude.
@@ -49,6 +54,21 @@ impl Roots {
         Ok(())
     }
 
+    /// The RMS amplitude of every whole `hop`, as the card adds it up; `None` where the processor does (`velody_logic::analyze`).
+    pub fn loudness(&self, wave: &[f32], hop: usize) -> Result<Option<Vec<f32>>, Error> {
+        let rows = wave.len().checked_div(hop).ok_or(Error::InvalidInput("no hop"))?;
+        if !self.card {
+            return Ok(None);
+        }
+        let mut out = vec![0.; rows];
+        let mut message = Message([0; 1024]);
+        // SAFETY: the input holds at least rows * hop samples and the output one float for each row.
+        if !unsafe { (self.loudness)(wave.as_ptr(), rows, hop, out.as_mut_ptr(), &raw mut message) } {
+            return Err(message.error());
+        }
+        Ok(Some(out))
+    }
+
     /// The full spectrum contributes to normalization; one fewer frame contributes to section detection.
     pub fn features(&self, mono: &[f32], fold: &[f32]) -> Result<Features, Error> {
         if mono.len() < 1470 || fold.len() != 28 * 1025 {
@@ -59,8 +79,9 @@ impl Roots {
         let mut colour = vec![0.; frames.saturating_mul(28)];
         let mut message = Message([0; 1024]);
         // SAFETY: the shim checks the STFT dimensions and writes five complete rows and 28 cropped rows.
-        let ok =
-            unsafe { (self.spectrum)(mono.as_ptr(), mono.len(), fold.as_ptr(), bands.as_mut_ptr(), colour.as_mut_ptr(), &raw mut message) };
+        let ok = unsafe {
+            (self.spectrum)(mono.as_ptr(), mono.len(), fold.as_ptr(), bands.as_mut_ptr(), colour.as_mut_ptr(), self.card, &raw mut message)
+        };
         if !ok {
             return Err(message.error());
         }
