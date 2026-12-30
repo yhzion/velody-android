@@ -263,8 +263,10 @@ class SideTalk:
         if words.why == THE_EAR and phrases.normalize(text) != phrases.normalize(words.asked_about):
             # Its yes was about fewer words: "고마워." alone is said to her, "고마워. 나는 설거지하고 누워 있을게" is not (1.2.0).
             words.why = ""
+            self.session.invited_at = -math.inf  # the new verdict is waited for
         self._weigh(words, text, began if self.held(began) else words.began)
         if not words.weak:
+            self._invite()
             return self._told(words)
         if self.session.deps.for_her is None:
             return self._no_ear(words)
@@ -336,12 +338,17 @@ class SideTalk:
         words.heard, words.denied = for_her, not for_her
         if for_her:
             self._told(words)
+            self._invite()
             self._believe(words, THE_EAR)
             return
         if words.why and words.weak and not words.known:
             words.why, words.followed = "", words.why != NO_TALK
+            session.invited_at = -math.inf
+
     def _no_ear(self, words: Words) -> None:
         words.unanswered = True
+        if words.why:
+            self._invite()
         if self.aside_at is None:
             self._told(words)
             self._believe(words, NO_TALK)
@@ -425,9 +432,20 @@ class SideTalk:
         if words.known or words.why:
             return
         words.why = why
+        self._invite()
         if words.show is not None:
             show, words.show = words.show, None
             show()
+
+    def _invite(self) -> None:
+        """His words are for her: a clip of hers that a sound has cut waits no longer to know what it was (``was_noise``)."""
+        self.session.invited_at = self.now()
+
+    @property
+    def undecided(self) -> bool:
+        """Whether something he has said may still turn out to be for her."""
+        return self.weighing or any(not words.why for words in self.open_words())
+
     def open_words(self) -> list[Words]:
         """What the router has not read yet. What she says to it is written down after it."""
         words = self.speaking

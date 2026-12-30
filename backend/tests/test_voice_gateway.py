@@ -16,7 +16,7 @@ import handover
 import voice_gateway
 from audio import FRAME_SAMPLES, SAMPLE_RATE, f32_to_pcm16
 import phrases
-from voice_gateway import Deps, Gateway, HearingGate, TurnClock, VadSegmenter, rms
+from voice_gateway import Deps, Gateway, TurnClock, VadSegmenter, rms
 from waits import settled
 
 
@@ -75,79 +75,6 @@ class VadTest(unittest.TestCase):
         audio = np.concatenate([tone(0.3), np.zeros(SAMPLE_RATE, np.float32)])
         out = [s for f in frames(audio) for s in vad.feed(f)]
         self.assertEqual(out, [])
-
-
-class HearingGateTest(unittest.TestCase):
-    def noise(self, db, seconds):
-        rng = np.random.default_rng(5)
-        return (rng.standard_normal(int(seconds * SAMPLE_RATE)) * 10 ** (db / 20)).astype(np.float32)
-
-    def frames_of(self, stream):
-        return [stream[i : i + FRAME_SAMPLES] for i in range(0, len(stream) - FRAME_SAMPLES + 1, FRAME_SAMPLES)]
-
-    def test_silence_and_quiet_noise_are_silenced_by_the_gate(self):
-        gate = HearingGate()
-        for frame in self.frames_of(self.noise(-50, 3)):
-            out = gate.feed(frame)
-            self.assertEqual(len(out), 1)
-            self.assertEqual(float(np.abs(out[0]).max()), 0.0)
-
-    def test_floor_measured_by_the_phone_applies_from_the_first_frame(self):
-        gate = HearingGate()
-        gate.set_floor(0.05)
-        heard = [gate.feed(frame)[0] for frame in self.frames_of(self.noise(-25, 3))]
-        self.assertTrue(all(float(np.abs(item).max()) == 0 for item in heard), "steady noise at the phone's floor is silence")
-        gate.set_floor("bad")
-        self.assertEqual(gate.floor, 0.05, "a malformed value leaves the floor alone")
-        speech = self.frames_of(self.noise(-14, 0.3))
-        self.assertGreater(sum(float(np.abs(gate.feed(frame)[0]).max()) for frame in speech), 0.0, "loud speech still opens it")
-
-    def test_speech_that_starts_the_moment_the_session_opens_is_heard(self):
-        gate = HearingGate()
-        heard = []
-        for frame in self.frames_of(self.noise(-18, 0.5)):
-            heard += gate.feed(frame)
-        self.assertTrue(all(float(np.abs(item).max()) > 0 for item in heard[1:]), "every speech frame passes the gate")
-
-    def test_speech_passes_with_its_onset(self):
-        gate = HearingGate()
-        for frame in self.frames_of(np.zeros(SAMPLE_RATE, np.float32)):
-            gate.feed(frame)
-        words = self.noise(-18, 1.0)
-        heard = []
-        for frame in self.frames_of(words):
-            heard += gate.feed(frame)
-        sent = np.concatenate(heard)
-        self.assertGreaterEqual(len(sent), len(words) - 2 * FRAME_SAMPLES, "the onset must not be clipped")
-        self.assertGreater(rms(sent), 0.05)
-
-    def test_steady_loud_noise_is_cut_off_within_three_seconds_and_speech_still_opens_the_gate(self):
-        gate = HearingGate()
-        loud = self.frames_of(self.noise(-25, 6))
-        voiced = [i * FRAME_SAMPLES / SAMPLE_RATE for i, frame in enumerate(loud) if float(np.abs(gate.feed(frame)[0]).max()) > 0]
-        self.assertTrue(0.04 < gate.noise_floor() < 0.07, "the floor follows the steady noise")
-        self.assertLess(max(voiced), 2.5, "noise must be silenced within a few seconds")
-        speech = np.zeros(SAMPLE_RATE, np.float32)
-        speech[1200 : 1200 + 9600] += self.noise(-12, 0.4)
-        opened = any(float(np.abs(gate.feed(frame)[0]).max()) > 0 for frame in self.frames_of(speech))
-        self.assertTrue(opened)
-
-    def test_hang_time_keeps_the_gate_open_through_short_pauses(self):
-        gate = HearingGate()
-        stream = np.zeros(int(2.2 * SAMPLE_RATE), np.float32)
-        stream[4800:9600] = self.noise(-15, 0.2)
-        opened_at = None
-        closed_at = None
-        for i, frame in enumerate(self.frames_of(stream)):
-            gate.feed(frame)
-            if gate.is_open and opened_at is None:
-                opened_at = i
-            if not gate.is_open and opened_at is not None and closed_at is None:
-                closed_at = i
-        self.assertIsNotNone(opened_at)
-        open_ms = (closed_at - opened_at) * FRAME_SAMPLES / SAMPLE_RATE * 1000
-        self.assertGreaterEqual(open_ms, 750, "the gate stays open through the hang time after speech")
-        self.assertLess(open_ms, 1400, "and shuts after the hang time")
 
 
 class TurnClockTest(unittest.TestCase):
@@ -251,13 +178,6 @@ class GatewayCase:
         """The phone keeps streaming silent microphone frames in real time."""
         for _ in range(int(seconds * SAMPLE_RATE / FRAME_SAMPLES)):
             await ws.send(bytes(FRAME_SAMPLES * 2))
-            await asyncio.sleep(FRAME_SAMPLES / SAMPLE_RATE)
-
-    async def speak_with_echo(self, ws):
-        """He speaks, is quiet for 0.4 s, and her reply is then heard in the microphone for half a second."""
-        audio = np.concatenate([tone(1.0, 0.068), np.zeros(int(SAMPLE_RATE * 0.4), np.float32), tone(0.5, 0.068), np.zeros(SAMPLE_RATE * 2, np.float32)])
-        for f in frames(audio):
-            await ws.send(f32_to_pcm16(f))
             await asyncio.sleep(FRAME_SAMPLES / SAMPLE_RATE)
 
     def run_session(self, scripted_texts, script, synthesize=None, on_user_text=None, holder=None, is_check=None, polish=None):
@@ -1513,28 +1433,6 @@ class QuestionTest(GatewayCase, unittest.TestCase):
                 self.run_gateway_with_holder(script, lambda text: asyncio.sleep(0, tone(0.2)), holder, scripted=["사랑은 비를 타고"], on_user_text=on_user_text)
         self.assertEqual(handled, ["사랑은 비를 타고", "사랑은 비를 타고"])
 
-    def test_her_reply_does_not_swallow_his_words_when_her_echo_joins_the_microphone(self):
-        heard = []
-
-        async def on_user_text(session, text):
-            heard.append(text)
-
-        holder = {}
-
-        async def script(ws):
-            await ws.send(json.dumps({"type": "set_mode", "mode": "continuous", "reason": "long_press"}))
-            await settled(0.3)
-            session = next(iter(holder["gw"].sessions.values()))
-            self.assertFalse(session.aecho)
-            speaking = asyncio.create_task(self.speak_with_echo(ws))
-            await asyncio.sleep(1.0 + 0.3)  # his words ended; her reply begins before her echo reaches the microphone
-            await session.play_frame(tone(FRAME_SAMPLES / SAMPLE_RATE, 0.1))
-            await speaking
-            await asyncio.sleep(2.5)
-
-        self.run_gateway_with_holder(script, None, holder, scripted=["네 좋아요", "네"], on_user_text=on_user_text)
-        self.assertEqual(heard, ["네 좋아요"], "his words are his, and the echo of her reply that follows is dropped")
-
     def test_the_last_words_of_a_video_do_not_answer_a_question(self):
         """The microphone hears the video; it stops a moment after its last word, before the segment closes."""
         handled = []
@@ -1664,7 +1562,7 @@ class CarTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             session = await self.in_car(ws, holder, car)
-            session.assistant_text = session.said = says
+            session.said = says
             if holds:
                 await ws.send(json.dumps({"type": "set_mode", "mode": "tap", "reason": "orb_hold"}))
                 await asyncio.sleep(0.1)
@@ -1698,7 +1596,7 @@ class CarTest(GatewayCase, unittest.TestCase):
 
         async def script(ws):
             session = await self.in_car(ws, holder)
-            session.assistant_text = "아주 긴 이야기를 하나 들려 드릴게요"
+            session.said = "아주 긴 이야기를 하나 들려 드릴게요"
             with mock.patch.object(session.side, "hears", side_effect=lambda text, began: looks.append(text)):
                 await self.she_speaks(session, 4.5, ws, np.concatenate([np.zeros(int(0.3 * SAMPLE_RATE), np.float32), tone(3.6, 0.068), np.zeros(2 * SAMPLE_RATE, np.float32)]))
 
@@ -1754,7 +1652,7 @@ class EchoRuleTest(GatewayCase, unittest.TestCase):
             await asyncio.sleep(0.3)
             session = next(iter(holder["gw"].sessions.values()))
             session.assistant_recent = "보스, 세션은 세 개예요. 모두 작업 중이에요."
-            session.assistant_text = "보스, 세션은 세 개예요."
+            session.said = "보스, 세션은 세 개예요."
             session.assistant_last_voice = session.deps.clock() if velody_speaks else -math.inf
             if velody_speaks:
                 self.velody_speaks(session)

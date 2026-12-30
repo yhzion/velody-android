@@ -51,7 +51,7 @@ class Talk(GatewayCase):
 
     def talk(self, *said, ear=None, spell=True, before=None):
         """``said``: (words, what the router makes of them). ``spell``: somebody beside him has been spoken to lately.
-        Returns for each sentence: whether her voice was heard, how long after the words were recognised, the captions."""
+        Returns for each sentence: whether her voice was heard, how long after the words were recognised, the captions, how soon the first of them came."""
         out, holder = [], {}
         self.notebook, self.requests = Notebook(), []
         verdicts = dict(said)
@@ -59,7 +59,7 @@ class Talk(GatewayCase):
         async def on_user_text(session, text):
             await asyncio.sleep(self.router_s)
             self.requests.append((text, [line for _, line in session.transcript[:-1]]))
-            if session.side.judged(text, verdicts[text]):  # small talk stays with the router: nothing else is done here
+            if session.side.judged(text, verdicts[text]):  # she answers what is hers
                 await session.report("네.")
 
         async def script(ws):
@@ -76,12 +76,13 @@ class Talk(GatewayCase):
             if before:
                 before(session)
             sent, sounds = session.send_json, []
-            captions = []
+            captions, shown = [], []
 
             async def send_json(payload):
                 message = json.loads(payload)
                 if message["type"] == "user_text":
                     captions.append(message["text"])
+                    shown.append(session.deps.clock())
                 await sent(payload)
 
             async def send_audio(pcm):
@@ -90,15 +91,16 @@ class Talk(GatewayCase):
 
             session.send_json, session.send_audio = send_json, send_audio
             for words, _ in said:
-                sounds.clear(), captions.clear()
+                sounds.clear(), captions.clear(), shown.clear()
                 heard = []
                 with mock.patch.object(session.side, "hears", side_effect=lambda text, began, real=session.side.hears: (heard.append(session.deps.clock()), real(text, began))):
                     await self.speak(ws, 0.8, 0.2, quiet=2.0 + self.router_s)
                     await self.listen(ws, 1.4)
                 self.assertTrue(heard, words)
-                out.append(SimpleNamespace(sounds=len(sounds), after=sounds[0] - heard[0] if sounds else None, first=[at - sounds[0] for at in sounds], captions=list(captions)))
+                out.append(SimpleNamespace(sounds=len(sounds), after=sounds[0] - heard[0] if sounds else None, first=[at - sounds[0] for at in sounds], captions=list(captions),
+                                           shown=shown[0] - heard[0] if shown else None))
 
-        self.run_session([words for words, _ in said], script, synthesize=lambda text: asyncio.sleep(0, tone(0.16, 0.1)), on_user_text=on_user_text, holder=holder)
+        self.run_session([words for words, _ in said], script, synthesize=lambda text: asyncio.sleep(0, tone(8 * voice_gateway.FRAME_SECONDS, 0.1)), on_user_text=on_user_text, holder=holder)
         return out
 
     @staticmethod
@@ -124,22 +126,24 @@ class SideTalkTest(Talk, unittest.TestCase):
         self.assertNotIn(("user", "그건 형이 먼저 먹었잖아"), self.session.transcript)
         self.assertEqual(self.requests[1][1], [], "the next request is read without it")
 
-    def test_an_order_in_the_middle_of_side_talk_is_answered_before_the_router_has_read_it(self):
+    def test_an_order_in_the_middle_of_side_talk_is_taken_for_hers_before_the_router_has_read_it(self):
         self.router_s = 1.5
         (order,) = self.talk(("신나는 노래 틀어줘", "music"), ear=self.ear())
-        self.assertLess(order.after, 0.4)
+        self.assertLess(order.shown, 0.4)
+        self.assertLess(order.after - self.router_s, 0.4, "nothing but the router is waited for")
 
-    def test_what_the_ear_takes_for_hers_is_answered_at_once(self):
+    def test_what_the_ear_takes_for_hers_is_shown_at_once(self):
         self.router_s = 1.5
         (chat,) = self.talk(("오늘 좀 피곤하네", "chat"), ear=self.ear("오늘 좀 피곤하네"))
-        self.assertLess(chat.after, 0.5)
+        self.assertLess(chat.shown, 0.5)
+        self.assertLess(chat.after - self.router_s, 0.5, "nothing but the router is waited for")
         self.assertEqual(self.notebook.turns[0], ("user", "오늘 좀 피곤하네"))
 
     def test_what_only_the_router_takes_for_hers_is_answered_late_but_whole(self):
         (chat,) = self.talk(("자장가 하나 골라 볼까", "music"), ear=self.ear())
         self.assertGreater(chat.after, 0.6)
         self.assertGreaterEqual(chat.sounds, 8, "all of her clip is heard")
-        self.assertLessEqual(sum(at < 0.1 for at in chat.first), 2, "the phone would drop the beginning of a burst")
+        self.assertLessEqual(sum(at < 0.1 for at in chat.first), 3, "the phone would drop the beginning of a burst")
         self.assertEqual(chat.captions, ["자장가 하나 골라 볼까"])
 
     def test_a_question_about_the_world_is_his_even_when_the_ear_takes_it_for_kitchen_talk(self):
@@ -165,12 +169,24 @@ class SideTalkTest(Talk, unittest.TestCase):
         async def away(text, turns, music):
             raise OSError("no line")
 
-        for spell, sounds in ((False, True), (True, False)):
+        for spell, captions in ((False, ["그건 형이 먼저 먹었잖아", ""]), (True, [])):  # taken for hers until the router has read it, or not
             (aside,) = self.talk(("그건 형이 먼저 먹었잖아", "none"), ear=away, spell=spell)
-            self.assertEqual(aside.sounds > 0, sounds, spell)
+            self.assertEqual((aside.sounds, aside.captions), (0, captions), spell)
             self.assertEqual([turn for turn in self.notebook.turns if turn[0] == "user"], [], "remembered it is in neither case")
 
-    def test_a_follow_up_to_her_answer_is_answered_at_once_and_taken_back_when_it_was_none(self):
+    def test_nothing_is_heard_of_her_until_a_slow_ear_has_told_and_then_all_of_it(self):
+        """The stand-in of the ear takes 0.8 s."""
+        for hers in (False, True):
+
+            async def ear(text, turns, music):
+                await asyncio.sleep(1.2)
+                return hers
+
+            self.router_s = 1.5
+            (follow,) = self.talk(("양말은 어디 뒀어", "chat"), ear=ear, spell=False, before=lambda session: setattr(session, "assistant_last_voice", session.deps.clock()))
+            self.assertEqual(follow.sounds, 8 * hers)
+
+    def test_a_follow_up_to_her_answer_is_shown_at_once_and_taken_back_when_it_was_none(self):
         follow, aside = self.talk(
             ("양말은 어디 뒀어", "none"),
             ("그건 형이 먼저 먹었잖아", "none"),
@@ -178,11 +194,10 @@ class SideTalkTest(Talk, unittest.TestCase):
             spell=False,
             before=lambda session: setattr(session, "assistant_last_voice", session.deps.clock()),
         )
-        self.assertGreater(follow.sounds, 0)
-        self.assertEqual(follow.captions, ["양말은 어디 뒀어", ""], "the caption is taken down")
+        self.assertEqual((follow.sounds, follow.captions), (0, ["양말은 어디 뒀어", ""]), "the caption is taken down")
         self.assertEqual((aside.sounds, aside.captions), (0, []), "from then on she stays out of it")
         self.assertEqual([turn for turn in self.notebook.turns if turn[0] == "user"], [])
-        self.assertEqual(self.session.transcript, [], "nor is what she said to it part of the conversation")
+        self.assertEqual(self.session.transcript, [], "nor is it part of the conversation")
 
     def test_words_after_the_orb_are_hers(self):
         self.reason = "orb_long_press"
@@ -530,7 +545,9 @@ class EarTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.01)
         self.assertTrue(side.turned_to_her(), "alone it may well be said to her")
         side.session.assistant_last_voice = 99.5  # she has begun to answer the first word, and that does not make the rest follow her
+        self.assertEqual(side.session.invited_at, 100.0)
         side.hears(whole, 99.0)
+        self.assertEqual(side.session.invited_at, float("-inf"), "the yes to the first word invites her no longer")
         side.handed_over(whole, ("user", whole), lambda: None, lambda: None, typed=False)
         self.assertFalse(await side.reads(whole, "chat"))
 

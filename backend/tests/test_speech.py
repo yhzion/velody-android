@@ -84,7 +84,7 @@ class SpeechTest(FaultCase):
 
     async def over(self):
         await self.until(lambda: self.session().speech is not None, 3)
-        await self.until(lambda: self.session().speech is None, 12)
+        await self.until(lambda: self.session().speech is None, 30)  # the whole script is said when nothing is written in time
 
     async def test_the_opening_script_goes_on_into_the_written_part(self):
         await self.asks()
@@ -92,8 +92,8 @@ class SpeechTest(FaultCase):
         said = self.words()
         self.assertTrue(said.startswith("여러분, 새해 복"))
         self.assertTrue(said.endswith("올해도 서로 이어 주세요."), said)
-        haru, _, rest = said.partition("아니 근데")
-        self.assertTrue(rest and haru.rstrip().endswith("요."), haru)
+        script, _, rest = said.partition("아니 근데")
+        self.assertTrue(rest and script.rstrip().endswith("요."), script)
         self.assertEqual(self.actions.stage.of("speech"), [("fold", "데이터메이커 직원들", "신년 모임")])
         self.assertEqual([text for _, text in self.actions.stage.of("thought")], ["사이를 잇는 사람들"])
         self.assertIsNone(self.session().speech, "the talk she spoke in is over")
@@ -136,7 +136,7 @@ class SpeechTest(FaultCase):
         self.assertIn("(none)", self.prompts[0])
         self.assertNotIn("시냅스", self.words(), "it stands nowhere")
         self.assertIn("한 방울이라", self.words())
-        self.assertTrue(self.words().endswith(LINES[-1]), self.words())
+        self.assertTrue(self.words().endswith(LINES[-1]["say"]), self.words())
 
     async def test_without_a_writer_she_ends_by_herself(self):
         self.lines = []
@@ -146,11 +146,11 @@ class SpeechTest(FaultCase):
 
     async def test_when_the_rest_is_too_late_she_ends_instead_of_falling_silent(self):
         self.write_s = 4.0
-        with mock.patch.object(speech, "STALLS_S", 1.0):
+        with mock.patch.object(speech, "opening_script", return_value=speech.opening_script(ASKED, [])[:3]):  # said long before the rest is there
             begun = time.monotonic()
             await self.asks()
             await self.over()
-        self.assertTrue(self.words().endswith(speech.END), self.words())
+        self.assertTrue(self.words().endswith(speech.WITHOUT[-1]), self.words())
         self.assertLess(time.monotonic() - begun, 8.0)
         self.assertNotIn("한 방울이라", self.words())
 
@@ -176,7 +176,6 @@ class SpeechTest(FaultCase):
         self.heard = [ASKED]
         self.actions.roles.write = lambda messages: [{"template": "speech", "speech": WHO}]
         self.actions.roles.piece_s = 0.05
-        session = self.session()
         await self.link.sound(np.concatenate([tone(1.0, 0.3), np.zeros(12 * FRAME_SAMPLES, np.float32)]))
         await self.until(lambda: self.words(), 4)
         self.assertTrue(self.words().startswith("여러분"), self.words())

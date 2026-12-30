@@ -52,7 +52,6 @@ log = logging.getLogger("velody.gateway")
 _learning: set[asyncio.Task] = set()  # a task nobody holds may vanish while it runs
 
 HOME = Path.home()
-STATE_DIR = HOME / ".local/share/velody"
 TOKEN_FILE = Path(os.environ.get("VELODY_GATEWAY_TOKEN_FILE") or HOME / ".config/velody/gateway.token")
 TAP_NO_SPEECH_SECONDS = 10.0
 LET_GO_S = 1.0  # an exchange he opened by holding the screen is over so soon when he lets go without a word
@@ -72,7 +71,6 @@ PATIENCE_S = 5.0  # ... and this long for a sound in which no words are recognis
 VOICE_RMS = 0.012
 DISTILL_EVERY = 6
 REPEAT_S = 120.0  # within this time Velody does not say the same sentence again
-STEER_S = 90.0  # how long a background fact ("the song is starting") is news for the conversation
 GOODBYES = ("네, 이따 또 봬요.", "네, 쉬고 있을게요.")
 GREETINGS = ("네, 말씀하세요.", "네, 듣고 있어요.")
 
@@ -133,7 +131,7 @@ BARE_STOPS = ("그만", "그만해", "그만해요", "그만하세요", "그만�
 STOPPED = ("네, 하지 않을게요.", "네, 그만둘게요.")  # what he had asked for and has taken back
 STOP_WHAT = "앞에 하신 말씀은 아직 하지 않았어요. 그만둘까요, 그대로 할까요?"
 SOUND_MIN_S = 1.0  # sound that played this long over his words makes them not surely his; a shorter ad does not
-ECHO_LEAD_S = 0.2  # his last voiced frame at least this long ago: he has stopped, and what follows is her echo
+REPORT_SHOWN_S = 7.0  # a report that is only shown has this long to be read before a waiting question mutes the conversation again
 GUESTS_IDLE_S = 20.0  # after she has spoken to people who are there, a tapped talk waits so long for one of them
 ECHO_TAIL_S = 1.0  # without a playback reference: words that end this close to Velody's own voice are it coming back
 
@@ -224,71 +222,6 @@ class VadSegmenter:
         return np.concatenate(core)
 
 
-class HearingGate:
-    """What the conversation is allowed to hear.
-
-    A voice model starts talking by itself when its input carries steady noise (measured: white noise
-    at -25 dBFS). The noise floor is the quiet fifth of the last two seconds of input: for
-    steady noise that is the noise itself, so the gate shuts and the microphone receives true silence;
-    while the boss speaks, the pauses between words keep the floor low and the speech passes.
-    Speech opens the gate with a short pre-roll so onsets are not clipped, and a hang time
-    keeps it open through the pauses inside a sentence. All durations are in seconds.
-    """
-
-    def __init__(self, ratio: float = 2.2, absolute: float = 0.012, floor: float = 0.004, window_s: float = 2.0, open_s: float = 0.12, hang_s: float = 0.8, preroll_s: float = 0.4):
-        self.ratio = ratio
-        self.absolute = absolute
-        self.floor = floor
-        self.window = max(3, round(window_s / FRAME_SECONDS))
-        self.open_frames = max(1, round(open_s / FRAME_SECONDS))
-        self.hang_frames = max(1, round(hang_s / FRAME_SECONDS))
-        self.preroll = max(1, round(preroll_s / FRAME_SECONDS))
-        self._levels: deque[float] = deque(maxlen=self.window)
-        self._recent: list[np.ndarray] = []
-        self._voiced_run = 0
-        self._quiet_run = 0
-        self.is_open = False
-
-    def noise_floor(self) -> float:
-        # History shorter than the window counts as quiet: speech that starts the moment a
-        # session opens must not become its own noise floor.
-        ordered = sorted(self._levels) + [self.floor] * (self.window - len(self._levels))
-        return max(ordered[int(0.2 * (len(ordered) - 1))], self.floor)
-
-    def threshold(self) -> float:
-        return max(self.noise_floor() * self.ratio, self.absolute)
-
-    def set_floor(self, floor: float) -> None:
-        """Start from the floor the phone measured while it was listening for the wake call."""
-        if isinstance(floor, (int, float)) and math.isfinite(floor):
-            self.floor = max(float(floor), 0.004)
-            self._levels.clear()
-
-    def feed(self, frame: np.ndarray) -> list[np.ndarray]:
-        level = rms(frame)
-        self._levels.append(level)
-        voiced = level > self.threshold()
-        silent = np.zeros_like(frame)
-        if not self.is_open:
-            self._recent = [*self._recent, frame][-self.preroll :]
-            self._voiced_run = self._voiced_run + 1 if voiced else 0
-            if self._voiced_run >= self.open_frames:
-                self.is_open = True
-                self._quiet_run = 0
-                out = list(self._recent)
-                self._recent = []
-                return out
-            return [silent]
-        self._quiet_run = 0 if voiced else self._quiet_run + 1
-        if self._quiet_run >= self.hang_frames:
-            self.is_open = False
-            self._voiced_run = 0
-            self._quiet_run = 0
-            self._recent = []
-            return [silent]
-        return [frame]
-
-
 @dataclass
 class TurnClock:
     """Decides when an exchange that is not a continuous conversation is over."""
@@ -362,10 +295,8 @@ class PhoneSession:
         self.segments: asyncio.Queue[Segment] = asyncio.Queue(maxsize=16)
         self.uplink = FrameAssembler()
         self.vad = self._new_vad()
-        self.ear = HearingGate()
         self.turn = TurnClock(started=deps.clock())
         self.last_uplink = 0.0
-        self.assistant_text = ""
         self.assistant_last_voice = 0.0
         self.transcript: list[tuple[str, str]] = []
         self.assistant_recent = ""
@@ -406,8 +337,8 @@ class PhoneSession:
         self.words_at = -math.inf  # when words were last recognised, whomever they were for
         self.called_at = -math.inf
         self._sound_ends: dict[str, asyncio.Task] = {}
-        self.steering: list[tuple[float, str]] = []
         self.question: Question | None = None
+        self._remute_task: asyncio.Task | None = None  # the one watcher that mutes again after a report that was only shown
         self._sound_frames = 0  # frames of his segment heard while music or a video played
         self._voiced_frames = 0  # his voiced frames since the utterance began
         self._voice_marks: deque[float] = deque(maxlen=1024)  # two minutes of frames: when Velody's voice was last heard, frame by frame, for as long as an utterance can be
@@ -416,7 +347,6 @@ class PhoneSession:
         self.aecho = False  # the phone cancels Velody's own voice with its playback reference
         self.in_car = False  # ... and she comes out of a car's loudspeakers, of which its microphone hears something all the same
         self.side = SideTalk(self)
-        self.said_aside = False  # what she is saying answers side talk
         self._whole_since: tuple[Sentence, float] | None = None  # the sentence in a tap that is a request by now, and since when
         self.speech: speech.Speech | None = None  # she speaks to people who are there (``speech.Speech``): what is heard meanwhile is the room
         self._aecho_declared = False  # ... said so for a conversation in hello; a report of its real state replaces it
@@ -466,7 +396,6 @@ class PhoneSession:
         if self.speech is not None:
             self.speech.stop("support")
         self.fall_silent()
-        self.flush_assistant_turn()
         self._sentence, self.vad = None, self._new_vad()
         await self.end_question(None)
         self.mode, self.turn = "continuous", TurnClock(started=self.deps.clock())
@@ -479,7 +408,7 @@ class PhoneSession:
         if self.mode != "idle" and not self._open_before:
             await self.set_mode("idle", "support")
         elif self.mode != "idle":
-            await self.set_state("listening")
+            await self.listen()
 
     def lyrics_now(self) -> str:
         """The words of the song that plays on the phone, "" when none plays or nobody knows them."""
@@ -525,8 +454,8 @@ class PhoneSession:
             self.turn = TurnClock(started=self.deps.clock(), held=held)
             if self.busy_actions:
                 await self.hold()  # an answer is on its way; listening resumes after it
-            elif reason == "wake" and not self.wake_request and self.deps.synthesize is not None:
-                self._spawn(self.speak(phrases.another(GREETINGS, self.said)))
+            else:
+                await self.listen(report=report, greeting=(reason == "wake"))
         if mode == "tap" and previous != "tap" and not (muted and previous == "continuous"):
             self.turn = TurnClock(started=self.deps.clock(), held=held)
         await self.send_json(msg("mode", mode=mode, reason=reason))
@@ -550,44 +479,29 @@ class PhoneSession:
         self.stop_clip()
         self.invited_at = -math.inf
 
-    # ---------------------------------------------------------------- context
-
-    def transcript_text(self, max_chars: int = 1200) -> str:
-        if self.deps.memory is not None:
-            with spared("her memory of the talk"):
-                return self.deps.memory.recent_transcript(max_chars)
-        lines = [f"{'보스' if role == 'user' else '벨로디'}: {text}" for role, text in self.transcript[-12:]]
-        return "\n".join(lines)[-max_chars:]
-
-    def boss_context(self) -> str:
-        if self.deps.memory is None:
-            return ""
-        with spared("her memory of him"):
-            return self.deps.memory.card_context(900, topics=False)
-        return ""
-
-    def steer(self, text: str) -> None:
-        """Remember a background fact for a while, so the next answer carries it as context."""
-        text = (text or "").strip()
-        if not text:
-            return
-        self.steering.append((time.time(), text))
-        self.steering = self.steering[-6:]
-
-    def unsteer(self, needle: str) -> None:
-        """Retract the notes about something that did not happen (a song that could not be fetched)."""
-        if needle:
-            self.steering = [(at, text) for at, text in self.steering if needle not in text]
-
-    def steered(self) -> str:
-        """What was learned lately: a song said to be starting is no news once it has played."""
-        now = time.time()
-        return "\n".join(text for at, text in self.steering if now - at < STEER_S)
-
     @property
     def quiet(self) -> bool:
         """Whether the live conversation is muted: nothing she says reaches the phone."""
         return self.held or self.clip_playing
+
+    async def listen(self, report: str | None = None, greeting: bool = False, farewell: bool = False) -> None:
+        """She listens again, muted or not by what is still asked for. A ``report`` is shown, a ``greeting`` is spoken and a ``farewell`` ends the exchange."""
+        if self.silent or self.has_guests() and not (report or greeting or farewell):
+            self.held = True  # what one of them says is answered by the mind, which knows what stays between her and the boss
+            await self.set_state("listening")
+            return
+        if self.closed:
+            return
+        self.held = self.music_playing or (self.holding or self.question_waits()) and not (report or farewell)
+        if report:
+            await self.send_json(msg("assistant_text", delta=report + " "))
+            self.transcript.append(("assistant", report))
+        if farewell or self.close_after_speech:
+            self.close_after_speech = False  # the goodbye could not be spoken: end the conversation now
+            self._spawn(self.set_mode("idle", "stop_phrase"))
+        elif greeting and not self.wake_request and self.deps.synthesize is not None:
+            self._spawn(self.speak(phrases.another(GREETINGS, self.said)))
+        await self.set_state("listening")
 
     async def hold(self) -> None:
         """Stop answering while an action checks facts, so she cannot guess them.
@@ -596,7 +510,6 @@ class PhoneSession:
         listening resumes when the work is done."""
         self.held = True
         self.holding = True
-        self.flush_assistant_turn()
         await self.rest()
 
     async def rest(self) -> None:
@@ -613,22 +526,10 @@ class PhoneSession:
             return  # an action is still running: it releases the hold when it is done
         self.holding = False
         if self.held and self.mode != "idle" and not self.busy_actions and not self._speak_lock.locked():
-            self.held = self.music_playing or self.question_waits()
             if self.question_waits():
                 await self.rest()  # the phone must not stay on "thinking" while the question waits for his answer
-            else:
-                await self.set_state("listening")
-
-    def flush_assistant_turn(self) -> None:
-        text = "" if self.said_aside else self.assistant_text.strip()
-        self.assistant_text = ""
-        if not text:
-            return
-        self.transcript.append(("assistant", text))
-        self.assistant_recent = (self.assistant_recent + " " + text)[-400:]
-        if self.deps.memory is not None:
-            with spared("keeping what she said"):
-                self.deps.memory.record("assistant", text, self.id)
+                return
+            await self.listen()
 
     def addressed(self) -> bool:
         """Whether the boss is talking to Velody: pushed to talk, or called it by name lately."""
@@ -651,11 +552,10 @@ class PhoneSession:
         return guests is not None and guests.here()
 
     async def address(self, talk: speech.Speech) -> None:
-        """``talk`` has her voice until it is over. The talk with the boss is closed meanwhile: the boss talk is closed meanwhile."""
+        """``talk`` has her voice until it is over. The talk with the boss is held meanwhile."""
         if self.silent:
             return await self.support.tell("대화 지원 중에는 소리 내어 말하지 않아요. 끄고 다시 부탁해 주세요.")
         async with self._speak_lock:
-            self.flush_assistant_turn()
             self.speech, self._cut = talk, False
             self.held = self.clip_playing = True
             await self.set_state("speaking")
@@ -674,11 +574,9 @@ class PhoneSession:
         now = self.deps.clock()
         self._plays_until = max(now, self._plays_until) + FRAME_SECONDS
         if rms(audio) > VOICE_RMS:
-            if not self.aecho and self.vad.active and self._voiced_at and now - self._voiced_at > 0.6 and not self.velody_spoke_around(self._voiced_at):
-                # Without a playback reference, her voice is heard while a segment of his is open:
-                # close his segment at his own last voiced frame, so her echo cannot become "the last thing he said".
-                self.close_speech()
             self.turn.assistant_voice(now)
+            self.assistant_last_voice = now
+            self._voice_marks.append(now)
         if (ahead := self._plays_until - 2 * FRAME_SECONDS - now) > 0:
             await asyncio.sleep(ahead)
         return not self._stopped()
@@ -923,17 +821,37 @@ class PhoneSession:
         if self.deps.synthesize is None:
             await self.let_boss_finish()
             self.words_begin(text).give()
-            await self.send_json(msg("assistant_text", delta=text + " "))
-            self.transcript.append(("assistant", text))
-            return not self.closed
+            return await self.show_report(text)
         async with self._speak_lock:
             told = await self._speak_locked(text, then_idle)
         if reopen and self.mode != "idle" and not self.busy_actions:
             if self.question_waits():
                 await self.rest()
             else:
-                await self.release()
+                await self.listen()
         return told
+
+    async def show_report(self, text: str) -> bool:
+        """Speech synthesis is missing or failed: the words are shown instead. False when the phone has gone."""
+        await self.listen(report=text)
+        if self._remute_task is not None:
+            self._remute_task.cancel()  # an older one would mute this report in its place
+        self._remute_task = self._spawn(self.mute_under_question())
+        return not self.closed
+
+    async def mute_under_question(self, limit: float = 30.0) -> None:
+        """A report that is only shown lifts the mute whatever is asked for. Once he has had time for it, a question that still waits mutes the conversation again."""
+        start = self.deps.clock()
+        while self.deps.clock() - start < limit:
+            if self.assistant_last_voice > start:
+                if self.deps.clock() - self.assistant_last_voice > ASSISTANT_TURN_GAP:
+                    break
+            elif self.deps.clock() - start > REPORT_SHOWN_S:
+                break
+            await asyncio.sleep(0.1)
+        if self.question is not None and self.mode != "idle" and not self.clip_playing and not self.music_playing:
+            self.held = True
+            await self.rest()
 
     async def _speak_locked(self, text: str, then_idle: bool) -> bool:
         pieces = phrases.breaths(text)
@@ -945,17 +863,9 @@ class PhoneSession:
                 self.close_after_speech = True
             await self.let_boss_finish()
             self.words_begin(text).give()
-            await self.send_json(msg("assistant_text", delta=text + " "))
-            self.transcript.append(("assistant", text))
-            if then_idle:
-                await self.set_mode("idle", "stop_phrase")
-            else:
-                await self.rest()
-            return not self.closed
+            return await self.show_report(text)
         await self.let_boss_finish()
-        await self.let_boss_finish()  # last: from here to the first sound nothing is waited for
         said = self.words_begin(text)
-        self.flush_assistant_turn()  # what she said before the clip that answers the boss is recorded first
         line = ("assistant", said)
         self.transcript.append(line)  # at once: what he says into it must find it there
         self.held = True
@@ -1215,8 +1125,6 @@ class PhoneSession:
                 self.close_speech()
                 if self.silent:
                     self.support.flush()
-            if self.assistant_text and now - self.assistant_last_voice > ASSISTANT_TURN_GAP and not self.side.open_words():
-                self.flush_assistant_turn()
             if (self.mode == "tap" or self.turn.held is False) and not self.clip_playing and self.exchange_over(now):
                 await self.set_mode("idle", "turn_end")
             if self.close_after_speech and self.mode != "idle" and self.turn.assistant_spoke and now - self.assistant_last_voice > 1.5:
@@ -1229,7 +1137,7 @@ class PhoneSession:
         turn.busy = self.busy_actions > 0 or self.question is not None  # a waiting question keeps the turn
         if turn.held is False:
             # What he has said is still being recognised, or put together; or she has something to say that does not sound yet.
-            turn.busy = turn.busy or self.boss_goes_on() or self._sentence is not None or self._speak_lock.locked()
+            turn.busy = turn.busy or self.boss_goes_on() or self._sentence is not None or self._speak_lock.locked() or self._remute_task is not None and not self._remute_task.done()
             turn.last_words = self.side.last_words()
             return turn.finished(now, TAP_IDLE_SECONDS)  # and no guest is heard either
         idle = GUESTS_IDLE_S if self.has_guests() else TAP_IDLE_SECONDS
@@ -1384,8 +1292,6 @@ class PhoneSession:
         """Hand the words of ``sentence`` over, in the place of the request that was made of its beginning."""
         text, earlier, stopped, reply = sentence.text, sentence.handed, sentence.stopped, sentence.reply
         sentence.fresh, sentence.stopped, sentence.reply = False, False, ""
-        if self.assistant_text and self.assistant_last_voice < sentence.heard_at:
-            self.flush_assistant_turn()  # what she said before he spoke comes before his words
         if earlier is None or stopped:
             seq = earlier.seq if earlier is not None and not earlier.said else None
             only_stops = phrases.normalize(text) in phrases.CANCELS and self.question is None
@@ -1491,7 +1397,7 @@ class PhoneSession:
             return True
         finally:
             self._transcribing = False
-        n, saying = phrases.normalize(text), f"{self.assistant_text} {self.said}"
+        n, saying = phrases.normalize(text), self.said
         hers = n in phrases.normalize(saying) if len(n) > 3 else n in map(phrases.normalize, saying.split())  # "네" is in many a word
         if n and not hers and (n in phrases.ALONE or n in BARE_STOPS or phrases.called(text) or phrases.requests(text) or phrases.withdraws(text) or self.deps.match_stop(text)):
             return True
@@ -1559,7 +1465,7 @@ class PhoneSession:
             and began - question.posted_at >= APPROVES_AFTER_S
             and consent.approves_aloud(text)
             and not self.has_guests()
-            and not (consent.quotes_approval(f"{question.text} {self.assistant_text} {self.said}") and self.velody_spoke_around(began))
+            and not (consent.quotes_approval(f"{question.text} {self.said}") and self.velody_spoke_around(began))
         )
 
     async def on_user_text(self, text: str, touched: bool = False, began: float | None = None, over_sound: bool = False, typed: bool = False) -> None:
@@ -1611,7 +1517,7 @@ class PhoneSession:
                 await self.speak(phrases.another(GOODBYES, self.said), then_idle=True)
             else:
                 self.close_after_speech = True
-                await self.set_mode("idle", "stop_phrase")
+                await self.listen(farewell=True)
             return
         if self.question is not None and not touched:
             bare_call = self.deps.strip_wake(text) == "" or (phrases.called(text) and not phrases.without_call(text).strip())
@@ -1697,7 +1603,6 @@ class PhoneSession:
         elif kind == "set_mode":
             mode = str(data.get("mode") or "idle")
             if mode in ("idle", "tap", "continuous"):
-                self.ear.set_floor(data.get("mic_noise"))
                 if "aecho" in data and self._aecho_declared:  # only until the phone has reported what it really has
                     self.aecho = bool(data["aecho"])
                 if self.deps.on_control is not None:

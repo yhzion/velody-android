@@ -900,7 +900,7 @@ class Actions:
             self.spawn(self.speaks(turn.talk))
         elif turn.template != "chat" or phrases.needs_checking(turn.heard):
             await session.hold()
-        if turn.template == "chat" and not session.held:
+        if turn.template == "chat" and not session.held and not turn.unheard:
             await session.hold()  # he has tapped or said something: he is not left without a reply
         return False, ""
 
@@ -928,6 +928,7 @@ class Actions:
         if turn.reply_to or not phrases.requests(turn.words):
             return False
         return session.addressed() or not session.music_playing and not consent.names_something(turn.words)
+
     def wanted(self, session, turn: Turn) -> bool:
         """False when what was found for ``turn`` is stale: he has asked for other music meanwhile."""
         return not turn.request or turn.request == session.context.get("music_request")
@@ -3407,9 +3408,6 @@ class Actions:
             first = await self.ready(tracks[0])
         except Exception as exc:
             log.warning("music prepare failed for %s: %s", tracks[0].get("id"), exc)
-            forget = getattr(session, "unsteer", None)
-            if forget is not None:
-                forget(str(tracks[0].get("title") or ""))  # the card must not keep promising a song that will not play
             if isinstance(exc, SignInRequired):
                 raise  # he is told why, in so many words
             return False
@@ -3441,8 +3439,6 @@ class Actions:
             self._songs_due.pop(phone.device, None)
             self._perform(phone.device, first, anew=True)
             self.remember_played(first)
-            if hasattr(phone, "steer"):
-                phone.steer(f"노래가 재생되기 시작했다: {first.get('title', '')} - {first.get('artist', '')}")
             self.spawn(self.prefetch(phone, tracks[1:], playlist, token))
             return True
 

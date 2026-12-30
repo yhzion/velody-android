@@ -33,7 +33,7 @@ from roles import RoleError
 from test_actions import HOME, LOOK_UP, ActionsCase, FakeAgent, FakeDevLoop, FakeRoles, FakeStage, FakeTabs, fact
 from test_company_calendar import Diary
 from side_by_side import SideBySide
-from test_gateway_faults import FaultSetting, tone
+from test_gateway_faults import FaultSetting
 from waits import settled
 
 FRAME_S = FRAME_SAMPLES / SAMPLE_RATE
@@ -367,11 +367,11 @@ class HandoverTest(HandoverCase):
         phone, session = await self.conversation()
         session.wake = True
         holds = []
-        hold = session.hold
+        hold_session = session.hold
 
         async def hold():
             holds.append(1)
-            await hold()
+            await hold_session()
 
         session.hold = hold
         telling = asyncio.create_task(self.actions.tell(session, "부탁하신 정리가 끝났어요."))
@@ -388,23 +388,26 @@ class HandoverTest(HandoverCase):
         self.assertTrue(holds, "the first half did mute the conversation")
         self.assertEqual((session.mode, session.holding, session.busy_actions), ("idle", False, 0))
         await self.says(phone, "벨로디", quiet=2.5)
+        await self.until(lambda: not session.quiet)  # the wake greeting clip reopens listening when it ends
         self.assertEqual((session.mode, session.quiet), ("continuous", False), "the next conversation is not muted")
 
     async def test_the_conversation_stays_muted_from_one_half_to_the_whole(self):
         self.plan_orders()
         phone, session = await self.conversation("tap")
-        releases = []
-        original_release = session.release
+        unmuted = []
+        listen = session.listen
 
-        async def release(*args, **kwargs):
-            releases.append(len(self.orders))
-            await original_release(*args, **kwargs)
+        async def listens(**how):
+            await listen(**how)
+            if not session.held:
+                unmuted.append(len(self.orders))
 
-        session.release = release
+        session.listen = listens
         await self.says(phone, self.ORDER, 1.0, self.REST)
         self.assertEqual(self.told(), [f"{self.ORDER} {self.REST}"])
-        self.assertTrue(releases, "the conversation is given back")
-        self.assertNotIn(0, releases, "it is given back only after the whole sentence has been acted on")
+        await self.until(lambda: unmuted)  # she may still be speaking
+        self.assertTrue(unmuted, "the conversation is given back")
+        self.assertNotIn(0, unmuted, "it is given back once, after the whole sentence has been acted on")
 
     async def test_requests_are_taken_up_in_the_order_he_said_them(self):
         """What he says next must not overtake what he said with the wake call."""
@@ -962,21 +965,19 @@ class SpeakingTest(HandoverCase):
 
     async def test_he_begins_while_she_waits_for_a_clip(self):
         phone, session = await self.conversation()
+        spoken = self.deps.synthesize
+
+        async def synthesize(text):
+            await asyncio.sleep(1.0)
+            return await spoken(text)
+
+        self.deps.synthesize = synthesize
         speaking = asyncio.create_task(self.says(phone, 0.5, "잠깐만"))
-
-        async def her_voice():
-            while time.monotonic() < start + 1.0:
-                session.assistant_last_voice = session.deps.clock()
-                await asyncio.sleep(0.05)
-
-        start = time.monotonic()
-        talking = asyncio.create_task(her_voice())
-        await settled(0.05)
         telling = asyncio.create_task(session.report("다 됐어요."))
         await self.until(lambda: session.clip_playing, 8)
         began = time.monotonic()
         (ended,) = await speaking
-        await asyncio.gather(talking, telling)
+        await telling
         self.assertGreater(began, ended)
 
     async def test_a_failed_synthesizer_does_not_answer_half_a_sentence(self):
@@ -992,12 +993,20 @@ class SpeakingTest(HandoverCase):
                 self.actions.phones.clear(), self.mind_.minds.clear()
                 self.deps.synthesize = synthesize
                 phone, session = await self.conversation("tap")
+                reports, listen = [], session.listen
+
+                async def listens(report=None, listen=listen, reports=reports, session=session, **how):
+                    if report:
+                        reports.append((report, session.boss_goes_on()))
+                    await listen(report=report, **how)
+
+                session.listen = listens
                 await self.says(phone, half, 1.0 if synthesize else 1.2, rest)
-                self.assertIn("영화 보셨어요.", phone.said())
+                self.assertEqual(phone.said(), [report for report, _ in reports], "it is shown")
                 if synthesize:
-                    self.assertNotIn("산책하셨어요.", phone.said())
+                    self.assertEqual(reports, [("영화 보셨어요.", False)])
                 else:
-                    self.assertIn("산책하셨어요.", phone.said())
+                    self.assertEqual(reports, [("산책하셨어요.", False), ("영화 보셨어요.", False)])
                     self.assertIn("you already answered", self.mind_.minds[-1], "she has answered the first half, and the mind knows it")
                 await phone.drop()
 
@@ -1129,7 +1138,6 @@ class EffectsTest(ActionsCase):
                     lane.devloop.decisions,
                     lane.devloop.task.request,
                     session.mode,
-                    getattr(session, "steered", []),
                     job.state,
                     template == "allow" and means.PATH.exists(),
                     {key: value for key, value in lane.state.items() if key not in self.HARMLESS},
@@ -1261,10 +1269,15 @@ class SideTalkTest(HandoverCase):
                 session.side.for_her_at = session.side.pressed_at = session.deps.clock() - (0 if hers else 99)
                 session.side.aside_at = None if hers else session.deps.clock()
                 await self.says(phone, half, 1.0, rest)
-                self.assertEqual([text for _, text in self.handed], [half, whole])
-                self.assertEqual((kept, [line for _, line in session.transcript]), ([whole], [whole]) if hers else ([], []))
+                self.assertEqual([text for _, text in self.handed], [half, rest] if hers else [half, whole])
                 shown = {e["seq"]: e["text"] for e in phone.events if e["type"] == "user_text"}
-                self.assertEqual([text for text in shown.values() if text], [whole] if hers else [])
+                if hers:
+                    # The first half is answered at once; the second arrives as its own request with the first as context.
+                    self.assertEqual((kept, [line for _, line in session.transcript]), ([half, rest], [half, "요약된 답이에요.", rest, "요약된 답이에요."]))
+                    self.assertEqual([text for text in shown.values() if text], [half, rest])
+                else:
+                    self.assertEqual((kept, [line for _, line in session.transcript]), ([], []))
+                    self.assertEqual([text for text in shown.values() if text], [])
                 self.assertEqual((session.side.waiting, session.side.unsettled, session.side.undecided), ([], [], False))
                 await phone.drop()
 

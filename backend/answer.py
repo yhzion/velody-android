@@ -1091,7 +1091,7 @@ class Answer:
         elif ready.after_words:
             for sentence in phrases.sentences(step.say)[:2 if ready.aloud else 1]:
                 if misstates(step, sentence) or deed(sentence):
-                    pass  # it has not begun yet, and may fail; the song itself is the answer
+                    continue  # it has not begun yet, and may fail; the song itself is the answer
                 step.voice.add(sentence)
             await step.voice.done()
             if not await self._run(step, ready):

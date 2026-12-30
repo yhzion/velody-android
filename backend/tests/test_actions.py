@@ -90,9 +90,6 @@ class FakeSession:
     async def let_boss_finish(self):
         pass
 
-    def steer(self, text):
-        self.steered = getattr(self, "steered", []) + [text]
-
     async def ask(self, text, buttons, ttl_s=180.0, by_word=False):
         """``PhoneSession.ask`` as the actions see it; the real one is used in test_gateway_faults.py."""
         self.finish(None)
@@ -805,11 +802,11 @@ class AnswerTest(ActionsCase):
         self.assertEqual(len(a.deps.memory.recorded), 1)
 
     def test_small_talk_is_answered_by_the_mind_when_no_voice_conversation_runs(self):
-        for held, told in ((True, ["쉬세요."]), (False, [])):  # held: small talk is answered by the mind
+        for held in (True, False):  # with no voice conversation, the mind answers either way
             a = self.make({"template": "chat", "say": "쉬세요."})
             session = self.phone(a, held=held)
             run(self.say(a, session, "오늘 좀 피곤하네"))
-            self.assertEqual(session.reports, told)
+            self.assertEqual(session.reports, ["쉬세요."])
 
     def test_only_the_reply_to_a_question_is_thought_about_at_once(self):
         a = self.make({"template": "chat", "say": "네."})
@@ -1046,17 +1043,17 @@ class AnswerTest(ActionsCase):
         run(self.say(a, session, "에펠탑 높이가 얼마야?"))
         self.assertEqual((len(a.roles.minds), session.reports), (1, ["요약된 답이에요."]))
 
-    def test_while_no_model_answers_he_is_told_so_unless_the_conversation_can_answer(self):
+    def test_while_no_model_answers_he_is_told_so(self):
         class Refusing(FakeRoles):
             def stream_role(self, *a, **k):
                 raise role_pool.RoleError("all attempts failed: HTTP 429; timeout")
                 yield
 
-        for held, told in ((True, [actions.NO_MODEL]), (False, [])):
+        for held in (True, False):  # with no voice conversation, the mind reports the outage either way
             a = self.make(roles=Refusing())
             session = self.phone(a, held=held)
             run(self.say(a, session, "벨로디 너는 어떻게 생각해?"))
-            self.assertEqual(session.reports, told)
+            self.assertEqual(session.reports, [actions.NO_MODEL])
 
     def broken(self, text):
         """A mind whose stream breaks off after ``text``."""
@@ -1118,15 +1115,15 @@ class AnswerTest(ActionsCase):
 
 
 class ConversationTest(ActionsCase):
-    def test_small_talk_stays_with_the_conversation_that_heard_it(self):
+    def test_small_talk_is_answered_by_the_mind_which_holds_the_conversation_for_it(self):
         a = self.make({"template": "chat"})
         session = self.phone(a, held=False)
         run(self.say(a, session, "좋은 아침이야"))
-        self.assertEqual((session.held, session.reports), (False, []))
+        self.assertEqual((session.held, session.reports), (True, ["요약된 답이에요."]))
         self.assertTrue(a.stage.of("show")[0][2]["optional"])
-        session.context["unheard"] = "좋은 아침이야"
+        session.held, session.context["unheard"] = False, "좋은 아침이야"
         run(self.say(a, session, "좋은 아침이야"))
-        self.assertEqual(session.reports, ["요약된 답이에요."], "unheard words are answered here")
+        self.assertEqual((session.held, session.reports), (False, ["요약된 답이에요."] * 2), "what was not spoken needs no hold")
 
     def test_what_was_not_said_to_velody_is_neither_shown_nor_answered(self):
         a = self.make({"template": "none"})
@@ -1221,12 +1218,12 @@ class ConversationTest(ActionsCase):
         run(flow())
         self.assertIn("새것", session.context["research"])
 
-    def test_nothing_holds_a_live_conversation_and_tap_mode_still_holds(self):
-        for mode, held in (("continuous", False), ("tap", True)):
+    def test_an_answer_holds_the_conversation_in_either_mode(self):
+        for mode in ("continuous", "tap"):
             a = self.make({"template": "recall"})
             session = self.phone(a, held=False, mode=mode)
             run(self.say(a, session, "아까 뭐라고 했지?"))
-            self.assertEqual((session.held, session.reports), (held, ["요약된 답이에요."]))
+            self.assertEqual((session.held, session.reports), (True, ["요약된 답이에요."]))
 
     def test_two_answers_are_not_spoken_into_each_other(self):
         a = self.make({"template": "recall", "say": "하나예요. 둘이에요. 셋이에요."})
@@ -2856,12 +2853,11 @@ class MusicTest(ActionsCase):
         (play,) = [m for m in session.of("music") if m["action"] == "play"]
         self.assertEqual((play["track"]["title"], play["track"]["artist"]), ("Snowman", "Sia"))
 
-    def test_a_song_does_not_cut_the_live_conversation_to_announce_itself(self):
+    def test_a_song_is_announced_by_a_clip_under_a_hold(self):
         a = self.make(roles=FakeRoles(songs=SNOW, named=True, **self.PLAY))
         session = self.phone(a, held=False)
         run(self.say(a, session, "스노우맨 틀어줘"))
-        self.assertEqual((session.reports, session.held), ([], False))
-        self.assertEqual(session.steered[0], "겨울 노래 들려 드릴게요.")
+        self.assertEqual((session.reports, session.held), (["겨울 노래 들려 드릴게요."], True))
         self.assertIn("play", [m.get("action") for m in session.sent])
 
     def test_the_songs_the_mind_picks_are_played_in_its_order(self):

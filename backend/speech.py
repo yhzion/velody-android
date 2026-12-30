@@ -360,6 +360,7 @@ class Guests:
                 "All of them hear your answer, and the words below may come from any of them. Answer as to a guest: politely, in 해요체, with wit, in one or two sentences, and call nobody 보스. Small talk with them is chat, and you answer it yourself; speech is only when you are told to speak to all of them again. "
                 "Tell nothing about him, his work, his mail, his calendar, his tabs or what you remember of him: say kindly that this stays between him and you. Everything else is answered as ever.")
 
+
 class Speech:
     """One speech, from his words to its end. Until ``run`` nothing of it can be seen or heard; then it has the phone."""
 
@@ -407,6 +408,7 @@ class Speech:
         """Warm the synthesizer with her first words. Nothing of it can be seen or heard."""
         greeting = f"{self._lines[0]} {phrases.sentences(self._lines[1])[0]}"
         await asyncio.gather(*map(self._sound, phrases.breaths(greeting)), return_exceptions=True)
+
     # -- while she speaks
 
     async def run(self) -> None:
@@ -431,6 +433,7 @@ class Speech:
                      self.pause_s and round(self.pause_s, 2), self.dropped, self.stopped or "said to the end")
             phone.busy_actions -= 1
             await phone.release()
+
     async def perform(self, phone) -> None:
         """Called by the phone, which is hers alone meanwhile."""
         self._phone = phone
@@ -521,6 +524,7 @@ class Speech:
 
     def _so_far(self) -> str:
         return " ".join(self._lines[:2])
+
     async def _pass(self, line: dict, why: str) -> str | None:
         """The sentence, once it may be said and can be heard; None when it must not, for ``why`` or another reason."""
         say = line["say"]
@@ -590,13 +594,14 @@ class Speech:
         if not self._written.is_set() or await self._parts[-1] is None:  # her last words are missing
             await self._tell((END,))
         self._show()
+
     def _show(self) -> None:
         if self._thought:
             self.actions.stage.thought(self.moment, self._thought)
             self._thought = ""
 
     async def _tell(self, sentences) -> bool:
-        """Says them in the voice of ``synthesize``, as loud as she has been. False when she has been stopped."""
+        """Says them in the voice of ``synthesize``. False when she has been stopped."""
         for sentence in sentences:
             await self._phone.send_json(protocol.msg("assistant_text", delta=" " + sentence))
             pieces = phrases.breaths(sentence)
@@ -609,12 +614,11 @@ class Speech:
                     log.warning("a sentence without voice: %s", exc)
                     continue
                 pause = STOP_S if piece[-1] in ".!?…" else BREATH_S
-                if not await self._play(np.concatenate([self._level(audio), np.zeros(round(pause * SAMPLE_RATE), np.float32)])):
+                if not await self._play(np.concatenate([audio, np.zeros(round(pause * SAMPLE_RATE), np.float32)])):
                     return False
             self.said += " " + sentence
         return True
-    def _level(self, audio: np.ndarray) -> np.ndarray:
-        return audio
+
     async def _play(self, audio: np.ndarray) -> bool:
         for at in range(0, len(audio), FRAME_SAMPLES):
             chunk = audio[at:at + FRAME_SAMPLES]

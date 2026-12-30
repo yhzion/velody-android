@@ -383,7 +383,7 @@ class OrderQuestionTest(FaultCase):
 
     async def test_the_conversation_stays_muted_while_an_order_waits_for_an_answer(self):
         phone, session = await self.ordered()
-        for resume in (session.release, lambda: session.report("빌드가 끝났어요."), lambda: session.ack("잠시만요.")):
+        for resume in (session.release, session.listen, lambda: session.report("빌드가 끝났어요."), lambda: session.ack("잠시만요.")):
             await resume()
             await settled(0.05)
             self.assertTrue(session.held, "the question keeps the conversation held")
@@ -474,6 +474,7 @@ class OrderQuestionTest(FaultCase):
         self.assertIsNone(session.question)
         await session.set_mode("continuous", "wake")
         await settled(0.05)
+        await self.until(lambda: not session.quiet)  # the wake greeting clip reopens listening when it ends
         self.assertFalse(session.held)
         self.assertFalse(session.quiet)
         self.assertEqual(self.orders, [])
@@ -710,6 +711,7 @@ class OrderQuestionTest(FaultCase):
                 self.assertEqual(self.orders, [])
                 self.assertEqual(phone.said()[-1], self.actions.roles.refusal, "he is told")
                 self.assertIsNotNone(session.question)
+                await self.until(lambda: not session.clip_playing)  # else what he has not heard is told to the next phone
                 await phone.drop()
 
     async def test_a_tap_turn_stays_open_from_the_question_to_its_answer(self):
@@ -805,24 +807,134 @@ class HoldAndClipTest(FaultCase):
             self.assertFalse(session.quiet)
         await phone.drop()
 
-    async def test_a_hold_is_not_released_by_a_song_while_an_action_runs(self):
-        with mock.patch.object(voice_gateway, "MUSIC_GAP_S", 0.2):
-            phone = await self.phone()
-            session = self.session()
-            await session.hold()
-            session.busy_actions += 1
-            try:
-                await session.music_requested()
-                await session.music_reported(False)
-                await self.until(lambda: not session.music_playing)
-                self.assertTrue(session.held)
-                self.assertTrue(session.holding)
-            finally:
-                session.busy_actions -= 1
-            await session.release()
-            self.assertFalse(session.held)
-            self.assertFalse(session.quiet)
+    async def test_a_song_named_while_another_plays_is_announced_by_a_clip(self):
+        phone = await self.phone()
+        session = self.session()
+        self.actions.roles = FakeRoles(songs=SNOW[:1], named=True, template="music", facts=[fact("songs", query="스노우맨")], action={"do": "play"}, say="Sia의 Snowman 들려 드릴게요.")
+        with mock.patch.object(voice_gateway, "MUSIC_START_S", 30):
+            await session.music_requested()
+            await session.unheard("스노우맨 틀어줘")
+            await self.until(lambda: phone.music("play"))
+            self.assertIn("Sia의 Snowman 들려 드릴게요.", phone.said(), "the conversation is muted by the song, so the words must be spoken")
+            self.assertEqual(phone.music("play"), ["snow1aaa"])
         await phone.drop()
+
+    async def test_in_tap_mode_a_report_whose_second_piece_is_slow_to_synthesise_is_played_whole(self):
+        calls = []
+
+        async def synthesize(text):
+            calls.append(text)
+            if text == PIECES[1]:
+                await asyncio.sleep(voice_gateway.TAP_IDLE_SECONDS + 0.7)  # longer than a tap turn stays open
+            return tone(self.clip_s)
+
+        self.deps.synthesize = synthesize
+        phone = await self.phone(mode="tap")
+        telling = asyncio.create_task(self.session().report(TWO_PIECES))
+        await asyncio.wait_for(telling, 12)
+        await settled(0.1)
+        self.assertEqual(calls, PIECES, "the report was played in two pieces, not cut")
+        self.assertGreaterEqual(phone.voice_s, 2 * CLIP_HEARD_S - 0.05, "both pieces are heard")
+        self.assertEqual(self.session().mode, "tap", "the turn does not end inside the report")
+        await phone.drop()
+
+    async def test_the_phone_stays_on_speaking_through_the_gap_between_two_pieces_of_one_clip(self):
+        async def synthesize(text):
+            if text == PIECES[1]:
+                await asyncio.sleep(1.2)  # the next piece is still being made
+            return tone(self.clip_s)
+
+        self.deps.synthesize = synthesize
+        phone = await self.phone()
+        session = self.session()
+        await self.stream_mic(phone)
+        telling = asyncio.create_task(session.report(TWO_PIECES))
+        await self.until(lambda: phone.voice_s > CLIP_HEARD_S + 0.1)  # the second piece has begun
+        states = [event["state"] for event in phone.events if event["type"] == "state"]
+        self.assertEqual(states[states.index("speaking") :], ["speaking"], "the phone never showed listening while the clip went on")
+        await asyncio.wait_for(telling, 8)
+        await self.until(lambda: [e["state"] for e in phone.events if e["type"] == "state"][-1] == "listening")
+        await phone.drop()
+
+    async def test_a_clip_mutes_the_conversation_whatever_the_hold_flag_says(self):
+        phone = await self.phone()
+        session = self.session()
+        telling = asyncio.create_task(session.report("결과는 세 개예요."))
+        await self.until(lambda: session.clip_playing)
+        session.held = False
+        self.assertTrue(session.quiet, "a clip that plays always mutes the conversation")
+        await asyncio.wait_for(telling, 5)
+        await phone.drop()
+
+    async def test_an_action_that_ends_while_its_acknowledgement_still_plays_is_resumed_by_it_unless_work_is_registered(self):
+        for working in (False, True):
+            with self.subTest(working):
+                phone = await self.phone()
+                session = self.session()
+                await self.stream_mic(phone)
+                await session.hold()
+                session.busy_actions += 1
+                telling = asyncio.create_task(session.ack("네, 확인해 볼게요."))
+                await self.until(lambda: session.clip_playing)
+                session.busy_actions -= 1  # the work is over while Velody still speaks
+                if working:
+                    session.context["working"] = "날씨"
+                await asyncio.wait_for(telling, 5)
+                if working:
+                    self.assertTrue(session.quiet, "work is registered: the acknowledgement does not give the conversation back")
+                    self.assertTrue(session.holding)
+                    del session.context["working"]
+                    await session.release()
+                self.assertFalse(session.quiet)
+                self.assertFalse(session.holding)
+                await self.hang_up(phone)
+
+    async def test_a_hold_is_not_released_by_a_song_a_question_or_an_early_hold_timeout_while_an_action_runs(self):
+        async def song_ends(session):
+            await session.music_requested()
+            await session.music_reported(False)
+            await self.until(lambda: not session.music_playing)
+
+        async def words(session, text):
+            await session.on_user_text(text)
+            await self.until(lambda: session.busy_actions == 1)  # the action that answers them is over
+
+        async def asked_again(session):
+            await words(session, "몇 시야?")
+
+        async def asked_more(session):
+            await words(session, "날씨는?")
+
+        async def corrected(session):
+            await words(session, "아니, 그냥 두게")
+
+        async def early_hold_times_out(session):
+            session.early_held = True
+            session._spawn(session.early_watchdog())
+            await self.until(lambda: not session.early_held)
+
+        for ended in (song_ends, asked_again, asked_more, corrected, early_hold_times_out):
+            with self.subTest(ended=ended.__name__):
+                phone = await self.phone()
+                try:
+                    session = self.session()
+                    await self.stream_mic(phone)
+                    with mock.patch.object(voice_gateway, "EARLY_HOLD_S", 0.2):
+                        await session.hold()
+                        session.busy_actions += 1
+                        try:
+                            await ended(session)
+                            self.assertEqual(session.busy_actions, 1, "the action runs on")
+                            self.assertTrue(session.held, f"{ended.__name__} during the action: the conversation stays muted")
+                            self.assertTrue(session.holding, "the action still runs: its hold is still in force")
+                            self.assertTrue(session.quiet)
+                        finally:
+                            session.busy_actions -= 1
+                        await session.release()
+                    self.assertFalse(session.holding)
+                    self.assertFalse(session.quiet)
+                finally:
+                    await self.hang_up(phone)
 
     async def test_a_hold_that_arrives_while_continuous_starts_stays_in_force(self):
         phone = await self.phone("idle")
@@ -834,7 +946,7 @@ class HoldAndClipTest(FaultCase):
         self.assertTrue(session.held)
         self.assertTrue(session.quiet)
         await session.release()
-        self.assertFalse(session.held)
+        await self.until(lambda: not session.held)  # the wake greeting clip reopens listening when it ends
         self.assertFalse(session.quiet)
         await phone.drop()
 
@@ -1124,7 +1236,7 @@ class HoldTest(FaultCase):
                 talk = Talk()
                 session.busy_actions += 1  # the request for it
                 speaking = asyncio.create_task(session.address(talk))
-                await self.until(lambda: phone.voice_s > 0.04)
+                await self.until(lambda: len(phone.loud) > 2)
                 before = len(phone.events)
                 await phone.send(type="set_mode", mode=mode, reason=reason)
                 await self.until(lambda: any(e["type"] == "mode" for e in phone.events[before:]))
@@ -1132,9 +1244,27 @@ class HoldTest(FaultCase):
                 if not stops:
                     self.assertEqual(session.state, "speaking")
                 await speaking
-                self.assertEqual((talk.stopped, phone.voice_s >= 0.3), (reason if stops else "", not stops))
+                self.assertEqual((talk.stopped, len(phone.loud) == 15), (reason if stops else "", not stops))
                 self.assertEqual("thinking" in [e.get("state") for e in phone.events[before : before + 2]], stops)
                 session.busy_actions -= 1
+                await phone.drop()
+
+    async def test_a_hold_stops_her_where_his_voice_could_not(self):
+        self.clip_s = 2.0
+        self.mind(template="time")
+        for aecho in (True, False):
+            with self.subTest(aecho):
+                self.aecho = aecho
+                phone, session = await self.held()
+                await phone.send(type="release")
+                await phone.send(type="say", text="몇 시야?")
+                await self.until(lambda: phone.voice_s > 0.3)
+                await phone.send(type="set_mode", mode="tap", reason="orb_hold")
+                await self.until(lambda: session.turn.held)
+                await self.until(lambda: not session.clip_playing, limit=4.0)  # with a playback reference she goes on speaking
+                await settled(0.05)
+                self.assertEqual(phone.voice_s > 1.9, aecho)
+                self.assertEqual(session.mode, "tap")
                 await phone.drop()
 
     async def test_an_answer_waits_for_the_end_of_such_a_hold_however_long_it_is(self):
