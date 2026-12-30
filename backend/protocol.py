@@ -11,10 +11,13 @@ Phone -> gateway
   binary   PCM16 little-endian, mono, 24 kHz microphone audio, any chunk size
            (the app sends 3200-sample chunks).
   hello    {"type":"hello","device":str,"app_version":str,"mode":Mode,
-            "wake":bool,"location":Location|null,"aecho":bool,"navigation":true?,"navigating":bool?}
+            "wake":bool,"location":Location|null,"aecho":bool,"navigation":true?,"navigating":bool?,"android_tasks":true?}
+           android_tasks: the phone can review Android task drafts on this connection; absent means unavailable.
            navigation: the phone can follow a way (below); navigating: it still is
            aecho: the phone cancels Velody's own voice with its playback reference (the call
            audio mode's echo canceller fed by her voice track); the gateway then drops nothing by timing
+  android_task_state {"type":"android_task_state","id":str,"state":"active"|"verified"|"reply"|"blocked"|"uncertain"|"cancelled"|"declined"}
+           This socket's draft id, or a fresh id on a manual start. State only; results and connection details stay on the phone.
   set_mode {"type":"set_mode","mode":Mode,"reason":str,"aecho":bool}   aecho: for the mode asked for.
            reason "orb_hold" (tap): the phone is muted and he holds the screen to talk; the exchange stays open until ``release``.
            reason "mute" (tap): he has muted a continuous conversation; what is under way is finished, then it is idle
@@ -51,6 +54,9 @@ Gateway -> phone
   mode     {"type":"mode","mode":Mode,"reason":str}       authoritative mode
   state    {"type":"state","state":State}
   assistant_text {"type":"assistant_text","delta":str}
+  android_task {"type":"android_task","id":str,"text":str,"action":"start"|"guide"|"cancel"}
+           Only a draft for review on the originating phone, never an execution order. The owner selects the phone.
+           A fresh graphic ASCII id (1..64) for a start, the same id while active. Nonblank text up to 1600 UTF-16 units.
   user_text {"type":"user_text","text":str,"final":bool,"seq":int}  the same seq again corrects the words in place
   models   {"type":"models","items":[{"id":str,"name":str,"provider":str}],"roles":[{"id":str,"title":str,"about":str}],
             "current":{role id: model id},"error":str|null}  what each model may be chosen for, in this order; error: why the choice was refused
@@ -93,7 +99,7 @@ import json
 
 SAMPLE_RATE = 24_000
 GATEWAY_PORT = 8121
-SERVER_VERSION = "1.2.64"
+SERVER_VERSION = "1.2.65"
 TAP_IDLE_SECONDS = 2.5
 MODES = ("idle", "tap", "continuous")
 STATES = ("idle", "listening", "thinking", "speaking")

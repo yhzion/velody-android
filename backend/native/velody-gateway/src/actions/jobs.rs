@@ -55,7 +55,7 @@ fn hit(pattern: &Pattern, words: &str) -> Result<bool, Stop> {
 }
 
 /// `memory.is_secret`: whether there is a password, a token or a key in `words`.
-pub(super) fn is_secret(words: &str) -> Result<bool, Stop> {
+pub(crate) fn is_secret(words: &str) -> Result<bool, Stop> {
     SECRETS.as_ref().map(|patterns| patterns.is_secret(words)).map_err(|why| Stop::Failed(why.clone().into()))
 }
 

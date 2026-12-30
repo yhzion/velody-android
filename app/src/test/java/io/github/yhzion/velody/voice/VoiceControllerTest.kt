@@ -61,6 +61,8 @@ class Canceller : EffectSwitch() {
 private class FakeLink(private val hooks: VoiceLinkHooks) : VoiceLink {
     val sent = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
     override var isOnline = false
+    var epoch = 1L
+    override val origin get() = if (isOnline) epoch else 0L
 
     var connections = 0
     override fun connect(host: String, token: String) { connections++ }
@@ -136,6 +138,40 @@ class VoiceControllerTest {
     }
 
     private fun isService(intent: Intent?) = intent?.component?.className == VelodyService::class.java.name
+
+    @Test
+    fun voiceDraftLivesOnlyOnTheLinkThatDeliveredIt() {
+        goOnline()
+        assertTrue(link.sent("hello").single().getBoolean("android_tasks"))
+        val message = """{"type":"android_task","action":"start","id":"turn","text":"이름 확인"}"""
+        val first = checkNotNull(WireCodec.decodeServerEvent(message, link.origin))
+        hooks.onEvent(first)
+        val stale = checkNotNull(controller.tasks.panel.value)
+        assertEquals("이름 확인", stale.goal)
+        link.isOnline = false
+        hooks.onFailure("lost")
+        assertNull(controller.tasks.panel.value)
+        hooks.onConnection(Connection.OFFLINE)
+        hooks.onFailure("lost again")
+        link.epoch++
+        goOnline()
+        hooks.onEvent(first)
+        assertNull(controller.tasks.panel.value)
+        hooks.onEvent(checkNotNull(WireCodec.decodeServerEvent(message, link.origin)))
+        controller.tasks.dismiss(stale)
+        assertTrue(link.sent("android_task_state").isEmpty())
+        val fresh = checkNotNull(controller.tasks.panel.value)
+        controller.tasks.dismiss(fresh)
+        controller.tasks.dismiss(fresh)
+        val reply = link.sent("android_task_state").single()
+        assertEquals("turn", reply.getString("id"))
+        assertEquals("declined", reply.getString("state"))
+        assertEquals(setOf("type", "id", "state"), reply.keys().asSequence().toSet())
+        assertTrue(link.sent("say").isEmpty())
+        assertTrue(controller.tasks.open())
+        controller.power(false)
+        assertNull(controller.tasks.panel.value)
+    }
 
     @Test
     fun theVoiceModesFollowInOrderSurviveARestartAndChangeNothingElse() {

@@ -1,0 +1,6 @@
+{
+  "type": "android_task",
+  "id": "0123456789abcdef0123456789abcdef",
+  "text": "그 작업 취소해 줘.",
+  "action": "cancel"
+}
