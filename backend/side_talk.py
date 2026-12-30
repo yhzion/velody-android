@@ -1,7 +1,7 @@
 """Who the boss is talking to while the conversation is open.
 
 The microphone of an open conversation hears everything: what he says to Velody, what he says to somebody beside him, and
-what they answer. Haru hears it too and answers all of it, so what she says reaches the phone only when the words are for
+what they answer. She answers only when the words are for
 her. That has to be known before she begins to speak, about 1.2 s after his last word, and the model that finds out what he
 wants (the router: ``answer.py``) needs 0.5 to 3 s. So three things are asked, the quickest first:
 
@@ -17,7 +17,7 @@ taken out of the conversation again: no caption, nothing in the memory, nothing 
 When it is not clear, his request wins: an ear that does not answer changes nothing, and what the router wants done is done. That is seldom: when the chosen
 model turns the ear away the next one is asked at once (``model_choice.answer``; of 104 sentences on 2026-12-24 Sonnet had 100 right in 0.8 s, Opus with room to
 think 99 in 0.9 s, dmvm-flash 98 in 1.8 s). The router begins beside
-a slow one after ``EAR_S``, and what Haru says to words that only follow her answer is held back until the ear has told (``undecided``), then played whole.
+a slow one after ``EAR_S``, and words that only follow her answer wait for the ear before the router reads them.
 Small talk asks for nothing, and what people say to each other reads like it ("양말은 어디 뒀어?"): bunker-flash takes 22 of 52 such
 sentences for small talk with Velody. So it is hers only when something else tells so too, and so are words the
 ear has refused that ask for nothing by their form and name nothing that was just talked about ("이번 겨울은 눈이 두 번 왔대" is looked up by the router). A question about the world is not held to that:
@@ -62,7 +62,6 @@ PRESS_S = 10.0  # the first words after the orb are for her
 OPENED_S = 60.0  # ... and most likely still when he takes his time, unless the router says otherwise
 EAR_S = 0.6  # the ear answers in 0.27 s (90 %: 0.33 s); later than this the router does not wait for it
 EAR_ASIDE_S = 2.0  # ... but while they talk among themselves it does; and no answer that takes longer is of any use
-WAIT_FRAMES = 38  # five seconds of Haru's voice wait for the router
 OPENS_S = 0.3  # the voice detector tells so long after its first sound that somebody speaks
 UNKNOWN_S = 4.0  # the look-ahead has found words by then, and the ear has judged them: a sound without words is no request
 MERGING_S = 2.0  # words not handed over so long after they were recognised never will be: a phantom, her own echo
@@ -164,7 +163,6 @@ class Words:
     heard: bool = False  # the ear took them for hers
     unanswered: bool = False  # the ear was asked and has given no answer
     followed: bool = False  # they came right after her answer
-    into_hers: bool = False  # said while she was speaking: what she says is no answer to them
     heard_her: float = -math.inf  # her last voice when they began: what she says to them afterwards does not make them follow her
     known: bool = False  # whether they are for her has been decided
 
@@ -256,21 +254,17 @@ class SideTalk:
     # ------------------------------------------------- while he speaks
 
     def hears(self, text: str, began: float) -> None:
-        """``text`` is what has been recognised so far of what he is saying. Lets Haru answer as soon as it is for her."""
+        """``text`` is what has been recognised so far of what he is saying. Lets the router read it as soon as it is for her."""
         now = self.now()
         words = self.speaking
         if words is None or now - words.heard_at > MERGING_S and began > words.heard_at or words.began == self.request_began != began:
-            words = self.speaking = Words(began, now, into_hers=self.session.haru_speaks(now),  # what comes after his request is no part of it
-                                          heard_her=self.session.assistant_last_voice)
+            words = self.speaking = Words(began, now, heard_her=self.session.assistant_last_voice)
         words.heard_at = now
         if words.why == THE_EAR and phrases.normalize(text) != phrases.normalize(words.asked_about):
             # Its yes was about fewer words: "고마워." alone is said to her, "고마워. 나는 설거지하고 누워 있을게" is not (1.2.0).
             words.why = ""
-            if not words.into_hers:
-                self.session.withhold_haru()  # what she has begun to say to the first words waits for the new verdict
         self._weigh(words, text, began if self.held(began) else words.began)
         if not words.weak:
-            self._invite()
             return self._told(words)
         if self.session.deps.for_her is None:
             return self._no_ear(words)
@@ -342,18 +336,12 @@ class SideTalk:
         words.heard, words.denied = for_her, not for_her
         if for_her:
             self._told(words)
-            self._invite()
             self._believe(words, THE_EAR)
             return
         if words.why and words.weak and not words.known:
             words.why, words.followed = "", words.why != NO_TALK
-            if not words.into_hers:
-                session.withhold_haru()
-
     def _no_ear(self, words: Words) -> None:
         words.unanswered = True
-        if words.why:
-            self._invite()
         if self.aside_at is None:
             self._told(words)
             self._believe(words, NO_TALK)
@@ -437,21 +425,11 @@ class SideTalk:
         if words.known or words.why:
             return
         words.why = why
-        self._invite()
         if words.show is not None:
             show, words.show = words.show, None
             show()
-
-    def _invite(self) -> None:
-        self.session.invited_at = self.now()
-
-    @property
-    def undecided(self) -> bool:
-        """Whether what Haru says now may be the answer to something that turns out to be for her."""
-        return self.weighing or any(not words.why for words in self.open_words())
-
     def open_words(self) -> list[Words]:
-        """What the router has not read yet. What Haru says to it is written down after it."""
+        """What the router has not read yet. What she says to it is written down after it."""
         words = self.speaking
         return [*self.waiting, words] if words is not None and self.now() - words.heard_at < MERGING_S else self.waiting
 
@@ -570,8 +548,6 @@ class SideTalk:
         self.aside_at = self.now()
         session = self.session
         session.transcript[:] = [line for line in session.transcript if line is not words.line]
-        if session.assistant_last_voice > words.began:
-            session.assistant_text, session.said_aside = "", True  # what she says to it is no part of the conversation either
         if words.unshow is not None:
             words.unshow()
         words.known = True

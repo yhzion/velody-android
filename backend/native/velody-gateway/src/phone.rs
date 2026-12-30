@@ -269,8 +269,6 @@ pub struct Phone {
     pub side: SideTalk,
     /// What Haru is saying answers side talk.
     pub said_aside: bool,
-    /// A conversation of Haru's is open (`haru is not None`).
-    pub haru_open: bool,
     /// She speaks to people who are there: what is heard meanwhile is the room.
     pub speech: Option<Rc<speech::Speech>>,
     /// Made when the phone has said who it is.
@@ -334,7 +332,6 @@ impl Phone {
             in_car: false,
             side: SideTalk::default(),
             said_aside: false,
-            haru_open: false,
             speech: None,
             support: None,
             line,

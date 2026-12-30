@@ -264,7 +264,6 @@ async fn early_check(phone: &PhoneRef, audio: &[f32]) -> Result<(), Stop> {
         (both(&sentence, &heard), began(&phone, phone.voiced_since))
     };
     side_talk::hears(phone, &words, began);
-    haru::end_late_answer(phone);
     hold_if_checked(phone, &heard).await
 }
 
@@ -621,7 +620,6 @@ async fn merge(phone: &PhoneRef, segment: &Segment, heard: String) -> Result<(),
         rule.fresh = was_fresh || !matches!(closed, Some(Closing::Farewell(_)));
         both(&rule.text(), farewell)
     };
-    haru::end_late_answer(phone);
     {
         let now = core.clock.mono();
         let mut sentence = sentence.borrow_mut();

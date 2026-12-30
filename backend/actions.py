@@ -759,7 +759,7 @@ class Actions:
         working.append(turn)
         if turn.words and not turn.sounded and speech.likely(turn.words):
             turn.talk = speech.Speech(self, session, turn.words)
-            await session.hold_haru()  # she would begin to answer him
+            await session.hold()  # she would begin to answer him
         started = time.monotonic()
         try:
             await Answer(self, session, turn).run()
@@ -768,8 +768,7 @@ class Actions:
             for step in turn.steps:
                 await step.voice.done()
             await handover.sentence_over()
-            if turn.began or unheard or not self.live(session):  # else the conversation has heard it and answers
-                await self.tell(session, NO_MODEL, passing=True)
+            await self.tell(session, NO_MODEL, passing=True)
         except asyncio.CancelledError:
             if handover.withdrawn():
                 handed.undone = turn.requests > sum(step.voice.said > 0 for step in turn.steps)
@@ -896,20 +895,13 @@ class Actions:
         if turn.strange and turn.template not in TOUCHABLE:
             return False, "화면의 버튼만으로는 할 수 없는 일이다. 보스가 직접 말해야 한다."
         if turn.template == "speech":
-            await session.hold_haru()  # she would answer him, and it is they who are to hear her
+            await session.hold()  # she would answer him, and it is they who are to hear her
             turn.talk = turn.talk or speech.Speech(self, session, turn.words or turn.heard)
-            await session.close_haru()  # she serves two talks at a time
             self.spawn(self.speaks(turn.talk))
-        elif not self.live(session) and (turn.template != "chat" or phrases.needs_checking(turn.heard)):
-            await session.hold_haru()
-        if turn.template == "chat" and not session.held and not turn.unheard and session.mode == "tap" and not await session.haru_answers():
-            await session.hold_haru()  # he has tapped and said something: he is not left without a reply
-        elif turn.template == "chat" and not session.held and not turn.unheard and getattr(session, "haru", None) is None:
-            await session.hold_haru()  # no conversation is running to answer it: the mind answers instead of silence
-        elif turn.template == "chat" and not session.held and not turn.unheard:
-            await handover.sentence_over()
-            self.show(session, turn.ask, optional=True)
-            return True, ""  # small talk stays with the conversation, which has heard it and answers
+        elif turn.template != "chat" or phrases.needs_checking(turn.heard):
+            await session.hold()
+        if turn.template == "chat" and not session.held:
+            await session.hold()  # he has tapped or said something: he is not left without a reply
         return False, ""
 
     @staticmethod
@@ -932,17 +924,10 @@ class Actions:
 
     def asks_her(self, session, turn: Turn) -> bool:
         """Whether words the mind took for somebody else's are a request to Velody all the same: she was called or tapped,
-        or they only point at something ("이거 해 줘"). Haru answers what it has heard, and lyrics are nobody's request."""
-        if self.live(session) or turn.reply_to or not phrases.requests(turn.words):
+        or they only point at something ("이거 해 줘"). Lyrics are nobody's request."""
+        if turn.reply_to or not phrases.requests(turn.words):
             return False
         return session.addressed() or not session.music_playing and not consent.names_something(turn.words)
-
-    @staticmethod
-    def live(session) -> bool:
-        """Whether the Omni conversation is live and must stay uninterrupted by background work. A muted one is not."""
-        return (session.mode == "continuous" and getattr(session, "haru", None) is not None
-                and not getattr(session, "quiet", False))
-
     def wanted(self, session, turn: Turn) -> bool:
         """False when what was found for ``turn`` is stale: he has asked for other music meanwhile."""
         return not turn.request or turn.request == session.context.get("music_request")
@@ -2127,7 +2112,7 @@ class Actions:
         finally:
             shown.set()
             if (phone := self._let_go(session)) is not None:
-                await phone.release_haru()
+                await phone.release()
 
     def _keep(self, session, phone) -> None:
         """His turn goes on from here until what follows has been said, or asked."""
@@ -2196,7 +2181,7 @@ class Actions:
                 if quiet is not None and quiet():
                     question.hushed = True
                     if kept is not None:
-                        await kept.release_haru()
+                        await kept.release()
                     return False
                 asking = asyncio.ensure_future(phone.ask(question.text, question.buttons, left, by_word=by_word(question)))
                 await asyncio.sleep(0)  # now the question waits, and has its id
@@ -2256,7 +2241,7 @@ class Actions:
                 if reading is not None:
                     reading.cancel()
                 phone.early_held = False  # as with any request: from here on the answer decides when the conversation resumes
-                await phone.hold_haru()
+                await phone.hold()
                 if await self._settled(phone, question, offer, reply):
                     break
             return False

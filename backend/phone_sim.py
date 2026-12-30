@@ -21,7 +21,7 @@ import wave
 import numpy as np
 import websockets
 
-from haru_realtime import FRAME_SAMPLES, SAMPLE_RATE, f32_to_pcm16, pcm16_to_f32
+from audio import FRAME_SAMPLES, SAMPLE_RATE, f32_to_pcm16, pcm16_to_f32
 from voice_gateway import TOKEN_FILE, rms
 
 
