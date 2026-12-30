@@ -22,15 +22,16 @@ pub(crate) async fn drain(pipe: Option<impl AsyncRead + Unpin>, capture: &mut Ca
     let Some(mut pipe) = pipe else {
         return Ok(());
     };
-    let mut buf = vec![0; 8192]; // on the heap: every future that holds this one would carry it
     loop {
-        let count = pipe.read(&mut buf).await.map_err(OutError::Spawn)?;
-        if count == 0 {
+        // Straight into its place: a decoded song is tens of megabytes. The room doubles, and so do the pieces.
+        capture.bytes.reserve(8192);
+        if pipe.read_buf(&mut capture.bytes).await.map_err(OutError::Spawn)? == 0 {
             return Ok(());
         }
-        let keep = limit.map_or(count, |max| max.saturating_sub(capture.bytes.len()).min(count));
-        capture.truncated |= keep < count;
-        capture.bytes.extend(buf.iter().take(keep));
+        if let Some(max) = limit.filter(|&max| capture.bytes.len() > max) {
+            capture.truncated = true;
+            capture.bytes.truncate(max);
+        }
         // Also yield for generic readers that do not participate in Tokio's I/O budget.
         tokio::task::consume_budget().await;
     }
