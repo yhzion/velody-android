@@ -7,6 +7,7 @@ mod torch;
 
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 use tokenizers::Tokenizer;
 use velody_logic::sys;
 
@@ -53,6 +54,7 @@ fn load(folder: &Path, device: &str) -> Result<Senses, String> {
 
 /// On the first of the devices that has room.
 fn somewhere(folder: &Path, devices: &str) -> Result<Senses, String> {
+    let began = Instant::now();
     let mut rest = devices.split(',').peekable();
     loop {
         let device = rest.next().unwrap_or_default();
@@ -60,7 +62,11 @@ fn somewhere(folder: &Path, devices: &str) -> Result<Senses, String> {
             Err(why) if rest.peek().is_some() => {
                 sys::report(format_args!("senses: not on {device}: {}", why.chars().take(160).collect::<String>()));
             }
-            done => return done,
+            Ok(senses) => {
+                sys::report(format_args!("senses: ready on {device} after {:.0} s", began.elapsed().as_secs_f64()));
+                return Ok(senses);
+            }
+            why => return why,
         }
     }
 }

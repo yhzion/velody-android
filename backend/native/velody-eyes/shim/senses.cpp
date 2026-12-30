@@ -45,6 +45,11 @@ int32_t run(const Models& models, Call call) noexcept {
         return 1;
     } catch (const std::bad_alloc&) {
         return 1;
+    } catch (const std::exception& e) {
+        // The interpreter of a graph throws on what its operations have thrown as a mere runtime_error with their words.
+        if (std::strstr(e.what(), "CUDA out of memory") == nullptr) return 2;
+        models.rest();
+        return 1;
     } catch (...) {
         return 2;
     }

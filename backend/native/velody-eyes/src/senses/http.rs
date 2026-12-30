@@ -32,11 +32,13 @@ const MAX_TEXTS: usize = 1024;
 const MAX_TEXT_BYTES: usize = 64 * 1024;
 const ROW_BYTES: usize = size_of::<[f32; WIDTH]>();
 
+#[derive(PartialEq, Eq)]
 struct Failure(StatusCode, &'static str);
 
 const BAD_SIZE: Failure = Failure(StatusCode::BAD_REQUEST, "invalid body size");
 const BAD_MEAN: Failure = Failure(StatusCode::BAD_REQUEST, "invalid mean request");
 const BUSY: Failure = Failure(StatusCode::SERVICE_UNAVAILABLE, "service busy");
+const NO_ROOM: Failure = Failure(StatusCode::SERVICE_UNAVAILABLE, "no room on the card");
 const MODEL: Failure = Failure(StatusCode::INTERNAL_SERVER_ERROR, "model failed");
 
 impl From<Error> for Failure {
@@ -51,7 +53,7 @@ impl From<Error> for Failure {
                 };
                 Self(StatusCode::BAD_REQUEST, reason)
             }
-            Error::NoMemory => Self(StatusCode::SERVICE_UNAVAILABLE, "no room on the card"),
+            Error::NoMemory => NO_ROOM,
             Error::Model => MODEL,
         }
     }
@@ -155,10 +157,13 @@ fn work(mut models: impl Models, mut queued: mpsc::Receiver<Job>) {
         if answer.is_closed() {
             continue;
         }
-        let result = match task {
-            Task::Mean => mean(&mut models, &body),
-            Task::Sound => sound(&mut models, &body),
+        let (result, path) = match task {
+            Task::Mean => (mean(&mut models, &body), "/mean"),
+            Task::Sound => (sound(&mut models, &body), "/sound"),
         };
+        if matches!(result, Err(NO_ROOM)) {
+            sys::report(format_args!("senses: no room on the card for {path}"));
+        }
         drop(answer.send(result));
     }
 }
