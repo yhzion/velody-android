@@ -77,6 +77,11 @@ struct Error {
     char message[1024];
 };
 
+// Fused kernels of the card round other than the single operations of the eager model. This holds for one thread.
+struct Unfused : torch::jit::GraphOptimizerEnabledGuard {
+    explicit Unfused(at::Device device) : GraphOptimizerEnabledGuard(!device.is_cuda()) {}
+};
+
 template<class F>
 bool attempt(Error* error, F call) noexcept {
     try {
@@ -102,8 +107,6 @@ Tensor samples(const float* data, int64_t count) {
 API Ear* velody_align_load(const char* dir, bool cuda, Error* error) noexcept {
     Ear* model = nullptr;
     attempt(error, [&] {
-        // Fused kernels round other than the single operations of the eager model.
-        if (cuda) torch::jit::setGraphExecutorOptimize(false);
         model = new Ear(dir, place(cuda));
     });
     return model;
@@ -121,6 +124,7 @@ API void velody_align_free(Ear* model) noexcept {
 
 API bool velody_align_isolate(Ear* model, const float* stereo, size_t frames, float* out, Error* error) noexcept {
     return attempt(error, [&] {
+        Unfused guard(model->device);
         auto mix = samples(stereo, frames * 2).reshape({-1, 2}).t().to(model->device);
         auto voice = isolate(*model, mix).cpu().contiguous();
         std::memcpy(out, voice.const_data_ptr<float>(), frames * sizeof(float));
@@ -130,6 +134,7 @@ API bool velody_align_isolate(Ear* model, const float* stereo, size_t frames, fl
 API bool velody_align_sounds(Ear* model, const float* voice, const float* mix, size_t count,
                             float* out, size_t capacity, size_t* frames, double* seconds, Error* error) noexcept {
     return attempt(error, [&] {
+        Unfused guard(model->device);
         auto a = letters(*model, samples(voice, count).to(model->device));
         auto b = letters(*model, samples(mix, count).to(model->device));
         auto p = at::constant_pad_nd(at::maximum(a, b), {0, 1}); // The last column is '*'.
@@ -164,6 +169,7 @@ API bool velody_align_spectrum(const float* audio, size_t count, const float* fo
 
 API bool velody_align_voice16(Ear* model, const float* voice, size_t count, float* out, size_t expected, Error* error) noexcept {
     return attempt(error, [&] {
+        Unfused guard(model->device);
         auto audio = model->resample.forward({samples(voice, count).to(model->device)}).toTensor().cpu();
         TORCH_CHECK(audio.dim() == 1 && static_cast<size_t>(audio.numel()) == expected,
                     "unexpected resampled voice size");

@@ -24,6 +24,11 @@ struct Error {
     char message[1024];
 };
 
+// Fused kernels of the card round other than the single operations of the eager model. This holds for one thread.
+struct Unfused : torch::jit::GraphOptimizerEnabledGuard {
+    explicit Unfused(at::Device device) : GraphOptimizerEnabledGuard(!device.is_cuda()) {}
+};
+
 template<class F>
 bool attempt(Error* error, F action) noexcept {
     try {
@@ -48,8 +53,6 @@ void require_shape(const at::Tensor& t, at::IntArrayRef dims) {
 API Models* velody_beats_load(const char* directory, bool cuda, Error* error) noexcept {
     Models* models = nullptr;
     attempt(error, [&] {
-        // Fused kernels round other than the single operations of the eager model.
-        if (cuda) torch::jit::setGraphExecutorOptimize(false);
         models = new Models(directory, cuda ? at::Device(at::kCUDA, 0) : at::Device(at::kCPU));
     });
     return models;
@@ -71,6 +74,7 @@ API bool velody_beats_resample(const float* in, size_t count, float* out, size_t
 
 API bool velody_beats_mel(Models* models, float* audio, int64_t count, float* out, int64_t rows, Error* error) noexcept {
     return attempt(error, [&] {
+        Unfused guard(models->device);
         auto input = at::from_blob(audio, {count}, at::kFloat).to(models->device);
         auto mel = models->mel.forward({input}).toTensor().to(at::kCPU, at::kFloat);
         require_shape(mel, {rows, 128});
@@ -81,6 +85,7 @@ API bool velody_beats_mel(Models* models, float* audio, int64_t count, float* ou
 API bool velody_beats_frames(Models* models, float* mel, int64_t rows, int64_t left, int64_t right,
                              int64_t first, int64_t count, float* beats, float* bars, Error* error) noexcept {
     return attempt(error, [&] {
+        Unfused guard(models->device);
         auto input = at::from_blob(mel, {1, rows, 128}, at::kFloat).to(models->device);
         if (left || right) input = at::constant_pad_nd(input, {0, 0, left, right});
         auto pair = models->beats.forward({input}).toTuple();
