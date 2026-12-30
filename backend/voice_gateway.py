@@ -525,6 +525,8 @@ class PhoneSession:
             self.turn = TurnClock(started=self.deps.clock(), held=held)
             if self.busy_actions:
                 await self.hold()  # an answer is on its way; listening resumes after it
+            elif reason == "wake" and not self.wake_request and self.deps.synthesize is not None:
+                self._spawn(self.speak(phrases.another(GREETINGS, self.said)))
         if mode == "tap" and previous != "tap" and not (muted and previous == "continuous"):
             self.turn = TurnClock(started=self.deps.clock(), held=held)
         await self.send_json(msg("mode", mode=mode, reason=reason))
@@ -617,6 +619,17 @@ class PhoneSession:
             else:
                 await self.set_state("listening")
 
+    def flush_assistant_turn(self) -> None:
+        text = "" if self.said_aside else self.assistant_text.strip()
+        self.assistant_text = ""
+        if not text:
+            return
+        self.transcript.append(("assistant", text))
+        self.assistant_recent = (self.assistant_recent + " " + text)[-400:]
+        if self.deps.memory is not None:
+            with spared("keeping what she said"):
+                self.deps.memory.record("assistant", text, self.id)
+
     def addressed(self) -> bool:
         """Whether the boss is talking to Velody: pushed to talk, or called it by name lately."""
         if self.mode == "tap":
@@ -661,9 +674,11 @@ class PhoneSession:
         now = self.deps.clock()
         self._plays_until = max(now, self._plays_until) + FRAME_SECONDS
         if rms(audio) > VOICE_RMS:
+            if not self.aecho and self.vad.active and self._voiced_at and now - self._voiced_at > 0.6 and not self.velody_spoke_around(self._voiced_at):
+                # Without a playback reference, her voice is heard while a segment of his is open:
+                # close his segment at his own last voiced frame, so her echo cannot become "the last thing he said".
+                self.close_speech()
             self.turn.assistant_voice(now)
-            self.assistant_last_voice = now
-            self._voice_marks.append(now)
         if (ahead := self._plays_until - 2 * FRAME_SECONDS - now) > 0:
             await asyncio.sleep(ahead)
         return not self._stopped()
@@ -932,7 +947,10 @@ class PhoneSession:
             self.words_begin(text).give()
             await self.send_json(msg("assistant_text", delta=text + " "))
             self.transcript.append(("assistant", text))
-            await self.rest()
+            if then_idle:
+                await self.set_mode("idle", "stop_phrase")
+            else:
+                await self.rest()
             return not self.closed
         await self.let_boss_finish()
         await self.let_boss_finish()  # last: from here to the first sound nothing is waited for

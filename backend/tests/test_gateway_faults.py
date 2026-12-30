@@ -888,7 +888,6 @@ class HoldTest(FaultCase):
     def his(session):
         return [text for role, text in session.transcript if role == "user"]
 
-    @staticmethod
     async def talking(self):
         """An open conversation in which she has answered him and, since then, they have talked among themselves."""
         phone = await self.phone()
