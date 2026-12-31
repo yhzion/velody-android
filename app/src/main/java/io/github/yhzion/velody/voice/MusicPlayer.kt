@@ -317,9 +317,10 @@ internal class MusicPlayer(
 
     fun pause() {
         thread.run {
+            val awaited = pendingPlay && !prepared
             pendingPlay = false // a song that is still loading waits as well
             interruption.forget()
-            if (playing) pauseInternal()
+            if (playing) pauseInternal() else if (awaited) emit()
         }
     }
 
@@ -529,7 +530,10 @@ internal class MusicPlayer(
 
     private fun resumeInternal() {
         val mp = player ?: return
-        if (!prepared) pendingPlay = true
+        if (!prepared && !pendingPlay) {
+            pendingPlay = true
+            emit() // it is on its way again
+        }
         if (!prepared || playing) return
         if (!hasFocus && !requestFocus()) return
         try {
@@ -704,7 +708,7 @@ internal class MusicPlayer(
     }
 
     private fun emit() {
-        onState(MusicState(current, playing, positionMs, queue.previous, queue.next != null, queue.shuffle, repeatOne, queue.playlist()))
+        onState(MusicState(current, playing, positionMs, queue.previous, queue.next != null, queue.shuffle, repeatOne, queue.playlist(), pendingPlay && !prepared))
     }
 
     companion object {

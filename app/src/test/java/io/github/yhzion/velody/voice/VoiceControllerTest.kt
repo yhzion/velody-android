@@ -970,8 +970,8 @@ class VoiceControllerTest {
     @Config(sdk = [34], shadows = [Canceller::class, EffectSwitch::class, CapturingMediaSession::class])
     @Test
     fun musicServicePublishesMediaSessionAndTransportNotification() = withMusicService { service ->
-        val token = service.mediaSession.sessionToken
-        assertTrue(service.mediaSession.isActive)
+        val token = checkNotNull(service.mediaSession).sessionToken
+        assertTrue(checkNotNull(service.mediaSession).isActive)
         val metadata = checkNotNull(CapturingMediaSession.metadataByToken[token])
         assertEquals("t1", metadata.getString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID))
         assertEquals(
@@ -996,7 +996,7 @@ class VoiceControllerTest {
     @Config(sdk = [34], shadows = [Canceller::class, EffectSwitch::class, CapturingMediaSession::class])
     @Test
     fun aSeekAndAPauseAreToldToWhoeverShowsThePosition() = withMusicService { service ->
-        fun published() = checkNotNull(CapturingMediaSession.playbackStateByToken[service.mediaSession.sessionToken])
+        fun published() = checkNotNull(CapturingMediaSession.playbackStateByToken[checkNotNull(service.mediaSession).sessionToken])
         pass(1_100)
         idleMain()
         controller.media("seek", 50_000)
@@ -1004,11 +1004,13 @@ class VoiceControllerTest {
         idleMain()
         assertEquals(50_000L, published().position)
         assertEquals(android.media.session.PlaybackState.STATE_PLAYING, published().state)
+        assertEquals(1f, published().playbackSpeed)
 
         controller.media("pause")
         idle()
         idleMain()
         assertEquals(android.media.session.PlaybackState.STATE_PAUSED, published().state)
+        assertEquals(0f, published().playbackSpeed)
     }
 
     @Test
@@ -1019,15 +1021,129 @@ class VoiceControllerTest {
         assertNull(shadowOf(context.getSystemService(NotificationManager::class.java)).getNotification(1001))
     }
 
-    /** The service's own start and stop carry the notification over a song's end; an update after them would outlive the service. */
     @Test
-    fun theStopOfTheCarPostsNoNotificationWithoutASong() = withMusicService { _ ->
-        controller.media("stop")
+    fun theEndOfTheSongTakesTheSessionAndTheNotificationAway() = withMusicService { service ->
+        service.stopForeground(android.app.Service.STOP_FOREGROUND_REMOVE) // as the system does on the stop
+        controller.media("stop") // and the song's last word reaches a service that has not been destroyed yet
         idle()
         idleMain()
-        // The shade keeps what the service started with; an update for no song would have only "Stop".
-        val posted = shadowOf(context.getSystemService(NotificationManager::class.java)).getNotification(1001)
-        assertTrue(posted == null || posted.actions.size == 4)
+        assertNull(service.mediaSession)
+        service.onDestroy()
+        assertNull(shadowOf(context.getSystemService(NotificationManager::class.java)).getNotification(1001))
+    }
+
+    /** A session without a song would take the car's keys from the music app he had paused. */
+    @Test
+    fun withoutASongThereIsNoSessionAndALateButtonLeavesNothingBehind() {
+        io.github.yhzion.velody.VelodyRuntime.instance = controller
+        try {
+            goOnline()
+            controller.toggleMute()
+            val talking = Robolectric.buildService(VelodyService::class.java, app.nextStartedService).create().startCommand(0, 1)
+            assertNull(talking.get().mediaSession)
+            talking.destroy()
+            val button = Intent(context, VelodyService::class.java)
+                .setAction("io.github.yhzion.velody.MEDIA").putExtra("mediaAction", "next")
+            val late = Robolectric.buildService(VelodyService::class.java, button).create().startCommand(0, 1)
+            assertTrue(shadowOf(late.get()).isStoppedBySelf)
+            late.destroy()
+        } finally {
+            io.github.yhzion.velody.VelodyRuntime.instance = null
+        }
+    }
+
+    @Test
+    fun aStopDuringATaskLeavesNoSongInTheShade() = withMusicService { service ->
+        val silent = followTask()
+        try {
+            waitFor("the task is followed") { controller.tasks.panel.value?.active == true }
+            drainStarted()
+            service.onStartCommand(Intent(context, VelodyService::class.java).setAction("io.github.yhzion.velody.STOP"), 0, 2)
+            service.onStartCommand(app.nextStartedService, 0, 3) // it arrives before the player has stopped
+            idle()
+            idleMain()
+            val shown = shadowOf(context.getSystemService(NotificationManager::class.java)).getNotification(1001)
+            assertEquals("Velody is following an Android task", shown.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        } finally {
+            silent.close()
+        }
+    }
+
+    private fun settle() {
+        idle()
+        pass(1_100)
+        idleMain()
+    }
+
+    /** What a car, a headset and the shade send, through the service's own doors. */
+    @Config(sdk = [34], shadows = [Canceller::class, EffectSwitch::class, CapturingMediaSession::class])
+    @Test
+    fun theKeysOfACarAndTheButtonsOfTheShadeSteerThePlayer() = withMusicService { service ->
+        val manager = shadowOf(context.getSystemService(NotificationManager::class.java))
+        val first = Track("t1", 200_000, "http://bridge/media/t1")
+        hooks.onEvent(ServerEvent.Music("play", first, listOf(first, Track("t2", 200_000, "http://bridge/media/t2"))))
+        settle()
+        fun now() = controller.ui.value.music
+        fun press(callback: android.media.session.MediaSession.Callback.() -> Unit) {
+            service.mediaCallback.callback()
+            settle()
+        }
+        fun shade(title: String) {
+            val action = manager.getNotification(1001).actions.single { it.title.toString() == title }
+            service.onStartCommand(shadowOf(action.actionIntent).savedIntent, 0, 2)
+            settle()
+        }
+
+        // Android hands a key on only when the state says the action is there.
+        val offered = checkNotNull(CapturingMediaSession.playbackStateByToken[checkNotNull(service.mediaSession).sessionToken]).actions
+        for (action in listOf(
+            android.media.session.PlaybackState.ACTION_PLAY_PAUSE,
+            android.media.session.PlaybackState.ACTION_SKIP_TO_NEXT,
+            android.media.session.PlaybackState.ACTION_SKIP_TO_PREVIOUS,
+        )) {
+            assertTrue("action $action", offered and action != 0L)
+        }
+        press { onSkipToNext() }
+        assertEquals("t2", now().current?.id)
+        press { onSkipToPrevious() }
+        assertEquals("t1", now().current?.id)
+        press { onPause() }
+        assertFalse(now().playing)
+        press { onPlay() }
+        assertTrue(now().playing)
+        shade("Next")
+        assertEquals("t2", now().current?.id)
+        shade("Pause")
+        assertFalse(now().playing)
+        shade("Play")
+        assertTrue(now().playing)
+        shade("Previous")
+        assertEquals("t1", now().current?.id)
+        drainStarted()
+        service.mediaCallback.onCustomAction("io.github.yhzion.velody.STOP", null)
+        assertEquals("io.github.yhzion.velody.STOP", app.nextStartedService.action)
+        press { onStop() }
+        assertNull(now().current)
+    }
+
+    /** A headset's one button asks Android to pause only what says it plays. */
+    @Config(sdk = [34], shadows = [Canceller::class, EffectSwitch::class, CapturingMediaSession::class])
+    @Test
+    fun aSongStillOnItsWaySaysItPlaysAndCanBeStopped() = withMusicService { service ->
+        ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(200_000, 5_000) }
+        hooks.onEvent(ServerEvent.Music("play", Track("t9", 200_000, "http://bridge/media/t9"), emptyList()))
+        idle()
+        idleMain()
+        fun published() = checkNotNull(CapturingMediaSession.playbackStateByToken[checkNotNull(service.mediaSession).sessionToken])
+        assertEquals(android.media.session.PlaybackState.STATE_PLAYING, published().state)
+        assertEquals("nothing moves yet", 0f, published().playbackSpeed)
+        service.mediaCallback.onPause()
+        idle()
+        idleMain()
+        assertEquals(android.media.session.PlaybackState.STATE_PAUSED, published().state)
+        pass(6_000)
+        assertEquals("t9", controller.ui.value.music.current?.id)
+        assertFalse(controller.ui.value.music.playing)
     }
 
     @Config(sdk = [34], shadows = [Canceller::class, EffectSwitch::class, CapturingMediaSession::class])
@@ -1045,15 +1161,16 @@ class VoiceControllerTest {
         try {
             val base = "http://127.0.0.1:${server.address.port}"
             withMusicService { service ->
-                val token = service.mediaSession.sessionToken
-                fun shown() = CapturingMediaSession.metadataByToken[token]
+                fun shown() = CapturingMediaSession.metadataByToken[checkNotNull(service.mediaSession).sessionToken]
                 fun play(id: String, cover: String) {
-                    val song = Track(id, 200_000, "http://bridge/media/$id", thumbnail = cover)
+                    val song = Track(id, 200_000, "http://bridge/media/$id", title = "Song $id", artist = "Singer", thumbnail = cover)
                     hooks.onEvent(ServerEvent.Music("play", song, emptyList()))
                     pass(1_100)
                     idleMain()
                 }
                 play("t2", "$base/cover")
+                assertEquals("Song t2", shown()?.getString(android.media.MediaMetadata.METADATA_KEY_TITLE))
+                assertEquals("Singer", shown()?.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST))
                 waitFor("the cover is published") {
                     idleMain()
                     shown()?.getBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART) != null
@@ -1061,7 +1178,7 @@ class VoiceControllerTest {
                 play("t3", "$base/gone")
                 assertEquals("t3", shown()?.getString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID))
                 assertNull(shown()?.getBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART))
-                assertTrue(service.mediaSession.isActive)
+                assertTrue(checkNotNull(service.mediaSession).isActive)
             }
         } finally {
             server.stop(0)

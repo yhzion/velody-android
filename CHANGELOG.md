@@ -8,7 +8,7 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ### Fixed
 
-- While Velody plays a song, the media buttons of your car, headset and phone now control it, and they show the title, artist and cover. Before, they could go to another music app.
+- While Velody plays a song, the media buttons of your car, headset and phone now control it, and they show the title, artist and, when there is one, the cover (your phone fetches it from the picture's own site, usually YouTube). Before, they could go to another music app.
 
 ## [1.2.72] - 2026-12-31
 

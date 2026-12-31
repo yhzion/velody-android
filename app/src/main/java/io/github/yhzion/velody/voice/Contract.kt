@@ -46,6 +46,8 @@ data class MusicState(
     val shuffle: Boolean = false,
     val repeatOne: Boolean = false,
     val playlist: Playlist? = null,
+    /** Asked to play and still on its way. */
+    val loading: Boolean = false,
 )
 
 /** What the boss said. Corrections of a sentence keep its [seq]. */

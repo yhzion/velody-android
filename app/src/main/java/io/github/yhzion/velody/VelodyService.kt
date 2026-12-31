@@ -79,7 +79,31 @@ class ServiceGate {
 class VelodyService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private val mainHandler = Handler(Looper.getMainLooper())
-    internal lateinit var mediaSession: MediaSession
+    /**
+     * There only while a song is. Android hands the media keys to the app that last made a sound and has a session,
+     * active or not: one kept over a conversation or a drive would take them from the music app he had paused.
+     */
+    internal var mediaSession: MediaSession? = null
+        private set
+    internal val mediaCallback = object : MediaSession.Callback() {
+        override fun onPlay() = media("play")
+        override fun onPause() = media("pause")
+        override fun onSkipToNext() = media("next")
+        override fun onSkipToPrevious() = media("previous")
+        override fun onSeekTo(pos: Long) {
+            published = null // the media controls forget the position on a seek and wait to be told, however small it was
+            media("seek", pos)
+        }
+        override fun onFastForward() = seekRelative(10_000L)
+        override fun onRewind() = seekRelative(-10_000L)
+        override fun onStop() = media("stop")
+
+        // The media controls of Android 13 take the notification's place: its Stop is offered there too.
+        override fun onCustomAction(action: String, extras: Bundle?) {
+            if (action != ACTION_STOP) return
+            startService(Intent(this@VelodyService, VelodyService::class.java).setAction(ACTION_STOP))
+        }
+    }
     private var listening = true
     private var navigating = false
     private var following = false
@@ -90,42 +114,17 @@ class VelodyService : Service() {
     private var foregroundShown = false
     private var published: Published? = null
 
-    private class Published(val playing: Boolean, val position: Long, val at: Long)
+    private class Published(val state: Int, val speed: Float, val position: Long, val at: Long)
 
     override fun onCreate() {
         super.onCreate()
         createChannel()
-        mediaSession = MediaSession(this, TAG).apply {
-            setCallback(object : MediaSession.Callback() {
-                override fun onPlay() = media("play")
-                override fun onPause() = media("pause")
-                override fun onSkipToNext() = media("next")
-                override fun onSkipToPrevious() = media("previous")
-                override fun onSeekTo(pos: Long) = media("seek", pos)
-                override fun onFastForward() = seekRelative(10_000L)
-                override fun onRewind() = seekRelative(-10_000L)
-                override fun onStop() = media("stop")
-                // The media controls of Android 13 take the notification's place: its Stop is offered here too.
-                override fun onCustomAction(action: String, extras: Bundle?) {
-                    if (action != ACTION_STOP) return
-                    startService(Intent(this@VelodyService, VelodyService::class.java).setAction(ACTION_STOP))
-                }
-            })
-            setPlaybackToLocal(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build(),
-            )
-            setActive(false)
-        }
         runningService = this
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             (VelodyRuntime.controller(applicationContext) as? VoiceController)?.stopFromService()
-            mediaSession.setActive(false)
             // An Android task goes on without his microphone and music. The start that says so is on its way.
             if (gate.isWanted()) return START_NOT_STICKY
             foregroundShown = false // the last word of the song must not put the notification back
@@ -136,13 +135,19 @@ class VelodyService : Service() {
         }
         if (intent?.action == ACTION_MEDIA) {
             intent.getStringExtra(EXTRA_MEDIA_ACTION)?.let { media(it) }
-            return START_STICKY // a touch of a button changes nothing of why the service runs
+            // A touch that outlives the service which showed the button makes a new one: that one leaves again.
+            if (!foregroundShown) {
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+            return if (following) START_NOT_STICKY else START_STICKY
         }
         listening = intent?.getBooleanExtra(EXTRA_LISTENING, true) ?: true
         val songOn = intent?.getBooleanExtra(EXTRA_SONG, false) ?: false
         navigating = intent?.getBooleanExtra(EXTRA_WAY, false) ?: false
         following = !listening && !songOn && !navigating // only an Android task keeps it here
         music = VelodyRuntime.instance?.ui?.value?.music ?: MusicState()
+        updateMediaSession(music) // first: the notification carries the session's token
         val notification = buildNotification(listening, navigating, following, music)
         val types = (if (listening) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
             (if (songOn || navigating) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0) or
@@ -150,7 +155,6 @@ class VelodyService : Service() {
             (if (following) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0)
         // Android lets no microphone be opened from the background. On a way the rest goes on without it: she still says the turns.
         if (!show(notification, types) && !(navigating && listening && show(notification, types and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE.inv()))) {
-            mediaSession.setActive(false)
             releaseWakeLock()
             stopSelf()
             return START_NOT_STICKY
@@ -158,12 +162,10 @@ class VelodyService : Service() {
         foregroundShown = true
         if (!gate.enter()) {
             foregroundShown = false
-            mediaSession.setActive(false)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf(startId) // a newer start is already on its way otherwise
             return START_NOT_STICKY
         }
-        updateMediaSession(music)
         acquireWakeLock()
         return if (following) START_NOT_STICKY else START_STICKY // the task is gone with the app
     }
@@ -189,8 +191,9 @@ class VelodyService : Service() {
     override fun onDestroy() {
         foregroundShown = false
         if (runningService === this) runningService = null
-        forgetTrack()
-        mediaSession.release()
+        closeSession()
+        // A song's last states come from another thread than the stop, and one may have put the notification back.
+        getSystemService(NotificationManager::class.java).cancel(NOTIF_ID)
         releaseWakeLock()
         super.onDestroy()
     }
@@ -255,16 +258,17 @@ class VelodyService : Service() {
         if (track != null) {
             builder.setContentTitle(track.title.ifBlank { "Velody is playing music" })
                 .setContentText(track.artist.ifBlank { "Velody music" })
-                .setLargeIcon(artwork.takeIf { metadataTrack == track })
+                .setLargeIcon(artwork)
                 .setStyle(
                     Notification.MediaStyle()
-                        .setMediaSession(mediaSession.sessionToken)
+                        .setMediaSession(mediaSession?.sessionToken)
                         .setShowActionsInCompactView(0, 1, 2),
                 )
             builder.addAction(mediaAction("previous", "Previous", android.R.drawable.ic_media_previous, 2))
-            val playPause = if (music.playing) "pause" else "play"
-            val playPauseTitle = if (music.playing) "Pause" else "Play"
-            val playPauseIcon = if (music.playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+            val on = music.playing || music.loading
+            val playPause = if (on) "pause" else "play"
+            val playPauseTitle = if (on) "Pause" else "Play"
+            val playPauseIcon = if (on) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
             builder.addAction(mediaAction(playPause, playPauseTitle, playPauseIcon, 3))
             builder.addAction(mediaAction("next", "Next", android.R.drawable.ic_media_next, 4))
         } else {
@@ -294,62 +298,49 @@ class VelodyService : Service() {
     }
 
     private fun updateMusic(state: MusicState) {
-        val notificationChanged = music.current != state.current ||
-            music.playing != state.playing || music.previous != state.previous || music.next != state.next
+        val notificationChanged = music.current != state.current || music.playing != state.playing ||
+            music.loading != state.loading || music.previous != state.previous || music.next != state.next
         music = state
         updateMediaSession(state)
         if (notificationChanged) postNotification()
     }
 
-    /**
-     * Keeps the song's notification current. A song that has ended changes who the service is for, so its start or stop
-     * that follows shows the rest: an update then could land after the service is gone and stay in the shade.
-     */
+    /** The last state always wins. One that comes after the service was told to stop is taken down in [onDestroy]. */
     private fun postNotification() {
-        if (!foregroundShown || !gate.isWanted() || music.current == null) return
+        if (!foregroundShown) return
         val notification = buildNotification(listening, navigating, following, music)
         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification)
     }
 
     private fun updateMediaSession(state: MusicState) {
-        val track = state.current
-        if (track == null) {
-            forgetTrack()
-            mediaSession.setMetadata(null)
-            mediaSession.setPlaybackState(playbackState(PlaybackState.STATE_STOPPED, 0))
-            mediaSession.setActive(false)
-            return
-        }
-        if (metadataTrack != track) showTrack(track)
-        publishPosition(state)
-        if (!mediaSession.isActive) mediaSession.setActive(true)
+        val track = state.current ?: return closeSession()
+        val session = mediaSession ?: openSession().also { mediaSession = it }
+        if (metadataTrack != track) showTrack(session, track)
+        publishPosition(session, state)
+        if (!session.isActive) session.setActive(true)
     }
 
     /** The position runs on by itself in whoever shows it: it is told again only when it does something else, not at every tick. */
-    private fun publishPosition(state: MusicState) {
+    private fun publishPosition(session: MediaSession, state: MusicState) {
         val now = SystemClock.elapsedRealtime()
+        // A song on its way counts as playing: a headset's one button then stops it coming, instead of asking for it again.
+        val code = if (state.playing || state.loading) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
+        val speed = if (state.playing) 1f else 0f
         val last = published
-        if (last != null && last.playing == state.playing) {
-            val expected = last.position + if (state.playing) now - last.at else 0
+        if (last != null && last.state == code && last.speed == speed) {
+            val expected = last.position + ((now - last.at) * speed).toLong()
             if (abs(state.positionMs - expected) < POSITION_SLACK_MS) return
         }
-        published = Published(state.playing, state.positionMs, now)
-        mediaSession.setPlaybackState(
-            playbackState(
-                if (state.playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
-                state.positionMs,
-                state.playing,
-            ),
-        )
+        published = Published(code, speed, state.positionMs, now)
+        session.setPlaybackState(playbackState(code, state.positionMs, speed))
     }
 
     /** Title and artist at once, the cover when it has come. Without one the song is shown and steered the same. */
-    private fun showTrack(track: Track) {
+    private fun showTrack(session: MediaSession, track: Track) {
         forgetTrack()
         metadataTrack = track
-        val url = (VelodyRuntime.instance as? VoiceController)?.mediaArtworkUrl(track)?.toHttpUrlOrNull()
-        mediaSession.setMetadata(mediaMetadata(track, url?.toString(), null))
-        if (url == null) return
+        session.setMetadata(mediaMetadata(track, null))
+        val url = (VelodyRuntime.instance as? VoiceController)?.mediaArtworkUrl(track)?.toHttpUrlOrNull() ?: return
         val call = artworkClient.newCall(Request.Builder().url(url).build())
         artworkCall = call
         call.enqueue(object : Callback {
@@ -367,7 +358,7 @@ class VelodyService : Service() {
                 mainHandler.post {
                     if (artworkCall !== call || runningService !== this@VelodyService) return@post
                     artwork = bitmap
-                    mediaSession.setMetadata(mediaMetadata(track, url.toString(), bitmap))
+                    session.setMetadata(mediaMetadata(track, bitmap))
                     postNotification()
                 }
             }
@@ -382,21 +373,34 @@ class VelodyService : Service() {
         published = null
     }
 
-    private fun mediaMetadata(track: Track, artworkUrl: String?, artwork: Bitmap?): MediaMetadata {
+    private fun openSession() = MediaSession(this, TAG).apply {
+        setCallback(mediaCallback)
+        setPlaybackToLocal(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build(),
+        )
+    }
+
+    private fun closeSession() {
+        forgetTrack()
+        mediaSession?.release()
+        mediaSession = null
+    }
+
+    private fun mediaMetadata(track: Track, artwork: Bitmap?): MediaMetadata {
         val builder = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, track.id)
-            .putLong(MediaMetadata.METADATA_KEY_DURATION, track.durationMs)
+        // A length of 0 would hold every reader of the position at 0; left out, it is simply unknown.
+        if (track.durationMs > 0) builder.putLong(MediaMetadata.METADATA_KEY_DURATION, track.durationMs)
         track.title.takeIf { it.isNotBlank() }?.let { builder.putString(MediaMetadata.METADATA_KEY_TITLE, it) }
         track.artist.takeIf { it.isNotBlank() }?.let { builder.putString(MediaMetadata.METADATA_KEY_ARTIST, it) }
-        artworkUrl?.let {
-            builder.putString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI, it)
-            builder.putString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI, it)
-        }
         artwork?.let { builder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) }
         return builder.build()
     }
 
-    private fun playbackState(state: Int, position: Long, playing: Boolean = false): PlaybackState =
+    private fun playbackState(state: Int, position: Long, speed: Float): PlaybackState =
         PlaybackState.Builder()
             .setActions(
                 PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
@@ -406,7 +410,7 @@ class VelodyService : Service() {
                     PlaybackState.ACTION_STOP,
             )
             .addCustomAction(PlaybackState.CustomAction.Builder(ACTION_STOP, "Stop", R.drawable.ic_media_stop).build())
-            .setState(state, position.coerceAtLeast(0), if (playing) 1f else 0f)
+            .setState(state, position.coerceAtLeast(0), speed)
             .build()
 
     companion object {

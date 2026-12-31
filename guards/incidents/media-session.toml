@@ -6,5 +6,5 @@ kind = "outside"
 guards = ["app:VoiceControllerTest.musicServicePublishesMediaSessionAndTransportNotification"]
 [incident.replant]
 file = "app/src/main/java/io/github/yhzion/velody/VelodyService.kt"
-old = "mediaSession.setActive(true)"
-new = "mediaSession.setActive(false)"
+old = "session.setActive(true)"
+new = "session.setActive(false)"
