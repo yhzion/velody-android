@@ -199,18 +199,23 @@ internal class MusicPlayer(
     private var focusRequest: AudioFocusRequest? = null
     private var hasFocus = false
 
+    /** Another player took the sound for good: the song is kept, and its keys are not. */
+    private var yielded = false
+
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         thread.run {
             when (change) {
                 AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                     hasFocus = false
                     interruption.begin(playing, passing = change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
-                    if (playing) pauseInternal()
+                    if (change == AudioManager.AUDIOFOCUS_LOSS) yielded = true // for good, not a call that ends
+                    if (playing) pauseInternal() else if (yielded) emit()
                 }
 
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> applyVolume(DUCK_THRESHOLD * 2)
                 AudioManager.AUDIOFOCUS_GAIN -> {
                     hasFocus = true
+                    yielded = false
                     applyVolume(voiceLevel())
                     if (interruption.end()) resumeInternal()
                 }
@@ -282,10 +287,7 @@ internal class MusicPlayer(
                     emit()
                 }
 
-                "previous" -> {
-                    val now = current ?: return@run
-                    queue.back(now)?.let { playTrack(it) }
-                }
+                "previous" -> previousInternal()
 
                 "shuffle" -> {
                     if (current == null) return@run
@@ -320,9 +322,10 @@ internal class MusicPlayer(
 
     fun pause() {
         thread.run {
+            val awaited = pendingPlay && !prepared
             pendingPlay = false // a song that is still loading waits as well
             interruption.forget()
-            if (playing) pauseInternal()
+            if (playing) pauseInternal() else if (awaited) emit()
         }
     }
 
@@ -334,8 +337,43 @@ internal class MusicPlayer(
         thread.run { if (queue.next != null) advanceInternal() }
     }
 
+    fun previous() {
+        thread.run { previousInternal() }
+    }
+
+    fun seekTo(position: Long) {
+        thread.run {
+            // A player that still loads takes a seek for an error, and the song would be skipped.
+            val mp = player?.takeIf { prepared } ?: return@run
+            // MediaPlayer counts in Int: a song of unknown length ends there too.
+            val end = current?.durationMs?.takeIf { it > 0 } ?: Int.MAX_VALUE.toLong()
+            val target = position.coerceIn(0, end.coerceAtMost(Int.MAX_VALUE.toLong()))
+            try {
+                mp.seekTo(target.toInt())
+                positionMs = target
+                sendPlayback()
+                emit()
+            } catch (e: Exception) {
+                Log.w(TAG, "seek failed", e)
+            }
+        }
+    }
+
+    /**
+     * From the last position the song was at or was sent to, not from what the player says: it still tells the old one
+     * while a seek is under way, and presses that follow each other quickly would not add up.
+     */
+    fun seekBy(delta: Long) {
+        thread.run { seekTo(positionMs + delta) }
+    }
+
     fun stop() {
         thread.run { stopInternal() }
+    }
+
+    private fun previousInternal() {
+        val now = current ?: return
+        queue.back(now)?.let { playTrack(it) }
     }
 
     /** Comes thirty times a second, day and night: without a song it wakes nobody. */
@@ -445,6 +483,7 @@ internal class MusicPlayer(
         playing = false
         prepared = false
         pendingPlay = true
+        yielded = false // a new song is asked for: it takes its place again
         val base = baseUrl()
         val resolved = if (base.isBlank()) null else resolveMediaUrl(track.url, base)
         if (resolved == null) {
@@ -506,7 +545,10 @@ internal class MusicPlayer(
 
     private fun resumeInternal() {
         val mp = player ?: return
-        if (!prepared) pendingPlay = true
+        if (!prepared && !pendingPlay) {
+            pendingPlay = true
+            emit() // it is on its way again
+        }
         if (!prepared || playing) return
         if (!hasFocus && !requestFocus()) return
         try {
@@ -597,6 +639,7 @@ internal class MusicPlayer(
         queue.clear()
         repeatOne = false
         interruption.forget()
+        yielded = false
         abandonFocus()
         emit()
     }
@@ -642,6 +685,7 @@ internal class MusicPlayer(
         if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             focusRequest = request
             hasFocus = true
+            yielded = false
             return true
         }
         return false
@@ -681,7 +725,7 @@ internal class MusicPlayer(
     }
 
     private fun emit() {
-        onState(MusicState(current, playing, positionMs, queue.previous, queue.next != null, queue.shuffle, repeatOne, queue.playlist()))
+        onState(MusicState(current, playing, positionMs, queue.previous, queue.next != null, queue.shuffle, repeatOne, queue.playlist(), yielded, pendingPlay && !prepared))
     }
 
     companion object {

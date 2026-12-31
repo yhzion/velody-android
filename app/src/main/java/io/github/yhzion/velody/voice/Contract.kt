@@ -31,6 +31,7 @@ data class Track(
     val artist: String = "",
     val playlist: String? = null,
     val radio: Boolean = false,
+    val thumbnail: String? = null,
 )
 
 data class PlaylistEntry(val key: Long, val track: Track)
@@ -45,6 +46,10 @@ data class MusicState(
     val shuffle: Boolean = false,
     val repeatOne: Boolean = false,
     val playlist: Playlist? = null,
+    /** Another player has taken the song's place; it waits until he asks for it again. */
+    val yielded: Boolean = false,
+    /** Asked to play and still on its way. */
+    val loading: Boolean = false,
 )
 
 /** What the boss said. Corrections of a sentence keep its [seq]. */

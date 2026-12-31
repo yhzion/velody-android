@@ -171,6 +171,7 @@ class VoiceController(
                 if (!powered) return@MusicPlayer
                 audio.setOwnSound(musicState.playing || videoPlaying)
                 _ui.update { it.copy(music = musicState) }
+                VelodyService.onMusicState(musicState)
                 (musicState.current != null).let { if (it != songOn) syncService(songOn = it) }
             },
         )
@@ -413,6 +414,28 @@ class VoiceController(
             "previous", "shuffle", "repeat_one" -> musicPlayer.onServerMusic(action, null, emptyList())
             "stop" -> musicPlayer.stop()
         }
+    }
+
+    /**
+     * Media buttons and notification actions. The player is its own; only a stop is told, for the gateway clears the
+     * song's stage. [ms] is where to seek to, or by how much.
+     */
+    internal fun media(action: String, ms: Long = -1) {
+        if (!powered) return
+        when (action) {
+            "play" -> musicPlayer.resume()
+            "pause" -> musicPlayer.pause()
+            "next" -> musicPlayer.next()
+            "previous" -> musicPlayer.previous()
+            "seek" -> if (ms >= 0) musicPlayer.seekTo(ms)
+            "seek_by" -> musicPlayer.seekBy(ms)
+            "stop" -> music("stop")
+        }
+    }
+
+    internal fun mediaArtworkUrl(track: Track): String? {
+        val base = VoiceEndpoint.httpBase(settings.serverHost.ifBlank { DEFAULT_HOST }) ?: return track.thumbnail
+        return resolveMediaUrl(track.thumbnail, base)
     }
 
     override fun selectTrack(current: Long, entry: Long) {

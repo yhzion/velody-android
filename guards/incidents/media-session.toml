@@ -1,0 +1,10 @@
+[[incident]]
+fixed = "1.2.74"
+says = "벨로디가 노래를 트는 동안 차량, 이어폰, 폰의 재생 버튼이 벨로디를 조작하고"
+cause = "Velody played MusicPlayer audio without an active MediaSession, so Bluetooth media buttons could go to another app"
+kind = "outside"
+guards = ["app:VoiceControllerTest.musicServicePublishesMediaSessionAndTransportNotification"]
+[incident.replant]
+file = "app/src/main/java/io/github/yhzion/velody/VelodyService.kt"
+old = "session.setActive(true)"
+new = "session.setActive(false)"
