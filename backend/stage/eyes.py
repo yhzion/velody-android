@@ -143,11 +143,11 @@ async def link(ws, session) -> None:
         while True:
             await turned.wait()
             turned.clear()
-            jpeg, focal, turn = around.pop()
-            if session.table.way is None or not session.pages:
+            jpeg, focal, turn, at = around.pop()
+            if at is None or session.table.way is None or not session.pages:
                 continue
             try:
-                made = await asyncio.to_thread(surface, jpeg, turn, focal)
+                made = {**await asyncio.to_thread(surface, jpeg, turn, focal), "at": at}
             except Exception as exc:  # noqa: BLE001 - the figures on the map stand without it
                 if not away:
                     log.warning("no reality view: %s", repr(exc)[:160])
@@ -185,7 +185,9 @@ async def link(ws, session) -> None:
     try:
         async for raw in ws:
             if frame := _frame(raw):
-                latest[:] = around[:] = [frame]
+                way = session.table.way
+                latest[:] = [frame]
+                around[:] = [(*frame, way.get("at") if way else None)]  # where he is as the camera takes it
                 new.set()
                 turned.set()
     finally:

@@ -53,7 +53,7 @@ The mode can also change during navigation. Velody switches to a driving route w
 - App: Only during navigation, the app sends the location once a second and runs a foreground service of type `location`. It sends rear-camera frames (640×480, about 6 per second) to the stage's `/eyes` endpoint only while the app is in the foreground.
 - `tools/eyes/server.py` (127.0.0.1:8132): Detects objects, estimates distances, reads traffic light colors, and identifies lane markings in a single frame. It doesn't store the images.
 - `tools/reality/server.py` (127.0.0.1:8133): Turns a single frame into a grid of distances and finds the road under the camera. It doesn't store the images.
-- `backend/stage/eyes.py`: Converts detections to coordinates in meters and tracks the same objects across frames. It asks for new surroundings about twice a second.
+- `backend/stage/eyes.py`: Converts detections to coordinates in meters and tracks the same objects across frames. It asks for new surroundings about twice a second, and sends each with the place and heading you had when the camera frame reached the stage, so they are put there.
 - `backend/stage/web/surface.js` and `reality.js`: Build the surface from the grid and draw it, or the 3D models, on the map using three.js.
 
 The [Cuestream contract](cuestream-contract.md) documents the messages.

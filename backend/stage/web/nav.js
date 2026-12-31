@@ -124,7 +124,7 @@ export class Way {
         center: route.line[0], zoom: 16, pitch: 55, maxPitch: 85, maxZoom: 24, attributionControl: false, pixelRatio: Math.min(devicePixelRatio, 2),
       });
       for (const event of ['dragstart', 'rotatestart', 'zoomstart', 'pitchstart']) this.map.on(event, (e) => e.originalEvent && this.hold());
-      this.reality = new Reality(maplibre, NIGHT_SKY);
+      this.reality = new Reality(maplibre, NIGHT_SKY, () => this.realise(this.real));
       this.map.once('style.load', () => this.dress());
       const puck = document.createElement('div');
       puck.className = 'n-puck';

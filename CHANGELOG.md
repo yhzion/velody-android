@@ -18,6 +18,7 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 ### Fixed
 
 - The weather behind the screen now shows snow when the Korea Meteorological Administration reports it. It used to draw rain.
+- Velody now takes the sky of this moment from what the Korea Meteorological Administration observes. It used to take a forecast for one or two hours later, so what she said and drew could miss falling snow.
 
 ## [1.2.70] - 2026-12-31
 

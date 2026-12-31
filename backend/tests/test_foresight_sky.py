@@ -39,5 +39,26 @@ class SkyTest(unittest.TestCase):
         self.assertEqual(self.drawn(53, 2.0, "눈", source="Open-Meteo"), "rain")  # abroad, where it has nothing better
 
 
+class ObservedSkyTest(unittest.TestCase):
+    """The sky "now" of the Korean service: what it observes, not the first hour of its forecast, which lies an hour or two ahead."""
+
+    def now(self, observed: str, forecast: str) -> str:
+        page = f'<span class="hid">날씨: </span><span class="wic">{observed}</span>\n<span class="hid">기온: </span><span>-1.3<small>℃</small></span>'.encode()
+        hour = {"time": "21시", "temp": "1", "chillTemp": "-2", "weatherText": forecast, "pop": "30", "pcp": "-", "sno": "-", "wsValue": "1"}
+        week = [{"date": "2026-12-31", "items": [hour], **dict.fromkeys(("tmnText", "tmxText", "weatherAmKo", "popAmText", "weatherPmKo", "popPmText"), "-")}]
+        ahead = ("rawDailyItems = " + json.dumps(week)).encode()
+        spots = [{"latitude": 37.57, "longitude": 126.98, "dongCode": "1"}]
+        with mock.patch.object(lookup, "place_name", return_value="동"), mock.patch.object(lookup, "_json", return_value=spots), \
+                mock.patch.object(lookup, "_fetch", side_effect=lambda url, *_, **__: ahead if "digital-forecast" in url else page):
+            return lookup._korean_sky(37.57, 126.98)["now"]["sky"]
+
+    def test_the_sky_now_is_the_observed_one(self):
+        self.assertEqual(self.now("눈", "흐림"), "눈")
+        self.assertEqual(self.now("비", "눈"), "비")
+
+    def test_where_nothing_is_observed_falling_the_forecast_says_how_the_sky_is(self):
+        self.assertEqual(self.now("", "구름 많음"), "구름 많음")
+
+
 if __name__ == "__main__":
     unittest.main()

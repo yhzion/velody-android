@@ -34,6 +34,9 @@ def seen(*objects, lanes=()) -> dict:
     return {"size": [640, 480], "objects": list(objects), "lanes": list(lanes), "thumb": "dGh1bWI="}
 
 
+MADE = {"columns": 2, "rows": 1, "focal": 1.6, "down": [0.0, 1.0, 0.0], "height": 1.4, "depth": "AAAAAA==", "picture": "cGljdHVyZQ=="}  # his surroundings, as the reality view makes them
+
+
 class PlaceTest(unittest.TestCase):
     def test_a_pixel_and_its_depth_become_metres_beside_and_ahead(self):
         objects, lanes = eyes.place(seen(found("car", 480, 20), found("traffic_light", 320, 40, light="red"), lanes=[[[120, 400, 8], [220, 330, 16]]]), 400)
@@ -91,6 +94,8 @@ class TracksTest(unittest.TestCase):
 
 
 class LineTest(SessionCase):
+    AT = {"lat": 37.5, "lon": 127.0, "heading": 0, "speed": 3.0, "along": 0, "left_m": 11100, "left_s": 900, "step": 0, "to_step": 11100}
+
     class Phone:
         def __init__(self, frames):
             self.frames = frames
@@ -105,13 +110,14 @@ class LineTest(SessionCase):
         head = json.dumps({"focal": focal, "turn": turn}).encode()
         return struct.pack(">I", len(head)) + head + b"jpeg"
 
-    def scenes(self, *frames, way=True, ask=None, surface=None, page=None, shown_to_nobody=False):
+    def scenes(self, *frames, way=True, fixed=True, ask=None, surface=None, page=None, shown_to_nobody=False):
         async def day():
             shown = page or Page()
-            s = self.session(shown)
+            s = self.s = self.session(shown)
             if way:
                 s.table.navigation({"route": ROUTE})
-                s.table.navigation({"at": {"lat": 37.5, "lon": 127.0, "heading": 0, "speed": 3.0, "along": 0, "left_m": 11100, "left_s": 900, "step": 0, "to_step": 11100}})
+            if way and fixed:
+                s.table.navigation({"at": self.AT})
             if shown_to_nobody:
                 s.pages.clear()
             self.surface = surface or mock.Mock(side_effect=OSError("not installed"))
@@ -141,14 +147,26 @@ class LineTest(SessionCase):
         self.assertEqual(scenes, [{"away": True}])
 
     def test_his_surroundings_go_to_the_page_and_no_more_often_than_it_takes_them(self):
-        made = {"columns": 2, "rows": 1, "focal": 1.6, "down": [0.0, 1.0, 0.0], "height": 1.4, "depth": "AAAAAA==", "picture": "cGljdHVyZQ=="}
+        made = dict(MADE)
         scenes, asked = self.scenes(self.frame(), self.frame(), self.frame(), surface=mock.Mock(return_value=made))
         self.assertEqual(self.surface.call_args_list, [mock.call(b"jpeg", 90, 400.0)])
-        self.assertEqual([m for m in scenes if "surface" in m], [{"surface": made}])
+        self.assertEqual([m for m in scenes if "surface" in m], [{"surface": {**made, "at": self.AT}}])
         self.assertEqual(sum("objects" in m for m in scenes), 3)
 
+    def test_his_surroundings_are_placed_where_he_was_when_the_camera_saw_them(self):
+        def drives_on(*_):
+            self.s.table.way = {**self.s.table.way, "at": {**self.AT, "lon": 127.001, "heading": 90}}
+            return dict(MADE)
+
+        scenes, _ = self.scenes(self.frame(), surface=mock.Mock(side_effect=drives_on))
+        self.assertEqual([m["surface"]["at"] for m in scenes if "surface" in m], [self.AT])
+
+    def test_before_the_phone_has_said_where_it_is_no_surroundings_are_made(self):
+        self.scenes(self.frame(), self.frame(), fixed=False)
+        self.surface.assert_not_called()
+
     def test_a_line_that_has_not_taken_his_surroundings_gets_no_more(self):
-        made = {"columns": 2, "rows": 1, "focal": 1.6, "down": [0.0, 1.0, 0.0], "height": 1.4, "depth": "AAAAAA==", "picture": "cGljdHVyZQ=="}
+        made = dict(MADE)
 
         class Slow(Page):
             async def send(self, text: str) -> None:

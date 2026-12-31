@@ -109,7 +109,7 @@ const BUILDS = {
 
 export class Reality {
   /** `maplibre`: the library, for the place on the globe of what is drawn; `night`: the sky of the map without surroundings. */
-  constructor(maplibre, night) {
+  constructor(maplibre, night, stands) {
     this.maplibre = maplibre;
     this.night = night;
     this.world = new THREE.Group(); // turned to where he heads
@@ -123,7 +123,9 @@ export class Reality {
     this.passed = []; // older ones, of which the roadside behind him is drawn
     this.behind = new THREE.Plane(new THREE.Vector3(0, 0, 1), 2); // cuts off what lies ahead of him
     this.route = null; // the way ahead on the road of his surroundings: { mesh, spot, heading: 0 }
-    this.surfaced = -Infinity;
+    this.surfaced = -Infinity; // when the picture that stands was read
+    this.stands = stands; // told when one does
+    this.taken = this.stood = 0; // of the pictures given: the last, and the one that stands or was dropped
     this.tint = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
     this.me = null;
     this.walk = null;
@@ -213,16 +215,18 @@ export class Reality {
     return performance.now() - this.surfaced < FRESH_MS;
   }
 
-  /** One picture as surroundings (tools/reality), taken where he is now. */
+  /** One picture as surroundings (tools/reality), placed where he was when the camera saw it (`made.at`). */
   surface(made) {
     if (!this.at) return;
     const { positions, uvs, index, sides, road, sky } = surfaceMesh(made, this.walk ? 1 : 2.5);
-    if (!index.length) return; // only sky or his own bonnet: what stood, or the figures, stand on
-    const taken = (this.surfaced = performance.now());
-    const spot = this.spot(taken), heading = -this.world.rotation.y / TURN;
+    if (!index.length) return this.expire(); // only sky or his own bonnet: what stood stays no longer than without any picture
+    const taken = ++this.taken;
+    const { lon, lat, heading } = made.at;
     const picture = new Image();
     picture.onload = () => {
-      if (this.surfaced !== taken) return; // a newer one is on its way, or he has left the view
+      if (taken <= this.stood) return; // a newer one stands already, or he has left the view
+      this.stood = taken;
+      this.surfaced = performance.now();
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
       geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
@@ -233,14 +237,20 @@ export class Reality {
       const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide }));
       mesh.frustumCulled = false;
       const old = this.front;
-      this.front = { mesh, spot, heading, sides };
+      this.front = { mesh, spot: [lon, lat], heading, sides };
       this.around.add(mesh);
       this.colours(picture, made, road, sky);
       this.paint();
       if (old) this.leave(old);
+      this.stands?.();
       this.map?.triggerRepaint();
     };
     picture.src = `data:image/jpeg;base64,${made.picture}`;
+  }
+
+  /** Surroundings that no newer picture has followed make way for the figures. */
+  expire() {
+    if (this.front && !this.surrounded()) this.takeDown();
   }
 
   /** The colours of the ground and the sky that the camera sees: of each the middle one, so that lane paint and wires do not count. */
@@ -282,8 +292,13 @@ export class Reality {
     while (this.passed.length > KEPT || (this.passed.length && Math.hypot(...metresBetween(this.passed[0].spot, this.front.spot)) > GONE_M)) discard(this.passed.shift());
   }
 
-  /** Take his surroundings down. */
+  /** Leave the view of his surroundings: what stands, and what is still being read. */
   forget() {
+    this.stood = this.taken;
+    this.takeDown();
+  }
+
+  takeDown() {
     this.surfaced = -Infinity;
     if (this.front) discard(this.front);
     this.passed.forEach(discard);
@@ -318,7 +333,7 @@ export class Reality {
 
   /** What one picture of the camera has shown. */
   see({ objects = [], lanes = [] }) {
-    if (this.front && !this.surrounded()) this.forget();
+    this.expire();
     const seen = new Set();
     for (const o of objects) {
       if (!BUILDS[o.kind]) continue;

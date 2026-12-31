@@ -114,10 +114,14 @@ class SurfaceTest(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class ViewTest(unittest.TestCase):
-    """The page's reality view (``reality.js``) with a car seen ahead, given one picture as surroundings."""
+    """The page's reality view (``reality.js``) with a car seen ahead. A picture of surroundings stands when the test says that it
+    has been read (``read(n)``), and time passes when the test says so (``wait(ms)``)."""
 
-    def given(self, depth: np.ndarray) -> dict:
-        made = {"columns": depth.shape[1], "rows": depth.shape[0], "focal": depth.shape[1] / 1.6, "down": [0, 1, 0], "height": 1.4, "depth": geometry.packed(depth), "picture": ""}
+    def made(self, depth: np.ndarray, lon: float = 127.0, lat: float = 37.5, heading: float = 0.0) -> dict:
+        return {"columns": depth.shape[1], "rows": depth.shape[0], "focal": depth.shape[1] / 1.6, "down": [0, 1, 0], "height": 1.4,
+                "depth": geometry.packed(depth), "picture": "", "at": {"lon": lon, "lat": lat, "heading": heading}}
+
+    def run_view(self, steps: str, **surfaces: dict) -> list:
         web = ROOT / "backend/stage/web"
         hook = f"export const resolve = (name, context, next) => name === 'three' ? {{url: {json.dumps((web / 'vendor/three.module.js').as_uri())}, shortCircuit: true}} : next(name, context);"
         ask = (
@@ -125,28 +129,67 @@ class ViewTest(unittest.TestCase):
             f"register('data:text/javascript,' + encodeURIComponent({json.dumps(hook)}));"
             "const pixels = { canvas: {}, drawImage() {}, getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(4 * w * h) }) };"
             "globalThis.document = { createElement: () => ({ getContext: () => pixels }) };"
-            "globalThis.Image = class { set src(v) { setTimeout(() => this.onload()); } };"
+            "const pictures = []; globalThis.Image = class { set src(v) { pictures.push(this); } };"
+            "let clock = 1000; performance.now = () => clock;"
             f"const {{ Reality }} = await import({json.dumps((web / 'reality.js').as_uri())});"
             "const view = new Reality({ MercatorCoordinate: { fromLngLat: () => ({}) } }, {});"
-            "view.self({ lon: 127, lat: 37.5, heading: 0 }, false);"
-            "view.see({ objects: [{ id: 1, kind: 'car', x: 0, z: 15 }] });"
-            f"view.surface({json.dumps(made)});"
-            "const surrounded = view.surrounded();"
-            "await new Promise((done) => setTimeout(done, 20));"
-            "view.ease(performance.now());"
-            "console.log(JSON.stringify({ surrounded, figures: view.figures.visible }));"
+            "const read = (n) => pictures[n].onload(), wait = (ms) => { clock += ms; };"
+            "const see = () => view.see({ objects: [{ id: 1, kind: 'car', x: 0, z: 15 }] });"
+            "const move = (lon, heading) => view.self({ lon, lat: 37.5, heading }, false);"
+            "const told = [];"
+            "const tell = () => { view.ease(performance.now()); const p = view.front?.mesh.position;"
+            "  told.push({ surrounded: view.surrounded(), figures: view.figures.visible, at: p ? [Math.round(p.x), Math.round(-p.z)] : null }); };"
+            + "".join(f"const {name} = {json.dumps(made)};" for name, made in surfaces.items())
+            + "move(127, 0); see();" + steps + "console.log(JSON.stringify(told));"
         )
         run = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", ask], capture_output=True, text=True, timeout=30, check=True)
         return json.loads(run.stdout)
 
+    def street(self, **at) -> dict:
+        return self.made(road(1.4, 0.0, 30, 40, 25.0), **at)
+
     def test_surroundings_stand_in_place_of_the_figures(self):
-        self.assertEqual(self.given(road(1.4, 0.0, 30, 40, 25.0)), {"surrounded": True, "figures": False})
+        self.assertEqual(self.run_view("view.surface(one); read(0); tell();", one=self.street()), [{"surrounded": True, "figures": False, "at": [0, 0]}])
+
+    def test_surroundings_stand_where_the_camera_was_when_it_took_them(self):
+        # he has driven 88 m east and turned before the picture comes back
+        told = self.run_view("move(127.001, 90); wait(1000); view.surface(one); read(0); tell();", one=self.street())
+        self.assertEqual(told[0]["at"], [-88, 0])
+
+    def test_surroundings_are_there_once_their_picture_is(self):
+        told = self.run_view(
+            "view.surface(one); view.surface(two); tell(); read(0); tell(); read(1); tell();",
+            one=self.street(), two=self.street(lon=127.001),
+        )
+        self.assertEqual(told, [
+            {"surrounded": False, "figures": True, "at": None},
+            {"surrounded": True, "figures": False, "at": [0, 0]},  # a newer one on its way does not take this one's place
+            {"surrounded": True, "figures": False, "at": [88, 0]},
+        ])
+
+    def test_a_picture_that_is_read_late_does_not_take_a_newer_ones_place_nor_come_back(self):
+        told = self.run_view(
+            "view.surface(one); view.surface(two); read(1); read(0); tell(); view.surface(one); view.forget(); read(2); tell();",
+            one=self.street(), two=self.street(lon=127.001),
+        )
+        self.assertEqual(told, [{"surrounded": True, "figures": False, "at": [88, 0]}, {"surrounded": False, "figures": True, "at": None}])
 
     def test_a_picture_with_nothing_to_stand_around_him_leaves_the_figures(self):
         bonnet = np.zeros((30, 40))
         bonnet[20:] = 1.5  # close before the camera, under the sky
         for depth in (np.zeros((30, 40)), bonnet):
-            self.assertEqual(self.given(depth), {"surrounded": False, "figures": True})
+            told = self.run_view("view.surface(one); tell();", one=self.made(depth))
+            self.assertEqual(told, [{"surrounded": False, "figures": True, "at": None}])
+
+    def test_pictures_of_nothing_do_not_keep_old_surroundings_standing(self):
+        told = self.run_view(
+            "view.surface(one); read(0); wait(500); view.surface(sky); tell(); for (let i = 0; i < 6; i++) { wait(500); view.surface(sky); } tell();",
+            one=self.street(), sky=self.made(np.zeros((30, 40))),
+        )
+        self.assertEqual(told, [
+            {"surrounded": True, "figures": False, "at": [0, 0]},  # one such picture does not blank the street
+            {"surrounded": False, "figures": True, "at": None},
+        ])
 
 
 if __name__ == "__main__":

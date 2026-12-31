@@ -23,10 +23,14 @@ const SURFACE_S: f64 = 0.5;
 /// A reality view that is not there is asked again after so long.
 const ABSENT_S: f64 = 10.0;
 
-/// The newest frame that nobody has looked at: the JPEG, the pixels of its focal length, how far it is to be turned.
+/// The JPEG, the pixels of its focal length, how far it is to be turned, and for his surroundings `at` of the way as the camera
+/// took it, where they are placed.
+type Frame = (Bytes, f64, i64, Option<Value>);
+
+/// The newest frame that nobody has looked at.
 #[derive(Default)]
 struct Latest {
-    frame: RefCell<Option<(Bytes, f64, i64)>>,
+    frame: RefCell<Option<Frame>>,
     new: Notify,
 }
 
@@ -54,8 +58,9 @@ pub(crate) async fn link(stage: &Rc<RefCell<Stage>>, session: Rc<RefCell<Session
         let Data::Binary(raw) = data else { continue };
         if let Some((jpeg, focal, turn)) = eyes::frame(&raw) {
             let jpeg = raw.slice_ref(jpeg);
-            for waiting in [&latest, &around] {
-                *waiting.frame.borrow_mut() = Some((jpeg.clone(), focal, turn));
+            let at = session.borrow().table.way.as_ref().and_then(|way| way.get("at").cloned());
+            for (waiting, at) in [(&latest, None), (&around, at)] {
+                *waiting.frame.borrow_mut() = Some((jpeg.clone(), focal, turn, at));
                 waiting.new.notify_one();
             }
         }
@@ -68,7 +73,7 @@ async fn surround(session: Rc<RefCell<Session>>, around: Rc<Latest>, url: String
     let mut away = false;
     loop {
         around.new.notified().await;
-        let Some((jpeg, focal, turn)) = around.frame.borrow_mut().take() else { continue };
+        let Some((jpeg, focal, turn, Some(at))) = around.frame.borrow_mut().take() else { continue };
         let unseen = {
             let session = session.borrow();
             session.table.way.is_none() || session.pages.is_empty()
@@ -77,8 +82,11 @@ async fn surround(session: Rc<RefCell<Session>>, around: Rc<Latest>, url: String
             continue;
         }
         match velody_out::eyes::surface(&url, jpeg.into(), turn, focal).await {
-            Ok(made) => {
+            Ok(mut made) => {
                 away = false;
+                if let Value::Object(made) = &mut made {
+                    made.insert("at".to_owned(), at);
+                }
                 table::surroundings(&session, &made, cancel).await?;
                 clock.sleep(SURFACE_S).await;
             }
@@ -99,7 +107,7 @@ async fn look(session: Rc<RefCell<Session>>, latest: Rc<Latest>, url: String, cl
     let mut away = false;
     loop {
         latest.new.notified().await;
-        let Some((jpeg, focal, turn)) = latest.frame.borrow_mut().take() else { continue };
+        let Some((jpeg, focal, turn, _)) = latest.frame.borrow_mut().take() else { continue };
         // `at` of the way as it stands when the picture is sent off, not of the one he is on when it is answered
         let Some(at) = session.borrow().table.way.as_ref().map(|way| way.get("at").cloned()) else { continue };
         let seen = match velody_out::eyes::look(&url, jpeg.into(), turn, focal).await {
@@ -256,7 +264,50 @@ mod tests {
                 }
                 // the eyes are away, and the surroundings come all the same
                 assert!(told.contains(&AWAY.to_owned()), "{told:?}");
-                assert!(told.contains(&r#"{"type": "navigation", "scene": {"surface": {"columns": 2}}}"#.to_owned()), "{told:?}");
+                let made = r#"{"type": "navigation", "scene": {"surface": {"columns": 2, "at": {"speed": 3.0}}}}"#;
+                assert!(told.contains(&made.to_owned()), "{told:?}");
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn his_surroundings_are_placed_where_he_was_when_the_camera_saw_them() {
+        LocalSet::new()
+            .run_until(async {
+                let service = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = format!("http://{}", service.local_addr().unwrap());
+                let (stage, _home) = stage(|config| (config.eyes_url, config.reality_url) = (NOBODY.to_owned(), url));
+                let session = stage.borrow_mut().session("fold");
+                let (link_of_page, _page_says, mut page) = line().await;
+                let call = Arc::new(Call { target: Arc::from(&b"/ws"[..]), peer: [127, 0, 0, 1].into(), headers: Default::default() });
+                session.borrow_mut().pages.push(Rc::new(Page { link: link_of_page, call }));
+                let (_camera, incoming, mut phone) = line().await;
+                let (shared, its) = (Rc::clone(&session), Rc::clone(&stage));
+                drop(sys::local(async move { link(&its, shared, incoming).await }));
+                let clock = stage.borrow().clock.clone();
+                let drive = |lon: f64| session.borrow_mut().table.way = serde_json::json!({"at": {"lon": lon}}).as_object().cloned();
+
+                drive(1.0);
+                phone.send(frame("first")).await.unwrap();
+                let (first, _) = shown(&service).await;
+                // one that waits its turn is of the place where it was taken too
+                phone.send(frame("second")).await.unwrap();
+                clock.sleep(0.1).await;
+                drive(2.0);
+                answer(first, 200, r#"{"columns": 1}"#).await;
+                let second = shown(&service).await.0;
+                answer(second, 200, r#"{"columns": 2}"#).await;
+                let mut told = Vec::new();
+                while told.len() < 2 {
+                    let heard = heard(&mut page).await.unwrap();
+                    if heard.contains("surface") {
+                        told.push(heard);
+                    }
+                }
+                for (made, columns) in told.iter().zip(1..) {
+                    let placed = format!(r#"{{"columns": {columns}, "at": {{"lon": 1.0}}}}}}}}"#);
+                    assert!(made.ends_with(&placed), "not placed where the camera saw it: {made}");
+                }
             })
             .await;
     }

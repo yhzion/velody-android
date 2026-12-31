@@ -18,3 +18,22 @@ marker = "no snow where the Korean service sees snow"
 file = "backend/native/velody-stage/src/foresight.rs"
 old = 'current.insert("weather_code".into(), SNOW.into());'
 new = 'let _ = SNOW;'
+
+[[incident]]
+id = "rust-later-sky-now"
+fixed = "1.2.71"
+says = "지금 하늘은 기상청의 관측값으로"
+cause = "the sky 'now' of the Korean weather service was the first hour of its forecast, one or two hours ahead, while its observation page named the snow that was falling; only its temperature and wind were read from that page"
+kind = "outside"
+guards = ["test:test_foresight_sky.ObservedSkyTest.test_the_sky_now_is_the_observed_one"]
+[incident.replant]
+file = "backend/stage/lookup.py"
+old = 'sky=seen or hours[0]["sky"],'
+new = 'sky=hours[0]["sky"],'
+[incident.rust]
+guards = ["cargo:velody-stage::lookup::sources::tests::the_sky_now_is_the_observed_one"]
+marker = "not the observed sky"
+[incident.rust.replant]
+file = "backend/native/velody-stage/src/lookup/sources.rs"
+old = '.filter(|seen| !seen.is_empty())'
+new = '.filter(|_| false)'
