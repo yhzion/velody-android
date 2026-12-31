@@ -2744,9 +2744,10 @@ const WAKE_MS = 300; // the app may bring the player back before the page hears 
 let veiled = false; // the player is hidden over a song
 let unveiled = -Infinity; // when it last came back
 let waking = false; // whether the gesture under way, or the one just ended, is such a touch
+// Whether a finger that lands now only wakes the player. What stays on the screen over a hidden player works with one touch.
+const wakes = (e) => (veiled || performance.now() - unveiled < WAKE_MS) && !e.target.closest('#queue button, #sign.on, #kept.new, #onair, #solid-credits');
 addEventListener('pointerdown', (e) => {
-  // These stay on the screen over a hidden player, and work with one touch.
-  if (e.isPrimary) waking = (veiled || performance.now() - unveiled < WAKE_MS) && !e.target.closest('#queue button, #sign.on, #kept.new, #onair, #solid-credits');
+  if (e.isPrimary) waking = wakes(e);
 }, true);
 addEventListener('click', (e) => {
   if (!waking || !e.detail) return; // a key's click has no count, and passes
@@ -2762,7 +2763,7 @@ addEventListener('pointerdown', (e) => {
   const find = resting() && base.placeExpr?.startsWith('perch ') && !song.id && !question && !say && !e.target.closest('button, a, input, #dock, #records, #queue, #archive');
   const { x, y, r } = base.pos;
   const her = !song.id && !say && !thing && Math.hypot(e.clientX - x, e.clientY - y) < Math.max(r * 1.15, 34);
-  press = { id: e.pointerId, x: e.clientX, y: e.clientY, her, free: !say && !thing && !her, find: find ? moment : null };
+  press = { id: e.pointerId, x: e.clientX, y: e.clientY, her, free: !say && !thing && !her, find: find ? moment : null, wakes: wakes(e) }; // a second finger has its own answer
   base.look(e.clientX, e.clientY);
   if (say || e.target.closest('#dock button')) light(e.clientX, e.clientY);
   if (her) {
@@ -2785,9 +2786,9 @@ function lift() {
 addEventListener('pointercancel', lift);
 addEventListener('pointerup', (e) => {
   if (press?.id !== e.pointerId) return;
-  const { her, free, find } = press;
+  const { her, free, find, wakes: woke } = press;
   lift();
-  if (waking || e.target.closest('#player')) return;
+  if (waking || woke || e.target.closest('#player')) return;
   if (find === moment && resting() && !song.id && base.placeExpr?.startsWith('perch ')) {
     base.placeExpr = 'home';
     ownPlace = base.moved = propsListener = null;

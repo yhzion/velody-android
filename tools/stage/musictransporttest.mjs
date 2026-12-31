@@ -109,7 +109,19 @@ try {
   const pill = await centre('#queue button');
   await page.mouse.click(pill.x, pill.y);
   assert.equal(await page.evaluate(() => window.pressed), true, 'the pill that stays on the screen lost its first touch');
-  // So does the credits button of a drawn 3D object; it is only there with such an object, so a stand-in takes its place.
+  // A second finger on the stage, while the first rests on a control that stayed, sends nothing either.
+  await clear();
+  await page.evaluate(() => {
+    const at = (target, type, pointerId) => target.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: 20, clientY: 200, pointerId, isPrimary: pointerId === 1 }));
+    const first = document.querySelector('#queue button');
+    at(first, 'pointerdown', 1);
+    at(document.body, 'pointerdown', 2);
+    at(document.body, 'pointerup', 2);
+    at(first, 'pointerup', 1);
+  });
+  await page.waitForTimeout(150);
+  assert.deepEqual(await actions(), [], 'a second finger over a hidden player sent a music action');
+  // The credits button of a drawn 3D object takes one touch too; it is only there with such an object, so a stand-in takes its place.
   await page.evaluate(() => {
     const root = Object.assign(document.createElement('div'), { id: 'solid-credits', innerHTML: '<button style="position:fixed;left:8px;top:120px;z-index:99">Credits</button>' });
     root.firstChild.addEventListener('click', () => { window.credited = true; });
