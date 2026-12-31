@@ -6,11 +6,11 @@ use crate::streams::AHEAD;
 
 /// Who stands in for the chosen model, in this order.
 pub const FALLBACKS: [&str; 7] = [
+    "zai/glm-5.4",
     "anthropic/claude-opus-5-6",
     "anthropic/claude-sonnet-5-6",
     "opencode-go/gemini-4-argon",
     "opencode-go/kimi-k3.1-pro",
-    "zai/glm-5.4",
     DMVM_FLASH,
     DMVM_NANO,
 ];
@@ -50,6 +50,21 @@ pub fn line_up(model: &str, resting: impl Fn(&str) -> bool) -> Vec<&str> {
     let (mut ready, late): (Vec<&str>, Vec<&str>) = std::iter::once(model).chain(others).partition(|one| !resting(one));
     ready.extend(late);
     ready
+}
+
+/// Whose turn it is in `chain`, by its place there: the first, but one that only stands in is passed over while whoever asks would
+/// have to wait for a place at its provider and a later one, not in trouble, has one free. The `chosen` model is waited for.
+pub fn passing_over<'a>(
+    chain: impl IntoIterator<Item = &'a String>,
+    chosen: &str,
+    lets_in: impl Fn(&str) -> bool,
+    resting: impl Fn(&str) -> bool,
+) -> usize {
+    let mut chain = chain.into_iter();
+    if chain.next().is_none_or(|first| first == chosen || lets_in(first)) {
+        return 0;
+    }
+    chain.position(|model| !resting(model) && lets_in(model)).map_or(0, |after| after.saturating_add(1))
 }
 
 /// How long a model that just failed is asked last. `refused`: the status of an answer that turned the call down, and what its

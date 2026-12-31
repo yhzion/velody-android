@@ -158,7 +158,7 @@ class AskTest(FinderTest):
         self.put("_ask", model)
         self.assertEqual(finder.ask("?"), {"n": 1})
         self.assertEqual(asked, finder.model_choice.pool("eyes"))
-        self.assertEqual(asked[-3:], ["zai/glm-5.4", "local/dmvm-flash", "local/dmvm-nano"])
+        self.assertEqual(asked[1:], ["zai/glm-5.4", "anthropic/claude-opus-5-6", "local/dmvm-flash", "local/dmvm-nano"])
 
     def test_every_model_is_asked_in_a_way_it_accepts(self) -> None:
         """Claude Sonnet refuses to be told not to think, and thinks for longer than there is when nobody tells it to answer at once."""

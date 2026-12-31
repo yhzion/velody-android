@@ -110,7 +110,7 @@ pub struct Role {
 const BUNKER: &str = "datamaker/bunker-flash";
 const OPUS: &str = "anthropic/claude-opus-5-6";
 const SONNET: &str = "anthropic/claude-sonnet-5-6";
-/// Paid fallback before the on-premise DMVM models.
+/// Stands in first, before any Claude model; the models of this workstation come last.
 const GLM: &str = "zai/glm-5.4";
 
 const fn role(id: &'static str, title: &'static str, about: &'static str) -> Role {
@@ -121,7 +121,7 @@ const fn role(id: &'static str, title: &'static str, about: &'static str) -> Rol
 pub const ROLES: [Role; 15] = [
     role("mind", "Conversation and decisions", "Understands your requests, decides what to do and replies."),
     Role {
-        stand_ins: &[SONNET, GLM, DMVM_FLASH, DMVM_NANO],
+        stand_ins: &[GLM, SONNET, DMVM_FLASH, DMVM_NANO],
         effort: "none",
         within: 2.0,
         ..role("fast", "Quick decisions", "Distinguishes side conversations and summarizes results. Must respond within 2 seconds.")
@@ -140,7 +140,7 @@ pub const ROLES: [Role; 15] = [
         ..role("speech", "Public speaking", "Prepares remarks while Velody greets the audience. Slower models can work here.")
     },
     Role {
-        stand_ins: &[OPUS, GLM, DMVM_FLASH, DMVM_NANO],
+        stand_ins: &[GLM, OPUS, DMVM_FLASH, DMVM_NANO],
         effort: "none",
         within: 4.0,
         sees: true,
@@ -170,17 +170,17 @@ pub const ROLES: [Role; 15] = [
         ..role("song", "Song scenes", "Directs scenes and writes new songs. Changes take effect on the next track.")
     },
     Role {
-        stand_ins: &[OPUS, GLM, DMVM_FLASH, DMVM_NANO],
+        stand_ins: &[GLM, OPUS, DMVM_FLASH, DMVM_NANO],
         effort: "none",
         ..role("dance", "Choreography", "Plans dance movements for songs.")
     },
     Role {
-        stand_ins: &[OPUS, SONNET, GLM, DMVM_FLASH, DMVM_NANO],
+        stand_ins: &[GLM, OPUS, SONNET, DMVM_FLASH, DMVM_NANO],
         effort: "none",
         ..role("lyrics", "Lyrics translation", "Translates lyrics into Korean.")
     },
     Role {
-        stand_ins: &[OPUS, GLM, DMVM_FLASH, DMVM_NANO],
+        stand_ins: &[GLM, OPUS, DMVM_FLASH, DMVM_NANO],
         within: 30.0,
         ..role("agent", "Tasks", "Handles research, file organization and other requests.")
     },

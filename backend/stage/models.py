@@ -10,6 +10,7 @@ import http.client
 import itertools
 import json
 import logging
+import math
 import socket
 import sys
 import threading
@@ -25,8 +26,8 @@ CHAT_URL = "http://127.0.0.1:10100/v1/chat/completions"
 API_KEY = "opencodex-loopback"
 LIMITS = {"local": 16, "anthropic": 16, "coralbricks": 1, "datamaker": 16, "opencode-go": 10, "zai": 2}  # streams at once that a provider serves at full speed
 EFFORT = {"anthropic": "minimal", "zai": "minimal"}  # the fastest start; the others take "none", and "low" works everywhere
-FALLBACKS = ("anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6",
-             "opencode-go/gemini-4-argon", "opencode-go/kimi-k3.1-pro", "zai/glm-5.4",
+FALLBACKS = ("zai/glm-5.4", "anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6",
+             "opencode-go/gemini-4-argon", "opencode-go/kimi-k3.1-pro",
              model_choice.DMVM_FLASH, model_choice.DMVM_NANO)
 
 HANDS, RICHER, AHEAD = range(3)  # who goes first: what the person waits for, what makes it better, what he may ask next
@@ -83,24 +84,42 @@ class Gate:
         self.waiting: list[tuple] = []
         self.order = itertools.count()
 
-    async def enter(self, who) -> None:
+    def join(self, who) -> asyncio.Future:
+        """Takes a place in the line at once; what comes back is done when `who` is inside."""
         turn = asyncio.get_running_loop().create_future()
         self.waiting.append((who, next(self.order), turn))
         self.admit()
+        return turn
+
+    def withdraw(self, who, turn: asyncio.Future) -> None:
+        if turn.done() and not turn.cancelled():
+            self.leave(who)
+        else:
+            self.waiting = [w for w in self.waiting if w[2] is not turn]
+
+    async def enter(self, who, turn: asyncio.Future) -> None:
         try:
             await turn
         except asyncio.CancelledError:
-            if turn.cancelled():
-                self.waiting = [w for w in self.waiting if w[2] is not turn]
-            else:
-                self.leave(who)
+            self.withdraw(who, turn)
             raise
 
+    def next_in(self, waiting: list[tuple]) -> tuple | None:
+        """Which of those waiting goes in now."""
+        if not waiting or len(self.inside) >= self.places:
+            return None
+        first = min(waiting, key=lambda w: (w[0].rank, w[1]))
+        if first[0].rank == AHEAD and sum(w.rank == AHEAD for w in self.inside) >= min(BACKGROUND, self.places - 1 or 1):
+            return None
+        return first
+
+    def lets_in(self, who) -> bool:
+        """Whether `who` would be inside at once if he joined now, behind all who wait."""
+        he = (who, math.inf, None)
+        return self.next_in([*self.waiting, he]) is he
+
     def admit(self) -> None:
-        while self.waiting and len(self.inside) < self.places:
-            first = min(self.waiting, key=lambda w: (w[0].rank, w[1]))
-            if first[0].rank == AHEAD and sum(w.rank == AHEAD for w in self.inside) >= min(BACKGROUND, self.places - 1 or 1):
-                return
+        while first := self.next_in(self.waiting):
             self.waiting.remove(first)
             if not first[2].done():
                 self.inside.append(first[0])
@@ -202,13 +221,17 @@ class _Voice:
         self.model, self.sock = model, None
         self.place: Gate | None = None  # where it is one of those inside
         self.who = who
+        self.turn = gate(model).join(who)  # now, not when the task begins: whoever chooses next has to see it
+        self.begun = False
         self.task = asyncio.create_task(self._run(who, prompt, heard))
+        self.task.add_done_callback(self._never_began)
 
     async def _run(self, who, prompt: str, heard: asyncio.Queue) -> None:
         tell = asyncio.get_running_loop().call_soon_threadsafe
         g = gate(self.model)
         asked = time.monotonic()
-        await g.enter(who)
+        self.begun = True
+        await g.enter(who, self.turn)
         self.place = g
         who.queued += time.monotonic() - asked
         try:
@@ -221,6 +244,10 @@ class _Voice:
             tell(heard.put_nowait, (self, exc))
         finally:
             self.give_way()
+
+    def _never_began(self, _task: asyncio.Task) -> None:
+        if not self.begun:
+            gate(self.model).withdraw(self.who, self.turn)
 
     def give_way(self) -> None:
         if self.place:
@@ -236,9 +263,18 @@ class _Voice:
                 pass  # already closed
 
 
+def passing_over(chain: list[str], who) -> int:
+    """Whose turn it is in `chain`, by its place there: the first, but one that only stands in is passed over while `who` would have to
+    wait for a place at its provider and a later one, not in trouble, has one free. The chosen model is waited for."""
+    if chain[0] == who.model or gate(chain[0]).lets_in(who):
+        return 0
+    now = time.monotonic()
+    return next((n for n, model in enumerate(chain) if _resting.get(model, 0) <= now and gate(model).lets_in(who)), 0)
+
+
 async def speak(who):
     """Yields what a model says to `who` (model, system, prompt(), rank, stop, limit, eager). None means: another model has taken
-    over and starts anew from who.prompt()."""
+    over and starts anew from who.prompt(). Whoever is passed over for want of a place stays in the line and may be asked later."""
     heard: asyncio.Queue = asyncio.Queue()
     chain = line_up(who.model)
     voices: list[_Voice] = []
@@ -248,7 +284,7 @@ async def speak(who):
 
     def call_next(why: Exception | None = None) -> None:
         if chain:
-            voices.append(_Voice(chain.pop(0), who, who.prompt(), heard))
+            voices.append(_Voice(chain.pop(passing_over(chain, who)), who, who.prompt(), heard))
         elif not voices:
             raise why or TimeoutError("no model answers")
 

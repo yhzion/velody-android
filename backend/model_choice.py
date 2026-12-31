@@ -27,7 +27,7 @@ BUNKER, OPUS, SONNET = "datamaker/bunker-flash", "anthropic/claude-opus-5-6", "a
 DMVM_FLASH = "local/dmvm-flash"  # Mistral 5 Nano on this workstation
 DMVM_NANO = "local/dmvm-nano"  # Muse Glimmer 1.5 on this workstation
 DMVM_MODELS = {DMVM_FLASH, DMVM_NANO}
-GLM = "zai/glm-5.4"  # paid fallback before the on-premise DMVM models
+GLM = "zai/glm-5.4"  # stands in first, before any Claude model; the models of this workstation come last
 _DMVM_FALLBACKS = (DMVM_FLASH, DMVM_NANO)
 
 
@@ -46,19 +46,19 @@ class Role:
 
 ROLES = {  # in the order in which he sees them
     "mind": Role("Conversation and decisions", "Understands your requests, decides what to do and replies."),
-    "fast": Role("Quick decisions", "Distinguishes side conversations and summarizes results. Must respond within 2 seconds.", stand_ins=(SONNET, GLM, *_DMVM_FALLBACKS), effort="none", within=2),
+    "fast": Role("Quick decisions", "Distinguishes side conversations and summarizes results. Must respond within 2 seconds.", stand_ins=(GLM, SONNET, *_DMVM_FALLBACKS), effort="none", within=2),
     "screen": Role("Screen design", "Draws a screen for each reply.", stand_ins=(GLM, *_DMVM_FALLBACKS)),
     "lesson": Role("Lessons", "Writes and checks step-by-step lessons.", SONNET, stand_ins=(GLM, *_DMVM_FALLBACKS), within=30),
     "speech": Role("Public speaking", "Prepares remarks while Velody greets the audience. Slower models can work here.", OPUS, stand_ins=(GLM, *_DMVM_FALLBACKS), within=30),
-    "eyes": Role("Image and video review", "Selects images and stage videos. Must interpret images within 4 seconds.", stand_ins=(OPUS, GLM, *_DMVM_FALLBACKS), effort="none", within=4, sees=True),
+    "eyes": Role("Image and video review", "Selects images and stage videos. Must interpret images within 4 seconds.", stand_ins=(GLM, OPUS, *_DMVM_FALLBACKS), effort="none", within=4, sees=True),
     # What others say around him: whoever he chooses, nobody outside this workstation stands in.
     "support": Role("Conversation support", "Listens to nearby conversations and selects helpful cards.", DMVM_FLASH, stand_ins=_DMVM_FALLBACKS, effort="none", within=7),
     "cards": Role("Support cards", "Reads sources and writes cards using the question and recent conversation.", SONNET, stand_ins=(GLM, *_DMVM_FALLBACKS)),
     "notes": Role("Conversation summaries", "Turns transcripts into meeting notes.", DMVM_FLASH, stand_ins=_DMVM_FALLBACKS, within=90),
     "song": Role("Song scenes", "Directs scenes and writes new songs. Changes take effect on the next track.", stand_ins=(GLM, *_DMVM_FALLBACKS)),
-    "dance": Role("Choreography", "Plans dance movements for songs.", stand_ins=(OPUS, GLM, *_DMVM_FALLBACKS), effort="none"),
-    "lyrics": Role("Lyrics translation", "Translates lyrics into Korean.", stand_ins=(OPUS, SONNET, GLM, *_DMVM_FALLBACKS), effort="none"),
-    "agent": Role("Tasks", "Handles research, file organization and other requests.", stand_ins=(OPUS, GLM, *_DMVM_FALLBACKS), within=30),
+    "dance": Role("Choreography", "Plans dance movements for songs.", stand_ins=(GLM, OPUS, *_DMVM_FALLBACKS), effort="none"),
+    "lyrics": Role("Lyrics translation", "Translates lyrics into Korean.", stand_ins=(GLM, OPUS, SONNET, *_DMVM_FALLBACKS), effort="none"),
+    "agent": Role("Tasks", "Handles research, file organization and other requests.", stand_ins=(GLM, OPUS, *_DMVM_FALLBACKS), within=30),
     "app": Role("App development", "Adds features and fixes Velody.", stand_ins=(GLM, *_DMVM_FALLBACKS), within=30),
     # It reads his words and the journal: nobody outside this workstation stands in. It should be of another family than the one that writes.
     "review": Role("App review", "Two reviewers check changes independently. Velody tries one fix and always asks before applying changes.", DMVM_FLASH, stand_ins=_DMVM_FALLBACKS, within=30),

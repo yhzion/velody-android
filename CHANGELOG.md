@@ -4,11 +4,17 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
-## [1.2.73] - 2026-12-31
+## [1.2.74] - 2027-01-01
 
 ### Fixed
 
 - While Velody plays a song, the media buttons of your car, headset and phone now control it, and they show the title, artist and, when there is one, the cover (your phone fetches it from the picture's own site, usually YouTube). Before, they could go to another music app.
+
+## [1.2.73] - 2026-12-31
+
+### Changed
+
+- When the model you chose for a role fails, GLM is now the first to take over, before any Claude model. GLM takes two requests at once, so the rest of a screen goes on to Claude without waiting. The models on this workstation still come last. Conversation support, conversation summaries, and app review stay on this workstation as before. The server must also run 1.2.73.
 
 ## [1.2.72] - 2026-12-31
 
