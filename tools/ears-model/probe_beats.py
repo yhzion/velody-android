@@ -79,7 +79,7 @@ def compare(checkpoint, native, exe, pairs, folder):
     stage = Path(__file__).resolve().parents[2] / "backend/stage"
     sys.path.insert(0, str(stage))
     analyze = importlib.import_module("analyze")
-    assert Path(analyze.__file__).resolve() == stage / "analyze.py"
+    assert analyze.__file__ and Path(analyze.__file__).resolve() == stage / "analyze.py"
     ref = analyze.Pulse.__new__(analyze.Pulse)
     ref.listen = Audio2Beats(checkpoint_path=str(checkpoint), device="cpu", float16=False)
     waves = list(inputs())
@@ -103,6 +103,7 @@ def compare(checkpoint, native, exe, pairs, folder):
     totals = {key: 0 for key in ("resampled", "mel", "beat", "downbeat")}
     timings = []
     with subprocess.Popen([exe, native, *paths], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        assert proc.stdin and proc.stdout
         try:
             if proc.stdout.readline().strip() != "ready":
                 raise RuntimeError("beat probe failed to load")

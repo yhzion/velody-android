@@ -5,7 +5,6 @@ import shutil
 import sys
 from pathlib import Path
 
-import numpy as np
 import torch
 from libra_tts import LibraTTS
 from libra_tts.torch_backend import CodecDecoder, Op, _decode_step, _Frame, _rms

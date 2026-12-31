@@ -32,7 +32,7 @@ def original(args):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     sys.path.insert(0, str(STAGE))
     align = importlib.import_module("align")
-    assert Path(align.__file__).resolve() == STAGE / "align.py"
+    assert align.__file__ and Path(align.__file__).resolve() == STAGE / "align.py"
     export = importlib.import_module("export")
     reference = importlib.import_module("reference")
     ear = align.Ear.__new__(align.Ear)
@@ -71,12 +71,19 @@ def create(path, seed, frames):
         for rest in (8, 17):
             pcm[rest * 44100 : (rest + 1) * 44100] = 0
     with wave.open(str(path), "wb") as stream:
-        stream.setparams((2, 2, 44100, 0, "NONE", None))
+        stream.setnchannels(2)
+        stream.setsampwidth(2)
+        stream.setframerate(44100)
         stream.writeframes(pcm.astype("<i2").tobytes())
+
+
+class Server(HTTPServer):
+    inputs: list[str]
 
 
 class Receiver(BaseHTTPRequestHandler):
     def do_POST(self):
+        assert isinstance(self.server, Server)
         assert self.path == "/transcribe"
         body = self.rfile.read(int(self.headers["Content-Length"]))
         assert json.loads(body)["audio_wav_b64"]
@@ -93,7 +100,7 @@ async def run(args, folder, server):
     port = server.server_port
     assert not 8100 <= port <= 8200 and port != 10100
     align, original_ear = original(args)
-    align.STT = f"http://127.0.0.1:{port}/transcribe"
+    vars(align)["STT"] = f"http://127.0.0.1:{port}/transcribe"
     client = consumer()
     client.command = (str(args.exe), str(args.native), str(port))
     client.env = {"CUDA_VISIBLE_DEVICES": ""}
@@ -167,7 +174,7 @@ def main():
     args = parser.parse_args()
     if [name for _, name in socket.if_nameindex()] != ["lo"] or sys.flags.optimize or os.environ.get("CUDA_VISIBLE_DEVICES") != "":
         raise RuntimeError("requires offline CPU namespace with assertions enabled")
-    with tempfile.TemporaryDirectory() as directory, HTTPServer(("127.0.0.1", 0), Receiver) as server:
+    with tempfile.TemporaryDirectory() as directory, Server(("127.0.0.1", 0), Receiver) as server:
         server.inputs = []
         thread = Thread(target=server.serve_forever)
         thread.start()
