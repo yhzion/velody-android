@@ -46,11 +46,6 @@ const KINDS: [(&str, &str); 10] = [
     ("dog", "dog"),
 ];
 
-/// What the stage calls a thing of the detector, when it is one of the road's.
-fn kind(label: &str) -> Option<&'static str> {
-    KINDS.iter().find(|(name, _)| *name == label).map(|&(_, kind)| kind)
-}
-
 /// Something the detector is sure of; the corners x0 y0 x1 y1 in pixels of the picture.
 #[derive(Clone, Copy, Debug, Default)]
 struct Found {
@@ -127,7 +122,7 @@ impl Eyes {
         self.lanes.draw(&picture);
         let mut objects = Vec::new();
         for one in &found {
-            objects.extend(self.object(&picture, &depth, one).map_err(wrong)?);
+            objects.extend(object(&self.labels, &picture, &depth, one).map_err(wrong)?);
         }
         let near = |&(u, v): &(i64, i64)| Some(json!([u, v, rounded(f64::from(depth.at(u, v)?), 1)]));
         // drawn in another picture: one that was held another way has other pixels
@@ -136,27 +131,27 @@ impl Eyes {
         let thumb = STANDARD.encode(encode_jpeg(&small, 60).map_err(wrong)?);
         Ok(json!({"size": [wide, high], "objects": objects, "lanes": lanes, "thumb": thumb}))
     }
+}
 
-    /// Nothing for what is none of the road's things, and for what has no pixel in the picture.
-    fn object(&self, picture: &Picture, depth: &Depth, found: &Found) -> Result<Option<Value>, velody_pil::PilError> {
-        let label = self.labels.get(found.label).map_or("", String::as_str);
-        let Some(kind) = kind(label) else { return Ok(None) };
-        let corners = found.corners.map(|v| geometry::py_round(f64::from(v)));
-        let Some(metres) = depth.core(corners.map(i64::from)) else { return Ok(None) };
-        let mut thing = Map::new();
-        thing.insert("kind".to_owned(), json!(kind));
-        thing.insert("score".to_owned(), json!(rounded(f64::from(found.score), 2)));
-        thing.insert("box".to_owned(), json!(corners));
-        thing.insert("depth".to_owned(), json!(rounded(metres, 1)));
-        if kind == "traffic_light" {
-            let light = geometry::crop(picture, corners.into())?;
-            let light = reading::light_colour(light.data.as_chunks().0);
-            if !light.is_empty() {
-                thing.insert("light".to_owned(), json!(light));
-            }
+/// Nothing for what is none of the road's things, and for what has no pixel in the picture.
+fn object(labels: &[String], picture: &Picture, depth: &Depth, found: &Found) -> Result<Option<Value>, velody_pil::PilError> {
+    let label = labels.get(found.label).map_or("", String::as_str);
+    let Some((_, kind)) = KINDS.iter().find(|(name, _)| *name == label) else { return Ok(None) };
+    let corners = found.corners.map(|v| geometry::py_round(f64::from(v)));
+    let Some(metres) = depth.core(corners.map(i64::from)) else { return Ok(None) };
+    let mut thing = Map::new();
+    thing.insert("kind".to_owned(), json!(kind));
+    thing.insert("score".to_owned(), json!(rounded(f64::from(found.score), 2)));
+    thing.insert("box".to_owned(), json!(corners));
+    thing.insert("depth".to_owned(), json!(rounded(metres, 1)));
+    if *kind == "traffic_light" {
+        let light = geometry::crop(picture, corners.into())?;
+        let light = reading::light_colour(light.data.as_chunks().0);
+        if !light.is_empty() {
+            thing.insert("light".to_owned(), json!(light));
         }
-        Ok(Some(Value::Object(thing)))
     }
+    Ok(Some(Value::Object(thing)))
 }
 
 impl Site for Eyes {
@@ -205,10 +200,15 @@ mod tests {
 
     #[test]
     fn a_motorcycle_is_one_by_either_name_of_a_detector() {
-        for name in ["motorbike", "motorcycle"] {
-            assert_eq!(kind(name), Some("motorcycle"), "a motorcycle is left out of the road");
+        let labels = ["motorbike", "motorcycle", "sofa"].map(str::to_owned);
+        let picture = Picture::new(velody_pil::Mode::RGB, 8, 8, vec![0; 192]).unwrap();
+        let depth = Depth { wide: 8, metres: vec![7.0; 64] };
+        let told = |label| object(&labels, &picture, &depth, &Found { score: 0.9, label, corners: [1.0, 1.0, 6.0, 6.0] }).unwrap();
+        for label in [0, 1] {
+            let thing = json!({"kind": "motorcycle", "score": 0.9, "box": [1, 1, 6, 6], "depth": 7.0});
+            assert_eq!(told(label), Some(thing), "a motorcycle is left out of the road");
         }
-        assert_eq!(kind("sofa"), None);
+        assert_eq!(told(2), None);
     }
 
     #[test]

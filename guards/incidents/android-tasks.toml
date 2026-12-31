@@ -62,7 +62,11 @@ kind = "dead-name"
 [incident.rust]
 guards = ["cargo:velody-eyes::road::tests::a_motorcycle_is_one_by_either_name_of_a_detector"]
 marker = "a motorcycle is left out of the road"
-[incident.rust.replant]
+[[incident.rust.replant]]
 file = "backend/native/velody-eyes/src/road/mod.rs"
-old = '("motorbike", "motorcycle"), // what this detector says'
-new = '("motorbike", ""),'
+old = "const KINDS: [(&str, &str); 10] = ["
+new = "const KINDS: [(&str, &str); 9] = ["
+[[incident.rust.replant]]
+file = "backend/native/velody-eyes/src/road/mod.rs"
+old = '    ("motorbike", "motorcycle"), // what this detector says'
+new = ""
