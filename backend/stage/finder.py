@@ -340,7 +340,7 @@ def ask(question: str, picture: bytes | None = None, patience: float = 5) -> dic
                 return d.result()
         if not tries:  # it has failed, not stalled
             if rest <= 0.5 or (model := next(line, None)) is None:
-                raise failure
+                raise failure or TimeoutError("the model did not answer")
             tries, again = {askers.submit(_ask, question, picture, rest, model)}, False
         elif not again and rest > 0.5:
             tries.add(askers.submit(_ask, question, picture, rest, model))

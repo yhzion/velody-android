@@ -985,7 +985,7 @@ mod tests {
     fn a_model_that_fails_is_followed_by_those_that_stand_in_for_it() {
         let line = ["datamaker/bunker-flash", "anthropic/claude-opus-5-6", "zai/glm-5.4", "local/dmvm-flash", "local/dmvm-nano"];
         let (said, asked) = asked_with(|model, _| Some(model == "local/dmvm-nano"));
-        assert!(said);
+        assert!(said, "nobody stands in for the model that looks at pictures");
         assert_eq!(asked, line);
         let (said, asked) = asked_with(|_, _| Some(false));
         assert!(!said, "nobody answers");

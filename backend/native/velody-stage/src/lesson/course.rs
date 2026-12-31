@@ -1,7 +1,7 @@
 //! The scenes of S13. `tests/scripts/lesson.json` holds them and `lesson.trace.json` what `stage/lesson.py` asked, sent and
 //! kept in them, with `director.py`'s screen made up. Written by the judge of the plan (`W3/servers/judge/stage_s11_s13`).
 
-use super::{Hands, Lecture, answered, begin, prepare, saying};
+use super::{Director, Hands, Lecture, answered, begin, prepare, saying};
 use crate::foresight::course::{BASE, Tape, WALL, differs, models, page, scenes, stage};
 use crate::foresight::{Later, raised};
 use crate::models::Models;
@@ -236,4 +236,12 @@ fn a_lesson_is_given_as_the_python_gives_it() {
         wrong.extend(differs(&name, &got, wanted));
     }
     assert!(wrong.is_empty(), "{} scenes differ:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The scenes have authors of their own; this is the list that a real lesson gets.
+#[test]
+fn a_real_lesson_has_those_who_stand_in_for_its_writer() {
+    let home = tempfile::tempdir().expect("a folder");
+    let authors = Director.authors(&stage(home.path(), Clock::by_hand(BASE, WALL))).expect("the authors");
+    assert!(authors.len() > 1, "nobody stands in for the writer of a lesson");
 }
