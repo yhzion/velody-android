@@ -852,6 +852,7 @@
           "items": {
             "type": "string",
             "enum": [
+              "android_task_press",
               "connectors",
               "haru",
               "memory",

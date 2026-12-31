@@ -192,8 +192,8 @@ class ChoiceTest(StageTest):
     def test_every_dance_that_a_kind_of_music_names_exists(self) -> None:
         named = {s for styles in choreo.SUITS.values() for s in styles} | {s for _, styles in choreo.KNOWN_FOR for s in styles}
         self.assertLessEqual(named, set(choreo.repertoire()))
-        self.assertIn("heart-point", choreo.names(["kpop"]))
-        self.assertIn("moonwalk-real", choreo.names(["moonwalk"]), "a recorded one")
+        self.assertIn("heart-point", choreo.repertoire()["kpop"]["moves"])
+        self.assertIn("moonwalk-real", choreo.repertoire()["moonwalk"]["moves"], "a recorded one")
         self.assertIn("macarena 8 ", choreo._told())
         json.dumps(choreo.repertoire())
 

@@ -1319,8 +1319,10 @@ pub async fn act(phone: &PhoneRef, text: &str) -> Result<(), Stop> {
 async fn run_action(phone: &PhoneRef, text: &str) -> Result<(), Stop> {
     if let Some(handed) = spawn::current() {
         handed.enter()?;
-        // Even a lookup warms the calendar. A later stretch can still add “on my other phone”.
-        spawn::wait(handover::sentence_over(&Cancel::new())).await??;
+        let waits = android_tasks::may_become(&phone.borrow(), text);
+        if waits {
+            spawn::wait(handover::sentence_over(&Cancel::new())).await??;
+        }
     }
     let core = core_of(phone);
     let Some(on_user_text) = &core.deps.on_user_text else { return Err(Stop::Failed("there are no actions".into())) };

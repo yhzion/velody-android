@@ -33,10 +33,11 @@ const LOST: Failure = Failure(StatusCode::NOT_FOUND, "no such thing");
 const UNSEEN: Failure = Failure(StatusCode::INTERNAL_SERVER_ERROR, "not seen");
 
 /// The names of the detector, and what the stage calls them.
-const KINDS: [(&str, &str); 9] = [
+const KINDS: [(&str, &str); 10] = [
     ("car", "car"),
     ("truck", "truck"),
     ("bus", "bus"),
+    ("motorbike", "motorcycle"), // what this detector says
     ("motorcycle", "motorcycle"),
     ("bicycle", "bicycle"),
     ("person", "person"),
@@ -44,6 +45,11 @@ const KINDS: [(&str, &str); 9] = [
     ("stop sign", "stop_sign"),
     ("dog", "dog"),
 ];
+
+/// What the stage calls a thing of the detector, when it is one of the road's.
+fn kind(label: &str) -> Option<&'static str> {
+    KINDS.iter().find(|(name, _)| *name == label).map(|&(_, kind)| kind)
+}
 
 /// Something the detector is sure of; the corners x0 y0 x1 y1 in pixels of the picture.
 #[derive(Clone, Copy, Debug, Default)]
@@ -134,7 +140,7 @@ impl Eyes {
     /// Nothing for what is none of the road's things, and for what has no pixel in the picture.
     fn object(&self, picture: &Picture, depth: &Depth, found: &Found) -> Result<Option<Value>, velody_pil::PilError> {
         let label = self.labels.get(found.label).map_or("", String::as_str);
-        let Some((_, kind)) = KINDS.iter().find(|(name, _)| *name == label) else { return Ok(None) };
+        let Some(kind) = kind(label) else { return Ok(None) };
         let corners = found.corners.map(|v| geometry::py_round(f64::from(v)));
         let Some(metres) = depth.core(corners.map(i64::from)) else { return Ok(None) };
         let mut thing = Map::new();
@@ -142,7 +148,7 @@ impl Eyes {
         thing.insert("score".to_owned(), json!(rounded(f64::from(found.score), 2)));
         thing.insert("box".to_owned(), json!(corners));
         thing.insert("depth".to_owned(), json!(rounded(metres, 1)));
-        if *kind == "traffic_light" {
+        if kind == "traffic_light" {
             let light = geometry::crop(picture, corners.into())?;
             let light = reading::light_colour(light.data.as_chunks().0);
             if !light.is_empty() {
@@ -196,6 +202,14 @@ pub(crate) fn serve() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_motorcycle_is_one_by_either_name_of_a_detector() {
+        for name in ["motorbike", "motorcycle"] {
+            assert_eq!(kind(name), Some("motorcycle"), "a motorcycle is left out of the road");
+        }
+        assert_eq!(kind("sofa"), None);
+    }
 
     #[test]
     fn the_middle_of_a_box_is_told_as_numpy_slices_it() {

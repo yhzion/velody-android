@@ -245,6 +245,70 @@ async fn only_complete_directed_requests_bypass_the_planner() {
         .await;
 }
 
+/// Words that cannot become a task of the phone are answered while he may still go on, as before there were such tasks.
+#[tokio::test(flavor = "current_thread")]
+async fn only_what_the_phone_could_be_asked_for_waits_for_the_end_of_the_sentence() {
+    LocalSet::new()
+        .run_until(async {
+            let begun = async |rig: &Rig, caller: &Client, words: &str| {
+                let unfinished = caller.begin(words, false);
+                for _ in 0..8 {
+                    tokio::task::yield_now().await;
+                }
+                let begun = rig.planned.borrow().iter().any(|planned| planned == words);
+                unfinished.settle();
+                tokio::task::yield_now().await;
+                unfinished.gone().await;
+                unfinished.gone().await;
+                assert_eq!(rig.planned.borrow().iter().filter(|planned| *planned == words).count(), 1, "{words}");
+                begun
+            };
+            let rig = Rig::new();
+            let mut caller = rig.open("able", Some(json!(true))).await;
+            for words in ["서울 날씨 알려줘", "이어폰으로 노래 틀어 줘", "우주는 왜 까매"] {
+                assert!(begun(&rig, &caller, words).await, "nothing was begun while he could still go on");
+            }
+            for words in ["내일 일정 알려줘", "오늘 온 메일 읽어 줘", "세 시에 알람 맞춰 줘", "내일 회의 몇 시야"]
+            {
+                assert!(!begun(&rig, &caller, words).await, "{words}");
+            }
+            caller.report(MANUAL, "active").await; // what he says next may be for the task
+            assert!(!begun(&rig, &caller, "부산 날씨 알려줘").await);
+            assert!(!caller.messages().await.iter().any(|message| message["type"] == "android_task"));
+            let old = rig.open("without", None).await;
+            assert!(begun(&rig, &old, "모레 일정 알려줘").await, "there is no phone to ask");
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_button_that_is_left_to_him_is_told_apart_and_nothing_else_has_a_reason() {
+    LocalSet::new()
+        .run_until(async {
+            let rig = Rig::new();
+            let mut caller = rig.open("caller", Some(json!(true))).await;
+            caller.report(MANUAL, "active").await;
+            for (state, reason) in
+                [("reply", json!("press")), ("verified", json!("press")), ("blocked", json!("other")), ("blocked", json!(null))]
+            {
+                caller.control(&json!({"type":"android_task_state", "id":MANUAL, "state":state, "reason":reason})).await;
+            }
+            caller.report(MANUAL, "press").await;
+            assert!(caller.messages().await.is_empty());
+            caller.control(&json!({"type":"android_task_state", "id":MANUAL, "state":"blocked", "reason":"press"})).await;
+            let left = "휴대폰에 직접 누르실 버튼만 남았어요. 화면을 확인하고, 맞으면 눌러 주세요.";
+            assert_eq!(
+                caller.messages().await,
+                [json!({"type":"assistant_text", "delta":left})],
+                "he is not told that a button is left to him"
+            );
+            caller.report("0123456789abcdef0123456789abcde0", "active").await;
+            caller.report("0123456789abcdef0123456789abcde0", "blocked").await;
+            assert_eq!(caller.messages().await, [json!({"type":"assistant_text", "delta":"휴대폰에서 작업을 진행할 수 없었어요."})]);
+        })
+        .await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn no_fallback_for_missing_capability_guests_sound_buttons_injection_or_busy_turns() {
     LocalSet::new().run_until(async {
