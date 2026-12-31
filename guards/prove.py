@@ -861,7 +861,8 @@ def of_rust(entries: list[dict], wide: bool, *, filtered: bool = False, report: 
 
     def work(batch: list[dict]) -> tuple[str, list[tuple[Replay, float]]]:
         with tempfile.TemporaryDirectory(prefix="replant-rust-") as folder:
-            where = Path(folder)
+            where = Path(folder) / "backend"  # the gateway does not start outside a folder of this name (sys::backend), and its tests are built here
+            where.mkdir()
             copy(where, native_build=False)
             source = _source_id(where)
             print(f"inputs {source}", flush=True)

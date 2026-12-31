@@ -78,11 +78,6 @@ def repertoire() -> dict[str, dict]:
     return known
 
 
-def names(styles) -> str:
-    """One line per dance, for whoever may ask for a move."""
-    return "\n".join(f"{s}: {', '.join(repertoire()[s]['moves'])}" for s in styles if s in repertoire())
-
-
 @functools.cache
 def _told() -> str:
     return "\n".join(f"{style} ({d['about']}): " + "; ".join(f"{n} {m.get('counts') or m['text'].split()[0]} {m['energy']}: {m['says']}" for n, m in d["moves"].items())

@@ -44,6 +44,12 @@ fn private_topic(words: &str) -> bool {
     contains(words, &["메일", "일정", "달력", "캘린더", "메모", "약속", "예약", "연락처", "문자", "알람", "메시지", "수신함"])
 }
 
+/// Whether it is about something of his that an app of the phone keeps as well.
+pub(super) fn private(text: &str) -> bool {
+    let words = compact(text);
+    private_topic(&words) || contains(&words, &["회의", "모임", "스케줄", "카톡", "카카오톡"])
+}
+
 /// The subject is a phone, but the request is *about* it, not delegated to it.
 fn discussion(words: &str) -> bool {
     contains(words, &["하는방법", "하는법", "쓰는법", "사용법", "추천해", "추천좀", "차이점", "비교해", "개발하는", "장단점"])

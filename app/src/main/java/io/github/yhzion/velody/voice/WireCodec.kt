@@ -88,11 +88,15 @@ object WireCodec {
     fun answer(id: String, answer: String): String =
         JSONObject().put("type", "answer").put("id", id).put("answer", answer).toString()
 
-    /** Never serialize task data (especially the provider's reply) onto the voice socket. */
-    internal fun androidTaskState(id: String, state: String): String {
-        require(taskId(id) && (state == "active" || state in taskOutcomes))
-        return JSONObject().put("type", "android_task_state").put("id", id).put("state", state).toString()
+    /** Never serialize task data (especially the provider's reply) onto the voice socket.
+     * [press]: it is blocked before a button that he presses himself. Only for a gateway with the feature [TASK_PRESS]. */
+    internal fun androidTaskState(id: String, state: String, press: Boolean = false): String {
+        require(taskId(id) && (state == "active" || state in taskOutcomes) && (!press || state == "blocked"))
+        return JSONObject().put("type", "android_task_state").put("id", id).put("state", state)
+            .apply { if (press) put("reason", "press") }.toString()
     }
+
+    internal const val TASK_PRESS = "android_task_press"
 
     internal val taskOutcomes = setOf("verified", "reply", "blocked", "uncertain", "cancelled", "declined")
 
