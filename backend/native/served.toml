@@ -197,6 +197,10 @@ functions = ["Eyes.__init__", "Eyes.see", "Eyes._draw", "Handler._answer", "Hand
 from = "1f917808"
 functions = ["Eyes.__init__", "Eyes.look", "drawing", "Handler.do_POST", "Handler.log_message", "main"]
 
+["tools/podcast/voices.py"]
+from = "80a736e3"
+functions = ["whole_line", "main"]
+
 ["backend/stage/dance_judge.py"]
 from = "a1c30f85"
 functions = ["ask", "picture", "pick"]

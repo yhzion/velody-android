@@ -33,12 +33,17 @@ fn squares(audio: &[f32]) -> f64 {
     rest.iter().fold(((a + b) + (c + d)) + ((e + f) + (g + h)), |sum, sample| sum + square(sample))
 }
 
-pub fn rms(audio: &[f32]) -> f64 {
+/// The mean of the squares.
+pub fn power(audio: &[f32]) -> f64 {
     if audio.is_empty() {
         return 0.0;
     }
     let samples = audio.len() as f64;
-    ((0.0 + squares(audio)) / samples).sqrt()
+    (0.0 + squares(audio)) / samples
+}
+
+pub fn rms(audio: &[f32]) -> f64 {
+    power(audio).sqrt()
 }
 
 /// Why there is no WAV file; `NoRate` in the words of Python's `wave`.
@@ -66,13 +71,20 @@ pub fn pcm16(audio: &[f32], into: &mut Vec<u8>) {
 
 /// Mono, 16 bit.
 pub fn wav_bytes(audio: &[f32], rate: u32) -> Result<Vec<u8>, WavError> {
+    let mut wav = wav_header(audio.len().saturating_mul(2), rate)?;
+    pcm16(audio, &mut wav);
+    Ok(wav)
+}
+
+/// What stands before so many bytes of sound, mono and 16 bit, with room for them.
+pub fn wav_header(bytes: usize, rate: u32) -> Result<Vec<u8>, WavError> {
     if rate == 0 {
         return Err(WavError::NoRate);
     }
-    let data = audio.len().checked_mul(2).and_then(|bytes| u32::try_from(bytes).ok()).ok_or(WavError::TooLong)?;
+    let data = u32::try_from(bytes).map_err(|_large| WavError::TooLong)?;
     let riff = data.checked_add(36).ok_or(WavError::TooLong)?;
     let per_second = rate.checked_mul(2).ok_or(WavError::TooLong)?;
-    let mut wav = Vec::with_capacity(audio.len().saturating_mul(2).saturating_add(44));
+    let mut wav = Vec::with_capacity(bytes.saturating_add(44));
     wav.extend_from_slice(b"RIFF");
     wav.extend_from_slice(&riff.to_le_bytes());
     wav.extend_from_slice(b"WAVEfmt ");
@@ -83,6 +95,5 @@ pub fn wav_bytes(audio: &[f32], rate: u32) -> Result<Vec<u8>, WavError> {
     wav.extend_from_slice(&[2, 0, 16, 0]); // two bytes a sample, 16 bits
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&data.to_le_bytes());
-    pcm16(audio, &mut wav);
     Ok(wav)
 }

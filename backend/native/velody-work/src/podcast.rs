@@ -175,10 +175,16 @@ async fn record(script: &Value, job_folder: &Path, made_at: &Path, out: &Path) -
         .filter_map(|line| Some((line.get(0)?.as_str()?, line.get(1)?.as_str()?.to_owned())))
         .collect();
     let home = sys::home_dir();
-    let python = std::env::var_os("VELODY_PODCAST_PYTHON").map_or_else(|| home.join("yhzion/tts-serve/.venv/bin/python"), PathBuf::from);
     let gpu = std::env::var_os("VELODY_PODCAST_GPU").map_or_else(|| "0".to_owned(), |gpu| gpu.to_string_lossy().into_owned());
-    let program = sys::backend()?.parent().ok_or(End::Other)?.join("tools/podcast/voices.py");
-    let voices = Voices { python: &python, gpu: &gpu, program: &program };
+    // Only `VELODY_NATIVE_VOICES=1` selects the sibling `velody-eyes voices`.
+    let (program, first) = if std::env::var_os("VELODY_NATIVE_VOICES").is_some_and(|flag| flag == "1") {
+        (std::env::current_exe()?.with_file_name("velody-eyes"), PathBuf::from("voices"))
+    } else {
+        let python =
+            std::env::var_os("VELODY_PODCAST_PYTHON").map_or_else(|| home.join("yhzion/tts-serve/.venv/bin/python"), PathBuf::from);
+        (python, sys::backend()?.parent().ok_or(End::Other)?.join("tools/podcast/voices.py"))
+    };
+    let voices = Voices { program: &program, first: &first, gpu: &gpu };
     let folder = temp::Scoped::new(&std::env::temp_dir(), "tmp")?;
     let spoken = folder.path().join("episode.wav");
     let Ok(duration) = voices.speak(&lines, &spoken, &job_folder.join("voice")).await else {
