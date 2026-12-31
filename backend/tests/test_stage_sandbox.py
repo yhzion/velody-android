@@ -42,7 +42,7 @@ with mock.patch.dict(os.environ, ALONE):
 # No model and no painter answers. Until 2026-12-27 whatever was not stood in for asked the real ones, and so did work on a thread of its own that outlived its test:
 # models at his expense, and test pictures among the real ones.
 SERVICES = {"model_choice": ("BASE_URL", "CHAT_URL"), "models": ("CHAT_URL",), "painter": ("PAINTER",), "solids": ("URL",), "vectors": ("SERVICE",), "songs": ("SINGER",),
-            "eyes": ("EYES_URL",), "dance_judge": ("URL",)}
+            "eyes": ("EYES_URL", "REALITY_URL"), "dance_judge": ("URL",)}
 with mock.patch.dict(os.environ, ALONE):
     for _port, (_module, _names) in enumerate(SERVICES.items(), 1):  # nobody listens there, and a test can still tell one service from another
         for _name in _names:

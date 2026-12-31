@@ -14,7 +14,7 @@ On 2026-12-27, you asked for an experience like Reality View in Tesla FSD 15, an
 | You or your car | A blue model in a ring |
 | The route | A blue band on the road, behind what stands on it |
 
-Without the `velody-reality` service, simple 3D models stand for the vehicles, people, traffic lights, and lane markings that `velody-eyes` detects, on the night map (#349). Tap "Map" to return to the overhead map. If neither service is available, only the map appears. Mount the phone so its rear camera faces the road.
+Without the `velody-reality` service, or while the picture holds only sky or your own bonnet, simple 3D models stand for the vehicles, people, traffic lights, and lane markings that `velody-eyes` detects, on the night map (#349). Tap "Map" to return to the overhead map. If neither service is available, only the map appears. Mount the phone so its rear camera faces the road.
 
 ## Design
 

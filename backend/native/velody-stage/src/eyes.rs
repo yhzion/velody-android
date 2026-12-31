@@ -69,7 +69,11 @@ async fn surround(session: Rc<RefCell<Session>>, around: Rc<Latest>, url: String
     loop {
         around.new.notified().await;
         let Some((jpeg, focal, turn)) = around.frame.borrow_mut().take() else { continue };
-        if session.borrow().table.way.is_none() {
+        let unseen = {
+            let session = session.borrow();
+            session.table.way.is_none() || session.pages.is_empty()
+        };
+        if unseen {
             continue;
         }
         match velody_out::eyes::surface(&url, jpeg.into(), turn, focal).await {
@@ -253,6 +257,26 @@ mod tests {
                 // the eyes are away, and the surroundings come all the same
                 assert!(told.contains(&AWAY.to_owned()), "{told:?}");
                 assert!(told.contains(&r#"{"type": "navigation", "scene": {"surface": {"columns": 2}}}"#.to_owned()), "{told:?}");
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn with_no_page_to_show_them_on_his_surroundings_are_not_made() {
+        LocalSet::new()
+            .run_until(async {
+                let service = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = format!("http://{}", service.local_addr().unwrap());
+                let (stage, _home) = stage(|config| (config.eyes_url, config.reality_url) = (NOBODY.to_owned(), url));
+                let session = stage.borrow_mut().session("fold");
+                let (_camera, incoming, mut phone) = line().await;
+                let (shared, its) = (Rc::clone(&session), Rc::clone(&stage));
+                drop(sys::local(async move { link(&its, shared, incoming).await }));
+                session.borrow_mut().table.way = serde_json::json!({"at": {"speed": 3.0}}).as_object().cloned();
+
+                phone.send(frame("first")).await.unwrap();
+                let clock = stage.borrow().clock.clone();
+                assert!(clock.timeout(SURFACE_S, service.accept()).await.is_err(), "asked with nobody to show it to");
             })
             .await;
     }

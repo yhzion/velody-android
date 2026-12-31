@@ -12,7 +12,11 @@ LONGEST = 224  # points along the longer side of the grid
 FAR_M = 120.0  # beyond it a depth is a guess, and the map and its sky stand there
 LEVEL = ([0.0, 1.0, 0.0], 1.4)  # a camera held level at a man's chest, when no road can be seen
 ON_IT_M = 0.12  # nearer to a plane than this counts as on it
-STEEPEST = math.cos(math.radians(35))  # a plane leaning further from the camera's down is a wall
+# How far the road's normal may be turned from the camera's down. He may hold the phone far down; a wall he faces is then still
+# turned at least 40 degrees the other way.
+DOWN = math.radians(50)  # the camera looks down on the road
+UP = math.radians(35)  # or a little up, away from it
+ASIDE = math.sin(math.radians(35))  # or is rolled to a side
 
 
 def grid(width: int, height: int) -> tuple[int, int]:
@@ -45,7 +49,8 @@ def ground(depth: np.ndarray, focal: float) -> tuple[list[float], float]:
     starts = picks[lengths > 1e-9, 0]
     normals *= np.where(normals[:, 1:2] < 0, -1, 1)
     offsets = (normals * starts).sum(1)
-    fits = (normals[:, 1] > STEEPEST) & (offsets > 0.6) & (offsets < 3.5)
+    pitch = np.arctan2(normals[:, 2], normals[:, 1])
+    fits = (np.abs(normals[:, 0]) < ASIDE) & (pitch > -UP) & (pitch < DOWN) & (offsets > 0.6) & (offsets < 3.5)
     if not fits.any():
         return LEVEL
     normals, offsets = normals[fits], offsets[fits]

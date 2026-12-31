@@ -144,7 +144,7 @@ async def link(ws, session) -> None:
             await turned.wait()
             turned.clear()
             jpeg, focal, turn = around.pop()
-            if session.table.way is None:
+            if session.table.way is None or not session.pages:
                 continue
             try:
                 made = await asyncio.to_thread(surface, jpeg, turn, focal)

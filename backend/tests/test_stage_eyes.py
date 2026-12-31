@@ -1,4 +1,5 @@
 """The camera on the way: what the service finds in a picture, placed around him, followed from picture to picture, and told to the page."""
+
 import asyncio
 import json
 import struct
@@ -15,8 +16,14 @@ import eyes
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools" / "eyes"))
 import reading
 
-ROUTE = {"line": [[127.0, 37.5], [127.0, 37.6]], "to": {"name": "서울역", "lat": 37.6, "lon": 127.0}, "walk": False, "length": 11100, "seconds": 900,
-         "steps": [{"at": 11100, "icon": "arrive", "label": "도착", "road": "", "point": [127.0, 37.6]}]}
+ROUTE = {
+    "line": [[127.0, 37.5], [127.0, 37.6]],
+    "to": {"name": "서울역", "lat": 37.6, "lon": 127.0},
+    "walk": False,
+    "length": 11100,
+    "seconds": 900,
+    "steps": [{"at": 11100, "icon": "arrive", "label": "도착", "road": "", "point": [127.0, 37.6]}],
+}
 
 
 def found(kind: str, u: float, depth: float, wide: float = 100.0, top: float = 200.0, bottom: float = 300.0, score: float = 0.9, **more) -> dict:
@@ -98,13 +105,15 @@ class LineTest(SessionCase):
         head = json.dumps({"focal": focal, "turn": turn}).encode()
         return struct.pack(">I", len(head)) + head + b"jpeg"
 
-    def scenes(self, *frames, way=True, ask=None, surface=None, page=None):
+    def scenes(self, *frames, way=True, ask=None, surface=None, page=None, shown_to_nobody=False):
         async def day():
             shown = page or Page()
             s = self.session(shown)
             if way:
                 s.table.navigation({"route": ROUTE})
                 s.table.navigation({"at": {"lat": 37.5, "lon": 127.0, "heading": 0, "speed": 3.0, "along": 0, "left_m": 11100, "left_s": 900, "step": 0, "to_step": 11100}})
+            if shown_to_nobody:
+                s.pages.clear()
             self.surface = surface or mock.Mock(side_effect=OSError("not installed"))
             with mock.patch.object(eyes, "ask", ask or mock.Mock(return_value=seen(found("car", 320, 15)))) as asked, mock.patch.object(eyes, "surface", self.surface):
                 await eyes.link(self.Phone(list(frames)), s)
@@ -122,6 +131,10 @@ class LineTest(SessionCase):
     def test_without_a_way_nothing_is_looked_at(self):
         scenes, asked = self.scenes(self.frame(), way=False)
         self.assertEqual((scenes, asked.called), ([], False))
+
+    def test_with_no_page_to_show_them_on_his_surroundings_are_not_made(self):
+        self.scenes(self.frame(), self.frame(), shown_to_nobody=True)
+        self.surface.assert_not_called()
 
     def test_a_service_that_is_away_is_said_once(self):
         scenes, _ = self.scenes(self.frame(), self.frame(), self.frame(), ask=mock.Mock(side_effect=OSError("refused")))
@@ -162,8 +175,8 @@ class ReadingTest(unittest.TestCase):
         mask = np.zeros((480, 640), bool)
         for v in range(250, 480):
             left, right = 320 - (v - 200), 320 + (v - 200)
-            mask[v, max(0, left - 3):left + 3] = True
-            mask[v, right - 3:min(640, right + 3)] = True
+            mask[v, max(0, left - 3) : left + 3] = True
+            mask[v, right - 3 : min(640, right + 3)] = True
         lines = reading.lane_lines(mask)
         self.assertEqual(len(lines), 2)
         for line in lines:

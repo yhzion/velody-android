@@ -15,6 +15,10 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 - Navigation no longer shows the small camera picture in the upper right corner. The camera is still used to build the view around you.
 
+### Fixed
+
+- The weather behind the screen now shows snow when the Korea Meteorological Administration reports it. It used to draw rain.
+
 ## [1.2.70] - 2026-12-31
 
 ### Changed

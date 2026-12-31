@@ -7,6 +7,8 @@ pub(crate) mod course;
 
 use crate::answer::{Answer, Stream};
 use crate::between::{Answering, NewStream, Rooms, Screen};
+use crate::lookup::house::Homes;
+use crate::lookup::sources;
 use crate::models::{Models, Request};
 use crate::painter::{self, Painting};
 use crate::state::Stage;
@@ -123,6 +125,8 @@ pub(crate) trait Outside {
     fn get(&self, url: String) -> Later<Result<Vec<u8>, Unseen>>;
     /// `_history`: what the gateway remembers of him.
     fn history(&self, memory: PathBuf) -> Later<Result<Object, Stop>>;
+    /// The sky the Korean weather service has there now, in its words; none abroad or without it.
+    fn korean_sky(&self, stage: &Rc<RefCell<Stage>>, lat: f64, lon: f64) -> Later<Option<String>>;
     fn models(&self, stage: &Rc<RefCell<Stage>>) -> Models;
     /// `model_choice.chosen("fast")`.
     fn fast(&self) -> Result<String, Stop>;
@@ -152,6 +156,27 @@ impl Outside for Real {
 
     fn history(&self, memory: PathBuf) -> Later<Result<Object, Stop>> {
         Box::pin(async move { sys::blocking(move || history(&memory)).await.map_err(|_gone| raised("the thread is gone"))? })
+    }
+
+    fn korean_sky(&self, stage: &Rc<RefCell<Stage>>, lat: f64, lon: f64) -> Later<Option<String>> {
+        // the look-up's own, so that what is drawn and what he is told are one sky
+        let house = stage.house();
+        Box::pin(async move {
+            let found = match house {
+                Ok(house) => sources::sky(&house, &lat.into(), &lon.into()).await,
+                Err(why) => Err(why),
+            };
+            match found {
+                Ok(sky) if sky.get("source").is_some_and(|source| source != "Open-Meteo") => {
+                    sky.get("now").and_then(|now| now.get("sky")).and_then(Value::as_str).map(str::to_owned)
+                }
+                Ok(_) => None,
+                Err(why) => {
+                    sys::report(format_args!("foresight: no Korean sky: {why}"));
+                    None
+                }
+            }
+        })
     }
 
     fn models(&self, stage: &Rc<RefCell<Stage>>) -> Models {
@@ -603,13 +628,36 @@ fn dated(days: &Value) -> Result<Vec<(String, String)>, Stop> {
         .collect()
 }
 
+/// Above this Open-Meteo's rain is taken at its word.
+const MAY_SNOW_C: f64 = 6.0;
+/// WMO's code for snow.
+const SNOW: u8 = 73;
+
+/// `_weather`, with what the Korean weather service has to say about rain in the cold: he is told the weather from it.
+fn seen_sky(stage: &Rc<RefCell<Stage>>, outside: Rc<dyn Outside>, lat: f64, lon: f64) -> Later<Result<Value, Unseen>> {
+    let fetch = weather(outside.as_ref(), lat, lon);
+    let stage = Rc::clone(stage);
+    Box::pin(async move {
+        let mut found = fetch.await?;
+        let Value::Object(current) = &mut found else { return Ok(found) };
+        let cold = current.get("temperature_2m").and_then(value::number).is_some_and(|degrees| degrees <= MAY_SNOW_C);
+        if cold
+            && matches!(rules::effect(current), Ok("rain" | "shower" | "squall" | "thunder"))
+            && outside.korean_sky(&stage, lat, lon).await.is_some_and(|sky| sky.contains('눈'))
+        {
+            current.insert("weather_code".into(), SNOW.into());
+        }
+        Ok(found)
+    })
+}
+
 /// The weather where the phone says it is, looked at most every seven minutes.
 pub(crate) async fn forecast(stage: &Rc<RefCell<Stage>>, location: Value, cancel: &Cancel) -> Result<Object, Stop> {
     let (shared, clock) = opened(stage)?;
     let (lat, lon) = whereabouts(&location)?;
     let _turn = until(cancel, shared.sky_lock.enter()).await?;
     let name = format!("sky {}", region(Some(&location))?);
-    let fetch = weather(shared.outside().as_ref(), lat, lon);
+    let fetch = seen_sky(stage, shared.outside(), lat, lon);
     let weather = keep(&shared, &clock, name, SKY_INTERVAL, fetch, cancel).await?;
     if let Value::Object(weather) = weather {
         Ok(weather)

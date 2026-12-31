@@ -216,12 +216,13 @@ export class Reality {
   /** One picture as surroundings (tools/reality), taken where he is now. */
   surface(made) {
     if (!this.at) return;
+    const { positions, uvs, index, sides, road, sky } = surfaceMesh(made, this.walk ? 1 : 2.5);
+    if (!index.length) return; // only sky or his own bonnet: what stood, or the figures, stand on
     const taken = (this.surfaced = performance.now());
     const spot = this.spot(taken), heading = -this.world.rotation.y / TURN;
     const picture = new Image();
     picture.onload = () => {
       if (this.surfaced !== taken) return; // a newer one is on its way, or he has left the view
-      const { positions, uvs, index, sides, road, sky } = surfaceMesh(made, this.walk ? 1 : 2.5);
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
       geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));

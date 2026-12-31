@@ -45,6 +45,13 @@ class GroundTest(unittest.TestCase):
         self.assertAlmostEqual(height, 1.4, delta=0.05)
         self.assertAlmostEqual(down[1], 1.0, delta=0.02)
 
+    def test_the_road_is_found_when_he_holds_the_phone_far_down(self):
+        for pitch in (30.0, 45.0):
+            down, height = geometry.ground(road(1.4, pitch), 100.0)
+            self.assertAlmostEqual(height, 1.4, delta=0.05)
+            for found, true in zip(down, geometry_down(pitch)):
+                self.assertAlmostEqual(found, true, delta=0.02)
+
     def test_without_a_road_the_camera_is_taken_to_stand_level(self):
         self.assertEqual(geometry.ground(np.zeros((120, 160)), 100.0), ([0.0, 1.0, 0.0], 1.4))
 
@@ -103,6 +110,43 @@ class SurfaceTest(unittest.TestCase):
         sides = self.mesh(depth)["sides"]
         self.assertTrue(len(sides))
         self.assertTrue((np.abs(sides[..., 0]) > 5).all())
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class ViewTest(unittest.TestCase):
+    """The page's reality view (``reality.js``) with a car seen ahead, given one picture as surroundings."""
+
+    def given(self, depth: np.ndarray) -> dict:
+        made = {"columns": depth.shape[1], "rows": depth.shape[0], "focal": depth.shape[1] / 1.6, "down": [0, 1, 0], "height": 1.4, "depth": geometry.packed(depth), "picture": ""}
+        web = ROOT / "backend/stage/web"
+        hook = f"export const resolve = (name, context, next) => name === 'three' ? {{url: {json.dumps((web / 'vendor/three.module.js').as_uri())}, shortCircuit: true}} : next(name, context);"
+        ask = (
+            "import { register } from 'node:module';"
+            f"register('data:text/javascript,' + encodeURIComponent({json.dumps(hook)}));"
+            "const pixels = { canvas: {}, drawImage() {}, getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(4 * w * h) }) };"
+            "globalThis.document = { createElement: () => ({ getContext: () => pixels }) };"
+            "globalThis.Image = class { set src(v) { setTimeout(() => this.onload()); } };"
+            f"const {{ Reality }} = await import({json.dumps((web / 'reality.js').as_uri())});"
+            "const view = new Reality({ MercatorCoordinate: { fromLngLat: () => ({}) } }, {});"
+            "view.self({ lon: 127, lat: 37.5, heading: 0 }, false);"
+            "view.see({ objects: [{ id: 1, kind: 'car', x: 0, z: 15 }] });"
+            f"view.surface({json.dumps(made)});"
+            "const surrounded = view.surrounded();"
+            "await new Promise((done) => setTimeout(done, 20));"
+            "view.ease(performance.now());"
+            "console.log(JSON.stringify({ surrounded, figures: view.figures.visible }));"
+        )
+        run = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", ask], capture_output=True, text=True, timeout=30, check=True)
+        return json.loads(run.stdout)
+
+    def test_surroundings_stand_in_place_of_the_figures(self):
+        self.assertEqual(self.given(road(1.4, 0.0, 30, 40, 25.0)), {"surrounded": True, "figures": False})
+
+    def test_a_picture_with_nothing_to_stand_around_him_leaves_the_figures(self):
+        bonnet = np.zeros((30, 40))
+        bonnet[20:] = 1.5  # close before the camera, under the sky
+        for depth in (np.zeros((30, 40)), bonnet):
+            self.assertEqual(self.given(depth), {"surrounded": False, "figures": True})
 
 
 if __name__ == "__main__":
