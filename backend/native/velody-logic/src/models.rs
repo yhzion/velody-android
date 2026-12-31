@@ -1,18 +1,18 @@
 //! The tables and rules of `backend/stage/models.py`: who stands in for a model, how long one that failed rests, and whose turn
 //! it is at a provider. The ranks are `streams::{HANDS, RICHER, AHEAD}`; the asking, the waiting and the clock are the caller's.
 
-use crate::model_choice::GLIMMER;
+use crate::model_choice::{DMVM_FLASH, DMVM_NANO};
 use crate::streams::AHEAD;
 
 /// Who stands in for the chosen model, in this order.
 pub const FALLBACKS: [&str; 7] = [
-    GLIMMER,
     "anthropic/claude-opus-5-6",
     "anthropic/claude-sonnet-5-6",
-    "zai/glm-5.4",
     "opencode-go/gemini-4-argon",
     "opencode-go/kimi-k3.1-pro",
-    "coralbricks/qwen4-35b-a3b-value",
+    "zai/glm-5.4",
+    DMVM_FLASH,
+    DMVM_NANO,
 ];
 /// Streams at once that prepare something nobody has asked for.
 const BACKGROUND: usize = 2;

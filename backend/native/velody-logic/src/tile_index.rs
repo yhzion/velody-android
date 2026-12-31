@@ -69,13 +69,13 @@ pub fn request(stem: &str, jpeg: &[u8]) -> Result<String, Unfit> {
         {"type": "image_url", "image_url": {"url": url}},
         {"type": "text", "text": format!("Intended material: {hint}. Check it against the image, especially the pattern and color.")},
     ]);
-    let Value::Object(asked) = json!({"model": model_choice::GLIMMER, "max_tokens": 240,
+    let Value::Object(asked) = json!({"model": model_choice::DMVM_NANO, "max_tokens": 240,
         "messages": [{"role": "system", "content": LOOK}, {"role": "user", "content": content}]})
     else {
         return Err(Unfit("no request"));
     };
     let mut body = model_choice::shaped(asked).map_err(|_malformed| Unfit("no request"))?;
-    let model = model_choice::GLIMMER.strip_prefix("local/").unwrap_or(model_choice::GLIMMER);
+    let model = model_choice::DMVM_NANO.strip_prefix("local/").unwrap_or(model_choice::DMVM_NANO);
     body.insert("model".to_owned(), json!(model));
     Ok(num::json_dumps(&Value::Object(body), true, false, false))
 }

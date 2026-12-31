@@ -87,7 +87,10 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
             if isinstance(answer, Exception):
                 raise answer
             return answer
-        with mock.patch.object(lesson, "_say", say):
+        async def say_with_model(system, user, limit=0):
+            answer = await say(system, user, limit)
+            return answer, "test/model"
+        with mock.patch.object(lesson, "_say", say), mock.patch.object(lesson, "_say_with_model", say_with_model):
             return await lesson.prepare("삼각형 넓이", {}, SIZE)
 
     async def test_what_stays_wrong_is_left_out(self) -> None:
@@ -132,9 +135,9 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
             on_text("[]}")
         with mock.patch.object(lesson.models, "stream_model", writes), self.assertLogs("lesson", "WARNING"):
             self.assertEqual(await lesson._say("", ""), {"steps": []}, "nothing of the first try is left in it")
-        self.assertEqual(asked, ["anthropic/claude-opus-5-6"] * 2)
+        self.assertEqual(asked, ["anthropic/claude-sonnet-5-6"] * 2)
 
-    async def test_nobody_stands_in_for_the_one_who_writes_lessons(self) -> None:
+    async def test_lesson_falls_back_through_dmvm_nano(self) -> None:
         asked, told = [], []
 
         def refuses(model, *args, **kw):
@@ -144,7 +147,7 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
         lecture = lesson.Lecture(session, "q1", "m1")
         with mock.patch.object(lesson.models, "stream_model", refuses), self.assertLogs("lesson", "ERROR"):
             await lecture.prepare("삼각형의 넓이", {}, mock.AsyncMock(return_value={}))
-        self.assertEqual(asked, ["anthropic/claude-opus-5-6"])
+        self.assertEqual(asked, ["anthropic/claude-sonnet-5-6", "zai/glm-5.4", "local/dmvm-flash", "local/dmvm-nano"])
         self.assertEqual(told[-1]["cannot"], lesson.NOT_NOW)
         self.assertIn(lesson.NOT_NOW, session.send.await_args.args[0]["xml"], "the screen says so, too")
 

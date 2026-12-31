@@ -151,8 +151,8 @@ def classify(path: Path) -> tuple[str, str, str, str]:
     url = "data:image/jpeg;base64," + base64.b64encode(jpeg.getbuffer()).decode()
     hint = path.stem.removeprefix(PREFIX).replace("-", " ")
     content = [{"type": "image_url", "image_url": {"url": url}}, {"type": "text", "text": f"Intended material: {hint}. Check it against the image, especially the pattern and color."}]
-    body = model_choice.shaped({"model": model_choice.GLIMMER, "max_tokens": 240, "messages": [{"role": "system", "content": LOOK}, {"role": "user", "content": content}]})
-    body["model"] = model_choice.GLIMMER.removeprefix("local/")
+    body = model_choice.shaped({"model": model_choice.DMVM_NANO, "max_tokens": 240, "messages": [{"role": "system", "content": LOOK}, {"role": "user", "content": content}]})
+    body["model"] = model_choice.DMVM_NANO.removeprefix("local/")
     with closing(http.client.HTTPConnection("127.0.0.1", 8100, timeout=25)) as server:
         server.request("POST", "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json"})
         response = server.getresponse()

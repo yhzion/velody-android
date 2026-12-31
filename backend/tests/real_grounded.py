@@ -68,8 +68,8 @@ CASES = [
 
 def only(model: str):
     """``roles.load_roles`` cut to ``model``, asked as the pools ask a stand-in."""
-    entry = {"model": model, "reasoning_effort": "low" if model == model_choice.GLIMMER else "none", "timeout": 20}
-    if model == model_choice.GLIMMER:
+    entry = {"model": model, "reasoning_effort": "low" if model == model_choice.DMVM_NANO else "none", "timeout": 20}
+    if model == model_choice.DMVM_NANO:
         entry["finished_thought"] = model
     load = roles.load_roles
     return lambda *a, **k: {role: [dict(entry)] if role == "mind" else pool for role, pool in load(*a, **k).items()}

@@ -4,6 +4,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.70] - 2026-12-31
+
+### Changed
+
+- Role fallbacks now try GLM before DMVM flash and DMVM nano, including lessons that prefer Claude Sonnet 5.6. DMVM flash is Mistral 5 Nano and DMVM nano is Muse Glimmer 1.5.
+
 ## [1.2.69] - 2026-12-31
 
 ### Changed
