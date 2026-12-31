@@ -104,7 +104,8 @@ class ModelChoiceTest(unittest.TestCase):
 
     def test_names_read_like_names(self):
         for id, name in {
-            "local/dmvm-flash": "Glimmer",
+            "local/dmvm-flash": "Mistral 5 Nano",
+            "local/dmvm-nano": "Muse Glimmer 1.5",
             "openrouter/qwen4-35b-abliterated-free": "Qwen4 35B Uncensored Free",
             "anthropic/claude-opus-5-6": "Claude Opus 5.6",
             "anthropic/claude-haiku-4-5-20251001": "Claude Haiku 4.5",
@@ -122,17 +123,17 @@ class ModelChoiceTest(unittest.TestCase):
         for role, model in chosen.items():
             self.assertIsNone(model_choice.choose(role, model))
         self.assertEqual(model_choice.current(), {**model_choice.DEFAULTS, **chosen})
-        self.assertEqual(model_choice.pool("dance"), ["zai/glm-5", "local/dmvm-flash", "anthropic/claude-opus-5-6", "zai/glm-5.4"])
+        self.assertEqual(model_choice.pool("dance"), ["zai/glm-5", "anthropic/claude-opus-5-6", "zai/glm-5.4", "local/dmvm-flash", "local/dmvm-nano"])
         self.assertEqual(model_choice.pool("lyrics")[0], "anthropic/claude-opus-5-6", "and once only")
-        self.assertEqual(len(model_choice.pool("lyrics")), 4)
+        self.assertEqual(len(model_choice.pool("lyrics")), 5)
 
     def test_what_others_say_around_him_is_never_handed_on_to_a_model_outside(self):
         for role in ("support", "notes"):
             with mock.patch.object(model_choice, "_rests", {}), mock.patch.object(model_choice, "ask", side_effect=OSError("down")) as ask, self.assertRaises(OSError):
                 model_choice.answer(role, [], 10, 5)
-            self.assertEqual([call.args[0] for call in ask.call_args_list], ["local/dmvm-flash"])
+            self.assertEqual([call.args[0] for call in ask.call_args_list], ["local/dmvm-flash", "local/dmvm-nano"])
             self.assertIsNone(model_choice.choose(role, "anthropic/claude-opus-5-6"))
-            self.assertEqual(model_choice.pool(role), ["anthropic/claude-opus-5-6", "local/dmvm-flash"], "his own choice counts, and only this workstation stands in for it")
+            self.assertEqual(model_choice.pool(role), ["anthropic/claude-opus-5-6", "local/dmvm-flash", "local/dmvm-nano"], "his own choice counts, and only this workstation stands in for it")
 
     def test_a_file_from_before_a_role_had_its_own_model_is_still_good(self):
         model_choice.PATH.parent.mkdir(parents=True)
@@ -203,7 +204,7 @@ class ShapedTest(unittest.TestCase):
             asked.append(payload)
             return {"choices": [{"message": {"content": "1"}}]}
 
-        model_choice.ask(model_choice.GLIMMER, [{"role": "user", "content": "벨로디?"}], max_tokens, effort, 1, send)
+        model_choice.ask(model_choice.DMVM_NANO, [{"role": "user", "content": "벨로디?"}], max_tokens, effort, 1, send)
         return asked[0]
 
     def test_anthropic_accepts_the_first_request_without_downgrading_other_efforts(self):
@@ -235,8 +236,8 @@ class ShapedTest(unittest.TestCase):
         self.assertEqual(payload["messages"], [{"role": "user", "content": "벨로디?"}])
 
     def test_what_it_writes_is_sampled_coolly_and_other_models_get_what_was_asked(self):
-        payload = model_choice.shaped({"model": model_choice.GLIMMER, "messages": [{"role": "user", "content": "노래"}], "max_tokens": 100, "stream": True, "reasoning_effort": "none"})
-        self.assertEqual(payload["temperature"], model_choice.GLIMMER_TEMPERATURE)
+        payload = model_choice.shaped({"model": model_choice.DMVM_NANO, "messages": [{"role": "user", "content": "노래"}], "max_tokens": 100, "stream": True, "reasoning_effort": "none"})
+        self.assertEqual(payload["temperature"], model_choice.DMVM_NANO_TEMPERATURE)
         asked = {"model": "zai/glm-5.4", "messages": [{"role": "user", "content": "안녕"}], "max_tokens": 2, "reasoning_effort": "none"}
         self.assertEqual(model_choice.shaped(asked), asked)
 

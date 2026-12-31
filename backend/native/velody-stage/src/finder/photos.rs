@@ -118,9 +118,8 @@ pub(crate) async fn gather<T: 'static>(
 
 // ---- eyes: a fast vision model looks at small pictures laid out on one numbered sheet
 
-/// One question to the model.
-async fn attempt(kit: Rc<Kit>, question: Rc<str>, picture: Option<Rc<[u8]>>, patience_s: f64) -> Result<Object, Wrong> {
-    let model = kit.models.chosen("eyes")?;
+/// One question to this model.
+async fn attempt(kit: Rc<Kit>, model: String, question: Rc<str>, picture: Option<Rc<[u8]>>, patience_s: f64) -> Result<Object, Wrong> {
     let body = rules::question_body(&model, &question, picture.as_deref())?;
     let mut request = HttpReq {
         url: kit.places.chat_url.as_str().into(),
@@ -160,21 +159,23 @@ async fn first_of(one: &mut Attempt, other: &mut Attempt) -> Result<Object, Wron
     }
 }
 
-/// One question to the fast model, about a picture or not; the same question asked again while the first is stuck.
-/// Each attempt goes on to its end, as the threads of `askers` do.
+/// One question to the fast model, about a picture or not; the same question asked again while the first is stuck. When it
+/// fails, the next model that stands in for it is asked. Each attempt goes on to its end, as the threads of `askers` do.
 pub(crate) async fn question(kit: &Rc<Kit>, question: String, picture: Option<Vec<u8>>, patience_s: f64) -> Result<Object, Wrong> {
     let question: Rc<str> = question.into();
     let picture: Option<Rc<[u8]>> = picture.map(Into::into);
-    let ask = |patience_s: f64| {
-        let work = attempt(Rc::clone(kit), Rc::clone(&question), picture.clone(), patience_s);
+    let ask = |model: &str, patience_s: f64| {
+        let work = attempt(Rc::clone(kit), model.to_owned(), Rc::clone(&question), picture.clone(), patience_s);
         Some(kit.submit(Some(&kit.askers), work))
     };
     let end = after(patience_s);
-    let (mut first, mut second): (Attempt, Attempt) = (ask(patience_s), None);
-    let (mut asked, mut failure) = (1, None);
+    let mut line = kit.models.pool("eyes")?.into_iter();
+    let mut model = line.next().ok_or(Wrong::Gone)?;
+    let (mut first, mut second): (Attempt, Attempt) = (ask(&model, patience_s), None);
+    let (mut again, mut failure) = (false, None);
     loop {
         let rest = end.saturating_duration_since(Instant::now());
-        let wait = if asked == 1 { rest.min(seconds(ASK_AGAIN_S)) } else { rest };
+        let wait = if again { rest } else { rest.min(seconds(ASK_AGAIN_S)) };
         if let Ok(said) = timeout(wait, first_of(&mut first, &mut second)).await {
             match said {
                 Ok(said) => return Ok(said),
@@ -189,11 +190,16 @@ pub(crate) async fn question(kit: &Rc<Kit>, question: String, picture: Option<Ve
                 }
             }
         }
-        if asked == 1 && rest > seconds(0.5) {
-            second = ask(rest.as_secs_f64());
-            asked = 2;
-        } else if first.is_none() && second.is_none() {
-            return Err(failure.unwrap_or(Wrong::Gone));
+        if first.is_none() && second.is_none() {
+            // It has failed, not stalled: whoever stands in for it is asked.
+            let next = if rest > seconds(0.5) { line.next() } else { None };
+            let Some(next) = next else { return Err(failure.unwrap_or(Wrong::Gone)) };
+            model = next;
+            first = ask(&model, rest.as_secs_f64());
+            again = false;
+        } else if !again && rest > seconds(0.5) {
+            second = ask(&model, rest.as_secs_f64());
+            again = true;
         } else if Instant::now() >= end {
             return Err(Wrong::Late);
         }
@@ -903,4 +909,93 @@ pub(crate) async fn same_thing(kit: &Rc<Kit>, name_en: &str, name_ko: &str, seen
     let words = rules::same_thing_question(name_en, name_ko, &value::str(seen));
     let said = question(kit, words, None, 5.0).await?;
     Ok(said.get("b_can_be_a") == Some(&Value::Bool(true)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::finder::kit::{Cutter, Places};
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::net::TcpListener;
+    use velody_serve::Clock;
+
+    struct NoCutter;
+
+    impl Cutter for NoCutter {
+        fn cut(&self, photo: String, _patience_s: f64) -> Pin<Box<dyn Future<Output = Result<String, Stop>>>> {
+            Box::pin(async move { Ok(photo) })
+        }
+    }
+
+    /// A gateway that notes which models are asked. `answers` gets the model and how many were asked before it: `None` is a
+    /// question that gets stuck, `Some(false)` a refusal.
+    async fn gateway(answers: fn(&str, usize) -> Option<bool>) -> (String, Rc<RefCell<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = format!("http://{}/v1/chat/completions", listener.local_addr().unwrap());
+        let asked = Rc::<RefCell<Vec<String>>>::default();
+        let noted = Rc::clone(&asked);
+        drop(sys::local(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let noted = Rc::clone(&noted);
+                drop(sys::local(async move {
+                    let mut rows = BufReader::new(stream);
+                    let (mut line, mut length) = (String::new(), 0_usize);
+                    while line != "\r\n" {
+                        line.clear();
+                        rows.read_line(&mut line).await.unwrap();
+                        if let Some(said) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            length = said.trim().parse().unwrap();
+                        }
+                    }
+                    let mut sent = vec![0; length];
+                    rows.read_exact(&mut sent).await.unwrap();
+                    let model = serde_json::from_slice::<Value>(&sent).unwrap()["model"].as_str().unwrap().to_owned();
+                    let before = noted.borrow().len();
+                    noted.borrow_mut().push(model.clone());
+                    let (status, body) = match answers(&model, before) {
+                        Some(true) => ("200 OK", json!({"choices": [{"message": {"content": "{\"best\": [1]}"}}]}).to_string()),
+                        Some(false) => ("429 Too Many Requests", "{}".to_owned()),
+                        None => return tokio::time::sleep(Duration::from_secs(30)).await,
+                    };
+                    let answer = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    // the asker may have gone
+                    drop(rows.get_mut().write_all(answer.as_bytes()).await);
+                }));
+            }
+        }));
+        (at, asked)
+    }
+
+    fn asked_with(answers: fn(&str, usize) -> Option<bool>) -> (bool, Vec<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async move {
+            let (chat_url, asked) = gateway(answers).await;
+            let at = || dir.path().to_path_buf();
+            let places = Places { materials: at(), house: at(), vendor: at(), chat_url, choice: at().join("models.json") };
+            let kit = Kit::new(places, Clock::system(), Rc::new(NoCutter));
+            let said = question(&kit, "Which?".into(), None, 5.0).await;
+            let asked = asked.borrow().clone();
+            (said.is_ok(), asked)
+        })
+    }
+
+    #[test]
+    fn a_model_that_fails_is_followed_by_those_that_stand_in_for_it() {
+        let line = ["datamaker/bunker-flash", "anthropic/claude-opus-5-6", "zai/glm-5.4", "local/dmvm-flash", "local/dmvm-nano"];
+        let (said, asked) = asked_with(|model, _| Some(model == "local/dmvm-nano"));
+        assert!(said, "nobody stands in for the model that looks at pictures");
+        assert_eq!(asked, line);
+        let (said, asked) = asked_with(|_, _| Some(false));
+        assert!(!said, "nobody answers");
+        assert_eq!(asked, line, "and each was asked once");
+    }
+
+    #[test]
+    fn a_stuck_question_is_asked_of_the_same_model_again() {
+        let (said, asked) = asked_with(|_, before| (before > 0).then_some(true));
+        assert!(said);
+        assert_eq!(asked, ["datamaker/bunker-flash"; 2]);
+    }
 }

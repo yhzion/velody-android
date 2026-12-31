@@ -91,7 +91,7 @@ fn data(req: &ModelStreamReq, url: &Url, effort: Option<&str>) -> Result<Request
         if let Some(effort) = effort {
             obj.insert("reasoning_effort".into(), json!(effort));
         }
-        if req.model == "local/dmvm-flash" {
+        if req.model == "local/dmvm-nano" {
             obj.insert("temperature".into(), json!(0.3));
             if matches!(effort, None | Some("none" | "minimal")) {
                 obj.remove("reasoning_effort");

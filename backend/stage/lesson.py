@@ -288,13 +288,19 @@ class Unknown(Exception):
     """She does not know; the text is what she says about it."""
 
 
+def authors() -> list[dict]:
+    """The lesson writer and its fallbacks, in order."""
+    return roles.load_roles()["lesson"]
+
+
 def author() -> dict:
-    """Who writes lessons and reads them again. Nobody stands in: a lesson by a model that does not pass the check is none."""
-    return roles.load_roles()["lesson"][0]
+    """The preferred lesson writer."""
+    return authors()[0]
 
 
-async def _ask(system: str, user: str, limit: float) -> str:
-    who, stop, out = author(), threading.Event(), []
+async def _ask(system: str, user: str, limit: float, who: dict | None = None) -> tuple[str, str]:
+    who = who or author()
+    stop, out = threading.Event(), []
     try:
         async with asyncio.timeout(min(limit, who["timeout"])):
             try:
@@ -303,19 +309,37 @@ async def _ask(system: str, user: str, limit: float) -> str:
                 raise ConnectionError(f"{who['model']} was lost: {exc}") from exc
     finally:
         stop.set()
-    return "".join(out)
+    return "".join(out), who["model"]
+
+
+async def _say_with_model(system: str, user: str, limit: float = math.inf) -> tuple[dict, str]:
+    """The answer and the model that wrote it, trying each lesson fallback in order. What a provider's filter declines is an answer: nobody else is asked."""
+    last = None
+    for who in authors():
+        for attempt in range(2):
+            try:
+                text, model = await _ask(system, user, limit, who)
+                raw, _ = json.JSONDecoder(strict=False).raw_decode(text[max(0, text.find("{")):])
+                if not isinstance(raw, dict):
+                    raise ValueError("no object")
+                return raw, model
+            except ConnectionError as exc:
+                last = exc
+                if attempt == 0:
+                    log.warning("%s; once more", exc)
+                    continue
+                break
+            except (TimeoutError, ValueError, models.Refused) as exc:
+                last = exc
+                break
+    if last is not None:
+        raise last
+    raise ConnectionError("no lesson model is available")
 
 
 async def _say(system: str, user: str, limit: float = math.inf) -> dict:
-    """What the author answers, as an object. When the line is lost the same one is asked once more."""
-    try:
-        text = await _ask(system, user, limit)
-    except ConnectionError as exc:
-        log.warning("%s; once more", exc)
-        text = await _ask(system, user, limit)
-    raw, _ = json.JSONDecoder(strict=False).raw_decode(text[max(0, text.find("{")):])  # some go on writing after it
-    if not isinstance(raw, dict):
-        raise ValueError("no object")
+    """What the author answers, as an object."""
+    raw, _ = await _say_with_model(system, user, limit)
     return raw
 
 
@@ -364,13 +388,15 @@ def kept(key: str, size: tuple[int, int]) -> Script | None:
         return None
 
 
-async def prepare(ask: str, facts: dict, size: tuple[int, int], tell: Callable[[str], None] = lambda _: None, before: Script | None = None) -> Script:
+async def prepare(ask: str, facts: dict, size: tuple[int, int], tell: Callable[[str], None] = lambda _: None, before: Script | None = None, on_model: Callable[[str], None] | None = None) -> Script:
     """The whole lesson, written and checked. Raises ``Unknown`` when there is none that is right. ``before``: the one he has had and wants in another way."""
     began = time.monotonic()
     rows = prompts.sources(facts)
     known = "\n".join([*rows, ask])
     user, writer = prompts.write_prompt(ask, rows, [before.lines[k * BRANCHES].say for k in range(1, len(before.steps) + 1)] if before else ()), prompts.writer(plans=author()["reasoning_effort"] == "none")
-    raw = await _say(writer, user)
+    raw, model = await _say_with_model(writer, user)
+    if on_model:
+        on_model(model)
     if raw.get("cannot"):
         raise Unknown(phrases.spoken(str(raw["cannot"])))
     script = await asyncio.to_thread(Script, raw, known, size)  # the stage has other screens to serve meanwhile
@@ -507,7 +533,8 @@ class Lecture:
             facts = await look()
             await self._stage("writing")
             self.script = await prepare(ask, facts, board_size(s.hello), lambda what: loop.create_task(self._stage(what)),
-                                        await asyncio.to_thread(kept, req["before"], board_size(s.hello)) if req.get("before") else None)
+                                        await asyncio.to_thread(kept, req["before"], board_size(s.hello)) if req.get("before") else None,
+                                        on_model=lambda model: setattr(self, "model", model))
         except Exception as exc:  # noqa: BLE001 - whatever it was, he is waiting and has to know
             if not isinstance(exc, Unknown):
                 log.exception("no lesson on %r", ask[:60])

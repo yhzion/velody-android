@@ -1,5 +1,5 @@
 {"call":"models.provider","args":[{"$str":"zai/glm-5.4"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"zai"}}
 {"call":"models.provider","args":[{"$str":"gpt-9"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"gpt"}}
 {"call":"models.provider","args":[{"$str":"a/b/c"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":"a"}}
-{"call":"models.line_up","args":[{"$str":"one/a"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["one/a","local/dmvm-flash","anthropic/claude-opus-5-6","anthropic/claude-sonnet-5-6","zai/glm-5.4","opencode-go/gemini-4-argon","opencode-go/kimi-k3.1-pro","coralbricks/qwen4-35b-a3b-value"]}}
-{"call":"models.line_up","args":[{"$str":"zai/glm-5.4"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["zai/glm-5.4","local/dmvm-flash","anthropic/claude-opus-5-6","anthropic/claude-sonnet-5-6","opencode-go/gemini-4-argon","opencode-go/kimi-k3.1-pro","coralbricks/qwen4-35b-a3b-value"]}}
+{"call":"models.line_up","args":[{"$str":"one/a"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["one/a","anthropic/claude-opus-5-6","anthropic/claude-sonnet-5-6","opencode-go/gemini-4-argon","opencode-go/kimi-k3.1-pro","zai/glm-5.4","local/dmvm-flash","local/dmvm-nano"]}}
+{"call":"models.line_up","args":[{"$str":"zai/glm-5.4"}],"kwargs":{},"now":"2026-10-03T14:05:06.500000","answer":{"got":["zai/glm-5.4","anthropic/claude-opus-5-6","anthropic/claude-sonnet-5-6","opencode-go/gemini-4-argon","opencode-go/kimi-k3.1-pro","local/dmvm-flash","local/dmvm-nano"]}}

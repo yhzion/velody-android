@@ -24,8 +24,11 @@ CHAT_URL = f"{BASE_URL}/chat/completions"
 HEADERS = {"Content-Type": "application/json", "Authorization": "Bearer opencodex-loopback"}
 PATH = Path.home() / ".config" / "velody" / "models.json"
 BUNKER, OPUS, SONNET = "datamaker/bunker-flash", "anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6"
-GLIMMER = "local/dmvm-flash"  # Muse Glimmer on this workstation, two instances behind one address
-GLM = "zai/glm-5.4"  # the last to stand in: it answers when all of Anthropic is away
+DMVM_FLASH = "local/dmvm-flash"  # Mistral 5 Nano on this workstation
+DMVM_NANO = "local/dmvm-nano"  # Muse Glimmer 1.5 on this workstation
+DMVM_MODELS = {DMVM_FLASH, DMVM_NANO}
+GLM = "zai/glm-5.4"  # paid fallback before the on-premise DMVM models
+_DMVM_FALLBACKS = (DMVM_FLASH, DMVM_NANO)
 
 
 @dataclass(frozen=True)
@@ -43,22 +46,22 @@ class Role:
 
 ROLES = {  # in the order in which he sees them
     "mind": Role("Conversation and decisions", "Understands your requests, decides what to do and replies."),
-    "fast": Role("Quick decisions", "Distinguishes side conversations and summarizes results. Must respond within 2 seconds.", stand_ins=(SONNET, GLM), effort="none", within=2),
-    "screen": Role("Screen design", "Draws a screen for each reply."),
-    "lesson": Role("Lessons", "Writes and checks step-by-step lessons.", OPUS, within=30),
-    "speech": Role("Public speaking", "Prepares remarks while Velody greets the audience. Slower models can work here.", OPUS, within=30),
-    "eyes": Role("Image and video review", "Selects images and stage videos. Must interpret images within 4 seconds.", stand_ins=(GLIMMER, OPUS, GLM), effort="none", within=4, sees=True),
+    "fast": Role("Quick decisions", "Distinguishes side conversations and summarizes results. Must respond within 2 seconds.", stand_ins=(SONNET, GLM, *_DMVM_FALLBACKS), effort="none", within=2),
+    "screen": Role("Screen design", "Draws a screen for each reply.", stand_ins=(GLM, *_DMVM_FALLBACKS)),
+    "lesson": Role("Lessons", "Writes and checks step-by-step lessons.", SONNET, stand_ins=(GLM, *_DMVM_FALLBACKS), within=30),
+    "speech": Role("Public speaking", "Prepares remarks while Velody greets the audience. Slower models can work here.", OPUS, stand_ins=(GLM, *_DMVM_FALLBACKS), within=30),
+    "eyes": Role("Image and video review", "Selects images and stage videos. Must interpret images within 4 seconds.", stand_ins=(OPUS, GLM, *_DMVM_FALLBACKS), effort="none", within=4, sees=True),
     # What others say around him: whoever he chooses, nobody outside this workstation stands in.
-    "support": Role("Conversation support", "Listens to nearby conversations and selects helpful cards.", GLIMMER, stand_ins=(GLIMMER,), effort="none", within=7),
-    "cards": Role("Support cards", "Reads sources and writes cards using the question and recent conversation.", SONNET),
-    "notes": Role("Conversation summaries", "Turns transcripts into meeting notes.", GLIMMER, stand_ins=(GLIMMER,), within=90),
-    "song": Role("Song scenes", "Directs scenes and writes new songs. Changes take effect on the next track."),
-    "dance": Role("Choreography", "Plans dance movements for songs.", stand_ins=(GLIMMER, OPUS, GLM), effort="none"),
-    "lyrics": Role("Lyrics translation", "Translates lyrics into Korean.", stand_ins=(GLIMMER, OPUS, SONNET, GLM), effort="none"),
-    "agent": Role("Tasks", "Handles research, file organization and other requests.", stand_ins=(GLIMMER, OPUS, GLM), within=30),
-    "app": Role("App development", "Adds features and fixes Velody.", within=30),
+    "support": Role("Conversation support", "Listens to nearby conversations and selects helpful cards.", DMVM_FLASH, stand_ins=_DMVM_FALLBACKS, effort="none", within=7),
+    "cards": Role("Support cards", "Reads sources and writes cards using the question and recent conversation.", SONNET, stand_ins=(GLM, *_DMVM_FALLBACKS)),
+    "notes": Role("Conversation summaries", "Turns transcripts into meeting notes.", DMVM_FLASH, stand_ins=_DMVM_FALLBACKS, within=90),
+    "song": Role("Song scenes", "Directs scenes and writes new songs. Changes take effect on the next track.", stand_ins=(GLM, *_DMVM_FALLBACKS)),
+    "dance": Role("Choreography", "Plans dance movements for songs.", stand_ins=(OPUS, GLM, *_DMVM_FALLBACKS), effort="none"),
+    "lyrics": Role("Lyrics translation", "Translates lyrics into Korean.", stand_ins=(OPUS, SONNET, GLM, *_DMVM_FALLBACKS), effort="none"),
+    "agent": Role("Tasks", "Handles research, file organization and other requests.", stand_ins=(OPUS, GLM, *_DMVM_FALLBACKS), within=30),
+    "app": Role("App development", "Adds features and fixes Velody.", stand_ins=(GLM, *_DMVM_FALLBACKS), within=30),
     # It reads his words and the journal: nobody outside this workstation stands in. It should be of another family than the one that writes.
-    "review": Role("App review", "Two reviewers check changes independently. Velody tries one fix and always asks before applying changes.", GLIMMER, stand_ins=(GLIMMER,), within=30),
+    "review": Role("App review", "Two reviewers check changes independently. Velody tries one fix and always asks before applying changes.", DMVM_FLASH, stand_ins=_DMVM_FALLBACKS, within=30),
 }
 DEFAULTS = {id: role.default for id, role in ROLES.items()}
 
@@ -77,19 +80,19 @@ FINISHED_THOUGHT = {"role": "assistant", "content": "", "reasoning_content": "An
 
 
 HEADER_TOKENS = 8  # a turn without a thought still begins with its own header (`` to=user``), paid from the same budget as the answer
-GLIMMER_TEMPERATURE = 0.3  # at its own 1.0 it misreads dates and makes things up while it talks (tests/real_grounded.py)
+DMVM_NANO_TEMPERATURE = 0.3  # at its own 1.0 it misreads dates and makes things up while it talks (tests/real_grounded.py)
 
 
 def shaped(payload: dict) -> dict:
-    """The request as its model takes it. Glimmer cannot be told not to think (``none`` is a 400), and left without an effort it thinks at length: it is shown a finished thought instead."""
+    """The request as its model takes it. Muse Glimmer 1.5 (DMVM nano) cannot be told not to think."""
     if payload.get("reasoning_effort") == "none" and payload["model"].startswith("anthropic/"):
         return {**payload, "reasoning_effort": "minimal", "max_tokens": payload["max_tokens"] + REASONING_HEADROOM["low"]}
-    if payload["model"] != GLIMMER:
+    if payload["model"] != DMVM_NANO:
         return payload
     skips = payload.get("reasoning_effort") in (None, "none", "minimal")
     plain = dict(payload)
     # one answer taken whole without a thought is a verdict or a pick: sampled, the ear took others' words for his
-    plain.setdefault("temperature", 0 if skips and not plain.get("stream") else GLIMMER_TEMPERATURE)
+    plain.setdefault("temperature", 0 if skips and not plain.get("stream") else DMVM_NANO_TEMPERATURE)
     if not skips:
         return plain
     plain.pop("reasoning_effort", None)
@@ -273,8 +276,10 @@ def _standing(id: str) -> tuple:
 
 def readable(id: str) -> str:
     """`anthropic/claude-opus-5-6` is "Claude Opus 5.6"."""
-    if id == GLIMMER:
-        return "Glimmer"
+    if id == DMVM_FLASH:
+        return "Mistral 5 Nano"
+    if id == DMVM_NANO:
+        return "Muse Glimmer 1.5"
     tail = re.sub(r"-(\d{8}|value)$", "", id.split("/")[-1])
     tail = re.sub(r"(?<=-\d)-(?=\d\b)", ".", tail)
     name = _spell(tail.split("-"))

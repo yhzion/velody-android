@@ -11,7 +11,7 @@ import time
 import urllib.request
 
 log = logging.getLogger("dance_judge")
-URL = os.environ.get("VELODY_JUDGE_URL", "http://127.0.0.1:8100/v1/chat/completions")
+URL = os.environ.get("VELODY_JUDGE_URL", "http://127.0.0.1:8101/v1/chat/completions")
 MODEL = os.environ.get("VELODY_JUDGE", "dmvm-flash")
 ROOM = 8000  # tokens, most of them for its thoughts: without an end to them there is no answer
 PATIENCE_S = 90.0

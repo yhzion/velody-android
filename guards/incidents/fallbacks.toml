@@ -1,0 +1,50 @@
+# A model that does not answer, and those that stand in for it.
+
+[[incident]]
+id = "rust-later-lesson-fallback"
+fixed = "1.2.71"
+says = "레슨에 고른 모델이 응답하지 못하면"
+cause = "the lesson took only the first entry of its pool: when that model was refused or away nobody else was asked, and he was told that no lesson could be prepared"
+kind = "outside"
+guards = ["test:test_stage_lesson.PrepareTest.test_lesson_falls_back_through_dmvm_nano"]
+[incident.replant]
+file = "backend/stage/lesson.py"
+old = "    for who in authors():"
+new = "    for who in authors()[:1]:"
+[incident.rust]
+guards = ["cargo:velody-stage::lesson::course::a_real_lesson_has_those_who_stand_in_for_its_writer"]
+marker = "nobody stands in for the writer of a lesson"
+[incident.rust.replant]
+file = "backend/native/velody-stage/src/lesson.rs"
+old = 'roles.entries("lesson").map_err('
+new = 'roles.entries("lesson").map(|all| all.into_iter().take(1).collect()).map_err('
+
+[[incident]]
+id = "rust-later-picture-fallback"
+fixed = "1.2.71"
+says = "사진을 고를 때도 고른 모델이 실패하면"
+cause = "a question about pictures went to the chosen model alone, and when it failed the same one was asked again; the pool of its role was never read"
+kind = "outside"
+guards = ["test:test_stage_finder.AskTest.test_a_model_that_fails_is_followed_by_those_that_stand_in_for_it"]
+[incident.replant]
+file = "backend/stage/finder.py"
+old = 'iter(model_choice.pool("eyes"))'
+new = 'iter(model_choice.pool("eyes")[:1])'
+[incident.rust]
+guards = ["cargo:velody-stage::finder::photos::tests::a_model_that_fails_is_followed_by_those_that_stand_in_for_it"]
+marker = "nobody stands in for the model that looks at pictures"
+[incident.rust.replant]
+file = "backend/native/velody-stage/src/finder/photos.rs"
+old = 'kit.models.pool("eyes")?.into_iter();'
+new = 'kit.models.pool("eyes")?.into_iter().take(1);'
+
+[[incident]]
+fixed = "1.2.71"
+says = "3D 장면의 표면 무늬 분류와 녹화된 안무 판정이"
+cause = "the two models of the workstation got servers and ports of their own, and the three callers that go straight to them kept the old port; each only logs that nobody answered, so the nights went by unseen"
+kind = "dead-name"
+guards = ["test:test_stage_tile_index.IndexTest.test_a_failed_classification_keeps_the_old_one_and_retries_the_next_night"]
+[incident.replant]
+file = "backend/stage/tile_index.py"
+old = 'HTTPConnection("127.0.0.1", 8103, timeout=25)'
+new = 'HTTPConnection("127.0.0.1", 8100, timeout=25)'

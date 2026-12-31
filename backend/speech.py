@@ -309,7 +309,7 @@ async def invented(line: dict, audience: Audience) -> bool:
         system, user = UNQUOTED, f"모인 사람들: {audience.to or '여러 사람'}\n자리: {audience.occasion or '모임'}\n문장: {line['say']}"
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     try:
-        reply = await asyncio.wait_for(asyncio.to_thread(model_choice.ask, model_choice.chosen("fast"), messages, 2, "none", CHECK_S), CHECK_S)
+        reply = await asyncio.wait_for(asyncio.to_thread(model_choice.answer, "fast", messages, 2, CHECK_S), CHECK_S)
     except Exception as exc:
         log.warning("a sentence is checked by rules alone: %s", type(exc).__name__)
         return not quote and _DEED_RE.search(line["say"]) is not None

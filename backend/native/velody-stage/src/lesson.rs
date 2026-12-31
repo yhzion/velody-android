@@ -63,8 +63,9 @@ pub(crate) trait Hands {
     fn leave(&self, stage: &Rc<RefCell<Stage>>, session: &Rc<RefCell<Session>>);
     fn record(&self, stage: &Rc<RefCell<Stage>>, session: &Rc<RefCell<Session>>, model: &str);
     fn models(&self, stage: &Rc<RefCell<Stage>>) -> Models;
-    /// Who writes lessons and reads them again. Nobody stands in: a lesson by a model that does not pass the check is none.
-    fn author(&self, stage: &Rc<RefCell<Stage>>) -> Result<Entry, Stop>;
+    /// Who writes lessons and reads them again, and then those who stand in for him, in order. Whoever writes it, a lesson that
+    /// does not pass the check is none.
+    fn authors(&self, stage: &Rc<RefCell<Stage>>) -> Result<Vec<Entry>, Stop>;
 }
 
 struct Director;
@@ -100,11 +101,10 @@ impl Hands for Director {
         models::Models::new(stage.models.clone(), stage.clock.clone(), &stage.config.chat_url)
     }
 
-    fn author(&self, stage: &Rc<RefCell<Stage>>) -> Result<Entry, Stop> {
+    fn authors(&self, stage: &Rc<RefCell<Stage>>) -> Result<Vec<Entry>, Stop> {
         let file = stage.borrow().config.scripts.join("../model_roles.json");
         let roles = velody_out::roles::Roles::new(Arc::new(foresight::chooser()), file);
-        let entries = roles.entries("lesson").map_err(|why| Stop::Failed(why.message.into()))?;
-        entries.into_iter().next().ok_or_else(|| foresight::raised("KeyError"))
+        roles.entries("lesson").map_err(|why| Stop::Failed(why.message.into()))
     }
 }
 
@@ -160,6 +160,8 @@ enum Raised {
     Connection(String),
     /// The model turned it down.
     Runtime(String),
+    /// The provider's own filter turned it down.
+    Declined(String),
     Other(String),
 }
 
@@ -172,6 +174,7 @@ impl Raised {
             Self::Value(_) => "ValueError",
             Self::Connection(_) => "ConnectionError",
             Self::Runtime(_) => "RuntimeError",
+            Self::Declined(_) => "Declined",
             Self::Other(_) => "Exception",
         }
     }
@@ -191,7 +194,9 @@ impl From<Raised> for Stop {
         match why {
             Raised::Cancelled => Self::Cancelled,
             Raised::Unknown(_) | Raised::Timeout => Self::Failed(why.kind().into()),
-            Raised::Value(said) | Raised::Connection(said) | Raised::Runtime(said) | Raised::Other(said) => Self::Failed(said.into()),
+            Raised::Value(said) | Raised::Connection(said) | Raised::Runtime(said) | Raised::Declined(said) | Raised::Other(said) => {
+                Self::Failed(said.into())
+            }
         }
     }
 }
@@ -530,10 +535,14 @@ impl Course<'_> {
         self.tell(vec![("key", key), ("title", title.into()), ("watched", watched.into()), ("steps", steps.into())]).await
     }
 
-    /// The author's model once, to its end or for `limit` seconds at most.
-    async fn ask_once(&self, system: &str, user: &str, limit: f64) -> Result<String, Raised> {
+    /// The one who is asked first.
+    fn author(&self) -> Result<Entry, Stop> {
+        self.hands().authors(self.stage)?.into_iter().next().ok_or_else(|| foresight::raised("KeyError"))
+    }
+
+    /// This model once, to its end or for `limit` seconds at most.
+    async fn ask_once(&self, who: &Entry, system: &str, user: &str, limit: f64) -> Result<String, Raised> {
         let hands = self.hands();
-        let who = hands.author(self.stage)?;
         let missing = || Raised::Other("KeyError".into());
         let timeout = who.timeout.ok_or_else(missing)?;
         let effort = who.reasoning_effort.clone().ok_or_else(missing)?;
@@ -559,9 +568,8 @@ impl Course<'_> {
             Err(why) => {
                 let said = why.to_string();
                 Err(match why {
-                    OutError::Declined(_) | OutError::ModelRefused { .. } | OutError::Refused(_) | OutError::HttpStatus { .. } => {
-                        Raised::Runtime(said)
-                    }
+                    OutError::Declined(_) => Raised::Declined(said),
+                    OutError::ModelRefused { .. } | OutError::Refused(_) | OutError::HttpStatus { .. } => Raised::Runtime(said),
                     OutError::Decode(_) => Raised::Value(said),
                     OutError::Network(_)
                     | OutError::Timeout(_)
@@ -575,12 +583,12 @@ impl Course<'_> {
         }
     }
 
-    /// What the author answers, as an object. When the line is lost the same one is asked once more.
-    async fn say(&self, system: &str, user: &str, limit: f64) -> Result<Object, Raised> {
-        let said = match self.ask_once(system, user, limit).await {
+    /// What this model answers, as an object. When the line is lost the same one is asked once more.
+    async fn answer(&self, who: &Entry, system: &str, user: &str, limit: f64) -> Result<Object, Raised> {
+        let said = match self.ask_once(who, system, user, limit).await {
             Err(Raised::Connection(why)) => {
                 sys::report(format_args!("lesson: {why}; once more"));
-                self.ask_once(system, user, limit).await?
+                self.ask_once(who, system, user, limit).await?
             }
             other => other?,
         };
@@ -591,12 +599,29 @@ impl Course<'_> {
         Ok(read)
     }
 
+    /// The first answer of the author or of those who stand in for him, and the model that gave it. What a provider's filter
+    /// declines is an answer: nobody else is asked.
+    async fn say(&self, system: &str, user: &str, limit: f64) -> Result<(Object, String), Raised> {
+        let mut failed = None;
+        for who in self.hands().authors(self.stage)? {
+            match self.answer(&who, system, user, limit).await {
+                Ok(read) => return Ok((read, who.model)),
+                Err(why @ (Raised::Timeout | Raised::Value(_) | Raised::Connection(_) | Raised::Runtime(_))) => {
+                    sys::report(format_args!("lesson: {} gave no answer: {}", who.model, why.kind()));
+                    failed = Some(why);
+                }
+                Err(why) => return Err(why),
+            }
+        }
+        Err(failed.unwrap_or_else(|| Raised::Connection("no lesson model is available".into())))
+    }
+
     /// What a second reader finds wrong, who sees only the sources, the sentences and the measured board.
     async fn read(&self, ask: &str, rows: &[String], script: &Drawn) -> Result<(Vec<(i64, String)>, bool), Raised> {
         let told = script.told.as_ref().map_err(|kind| Raised::Other((*kind).to_owned()))?;
         let user = read_prompt(ask, rows, told);
         match self.verdict(&user, script.steps.len()).await {
-            Err(why @ (Raised::Timeout | Raised::Value(_) | Raised::Connection(_) | Raised::Runtime(_))) => {
+            Err(why @ (Raised::Timeout | Raised::Value(_) | Raised::Connection(_) | Raised::Runtime(_) | Raised::Declined(_))) => {
                 sys::report(format_args!("lesson: nobody has read the lesson, once more: {}", why.kind()));
                 self.verdict(&user, script.steps.len()).await
             }
@@ -605,7 +630,7 @@ impl Course<'_> {
     }
 
     async fn verdict(&self, user: &str, steps: usize) -> Result<(Vec<(i64, String)>, bool), Raised> {
-        let found = self.say(READER, user, READ_S).await?;
+        let (found, _) = self.say(READER, user, READ_S).await?;
         let incomplete = || Raised::Value("incomplete lesson review".into());
         let (Some(Value::Bool(heart)), Some(Value::Array(listed))) = (found.get("heart"), found.get("faults")) else {
             return Err(incomplete());
@@ -640,10 +665,10 @@ impl Course<'_> {
             }
         }
         let user = write_prompt(ask, &rows, &had);
-        let author = self.hands().author(self.stage)?;
-        let effort = author.reasoning_effort.ok_or_else(|| Raised::Other("KeyError".into()))?;
+        let effort = self.author()?.reasoning_effort.ok_or_else(|| Raised::Other("KeyError".into()))?;
         let system = writer(effort == "none");
-        let raw = self.say(&system, &user, f64::INFINITY).await?;
+        let (raw, model) = self.say(&system, &user, f64::INFINITY).await?;
+        self.lecture.borrow_mut().model = model;
         if let Some(cannot) = raw.get("cannot").filter(|cannot| value::truthy(cannot)) {
             static PATTERNS: LazyLock<Option<Patterns>> = LazyLock::new(|| Patterns::load().ok());
             let patterns = PATTERNS.as_ref().ok_or_else(|| Raised::Other("the patterns of speech".into()))?;
@@ -675,7 +700,7 @@ impl Course<'_> {
                     num::json_dumps(&Value::Object(script.raw.clone()), false, false, false),
                     mend_prompt(&listed)
                 );
-                let again = self.say(&system, &user, f64::INFINITY).await?;
+                let (again, _) = self.say(&system, &user, f64::INFINITY).await?;
                 draw(again, known.clone(), size, self.cancel).await
             };
             match mended.await {
@@ -863,7 +888,7 @@ pub(crate) async fn prepare(
     cancel: &Cancel,
 ) -> Result<(), Stop> {
     let course = Course { stage, session, lecture, cancel };
-    let author = course.hands().author(stage)?;
+    let author = course.author()?;
     {
         let mut lecture = lecture.borrow_mut();
         lecture.ask.clone_from(&ask);
