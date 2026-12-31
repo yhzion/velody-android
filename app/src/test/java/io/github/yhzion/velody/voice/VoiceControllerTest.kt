@@ -1131,6 +1131,29 @@ class VoiceControllerTest {
         assertNull(now().current)
     }
 
+    /** Once another player has the sound, the car's keys are its own, even after Velody speaks again. */
+    @Test
+    fun aSongThatLostItsPlaceToAnotherPlayerHasNoSessionUntilItIsAskedFor() = withMusicService { service ->
+        val audio = shadowOf(context.getSystemService(AudioManager::class.java))
+        fun focus(change: Int) {
+            audio.lastAudioFocusRequest.listener.onAudioFocusChange(change)
+            settle()
+        }
+        focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        assertNotNull("a call keeps the keys for after it", service.mediaSession)
+        focus(AudioManager.AUDIOFOCUS_GAIN)
+        controller.media("pause") // he pauses, then starts the other player
+        settle()
+        focus(AudioManager.AUDIOFOCUS_LOSS)
+        assertNull(service.mediaSession)
+
+        val actions = shadowOf(context.getSystemService(NotificationManager::class.java)).getNotification(1001).actions
+        service.onStartCommand(shadowOf(actions.single { it.title.toString() == "Play" }.actionIntent).savedIntent, 0, 2)
+        settle()
+        assertTrue(controller.ui.value.music.playing)
+        assertNotNull(service.mediaSession)
+    }
+
     /** A headset's one button asks Android to pause only what says it plays. */
     @Config(sdk = [34], shadows = [Canceller::class, EffectSwitch::class, CapturingMediaSession::class])
     @Test

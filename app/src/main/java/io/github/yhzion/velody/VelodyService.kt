@@ -80,30 +80,16 @@ class VelodyService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     /**
-     * There only while a song is. Android hands the media keys to the app that last made a sound and has a session,
-     * active or not: one kept over a conversation or a drive would take them from the music app he had paused.
+     * There only while a song is, and not once another player has taken its place. Android hands the media keys to the
+     * app that last made a sound and has a session, active or not: one kept while Velody talks or drives him would take
+     * them from the music app he had paused.
      */
     internal var mediaSession: MediaSession? = null
         private set
-    internal val mediaCallback = object : MediaSession.Callback() {
-        override fun onPlay() = media("play")
-        override fun onPause() = media("pause")
-        override fun onSkipToNext() = media("next")
-        override fun onSkipToPrevious() = media("previous")
-        override fun onSeekTo(pos: Long) {
-            published = null // the media controls forget the position on a seek and wait to be told, however small it was
-            media("seek", pos)
-        }
-        override fun onFastForward() = media("seek_by", 10_000L)
-        override fun onRewind() = media("seek_by", -10_000L)
-        override fun onStop() = media("stop")
 
-        // The media controls of Android 13 take the notification's place: its Stop is offered there too.
-        override fun onCustomAction(action: String, extras: Bundle?) {
-            if (action != ACTION_STOP) return
-            startService(Intent(this@VelodyService, VelodyService::class.java).setAction(ACTION_STOP))
-        }
-    }
+    /** One for each session: Android keeps a headset's first press of a double press in it. */
+    internal lateinit var mediaCallback: MediaSession.Callback
+        private set
     private var listening = true
     private var navigating = false
     private var following = false
@@ -293,7 +279,8 @@ class VelodyService : Service() {
 
     private fun updateMusic(state: MusicState) {
         val notificationChanged = music.current != state.current || music.playing != state.playing ||
-            music.loading != state.loading || music.previous != state.previous || music.next != state.next
+            music.loading != state.loading || music.yielded != state.yielded ||
+            music.previous != state.previous || music.next != state.next
         music = state
         updateMediaSession(state)
         if (notificationChanged) postNotification()
@@ -307,7 +294,7 @@ class VelodyService : Service() {
     }
 
     private fun updateMediaSession(state: MusicState) {
-        val track = state.current ?: return closeSession()
+        val track = state.current?.takeUnless { state.yielded } ?: return closeSession()
         val session = mediaSession ?: openSession().also { mediaSession = it }
         if (metadataTrack != track) showTrack(session, track)
         publishPosition(session, state)
@@ -367,7 +354,28 @@ class VelodyService : Service() {
         published = null
     }
 
+    private fun sessionCallback() = object : MediaSession.Callback() {
+        override fun onPlay() = media("play")
+        override fun onPause() = media("pause")
+        override fun onSkipToNext() = media("next")
+        override fun onSkipToPrevious() = media("previous")
+        override fun onSeekTo(pos: Long) {
+            published = null // the media controls forget the position on a seek and wait to be told, however small it was
+            media("seek", pos)
+        }
+        override fun onFastForward() = media("seek_by", 10_000L)
+        override fun onRewind() = media("seek_by", -10_000L)
+        override fun onStop() = media("stop")
+
+        // The media controls of Android 13 take the notification's place: its Stop is offered there too.
+        override fun onCustomAction(action: String, extras: Bundle?) {
+            if (action != ACTION_STOP) return
+            startService(Intent(this@VelodyService, VelodyService::class.java).setAction(ACTION_STOP))
+        }
+    }
+
     private fun openSession() = MediaSession(this, TAG).apply {
+        mediaCallback = sessionCallback()
         setCallback(mediaCallback)
         setPlaybackToLocal(
             AudioAttributes.Builder()
