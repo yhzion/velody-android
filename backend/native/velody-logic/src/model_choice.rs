@@ -126,10 +126,7 @@ pub const ROLES: [Role; 15] = [
         within: 2.0,
         ..role("fast", "Quick decisions", "Distinguishes side conversations and summarizes results. Must respond within 2 seconds.")
     },
-    Role {
-        stand_ins: &[GLM, DMVM_FLASH, DMVM_NANO],
-        ..role("screen", "Screen design", "Draws a screen for each reply.")
-    },
+    Role { stand_ins: &[GLM, DMVM_FLASH, DMVM_NANO], ..role("screen", "Screen design", "Draws a screen for each reply.") },
     Role {
         default: SONNET,
         stand_ins: &[GLM, DMVM_FLASH, DMVM_NANO],
@@ -187,11 +184,7 @@ pub const ROLES: [Role; 15] = [
         within: 30.0,
         ..role("agent", "Tasks", "Handles research, file organization and other requests.")
     },
-    Role {
-        stand_ins: &[GLM, DMVM_FLASH, DMVM_NANO],
-        within: 30.0,
-        ..role("app", "App development", "Adds features and fixes Velody.")
-    },
+    Role { stand_ins: &[GLM, DMVM_FLASH, DMVM_NANO], within: 30.0, ..role("app", "App development", "Adds features and fixes Velody.") },
     // It reads his words and the journal: nobody outside this workstation stands in. It should be of another family than the one that writes.
     Role {
         default: DMVM_FLASH,
