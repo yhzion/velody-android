@@ -1,5 +1,6 @@
 """A busy day: questions that come together, songs in between, lines that break, and a phone that lies in a pocket all night."""
 import asyncio
+import contextlib
 import json
 import subprocess
 import tempfile
@@ -370,6 +371,55 @@ class SilentModelTest(StageTest):
             patch.start()
             self.addCleanup(patch.stop)
         self.assertEqual(asyncio.run(day()), ["one/small"] * 2)
+
+    def fail_over(self, ranks: list[int], places: dict[str, int], resting: dict[str, float]) -> list[str]:
+        """Who answers streams whose chosen model refuses them all in the same instant; every answer lasts until all have one."""
+        heard: list[str | None] = [None] * len(ranks)
+
+        async def call(model, system, user, on_text, stop, max_tokens=0, opened=None, taken=None, effort=None, **_):
+            if model == "chosen/a":
+                raise models.Refused(429, "busy")
+            taken()
+            on_text(model)
+            await asyncio.Event().wait()
+
+        async def played(function, *args, **named):
+            return await function(*args, **named)
+
+        async def one(n: int, rank: int) -> None:
+            who = streams.Stream(f"s{n}", "chosen/a", "", system="x", rank=rank)
+            async with contextlib.aclosing(models.speak(who)) as said:
+                async for text in said:
+                    if text:
+                        heard[n] = text
+                        await asyncio.Event().wait()
+
+        async def day() -> None:
+            crowd = [asyncio.create_task(one(n, rank)) for n, rank in enumerate(ranks)]
+            for _ in range(200):  # turns of the loop, no time: whoever has no answer by then stands in a line
+                await asyncio.sleep(0)
+            for task in crowd:
+                task.cancel()
+            await asyncio.gather(*crowd, return_exceptions=True)
+            self.assertEqual([len(g.inside) + len(g.waiting) for g in models._gates.values()], [0] * len(models._gates), "a place is never given back")
+        with mock.patch.object(models, "stream_model", call), mock.patch.object(models.asyncio, "to_thread", played), mock.patch.object(models, "LIMITS", places), \
+                mock.patch.object(models, "FALLBACKS", ("small/b", "wide/c")), mock.patch.object(models, "_gates", {}), mock.patch.object(models, "_resting", resting):
+            asyncio.run(day())
+        return [text or "waits" for text in heard]
+
+    def test_who_finds_no_place_at_the_first_stand_in_goes_on_to_the_next(self) -> None:
+        ahead, hands = models.AHEAD, models.HANDS
+        away = {"wide/c": float("inf")}
+        for ranks, places, resting, answered in (
+            ([hands] * 5, {"small": 2, "wide": 16, "chosen": 16}, {}, ["small/b"] * 2 + ["wide/c"] * 3),
+            ([hands] * 3, {"small": 2, "wide": 1, "chosen": 16}, {}, ["small/b"] * 2 + ["wide/c"]),
+            ([hands] * 4, {"small": 2, "wide": 1, "chosen": 16}, {}, ["small/b"] * 2 + ["wide/c", "waits"]),  # nobody has a place: he waits for the first
+            ([hands] * 3, {"small": 2, "wide": 16, "chosen": 16}, away, ["small/b"] * 2 + ["waits"]),  # one in trouble is no way out
+            ([ahead] * 2, {"small": 2, "wide": 16, "chosen": 16}, {}, ["small/b", "wide/c"]),  # what is prepared ahead gets one of two places
+            ([ahead, hands], {"small": 2, "wide": 16, "chosen": 16}, {}, ["small/b"] * 2),
+        ):
+            with self.subTest(ranks=ranks, places=places, resting=resting):
+                self.assertEqual(self.fail_over(ranks, places, dict(resting)), answered)
 
 
 class RecordingTest(StageTest):

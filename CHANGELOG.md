@@ -8,7 +8,7 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ### Changed
 
-- When the model you chose for a role fails, GLM is now the first to take over, before any Claude model. The models on this workstation still come last. Conversation support, conversation summaries, and app review stay on this workstation as before. The server must also run 1.2.73.
+- When the model you chose for a role fails, GLM is now the first to take over, before any Claude model. GLM takes two requests at once, so the rest of a screen goes on to Claude without waiting. The models on this workstation still come last. Conversation support, conversation summaries, and app review stay on this workstation as before. The server must also run 1.2.73.
 
 ## [1.2.72] - 2026-12-31
 
