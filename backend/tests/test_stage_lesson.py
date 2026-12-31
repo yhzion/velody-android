@@ -151,6 +151,17 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(told[-1]["cannot"], lesson.NOT_NOW)
         self.assertIn(lesson.NOT_NOW, session.send.await_args.args[0]["xml"], "the screen says so, too")
 
+    async def test_what_a_filter_declines_goes_to_nobody_else(self) -> None:
+        asked = []
+
+        def declines(model, *args, **kw):
+            asked.append(model)
+            raise lesson.models.Declined("declined")
+
+        with mock.patch.object(lesson.models, "stream_model", declines), self.assertRaises(lesson.models.Declined):
+            await lesson._say("", "")
+        self.assertEqual(asked, ["anthropic/claude-sonnet-5-6"])
+
     async def test_it_goes_back_to_its_author_until_it_is_right(self) -> None:
         bad = changed(3, board=["label(t, '7')"])
         script = await self.prepare(bad, APPROVED, bad, APPROVED, GOOD, APPROVED)

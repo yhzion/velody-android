@@ -313,7 +313,7 @@ async def _ask(system: str, user: str, limit: float, who: dict | None = None) ->
 
 
 async def _say_with_model(system: str, user: str, limit: float = math.inf) -> tuple[dict, str]:
-    """The answer and the model that wrote it, trying each lesson fallback in order."""
+    """The answer and the model that wrote it, trying each lesson fallback in order. What a provider's filter declines is an answer: nobody else is asked."""
     last = None
     for who in authors():
         for attempt in range(2):
@@ -329,7 +329,7 @@ async def _say_with_model(system: str, user: str, limit: float = math.inf) -> tu
                     log.warning("%s; once more", exc)
                     continue
                 break
-            except (OSError, http.client.HTTPException, TimeoutError, ValueError, models.Refused) as exc:
+            except (TimeoutError, ValueError, models.Refused) as exc:
                 last = exc
                 break
     if last is not None:

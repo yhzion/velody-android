@@ -9,6 +9,13 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 ### Changed
 
 - Role fallbacks now try GLM before DMVM flash and DMVM nano, including lessons that prefer Claude Sonnet 5.6. DMVM flash is Mistral 5 Nano and DMVM nano is Muse Glimmer 1.5.
+- The fixes below work once the server also runs 1.2.71.
+
+### Fixed
+
+- When the model you chose for lessons fails, Velody now really goes on to the next one. Before, only the chosen model was asked and you heard that no lesson could be prepared.
+- Picking pictures now also goes on to the next model when the chosen one fails. Before, the same model was asked twice.
+- Sorting the surface patterns of 3D scenes and judging recorded dances reach the models on this workstation again. Their servers had moved to other ports.
 
 ## [1.2.70] - 2026-12-31
 

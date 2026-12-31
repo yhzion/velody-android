@@ -141,7 +141,7 @@ pub(crate) struct Kit {
 
 impl Kit {
     pub(crate) fn new(places: Places, clock: Clock, cutter: Rc<dyn Cutter>) -> Rc<Self> {
-        // Only `chosen` is asked of it, which reads the file; the question goes to `chat_url`.
+        // Only who is asked is read from it, which reads the file; the question goes to `chat_url`.
         let models = Models::new(velody_out::model_choice::BASE_URL, places.choice.clone());
         Rc::new(Self {
             places,

@@ -328,26 +328,28 @@ def sheet(pictures: list[Image.Image], columns: int, cell: int) -> bytes:
 def ask(question: str, picture: bytes | None = None, patience: float = 5) -> dict:
     """One question to the fast model, about 0.6 s. The answer is the JSON object asked for.
 
-    Now and then a question gets stuck for many seconds; the same question asked again comes back at once."""
-    end = time.monotonic() + patience
-    tries, asked, failure = {askers.submit(_ask, question, picture, patience)}, 1, None
+    Now and then a question gets stuck for many seconds; the same question asked again comes back at once. When a model fails, the next one that stands in for it is asked."""
+    end, line = time.monotonic() + patience, iter(model_choice.pool("eyes"))
+    model = next(line)
+    tries, again, failure = {askers.submit(_ask, question, picture, patience, model)}, False, None
     while True:
         rest = max(0, end - time.monotonic())
-        done, tries = wait(tries, min(rest, 1.6) if asked == 1 else rest, FIRST_COMPLETED)
+        done, tries = wait(tries, rest if again else min(rest, 1.6), FIRST_COMPLETED)
         for d in done:
             if not (failure := d.exception()):
                 return d.result()
-        if asked == 1 and rest > 0.5:
-            tries.add(askers.submit(_ask, question, picture, rest))
-            asked = 2
-        elif not tries:
-            raise failure
+        if not tries:  # it has failed, not stalled
+            if rest <= 0.5 or (model := next(line, None)) is None:
+                raise failure
+            tries, again = {askers.submit(_ask, question, picture, rest, model)}, False
+        elif not again and rest > 0.5:
+            tries.add(askers.submit(_ask, question, picture, rest, model))
+            again = True
         elif time.monotonic() >= end:
             raise TimeoutError("the model did not answer")
 
 
-def _ask(question: str, picture: bytes | None, patience: float) -> dict:
-    model = model_choice.chosen("eyes")
+def _ask(question: str, picture: bytes | None, patience: float, model: str) -> dict:
     effort = EFFORT.get(provider(model), "none")
     if effort != "none":  # it thinks unseen, for longer than there is, unless it is told not to
         question += "\nDecide at once and answer without thinking it over: the first character of your answer is {."

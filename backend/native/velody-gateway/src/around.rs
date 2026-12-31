@@ -225,9 +225,6 @@ impl Around for ActionsRef {
 
     fn check<'a>(&'a self, messages: &'a [Value], within: f64) -> Call<'a, Result<String, String>> {
         let core = self.core();
-        Box::pin(async move {
-            let model = core.models.chosen("fast").map_err(|why| why.to_string())?;
-            core.models.ask(&model, messages, 2, Some("none"), within).await.map_err(|why| why.to_string())
-        })
+        Box::pin(async move { core.models.answer("fast", messages, 2, within).await.map_err(|why| why.to_string()) })
     }
 }
