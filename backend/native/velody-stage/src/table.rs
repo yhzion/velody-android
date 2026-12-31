@@ -250,6 +250,14 @@ pub(crate) fn scene(session: &Rc<RefCell<Session>>, seen: Value) {
     }
 }
 
+/// His surroundings in 3D (#480), and not before the line has taken them: on a slow one fewer are made, never a queue of them.
+pub(crate) async fn surroundings(session: &Rc<RefCell<Session>>, made: &Value, cancel: &Cancel) -> Result<(), Stop> {
+    if session.borrow().table.way.is_some() {
+        send(session, framed("navigation", "scene", &serde_json::json!({ "surface": made })), cancel).await?;
+    }
+    Ok(())
+}
+
 /// Everything for a page that has just opened, or says that it is there again.
 pub(crate) async fn arrive(
     stage: &Rc<RefCell<Stage>>,

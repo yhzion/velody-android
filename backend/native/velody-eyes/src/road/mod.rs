@@ -2,7 +2,7 @@
 //! lane lines, and the colour of a traffic light; the stage places what is found.
 //!
 //! - `POST /see`, a JPEG, `X-Turn`: degrees it is turned clockwise to stand upright, a multiple of 90 → `{"size", "objects": [{"kind",
-//!   "score", "box", "depth", "light"}], "lanes": [[[u, v, depth], …]], "thumb": base64 JPEG, 320 pixels wide}`
+//!   "score", "box", "depth", "light"}], "lanes": [[[u, v, depth], …]]}`
 //! - `GET /health`
 //!
 //! Nothing that it is given is kept.
@@ -12,7 +12,6 @@ mod torch;
 
 use crate::depth::processor;
 use crate::local::{self, Failure, Route, Site, Size, dumps};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use hyper::body::Bytes;
 use hyper::header::HeaderMap;
 use hyper::{Method, StatusCode};
@@ -21,8 +20,7 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use velody_logic::py::num::{self, round_to};
 use velody_logic::{reading, series, sys};
-use velody_pil::encode::encode_jpeg;
-use velody_pil::{Picture, geometry, open, rotate, thumbnail};
+use velody_pil::{Picture, geometry, open, rotate};
 
 const SURE: f64 = 0.55;
 /// The longer side of the thing the depth model takes, before it is fitted to the picture.
@@ -127,9 +125,7 @@ impl Eyes {
         let near = |&(u, v): &(i64, i64)| Some(json!([u, v, rounded(f64::from(depth.at(u, v)?), 1)]));
         // drawn in another picture: one that was held another way has other pixels
         let lanes: Vec<Vec<Value>> = self.lanes.last().iter().filter_map(|line| line.iter().map(near).collect()).collect();
-        let small = thumbnail(&picture, (320.0, 320.0), "BICUBIC", Some(2.0)).map_err(wrong)?;
-        let thumb = STANDARD.encode(encode_jpeg(&small, 60).map_err(wrong)?);
-        Ok(json!({"size": [wide, high], "objects": objects, "lanes": lanes, "thumb": thumb}))
+        Ok(json!({"size": [wide, high], "objects": objects, "lanes": lanes}))
     }
 }
 

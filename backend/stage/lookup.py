@@ -749,9 +749,11 @@ def _korean_sky(lat: float, lon: float) -> dict | None:
     coarse, coarse_grade = read(r"\(PM10\) ([\d.]+) \S+ (\S+)")
     wind_from, wind = read(r"바람 (\S+) ([\d.]+) m/s")
     warning = read(r"대기질정보|(\S*(?:주의보|경보)[^.]{0,80})")[0]
+    # the observation page names what falls or veils now, and nothing where nothing does; the first forecast hour lies an hour or two ahead
+    seen = (read(r"날씨:([^:]*?)기온:")[0] or "").strip()
     return {
         "now": _full(at=read(r"(\d+:\d+) 현재")[0], temp=number(read(r"기온: (-?[\d.]+)")[0]), feels=number(read(r"체감\((-?[\d.]+)")[0]),
-                     sky=hours[0]["sky"], humidity=number(read(r"습도 ([\d.]+)")[0]), wind=number(wind), wind_from=wind_from,
+                     sky=seen or hours[0]["sky"], humidity=number(read(r"습도 ([\d.]+)")[0]), wind=number(wind), wind_from=wind_from,
                      rain_mm_last_hour=number(read(r"1시간강수량 ([\d.]+)")[0]), than_yesterday=read(r"어제보다 (\S+ \S+)")[0], warning=warning),
         "sun": _full(rise=read(r"일출 (\d+:\d+)")[0], set=read(r"일몰 (\d+:\d+)")[0]),
         "air": _full(pm2_5=_full(value=number(fine), grade=fine_grade), pm10=_full(value=number(coarse), grade=coarse_grade)),

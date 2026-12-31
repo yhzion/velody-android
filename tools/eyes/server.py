@@ -2,7 +2,7 @@
 traffic light. One small service on this machine alone (http://127.0.0.1:8132); the stage places what it finds (backend/stage/eyes.py).
 
     POST /see   a JPEG, X-Turn: degrees it is turned clockwise to stand upright -> {"size": [w, h], "objects": [{"kind", "score", "box", "depth",
-                "light"}], "lanes": [[[u, v, depth], ...]], "thumb": base64 JPEG, 320 px wide}
+                "light"}], "lanes": [[[u, v, depth], ...]]}
     GET  /health
 
 The models were chosen on 2026-12-27 on 60 frames of KITTI with their ground truth (docs/navigation.md has the numbers):
@@ -15,7 +15,6 @@ Nothing that it is given is kept. Everything goes on without this service: the m
 
 from __future__ import annotations
 
-import base64
 import io
 import json
 import logging
@@ -85,11 +84,7 @@ class Eyes:
                 thing["light"] = light
             objects.append(thing)
         lanes = [[[u, v, round(float(depth[v, u]), 1)] for u, v in line] for line in self.lines if all(u < picture.width and v < picture.height for u, v in line)]
-        small = picture.copy()
-        small.thumbnail((320, 320))
-        out = io.BytesIO()
-        small.save(out, "JPEG", quality=60)
-        return {"size": list(picture.size), "objects": objects, "lanes": lanes, "thumb": base64.b64encode(out.getvalue()).decode()}
+        return {"size": list(picture.size), "objects": objects, "lanes": lanes}
 
     def _draw(self, picture: Image.Image) -> None:
         try:

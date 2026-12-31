@@ -293,6 +293,11 @@ class Table:
         if self.way is not None:
             self.session.spawn(self.send({"type": "navigation", "scene": seen}))
 
+    async def surroundings(self, made: dict) -> None:
+        """His surroundings in 3D (#480), and not before the line has taken them: on a slow one fewer are made, never a queue of them."""
+        if self.way is not None:
+            await self.send({"type": "navigation", "scene": {"surface": made}})
+
     async def arrive(self, page) -> None:
         """Everything for a page that has just opened, or says that it is there again."""
         if self.state is not None:

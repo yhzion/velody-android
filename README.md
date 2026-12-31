@@ -252,7 +252,7 @@ adb shell "run-as $P cat files/out.pcm" > out.pcm                  # 24kHz 16-bi
 | `backend/stage/lookup.py`, `finder.py` | Searches for facts, photos, videos, and 3D assets |
 | `backend/stage/maps.py` | Real-world maps with locations marked |
 | `backend/navigation.py`, `backend/stage/web/nav.js`, `backend/stage/basemap.py` | Navigation: routing, turn-by-turn directions, the 3D map view, and map tile retrieval |
-| `tools/eyes/`, `backend/stage/eyes.py`, `backend/stage/web/reality.js` | Navigation camera: detects cars, people, traffic lights, and lane markings and renders them in 3D |
+| `tools/eyes/`, `tools/reality/`, `backend/stage/eyes.py`, `backend/stage/web/reality.js`, `surface.js` | Navigation camera: renders the surroundings in 3D from the picture itself, or detected cars, people, traffic lights, and lane markings as models |
 | `backend/stage/charts.py` | Plots charts using only retrieved figures. Filters out charts the model made up |
 | `backend/stage/painter.py`, `vectors.py` | Generates images and vector illustrations |
 | `backend/stage/solids.py` | Turns objects in photos or cutouts into 3D models |

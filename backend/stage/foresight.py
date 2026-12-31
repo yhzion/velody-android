@@ -22,6 +22,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+import lookup
 import model_choice
 import painter
 import postcard
@@ -40,6 +41,8 @@ WORLD_LASTS = 40 * MINUTE  # a world is renewed after this long even if the sky 
 SKY_INTERVAL = 7 * MINUTE
 WORLD_GAP = SKY_INTERVAL
 READY_AT_ONCE = 3
+MAY_SNOW_C = 6.0  # above this Open-Meteo's rain is taken at its word
+SNOW = 73  # WMO's code for it
 PATIENCE = 2.5  # seconds the judge may take before the question is simply answered anew
 WORTH = 0.15  # an answer is prepared when about one in seven like it gets used
 HALF_LIFE = 14 * DAY  # habits change: what was learned fades
@@ -127,7 +130,21 @@ def _weather(lat: float, lon: float) -> dict:
         raise ValueError("missing weather code")
     for key in ("sunrise", "sunset"):
         current[key] = (now.get("daily", {}).get(key) or [None])[0]
+    cold = current.get("temperature_2m", math.inf) <= MAY_SNOW_C
+    if cold and effect(current) in ("rain", "shower", "squall", "thunder") and "눈" in (_korean_sky(lat, lon) or ""):
+        current["weather_code"] = SNOW
     return {**current, "offset": now.get("utc_offset_seconds", 0)}
+
+
+def _korean_sky(lat: float, lon: float) -> str | None:
+    """The sky the Korean weather service has there now, in its words; none abroad or without it. It is the look-up's own, so that what
+    is drawn and what he is told are one sky."""
+    try:
+        sky = lookup._sky(lat, lon)
+        return sky["now"].get("sky") if sky["source"] != "Open-Meteo" else None
+    except Exception as exc:  # noqa: BLE001  the world's model stands without it
+        log.warning("no Korean sky: %r", exc)
+        return None
 
 
 def _place(lat: float, lon: float) -> str:

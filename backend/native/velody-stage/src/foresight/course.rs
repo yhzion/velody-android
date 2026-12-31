@@ -224,6 +224,12 @@ impl Outside for Played {
         super::Real.history(memory)
     }
 
+    fn korean_sky(&self, _stage: &Rc<RefCell<Stage>>, lat: f64, lon: f64) -> Later<Option<String>> {
+        self.0.tape.note(vec!["korea".into(), lat.into(), lon.into()]);
+        let said = self.0.scene["korea"].as_str().map(str::to_owned);
+        Box::pin(std::future::ready(said))
+    }
+
     fn models(&self, _stage: &Rc<RefCell<Stage>>) -> Models {
         self.0.models.borrow().clone().expect("the models")
     }
@@ -572,4 +578,36 @@ fn her_quiet_life_runs_as_the_python_does() {
         wrong.extend(differs(&name, &got, wanted));
     }
     assert!(wrong.is_empty(), "{} scenes differ:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// What is drawn when Open-Meteo says `code` at `degrees` and the Korean weather service says `korea` of the same place, and whether
+/// that service was asked.
+fn drawn(code: i64, degrees: f64, korea: Option<&str>) -> (String, bool) {
+    let said = json!({"current": {"weather_code": code, "temperature_2m": degrees, "wind_speed_10m": 1}});
+    let scene = json!({"web": {"open-meteo": [{"say": said}]}, "korea": korea, "until": 1,
+        "steps": [{"at": 0, "do": "forecast", "location": {"lat": 37.57, "lon": 126.98}}]});
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("a runtime");
+    let tape = LocalSet::new().block_on(&runtime, play(scene));
+    let weather = tape.iter().find(|line| line[1] == "weather").expect("the weather");
+    let effect = velody_logic::foresight::effect(weather[2].as_object().expect("an object")).expect("an effect");
+    (effect.to_owned(), tape.iter().any(|line| line[1] == "korea"))
+}
+
+#[test]
+fn it_snows_where_the_korean_service_sees_snow() {
+    for code in [53, 61, 80] {
+        for korea in ["눈", "눈날림", "비/눈"] {
+            assert_eq!(drawn(code, 2.0, Some(korea)), ("snow".to_owned(), true), "no snow where the Korean service sees snow");
+        }
+    }
+    assert_eq!(drawn(53, 2.0, Some("비")), ("rain".to_owned(), true));
+    // without that service the sky is as Open-Meteo has it
+    assert_eq!(drawn(53, 2.0, None), ("rain".to_owned(), true));
+}
+
+#[test]
+fn the_korean_service_is_asked_only_about_rain_in_the_cold() {
+    for (code, degrees, effect) in [(53, 12.0, "rain"), (0, -3.0, "clear"), (71, -3.0, "snow")] {
+        assert_eq!(drawn(code, degrees, Some("눈")), (effect.to_owned(), false), "{code} {degrees}");
+    }
 }

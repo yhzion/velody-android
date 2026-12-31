@@ -24,12 +24,6 @@
     "new": "for list in [\"lanes\"] {"
   },
   {
-    "name": "an empty thumb is passed on",
-    "file": "backend/native/velody-out/src/eyes.rs",
-    "old": "fields.remove(\"thumb\").filter(value::truthy)",
-    "new": "fields.remove(\"thumb\")"
-  },
-  {
     "name": "a byte order mark is not taken",
     "file": "backend/native/velody-out/src/eyes.rs",
     "old": "bytes.strip_prefix(b\"\\xef\\xbb\\xbf\").unwrap_or(&bytes)",

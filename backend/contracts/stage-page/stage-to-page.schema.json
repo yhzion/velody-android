@@ -2926,12 +2926,100 @@
             },
             "thumb": {
               "type": "string",
-              "description": "Absent when the service sends none; the page hides the camera's corner."
+              "description": "No longer sent (#480): the camera's picture is not shown. It stays so that a message of an older stage is still taken."
             },
             "away": {
               "type": "boolean",
               "const": true,
               "description": "Absent when a picture was read; true: the page goes back to the map."
+            },
+            "surface": {
+              "type": "object",
+              "required": [
+                "columns",
+                "rows",
+                "focal",
+                "down",
+                "height",
+                "depth",
+                "picture",
+                "at"
+              ],
+              "properties": {
+                "columns": {
+                  "type": "integer"
+                },
+                "rows": {
+                  "type": "integer"
+                },
+                "focal": {
+                  "type": "number"
+                },
+                "down": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "height": {
+                  "type": "number"
+                },
+                "depth": {
+                  "type": "string"
+                },
+                "picture": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "object",
+                  "required": [
+                    "lat",
+                    "lon",
+                    "heading",
+                    "speed",
+                    "along",
+                    "left_m",
+                    "left_s",
+                    "step",
+                    "to_step"
+                  ],
+                  "properties": {
+                    "lat": {
+                      "type": "number"
+                    },
+                    "lon": {
+                      "type": "number"
+                    },
+                    "heading": {
+                      "type": "number"
+                    },
+                    "speed": {
+                      "type": "number"
+                    },
+                    "along": {
+                      "type": "integer"
+                    },
+                    "left_m": {
+                      "type": "integer"
+                    },
+                    "left_s": {
+                      "type": "integer"
+                    },
+                    "step": {
+                      "type": "integer"
+                    },
+                    "to_step": {
+                      "type": "integer"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "description": "Where he was when the camera saw it: the surroundings are placed there."
+                }
+              },
+              "additionalProperties": false,
+              "description": "Absent unless the reality view has made his surroundings of a picture; it comes alone in its scene."
             }
           },
           "additionalProperties": false,

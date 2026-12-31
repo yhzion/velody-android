@@ -68,6 +68,7 @@ GATEWAY, STAGE, SENSES, EARS = "http://127.0.0.1:8121/health", "http://127.0.0.1
 SOLIDS = "http://127.0.0.1:8189/system_stats"
 CASTING = "http://127.0.0.1:8122/casting"
 EYES = "http://127.0.0.1:8132/health"
+REALITY = "http://127.0.0.1:8133/health"
 QUEUE = "velody-queue"
 ORDER = (
     "velody-senses",
@@ -76,6 +77,7 @@ ORDER = (
     "velody-vectors",
     "velody-solids",
     "velody-eyes",
+    "velody-reality",
     "velody-songs",
     "velody-bridge",
     QUEUE,
@@ -83,7 +85,7 @@ ORDER = (
     "velody-gateway",
 )  # who is needed comes first
 CORE = ("velody-stage", "velody-gateway")
-DOORS = {"velody-gateway": GATEWAY, "velody-stage": STAGE, "velody-senses": SENSES, "velody-stt": EARS, "velody-solids": SOLIDS, "velody-eyes": EYES, "velody-bridge": "http://127.0.0.1:8120/health"}
+DOORS = {"velody-gateway": GATEWAY, "velody-stage": STAGE, "velody-senses": SENSES, "velody-stt": EARS, "velody-solids": SOLIDS, "velody-eyes": EYES, "velody-reality": REALITY, "velody-bridge": "http://127.0.0.1:8120/health"}
 QUIET_S = 20  # nobody has wanted anything for so long
 COMES_BACK_S, STAYS_S = 90, 6
 LOADS_S = 30  # a service has read its files by then

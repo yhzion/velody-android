@@ -384,6 +384,16 @@ fn full_value<const N: usize>(entries: [(&str, Value); N]) -> Value {
     Value::Object(lookup::full(object(entries)))
 }
 
+/// The sky there now: what the observation page names, and where it names nothing (nothing falls or veils) how the first forecast
+/// hour has it. That hour lies an hour or two ahead.
+fn sky_now(shown: &str, hours: &[Value]) -> Result<Value, Fail> {
+    let [seen] = read(re!(r"날씨:([^:]*?)기온:"), shown)?;
+    match seen.as_str().map(str::trim).filter(|seen| !seen.is_empty()) {
+        Some(seen) => Ok(Value::from(seen)),
+        None => Ok(get(hours.first().ok_or_else(|| fail("IndexError"))?, "sky")?.clone()),
+    }
+}
+
 /// The nearest of the spots the weather service knows for a quarter, and its code.
 fn nearest_code(here: Coordinates, spots: &Value) -> Result<Option<Value>, Fail> {
     let mut nearest: Option<(f64, Value)> = None;
@@ -462,7 +472,7 @@ async fn korean_sky(house: &House, lat: f64, lon: f64) -> Result<Option<Object>,
     let at = one(re!(r"(\d+:\d+) 현재"))?;
     let temp = measured(&one(re!(r"기온: (-?[\d.]+)"))?)?;
     let feels = measured(&one(re!(r"체감\((-?[\d.]+)"))?)?;
-    let sky = get(hours.first().ok_or_else(|| fail("IndexError"))?, "sky")?.clone();
+    let sky = sky_now(&shown, &hours)?;
     let now = full_value([
         ("at", at),
         ("temp", temp),
@@ -1118,4 +1128,19 @@ pub(crate) fn amounts_in(text: &str) -> Vec<f64> {
         sys::report(format_args!("lookup: amounts: {}", why.name()));
         Vec::new()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sky_now_is_the_observed_one() {
+        // the observation page as its text is left: the word stands only where something falls or veils
+        let ahead = [json!({"time": "2026-12-31T21:00", "sky": "흐림"})];
+        for (shown, now) in [(" 날씨: 눈 기온: -1.3 ℃", "눈"), (" 날씨: 비 기온: 2.6 ℃", "비"), (" 날씨: 기온: -1.3 ℃", "흐림")]
+        {
+            assert_eq!(sky_now(shown, &ahead).expect("a sky"), Value::from(now), "not the observed sky");
+        }
+    }
 }

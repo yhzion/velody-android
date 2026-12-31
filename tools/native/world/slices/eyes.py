@@ -25,7 +25,6 @@ def call(name, args, kwargs):
         # a whole depth is the same number to the page as its float
         "things": [{**thing, "z": float(thing["z"])} for thing in things],
         "lanes": [[[x, float(z)] for x, z in line] for line in lanes],
-        "thumb": seen.get("thumb") or None,
     }
 
 
