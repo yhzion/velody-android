@@ -359,12 +359,12 @@ internal class MusicPlayer(
         }
     }
 
-    /** From where the player stands now, so that presses that follow each other quickly add up. */
+    /**
+     * From the last position the song was at or was sent to, not from what the player says: it still tells the old one
+     * while a seek is under way, and presses that follow each other quickly would not add up.
+     */
     fun seekBy(delta: Long) {
-        thread.run {
-            val mp = player?.takeIf { prepared } ?: return@run
-            seekTo(mp.currentPosition + delta)
-        }
+        thread.run { seekTo(positionMs + delta) }
     }
 
     fun stop() {

@@ -1111,9 +1111,12 @@ class VoiceControllerTest {
         assertFalse(now().playing)
         press { onPlay() }
         assertTrue(now().playing)
+        val busy = CountDownLatch(1)
+        controller.audioThread.handler.post { busy.await(5, TimeUnit.SECONDS) } // both presses wait for the audio thread
         press {
             onFastForward()
             onFastForward() // before the first one is heard of
+            busy.countDown()
         }
         assertTrue("two presses add up: ${now().positionMs}", now().positionMs >= 20_000)
         shade("Next")
