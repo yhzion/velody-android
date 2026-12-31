@@ -893,4 +893,144 @@ class VoiceControllerTest {
         assertEquals("builtin_mic", told.getString("mic"))
         assertEquals("builtin_speaker", told.getString("output"))
     }
+
+    @Test
+    fun mediaButtonsUseLocalControlsWithoutGatewayMusicCommands() {
+        goOnline()
+        playSong()
+        hooks.onEvent(
+            ServerEvent.Music(
+                "queue",
+                null,
+                listOf(Track("t2", 200_000, "http://bridge/media/t2"), Track("t3", 200_000, "http://bridge/media/t3")),
+            ),
+        )
+        pass(100)
+        val musicCommands = link.sent("music").size
+
+        controller.media("pause")
+        idle()
+        assertFalse(controller.ui.value.music.playing)
+        controller.media("play")
+        idle()
+        assertTrue(controller.ui.value.music.playing)
+        controller.media("seek", 50_000)
+        idle()
+        assertEquals(50_000L, controller.ui.value.music.positionMs)
+        controller.media("next")
+        idle()
+        assertEquals("t2", controller.ui.value.music.current?.id)
+        controller.media("previous")
+        idle()
+        assertEquals("t1", controller.ui.value.music.current?.id)
+        assertEquals("only a stop is told to the gateway", musicCommands, link.sent("music").size)
+        controller.media("stop")
+        idle()
+        assertNull(controller.ui.value.music.current)
+        assertEquals("stop", link.sent("music").drop(musicCommands).single().getString("action"))
+    }
+
+    @Test
+    fun seekingASongThatStillLoadsDoesNotSkipIt() {
+        goOnline()
+        ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(200_000, 1_000) }
+        val first = Track("t1", 200_000, "http://bridge/media/t1")
+        hooks.onEvent(ServerEvent.Music("play", first, listOf(first, Track("t2", 200_000, "http://bridge/media/t2"))))
+        idle()
+        controller.media("seek", 50_000)
+        idle()
+        assertEquals("a player that loads is not asked to seek", 0L, controller.ui.value.music.positionMs)
+        pass(1_500)
+        assertEquals("t1", controller.ui.value.music.current?.id)
+        assertTrue(controller.ui.value.music.playing)
+    }
+
+    private fun idleMain() = shadowOf(android.os.Looper.getMainLooper()).idle()
+
+    /** The service as it stands while a song of the gateway plays. */
+    private fun withMusicService(test: (VelodyService) -> Unit) {
+        CapturingMediaSession.reset()
+        io.github.yhzion.velody.VelodyRuntime.instance = controller
+        var serviceController: org.robolectric.android.controller.ServiceController<VelodyService>? = null
+        try {
+            goOnline()
+            drainStarted()
+            playSong()
+            val built = Robolectric.buildService(VelodyService::class.java, app.nextStartedService)
+                .create().startCommand(0, 1)
+            serviceController = built
+            idleMain()
+            test(built.get())
+        } finally {
+            serviceController?.destroy()
+            io.github.yhzion.velody.VelodyRuntime.instance = null
+        }
+    }
+
+    @Config(sdk = [34], shadows = [Canceller::class, EffectSwitch::class, CapturingMediaSession::class])
+    @Test
+    fun musicServicePublishesMediaSessionAndTransportNotification() = withMusicService { service ->
+        val token = service.mediaSession.sessionToken
+        assertTrue(service.mediaSession.isActive)
+        val metadata = checkNotNull(CapturingMediaSession.metadataByToken[token])
+        assertEquals("t1", metadata.getString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID))
+        assertEquals(
+            listOf("Previous", "Pause", "Next", "Stop"),
+            shadowOf(service).lastForegroundNotification.actions.map { it.title.toString() },
+        )
+
+        controller.media("pause")
+        idle()
+        idleMain()
+        assertEquals(
+            android.media.session.PlaybackState.STATE_PAUSED,
+            checkNotNull(CapturingMediaSession.playbackStateByToken[token]).state,
+        )
+    }
+
+    @Test
+    fun theStopOfTheNotificationLeavesNoNotificationOfTheSongBehind() = withMusicService { service ->
+        service.onStartCommand(Intent(context, VelodyService::class.java).setAction("io.github.yhzion.velody.STOP"), 0, 2)
+        idle()
+        idleMain()
+        assertNull(shadowOf(context.getSystemService(NotificationManager::class.java)).getNotification(1001))
+    }
+
+    @Config(sdk = [34], shadows = [Canceller::class, EffectSwitch::class, CapturingMediaSession::class])
+    @Test
+    fun theCoverIsShownWhenItComesAndASongWithoutOneIsSteeredTheSame() {
+        val png = java.util.Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWpwjQAAAABJRU5ErkJggg==",
+        )
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/cover") { exchange ->
+            exchange.sendResponseHeaders(200, png.size.toLong())
+            exchange.responseBody.use { it.write(png) }
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            withMusicService { service ->
+                val token = service.mediaSession.sessionToken
+                fun shown() = CapturingMediaSession.metadataByToken[token]
+                fun play(id: String, cover: String) {
+                    val song = Track(id, 200_000, "http://bridge/media/$id", thumbnail = cover)
+                    hooks.onEvent(ServerEvent.Music("play", song, emptyList()))
+                    pass(1_100)
+                    idleMain()
+                }
+                play("t2", "$base/cover")
+                waitFor("the cover is published") {
+                    idleMain()
+                    shown()?.getBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART) != null
+                }
+                play("t3", "$base/gone")
+                assertEquals("t3", shown()?.getString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID))
+                assertNull(shown()?.getBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART))
+                assertTrue(service.mediaSession.isActive)
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
 }

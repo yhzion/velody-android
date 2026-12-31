@@ -116,11 +116,11 @@ Stated, not repaired: the schemas and the code stay as they are.
   `music.track.lyrics_check.agreement`, `music.track.lyrics_check.by`,
   `music.track.lyrics_check.by[]`, `music.track.lyrics_check.confirmed`,
   `music.track.lyrics_check.script`, `music.track.lyrics_late`,
-  `music.track.path`, `music.track.thumbnail`, `music.track.ts`,
+  `music.track.path`, `music.track.ts`,
   `music.track.video`, `music.track.video.channel`,
   `music.track.video.title`: sent with the playing track
-  (`backend/actions.py:2932` (`start`)); `parseTrack` reads only `id`,
-  `duration_ms`, `url`, `title`, `artist`, `playlist` and `radio`
+  (`backend/actions.py:2932` (`start`)); `parseTrack` reads `id`,
+  `duration_ms`, `url`, `title`, `artist`, `playlist`, `radio` and `thumbnail`
   (`app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt:192` (`parseTrack`)).
 - `music.tracks[].lyrics`, `music.tracks[].lyrics[]`,
   `music.tracks[].lyrics[].t_ms`, `music.tracks[].lyrics[].text`,
@@ -128,7 +128,7 @@ Stated, not repaired: the schemas and the code stay as they are.
   `music.tracks[].lyrics_check.by`, `music.tracks[].lyrics_check.by[]`,
   `music.tracks[].lyrics_check.confirmed`,
   `music.tracks[].lyrics_check.script`, `music.tracks[].lyrics_late`,
-  `music.tracks[].path`, `music.tracks[].thumbnail`, `music.tracks[].ts`,
+  `music.tracks[].path`, `music.tracks[].ts`,
   `music.tracks[].video`, `music.tracks[].video.channel`,
   `music.tracks[].video.title`: sent with each queued track
   (`backend/actions.py:2932` (`start`)); each entry is parsed with the same

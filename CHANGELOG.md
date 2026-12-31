@@ -4,6 +4,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.73] - 2026-12-31
+
+### Fixed
+
+- While Velody plays a song, the media buttons of your car, headset and phone now control it, and they show the title, artist and cover. Before, they could go to another music app.
+
 ## [1.2.72] - 2026-12-31
 
 ### Added

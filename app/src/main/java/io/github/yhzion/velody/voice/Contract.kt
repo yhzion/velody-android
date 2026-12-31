@@ -31,6 +31,7 @@ data class Track(
     val artist: String = "",
     val playlist: String? = null,
     val radio: Boolean = false,
+    val thumbnail: String? = null,
 )
 
 data class PlaylistEntry(val key: Long, val track: Track)

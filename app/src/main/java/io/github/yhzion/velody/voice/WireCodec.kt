@@ -244,8 +244,16 @@ object WireCodec {
         if (obj == null) return null
         val id = obj.optText("id")
         if (id.isEmpty()) return null
-        return Track(id, obj.optLong("duration_ms", 0L), obj.stringOrNull("url"), obj.optText("title"),
-            obj.optText("artist"), obj.stringOrNull("playlist"), obj.optBoolean("radio"))
+        return Track(
+            id = id,
+            durationMs = obj.optLong("duration_ms", 0L),
+            url = obj.stringOrNull("url"),
+            title = obj.optText("title"),
+            artist = obj.optText("artist"),
+            playlist = obj.stringOrNull("playlist"),
+            radio = obj.optBoolean("radio"),
+            thumbnail = (obj.opt("thumbnail") as? String)?.takeIf { it.isNotEmpty() },
+        )
     }
 
     /** "#rrggbb" (or "#aarrggbb") -> opaque/ARGB Long. Returns null for invalid input. */

@@ -282,10 +282,7 @@ internal class MusicPlayer(
                     emit()
                 }
 
-                "previous" -> {
-                    val now = current ?: return@run
-                    queue.back(now)?.let { playTrack(it) }
-                }
+                "previous" -> previousInternal()
 
                 "shuffle" -> {
                     if (current == null) return@run
@@ -334,8 +331,34 @@ internal class MusicPlayer(
         thread.run { if (queue.next != null) advanceInternal() }
     }
 
+    fun previous() {
+        thread.run { previousInternal() }
+    }
+
+    fun seekTo(position: Long) {
+        thread.run {
+            // A player that still loads takes a seek for an error, and the song would be skipped.
+            val mp = player?.takeIf { prepared } ?: return@run
+            val duration = current?.durationMs ?: 0L
+            val target = if (duration > 0) position.coerceIn(0, duration) else position.coerceAtLeast(0)
+            try {
+                mp.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                positionMs = target
+                sendPlayback()
+                emit()
+            } catch (e: Exception) {
+                Log.w(TAG, "seek failed", e)
+            }
+        }
+    }
+
     fun stop() {
         thread.run { stopInternal() }
+    }
+
+    private fun previousInternal() {
+        val now = current ?: return
+        queue.back(now)?.let { playTrack(it) }
     }
 
     /** Comes thirty times a second, day and night: without a song it wakes nobody. */

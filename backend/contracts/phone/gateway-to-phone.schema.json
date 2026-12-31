@@ -438,7 +438,7 @@
             },
             "thumbnail": {
               "type": "string",
-              "description": "Absent on the podcast episode and on radio tracks; the phone reads no thumbnail."
+              "description": "Absent on the podcast episode and on radio tracks; the phone uses it for media metadata when present."
             },
             "title": {
               "type": "string"
@@ -564,7 +564,7 @@
               },
               "thumbnail": {
                 "type": "string",
-                "description": "Absent on the podcast episode and on radio tracks; the phone reads no thumbnail."
+                "description": "Absent on the podcast episode and on radio tracks; the phone uses it for media metadata when present."
               },
               "title": {
                 "type": "string"

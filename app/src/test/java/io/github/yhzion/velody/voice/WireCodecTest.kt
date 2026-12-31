@@ -299,4 +299,14 @@ class WireCodecTest {
         assertTrue(JSONObject(WireCodec.aecho(AudioInUse(true, "bt_sco", "bt_sco", inCar = true))).getBoolean("car"))
         assertFalse(JSONObject(WireCodec.aecho(AudioInUse(true, "bt_sco", "bt_sco"))).has("car"))
     }
+
+    @Test
+    fun retainsThumbnailForMediaMetadata() {
+        val event = WireCodec.decodeServerEvent(
+            """{"type":"music","action":"play","track":{"id":"tr1","title":"Song","artist":"Artist","thumbnail":"https://img.example/art.jpg"},"tracks":[]}""",
+        ) as ServerEvent.Music
+        assertEquals("https://img.example/art.jpg", event.track?.thumbnail)
+        assertNull(WireCodec.parseTrack(JSONObject("""{"id":"tr2"}"""))?.thumbnail)
+        assertNull(WireCodec.parseTrack(JSONObject("""{"id":"tr3","thumbnail":7}"""))?.thumbnail)
+    }
 }
