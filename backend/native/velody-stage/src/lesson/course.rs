@@ -1,7 +1,7 @@
 //! The scenes of S13. `tests/scripts/lesson.json` holds them and `lesson.trace.json` what `stage/lesson.py` asked, sent and
 //! kept in them, with `director.py`'s screen made up. Written by the judge of the plan (`W3/servers/judge/stage_s11_s13`).
 
-use super::{Hands, Lecture, answered, begin, prepare, saying};
+use super::{Director, Hands, Lecture, answered, begin, prepare, saying};
 use crate::foresight::course::{BASE, Tape, WALL, differs, models, page, scenes, stage};
 use crate::foresight::{Later, raised};
 use crate::models::Models;
@@ -23,6 +23,8 @@ struct Screen {
     number: Cell<i64>,
     send_s: f64,
     script: Rc<RefCell<VecDeque<Value>>>,
+    /// Who writes: the author, and those who stand in for him.
+    authors: Vec<String>,
 }
 
 struct Played(Rc<Screen>);
@@ -86,14 +88,15 @@ impl Hands for Played {
         models(stage, &self.0.tape, &self.0.script)
     }
 
-    fn author(&self, _stage: &Rc<RefCell<Stage>>) -> Result<Entry, Stop> {
-        Ok(Entry {
-            model: "made-up/author".into(),
+    fn authors(&self, _stage: &Rc<RefCell<Stage>>) -> Result<Vec<Entry>, Stop> {
+        let entry = |model: &String| Entry {
+            model: model.clone(),
             reasoning_effort: Some("low".into()),
             thinks_with: None,
             finished_thought: None,
             timeout: Some(90.0),
-        })
+        };
+        Ok(self.0.authors.iter().map(entry).collect())
     }
 }
 
@@ -125,6 +128,7 @@ async fn play(scene: Value) -> Vec<Value> {
         number: Cell::default(),
         send_s: scene["send_s"].as_f64().unwrap_or_default(),
         script: Rc::new(RefCell::new(scene["model"].as_array().cloned().expect("models").into())),
+        authors: scene["authors"].as_array().map_or_else(|| vec!["made-up/author".into()], |all| all.iter().map(words).collect()),
     });
     let singing = TaskSet::new(&Cancel::new(), |_| {});
     let tasks = TaskSet::new(&Cancel::new(), |_| {});
@@ -232,4 +236,12 @@ fn a_lesson_is_given_as_the_python_gives_it() {
         wrong.extend(differs(&name, &got, wanted));
     }
     assert!(wrong.is_empty(), "{} scenes differ:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The scenes have authors of their own; this is the list that a real lesson gets.
+#[test]
+fn a_real_lesson_has_those_who_stand_in_for_its_writer() {
+    let home = tempfile::tempdir().expect("a folder");
+    let authors = Director.authors(&stage(home.path(), Clock::by_hand(BASE, WALL))).expect("the authors");
+    assert!(authors.len() > 1, "nobody stands in for the writer of a lesson");
 }

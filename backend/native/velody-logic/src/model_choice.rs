@@ -12,8 +12,10 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
-/// Muse Glimmer on this workstation, two instances behind one address.
-pub const GLIMMER: &str = "local/dmvm-flash";
+/// Mistral 5 Nano on this workstation.
+pub const DMVM_FLASH: &str = "local/dmvm-flash";
+/// Muse Glimmer 1.5 on this workstation.
+pub const DMVM_NANO: &str = "local/dmvm-nano";
 /// A turn without a thought still begins with its own header, paid from the same budget as the answer.
 const HEADER_TOKENS: i64 = 8;
 /// What a low effort may think, beside its answer.
@@ -35,7 +37,7 @@ pub fn finished_thought() -> Value {
     json!({"role": "assistant", "content": "", "reasoning_content": "Answer now.", "reasoning": "Answer now."})
 }
 /// At its own 1.0 it misreads dates and makes things up while it talks.
-const GLIMMER_TEMPERATURE: f64 = 0.3;
+const DMVM_NANO_TEMPERATURE: f64 = 0.3;
 
 /// A request or an answer that lacks what every one has.
 #[derive(Debug)]
@@ -57,14 +59,14 @@ pub fn shaped(mut payload: Map<String, Value>) -> Result<Map<String, Value>, Mal
         more_tokens(&mut payload, LOW_HEADROOM)?;
         return Ok(payload);
     }
-    if model != GLIMMER {
+    if model != DMVM_NANO {
         return Ok(payload);
     }
     let skips = matches!(effort, None | Some("none" | "minimal"));
     if !payload.contains_key("temperature") {
         // one answer taken whole without a thought is a verdict or a pick: sampled, the ear took others' words for his
         let whole = payload.get("stream").and_then(Value::as_bool) != Some(true);
-        payload.insert("temperature".to_owned(), if skips && whole { json!(0) } else { json!(GLIMMER_TEMPERATURE) });
+        payload.insert("temperature".to_owned(), if skips && whole { json!(0) } else { json!(DMVM_NANO_TEMPERATURE) });
     }
     if skips {
         // not `remove`: where the map keeps its order, that would move the last entry into the gap
@@ -108,7 +110,7 @@ pub struct Role {
 const BUNKER: &str = "datamaker/bunker-flash";
 const OPUS: &str = "anthropic/claude-opus-5-6";
 const SONNET: &str = "anthropic/claude-sonnet-5-6";
-/// The last to stand in: it answers when all of Anthropic is away.
+/// Paid fallback before the on-premise DMVM models.
 const GLM: &str = "zai/glm-5.4";
 
 const fn role(id: &'static str, title: &'static str, about: &'static str) -> Role {
@@ -119,20 +121,26 @@ const fn role(id: &'static str, title: &'static str, about: &'static str) -> Rol
 pub const ROLES: [Role; 15] = [
     role("mind", "Conversation and decisions", "Understands your requests, decides what to do and replies."),
     Role {
-        stand_ins: &[SONNET, GLM],
+        stand_ins: &[SONNET, GLM, DMVM_FLASH, DMVM_NANO],
         effort: "none",
         within: 2.0,
         ..role("fast", "Quick decisions", "Distinguishes side conversations and summarizes results. Must respond within 2 seconds.")
     },
-    role("screen", "Screen design", "Draws a screen for each reply."),
-    Role { default: OPUS, within: 30.0, ..role("lesson", "Lessons", "Writes and checks step-by-step lessons.") },
+    Role { stand_ins: &[GLM, DMVM_FLASH, DMVM_NANO], ..role("screen", "Screen design", "Draws a screen for each reply.") },
+    Role {
+        default: SONNET,
+        stand_ins: &[GLM, DMVM_FLASH, DMVM_NANO],
+        within: 30.0,
+        ..role("lesson", "Lessons", "Writes and checks step-by-step lessons.")
+    },
     Role {
         default: OPUS,
+        stand_ins: &[GLM, DMVM_FLASH, DMVM_NANO],
         within: 30.0,
         ..role("speech", "Public speaking", "Prepares remarks while Velody greets the audience. Slower models can work here.")
     },
     Role {
-        stand_ins: &[GLIMMER, OPUS, GLM],
+        stand_ins: &[OPUS, GLM, DMVM_FLASH, DMVM_NANO],
         effort: "none",
         within: 4.0,
         sees: true,
@@ -140,39 +148,47 @@ pub const ROLES: [Role; 15] = [
     },
     // What others say around him: whoever he chooses, nobody outside this workstation stands in.
     Role {
-        default: GLIMMER,
-        stand_ins: &[GLIMMER],
+        default: DMVM_FLASH,
+        stand_ins: &[DMVM_FLASH, DMVM_NANO],
         effort: "none",
         within: 7.0,
         ..role("support", "Conversation support", "Listens to nearby conversations and selects helpful cards.")
     },
     Role {
         default: SONNET,
+        stand_ins: &[GLM, DMVM_FLASH, DMVM_NANO],
         ..role("cards", "Support cards", "Reads sources and writes cards using the question and recent conversation.")
     },
     Role {
-        default: GLIMMER,
-        stand_ins: &[GLIMMER],
+        default: DMVM_FLASH,
+        stand_ins: &[DMVM_FLASH, DMVM_NANO],
         within: 90.0,
         ..role("notes", "Conversation summaries", "Turns transcripts into meeting notes.")
     },
-    role("song", "Song scenes", "Directs scenes and writes new songs. Changes take effect on the next track."),
-    Role { stand_ins: &[GLIMMER, OPUS, GLM], effort: "none", ..role("dance", "Choreography", "Plans dance movements for songs.") },
     Role {
-        stand_ins: &[GLIMMER, OPUS, SONNET, GLM],
+        stand_ins: &[GLM, DMVM_FLASH, DMVM_NANO],
+        ..role("song", "Song scenes", "Directs scenes and writes new songs. Changes take effect on the next track.")
+    },
+    Role {
+        stand_ins: &[OPUS, GLM, DMVM_FLASH, DMVM_NANO],
+        effort: "none",
+        ..role("dance", "Choreography", "Plans dance movements for songs.")
+    },
+    Role {
+        stand_ins: &[OPUS, SONNET, GLM, DMVM_FLASH, DMVM_NANO],
         effort: "none",
         ..role("lyrics", "Lyrics translation", "Translates lyrics into Korean.")
     },
     Role {
-        stand_ins: &[GLIMMER, OPUS, GLM],
+        stand_ins: &[OPUS, GLM, DMVM_FLASH, DMVM_NANO],
         within: 30.0,
         ..role("agent", "Tasks", "Handles research, file organization and other requests.")
     },
-    Role { within: 30.0, ..role("app", "App development", "Adds features and fixes Velody.") },
+    Role { stand_ins: &[GLM, DMVM_FLASH, DMVM_NANO], within: 30.0, ..role("app", "App development", "Adds features and fixes Velody.") },
     // It reads his words and the journal: nobody outside this workstation stands in. It should be of another family than the one that writes.
     Role {
-        default: GLIMMER,
-        stand_ins: &[GLIMMER],
+        default: DMVM_FLASH,
+        stand_ins: &[DMVM_FLASH, DMVM_NANO],
         within: 30.0,
         ..role(
             "review",
@@ -322,8 +338,11 @@ pub fn spell<'a>(words: impl IntoIterator<Item = &'a str>) -> Result<String> {
 
 /// `anthropic/claude-opus-5-6` is "Claude Opus 5.6".
 pub fn readable(id: &str) -> Result<String> {
-    if id == GLIMMER {
-        return Ok("Glimmer".to_owned());
+    if id == DMVM_FLASH {
+        return Ok("Mistral 5 Nano".to_owned());
+    }
+    if id == DMVM_NANO {
+        return Ok("Muse Glimmer 1.5".to_owned());
     }
     let tail = re!(r"-(\d{8}|value)$").sub("", last(id))?;
     let tail = re!(r"(?<=-\d)-(?=\d\b)").sub(".", &tail)?;

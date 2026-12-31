@@ -14,7 +14,7 @@ import pwd
 import sys
 
 LIVE = tuple(f"{pwd.getpwuid(os.getuid()).pw_dir}/{folder}" for folder in (".local/share/velody", ".local/state/velody", ".config/velody"))  # whatever HOME says now
-SERVICES = {8100, 8110, 8120, 8121, 8122, 8130, 8131, 8132, 8188, 8189, 8192, 10100}
+SERVICES = {8100, 8101, 8103, 8110, 8120, 8121, 8122, 8130, 8131, 8132, 8188, 8189, 8192, 10100}
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 PATHS = {"os.remove": 1, "os.rmdir": 1, "os.mkdir": 1, "os.truncate": 1, "os.utime": 1, "os.chmod": 1, "shutil.rmtree": 1, "os.rename": 2, "os.link": 2, "os.symlink": 2}  # event -> how many paths it begins with
 FDS = {"os.remove": (1,), "os.rmdir": (1,), "os.mkdir": (2,), "os.utime": (3,), "os.chmod": (2,), "os.rename": (2, 3), "os.link": (2, 3), "os.symlink": (None, 2)}  # where the folder of a relative path stands

@@ -44,25 +44,25 @@ class ModelRolesFileTest(unittest.TestCase):
         self.assertEqual(data["mind"][0]["model"], "datamaker/bunker-flash")
         self.assertEqual(
             [e["model"] for e in data["quick"]],
-            ["datamaker/bunker-flash", "local/dmvm-flash", "zai/glm-5.4"],
+            ["datamaker/bunker-flash", "zai/glm-5.4", "local/dmvm-flash", "local/dmvm-nano"],
         )
         self.assertEqual(
             [e["model"] for e in data["deep"]],
-            ["datamaker/bunker-flash", "local/dmvm-flash", "zai/glm-5.4"],
+            ["datamaker/bunker-flash", "zai/glm-5.4", "local/dmvm-flash", "local/dmvm-nano"],
         )
         self.assertEqual(
             [e["model"] for e in data["hard"]],
-            ["datamaker/bunker-flash", "local/dmvm-flash", "zai/glm-5.4"],
+            ["datamaker/bunker-flash", "zai/glm-5.4", "local/dmvm-flash", "local/dmvm-nano"],
         )
         self.assertEqual(data["quick"][1]["reasoning_effort"], "low")
-        self.assertEqual(data["hard"][1]["reasoning_effort"], "xhigh")
-        self.assertEqual([e["model"] for e in data["lesson"]], ["anthropic/claude-opus-5-6"], "his choice, and nobody stands in")
-        self.assertEqual([e["model"] for e in data["speech"]], ["anthropic/claude-opus-5-6", "local/dmvm-flash", "zai/glm-5.4"])
+        self.assertEqual(data["hard"][1]["reasoning_effort"], "max")
+        self.assertEqual([e["model"] for e in data["lesson"]], ["anthropic/claude-sonnet-5-6", "zai/glm-5.4", "local/dmvm-flash", "local/dmvm-nano"])
+        self.assertEqual([e["model"] for e in data["speech"]], ["anthropic/claude-opus-5-6", "zai/glm-5.4", "local/dmvm-flash", "local/dmvm-nano"])
 
     def test_whoever_he_chooses_for_lessons_takes_its_time(self):
         model_choice.PATH.write_text(json.dumps({"lesson": roles.EAGER}), encoding="utf-8")
         self.addCleanup(model_choice.PATH.unlink)
-        self.assertEqual(roles.load_roles()["lesson"], [{"model": roles.EAGER, "reasoning_effort": "low", "timeout": 150}])
+        self.assertEqual([(e["model"], e["timeout"]) for e in roles.load_roles()["lesson"]], [(roles.EAGER, 150), (model_choice.GLM, 150), (model_choice.DMVM_FLASH, 150), (model_choice.DMVM_NANO, 150)])
 
 
 class CallRoleTest(unittest.TestCase):
@@ -82,7 +82,7 @@ class CallRoleTest(unittest.TestCase):
 
         for role in ("mind", "quick"):  # what one spoken question takes
             self.assertEqual(roles.call_role(role, [{"role": "user", "content": "날씨"}], transport=transport).text, "네")
-        self.assertEqual(asked, ["datamaker/bunker-flash", "local/dmvm-flash", "local/dmvm-flash"])
+        self.assertEqual(asked, ["datamaker/bunker-flash", "zai/glm-5.4", "zai/glm-5.4"])
 
     def test_every_role_asks_the_chosen_model_first_and_another_provider_last(self):
         model_choice.PATH.write_text('{"mind": "anthropic/claude-sonnet-5-6"}', encoding="utf-8")
@@ -96,7 +96,7 @@ class CallRoleTest(unittest.TestCase):
 
             with self.assertRaises(roles.RoleError):
                 roles.call_role(role, [{"role": "user", "content": "x"}], transport=transport)
-            self.assertEqual(asked, ["anthropic/claude-sonnet-5-6", "local/dmvm-flash", "zai/glm-5.4"], role)
+            self.assertEqual(asked, ["anthropic/claude-sonnet-5-6", "zai/glm-5.4", "local/dmvm-flash", "local/dmvm-nano"], role)
 
     def test_a_model_that_refuses_the_effort_still_answers(self):
         efforts = []
@@ -125,13 +125,13 @@ class CallRoleTest(unittest.TestCase):
 
         result = roles.call_role("quick", input_messages, max_tokens=123, transport=transport)
         self.assertIsInstance(result, roles.RoleResult)
-        self.assertEqual(result.model, "local/dmvm-flash")
+        self.assertEqual(result.model, "zai/glm-5.4")
         self.assertEqual(result.text, "안녕하세요 보스")
         self.assertIsInstance(result.elapsed_ms, int)
         self.assertGreaterEqual(result.elapsed_ms, 0)
         self.assertEqual(
             [c[1]["model"] for c in calls],
-            ["datamaker/bunker-flash", "local/dmvm-flash"],
+            ["datamaker/bunker-flash", "zai/glm-5.4"],
         )
         url, payload, headers, timeout = calls[0]
         self.assertEqual(url, model_choice.CHAT_URL)
@@ -156,14 +156,14 @@ class CallRoleTest(unittest.TestCase):
             roles.call_role("deep", [{"role": "user", "content": "x"}], transport=transport)
         self.assertEqual(
             calls,
-            ["datamaker/bunker-flash", "local/dmvm-flash", "zai/glm-5.4"],
+            ["datamaker/bunker-flash", "zai/glm-5.4", "local/dmvm-flash", "local/dmvm-nano"],
         )
         message = str(cm.exception)
         self.assertIn("local/dmvm-flash", message)
         self.assertIn("503", message)
         self.assertIn("datamaker/bunker-flash", message)
         self.assertIn("empty", message)
-        self.assertEqual(len(cm.exception.attempts), 3)
+        self.assertEqual(len(cm.exception.attempts), 4)
 
     def test_all_fail_error_aggregates_every_reason(self):
         def transport(url, payload, headers, timeout):
@@ -178,7 +178,7 @@ class CallRoleTest(unittest.TestCase):
         self.assertIn("429", message)
         self.assertIn("local/dmvm-flash", message)
         self.assertIn("timeout", message)
-        self.assertEqual(len(cm.exception.attempts), 3)
+        self.assertEqual(len(cm.exception.attempts), 4)
         self.assertIn(";", message)
 
     def test_empty_content_moves_to_next_entry(self):
@@ -245,9 +245,9 @@ class CallRoleTest(unittest.TestCase):
             return ok('앞말 {"ok": true} 뒤말')
 
         result = roles.call_role("hard", [{"role": "user", "content": "x"}], json_mode=True, transport=transport)
-        self.assertEqual(result.model, "local/dmvm-flash")
+        self.assertEqual(result.model, "zai/glm-5.4")
         self.assertEqual(json.loads(result.text), {"ok": True})
-        self.assertEqual(calls, ["datamaker/bunker-flash", "local/dmvm-flash"])
+        self.assertEqual(calls, ["datamaker/bunker-flash", "zai/glm-5.4"])
 
     def test_json_mode_all_invalid_raises_with_invalid_json_reasons(self):
         def transport(url, payload, headers, timeout):
@@ -259,7 +259,7 @@ class CallRoleTest(unittest.TestCase):
         self.assertIn("datamaker/bunker-flash", message)
         self.assertIn("local/dmvm-flash", message)
         self.assertIn("invalid json", message)
-        self.assertEqual(len(cm.exception.attempts), 3)
+        self.assertEqual(len(cm.exception.attempts), 4)
 
     def test_a_busy_model_with_nobody_behind_it_is_asked_until_its_time_is_over(self):
         asked, free = [], []
@@ -273,12 +273,12 @@ class CallRoleTest(unittest.TestCase):
         with mock.patch.multiple(roles, AGAIN_S=0.01, INSISTS_S=0.05):
             with self.assertRaises(roles.RoleError) as cm:
                 roles.call_role("quick", [{"role": "user", "content": "x"}], transport=transport)
-            self.assertEqual(asked[:3], ["datamaker/bunker-flash", "local/dmvm-flash", "zai/glm-5.4"], "whoever has somebody behind it is asked once")
-            self.assertEqual(set(asked[3:]), {"zai/glm-5.4"})
+            self.assertEqual(asked[:3], ["datamaker/bunker-flash", "zai/glm-5.4", "local/dmvm-flash"], "whoever has somebody behind it is asked once")
+            self.assertEqual(set(asked[3:]), {"local/dmvm-nano"})
             self.assertLess(len(asked), 9)
-            self.assertEqual(len(cm.exception.attempts), 3)
+            self.assertEqual(len(cm.exception.attempts), 4)
             asked.clear(), roles._resting.clear(), free.append(5)
-            self.assertEqual(roles.call_role("quick", [{"role": "user", "content": "x"}], transport=transport).model, "zai/glm-5.4")
+            self.assertEqual(roles.call_role("quick", [{"role": "user", "content": "x"}], transport=transport).model, "local/dmvm-nano")
 
     def test_elapsed_ms_measures_call_duration(self):
         def transport(url, payload, headers, timeout):
@@ -369,7 +369,7 @@ class StreamTest(unittest.TestCase):
     def test_the_finished_thought_goes_only_to_the_model_that_reads_it(self):
         """Muse Glimmer answers at once after it (#94); another model chosen for the slot, and the fallback, get the messages as they are."""
         plain = [{"role": "user", "content": "안녕"}]
-        stand_in = model_choice.GLIMMER
+        stand_in = model_choice.DMVM_NANO
         for chosen, thinks in ((stand_in, False), (stand_in, True), ("datamaker/bunker-flash", False), ("anthropic/claude-sonnet-5-6", False)):
             asked = []
 
@@ -383,7 +383,7 @@ class StreamTest(unittest.TestCase):
             roles._resting.clear()
             with mock.patch.object(model_choice, "current", lambda: {**model_choice.DEFAULTS, "mind": chosen}):
                 self.assertEqual("".join(roles.stream_role("mind", plain, 100, connect, thinks=thinks)), "네")
-            self.assertEqual([p["model"] for p in asked], [chosen, roles.RESERVE if chosen == stand_in else stand_in])
+            self.assertEqual([p["model"] for p in asked], [chosen, model_choice.GLM])
             for payload in asked:
                 sent = payload["model"] == stand_in and not thinks
                 self.assertEqual(payload["messages"], [*plain, model_choice.FINISHED_THOUGHT] if sent else plain)
@@ -434,7 +434,7 @@ class StreamTest(unittest.TestCase):
     def test_the_next_model_is_asked_only_as_long_as_nothing_was_written(self):
         out = self.stream(TimeoutError(), self.lines({"content": "네"}))
         self.assertEqual("".join(out), "네END")
-        self.assertEqual([p["model"] for p in self.asked], ["datamaker/bunker-flash", "local/dmvm-flash"])
+        self.assertEqual([p["model"] for p in self.asked], ["datamaker/bunker-flash", "zai/glm-5.4"])
         self.asked.clear()
         roles._resting.clear()
 
@@ -452,14 +452,14 @@ class StreamTest(unittest.TestCase):
 
         with mock.patch.object(roles, "AGAIN_S", 0.01):
             self.assertEqual("".join(self.stream(failed(530), failed(530), failed(429), failed(429), self.lines({"content": "네"}))), "네END")
-            self.assertEqual([p["model"] for p in self.asked], ["datamaker/bunker-flash", "local/dmvm-flash", *["zai/glm-5.4"] * 3])
+            self.assertEqual([p["model"] for p in self.asked], ["datamaker/bunker-flash", "zai/glm-5.4", "local/dmvm-flash", "local/dmvm-nano", "local/dmvm-nano"])
             self.asked.clear()
             self.assertEqual("".join(self.stream(failed(429), self.lines({"content": "네"}))), "네END")
-            self.assertEqual([p["model"] for p in self.asked], ["zai/glm-5.4"] * 2, "the two that are away are behind it now")
+            self.assertEqual([p["model"] for p in self.asked], ["local/dmvm-nano"] * 2, "the two that are away are behind it now")
             self.asked.clear()
             roles._resting.clear()
             self.assertEqual("".join(self.stream(failed(429), self.lines({"content": "네"}))), "네END")
-            self.assertEqual([p["model"] for p in self.asked], ["datamaker/bunker-flash", "local/dmvm-flash"], "somebody is there: he does not wait")
+            self.assertEqual([p["model"] for p in self.asked], ["datamaker/bunker-flash", "zai/glm-5.4"], "somebody is there: he does not wait")
 
     def test_a_model_that_only_thinks_or_says_nothing_is_given_up(self):
         with mock.patch.object(roles.time, "monotonic", side_effect=iter(range(0, 1000, 5)).__next__):

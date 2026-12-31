@@ -9,7 +9,7 @@ use velody_logic::py::date::DateTime;
 use velody_logic::{editions, sys};
 use velody_out::net::{Headers, HttpReq, Method, Redirects, http_bytes};
 
-const GLIMMER: &str = "http://127.0.0.1:8100/v1/chat/completions";
+const HOUSE: &str = "http://127.0.0.1:8101/v1/chat/completions";
 const SEARCH: &str = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false";
 const LARGEST: usize = 256_000;
 const PATIENCE: Duration = Duration::from_secs(90);
@@ -40,13 +40,13 @@ fn matches_setting(name: &str, only: &str) -> bool {
 
 impl Consult for Services {
     async fn model(&self, body: Value) -> Option<Vec<u8>> {
-        if !matches_setting("VELODY_JUDGE_URL", GLIMMER) || !matches_setting("VELODY_JUDGE", MODEL) {
+        if !matches_setting("VELODY_JUDGE_URL", HOUSE) || !matches_setting("VELODY_JUDGE", MODEL) {
             return None;
         }
         let mut headers = Headers::default();
         headers.set("Content-Type", "application/json");
         http_bytes(HttpReq {
-            url: GLIMMER.into(),
+            url: HOUSE.into(),
             method: Method::Post,
             body: Some(serde_json::to_vec(&body).ok()?),
             headers,

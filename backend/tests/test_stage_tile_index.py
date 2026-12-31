@@ -43,7 +43,7 @@ class IndexTest(StageTest):
         later = index.time.time() + 8 * 86400
         with mock.patch.object(index.time, 'time', return_value=later), mock.patch.object(index.http.client, 'HTTPConnection', side_effect=ConnectionRefusedError) as request:
             self.assertEqual(index.review(), (0, 1))
-            request.assert_called_once_with('127.0.0.1', 8100, timeout=25)
+            request.assert_called_once_with('127.0.0.1', 8103, timeout=25)
             self.assertIn('turquoise', index.catalogue())
             self.internet.assert_not_called()
         with mock.patch.object(index.time, 'time', return_value=later + 86400), mock.patch.object(index, 'classify', return_value=('metal', 'corroded', 'aqua', 'trim')):

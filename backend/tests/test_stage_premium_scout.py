@@ -36,7 +36,7 @@ class ProposeTest(StageTest):
         super().setUp()
         self.model = mock.Mock(side_effect=urllib.error.URLError('nobody there'))
         self.enterContext(mock.patch.object(premium_scout, '_open', self.model))
-        self.enterContext(mock.patch.multiple(dance_judge, URL=premium_scout.GLIMMER[0], MODEL=premium_scout.GLIMMER[1]))
+        self.enterContext(mock.patch.multiple(dance_judge, URL=premium_scout.HOUSE[0], MODEL=premium_scout.HOUSE[1]))
 
     def says(self, text):
         self.model.side_effect = lambda *_, **__: io.BytesIO(json.dumps({'choices': [{'message': {'content': text}}]}).encode())

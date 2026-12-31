@@ -30,7 +30,7 @@ impl Judge {
     pub fn from_env() -> Judge {
         let of = |name, or: &str| sys::env_var(name).unwrap_or_else(|_unset| or.to_owned());
         Judge {
-            url: of("VELODY_JUDGE_URL", "http://127.0.0.1:8100/v1/chat/completions"),
+            url: of("VELODY_JUDGE_URL", "http://127.0.0.1:8101/v1/chat/completions"),
             model: of("VELODY_JUDGE", "dmvm-flash"),
             patience_s: PATIENCE_S,
         }

@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use velody_logic::model_choice::GLIMMER;
+use velody_logic::model_choice::{DMVM_FLASH, DMVM_NANO};
 use velody_logic::sys;
 use velody_out::run::{CollectSpec, CommandSpec, Decode, SandboxSpec, StderrSpec, StdinSpec, StdoutSpec, run_sandbox};
 
@@ -68,7 +68,7 @@ fn settings(models: &[String]) -> io::Result<[(&'static str, String); 4]> {
     let listed: Vec<String> = models
         .iter()
         .map(|model| {
-            let window = if model == GLIMMER { 131_072 } else { 400_000 };
+            let window = if model == DMVM_FLASH || model == DMVM_NANO { 1_048_576 } else { 400_000 };
             format!("      - {{id: {model}, name: {model}, reasoning: true, input: [text, image], contextWindow: {window}, maxTokens: 32000, thinking: {{mode: effort, efforts: [low, high, max]}}}}")
         })
         .collect();

@@ -2,7 +2,7 @@
 
 [[incident]]
 id = "rust-later-sky-snow"
-fixed = "1.2.71"
+fixed = "1.2.72"
 says = "기상청이 눈이라고 알리면"
 cause = "what is drawn behind the screen followed Open-Meteo, which said drizzle while the Korean weather service, from which he is told the weather, had snow there; he saw rain while it snowed"
 kind = "outside"
@@ -21,7 +21,7 @@ new = 'let _ = SNOW;'
 
 [[incident]]
 id = "rust-later-sky-now"
-fixed = "1.2.71"
+fixed = "1.2.72"
 says = "지금 하늘은 기상청의 관측값으로"
 cause = "the sky 'now' of the Korean weather service was the first hour of its forecast, one or two hours ahead, while its observation page named the snow that was falling; only its temperature and wind were read from that page"
 kind = "outside"
