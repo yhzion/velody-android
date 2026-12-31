@@ -203,6 +203,10 @@
         },
         "idle": {
           "type": "boolean"
+        },
+        "song": {
+          "type": "boolean",
+          "description": "A song is loaded, playing or paused, and nothing on the page waits for the user. Absent from an older page: the app reads false and keeps its controls shown during music."
         }
       },
       "additionalProperties": false

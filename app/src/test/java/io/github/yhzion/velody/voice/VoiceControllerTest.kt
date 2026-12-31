@@ -739,6 +739,32 @@ class VoiceControllerTest {
         restarted.stopFromService()
     }
 
+    @Test
+    fun aSongPausedWhileItIsStillBeingPreparedIsNoLongerLoading() {
+        goOnline()
+        ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(200_000, 5_000) }
+        hooks.onEvent(ServerEvent.Music("play", Track("t1", 200_000, "http://bridge/media/t1"), emptyList()))
+        pass(100)
+        idle()
+        assertTrue(controller.ui.value.music.loading)
+        assertFalse(controller.ui.value.music.playing)
+        controller.music("pause")
+        pass(100)
+        idle()
+        assertFalse(controller.ui.value.music.loading)
+        controller.music("resume")
+        pass(100)
+        idle()
+        assertTrue(controller.ui.value.music.loading)
+        controller.music("pause")
+        pass(100)
+        idle()
+        assertFalse(controller.ui.value.music.loading)
+        pass(6_000)
+        idle()
+        assertFalse(controller.ui.value.music.playing)
+    }
+
     /** A song of the gateway, playing. */
     private fun playSong(): ShadowMediaPlayer {
         lateinit var song: ShadowMediaPlayer

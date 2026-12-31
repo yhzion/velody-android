@@ -125,11 +125,12 @@ private const val WORDS_AFTER_MS = 300L
 private val LABEL_HEIGHT = 16.dp
 
 @Composable
-fun VelodyRoot(
+internal fun VelodyRoot(
     controller: VoiceControllerApi,
     startWithPermissionIntro: Boolean,
     onPermissionIntroDismissed: () -> Unit,
     onRequestPermissions: () -> Unit,
+    standbyState: Standby = remember { Standby() }, // the activity hands in its own, to tell it of key presses
 ) {
     // The levels in UiState move thirty times a second: only what shows them may collect all of it.
     val powered by controller.part { it.powered }
@@ -147,6 +148,7 @@ fun VelodyRoot(
     val voiceMode by controller.part { it.voiceMode }
     val heardNow by controller.part { it.heardNow }
     val withMusic by controller.part { it.music.current != null }
+    val musicOn by controller.part { it.music.playing || it.music.loading } // it sounds, or is about to by itself
     val question by controller.part { it.question }
     val signIn by controller.part { it.signIn }
     var showPermissionIntro by rememberSaveable { mutableStateOf(startWithPermissionIntro) }
@@ -192,9 +194,12 @@ fun VelodyRoot(
         }
     }
     val standby = rememberStandby(
-        enabled = stage.ready && stage.idle && !stage.browsing && !showPermissionIntro && !showSettings && !withMusic &&
-            question == null && online && !needsPermission && update == null && !busy && !unheard && !navigating,
+        enabled = stage.ready && (stage.idle || (stage.song && musicOn)) && !stage.browsing && !showPermissionIntro &&
+            !showSettings && question == null && online && !needsPermission && update == null && !busy && !unheard &&
+            !navigating,
+        standby = standbyState,
     )
+    LaunchedEffect(withMusic) { if (withMusic) standby.wake() } // a song that starts is shown with its player
     LaunchedEffect(stage.page, stage.ready, standby.hidden) { stage.dimControls(standby.hidden) }
 
     // What is hidden or fading takes no touch at all: a finger that wakes the screen presses nothing that appears under it.

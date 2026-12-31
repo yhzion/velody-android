@@ -40,6 +40,10 @@ class StartTest(unittest.TestCase):
         run = subprocess.run(["node", "--no-warnings", str(TOOLS / "standbytest.mjs")], capture_output=True, text=True, timeout=90)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
+    def test_a_song_player_dimmed_by_the_app_takes_no_touch_that_wakes_it(self) -> None:
+        run = subprocess.run(["node", "--no-warnings", str(TOOLS / "musictransporttest.mjs")], capture_output=True, text=True, timeout=90)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
     def test_the_screen_is_never_empty_when_a_song_begins(self) -> None:
         with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8") as rows:
             json.dump(song_with_its_space(), rows)

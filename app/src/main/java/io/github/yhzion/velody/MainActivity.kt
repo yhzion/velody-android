@@ -1,12 +1,14 @@
 package io.github.yhzion.velody
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,6 +19,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import io.github.yhzion.velody.cast.Caster
 import io.github.yhzion.velody.voice.VoiceController
 import io.github.yhzion.velody.ui.VelodyRoot
+import io.github.yhzion.velody.ui.Standby
 import io.github.yhzion.velody.ui.VelodyTheme
 import io.github.yhzion.velody.ui.mergeProvisioning
 import io.github.yhzion.velody.voice.VoiceControllerApi
@@ -25,6 +28,7 @@ class MainActivity : ComponentActivity() {
     internal var caster: Caster? = null
         private set
     private lateinit var controller: VoiceControllerApi
+    private val standby = Standby()
 
     private val shareLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (Build.VERSION.SDK_INT >= 37) caster?.granted(this, it)
@@ -67,6 +71,7 @@ class MainActivity : ComponentActivity() {
                         prefs.edit().putBoolean(KEY_PERMISSION_INTRO, true).apply()
                     },
                     onRequestPermissions = { requestPermissions() },
+                    standbyState = standby,
                 )
             }
         }
@@ -98,6 +103,13 @@ class MainActivity : ComponentActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) enterImmersive()
         if (Build.VERSION.SDK_INT >= 37) caster?.focusChanged()
+    }
+
+    /** A key wakes the hidden controls, and goes on to whatever it was meant for. */
+    @SuppressLint("RestrictedApi") // androidx marks ComponentActivity's override for itself; Activity's is public
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) standby.wake()
+        return super.dispatchKeyEvent(event)
     }
 
     private fun applyIntentExtras(intent: Intent?) {
