@@ -242,12 +242,26 @@ class RideClientTest {
             { it.replace("running", "reply").dropLast(1) + """, "text":"x\ud800"}""" },
             { it.replace("running", "reply").dropLast(1) + """, "text":"x\u0000"}""" },
             { it.replace("running", "reply").dropLast(1) + """, "text":"${"x".repeat(1601)}"}""" },
+            { it.dropLast(1) + """, "reason":"press"}""" }, { it.replace("running", "verified").dropLast(1) + """, "reason":"press"}""" },
+            { it.replace("running", "blocked").dropLast(1) + """, "reason":"other"}""" },
         )
         val frames = invalid.map { change -> Exchange("status") { req -> frame(change(snapshot(req, "running", 2))) } }
         session(claim, answer("start", "running", 1), *frames.toTypedArray(), answer("status", "running", 2)) { client ->
             client.start("기록")
             repeat(frames.size) { rejected { client.status() } }
             assertEquals(2, client.status().seq)
+        }
+    }
+
+    @Test fun aButtonLeftToTheOwnerIsReadAsSuch() {
+        for (press in listOf(true, false)) {
+            val end = Exchange("status") { req -> frame(snapshot(req, "blocked", 2).dropLast(1) + if (press) ""","reason":"press"}""" else "}") }
+            session(claim, answer("start", "running", 1), end) { client ->
+                client.start("기록")
+                val status = client.status()
+                assertEquals("blocked", status.state)
+                assertEquals(press, status.press)
+            }
         }
     }
 
