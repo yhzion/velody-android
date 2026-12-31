@@ -59,7 +59,40 @@
             "cancelled",
             "declined"
           ]
+        },
+        "reason": {
+          "const": "press",
+          "description": "Only with blocked, and only when welcome.features has android_task_press: the task stopped before a button that the owner presses himself."
         }
+      },
+      "if": {
+        "required": [
+          "reason"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "required": [
+          "type",
+          "id",
+          "state",
+          "reason"
+        ],
+        "properties": {
+          "type": {
+            "const": "android_task_state"
+          },
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "const": "blocked"
+          },
+          "reason": {
+            "const": "press"
+          }
+        },
+        "additionalProperties": false
       },
       "additionalProperties": false
     },

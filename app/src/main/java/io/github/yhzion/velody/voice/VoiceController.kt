@@ -74,10 +74,15 @@ class VoiceController(
 
     private val _ui = MutableStateFlow(UiState(settings = settings))
     override val ui: StateFlow<UiState> = _ui
+
+    /** What the gateway of this link has said it can do. */
+    @Volatile
+    private var features = emptySet<String>()
     internal val tasks = TaskControl(
         scope, origin = { if (powered) socket.origin else 0L },
         send = { link, text -> powered && socket.sendFor(link, text) }, vpn = appContext::hasTaskVpn,
         parse = { invitation, remote -> TaskDevice.parse(appContext, invitation, remote) },
+        knowsPress = { WireCodec.TASK_PRESS in features },
     )
 
     @Volatile
@@ -134,6 +139,7 @@ class VoiceController(
                     if (connection != Connection.ONLINE) main.postDelayed(giveUpWay, WAY_LOST_MS)
                     // The link coming back is handled by ``handleConnected``: hello first, then the audio.
                     if (connection != Connection.ONLINE) {
+                        features = emptySet()
                         musicPlayer.endTurn()
                         // The conversation ends with the link: the call audio mode and the microphone go with it (#90).
                         changeMode(InteractionMachine.Event.Disconnected)
@@ -548,6 +554,8 @@ class VoiceController(
     private fun handleServerEvent(event: ServerEvent) {
         if (!powered) return
         when (event) {
+            is ServerEvent.Welcome -> features = event.features.toSet()
+
             is ServerEvent.AndroidTask -> tasks.draft(event)
 
             is ServerEvent.ModeChanged ->

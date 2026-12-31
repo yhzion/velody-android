@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use velody_logic::protocol::msg;
 use velody_serve::Stop;
@@ -103,12 +103,31 @@ enum Status {
     Uncertain,
     Cancelled,
     Declined,
+    /// Blocked before a button that only the owner presses. On the wire this is `blocked` with a reason.
+    #[serde(skip)]
+    Press,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Reason {
+    Press,
+}
+
+/// A reason that is there has to be one: `null` is no word of the contract.
+fn named<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Reason>, D::Error> {
+    Reason::deserialize(from).map(Some)
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Report {
-    AndroidTaskState { id: String, state: Status },
+    AndroidTaskState {
+        id: String,
+        state: Status,
+        #[serde(default, deserialize_with = "named")]
+        reason: Option<Reason>,
+    },
 }
 
 impl Session {
@@ -142,6 +161,7 @@ impl Session {
             Status::Verified => "휴대폰에서 작업 완료를 확인했어요.",
             Status::Reply => "휴대폰에 답이 도착했어요. 화면에서 확인해 주세요.",
             Status::Blocked => "휴대폰에서 작업을 진행할 수 없었어요.",
+            Status::Press => "휴대폰에 직접 누르실 버튼만 남았어요. 화면을 확인하고, 맞으면 눌러 주세요.",
             Status::Uncertain => "휴대폰 작업이 끝났는지 확인하지 못했어요.",
             Status::Cancelled => "휴대폰 작업이 취소됐어요.",
             Status::Declined => "휴대폰 작업이 승인되지 않았어요.",
@@ -153,7 +173,12 @@ impl Session {
 
 /// No transcript, speech synthesis, tools, turn handling or inferred answer for a status report.
 pub(crate) async fn reported(phone: &PhoneRef, message: Value) -> Result<(), Stop> {
-    let Ok(Report::AndroidTaskState { id, state }) = serde_json::from_value(message) else { return Ok(()) };
+    let Ok(Report::AndroidTaskState { id, state, reason }) = serde_json::from_value(message) else { return Ok(()) };
+    let state = match (state, reason) {
+        (state, None) => state,
+        (Status::Blocked, Some(Reason::Press)) => Status::Press,
+        (_, Some(Reason::Press)) => return Ok(()),
+    };
     let Some(id) = Id::parse(&id) else { return Ok(()) };
     let words = {
         let mut here = phone.borrow_mut();
@@ -191,6 +216,16 @@ pub(crate) fn request(phone: &Phone, text: &str) -> Option<Request> {
     let bound = matches!(binding, Binding::Review(_) | Binding::Active(_));
     let intent = intent::classify(&phone.core.phrases, text, bound)?;
     Some(Request { intent, binding, busy: busy(phone) })
+}
+
+/// Whether what he may still add to `text` can make a task of the phone out of it: “… on my other phone”. Then nothing is
+/// begun for it before he has said it all. Everything else is not kept waiting.
+pub(crate) fn may_become(phone: &Phone, text: &str) -> bool {
+    match phone.android_tasks.binding {
+        Binding::BeforeHello | Binding::Unavailable => false,
+        Binding::Free => intent::private(text),
+        Binding::Review(_) | Binding::Active(_) => true,
+    }
 }
 
 pub(crate) fn private_voice(phone: &Phone) -> bool {

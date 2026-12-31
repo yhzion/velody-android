@@ -40,8 +40,8 @@ THINGS, THINGS_AT = "ustc-community/dfine-medium-obj2coco", "e82849660b18b6eab3f
 DEPTH, DEPTH_AT = "depth-anything/Depth-Anything-V2-Metric-Outdoor-Small-hf", "fd2c22027eaf20374204f14099b8341e1925ad39"
 LANES = Path(os.environ.get("VELODY_EYES_LANES", Path.home() / ".local/share/velody/eyes/yolop-640-640.onnx"))  # install.sh brings it
 SURE = 0.55
-KINDS = {"car": "car", "truck": "truck", "bus": "bus", "motorcycle": "motorcycle", "bicycle": "bicycle", "person": "person", "traffic light": "traffic_light",
-         "stop sign": "stop_sign", "dog": "dog"}
+KINDS = {"car": "car", "truck": "truck", "bus": "bus", "motorbike": "motorcycle", "motorcycle": "motorcycle", "bicycle": "bicycle", "person": "person",
+         "traffic light": "traffic_light", "stop sign": "stop_sign", "dog": "dog"}  # this detector says motorbike
 LARGEST = 2_000_000  # bytes of a picture
 
 

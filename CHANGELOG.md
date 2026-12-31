@@ -4,6 +4,18 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.70] - 2026-12-31
+
+### Changed
+
+- The three fixes below work once the server also runs 1.2.70.
+
+### Fixed
+
+- When an Android task stops at a button that is left to you, Velody now says so in the conversation too. Before, only the task window said it, and the conversation said that the task could not be carried out.
+- Velody again starts on requests that have nothing to do with your phone's apps, such as the weather, as soon as she hears them. Since 1.2.65 she first waited up to 0.8 seconds in case you went on speaking. She still waits while an Android task is open.
+- Reality View now shows motorcycles. Before, the camera's detector used another name for them and they were left out.
+
 ## [1.2.69] - 2026-12-31
 
 ### Changed

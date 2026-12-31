@@ -18,6 +18,8 @@ Phone -> gateway
            audio mode's echo canceller fed by her voice track); the gateway then drops nothing by timing
   android_task_state {"type":"android_task_state","id":str,"state":"active"|"verified"|"reply"|"blocked"|"uncertain"|"cancelled"|"declined"}
            This socket's draft id, or a fresh id on a manual start. State only; results and connection details stay on the phone.
+           "reason":"press" with "blocked" only, and only to a gateway whose welcome has the feature "android_task_press": the task
+           stopped before a button that the owner presses himself.
   set_mode {"type":"set_mode","mode":Mode,"reason":str,"aecho":bool}   aecho: for the mode asked for.
            reason "orb_hold" (tap): the phone is muted and he holds the screen to talk; the exchange stays open until ``release``.
            reason "mute" (tap): he has muted a continuous conversation; what is under way is finished, then it is idle
@@ -99,11 +101,11 @@ import json
 
 SAMPLE_RATE = 24_000
 GATEWAY_PORT = 8121
-SERVER_VERSION = "1.2.69"
+SERVER_VERSION = "1.2.70"
 TAP_IDLE_SECONDS = 2.5
 MODES = ("idle", "tap", "continuous")
 STATES = ("idle", "listening", "thinking", "speaking")
-FEATURES = ("wake", "stop_phrase", "stage", "music", "memory", "models", "question", "connectors")
+FEATURES = ("wake", "stop_phrase", "stage", "music", "memory", "models", "question", "connectors", "android_task_press")
 CONNECTING = ("connectors", "set_connector", "connect", "disconnect", "signed_in")  # what he does with them
 
 

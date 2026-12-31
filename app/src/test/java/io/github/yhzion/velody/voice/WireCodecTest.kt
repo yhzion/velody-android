@@ -54,6 +54,9 @@ class WireCodecTest {
         assertNull(decode(draft().put("target", "phone")))
         assertNull(decode(draft().apply { remove("text") }))
         assertTrue(runCatching { WireCodec.androidTaskState("t7", "Bébé") }.isFailure)
+        assertFalse(JSONObject(WireCodec.androidTaskState("t7", "blocked")).has("reason"))
+        assertEquals("press", JSONObject(WireCodec.androidTaskState("t7", "blocked", press = true)).getString("reason"))
+        assertTrue(runCatching { WireCodec.androidTaskState("t7", "reply", press = true) }.isFailure)
     }
 
     @Test
