@@ -501,12 +501,13 @@ class VoiceController(
         val following = tasks.panel.value?.active == true
         val purpose = if (listening || songOn || navigating || following) Triple(listening, songOn, navigating) else null
         if (purpose == serviceFor) return
+        val before = serviceFor
         serviceFor = purpose
         try {
             if (purpose != null) VelodyService.start(appContext, listening, songOn, navigating) else VelodyService.stop(appContext)
         } catch (e: Exception) {
             Log.w(TAG, "foreground service update failed", e)
-            serviceFor = null
+            serviceFor = before // what ran goes on, and is stopped when nothing needs it any more
         }
     }
 

@@ -409,28 +409,65 @@ class VoiceControllerTest {
         service.destroy()
     }
 
+    /** Sends a task to another app that is there and does not answer yet. */
+    private fun followTask(form: () -> Unit = {}): java.net.ServerSocket {
+        val silent = java.net.ServerSocket(0)
+        val key = "A".repeat(43)
+        assertTrue(controller.tasks.open())
+        controller.tasks.reviewStart(checkNotNull(controller.tasks.panel.value), "vr1:127.0.0.1:${silent.localPort}:$key:$key", false, "시계 앱을 열어 줘")
+        form()
+        controller.tasks.confirm(checkNotNull(controller.tasks.panel.value))
+        return silent
+    }
+
+    private fun title(service: VelodyService) = shadowOf(service).lastForegroundNotification.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+
     /** Android freezes an app that is left, and the answer of the other app would never arrive. */
     @Test
     fun theServiceRunsWhileAnAndroidTaskIsFollowedAndEndsWithIt() {
         goOnline()
         drainStarted()
-        assertTrue(controller.tasks.open())
-        val silent = java.net.ServerSocket(0) // the other app is there and does not answer yet
-        val key = "A".repeat(43)
-        controller.tasks.reviewStart(checkNotNull(controller.tasks.panel.value), "vr1:127.0.0.1:${silent.localPort}:$key:$key", false, "시계 앱을 열어 줘")
-        assertNull("a form alone keeps nothing running", app.peekNextStartedService())
-        controller.tasks.confirm(checkNotNull(controller.tasks.panel.value))
+        val silent = followTask { assertNull("a form alone keeps nothing running", app.peekNextStartedService()) }
         waitFor("the service has started") { app.peekNextStartedService() != null }
         val service = Robolectric.buildService(VelodyService::class.java, app.nextStartedService).create().startCommand(0, 1)
-        val shown = shadowOf(service.get()).lastForegroundNotification
-        assertEquals("Velody is following an Android task", shown.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
-        assertNull("it is stopped in the app, where it is seen", shown.actions)
+        assertEquals("Velody is following an Android task", title(service.get()))
+        assertNull("it is stopped in the app, where it is seen", shadowOf(service.get()).lastForegroundNotification.actions)
         assertEquals(android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, service.get().foregroundServiceType)
         controller.tasks.close()
         var ended = false
         waitFor("the service has ended") { ended = ended || isService(app.nextStoppedService); ended }
         silent.close()
         service.destroy()
+    }
+
+    /** Android ends an app whose service is stopped while a start of it is still on its way. */
+    @Test
+    fun stopEndsTheConversationAndLeavesTheServiceToATask() {
+        io.github.yhzion.velody.VelodyRuntime.instance = controller
+        try {
+            goOnline()
+            controller.toggleMute()
+            val service = Robolectric.buildService(VelodyService::class.java, app.nextStartedService).create().startCommand(0, 1)
+            assertEquals("Talking with Velody", title(service.get()))
+            val silent = followTask()
+            waitFor("the task is followed") { controller.tasks.panel.value?.active == true }
+            val stop = Intent(context, VelodyService::class.java).setAction("io.github.yhzion.velody.STOP")
+            drainStarted()
+            service.get().onStartCommand(stop, 0, 2)
+            assertFalse("the task still needs it", shadowOf(service.get()).isStoppedBySelf)
+            waitFor("it says what it is there for now") { isService(app.peekNextStartedService()) }
+            service.get().onStartCommand(app.nextStartedService, 0, 3)
+            assertEquals("Velody is following an Android task", title(service.get()))
+            controller.tasks.close()
+            var ended = false
+            waitFor("the service has ended") { ended = ended || isService(app.nextStoppedService); ended }
+            service.get().onStartCommand(stop, 0, 4)
+            assertTrue("without a task it ends", shadowOf(service.get()).isStoppedBySelf)
+            silent.close()
+            service.destroy()
+        } finally {
+            io.github.yhzion.velody.VelodyRuntime.instance = null
+        }
     }
 
     /** A fix of the satellites, moving east. */

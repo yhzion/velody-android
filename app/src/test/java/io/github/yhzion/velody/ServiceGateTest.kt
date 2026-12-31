@@ -21,5 +21,16 @@ class ServiceGateTest {
         gate.open()
         assertTrue("wanted again before it came", gate.enter())
         assertTrue(gate.close())
+
+        gate.open()
+        assertTrue(gate.enter())
+        assertTrue("it is there and gets another purpose", gate.open())
+        assertFalse("that start is still on its way", gate.close())
+        assertFalse(gate.enter())
+
+        gate.open()
+        assertTrue(gate.enter())
+        gate.refused(gate.open())
+        assertTrue("the start was not taken: it can be stopped as before", gate.close())
     }
 }

@@ -22,10 +22,23 @@ class ServiceGate {
     private var wanted = false
     private var shown = false
 
+    /** A start is on its way, and until it has come nothing is stopped from outside. Returns whether the service was there already. */
     @Synchronized
-    fun open() {
+    fun open(): Boolean {
+        val wasShown = shown
         wanted = true
+        shown = false
+        return wasShown
     }
+
+    /** The system did not take the start that [open] was for. */
+    @Synchronized
+    fun refused(wasShown: Boolean) {
+        shown = wasShown
+    }
+
+    @Synchronized
+    fun isWanted() = wanted
 
     /** Returns whether the service can be stopped from outside now. */
     @Synchronized
@@ -53,9 +66,11 @@ class VelodyService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             (VelodyRuntime.controller(applicationContext) as? VoiceController)?.stopFromService()
+            // An Android task goes on without his microphone and music. The start that says so is on its way.
+            if (gate.isWanted()) return START_NOT_STICKY
             stopForeground(STOP_FOREGROUND_REMOVE)
             releaseWakeLock()
-            stopSelf()
+            stopSelf(startId) // a start that was called off meanwhile leaves by itself
             return START_NOT_STICKY
         }
         val listening = intent?.getBooleanExtra(EXTRA_LISTENING, true) ?: true
@@ -168,11 +183,16 @@ class VelodyService : Service() {
 
         /** Again with another purpose, it changes to that one. With none of the three it follows an Android task. */
         fun start(context: Context, listening: Boolean, songOn: Boolean, navigating: Boolean) {
-            gate.open()
-            context.startForegroundService(
-                Intent(context, VelodyService::class.java).setAction(ACTION_START)
-                    .putExtra(EXTRA_LISTENING, listening).putExtra(EXTRA_SONG, songOn).putExtra(EXTRA_WAY, navigating),
-            )
+            val wasShown = gate.open()
+            try {
+                context.startForegroundService(
+                    Intent(context, VelodyService::class.java).setAction(ACTION_START)
+                        .putExtra(EXTRA_LISTENING, listening).putExtra(EXTRA_SONG, songOn).putExtra(EXTRA_WAY, navigating),
+                )
+            } catch (e: Exception) {
+                gate.refused(wasShown)
+                throw e
+            }
         }
 
         fun stop(context: Context) {
