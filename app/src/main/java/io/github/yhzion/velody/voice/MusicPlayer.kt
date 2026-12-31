@@ -340,16 +340,25 @@ internal class MusicPlayer(
         thread.run {
             // A player that still loads takes a seek for an error, and the song would be skipped.
             val mp = player?.takeIf { prepared } ?: return@run
-            val duration = current?.durationMs ?: 0L
-            val target = if (duration > 0) position.coerceIn(0, duration) else position.coerceAtLeast(0)
+            // MediaPlayer counts in Int: a song of unknown length ends there too.
+            val end = current?.durationMs?.takeIf { it > 0 } ?: Int.MAX_VALUE.toLong()
+            val target = position.coerceIn(0, end.coerceAtMost(Int.MAX_VALUE.toLong()))
             try {
-                mp.seekTo(target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                mp.seekTo(target.toInt())
                 positionMs = target
                 sendPlayback()
                 emit()
             } catch (e: Exception) {
                 Log.w(TAG, "seek failed", e)
             }
+        }
+    }
+
+    /** From where the player stands now, so that presses that follow each other quickly add up. */
+    fun seekBy(delta: Long) {
+        thread.run {
+            val mp = player?.takeIf { prepared } ?: return@run
+            seekTo(mp.currentPosition + delta)
         }
     }
 

@@ -1111,6 +1111,11 @@ class VoiceControllerTest {
         assertFalse(now().playing)
         press { onPlay() }
         assertTrue(now().playing)
+        press {
+            onFastForward()
+            onFastForward() // before the first one is heard of
+        }
+        assertTrue("two presses add up: ${now().positionMs}", now().positionMs >= 20_000)
         shade("Next")
         assertEquals("t2", now().current?.id)
         shade("Pause")

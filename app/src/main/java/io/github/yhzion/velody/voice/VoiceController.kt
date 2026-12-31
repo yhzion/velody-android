@@ -416,15 +416,19 @@ class VoiceController(
         }
     }
 
-    /** Media buttons and notification actions. The player is its own; only a stop is told, for the gateway clears the song's stage. */
-    internal fun media(action: String, positionMs: Long = -1) {
+    /**
+     * Media buttons and notification actions. The player is its own; only a stop is told, for the gateway clears the
+     * song's stage. [ms] is where to seek to, or by how much.
+     */
+    internal fun media(action: String, ms: Long = -1) {
         if (!powered) return
         when (action) {
             "play" -> musicPlayer.resume()
             "pause" -> musicPlayer.pause()
             "next" -> musicPlayer.next()
             "previous" -> musicPlayer.previous()
-            "seek" -> if (positionMs >= 0) musicPlayer.seekTo(positionMs)
+            "seek" -> if (ms >= 0) musicPlayer.seekTo(ms)
+            "seek_by" -> musicPlayer.seekBy(ms)
             "stop" -> music("stop")
         }
     }

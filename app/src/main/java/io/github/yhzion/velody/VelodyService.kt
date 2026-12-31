@@ -94,8 +94,8 @@ class VelodyService : Service() {
             published = null // the media controls forget the position on a seek and wait to be told, however small it was
             media("seek", pos)
         }
-        override fun onFastForward() = seekRelative(10_000L)
-        override fun onRewind() = seekRelative(-10_000L)
+        override fun onFastForward() = media("seek_by", 10_000L)
+        override fun onRewind() = media("seek_by", -10_000L)
         override fun onStop() = media("stop")
 
         // The media controls of Android 13 take the notification's place: its Stop is offered there too.
@@ -172,12 +172,6 @@ class VelodyService : Service() {
 
     private fun media(action: String, positionMs: Long = PlaybackState.PLAYBACK_POSITION_UNKNOWN) {
         (VelodyRuntime.instance as? VoiceController)?.media(action, positionMs)
-    }
-
-    private fun seekRelative(deltaMs: Long) {
-        val track = music.current ?: return
-        val duration = track.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE
-        media("seek", (music.positionMs + deltaMs).coerceIn(0, duration))
     }
 
     private fun show(notification: Notification, types: Int): Boolean = try {
