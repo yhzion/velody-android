@@ -591,7 +591,6 @@ functions = ["lens", "doubted", "shots", "ways", "measured", "contained"]
 from = "a16678f3"
 file = "backend/stage/dance_watch.py"
 functions = ["pace", "lower", "colours", "follow", "central", "centre", "cut_out", "read_body", "read_hands", "told", "moved"]
-outside = ["boxes_in", "watch", "survey", "surveyed", "pictures", "give_way", "spoken", "painted", "install"]
 
 [dance_judge]
 from = "a1c30f85"
