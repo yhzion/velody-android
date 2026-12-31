@@ -22,10 +22,23 @@ class ServiceGate {
     private var wanted = false
     private var shown = false
 
+    /** A start is on its way, and until it has come nothing is stopped from outside. Returns whether the service was there already. */
     @Synchronized
-    fun open() {
+    fun open(): Boolean {
+        val wasShown = shown
         wanted = true
+        shown = false
+        return wasShown
     }
+
+    /** The system did not take the start that [open] was for. */
+    @Synchronized
+    fun refused(wasShown: Boolean) {
+        shown = wasShown
+    }
+
+    @Synchronized
+    fun isWanted() = wanted
 
     /** Returns whether the service can be stopped from outside now. */
     @Synchronized
@@ -53,18 +66,22 @@ class VelodyService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             (VelodyRuntime.controller(applicationContext) as? VoiceController)?.stopFromService()
+            // An Android task goes on without his microphone and music. The start that says so is on its way.
+            if (gate.isWanted()) return START_NOT_STICKY
             stopForeground(STOP_FOREGROUND_REMOVE)
             releaseWakeLock()
-            stopSelf()
+            stopSelf(startId) // a start that was called off meanwhile leaves by itself
             return START_NOT_STICKY
         }
         val listening = intent?.getBooleanExtra(EXTRA_LISTENING, true) ?: true
         val songOn = intent?.getBooleanExtra(EXTRA_SONG, false) ?: false
         val navigating = intent?.getBooleanExtra(EXTRA_WAY, false) ?: false
-        val notification = buildNotification(listening, navigating)
+        val following = !listening && !songOn && !navigating // only an Android task keeps it here
+        val notification = buildNotification(listening, navigating, following)
         val types = (if (listening) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
             (if (songOn || navigating) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0) or
-            (if (navigating) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
+            (if (navigating) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0) or
+            (if (following) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0)
         // Android lets no microphone be opened from the background. On a way the rest goes on without it: she still says the turns.
         if (!show(notification, types) && !(navigating && listening && show(notification, types and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE.inv()))) {
             releaseWakeLock()
@@ -77,7 +94,7 @@ class VelodyService : Service() {
             return START_NOT_STICKY
         }
         acquireWakeLock()
-        return START_STICKY
+        return if (following) START_NOT_STICKY else START_STICKY // the task is gone with the app
     }
 
     private fun show(notification: Notification, types: Int): Boolean = try {
@@ -124,8 +141,8 @@ class VelodyService : Service() {
         nm.createNotificationChannel(channel)
     }
 
-    /** [listening]: a conversation is open; his microphone may be muted while she answers. */
-    private fun buildNotification(listening: Boolean, navigating: Boolean): Notification {
+    /** [listening]: a conversation is open; his microphone may be muted while she answers. [following]: a task is stopped in the app, where it is seen. */
+    private fun buildNotification(listening: Boolean, navigating: Boolean, following: Boolean): Notification {
         val openIntent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val openPending = PendingIntent.getActivity(
             this,
@@ -145,26 +162,37 @@ class VelodyService : Service() {
             "Stop",
             stopPending,
         ).build()
+        val (title, text) = when {
+            navigating -> "Velody is navigating" to "Open the app to see the map"
+            listening -> "Talking with Velody" to "Turn on or mute the microphone in the app"
+            following -> "Velody is following an Android task" to "Open the app to see how it goes"
+            else -> "Velody is playing music" to "Touch and hold the screen in the app to talk"
+        }
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_velody_notify)
-            .setContentTitle(if (navigating) "Velody is navigating" else if (listening) "Talking with Velody" else "Velody is playing music")
-            .setContentText(if (navigating) "Open the app to see the map" else if (listening) "Turn on or mute the microphone in the app" else "Touch and hold the screen in the app to talk")
+            .setContentTitle(title)
+            .setContentText(text)
             .setContentIntent(openPending)
             .setOngoing(true)
-            .addAction(stopAction)
+            .apply { if (!following) addAction(stopAction) }
             .build()
     }
 
     companion object {
         private val gate = ServiceGate()
 
-        /** Again with another purpose, it changes to that one. */
+        /** Again with another purpose, it changes to that one. With none of the three it follows an Android task. */
         fun start(context: Context, listening: Boolean, songOn: Boolean, navigating: Boolean) {
-            gate.open()
-            context.startForegroundService(
-                Intent(context, VelodyService::class.java).setAction(ACTION_START)
-                    .putExtra(EXTRA_LISTENING, listening).putExtra(EXTRA_SONG, songOn).putExtra(EXTRA_WAY, navigating),
-            )
+            val wasShown = gate.open()
+            try {
+                context.startForegroundService(
+                    Intent(context, VelodyService::class.java).setAction(ACTION_START)
+                        .putExtra(EXTRA_LISTENING, listening).putExtra(EXTRA_SONG, songOn).putExtra(EXTRA_WAY, navigating),
+                )
+            } catch (e: Exception) {
+                gate.refused(wasShown)
+                throw e
+            }
         }
 
         fun stop(context: Context) {

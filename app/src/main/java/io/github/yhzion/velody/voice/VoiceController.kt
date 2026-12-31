@@ -24,7 +24,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -148,6 +150,9 @@ class VoiceController(
 
         // A way (#349) is gone by car when the phone is connected to one: it says where it is again as soon as that changes.
         audio.onCar = { main.post { requestLocationAndSend() } }
+        scope.launch {
+            tasks.panel.map { it?.active == true }.distinctUntilChanged().collect { synchronized(this@VoiceController) { syncService() } }
+        }
 
         musicPlayer = MusicPlayer(
             context = appContext,
@@ -235,7 +240,7 @@ class VoiceController(
             start()
             return
         }
-        tasks.bind(0)
+        tasks.close()
         main.removeCallbacks(letGo)
         navigate(false)
         locating?.cancel()
@@ -485,21 +490,24 @@ class VoiceController(
         syncService(effective != CaptureMode.OFF)
     }
 
-    /** The service runs while Velody listens or a song is on: without it Android mutes the song once the app is left. */
+    /** The service runs while Velody listens or a song is on: without it Android mutes the song once the app is left.
+     * It also runs while another app works on a task: Android freezes an app that was left, and the result would never arrive. */
     @Synchronized
     private fun syncService(listening: Boolean = this.listening, songOn: Boolean = this.songOn) {
         if (!powered && (listening || songOn)) return
         this.listening = listening
         this.songOn = songOn
         val navigating = follow != null
-        val purpose = if (listening || songOn || navigating) Triple(listening, songOn, navigating) else null
+        val following = tasks.panel.value?.active == true
+        val purpose = if (listening || songOn || navigating || following) Triple(listening, songOn, navigating) else null
         if (purpose == serviceFor) return
+        val before = serviceFor
         serviceFor = purpose
         try {
             if (purpose != null) VelodyService.start(appContext, listening, songOn, navigating) else VelodyService.stop(appContext)
         } catch (e: Exception) {
             Log.w(TAG, "foreground service update failed", e)
-            serviceFor = null
+            serviceFor = before // what ran goes on, and is stopped when nothing needs it any more
         }
     }
 

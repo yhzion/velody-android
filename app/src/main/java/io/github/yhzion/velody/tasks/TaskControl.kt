@@ -112,13 +112,22 @@ internal class TaskControl(
     private var submittedRev = 0
     private var cancelSent = false
 
-    /** Binding happens only after hello. A closed or superseded socket cannot come back to life. */
+    /** Binding happens only after hello. A closed or superseded socket cannot come back to life.
+     * A result is only read. It has no device and no say in a conversation, so it waits for the owner through a reconnect. */
     @Synchronized
     fun bind(link: Long) {
         if (link == conversation || link != 0L && link != origin()) return
-        release()
+        if (current.value?.finished != true) release()
         used.clear()
         conversation = link
+    }
+
+    /** Velody is turned off. Nothing stays, not even a result. */
+    @Synchronized
+    fun close() {
+        release()
+        used.clear()
+        conversation = 0L
     }
 
     @Synchronized
@@ -157,7 +166,7 @@ internal class TaskControl(
     }
 
     private fun live() = conversation != 0L && conversation == origin()
-    private fun owns(view: TaskPanel) = view == current.value && live()
+    private fun owns(view: TaskPanel) = view == current.value && (live() || view.finished)
 
     @Synchronized
     fun open(): Boolean {
@@ -227,7 +236,7 @@ internal class TaskControl(
     @Synchronized
     fun sheetClosed(view: TaskPanel) {
         val latest = current.value ?: return
-        if (view.ticket !== latest.ticket || !live()) return
+        if (view.ticket !== latest.ticket || !live() && !latest.finished) return
         if (latest.active) current.value = latest.copy(visible = false, review = null)
         else if (view.finished == latest.finished) dismiss(latest)
     }

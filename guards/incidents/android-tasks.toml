@@ -1,0 +1,26 @@
+# Tasks that another app carries out on the phone (#470).
+
+[[incident]]
+fixed = "1.2.69"
+says = "벨로라이드에 맡긴 작업이 진행되는 동안 다른 앱으로 옮겨도"
+cause = "the foreground service ran only for his microphone, a song or a way. While he watched the other app work, Android froze Velody after about ten seconds; it asked for no state any more, the line was given up, and the result never came"
+kind = "lost-state"
+guards = ["app:VoiceControllerTest.theServiceRunsWhileAnAndroidTaskIsFollowedAndEndsWithIt"]
+[incident.replant]
+file = "app/src/main/java/io/github/yhzion/velody/voice/VoiceController.kt"
+old = "if (listening || songOn || navigating || following) Triple"
+new = "if (listening || songOn || navigating) Triple"
+
+[[incident]]
+fixed = "1.2.69"
+says = "안드로이드 작업의 결과가 직접 닫을 때까지 화면에 남습니다."
+cause = "a new line to the gateway cleared everything of the old conversation, and with it the result he had not read yet"
+kind = "lost-state"
+guards = [
+    "app:TaskControlTest.aResultWaitsThroughALostLineButHasNoSayInTheNextConversation",
+    "app:TaskDialogTest.voiceNeedsExplicitTargetThenExactReviewAndProofStaysOnThisPhone",
+]
+[incident.replant]
+file = "app/src/main/java/io/github/yhzion/velody/tasks/TaskControl.kt"
+old = "if (current.value?.finished != true) release()"
+new = "release()"

@@ -113,11 +113,38 @@ class TaskDialogTest {
             assertEquals(listOf("active", "reply"), f.states)
             val frames = f.gateway.toString()
             for (secret in listOf("비공개 내용", f.goal, f.target, "key-for-test", "pin-for-test")) assertFalse(secret in frames)
-            f.link++
+            // The line is lost while he reads elsewhere, and comes back: the answer still waits for him.
+            f.link = 0L
+            f.control.linkLost()
+        }
+        compose.onNodeWithText("비공개 내용").assertExists()
+        compose.runOnIdle {
+            assertTrue(secure())
+            f.link = 9L
             f.control.bind(f.link)
         }
+        compose.onNodeWithText("비공개 내용").assertExists()
+        click("Close")
         compose.onNodeWithText("비공개 내용").assertDoesNotExist()
-        compose.runOnIdle { assertFalse(secure()) }
+        compose.runOnIdle {
+            assertFalse(secure())
+            assertEquals(listOf("active", "reply"), f.states)
+        }
+    }
+
+    @Test
+    fun aButtonThatIsLeftToHimIsToldApartFromATaskThatCannotGoOn() {
+        show()
+        for ((press, words) in listOf(true to "직접 눌러 주세요", false to "작업을 진행할 수 없어요.")) {
+            compose.runOnIdle {
+                f.answer = { RideStatus(0, 2, 5, "blocked", press = press) }
+                f.control.open()
+                f.control.reviewStart(f.view, f.invitation, false, "알람을 만들어 줘")
+                f.control.confirm(f.view)
+            }
+            compose.onNodeWithText(words, substring = true).assertExists()
+            click("Close")
+        }
     }
 
     @Test

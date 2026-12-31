@@ -162,7 +162,7 @@ private fun TaskDetails(view: TaskPanel, tasks: TaskControl) {
             "reply" -> "대상 기기에서 확인한 답변이에요."
             "declined" -> "대상 기기에서 요청을 거절했어요."
             "cancelled" -> "작업이 취소됐어요."
-            "blocked" -> "작업을 진행할 수 없어요."
+            "blocked" -> if (status.press) "Veloride가 누르지 않는 버튼만 남았어요. 대상 기기의 화면을 확인하고, 맞으면 직접 눌러 주세요." else "작업을 진행할 수 없어요."
             else -> "결과를 확인하지 못했어요. 다시 요청하지 말고 Veloride에서 진행 중인 작업을 직접 확인하고 중지해 주세요."
         })
         if (status.state == "reply") Text(status.text.orEmpty())

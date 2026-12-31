@@ -4,6 +4,17 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.69] - 2026-12-31
+
+### Changed
+
+- If an Android task stops at a button that Veloride leaves to you, such as a confirmation, Velody now tells you to check the screen and press it yourself.
+
+### Fixed
+
+- When you leave Velody while Veloride works on a task you started, Velody now stays connected until the result arrives. Before, Android could pause the app and the result was lost.
+- The result of an Android task now stays on the screen until you close it, even if the connection to the server is lost and restored.
+
 ## [1.2.68] - 2026-12-31
 
 ### Removed

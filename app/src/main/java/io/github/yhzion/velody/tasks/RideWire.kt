@@ -76,10 +76,11 @@ internal class RideWire(val address: String, port: String, pin: String, private 
             "approval", "running", "guidance", "sharing", "verified", "blocked", "uncertain", "cancelled", "declined" -> null
             else -> throw IOException()
         }
-        require(fields.size == if (text == null) 6 else 7)
+        val press = state == "blocked" && fields["reason"] == "press"
+        require(fields.size == if (text == null && !press) 6 else 7)
         require(state != "approval" || revision == 0)
         require(state != "guidance" || revision > 0)
-        return RideStatus(revision, seq, steps, state, text)
+        return RideStatus(revision, seq, steps, state, text, press)
     }
 
     private fun exchange(request: String): Map<String, Any> {

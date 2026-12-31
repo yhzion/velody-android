@@ -250,6 +250,47 @@ class TaskControlTest {
     }
 
     @Test
+    fun aResultWaitsThroughALostLineButHasNoSayInTheNextConversation() = with(f) {
+        review()
+        answer = { RideStatus(0, 2, 1, "reply", "확인된 결과") }
+        control.confirm(view)
+        val result = view
+        assertTrue(result.finished)
+        link = 0L
+        control.linkLost()
+        assertSame(result, view)
+        assertFalse("no form without a line", control.open())
+        link = 9L
+        control.bind(link)
+        assertSame(result, view)
+        control.confirm(view)
+        control.refresh(view)
+        control.reviewCancel(view)
+        assertSame(result, view)
+        assertEquals(listOf("start:$goal", "close"), calls)
+        assertEquals(listOf(8L to "active", 8L to "reply"), gateway.map { it.first to it.second.getString("state") })
+        draft(id = "next", text = "새로운 요청")
+        assertEquals("새로운 요청", view.goal)
+        control.reviewStart(view, invitation, false, "")
+        control.confirm(view)
+        link = 0L
+        control.linkLost()
+        control.sheetClosed(view)
+        assertNull("it can be closed without a line", control.panel.value)
+    }
+
+    @Test
+    fun turningVelodyOffTakesTheResultWithIt() = with(f) {
+        review()
+        answer = { RideStatus(0, 2, 1, "reply", "확인된 결과") }
+        control.confirm(view)
+        control.close()
+        assertNull(control.panel.value)
+        control.bind(link)
+        assertTrue(control.open())
+    }
+
+    @Test
     fun fourthAcceptedRevisionClosesVoiceAndTypedGuidanceButNotCancel() = with(f) {
         review()
         answer = { RideStatus(0, 1, 3, "running") }

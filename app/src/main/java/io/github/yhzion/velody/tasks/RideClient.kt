@@ -12,6 +12,8 @@ internal class RideStatus(
     val steps: Int,
     val state: String,
     val text: String? = null,
+    /** Blocked before a button that only the owner presses. */
+    val press: Boolean = false,
 )
 
 private val RideStatus.terminal: Boolean
@@ -77,7 +79,7 @@ internal class RideClient private constructor(private val wire: RideWire, privat
             require(next.rev >= previous.rev && next.seq >= previous.seq && next.steps >= previous.steps)
             if (next.seq == previous.seq) {
                 require(next.rev == previous.rev && next.steps == previous.steps &&
-                    next.state == previous.state && next.text == previous.text)
+                    next.state == previous.state && next.text == previous.text && next.press == previous.press)
             }
             if (next.state == "approval") require(previous.state == "approval")
             if (next.state == "guidance" && next.rev == previous.rev) require(previous.state == "guidance")
