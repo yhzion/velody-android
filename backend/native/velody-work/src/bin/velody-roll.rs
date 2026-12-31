@@ -127,7 +127,7 @@ impl Runner for Host {
 
     fn queue_health(&mut self) -> QueueHealth {
         let (Ok(port), Ok(token)) = (queue::port(), queue::token_file()) else { return QueueHealth::Down };
-        match self.runtime.block_on(queue::health(port, &token, Duration::from_secs(5))) {
+        match self.runtime.block_on(queue::health(port, &token, Duration::from_secs(2))) {
             Ok(reply) if reply.status == 200 && reply.body.get("status").is_some_and(|s| s == "ok") => QueueHealth::Ok,
             Ok(reply) if reply.status == 503 && reply.body.get("error").is_some_and(|s| s == "degraded") => QueueHealth::Degraded,
             Ok(_) | Err(_) => QueueHealth::Down,

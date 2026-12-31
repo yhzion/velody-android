@@ -196,6 +196,8 @@ def touched(changed: list[str], starts: dict[str, str], root: Path = SOURCE) -> 
             crates = path_crates(root, f"{RUST}{member}")
             if member == "velody-gateway":  # it starts velody-work from its own build folder: a new one reaches it with a restart only
                 crates |= path_crates(root, f"{RUST}velody-work")
+            if member in CORE:
+                crates |= path_crates(root, f"{RUST}velody-eyes")
             if any(c in WORKSPACE or any(c.startswith(f"{p}/") for p in crates) for c in changed):
                 found.add(service)
     # Stage and gateway read what lies under backend/ (the page, prompts, Python helpers), in whatever language they are written.

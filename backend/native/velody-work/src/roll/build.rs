@@ -50,7 +50,7 @@ impl Controller<'_> {
         };
         let id = self.checked(call)?.text()?;
         if !hex(&id, &[64]) {
-            return refuse("the Rust build did not give a source ID");
+            return refuse("the Rust loader did not give a source ID");
         }
         Ok(id)
     }
@@ -89,7 +89,7 @@ impl Controller<'_> {
         let script = root.join(ID_SCRIPT);
         let native_ids = script.try_exists()?;
         if script.is_symlink() || root.join(LOADER).is_symlink() {
-            return refuse("a source ID script is linked");
+            return refuse("the source ID script is linked");
         }
         if native_ids {
             self.build_command(root, &[ID_COMMAND, "--build"])?;
@@ -98,7 +98,10 @@ impl Controller<'_> {
         if reuse {
             let mut ready = true;
             for (_, artifact) in build.artifacts() {
-                ready &= artifact.prove(self, &artifact.at)?;
+                ready = artifact.prove(self, &artifact.at)?;
+                if !ready {
+                    break;
+                }
             }
             if ready {
                 return Ok(Some(build));
@@ -124,7 +127,6 @@ impl Controller<'_> {
         if let Some(queue) = &mut build.queue {
             queue.publish(self, root)?;
         }
-        self.exclude_builds()?;
         Ok(Some(build))
     }
 
@@ -212,11 +214,9 @@ impl Build {
     }
 
     fn artifacts(&self) -> impl Iterator<Item = (Source, &Artifact)> {
-        self.tool
-            .iter()
-            .map(|tool| (Source::Tool, tool))
-            .chain([(Source::Workspace, &self.native)])
+        std::iter::once((Source::Workspace, &self.native))
             .chain(self.queue.iter().map(|queue| (Source::Queue, queue)))
+            .chain(self.tool.iter().map(|tool| (Source::Tool, tool)))
     }
 
     pub(super) fn require(&self, ctl: &mut Controller<'_>) -> Result<()> {
@@ -325,6 +325,6 @@ impl Artifact {
         }
         File::open(home)?.sync_all()?;
         File::open(ctl.paths.live.join("backend"))?.sync_all()?;
-        Ok(())
+        ctl.exclude_builds()
     }
 }

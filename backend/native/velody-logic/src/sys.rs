@@ -136,11 +136,15 @@ pub fn replace_file(path: &Path, mode: u32, bytes: &[u8]) -> io::Result<()> {
 /// the new one may not be there. For what is written on a thread that may not be held up and is synced apart, or not at all,
 /// as Python's write and `Path.replace`. One writer at a time: the file beside it always has the name `path` with `.tmp`, as in
 /// Python, so what a kill left of it is gone with the next write.
-#[expect(clippy::disallowed_methods, reason = "the rename that is not to wait for the disk; the other one is rename_file")]
 pub fn replace_file_unsynced(path: &Path, mode: u32, bytes: &[u8]) -> io::Result<()> {
+    replace_file_by(&path.with_extension("tmp"), path, mode, bytes)
+}
+
+/// As [`replace_file_unsynced`], for a file beside it that has a name of its own.
+#[expect(clippy::disallowed_methods, reason = "the rename that is not to wait for the disk; the other one is rename_file")]
+pub fn replace_file_by(temporary: &Path, path: &Path, mode: u32, bytes: &[u8]) -> io::Result<()> {
     std::fs::create_dir_all(folder_of(path))?;
-    let temporary = path.with_extension("tmp");
-    match std::fs::remove_file(&temporary) {
+    match std::fs::remove_file(temporary) {
         Err(why) if why.kind() != io::ErrorKind::NotFound => return Err(why),
         _ => {}
     }
@@ -148,11 +152,11 @@ pub fn replace_file_unsynced(path: &Path, mode: u32, bytes: &[u8]) -> io::Result
         .write(true)
         .create_new(true)
         .mode(mode)
-        .open(&temporary)
+        .open(temporary)
         .and_then(|mut file| file.write_all(bytes))
-        .and_then(|()| std::fs::rename(&temporary, path));
+        .and_then(|()| std::fs::rename(temporary, path));
     if written.is_err() {
-        drop(std::fs::remove_file(&temporary));
+        drop(std::fs::remove_file(temporary));
     }
     written
 }

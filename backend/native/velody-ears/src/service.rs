@@ -9,12 +9,12 @@ use std::time::{Duration, Instant};
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Body, Bytes, Incoming};
-use hyper::header::{CONTENT_LENGTH, CONTENT_TYPE, SERVER};
+use hyper::header::{CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, SERVER};
 use hyper::{Method, Request, Response, StatusCode};
 use serde_json::{Map, Value};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Semaphore, mpsc, oneshot};
-use velody_logic::py::{date, num, os, value};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use velody_logic::py::{date, json, num, os, value};
 use velody_logic::{line, sys};
 
 use crate::ct2::{Blas, Ct2, Model};
@@ -54,7 +54,10 @@ impl Settings {
             model: sys::env_var("VELODY_WHISPER_DIR").map_or_else(|_unset| sys::home_dir().join(SNAPSHOT), PathBuf::from),
             device: text("VELODY_WHISPER_DEVICE", "cuda"),
             compute_type: text("VELODY_WHISPER_COMPUTE", "float16"),
-            threads: threads.trim().parse().map_err(|error| format!("VELODY_WHISPER_THREADS={threads:?}: {error}"))?,
+            threads: num::int_of(&threads)
+                .ok()
+                .and_then(|count| usize::try_from(count).ok())
+                .ok_or_else(|| format!("invalid VELODY_WHISPER_THREADS={threads:?}"))?,
         })
     }
 }
@@ -77,7 +80,10 @@ pub fn places(device: &str, compute_type: &str) -> Result<Vec<Place>, String> {
         return Ok(vec![processor()]);
     }
     let index: i32 = match device.split(':').nth(1) {
-        Some(number) => number.trim().parse().map_err(|error| format!("{device:?}: {error}"))?,
+        Some(number) => num::int_of(number)
+            .ok()
+            .and_then(|index| i32::try_from(index).ok())
+            .ok_or_else(|| format!("invalid CUDA device: {device:?}"))?,
         None => 0,
     };
     let card = |number: i32| Place { card: Some(number), compute_type: compute_type.to_owned(), label: format!("GPU {number}") };
@@ -106,28 +112,54 @@ fn bands(model: &Path) -> Result<usize, String> {
     })
 }
 
+/// Health describes the successful warm-up, even if binding the listener takes time.
+#[derive(Debug)]
+pub struct ModelInfo {
+    pub runtime: String,
+    pub loaded_at: f64,
+}
+
 /// The model and all that goes with it, on the first place that takes it, warmed up.
 ///
 /// # Errors
 /// A part that is missing, or no place for the model.
-pub fn load(settings: &Settings) -> Result<(Recognition, String), String> {
+pub fn load(settings: &Settings) -> Result<(Recognition, ModelInfo), String> {
     let began = Instant::now();
+    let candidates = places(&settings.device, &settings.compute_type)?;
     let ct2 = Ct2::open().map_err(|error| error.to_string())?;
     let blas = Blas::open().map_err(|error| error.to_string())?;
     let model = crate::native::weights(&settings.model).map_err(|error| error.to_string())?;
     let bands = bands(model)?;
-    for place in places(&settings.device, &settings.compute_type)? {
-        let words = tokens::read(model)?;
-        let specials = Specials::of(&words)?;
-        let device = if place.card.is_some() { "cuda" } else { "cpu" };
-        say(format_args!("loading Whisper {} {device}:{} compute={}", model.display(), place.card.unwrap_or(0), place.compute_type));
-        // Warm up here, inside the fallback: loading fits and the first inference may not.
-        let tried = ct2.load(model, place.card, &place.compute_type, settings.threads).and_then(|engine| {
+    load_on(
+        model,
+        candidates,
+        began,
+        |place| {
+            let words = tokens::read(model)?;
+            let specials = Specials::of(&words)?;
+            let engine = ct2.load(model, place.card, &place.compute_type, settings.threads)?;
             if engine.mels() != bands {
                 return Err(format!("the model takes {} bands, not {bands}", engine.mels()));
             }
-            let mut recognizer = Recognizer { engine, words, product: blas, mel: Extractor::new(bands), specials };
-            recognizer.run_language(&[0.0; 16_000], "ko")?;
+            Ok(Recognizer { engine, words, product: blas, mel: Extractor::new(bands), specials })
+        },
+        Recognition::run_language,
+    )
+}
+
+fn load_on<R>(
+    model: &Path,
+    candidates: Vec<Place>,
+    began: Instant,
+    mut open: impl FnMut(&Place) -> Result<R, String>,
+    mut warm: impl FnMut(&mut R, &[f32], &str) -> Result<String, String>,
+) -> Result<(R, ModelInfo), String> {
+    for place in candidates {
+        let device = if place.card.is_some() { "cuda" } else { "cpu" };
+        say(format_args!("loading Whisper {} {device}:{} compute={}", model.display(), place.card.unwrap_or(0), place.compute_type));
+        // Warm up here, inside the fallback: loading fits and the first inference may not.
+        let tried = open(&place).and_then(|mut recognizer| {
+            warm(&mut recognizer, &[0.0; 16_000], "ko")?;
             Ok(recognizer)
         });
         match tried {
@@ -136,8 +168,9 @@ pub fn load(settings: &Settings) -> Result<(Recognition, String), String> {
                     Some(card) => format!("cuda:{card}:{}", place.compute_type),
                     None => format!("cpu:{}", place.compute_type),
                 };
+                let loaded_at = sys::wall_secs();
                 say(format_args!("voice service models loaded in {:.2}s (stt={runtime})", began.elapsed().as_secs_f64()));
-                return Ok((recognizer, runtime));
+                return Ok((recognizer, ModelInfo { runtime, loaded_at }));
             }
             Err(error) => say(format_args!("Whisper on {} unavailable ({error})", place.label)),
         }
@@ -157,14 +190,27 @@ struct Job {
     samples: Vec<f32>,
     words: String,
     asked: Instant,
-    answer: oneshot::Sender<(Result<Heard, String>, u64, u64)>,
+    answer: oneshot::Sender<(Result<Heard, String>, Timing)>,
+    _held: OwnedSemaphorePermit,
+}
+
+struct Timing {
+    wait_ms: u64,
+    infer_ms: u64,
+    latency_ms: u64,
 }
 
 struct Service {
     jobs: mpsc::Sender<Job>,
-    door: Semaphore,
-    runtime: String,
-    loaded_at: f64,
+    door: Arc<Semaphore>,
+    model: ModelInfo,
+}
+
+impl Service {
+    fn new(model: ModelInfo) -> (Self, mpsc::Receiver<Job>) {
+        let (jobs, queued) = mpsc::channel(AT_ONCE);
+        (Self { jobs, door: Arc::new(Semaphore::new(AT_ONCE)), model }, queued)
+    }
 }
 
 fn millis(time: Duration) -> u64 {
@@ -174,11 +220,19 @@ fn millis(time: Duration) -> u64 {
 /// The one thread that speaks to the model: one recording after another, in the order they were asked.
 fn recognize(mut transcribe: impl FnMut(&[f32], &str) -> Result<Heard, String>, mut jobs: mpsc::Receiver<Job>) {
     while let Some(job) = jobs.blocking_recv() {
-        let waited = job.asked.elapsed();
+        if job.answer.is_closed() {
+            continue;
+        }
         let began = Instant::now();
         let heard = transcribe(&job.samples, &job.words);
-        // Nobody listens any more when the caller has gone.
-        drop(job.answer.send((heard, millis(waited), millis(began.elapsed()))));
+        // The Python lock covers both passes, not the event loop's scheduling or a slow log write.
+        let ended = Instant::now();
+        let timing = Timing {
+            wait_ms: millis(began.duration_since(job.asked)),
+            infer_ms: millis(ended.duration_since(began)),
+            latency_ms: millis(ended.duration_since(job.asked)),
+        };
+        drop(job.answer.send((heard, timing)));
     }
 }
 
@@ -188,14 +242,13 @@ fn recognize(mut transcribe: impl FnMut(&[f32], &str) -> Result<Heard, String>, 
 /// The recognizer stops unexpectedly or the listener ends.
 pub async fn serve(
     transcribe: impl FnMut(&[f32], &str) -> Result<Heard, String> + Send + 'static,
-    runtime: String,
+    model: ModelInfo,
     listener: TcpListener,
     stop: impl Future<Output = ()>,
 ) -> io::Result<()> {
-    let loaded_at = sys::wall_secs();
-    let (jobs, queued) = mpsc::channel(AT_ONCE);
+    let (service, queued) = Service::new(model);
     let mut recognizing = sys::blocking(move || recognize(transcribe, queued));
-    let service = Arc::new(Service { jobs, door: Semaphore::new(AT_ONCE), runtime, loaded_at });
+    let service = Arc::new(service);
     let result = tokio::select! {
         () = stop => Ok(()),
         ended = &mut recognizing => {
@@ -213,9 +266,9 @@ pub async fn serve(
 }
 
 async fn connection(stream: TcpStream, service: Arc<Service>) {
-    let handler = hyper::service::service_fn(move |request| {
+    let handler = hyper::service::service_fn(move |request: Request<Incoming>| {
         let service = Arc::clone(&service);
-        async move { handle(&service, request).await }
+        async move { handle(&service, request, say, sys::report).await }
     });
     // A caller who goes away in the middle is no fault of ours.
     drop(line::builder(HEAD_PATIENCE, 64 * 1024).serve_connection(line::io(stream), handler).await);
@@ -228,6 +281,7 @@ fn reply(code: StatusCode, body: &Map<String, Value>) -> Result<Answer, hyper::h
         .status(code)
         .header(SERVER, "velody-voice/0.3")
         .header(CONTENT_TYPE, "application/json; charset=utf-8")
+        .header(CONNECTION, "close")
         .body(Full::new(Bytes::from(num::json_dumps_object(body))))
 }
 
@@ -236,62 +290,63 @@ fn failed(code: StatusCode, error: &str) -> Result<Answer, hyper::http::Error> {
     reply(code, &body.into_iter().collect())
 }
 
-async fn handle(service: &Service, request: Request<Incoming>) -> Result<Answer, hyper::http::Error> {
-    let line = format!("{} {} {:?}", request.method(), request.uri(), request.version());
-    let path = request.uri().path_and_query().map_or("", |path| path.as_str()).to_owned();
-    let answer = route(service, request, &path).await?;
-    // Every request but a good transcription is in the log.
-    if answer.status() != StatusCode::OK || path != "/transcribe" {
-        let at = date::strftime_system("%H:%M:%S", sys::wall_secs()).unwrap_or_default();
-        sys::report(format_args!("{at} \"{line}\" {} -", answer.status().as_u16()));
-    }
-    Ok(answer)
-}
+type BodyError = Box<dyn std::error::Error + Send + Sync>;
 
-async fn route(service: &Service, request: Request<Incoming>, path: &str) -> Result<Answer, hyper::http::Error> {
-    if request.method() == Method::GET {
-        if path != "/health" {
-            return failed(StatusCode::NOT_FOUND, "not found");
+async fn handle(
+    service: &Service,
+    request: Request<impl Body<Data = Bytes, Error: Into<BodyError>>>,
+    output: impl FnOnce(std::fmt::Arguments<'_>),
+    report: impl FnOnce(std::fmt::Arguments<'_>),
+) -> Result<Answer, hyper::http::Error> {
+    let method = request.method().clone();
+    let version = request.version();
+    let uri = request.uri();
+    // BaseHTTPRequestHandler folds leading slashes, but compares the whole target. Never log arbitrary targets or queries.
+    let path = if uri.scheme().is_some() || uri.authority().is_some() || uri.query().is_some() {
+        "-"
+    } else {
+        match uri.path().trim_start_matches('/') {
+            "health" => "/health",
+            "transcribe" => "/transcribe",
+            _ => "-",
         }
+    };
+    let answer = if method == Method::GET && path == "/health" {
         let body = [
             ("ok".to_owned(), Value::Bool(!service.jobs.is_closed())),
             ("stt_model".to_owned(), Value::from(MODEL_NAME)),
-            ("whisper_runtime".to_owned(), Value::from(service.runtime.as_str())),
-            ("loaded_at".to_owned(), Value::from(service.loaded_at)),
+            ("whisper_runtime".to_owned(), Value::from(service.model.runtime.as_str())),
+            ("loaded_at".to_owned(), Value::from(service.model.loaded_at)),
         ];
-        return reply(StatusCode::OK, &body.into_iter().collect());
-    }
-    if request.method() != Method::POST {
-        return Response::builder()
+        reply(StatusCode::OK, &body.into_iter().collect())?
+    } else if method == Method::POST && path == "/transcribe" {
+        match transcribe(service, request, output).await {
+            Ok(body) => return reply(StatusCode::OK, &body),
+            Err(error) => failed(StatusCode::INTERNAL_SERVER_ERROR, &error)?,
+        }
+    } else if method == Method::POST || method == Method::GET {
+        failed(StatusCode::NOT_FOUND, "not found")?
+    } else {
+        Response::builder()
             .status(StatusCode::NOT_IMPLEMENTED)
             .header(SERVER, "velody-voice/0.3")
             .header(CONTENT_TYPE, "text/plain; charset=utf-8")
-            .body(Full::new(Bytes::from_static(b"not implemented\n")));
-    }
-    if path != "/transcribe" {
-        return failed(StatusCode::NOT_FOUND, "not found");
-    }
-    match transcribe(service, request).await {
-        Ok(body) => reply(StatusCode::OK, &body),
-        Err(error) => {
-            sys::report(format_args!("velody-stt: the transcription failed: {error}"));
-            failed(StatusCode::INTERNAL_SERVER_ERROR, &error)
-        }
-    }
+            .body(Full::new(Bytes::from_static(b"not implemented\n")))?
+    };
+    // An exception can contain private hot words or the transcript. Only the caller gets the bounded error, never the log.
+    let at = date::strftime_system("%H:%M:%S", sys::wall_secs()).unwrap_or_default();
+    report(format_args!("{at} \"{method} {path} {version:?}\" {} -", answer.status().as_u16()));
+    Ok(answer)
 }
 
-/// `int(headers.get("Content-Length") or "0")` within its bounds, then the body.
-async fn body(request: Request<Incoming>) -> Result<Bytes, String> {
+/// Refuse impossible lengths before waiting for a recording slot. No streaming or unknown-length bodies.
+fn body_size(request: &Request<impl Body>) -> Result<usize, String> {
     let length = request.headers().get(CONTENT_LENGTH).and_then(|value| value.to_str().ok()).unwrap_or("0");
-    let length: u64 = length.trim().parse().map_err(|_not_a_number| format!("invalid literal for int() with base 10: {length:?}"))?;
-    let body = request.into_body();
-    if length == 0 || length > BODY_MAX || body.size_hint().exact() != Some(length) {
+    let length: u64 = length.trim().parse().map_err(|_invalid| "invalid body size")?;
+    if length == 0 || length > BODY_MAX || request.body().size_hint().exact() != Some(length) {
         return Err("invalid body size".to_owned());
     }
-    let limit = usize::try_from(length).map_err(|error| error.to_string())?;
-    let read = tokio::time::timeout(BODY_PATIENCE, Limited::new(body, limit).collect());
-    let read = read.await.map_err(|elapsed| elapsed.to_string())?.map_err(|error| error.to_string())?;
-    Ok(read.to_bytes())
+    usize::try_from(length).map_err(|error| error.to_string())
 }
 
 /// What the caller asks: the base64 text, the words that may occur, and whether what is understood stays out of the log.
@@ -308,20 +363,22 @@ pub struct Asked {
 /// What Python says of the body.
 pub fn asked(body: &[u8]) -> Result<Asked, String> {
     let text = std::str::from_utf8(body).map_err(|_invalid| os::not_utf8(body))?;
-    // `json.loads` reads more than serde_json does (NaN, huge numbers); only then is the slower reader asked.
+    // Keep the fast path for ordinary recordings; only exceptional values need Python's number semantics.
+    let exact = std::cell::OnceCell::new();
+    let original = || exact.get_or_init(|| json::parse(text)).as_ref();
     let read: Value = match serde_json::from_str(text) {
         Ok(read) => read,
-        Err(error) => match velody_logic::py::json::parse(text) {
+        Err(error) => match original() {
             Some(read) => read.serde(),
-            None => return Err(velody_logic::py::json::loads_error(text).unwrap_or_else(|| error.to_string())),
+            None => return Err(json::loads_error(text).unwrap_or_else(|| error.to_string())),
         },
     };
     let Value::Object(mut fields) = read else {
         let kind = match read {
             Value::Null => "NoneType",
             Value::Bool(_) => "bool",
-            Value::Number(number) if number.is_f64() => "float",
-            Value::Number(_) => "int",
+            Value::Number(_) if text.trim().trim_start_matches('-').bytes().all(|b| b.is_ascii_digit()) => "int",
+            Value::Number(_) => "float",
             Value::String(_) => "str",
             Value::Array(_) | Value::Object(_) => "list",
         };
@@ -329,6 +386,16 @@ pub fn asked(body: &[u8]) -> Result<Asked, String> {
     };
     let mut said = |key: &str| match fields.remove(key) {
         Some(Value::String(said)) => said,
+        // Serde can silently round a large integer to a float. Recover the spelling Python would pass to the tokenizer.
+        Some(other) if other.is_f64() && value::truthy(&other) => match original().and_then(|doc| doc.get(key)?.render()) {
+            Some(number) => match number.as_str() {
+                "NaN" => "nan".to_owned(),
+                "Infinity" => "inf".to_owned(),
+                "-Infinity" => "-inf".to_owned(),
+                _ => number,
+            },
+            None => value::str(&other),
+        },
         Some(other) if value::truthy(&other) => value::str(&other),
         _ => String::new(),
     };
@@ -336,17 +403,29 @@ pub fn asked(body: &[u8]) -> Result<Asked, String> {
     let mut words = said("words");
     if let Some((end, _)) = words.char_indices().nth(300) {
         words.truncate(end);
+        words.shrink_to_fit();
     }
     let private = fields.get("private").is_some_and(value::truthy);
     Ok(Asked { audio, words, private })
 }
 
-async fn transcribe(service: &Service, request: Request<Incoming>) -> Result<Map<String, Value>, String> {
-    let _held = service.door.acquire().await.map_err(|closed| closed.to_string())?;
-    let body = body(request).await?;
-    let (samples, words, private) = sys::blocking(move || {
-        let asked = asked(&body)?;
-        Ok::<_, String>((wav::decode_wav_b64(&asked.audio)?, asked.words, asked.private))
+async fn transcribe(
+    service: &Service,
+    request: Request<impl Body<Data = Bytes, Error: Into<BodyError>>>,
+    output: impl FnOnce(std::fmt::Arguments<'_>),
+) -> Result<Map<String, Value>, String> {
+    let limit = body_size(&request)?;
+    // A cancelled handler must not free a recording slot while a blocking decode or inference still owns the recording.
+    let held = Arc::clone(&service.door).acquire_owned().await.map_err(|closed| closed.to_string())?;
+    let read = tokio::time::timeout(BODY_PATIENCE, Limited::new(request.into_body(), limit).collect());
+    let body = read.await.map_err(|elapsed| elapsed.to_string())?.map_err(|error| error.to_string())?.to_bytes();
+    if body.len() != limit {
+        return Err("invalid body size".to_owned());
+    }
+    let (samples, words, private, held) = sys::blocking(move || {
+        let Asked { audio, words, private } = asked(&body)?;
+        drop(body);
+        Ok::<_, String>((wav::decode_wav_b64(&audio)?, words, private, held))
     })
     .await
     .map_err(|died| died.to_string())??;
@@ -354,10 +433,11 @@ async fn transcribe(service: &Service, request: Request<Incoming>) -> Result<Map
     let (answer, heard) = oneshot::channel();
     let asked = Instant::now();
     let gone = "the recognizer has ended";
-    service.jobs.send(Job { samples, words, asked, answer }).await.map_err(|_closed| gone.to_owned())?;
-    let (heard, wait_ms, infer_ms) = heard.await.map_err(|_dropped| gone.to_owned())?;
+    let job = Job { samples, words, asked, answer, _held: held };
+    service.jobs.send(job).await.map_err(|_closed| gone.to_owned())?;
+    let (heard, Timing { wait_ms, infer_ms, latency_ms }) = heard.await.map_err(|_dropped| gone.to_owned())?;
     let heard = heard?;
-    say(format_args!(
+    output(format_args!(
         "stt dur={duration:.2}s wait={wait_ms}ms infer={infer_ms}ms passes={} lang={} fb={} {}",
         heard.passes,
         heard.language,
@@ -368,7 +448,7 @@ async fn transcribe(service: &Service, request: Request<Incoming>) -> Result<Map
             format!("text={}", velody_logic::py::text::repr_str(&heard.text.chars().take(80).collect::<String>()))
         }
     ));
-    Ok(answer_of(heard, wait_ms, infer_ms, millis(asked.elapsed()), duration))
+    Ok(answer_of(heard, wait_ms, infer_ms, latency_ms, duration))
 }
 
 /// The answer, its fields in the order of the Python's.
@@ -396,3 +476,7 @@ pub fn answer_of(heard: Heard, wait_ms: u64, infer_ms: u64, latency_ms: u64, dur
     .map(|(key, value)| (key.to_owned(), value))
     .collect()
 }
+
+#[cfg(test)]
+#[path = "../tests/service/requests.rs"]
+mod requests;

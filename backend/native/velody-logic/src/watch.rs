@@ -1,35 +1,51 @@
 //! Who is who between one look at a video and the next: the part of `backend/stage/dance_watch.py` that needs no model and no
 //! `OpenCV`, which `group_watch.py` runs for a group. Boxes are x0 y0 x1 y1 in pixels.
 
+use crate::np::N;
 use crate::series::{py_max, py_min};
 
 /// Looks after which somebody who comes back is somebody new.
 const LOST: usize = 15;
 
-fn shared([a0, a1, a2, a3]: [f64; 4], [b0, b1, b2, b3]: [f64; 4]) -> f64 {
-    py_max(0.0, py_min(a2, b2) - py_max(a0, b0)) * py_max(0.0, py_min(a3, b3) - py_max(a1, b1))
+/// A box as `numpy` holds it.
+pub type Place = [N; 4];
+
+#[expect(clippy::arithmetic_side_effects, reason = "numbers with a fraction")]
+fn shared([a0, a1, a2, a3]: Place, [b0, b1, b2, b3]: Place) -> f64 {
+    let along = |a2: N, b2: N, a0: N, b0: N| N::from(0.0).max(a2.min(b2) - a0.max(b0));
+    (along(a2, b2, a0, b0) * along(a3, b3, a1, b1)).value()
 }
 
-fn area([a0, a1, a2, a3]: [f64; 4]) -> f64 {
-    (a2 - a0) * (a3 - a1)
+#[expect(clippy::arithmetic_side_effects, reason = "numbers with a fraction")]
+fn area([a0, a1, a2, a3]: Place) -> f64 {
+    ((a2 - a0) * (a3 - a1)).value()
+}
+
+/// What share of the second lies in the first.
+pub(crate) fn hidden(by: Place, of: Place) -> f64 {
+    shared(of, by) / area(of)
 }
 
 /// What share of the smaller one lies in the other.
-#[must_use]
-pub fn overlap(a: [f64; 4], b: [f64; 4]) -> f64 {
+pub(crate) fn overlap(a: Place, b: Place) -> f64 {
     shared(a, b) / py_max(1e-6, py_min(area(a), area(b)))
 }
 
-/// How much two boxes are the same, each a third larger all around, so that somebody who jumps aside is still near.
-#[must_use]
-pub fn near(a: [f64; 4], b: [f64; 4]) -> f64 {
-    let wider = |[x0, y0, x1, y1]: [f64; 4]| {
+#[expect(clippy::arithmetic_side_effects, reason = "numbers with a fraction")]
+fn close(a: Place, b: Place) -> f64 {
+    let wider = |[x0, y0, x1, y1]: Place| {
         let (w, h) = ((x1 - x0) * 0.3, (y1 - y0) * 0.3);
         [x0 - w, y0 - h, x1 + w, y1 + h]
     };
     let (a, b) = (wider(a), wider(b));
     let both = shared(a, b);
     both / py_max(1e-6, area(a) + area(b) - both)
+}
+
+/// How much two boxes are the same, each a third larger all around, so that somebody who jumps aside is still near.
+#[must_use]
+pub fn near(a: [f64; 4], b: [f64; 4]) -> f64 {
+    close(a.map(N::double), b.map(N::double))
 }
 
 fn at<T: Copy + Default>(of: &[T], i: usize) -> T {
@@ -110,10 +126,6 @@ fn pairs(worth: &[f64], rows: usize, columns: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
-fn centre([x0, y0, x1, y1]: [f64; 4]) -> [f64; 2] {
-    [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
-}
-
 /// `a @ b` of two numbers each, as BLAS adds them: the second product fused with the sum.
 pub(crate) fn dot2([a, b]: [f64; 2], [c, d]: [f64; 2]) -> f64 {
     b.mul_add(d, a * c)
@@ -122,6 +134,12 @@ pub(crate) fn dot2([a, b]: [f64; 2], [c, d]: [f64; 2]) -> f64 {
 /// `np.linalg.norm` of a line of two.
 pub(crate) fn long2(v: [f64; 2]) -> f64 {
     dot2(v, v).sqrt()
+}
+
+/// `a @ b` of two numbers each, in their own precision.
+fn dot([a, b]: [N; 2], [c, d]: [N; 2]) -> N {
+    let sum = dot2([a.value(), b.value()], [c.value(), d.value()]);
+    if a.is_single() { N::single(sum) } else { N::double(sum) }
 }
 
 /// `worn @ worn`, of two `float32` lines.
@@ -137,6 +155,8 @@ pub struct Track {
     /// The looks at which they were seen, rising.
     pub at: Vec<usize>,
     pub boxes: Vec<[f64; 4]>,
+    /// Whether the boxes are `float32`.
+    single: bool,
     /// What they wear.
     pub worn: Vec<f32>,
     /// Place and speed; how unsure both are: xx, xv, vv.
@@ -146,8 +166,12 @@ pub struct Track {
 }
 
 impl Track {
-    fn new(i: usize, found: [f64; 4], worn: &[f32]) -> Self {
-        Self { at: vec![i], boxes: vec![found], worn: worn.to_vec(), x: found, v: [0.0; 4], p: [1.0, 0.0, 1.0] }
+    fn new(i: usize, found: [f64; 4], worn: &[f32], single: bool) -> Self {
+        Self { at: vec![i], boxes: vec![found], single, worn: worn.to_vec(), x: found, v: [0.0; 4], p: [1.0, 0.0, 1.0] }
+    }
+
+    fn place(&self, of: [f64; 4]) -> Place {
+        of.map(if self.single { N::single } else { N::double })
     }
 
     fn on(&mut self) {
@@ -179,33 +203,39 @@ impl Track {
     }
 
     /// Whether this lies where they were going, -1 to 1.
-    fn way(&self, found: [f64; 4]) -> f64 {
-        let back = self.boxes.get(self.boxes.len().saturating_sub(4)).copied().unwrap_or_default();
-        let (from, last, to) = (centre(back), centre(self.last().1), centre(found));
-        let (went, goes) = ([last[0] - from[0], last[1] - from[1]], [to[0] - last[0], to[1] - last[1]]);
-        let far = long2(went) * long2(goes);
-        let tall = 0.05 * (found[3] - found[1]);
-        if far > tall * tall { dot2(went, goes) / far } else { 0.0 }
+    #[expect(clippy::arithmetic_side_effects, reason = "numbers with a fraction")]
+    fn way(&self, found: Place) -> f64 {
+        let back = self.place(self.boxes.get(self.boxes.len().saturating_sub(4)).copied().unwrap_or_default());
+        let last = self.place(self.last().1);
+        let moved = |[a0, a1, a2, a3]: Place, [b0, b1, b2, b3]: Place| [((a0 - b0) + (a2 - b2)) / 2.0, ((a1 - b1) + (a3 - b3)) / 2.0];
+        let (went, goes) = (moved(last, back), moved(found, last));
+        let far = dot(went, went).sqrt() * dot(goes, goes).sqrt();
+        let [_, top, _, bottom] = found;
+        let tall = (bottom - top) * 0.05;
+        if far > tall * tall { (dot(went, goes) / far).value() } else { 0.0 }
     }
 
-    fn worth(&self, found: [f64; 4], worn: &[f32], place: [f64; 4]) -> f64 {
-        let close = near(place, found);
-        let last = self.last().1;
-        let ratio = (found[3] - found[1]) / py_max(1.0, last[3] - last[1]);
+    #[expect(clippy::arithmetic_side_effects, reason = "numbers with a fraction")]
+    fn worth(&self, found: [f64; 4], worn: &[f32], place: Place) -> f64 {
+        let found = self.place(found);
+        let close = close(place, found);
+        let ([_, top, _, bottom], [_, last_top, _, last_bottom]) = (found, self.place(self.last().1));
+        let ratio = (bottom - top) / N::from(1.0).max(last_bottom - last_top);
         if close < 0.12 || !(ratio > 0.55 && ratio < 1.8) {
             return 0.0;
         }
         py_max(0.0, close + 0.2 * self.way(found) + 0.8 * f64::from(alike(&self.worn, worn)) - 0.6)
     }
 
+    #[expect(clippy::arithmetic_side_effects, reason = "numbers with a fraction")]
     fn add(&mut self, i: usize, found: [f64; 4], worn: &[f32], alone: bool) {
         let (before, last) = self.last();
         let gap = i.saturating_sub(before);
         for n in 1..=gap {
             self.on();
-            let mut between = last;
-            between.iter_mut().zip(found).for_each(|(a, b)| *a += (b - *a) * n as f64 / gap as f64);
-            self.seen(between);
+            let mut between = self.place(last);
+            between.iter_mut().zip(self.place(found)).for_each(|(a, b)| *a = *a + (b - *a) * n as f64 / gap as f64);
+            self.seen(between.map(N::value));
         }
         self.at.push(i);
         self.boxes.push(found);
@@ -219,10 +249,10 @@ impl Track {
 /// One look: the boxes of the people, and what each of them wears.
 pub type Seen<'a> = (&'a [[f64; 4]], &'a [Vec<f32>]);
 
-/// Everybody's way through the looks: first by where they should be by now, then by where they were
-/// last seen.
+/// Everybody's way through the looks: first by where they should be by now, then by where they were last seen. `single`: the boxes
+/// are `float32`.
 #[must_use]
-pub fn follow(looks: &[Seen<'_>]) -> Vec<Track> {
+pub fn follow(looks: &[Seen<'_>], single: bool) -> Vec<Track> {
     let mut tracks: Vec<Track> = Vec::new();
     for (i, &(boxes, worn)) in looks.iter().enumerate() {
         let mut left: Vec<usize> = (0..boxes.len()).collect();
@@ -231,14 +261,15 @@ pub fn follow(looks: &[Seen<'_>]) -> Vec<Track> {
         for by_guess in [true, false] {
             let mut worth = Vec::with_capacity(open.len().saturating_mul(left.len()));
             for track in open.iter().filter_map(|&t| tracks.get(t)) {
-                let place = if by_guess { track.guess(i) } else { track.last().1 };
+                let place = if by_guess { track.guess(i).map(N::double) } else { track.place(track.last().1) };
                 worth.extend(left.iter().map(|&n| track.worth(at(boxes, n), worn.get(n).map_or(&[], Vec::as_slice), place)));
             }
             let taken: Vec<(usize, usize)> =
                 pairs(&worth, open.len(), left.len()).into_iter().map(|(k, c)| (at(&open, k), at(&left, c))).collect();
             for &(t, n) in &taken {
                 let found = at(boxes, n);
-                let alone = boxes.iter().enumerate().filter(|(m, _)| *m != n).all(|(_, &b)| overlap(found, b) < 0.2);
+                let kind = if single { N::single } else { N::double };
+                let alone = boxes.iter().enumerate().filter(|(m, _)| *m != n).all(|(_, &b)| overlap(found.map(kind), b.map(kind)) < 0.2);
                 if let Some(track) = tracks.get_mut(t) {
                     track.add(i, found, worn.get(n).map_or(&[], Vec::as_slice), alone);
                 }
@@ -246,7 +277,7 @@ pub fn follow(looks: &[Seen<'_>]) -> Vec<Track> {
             open.retain(|t| !taken.iter().any(|(taken, _)| taken == t));
             left.retain(|n| !taken.iter().any(|(_, taken)| taken == n));
         }
-        tracks.extend(left.into_iter().map(|n| Track::new(i, at(boxes, n), worn.get(n).map_or(&[], Vec::as_slice))));
+        tracks.extend(left.into_iter().map(|n| Track::new(i, at(boxes, n), worn.get(n).map_or(&[], Vec::as_slice), single)));
     }
     tracks
 }

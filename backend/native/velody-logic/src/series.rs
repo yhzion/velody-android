@@ -53,24 +53,29 @@ pub fn py_min(a: f64, b: f64) -> f64 {
     if b < a { b } else { a }
 }
 
-/// The sum as `numpy` adds it up along a row: in halves, and eight sums side by side.
-pub fn sum(v: &[f64]) -> f64 {
+/// Numbers added up as `numpy` does it along a row, in their own precision: in halves of whole eights, each eight side by side.
+pub fn pairwise<T: Copy + Default>(v: &[T], add: impl Fn(T, T) -> T + Copy) -> T {
+    let all = |rest: &[T], from: T| rest.iter().copied().fold(from, add);
     if v.len() < 8 {
-        return v.iter().fold(0.0, |sum, x| sum + x);
+        return all(v, T::default());
     }
     if v.len() > 128 {
         let (left, right) = v.split_at((v.len() >> 1) & !7);
-        return sum(left) + sum(right);
+        return add(pairwise(left, add), pairwise(right, add));
     }
     let (eights, rest) = v.as_chunks::<8>();
-    let mut sums = [0.0; 8];
+    let mut sums = [T::default(); 8];
     for eight in eights {
-        for (sum, x) in sums.iter_mut().zip(eight) {
-            *sum += x;
+        for (sum, &x) in sums.iter_mut().zip(eight) {
+            *sum = add(*sum, x);
         }
     }
     let [a, b, c, d, e, f, g, h] = sums;
-    rest.iter().fold(((a + b) + (c + d)) + ((e + f) + (g + h)), |sum, x| sum + x)
+    all(rest, add(add(add(a, b), add(c, d)), add(add(e, f), add(g, h))))
+}
+
+pub fn sum(v: &[f64]) -> f64 {
+    pairwise(v, |a, b| a + b)
 }
 
 pub fn mean(v: &[f64]) -> f64 {

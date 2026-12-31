@@ -5,81 +5,33 @@ use super::convert::band;
 use super::geometry::TransposeOp;
 use super::{Picture, PilError, Result};
 
-fn line_blur(line: &[u8], radius: i32, ww: u32, fw: u32) -> Vec<u8> {
-    let n = line.len();
-    let lastx = n.saturating_sub(1) as i32;
-    let edge_a = (radius + 1).min(n as i32);
-    let edge_b = (n as i32 - radius - 1).max(0);
-    let mut acc: i64 = *line.first().unwrap_or(&0) as i64 * (radius + 1) as i64;
-    for x in 0..edge_a.saturating_sub(1) {
-        acc += *line.get(x as usize).unwrap_or(&0) as i64;
+/// One band of a row. `wide` has `radius` + 1 more of its first and of its last value on either side, for the edge goes on as it is.
+fn line_blur<'a>(wide: &[u8], radius: usize, ww: u32, fw: u32, out: impl Iterator<Item = &'a mut u8>) {
+    let mut acc: u32 = wide.iter().skip(1).take(radius * 2 + 1).map(|&v| u32::from(v)).sum();
+    for (slot, around) in out.zip(wide.windows(radius * 2 + 3)) {
+        let [left, leaves, .., right] = around else { return };
+        let ends = u32::from(*left) + u32::from(*right);
+        *slot = (acc.wrapping_mul(ww).wrapping_add(ends.wrapping_mul(fw)).wrapping_add(1 << 23) >> 24) as u8;
+        acc = acc + u32::from(*right) - u32::from(*leaves);
     }
-    acc += *line.last().unwrap_or(&0) as i64 * (radius - edge_a + 1) as i64;
-    let mut out = vec![0u8; n];
-    let at = |idx: i32| -> i64 { *line.get(idx as usize).unwrap_or(&0) as i64 };
-    let save = |x: i32, acc: i64, left: i32, right: i32, out: &mut [u8]| {
-        let bulk = acc.wrapping_mul(ww as i64).wrapping_add((at(left) + at(right)).wrapping_mul(fw as i64));
-        if let Some(slot) = out.get_mut(x as usize) {
-            *slot = ((bulk + (1 << 23)) >> 24) as u8;
-        }
-    };
-    if edge_a <= edge_b {
-        for x in 0..edge_a {
-            acc += at(x + radius) - at(0);
-            save(x, acc, 0, x + radius + 1, &mut out);
-        }
-        for x in edge_a..edge_b {
-            acc += at(x + radius) - at(x - radius - 1);
-            save(x, acc, x - radius - 1, x + radius + 1, &mut out);
-        }
-        for x in edge_b..=lastx {
-            acc += at(lastx) - at(x - radius - 1);
-            save(x, acc, x - radius - 1, lastx, &mut out);
-        }
-    } else {
-        for x in 0..edge_b {
-            acc += at(x + radius) - at(0);
-            save(x, acc, 0, x + radius + 1, &mut out);
-        }
-        for x in edge_b..edge_a {
-            acc += at(lastx) - at(0);
-            save(x, acc, 0, lastx, &mut out);
-        }
-        for x in edge_a..=lastx {
-            acc += at(lastx) - at(x - radius - 1);
-            save(x, acc, x - radius - 1, lastx, &mut out);
-        }
-    }
-    out
 }
 
 fn horizontal_box_blur(pic: &Picture, float_radius: f32) -> Result<Picture> {
-    let radius = float_radius as i32;
+    let radius = float_radius as usize;
     let ww = ((1 << 24) as f32 / (float_radius * 2.0 + 1.0)) as u32;
     let fw = ((1 << 24) as u32 - ((radius * 2 + 1) as u32).wrapping_mul(ww)) / 2;
     let bands = pic.mode.bands();
     let mut out = Picture::zeros(pic.mode, pic.width, pic.height)?;
-    for y in 0..pic.height as usize {
-        let start = y.checked_mul(pic.stride()).ok_or(PilError::BadSize)?;
-        let row = pic.data.get(start..start.checked_add(pic.stride()).ok_or(PilError::BadSize)?).ok_or(PilError::BadSize)?;
-        let mut channels: Vec<Vec<u8>> = Vec::with_capacity(bands);
+    let mut wide = Vec::with_capacity(pic.width as usize + radius * 2 + 2);
+    for (row, into) in pic.data.chunks_exact(pic.stride()).zip(out.data.chunks_exact_mut(pic.stride())) {
         for c in 0..bands {
-            channels.push(row.chunks_exact(bands).filter_map(|chunk| chunk.get(c).copied()).collect());
-        }
-        for channel in channels.iter_mut() {
-            *channel = line_blur(channel, radius, ww, fw);
-        }
-        let stride = out.stride();
-        let out_start = y.checked_mul(stride).ok_or(PilError::BadSize)?;
-        let out_row = out.data.get_mut(out_start..out_start.checked_add(stride).ok_or(PilError::BadSize)?).ok_or(PilError::BadSize)?;
-        for (idx, chunk) in out_row.chunks_exact_mut(bands).enumerate() {
-            for c in 0..bands {
-                if let Some(v) = channels.get(c).and_then(|ch| ch.get(idx)).copied()
-                    && let Some(slot) = chunk.get_mut(c)
-                {
-                    *slot = v;
-                }
-            }
+            let mut values = row.iter().skip(c).step_by(bands).copied();
+            let (Some(first), Some(&last)) = (values.next(), row.get(row.len() - bands + c)) else { return Err(PilError::BadSize) };
+            wide.clear();
+            wide.resize(radius + 2, first);
+            wide.extend(values);
+            wide.resize(wide.len() + radius + 1, last);
+            line_blur(&wide, radius, ww, fw, into.iter_mut().skip(c).step_by(bands));
         }
     }
     Ok(out)

@@ -3,7 +3,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{Map, Value};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::ChildStdout;
 use tokio::task::JoinHandle;
 
@@ -161,6 +161,36 @@ impl Following {
         let ended = stop_group(&mut self.process, stop).await;
         self.input.abort();
         ended
+    }
+}
+
+/// A program whose output is taken in pieces of one size, as the pictures of a video are. Dropping it kills it, and it dies with this
+/// process.
+pub struct Pieces {
+    out: ChildStdout,
+    _process: Process,
+}
+
+/// Starts `command` without input; what it writes to standard error goes where this process's does. On a Tokio runtime.
+pub fn pieces(command: &CommandSpec) -> Result<Pieces, OutError> {
+    let actor = Actor::new("run.pieces", command);
+    let mut launch = Launch::new(command);
+    launch.pdeathsig = true;
+    launch.stdout = Stdio::piped();
+    launch.stderr = Stdio::inherit();
+    let mut process = sys::spawn(launch, actor).map_err(|e| actor.error(e))?;
+    let out = process.child.stdout.take().ok_or_else(|| actor.error(OutError::Spawn(io::Error::other("no stdout pipe"))))?;
+    Ok(Pieces { out, _process: process })
+}
+
+impl Pieces {
+    /// Fills `piece`; false when no whole one comes any more.
+    pub async fn fill(&mut self, piece: &mut [u8]) -> io::Result<bool> {
+        match self.out.read_exact(piece).await {
+            Ok(_) => Ok(true),
+            Err(why) if why.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+            Err(why) => Err(why),
+        }
     }
 }
 

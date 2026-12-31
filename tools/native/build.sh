@@ -57,6 +57,9 @@ install -m 0755 -- target/release/velody-bridge "$tmp/native/velody-bridge"
 install -m 0755 -- target/release/velody-work "$tmp/native/velody-work"
 install -m 0755 -- target/release/velody-gateway "$tmp/native/velody-gateway"
 install -m 0755 -- target/release/velody-stage "$tmp/native/velody-stage"
+install -m 0755 -- target/release/velody-eyes "$tmp/native/velody-eyes"
+# Deployment identifies native programs by their workspace member, not their Cargo bin target.
+install -m 0755 -- target/release/velody-stt "$tmp/native/velody-ears"
 if [[ -f $loader ]]; then
   install -m 0644 -- target/release/libvelody_native.so "$tmp/native/velody_native.abi3.so"
   check_module "$tmp/native/velody_native.abi3.so"

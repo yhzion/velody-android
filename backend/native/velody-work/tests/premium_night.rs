@@ -633,7 +633,7 @@ async fn cancelling_a_running_worker_closes_its_descendants_too() -> io::Result<
     let ready = OpenOptions::new().open_receiver(&pipe)?;
     let first_writer = fs::OpenOptions::new().write(true).open(&pipe)?;
     let mut clock = Morning { ready: Mutex::new(ready), over: Cell::new(false) };
-    let watcher = premium_night::Watcher { home: room.0.clone(), scripts: room.0.clone(), card: "absent".into() };
+    let watcher = premium_night::Watcher { home: room.0.clone(), scripts: room.0.clone(), native: None, card: "absent".into() };
     let mut runner = premium_night::Children { program, watcher };
     let pass = discover_with(&room.0, || true, END, &clock, &mut runner);
     tokio::time::timeout(Duration::from_secs(3), pass).await??;

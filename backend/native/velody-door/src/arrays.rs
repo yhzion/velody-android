@@ -113,10 +113,12 @@ impl Array {
 
     /// A float array, as the typed caller has it.
     pub(crate) fn float(self) -> Result<Array, NotAsked> {
-        match self.dtype.as_str() {
-            "float64" => Ok(self),
-            other => Err(NotAsked(format!("an array of {other}, where every caller passes float64"))),
-        }
+        self.of("float64")
+    }
+
+    /// The same array when every caller passes that type.
+    pub(crate) fn of(self, dtype: &str) -> Result<Array, NotAsked> {
+        if self.dtype == dtype { Ok(self) } else { Err(NotAsked(format!("an array of {}, where every caller passes {dtype}", self.dtype))) }
     }
 }
 

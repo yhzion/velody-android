@@ -1,5 +1,5 @@
 //! W8 of `backend/stage/point_dance.py`: a song learned from its videos to the file that keeps its dance, and the learning that
-//! whoever waits for a dance shares. The watcher stays Python (`dance_watch.py`), a process of its own.
+//! whoever waits for a dance shares. The watcher is a process of its own: `dance_watch.py`, or `velody-eyes watch`.
 //!
 //! All of it runs on the loop thread of its caller; what reckons long goes beside it.
 
@@ -108,8 +108,8 @@ pub struct Survey {
 impl Watcher {
     pub async fn start(places: &Places) -> Result<Self, Halt> {
         let python = places.home.join("venv/bin/python");
-        if !python.is_file() {
-            return Err(Halt::unlearned(format!("the watcher is not installed ({})", python.display()), 0.0));
+        if let Some(missing) = [Some(&python), places.native.as_ref()].into_iter().flatten().find(|file| !file.is_file()) {
+            return Err(Halt::unlearned(format!("the watcher is not installed ({})", missing.display()), 0.0));
         }
         let free = free_mb(&places.card).await?;
         let room = text::isdigit_all(&free) && num::int_of(&free).is_ok_and(|free| free >= ROOM_MB);
@@ -122,9 +122,12 @@ impl Watcher {
             ("VELODY_DANCE", places.home.clone().into_os_string()),
             ("OMP_NUM_THREADS", "4".into()),
         ];
-        let argv = ["nice".into(), "-n".into(), "19".into(), python.into_os_string(), places.scripts.join("dance_watch.py").into()];
+        let program = match &places.native {
+            Some(native) => [native.clone().into_os_string(), "watch".into()],
+            None => [python.into_os_string(), places.scripts.join("dance_watch.py").into()],
+        };
         let command = CommandSpec {
-            argv: argv.into(),
+            argv: ["nice".into(), "-n".into(), "19".into()].into_iter().chain(program).collect(),
             env: EnvSpec::Overlay { set: set.map(|(k, v)| (k.into(), v)).into(), unset: Vec::new() },
             program_label: Some("the dance watcher"),
             ..CommandSpec::default()

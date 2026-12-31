@@ -54,9 +54,7 @@ const LAST: [&str; 28] = [
 
 /// Words written beside the sung ones.
 static NOTE: LazyLock<Option<Re>> = LazyLock::new(|| {
-    Flags::from_letters("i")
-        .and_then(|flags| Re::new(r"[\[<].*[\]>]$|(작사|작곡|편곡|노래|lyrics?|music|composed|written|produced)\s*(by)?\s*:", flags))
-        .ok()
+    Re::new(r"[\[<].*[\]>]$|(작사|작곡|편곡|노래|lyrics?|music|composed|written|produced)\s*(by)?\s*:", Flags::IGNORECASE).ok()
 });
 
 /// Calls `write` with how one character sounds in Latin letters; with nothing when nobody can tell from the character alone.
@@ -988,4 +986,17 @@ pub fn words<E: From<Fault>>(
         out.insert("fits".to_owned(), fits);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_beside_the_words_are_left_out_and_the_rest_keep_their_numbers() {
+        let asked = ["[Verse 1]", "가 나", " ", "LYRICS by: somebody", "작사: 누구", "music is here", "<간주>"];
+        let lines: Vec<_> = asked.iter().map(|text| ((*text).to_owned(), None)).collect();
+        let kept: Vec<_> = known(&lines).unwrap().into_iter().map(|line| (line.n, line.text)).collect();
+        assert_eq!(kept, [(json!(1), "가 나".to_owned()), (json!(5), "music is here".to_owned())]);
+    }
 }

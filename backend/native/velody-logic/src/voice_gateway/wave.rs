@@ -91,8 +91,19 @@ fn format(chunk: &mut Chunk, riff: &mut Riff<'_>) -> Result<(usize, u32), Unusab
     Ok((width.saturating_mul(channels), u32::from_le_bytes([r0, r1, r2, r3])))
 }
 
+/// The sound of a file of one channel and 16 bits that is there whole, and its rate.
+pub fn whole(file: &[u8]) -> Option<(&[u8], u32)> {
+    let (data, rate, frames) = read(file).ok()?;
+    (!data.is_empty() && data.len() == frames.saturating_mul(2)).then_some((data, rate))
+}
+
 /// All frames of the file (`readframes(getnframes())`) and its rate.
 pub(super) fn frames(file: &[u8]) -> Result<(&[u8], u32), Unusable> {
+    read(file).map(|(data, rate, _)| (data, rate))
+}
+
+/// The same with how many frames the header promises.
+fn read(file: &[u8]) -> Result<(&[u8], u32, usize), Unusable> {
     let no_wave = Unusable("not a WAVE file");
     let (name, rest) = file.split_first_chunk::<4>().ok_or(no_wave)?;
     let (length, body) = rest.split_first_chunk::<4>().ok_or(no_wave)?;
@@ -115,8 +126,8 @@ pub(super) fn frames(file: &[u8]) -> Result<(&[u8], u32), Unusable> {
             known = Some(format(&mut chunk, &mut riff)?);
         } else if name == b"data" {
             let (frame, rate) = known.ok_or(Unusable("sound before its format"))?;
-            let whole = size.checked_div(frame).map_or(0, |frames| frames.saturating_mul(frame));
-            return Ok((chunk.read(&mut riff, whole), rate));
+            let frames = size.checked_div(frame).unwrap_or(0);
+            return Ok((chunk.read(&mut riff, frames.saturating_mul(frame)), rate, frames));
         }
         chunk.skip(&mut riff)?;
     }

@@ -255,6 +255,13 @@ impl World {
                     return reply(resolve(right));
                 }
             }
+            ["ls-tree", _, "--", file] if file.starts_with("tools/") => {}
+            ["ls-tree", _, "--", file] => {
+                if let Ok(text) = fs::read(self.live.join(file)) {
+                    return reply(format!("100644 blob {}\t{file}", roll_blob(&text)));
+                }
+            }
+            ["hash-object", "--no-filters", "--", path] => return reply(roll_blob(&fs::read(path).unwrap())),
             ["reflog", ..] => return reply(self.record.iter().map(|(at, commit)| format!("{commit} HEAD@{{{at}}}\n")).collect::<String>()),
             ["cat-file", "-t", object] => {
                 let (commit, path) = object.split_once(':').unwrap();
@@ -488,6 +495,131 @@ fn mutually_exclusive_cli_and_bounded_wait() {
     let told = w.execute(&["--to=v1.2.3", "--wait=0.01"]);
     assert_eq!((told.code(), told.problem.as_str(), w.now.as_secs()), (1, "it was never quiet long enough", 36));
     assert_eq!((w.head.as_str(), w.events), (OLD, vec!["fetch".to_owned()]));
+}
+
+fn roll_blob(text: &[u8]) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    text.hash(&mut hash);
+    format!("{:040x}", hash.finish())
+}
+
+#[test]
+fn native_core_restarts_for_helpers_assets_and_the_workers_it_launches() {
+    let mut w = World::new("");
+    for name in BOTH {
+        unit(&w.live, name, &format!("tools/native/run.sh {name}"));
+    }
+    for (file, affected) in [
+        (ACTIONS, BOTH.to_vec()),
+        (PAGE, vec![STAGE]),
+        ("backend/native/velody-work/src/main.rs", vec![GATEWAY]),
+        ("backend/native/velody-eyes/src/main.rs", BOTH.to_vec()),
+        ("backend/native/velody-native/src/lib.rs", BOTH.to_vec()),
+        ("backend/native/velody-work-extra/src/main.rs", vec![]),
+    ] {
+        w.changes = file.into();
+        let receipt = w.execute(&["--to", NEW, "--dry"]);
+        assert!(receipt.ok, "{receipt:?}");
+        assert_eq!(receipt.services, affected, "{file}");
+    }
+}
+
+#[test]
+fn a_pending_move_is_finalized_only_after_the_running_version_is_verified() {
+    let mut w = World::new(ACTIONS);
+    w.pulled(NEW);
+    w.started = BOTH.map(|s| (s.into(), 400)).into();
+    let pending = w.state.join("back.pending.json");
+    let saved = w.state.join("back.json");
+    let record = json!({"from": OLD, "to": NEW});
+    put(&pending, &record.to_string());
+    assert!(w.execute(&["--to", NEW, "--dry"]).ok);
+    assert!(!saved.exists() && pending.exists());
+    w.unhealthy = Some(STAGE);
+    assert!(!w.execute(&FORWARD).ok);
+    assert!(!saved.exists() && pending.exists());
+    w.unhealthy = None;
+    let receipt = w.execute(&FORWARD);
+    assert!(receipt.ok && receipt.services.is_empty() && w.moves.is_empty());
+    assert_eq!(receipt.from, OLD);
+    assert_eq!(read(&saved), record);
+    assert!(!pending.exists());
+}
+
+#[test]
+fn a_foreign_or_damaged_pending_record_cannot_authorize_a_way_back() {
+    for row in [json!({"from":LATER,"to":NEW}), json!({"from":OLD,"to":LATER}), json!({"from":"not a commit","to":NEW})] {
+        let mut w = World::new(ACTIONS);
+        w.pulled(NEW);
+        w.started = BOTH.map(|s| (s.into(), 400)).into();
+        put(&w.state.join("back.pending.json"), &row.to_string());
+        assert!(w.execute(&FORWARD).ok);
+        assert!(!w.state.join("back.json").exists());
+        assert!(w.moves.is_empty());
+    }
+}
+
+#[test]
+fn a_cut_off_return_restarts_both_without_reapplying_the_newer_release() {
+    for marker in ["back.json", "back.pending.json"] {
+        let mut w = World::new(ACTIONS);
+        w.pulled(NEW);
+        w.move_to(OLD);
+        w.started.insert(STAGE.into(), 400);
+        w.started.insert(GATEWAY.into(), 1100);
+        w.requested = OLD;
+        put(&w.state.join(marker), &json!({"from": OLD, "to": NEW}).to_string());
+        let receipt = w.execute(&FORWARD);
+        assert!(receipt.ok, "{receipt:?}");
+        assert_eq!((receipt.to.as_str(), w.head.as_str(), receipt.services), (OLD, OLD, BOTH.to_vec()));
+        assert_eq!(w.events, ["fetch", "restart velody-stage", "restart velody-gateway"]);
+    }
+}
+
+#[test]
+fn a_healthy_unit_left_behind_is_saved_until_the_replacement_succeeds() {
+    let mut w = World::new("README.md");
+    w.requested = OLD;
+    let unit = w.home.path().join(".config/systemd/user/velody-stage.service");
+    put(&unit, "previously running unit");
+    let dry = w.execute(&["--to", OLD, "--dry"]);
+    assert_eq!(dry.services, [STAGE]);
+    assert_eq!(fs::read_to_string(&unit).unwrap(), "previously running unit");
+    let mut first = true;
+    let failed_roll = w.inject(&FORWARD, |_, args, _| {
+        if first && matches!(args, ["systemctl", "--user", "restart", STAGE]) {
+            first = false;
+            return Some(failed("replacement failed"));
+        }
+        None
+    });
+    assert!(!failed_roll.ok && !first);
+    assert_eq!(fs::read_to_string(&unit).unwrap(), "previously running unit");
+    let receipt = w.execute(&FORWARD);
+    assert!(receipt.ok, "{receipt:?}");
+    assert_eq!(fs::read(&unit).unwrap(), fs::read(w.live.join("deploy/systemd/velody-stage.service")).unwrap());
+}
+
+#[test]
+fn a_gateway_changed_during_recovery_is_not_left_running_the_failed_release() {
+    let mut w = World::new(PAGE);
+    let mut noted = false;
+    let receipt = w.inject(&FORWARD, |w, args, _| {
+        if matches!(args, ["git", "merge", ..]) {
+            assert_eq!(read(&w.state.join("back.pending.json")), json!({"from": OLD, "to": NEW}));
+            noted = true;
+        }
+        if matches!(args, ["systemctl", "--user", "restart", STAGE]) && w.head == NEW {
+            return Some(failed("cannot start"));
+        }
+        if matches!(args, ["systemctl", "--user", "daemon-reload"]) && w.head == OLD {
+            w.started.insert(GATEWAY.into(), 1050);
+        }
+        None
+    });
+    assert!(noted && !receipt.ok && !w.state.join("back.pending.json").exists());
+    assert_eq!(w.events, ["fetch", "restart velody-stage", "restart velody-stage", "restart velody-gateway"]);
 }
 
 #[test]

@@ -587,6 +587,11 @@ from = "a16678f3"
 file = "backend/stage/group_watch.py"
 functions = ["lens", "doubted", "shots", "ways", "measured", "contained"]
 
+[dance_watch] # the models, the videos and the requests: velody-eyes watch, compared on made-up films
+from = "a16678f3"
+file = "backend/stage/dance_watch.py"
+functions = ["pace", "lower", "colours", "follow", "central", "centre", "cut_out", "read_body", "read_hands", "told", "moved"]
+
 [dance_judge]
 from = "a1c30f85"
 file = "backend/stage/dance_judge.py"
@@ -601,3 +606,8 @@ functions = ["_settled", "_sources", "_actors", "_pieces", "_seen", "_bridged", 
 from = "34bb99ba"
 file = "backend/stage/align.py"
 functions = ["spell", "tight", "certainty", "phrase", "rise", "finish", "Ear.singing", "Ear.glide"]
+
+[analyze]
+from = "7d835b28"
+file = "backend/stage/analyze.py"
+functions = ["level", "loudness"]

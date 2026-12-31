@@ -172,6 +172,21 @@ impl Resident {
         Self::with(command(&python, &script, env), Box::new(start), clock)
     }
 
+    /// Use the same resident protocol, but only from the installed sibling, never from PATH or a linked build.
+    pub(crate) fn native_palate(worker: &Path, clock: Clock) -> Self {
+        let command =
+            CommandSpec { argv: vec![worker.into(), "palate".into()], program_label: Some("velody-eyes palate"), ..CommandSpec::default() };
+        let launch = |command: &CommandSpec, tasks: &TaskSet| {
+            let binary = command.argv.first().ok_or_else(|| raised("missing velody-eyes worker"))?;
+            let file = fs::symlink_metadata(binary)?;
+            if !file.is_file() || file.len() == 0 {
+                return Err(raised("invalid velody-eyes worker"));
+            }
+            start(command, tasks)
+        };
+        Self::with(command, Box::new(launch), clock)
+    }
+
     fn with(command: CommandSpec, start: Start, clock: Clock) -> Self {
         Self(Rc::new(Loaded {
             command,
@@ -1163,9 +1178,15 @@ mod process_tests {
     use std::time::Duration;
     use tokio::task::LocalSet;
 
-    const MEASURE: &str = r#"import json, os, pathlib, sys
+    const MEASURE: &str = r#"#!/usr/bin/python3
+import json, os, pathlib, sys
 root = pathlib.Path(__file__).parent
 name = pathlib.Path(__file__).stem
+if name == 'velody-eyes':
+    assert sys.argv[1:] == ['palate']
+    name = 'native'
+if name != 'align':
+    print(json.dumps({'ready':True}), flush=True)
 for row in sys.stdin:
     request = json.loads(row)
     with (root / name).open('a') as log:
@@ -1179,7 +1200,7 @@ for row in sys.stdin:
         print(json.dumps({'id':key, 'lines':[{'text':'example','t':0.25}], 'match':0.8,'took':0.1}), flush=True)
     else:
         steps = {k:[0.6] for k in ['valence','arousal','dance','voice','female','acoustic','electronic']}
-        print(json.dumps({'id':key, 'styles':{}, 'genre':{'kpop':1}, 'steps':steps, 'words':[]}), flush=True)
+        print(json.dumps({'id':key, 'took':0.1, 'styles':{}, 'genre':{'kpop':1}, 'steps':steps, 'words':{'sunny':0.8}, 'every':2.048}), flush=True)
 "#;
 
     fn listener_trace(file: PathBuf) -> Vec<Value> {
@@ -1201,6 +1222,7 @@ for row in sys.stdin:
             crate::direction::taste_of(stage, Box::new(move || track.clone()), Box::pin(async { Object::new() }), None, &cancel);
         let first = taste.recv().await.expect("preview").expect("valid preview");
         assert_eq!(first.get("from"), Some(&json!("part")));
+        assert_eq!(first.get("mood").and_then(|mood| mood.get("words")), Some(&json!(["sunny"])));
         if audio != "lost" {
             let full = taste.recv().await.expect("whole song").expect("valid measurement");
             assert_eq!(full.get("from"), Some(&json!("whole")));
@@ -1211,10 +1233,20 @@ for row in sys.stdin:
 
     #[tokio::test]
     async fn a_play_reuses_the_listeners_until_the_stage_ends() -> Result<(), Box<dyn std::error::Error>> {
+        play(false).await
+    }
+
+    #[tokio::test]
+    async fn the_native_palate_stays_resident_and_never_retries_through_python() -> Result<(), Box<dyn std::error::Error>> {
+        play(true).await
+    }
+
+    async fn play(native: bool) -> Result<(), Box<dyn std::error::Error>> {
         let room = tempfile::tempdir()?;
         let root = room.path();
         let mut config = crate::Config::at(root)?;
         config.scripts = root.to_owned();
+        config.native_palate = native.then(|| root.join("velody-eyes"));
         for (folder, script) in [("ear", "align.py"), ("palate", "palate.py")] {
             let bin = config.share.join(folder).join("venv/bin");
             fs::create_dir_all(&bin)?;
@@ -1224,6 +1256,13 @@ for row in sys.stdin:
         let weights = config.share.join("ear/weights");
         let stage = Rc::new(RefCell::new(Stage::new(Arc::new(config), Clock::system())));
         let exercise = async {
+            if native {
+                // The incumbent would answer. A missing worker must not silently switch the stage back to it.
+                let track = Box::new(|| one("path", "missing".into()));
+                let mut taste = crate::direction::taste_of(&stage, track, Box::pin(async { Object::new() }), None, &Cancel::new());
+                assert!(taste.recv().await.is_none(), "a missing native worker must not yield a Python measurement");
+            }
+            sys::replace_file(&root.join("velody-eyes"), 0o700, MEASURE.as_bytes()).expect("install the fixture worker");
             let heard = measured(&stage, "sample").await;
             assert_eq!(heard.get("beats"), Some(&json!({"tempo":80})));
             assert_eq!(heard.get("lines"), Some(&json!([{"text":"example","t":0.25}])));
@@ -1234,7 +1273,9 @@ for row in sys.stdin:
         let local = LocalSet::new();
         tokio::time::timeout(Duration::from_secs(8), local.run_until(exercise)).await?;
         let ear = listener_trace(root.join("align"));
-        let palate = listener_trace(root.join("palate"));
+        let (used, idle) = if native { ("native", "palate") } else { ("palate", "native") };
+        assert!(!root.join(idle).exists(), "the unselected palate received a request");
+        let palate = listener_trace(root.join(used));
         let [first, second] = ear.as_slice() else { return Err("expected two recordings".into()) };
         assert_eq!(first.get(0), second.get(0));
         assert_eq!(

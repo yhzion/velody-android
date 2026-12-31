@@ -76,10 +76,13 @@ def build(room: Path, rust: list[str], installed: Path) -> None:
     loader = [sys.executable, "-B", str(BACKEND / "velody_native.py")]
     about = subprocess.run(loader, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=60).stdout.strip()
     release = BACKEND / ".native" / about[:16]
-    if not (release / "velody_native.abi3.so").is_file() or ("gateway" in rust and not (release / "velody-work").is_file()):
+    workers = ["velody-work"] if "gateway" in rust else []
+    if rust:  # Both stage and the gateway's worker can start this sibling.
+        workers.append("velody-eyes")
+    if any(not (release / name).is_file() for name in ("velody_native.abi3.so", *workers)):
         subprocess.run([str(TREE / "tools/native/build.sh")], stdin=subprocess.DEVNULL, check=True, timeout=1800)
-    if "gateway" in rust:
-        shutil.copy(release / "velody-work", installed / "velody-work")
+    for worker in workers:
+        shutil.copy(release / worker, installed / worker)
     native = BACKEND / "native"
     for server in rust:
         subprocess.run(["cargo", "build", "--release", "--locked", "-p", f"velody-{server}"], cwd=native, stdin=subprocess.DEVNULL, check=True, timeout=1800)

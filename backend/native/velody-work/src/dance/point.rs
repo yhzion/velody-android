@@ -155,10 +155,19 @@ pub struct Places {
     pub home: PathBuf,
     /// `backend/stage`: `dance_watch.py`.
     pub scripts: PathBuf,
+    /// Only `VELODY_NATIVE_WATCH=1` selects the sibling `velody-eyes watch` instead of `dance_watch.py`.
+    pub native: Option<PathBuf>,
     /// The graphics card (`VELODY_DANCE_GPU`).
     pub card: String,
     /// Somebody wants to see what was read (`VELODY_DANCE_LOOK`).
     pub look: bool,
+}
+
+/// The watcher of this build, when it is the one to be asked. One that cannot be found is one that is not installed.
+#[must_use]
+pub fn native_watcher() -> Option<PathBuf> {
+    let wanted = std::env::var_os("VELODY_NATIVE_WATCH").is_some_and(|flag| flag == "1");
+    wanted.then(|| std::env::current_exe().unwrap_or_default().with_file_name("velody-eyes"))
 }
 
 impl Places {
@@ -169,6 +178,7 @@ impl Places {
             dances: data.join("dances"),
             home,
             scripts,
+            native: native_watcher(),
             card: sys::env_var("VELODY_DANCE_GPU").unwrap_or_else(|_unset| "0".to_owned()),
             look: sys::env_var("VELODY_DANCE_LOOK").is_ok_and(|said| !said.is_empty()),
         }
@@ -824,7 +834,7 @@ fn hand_files(shots: &Path, (from, to): (f64, f64)) -> Result<HandFiles, Halt> {
             continue;
         }
         let Some((second, kind)) = stem.split_once('-').filter(|(_, kind)| !kind.contains('-')) else {
-            return Err(Halt::Broken("ValueError('too many values to unpack (expected 2)')".to_owned()));
+            return Err(Halt::Broken(format!("ValueError('too many values to unpack (expected 2, got {})')", stem.split('-').count())));
         };
         let stamp = number(second)?;
         let moment = f64::from(i32::try_from(stamp).unwrap_or(i32::MAX));

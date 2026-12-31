@@ -1,7 +1,8 @@
 use crate::args::{Answer, Args, Asked, NotAsked, got};
 use crate::arrays::{Array, array};
 use serde_json::{Value, json};
-use velody_logic::group_watch::{self as rules, Look, POINTS, Unfit};
+use velody_logic::group_watch::{self as rules, Boxed, Look, POINTS, Unfit};
+use velody_logic::py::num::to_f32;
 
 fn arg<'a>(args: &'a Args, place: usize, name: &str) -> Result<&'a Value, NotAsked> {
     args.arg(place, name, None).ok_or_else(|| NotAsked(format!("missing argument {name}")))
@@ -28,6 +29,10 @@ fn floats(shape: &[usize], data: impl IntoIterator<Item = f64>) -> Value {
     Array::new("float64", shape, data).value()
 }
 
+fn boxes_of(array: Array) -> Result<Vec<Boxed>, NotAsked> {
+    Ok(array.of("float32")?.shaped::<4>(&[4])?.into_iter().map(|b| b.map(to_f32)).collect())
+}
+
 /// `(frame, boxes, clothes)` of every look; the clothes of each are numbers of any length.
 fn looks(args: &Args) -> Result<Vec<Look>, NotAsked> {
     let no = || NotAsked("a look is (frame, boxes, clothes)".to_owned());
@@ -37,7 +42,7 @@ fn looks(args: &Args) -> Result<Vec<Look>, NotAsked> {
         .map(|look| {
             let [frame, boxes, worn] = look.as_array().map(Vec::as_slice).unwrap_or(&[]) else { return Err(no()) };
             let frame = frame.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(no)?;
-            let boxes = Array::read(boxes)?.float()?.shaped::<4>(&[4])?;
+            let boxes = boxes_of(Array::read(boxes)?)?;
             let worn = worn
                 .as_array()
                 .ok_or_else(no)?
@@ -83,7 +88,7 @@ pub(crate) fn call(name: &str, args: &Args) -> Asked {
                 return Err(NotAsked("scores of another shape".to_owned()));
             }
             let score: Vec<[f32; POINTS]> = score.data.as_chunks::<POINTS>().0.iter().map(|row| row.map(|v| v as f32)).collect();
-            let (score, own) = rules::measured(&xy, &score, &rows::<4>(args, 2, "boxes")?, size(args, 3)?);
+            let (score, own) = rules::measured(&xy, &score, &boxes_of(array(args, 2, "boxes")?)?, size(args, 3)?);
             let score = Array::new("float32", &[n, POINTS], score.iter().flatten().map(|&v| f64::from(v))).value();
             let own = Array::new("bool", &[n], own.into_iter().map(|m| f64::from(u8::from(m)))).value();
             got(json!([score, own]))

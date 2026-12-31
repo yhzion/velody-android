@@ -169,6 +169,10 @@ fn silence_that_the_model_is_not_sure_of_says_nothing() -> Result<(), String> {
 
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+fn model_info() -> service::ModelInfo {
+    service::ModelInfo { runtime: "cpu:int8".to_owned(), loaded_at: 1234.5 }
+}
+
 fn with_service(
     transcribe: impl FnMut(&[f32], &str) -> Result<Heard, String> + Send + 'static,
     requests: impl AsyncFnOnce(SocketAddr) -> Check,
@@ -178,7 +182,7 @@ fn with_service(
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let at = listener.local_addr()?;
         let (stop, stopped) = tokio::sync::oneshot::channel();
-        let serve = service::serve(transcribe, "cpu:int8".to_owned(), listener, async { drop(stopped.await) });
+        let serve = service::serve(transcribe, model_info(), listener, async { drop(stopped.await) });
         let client = async {
             requests(at).await?;
             stop.send(()).map_err(|()| "server stopped before the client finished")?;
@@ -209,7 +213,7 @@ fn shutdown_releases_the_model_even_with_an_unfinished_request() -> Check {
             assert_eq!(status, 200);
             assert!(held.upgrade().is_some());
         };
-        tokio::time::timeout(Duration::from_secs(5), service::serve(fake, "cpu:int8".into(), listener, stop)).await??;
+        tokio::time::timeout(Duration::from_secs(5), service::serve(fake, model_info(), listener, stop)).await??;
         assert!(held.upgrade().is_none());
         Ok(())
     })
@@ -259,14 +263,12 @@ fn health_and_unknown_routes_do_not_transcribe() -> Check {
         async |at| {
             let (code, body) = exchange(at, b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n").await?;
             let health: Value = serde_json::from_str(&body)?;
-            let loaded_at = health["loaded_at"].as_f64().ok_or("missing load time")?;
-            assert!(loaded_at > 0.0);
             assert_eq!(
                 (code, health),
                 (
                     200,
                     json!({
-                        "ok": true, "stt_model": "faster-whisper-large-v3-turbo", "whisper_runtime": "cpu:int8", "loaded_at": loaded_at
+                        "ok": true, "stt_model": "faster-whisper-large-v3-turbo", "whisper_runtime": "cpu:int8", "loaded_at": 1234.5
                     })
                 )
             );
@@ -401,4 +403,24 @@ fn a_transcription_failure_is_bounded_and_does_not_poison_the_next_request() -> 
         assert_eq!((code, &answer["text"], &answer["language_tag"]), (200, &json!("hello"), &json!("en-US")));
         Ok(())
     })
+}
+
+#[test]
+fn python_numbers_keep_their_type_and_their_hot_word_spelling() -> Result<(), String> {
+    for (source, kind) in [("-0", "int"), ("18446744073709551617", "int"), ("1e3", "float"), ("NaN", "float")] {
+        assert_eq!(service::asked(source.as_bytes()), Err(format!("'{kind}' object has no attribute 'get'")), "{source}");
+    }
+    for (source, words) in [
+        ("18446744073709551617", "18446744073709551617"),
+        ("-0", ""),
+        ("1e3", "1000.0"),
+        ("NaN", "nan"),
+        ("Infinity", "inf"),
+        ("-1e999", "-inf"),
+        (r#"["서울", true, null]"#, "['서울', True, None]"),
+    ] {
+        let body = format!(r#"{{"audio_wav_b64":false,"words":{source},"private":"false"}}"#);
+        assert_eq!(service::asked(body.as_bytes())?, service::Asked { audio: String::new(), words: words.to_owned(), private: true });
+    }
+    Ok(())
 }

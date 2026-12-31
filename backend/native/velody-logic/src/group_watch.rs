@@ -5,6 +5,8 @@
 //! tell nothing here, and the points of their outlines are not kept. After a cut everybody is somebody new, for nothing in the
 //! pictures proves who they are; so is whoever comes out from behind another one who is dressed alike when it could be either.
 
+use crate::np::N;
+use crate::py::num::to_f32;
 use crate::series::{self, Fault, clip, interp, maximum, median, place_of, py_max, py_min};
 use crate::watch::{self, alike, long2};
 use std::collections::{BTreeMap, BTreeSet};
@@ -236,16 +238,23 @@ pub fn lens(a: &[[f64; 2]], b: &[[f64; 2]], (h, w): (usize, usize)) -> ([f64; 4]
     ([t.re / w, t.im / h, s.long().ln(), s.im.atan2(s.re)], score)
 }
 
+/// Where somebody is: `float32`, as the finder of people tells it.
+pub type Boxed = [f32; 4];
+
 /// One look at the people of a picture.
 #[derive(Clone, Debug, Default)]
 pub struct Look {
     pub frame: usize,
-    pub boxes: Vec<[f64; 4]>,
+    pub boxes: Vec<Boxed>,
     /// What each of them wears.
     pub worn: Vec<Vec<f32>>,
 }
 
 fn middle([x0, y0, x1, y1]: [f64; 4]) -> [f64; 2] {
+    [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
+}
+
+fn middle32([x0, y0, x1, y1]: Boxed) -> [f32; 2] {
     [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
 }
 
@@ -275,13 +284,16 @@ pub fn doubted(looks: &[Look], shot: &[i32], flow: &[[f64; 4]], score: &[f64], (
                 .boxes
                 .iter()
                 .map(|&a| {
-                    other.boxes.iter().fold(f64::INFINITY, |least, &b| {
-                        let [x, y] = gap(middle(b), middle(a));
-                        series::minimum(least, (x * x + y * y).sqrt())
-                    })
+                    let [x0, y0] = middle32(a);
+                    let far = other.boxes.iter().map(|&b| {
+                        let [x, y] = middle32(b);
+                        let (x, y) = (x - x0, y - y0);
+                        f64::from((x * x + y * y).sqrt())
+                    });
+                    far.fold(f64::INFINITY, series::minimum)
                 })
                 .collect();
-            if median(&mut went) < 0.3 * slid {
+            if f64::from(to_f32(median(&mut went))) < 0.3 * slid {
                 let till = b.saturating_add(1).min(score.len());
                 for v in score.get_mut(a.saturating_add(1)..till).unwrap_or_default() {
                     *v = series::minimum(*v, 0.35);
@@ -483,14 +495,14 @@ impl C {
 
 /// `boxes` where the camera has not moved.
 #[must_use]
-pub fn laid(boxes: &[[f64; 4]], grow: C, shift: C, (h, w): (usize, usize)) -> Vec<[f64; 4]> {
+pub fn laid(boxes: &[Boxed], grow: C, shift: C, (h, w): (usize, usize)) -> Vec<[f64; 4]> {
     let long = grow.long();
     boxes
         .iter()
         .map(|&b| {
-            let [x, y] = middle(b);
+            let [x, y] = middle32(b).map(f64::from);
             let place = C::new(x - w as f64 / 2.0, y - h as f64 / 2.0).each(grow).plus(shift);
-            let half = [(b[2] - b[0]) / 2.0 * long, (b[3] - b[1]) / 2.0 * long];
+            let half = [(b[2] - b[0]) / 2.0, (b[3] - b[1]) / 2.0].map(|half| f64::from(half) * long);
             [place.re - half[0], place.im - half[1], place.re + half[0], place.im + half[1]]
         })
         .collect()
@@ -588,8 +600,8 @@ fn astray(a: [f64; 4], b: [f64; 4]) -> f64 {
 /// (track, box) of everybody in every picture. Between two looks one after the other they move on a straight line; beside a look
 /// at which they were not seen only the very next picture is theirs.
 #[must_use]
-pub fn ways(looks: &[Look], shot: &[i32], flow: &[[f64; 4]], score: &[f64], size: (usize, usize)) -> BTreeMap<usize, Vec<(i64, [f64; 4])>> {
-    let mut who: BTreeMap<usize, Vec<(i64, [f64; 4])>> = BTreeMap::new();
+pub fn ways(looks: &[Look], shot: &[i32], flow: &[[f64; 4]], score: &[f64], size: (usize, usize)) -> BTreeMap<usize, Vec<(i64, Boxed)>> {
+    let mut who: BTreeMap<usize, Vec<(i64, Boxed)>> = BTreeMap::new();
     let (grow, shift) = steady(flow, score, shot, size);
     let mut track = 0_i64;
     let shots = shot.last().copied().unwrap_or(-1);
@@ -604,14 +616,14 @@ pub fn ways(looks: &[Look], shot: &[i32], flow: &[[f64; 4]], score: &[f64], size
         let still: Vec<Vec<[f64; 4]>> =
             here.iter().map(|look| laid(&look.boxes, at_or(&grow, look.frame, C::ONE), at(&shift, look.frame), size)).collect();
         let seen: Vec<watch::Seen<'_>> = still.iter().zip(&here).map(|(boxes, look)| (boxes.as_slice(), look.worn.as_slice())).collect();
-        let own: Vec<Way> = watch::follow(&seen).into_iter().map(|t| Way { at: t.at, boxes: t.boxes, worn: t.worn }).collect();
+        let own: Vec<Way> = watch::follow(&seen, false).into_iter().map(|t| Way { at: t.at, boxes: t.boxes, worn: t.worn }).collect();
         for (times, places) in parted(&own) {
             // seen once or twice where one could have been seen more often: a poster, a shadow
             if times.len() < here.len().min(3) {
                 continue;
             }
             track = track.saturating_add(1);
-            let boxes: Vec<[f64; 4]> = times
+            let boxes: Vec<Boxed> = times
                 .iter()
                 .zip(&places)
                 .map(|(&i, &place)| {
@@ -642,7 +654,7 @@ pub fn ways(looks: &[Look], shot: &[i32], flow: &[[f64; 4]], score: &[f64], size
                 for m in from..=till {
                     let mut there = found;
                     if goes && m > n {
-                        let (done, all) = (m.saturating_sub(n) as f64, (till.saturating_add(1).saturating_sub(n)) as f64);
+                        let (done, all) = (m.saturating_sub(n) as f32, (till.saturating_add(1).saturating_sub(n)) as f32);
                         there.iter_mut().zip(onto).for_each(|(a, b)| *a += (b - *a) * done / all);
                     }
                     who.entry(m).or_default().push((track, there));
@@ -666,7 +678,7 @@ fn at_or<T: Copy>(of: &[T], i: usize, or: T) -> T {
 pub fn measured(
     xy: &[[[f64; 2]; POINTS]],
     score: &[[f32; POINTS]],
-    boxes: &[[f64; 4]],
+    boxes: &[Boxed],
     (h, w): (usize, usize),
 ) -> (Vec<[f32; POINTS]>, Vec<bool>) {
     let (h, w) = (h as f64, w as f64);
@@ -684,11 +696,12 @@ pub fn measured(
             out
         })
         .collect();
+    let single = |b: Boxed| b.map(|v| N::single(f64::from(v)));
     let body = |s: &[f32; POINTS]| -> [bool; 17] { std::array::from_fn(|k| s.get(k).is_some_and(|&v| v > 0.0)) };
     let count = |seen: &[bool; 17]| seen.iter().filter(|&&v| v).count();
     let seen: Vec<[bool; 17]> = score.iter().map(body).collect();
     let mut own: Vec<bool> = seen.iter().map(|s| count(s) >= 5).collect();
-    let tall: Vec<f64> = boxes.iter().map(|b| b[3] - b[1]).collect();
+    let tall: Vec<f32> = boxes.iter().map(|b| b[3] - b[1]).collect();
     let fit: Vec<f64> = (0..boxes.len())
         .map(|k| {
             if !at(&own, k) {
@@ -700,18 +713,18 @@ pub fn measured(
                     points.iter().zip(seen).filter(|(_, s)| **s).map(|(p, _)| p.get(c).copied().unwrap_or(f64::NAN)).collect();
                 median(&mut line)
             });
-            long2(gap(mid, middle(at_or(boxes, k, [0.0; 4])))) / at(&tall, k)
+            long2(gap(mid, middle32(at(boxes, k)).map(f64::from))) / f64::from(at(&tall, k))
         })
         .collect();
     for a in 0..boxes.len() {
         for b in a.saturating_add(1)..boxes.len() {
-            if !(at(&own, a) && at(&own, b)) || watch::overlap(at_or(boxes, a, [0.0; 4]), at_or(boxes, b, [0.0; 4])) < 0.05 {
+            if !(at(&own, a) && at(&own, b)) || watch::overlap(single(at(boxes, a)), single(at(boxes, b))) < 0.05 {
                 continue;
             }
             let (Some(one), Some(other), Some(first), Some(second)) = (xy.get(a), xy.get(b), score.get(a), score.get(b)) else {
                 continue;
             };
-            let close = 0.03 * py_min(at(&tall, a), at(&tall, b));
+            let close = f64::from(0.03 * at(&tall, a).min(at(&tall, b)));
             let same: [bool; POINTS] = std::array::from_fn(|k| {
                 let [x, y] = gap(at_or(one, k, [0.0; 2]), at_or(other, k, [0.0; 2]));
                 (x * x + y * y).sqrt() < close && at(first, k) > 0.0 && at(second, k) > 0.0
@@ -725,7 +738,7 @@ pub fn measured(
                 }
             } else {
                 // who stands higher in the picture stands behind
-                let behind = if at_or(boxes, a, [0.0; 4])[3] < at_or(boxes, b, [0.0; 4])[3] { a } else { b };
+                let behind = if at(boxes, a)[3] < at(boxes, b)[3] { a } else { b };
                 if let Some(row) = score.get_mut(behind) {
                     row.iter_mut().zip(same).filter(|(_, same)| *same).for_each(|(v, _)| *v = 0.0);
                 }

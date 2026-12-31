@@ -20,11 +20,12 @@ use std::io::{self, BufWriter, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::ScopedJoinHandle;
 use std::time::Instant;
-use velody_logic::group_watch::{self as rules, FACE, Look, MOST, POINTS, Unfit};
+use velody_logic::cv::Image;
+use velody_logic::group_watch::{self as rules, Boxed, FACE, Look, MOST, POINTS, Unfit};
 use velody_logic::py::num::{self, to_f32};
 use velody_store::npz;
 
@@ -45,6 +46,12 @@ pub trait Sized2 {
     fn size(&self) -> (usize, usize);
 }
 
+impl<const C: usize> Sized2 for Image<C> {
+    fn size(&self) -> (usize, usize) {
+        (self.high(), self.wide())
+    }
+}
+
 /// The points of one body as the reader of bodies sees them.
 pub struct Read {
     /// Pixels.
@@ -57,7 +64,7 @@ pub struct Read {
 /// What the watcher gives: the video, `OpenCV` and the models. Boxes are x0 y0 x1 y1 in the pixels of the picture they are of.
 pub trait Eye: Sync {
     type Video: Send;
-    type Picture: Send + Sized2;
+    type Picture: Send + Sync + Sized2;
     type Gray: Send + Sync + Sized2;
     /// One body cut out of a picture, ready for the reader.
     type Cut: Send;
@@ -89,11 +96,11 @@ pub trait Eye: Sync {
     /// `cv2.calcOpticalFlowPyrLK(one, other, points, None, winSize=(17, 17), maxLevel=3)`: where they are, and which were found.
     fn flow(&self, one: &Self::Gray, other: &Self::Gray, points: &[[f32; 2]]) -> Result<(Vec<[f32; 2]>, Vec<bool>), Failed>;
     /// Everybody in it, clear ones only.
-    fn boxes_in(&self, small: &Self::Picture) -> Result<Vec<[f64; 4]>, Failed>;
+    fn boxes_in(&self, small: &Self::Picture) -> Result<Vec<Boxed>, Failed>;
     /// What somebody wears.
-    fn colours(&self, small: &Self::Picture, at: [f64; 4]) -> Result<Vec<f32>, Failed>;
+    fn colours(&self, small: &Self::Picture, at: Boxed) -> Result<Vec<f32>, Failed>;
     /// The body at `at` (`dance_watch.cut_out`, `fed`).
-    fn cut(&self, small: &Self::Picture, at: [f64; 4]) -> Result<Self::Cut, Failed>;
+    fn cut(&self, small: &Self::Picture, at: Boxed) -> Result<Self::Cut, Failed>;
     /// The reader of bodies on a cut of a picture that is `k` times as large as the video's.
     fn read_body(&self, cut: Self::Cut, k: f64) -> Result<Read, Failed>;
     /// Both hands once more, from cuts of their own (`dance_watch.read_hands`).
@@ -110,13 +117,13 @@ fn joined<T>(thread: ScopedJoinHandle<'_, Result<T, Failed>>) -> Result<T, Faile
 
 /// Points beside the people in one gray picture, and where they are in the next; NaN for those that are lost on the way there or
 /// back.
-fn background<E: Eye>(eye: &E, one: &E::Gray, other: &E::Gray, boxes: &[[f64; 4]]) -> Result<Pairs, Failed> {
+fn background<E: Eye>(eye: &E, one: &E::Gray, other: &E::Gray, boxes: &[Boxed]) -> Result<Pairs, Failed> {
     let (h, w) = one.size();
     let bare = to_f32(rules::BARE);
     let mut still: Vec<u8> = eye.corners(one)?.into_iter().map(|v| if v >= bare { 255 } else { 0 }).collect();
     // `int(max(0, x))`, clipped to the picture
-    let place = |x: f64, most: usize| {
-        num::round(if x > 0.0 { x.floor() } else { 0.0 }).ok().and_then(|x| usize::try_from(x).ok()).unwrap_or(most).min(most)
+    let place = |x: f32, most: usize| {
+        num::round(if x > 0.0 { f64::from(x.floor()) } else { 0.0 }).ok().and_then(|x| usize::try_from(x).ok()).unwrap_or(most).min(most)
     };
     for &[x0, y0, x1, y1] in boxes {
         let more = 4.0 + 0.06 * (y1 - y0); // hair, sleeves and shadows
@@ -181,16 +188,44 @@ struct Looked {
     crowded: usize,
 }
 
+/// One picture, and what is made of it before people are looked for in it.
+struct View<E: Eye> {
+    n: usize,
+    second: f64,
+    /// Lines and columns.
+    size: (usize, usize),
+    /// The picture for people and bodies, and how much smaller it is.
+    small: E::Picture,
+    k: f64,
+    gray: E::Gray,
+    stamp: Vec<u8>,
+}
+
+fn view<E: Eye>(eye: &E, (n, second, picture): (usize, f64, E::Picture)) -> Result<View<E>, Failed> {
+    let size = picture.size();
+    let (lower, k) = eye.lower(&picture)?;
+    let small = lower.unwrap_or(picture);
+    let (h, w) = small.size();
+    let gray = eye.gray(&small, velody_logic::series::py_min(1.0, rules::LINES / h.min(w) as f64))?;
+    Ok(View { n, second, size, k, gray, stamp: eye.stamp(&small)?, small })
+}
+
 struct Job<G> {
     n: usize,
     one: Arc<G>,
     other: Arc<G>,
-    boxes: Arc<Vec<[f64; 4]>>,
+    boxes: Arc<Vec<Boxed>>,
 }
 
-fn camera<E: Eye>(eye: &E, jobs: Receiver<Job<E::Gray>>) -> Result<BTreeMap<usize, ([f64; 4], f64)>, Failed> {
+/// Threads that work out what the camera did.
+const CAMERAS: usize = 4;
+
+type Moved = BTreeMap<usize, ([f64; 4], f64)>;
+
+fn camera<E: Eye>(eye: &E, jobs: &Mutex<Receiver<Job<E::Gray>>>) -> Result<Moved, Failed> {
     let mut out = BTreeMap::new();
-    for job in jobs {
+    let next = || jobs.lock().unwrap_or_else(PoisonError::into_inner).recv().ok();
+    while let Some(job) = next() {
         let (a, b) = background(eye, &job.one, &job.other, &job.boxes)?;
         out.insert(job.n, rules::lens(&a, &b, job.one.size()));
     }
@@ -200,15 +235,16 @@ fn camera<E: Eye>(eye: &E, jobs: Receiver<Job<E::Gray>>) -> Result<BTreeMap<usiz
 fn looked<E: Eye>(eye: &E, video: &mut E::Video, span: (f64, f64), step: usize) -> Result<Looked, Failed> {
     std::thread::scope(|scope| {
         let (send, jobs) = sync_channel::<Job<E::Gray>>(24);
-        let camera = scope.spawn(move || camera(eye, jobs));
+        let jobs = Arc::new(Mutex::new(jobs)); // gone with the last of the threads, so that nobody waits for them in vain
+        let cameras: Vec<_> = std::iter::repeat_n(jobs, CAMERAS).map(|jobs| scope.spawn(move || camera(eye, &jobs))).collect();
         let mut out =
             Looked { t: Vec::new(), size: (0, 0), stamps: Vec::new(), looks: Vec::new(), flow: Vec::new(), score: Vec::new(), crowded: 0 };
         // the gray pictures since the last look, that one among them
         let mut grays: Vec<(usize, Arc<E::Gray>)> = Vec::new();
         // the movement of the camera between the gray pictures, beside `boxes`
-        let tell = |grays: &mut Vec<(usize, Arc<E::Gray>)>, boxes: Vec<[f64; 4]>, lines: usize| -> bool {
+        let tell = |grays: &mut Vec<(usize, Arc<E::Gray>)>, boxes: Vec<Boxed>, lines: usize| -> bool {
             let scale = grays.first().map_or(0.0, |(_, gray)| gray.size().0 as f64 / lines as f64);
-            let boxes: Arc<Vec<[f64; 4]>> = Arc::new(boxes.into_iter().map(|b| b.map(|v| v * scale)).collect());
+            let boxes: Arc<Vec<Boxed>> = Arc::new(boxes.into_iter().map(|b| b.map(|v| v * to_f32(scale))).collect());
             let mut taken = true;
             for ((_, one), (n, other)) in grays.iter().zip(grays.iter().skip(1)) {
                 let job = Job { n: *n, one: Arc::clone(one), other: Arc::clone(other), boxes: Arc::clone(&boxes) };
@@ -217,16 +253,23 @@ fn looked<E: Eye>(eye: &E, video: &mut E::Video, span: (f64, f64), step: usize) 
             grays.drain(..grays.len().saturating_sub(1));
             taken
         };
-        let mut walk = || -> Result<(), Failed> {
+        let (show, views) = sync_channel(6);
+        scope.spawn(move || {
             for picture in eye.pictures(video, span, step, Box::new(|_| true)) {
-                let (n, second, picture) = picture?;
-                out.size = picture.size();
-                let (lower, k) = eye.lower(&picture)?;
-                let small = lower.as_ref().unwrap_or(&picture);
-                let (h, w) = small.size();
-                let gray = eye.gray(small, velody_logic::series::py_min(1.0, rules::LINES / h.min(w) as f64))?;
+                let one = picture.and_then(|picture| view(eye, picture));
+                let failed = one.is_err();
+                if show.send(one).is_err() || failed {
+                    break;
+                }
+            }
+        });
+        let walk = || -> Result<(), Failed> {
+            for one in views {
+                let View { n, second, size, small, k, gray, stamp } = one?;
+                let small = &small;
+                out.size = size;
                 out.t.push(second);
-                out.stamps.extend(eye.stamp(small)?);
+                out.stamps.extend(stamp);
                 grays.push((n, Arc::new(gray)));
                 if n.checked_rem(LOOK) != Some(0) {
                     continue;
@@ -240,7 +283,7 @@ fn looked<E: Eye>(eye: &E, video: &mut E::Video, span: (f64, f64), step: usize) 
                 });
                 boxes.truncate(MOST);
                 let worn = boxes.iter().map(|&at| eye.colours(small, at)).collect::<Result<_, _>>()?;
-                let boxes: Vec<[f64; 4]> = boxes.into_iter().map(|b| b.map(|v| v / k)).collect();
+                let boxes: Vec<Boxed> = boxes.into_iter().map(|b| b.map(|v| v / to_f32(k))).collect();
                 // whoever stood in the way before or stands there now
                 let mut both = out.looks.last().map_or_else(Vec::new, |look| look.boxes.clone());
                 both.extend_from_slice(&boxes);
@@ -258,9 +301,9 @@ fn looked<E: Eye>(eye: &E, video: &mut E::Video, span: (f64, f64), step: usize) 
             tell(&mut grays, last.boxes.clone(), out.size.0);
         }
         drop(send);
-        let moved = joined(camera);
+        let moved: Vec<_> = cameras.into_iter().map(joined).collect();
         walked?;
-        let moved = moved?;
+        let moved: Moved = moved.into_iter().collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect();
         if out.t.is_empty() {
             return Err(Failed { name: "ValueError", words: "there is no picture in this part of the video".to_owned() });
         }
@@ -280,10 +323,10 @@ struct Row {
     xy: [[f32; 2]; POINTS],
     z: [f32; POINTS],
     score: [f32; POINTS],
-    at: [f64; 4],
+    at: Boxed,
 }
 
-type Who = BTreeMap<usize, Vec<(i64, [f64; 4])>>;
+type Who = BTreeMap<usize, Vec<(i64, Boxed)>>;
 
 /// The rows of the people of one picture who were seen at all.
 fn finish<E: Eye>(
@@ -291,16 +334,17 @@ fn finish<E: Eye>(
     n: usize,
     picture: &E::Picture,
     mut read: Vec<Read>,
-    who: &[(i64, [f64; 4])],
+    who: &[(i64, Boxed)],
     size: (usize, usize),
     rows: &mut Vec<Row>,
 ) -> Result<(), Failed> {
-    for body in &mut read {
-        eye.read_hands(picture, body)?;
-    }
+    std::thread::scope(|scope| {
+        let hands: Vec<_> = read.iter_mut().map(|body| scope.spawn(|| eye.read_hands(picture, body))).collect();
+        hands.into_iter().try_for_each(joined)
+    })?;
     let xy: Vec<[[f64; 2]; POINTS]> = read.iter().map(|body| body.xy).collect();
     let score: Vec<[f32; POINTS]> = read.iter().map(|body| body.score).collect();
-    let boxes: Vec<[f64; 4]> = who.iter().map(|(_, at)| *at).collect();
+    let boxes: Vec<Boxed> = who.iter().map(|(_, at)| *at).collect();
     let (score, own) = rules::measured(&xy, &score, &boxes, size);
     for ((((body, score), own), &(track, at)), _) in read.iter().zip(score).zip(own).zip(who).zip(0..) {
         if !own {
@@ -335,7 +379,10 @@ fn bodies<E: Eye>(
                 let (lower, k) = eye.lower(&picture)?;
                 let small = lower.as_ref().unwrap_or(&picture);
                 let boxes = who.get(&n).map_or(&[] as &[_], Vec::as_slice);
-                let cuts = boxes.iter().map(|(_, at)| eye.cut(small, at.map(|v| v * k))).collect::<Result<_, _>>()?;
+                let cuts = std::thread::scope(|scope| {
+                    let cuts: Vec<_> = boxes.iter().map(|(_, at)| scope.spawn(|| eye.cut(small, at.map(|v| v * to_f32(k))))).collect();
+                    cuts.into_iter().map(joined).collect::<Result<_, _>>()
+                })?;
                 Ok((n, picture, k, cuts))
             };
             for picture in eye.pictures(video, span, step, Box::new(|n| who.contains_key(&n))) {
@@ -435,7 +482,7 @@ fn save(out: &mut File, watched: &Watched) -> io::Result<()> {
         npz::Named::new("xy", &[m, POINTS, 2], rows.iter().flat_map(|r| r.xy.as_flattened().iter().copied()))?,
         npz::Named::new("z", &[m, POINTS], rows.iter().flat_map(|r| r.z))?,
         npz::Named::new("score", &[m, POINTS], rows.iter().flat_map(|r| r.score))?,
-        npz::Named::new("box", &[m, 4], rows.iter().flat_map(|r| r.at.map(to_f32)))?,
+        npz::Named::new("box", &[m, 4], rows.iter().flat_map(|r| r.at))?,
     ];
     let mut out = BufWriter::new(out);
     npz::save(&mut out, &arrays)?;

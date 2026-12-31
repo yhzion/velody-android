@@ -71,12 +71,39 @@ struct Exec {
     env: Strings,
 }
 
+/// The program that [`Exec::exec`] would come to; `None` where it would fail, which only the real attempt can put into words.
+fn found(command: &CommandSpec, env: &BTreeMap<OsString, OsString>) -> Option<PathBuf> {
+    let name = command.argv.first()?;
+    let runs = |at: &PathBuf| at.is_file() && rustix::fs::access(at, rustix::fs::Access::EXEC_OK).is_ok();
+    if name.as_bytes().contains(&b'/') {
+        // relative to where the program is to run, not to here
+        return Some(PathBuf::from(name)).filter(|at| at.is_absolute() && runs(at));
+    }
+    search_path(env.get(OsStr::new("PATH")).map(OsString::as_os_str)).map(|p| p.join(name)).find(|at| at.is_absolute() && runs(at))
+}
+
+/// Nothing has to happen between the start and the program: the standard launcher then does without a fork, which takes a tenth of a
+/// second in a process that holds models.
+fn plain(launch: &Launch<'_>, env: BTreeMap<OsString, OsString>) -> Result<Option<Command>, OutError> {
+    if launch.session || launch.pdeathsig || launch.command.nice.is_some() || !launch.pass.is_empty() {
+        return Ok(None);
+    }
+    let Some(at) = found(launch.command, &env) else { return Ok(None) };
+    cloexec().map_err(OutError::Spawn)?; // here instead of in the child: what is open is nobody else's either way
+    let mut command = Command::new(at);
+    command.args(launch.command.argv.iter().skip(1)).env_clear().envs(env);
+    if let Some(name) = launch.command.argv.first() {
+        command.arg0(name);
+    }
+    Ok(Some(command))
+}
+
 pub(crate) fn search_path(path: Option<&OsStr>) -> impl Iterator<Item = PathBuf> {
     std::env::split_paths(path.unwrap_or(OsStr::new("/bin:/usr/bin")))
 }
 
 impl Exec {
-    fn prepare(spec: &CommandSpec) -> Result<Self, OutError> {
+    fn prepare(spec: &CommandSpec, env: &BTreeMap<OsString, OsString>) -> Result<Self, OutError> {
         validate_argv(&spec.argv)?;
         if let Some(cwd) = &spec.cwd {
             validate_os(cwd.as_os_str())?;
@@ -85,7 +112,6 @@ impl Exec {
         if name.is_empty() {
             return Err(OutError::NotFound);
         }
-        let env = spec.env.build()?;
         let paths = if name.as_bytes().contains(&b'/') {
             vec![cstr(name)?]
         } else {
@@ -114,21 +140,25 @@ impl Exec {
     }
 }
 
-fn env_strings(env: BTreeMap<OsString, OsString>) -> Result<Vec<CString>, OutError> {
-    env.into_iter()
-        .map(|(mut key, value)| {
-            key.push("=");
-            key.push(value);
-            cstr(&key)
+fn env_strings(env: &BTreeMap<OsString, OsString>) -> Result<Vec<CString>, OutError> {
+    env.iter()
+        .map(|(key, value)| {
+            let mut row = key.clone();
+            row.push("=");
+            row.push(value);
+            cstr(&row)
         })
         .collect()
 }
 
 pub(crate) fn spawn(launch: Launch<'_>, actor: Actor) -> Result<Process, OutError> {
-    let exec = Exec::prepare(launch.command)?;
+    let env = launch.command.env.build()?;
+    let exec = Exec::prepare(launch.command, &env)?;
+    let ready = plain(&launch, env)?;
+    let by_hand = ready.is_none();
     // The explicit execve below avoids the implicit shell fallback of execvp on ENOEXEC.
     // The standard launcher still supplies stdio, cwd, signal reset, and its exec-error pipe.
-    let mut command = Command::new(OsStr::new(""));
+    let mut command = ready.unwrap_or_else(|| Command::new(OsStr::new("")));
     if let Some(cwd) = &launch.command.cwd {
         command.current_dir(cwd);
     }
@@ -137,29 +167,31 @@ pub(crate) fn spawn(launch: Launch<'_>, actor: Actor) -> Result<Process, OutErro
     let managed = !launch.survives_drop;
     let owned_group = launch.session && managed;
     let nice = launch.command.nice;
-    // SAFETY: after fork the closure uses async-signal-safe syscalls only. All
-    // argument storage and passed descriptors were prepared before fork.
-    unsafe {
-        command.pre_exec(move || {
-            if launch.pdeathsig {
-                process::set_parent_process_death_signal(Some(Signal::KILL))?;
-                if process::getppid() != Some(parent) {
-                    return Err(Errno::SRCH.into());
+    if by_hand {
+        // SAFETY: after fork the closure uses async-signal-safe syscalls only. All
+        // argument storage and passed descriptors were prepared before fork.
+        unsafe {
+            command.pre_exec(move || {
+                if launch.pdeathsig {
+                    process::set_parent_process_death_signal(Some(Signal::KILL))?;
+                    if process::getppid() != Some(parent) {
+                        return Err(Errno::SRCH.into());
+                    }
                 }
-            }
-            if launch.session {
-                process::setsid()?;
-            }
-            if let Some(delta) = nice {
-                let current = process::getpriority_process(None)?;
-                process::setpriority_process(None, current.saturating_add(delta).clamp(-20, 19))?;
-            }
-            cloexec()?;
-            for fd in &launch.pass {
-                rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::empty())?;
-            }
-            exec.exec()
-        });
+                if launch.session {
+                    process::setsid()?;
+                }
+                if let Some(delta) = nice {
+                    let current = process::getpriority_process(None)?;
+                    process::setpriority_process(None, current.saturating_add(delta).clamp(-20, 19))?;
+                }
+                cloexec()?;
+                for fd in &launch.pass {
+                    rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::empty())?;
+                }
+                exec.exec()
+            });
+        }
     }
     #[expect(clippy::disallowed_methods, reason = "the one start of a program; `Process` holds the child and ends it")]
     let child = command.spawn().map_err(classify)?;
@@ -185,7 +217,7 @@ pub(crate) fn spawn(launch: Launch<'_>, actor: Actor) -> Result<Process, OutErro
 }
 
 fn cloexec() -> io::Result<()> {
-    // SAFETY: close_range(CLOEXEC) only marks the child's open fds above stdio;
+    // SAFETY: close_range(CLOEXEC) only marks the open fds above stdio of whoever calls it;
     // the standard launcher's error pipe remains open until exec succeeds.
     let result = unsafe { libc::syscall(libc::SYS_close_range, 3_u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC) };
     if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }

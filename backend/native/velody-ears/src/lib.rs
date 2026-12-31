@@ -4,6 +4,7 @@
 pub mod ct2;
 pub mod fft;
 pub mod helper;
+pub mod listener;
 pub mod mel;
 pub mod native;
 pub mod recognizer;

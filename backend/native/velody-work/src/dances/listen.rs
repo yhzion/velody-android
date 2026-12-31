@@ -19,7 +19,7 @@ pub(super) struct Listeners {
 }
 
 impl Listeners {
-    pub(super) fn new(share: &Path, scripts: &Path) -> Self {
+    pub(super) fn new(share: &Path, scripts: &Path, native_palate: Option<&Path>) -> Self {
         let listener = |name: &str, file: &str| CommandSpec {
             argv: vec![share.join(name).join("venv/bin/python").into_os_string(), scripts.join(file).into_os_string()],
             program_label: Some("listener"),
@@ -29,7 +29,14 @@ impl Listeners {
         let vars = [("CUDA_VISIBLE_DEVICES".into(), "0".into()), ("TORCH_HOME".into(), share.join("ear/weights").into_os_string())];
         command.env = EnvSpec::Overlay { set: vars.into(), unset: Vec::new() };
         let palate = JsonHelper::new(HelperSpec {
-            command: listener("palate", "palate.py"),
+            command: match native_palate {
+                Some(binary) => CommandSpec {
+                    argv: vec![binary.as_os_str().to_owned(), "palate".into()],
+                    program_label: Some("listener"),
+                    ..CommandSpec::default()
+                },
+                None => listener("palate", "palate.py"),
+            },
             inherit_stderr: true,
             framing: ReplyFraming::ObjectUntil,
             on_timeout: OnTimeout::Kill,

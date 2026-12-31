@@ -116,12 +116,12 @@ pub async fn script<E>(
     Ok(Script { title: text::slice_chars(&title, None, Some(60)), topics, lines })
 }
 
-/// The interpreter and the card the voices run on, and the program that speaks them (`VELODY_PODCAST_PYTHON`,
-/// `VELODY_PODCAST_GPU`, `tools/podcast/voices.py`).
+/// The program that speaks the voices, what it is told first, and the card they run on (`VELODY_PODCAST_GPU`): an interpreter
+/// (`VELODY_PODCAST_PYTHON`) with `tools/podcast/voices.py`, or `velody-eyes` with `voices`.
 pub struct Voices<'a> {
-    pub python: &'a Path,
-    pub gpu: &'a str,
     pub program: &'a Path,
+    pub first: &'a Path,
+    pub gpu: &'a str,
 }
 
 impl Voices<'_> {
@@ -132,10 +132,10 @@ impl Voices<'_> {
     pub async fn speak(&self, lines: &[(&str, String)], spoken: &Path, parts: &Path) -> Result<i64, String> {
         let asked = Value::Array(lines.iter().map(|(voice, said)| json!([voice, said])).collect());
         let input = num::json_dumps(&asked, false, false, false).into_bytes();
-        let [python, program, spoken_said, parts] =
-            [self.python, self.program, spoken, parts].map(|path| path.to_string_lossy().into_owned());
+        let [program, first, spoken_said, parts] =
+            [self.program, self.first, spoken, parts].map(|path| path.to_string_lossy().into_owned());
         let done = run_text(TextRun {
-            argv: &[&python, &program, &spoken_said, &parts],
+            argv: &[&program, &first, &spoken_said, &parts],
             cwd: None,
             env: &[("CUDA_VISIBLE_DEVICES", self.gpu)],
             input: Some(input),

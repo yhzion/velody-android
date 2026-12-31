@@ -187,7 +187,19 @@ functions = ["glance", "background", "middle", "steady", "laid", "parted", "bodi
 
 ["backend/stage/dance_watch.py"]
 from = "a16678f3"
-functions = ["shared", "area", "overlap", "near", "pairs", "Track.__init__", "Track._on", "Track._seen", "Track.guess", "Track.way", "Track.worth", "Track.add", "follow"]
+functions = ["shared", "area", "overlap", "near", "pairs", "Track.__init__", "Track._on", "Track._seen", "Track.guess", "Track.way", "Track.worth", "Track.add", "follow", "install", "Network.__init__", "Network.__call__", "spoken", "painted", "give_way", "quiet", "boxes_in", "colours", "central", "centre", "cut_out", "fed", "peak", "read_body", "read_hands", "pictures", "lower", "pace", "watch", "told", "moved", "survey", "surveyed"]
+
+["tools/eyes/server.py"]
+from = "e03cff3a"
+functions = ["Eyes.__init__", "Eyes.see", "Eyes._draw", "Handler._answer", "Handler.do_GET", "Handler.do_POST", "Handler.log_message", "main"]
+
+["tools/stage/vectors/server.py"]
+from = "1f917808"
+functions = ["Eyes.__init__", "Eyes.look", "drawing", "Handler.do_POST", "Handler.log_message", "main"]
+
+["tools/podcast/voices.py"]
+from = "80a736e3"
+functions = ["whole_line", "main"]
 
 ["backend/stage/dance_judge.py"]
 from = "a1c30f85"

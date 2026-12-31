@@ -18,6 +18,7 @@ mod agent_jobs;
 mod agent_reach;
 mod agent_secrets;
 mod align;
+mod analyze;
 mod answer;
 mod args;
 #[allow(dead_code, reason = "the arrays of a case, shared with the parts of the other modules of numbers")]
@@ -38,9 +39,11 @@ mod consent;
 mod context_monitor;
 mod coordinator;
 mod cues;
+mod cv;
 mod dance_judge;
 mod dance_review;
 mod dance_sync;
+mod dance_watch;
 mod darkroom;
 mod dev_delivery;
 mod dev_loop;
@@ -84,6 +87,7 @@ mod private_read;
 mod prompts;
 mod protocol;
 mod py;
+mod reading;
 mod recall;
 mod remote_phone;
 mod rex_observer;
@@ -148,6 +152,7 @@ fn answer(case: &Value) -> Answer {
         Some(("mails", name)) => asked(mails::call(name, &Args::from_line(case))),
         Some(("agent_secrets", name)) => asked(agent_secrets::call(name, &Args::from_line(case))),
         Some(("align", name)) => asked(align::call(name, &Args::from_line(case))),
+        Some(("analyze", name)) => asked(analyze::call(name, &Args::from_line(case))),
         Some(("means", name)) => asked(means::call(name, &Args::from_line(case))),
         Some(("microsoft", name)) => asked(microsoft::call(name, &Args::from_line(case))),
         Some(("model_scout", name)) => asked(model_scout::call(name, &Args::from_line(case))),
@@ -214,6 +219,9 @@ fn answer(case: &Value) -> Answer {
         Some(("premium_build", name)) => asked(premium_build::call(name, &Args::from_line(case))),
         Some(("premium_scout", name)) => asked(premium_scout::call(name, &Args::from_line(case))),
         Some(("py", name)) => py::call(name, &Args::from_line(case)),
+        Some(("cv", name)) => asked(cv::call(name, &Args::from_line(case))),
+        Some(("dance_watch", name)) => asked(dance_watch::call(name, &Args::from_line(case))),
+        Some(("reading", name)) => asked(reading::call(name, &Args::from_line(case))),
         Some(("roles", name)) => asked(roles::call(name, &Args::from_line(case))),
         Some(("song_library", name)) => asked(song_library::call(name, &Args::from_song_line(case))),
         Some(("songs", name)) => asked(songs::call(name, &Args::from_line(case))),

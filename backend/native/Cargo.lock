@@ -2441,6 +2441,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "toml",
+ "velody-align",
  "velody-logic",
  "velody-pil",
  "velody-store",
@@ -2459,6 +2460,7 @@ dependencies = [
  "serde_json",
  "tokenizers",
  "tokio",
+ "velody-align",
  "velody-logic",
  "velody-out",
 ]
@@ -2467,13 +2469,20 @@ dependencies = [
 name = "velody-eyes"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "http-body-util",
+ "hyper",
+ "libloading 0.8.9",
  "ort",
+ "serde",
  "serde_json",
+ "tokenizers",
  "tokio",
  "velody-logic",
  "velody-out",
  "velody-pil",
  "velody-store",
+ "velody-work",
 ]
 
 [[package]]
