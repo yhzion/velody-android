@@ -2746,7 +2746,7 @@ let unveiled = -Infinity; // when it last came back
 let waking = false; // whether the gesture under way, or the one just ended, is such a touch
 addEventListener('pointerdown', (e) => {
   // These stay on the screen over a hidden player, and work with one touch.
-  if (e.isPrimary) waking = (veiled || performance.now() - unveiled < WAKE_MS) && !e.target.closest('#queue button, #sign.on, #kept.new, #onair');
+  if (e.isPrimary) waking = (veiled || performance.now() - unveiled < WAKE_MS) && !e.target.closest('#queue button, #sign.on, #kept.new, #onair, #solid-credits');
 }, true);
 addEventListener('click', (e) => {
   if (!waking || !e.detail) return; // a key's click has no count, and passes

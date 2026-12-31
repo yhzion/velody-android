@@ -71,13 +71,18 @@ try {
   await page.waitForTimeout(150);
   assert.deepEqual(await actions(), [], 'a reveal between down and up sent a music action');
 
-  // Reveal just before the touch: still within the wake window.
+  // Reveal just before the touch: still within the wake window. The page's clock stands still, so a slow machine does not leave the window.
   await page.evaluate(() => velody.dimControls(true));
   await playerHidden();
-  await page.evaluate(() => velody.dimControls(false));
+  await page.evaluate(() => {
+    const now = performance.now();
+    performance.now = () => now;
+    velody.dimControls(false);
+  });
   await page.mouse.click(toggle.x, toggle.y);
   await page.waitForTimeout(150);
   assert.deepEqual(await actions(), [], 'a touch just after the reveal sent a music action');
+  await page.evaluate(() => delete performance.now);
 
   // A touch later than the wake window pauses.
   await page.waitForTimeout(400);
@@ -104,6 +109,14 @@ try {
   const pill = await centre('#queue button');
   await page.mouse.click(pill.x, pill.y);
   assert.equal(await page.evaluate(() => window.pressed), true, 'the pill that stays on the screen lost its first touch');
+  // So does the credits button of a drawn 3D object; it is only there with such an object, so a stand-in takes its place.
+  await page.evaluate(() => {
+    const root = Object.assign(document.createElement('div'), { id: 'solid-credits', innerHTML: '<button style="position:fixed;left:8px;top:120px;z-index:99">Credits</button>' });
+    root.firstChild.addEventListener('click', () => { window.credited = true; });
+    document.body.append(root);
+  });
+  await page.mouse.click(20, 130);
+  assert.equal(await page.evaluate(() => window.credited), true, 'the credits button lost its first touch over a hidden player');
 
   assert.deepEqual(said.filter((m) => m.startsWith('PAGE ERROR')), []);
   console.log('MUSIC TRANSPORT TEST OK');
