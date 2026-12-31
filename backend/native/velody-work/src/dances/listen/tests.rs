@@ -91,7 +91,8 @@ async fn native_measurements_share_one_worker_and_never_retry_through_python() -
     let (room, _) = engines("", "from pathlib import Path; Path(__file__).with_name('retried').touch()")?;
     let here = room.path();
     let native = here.join("velody-eyes");
-    let program = format!("#!/usr/bin/python3\nimport sys\nassert sys.argv[1:] == ['palate']\nprint('{{\"ready\":true}}',flush=True)\n{PALATE}");
+    let program =
+        format!("#!/usr/bin/python3\nimport sys\nassert sys.argv[1:] == ['palate']\nprint('{{\"ready\":true}}',flush=True)\n{PALATE}");
     sys::replace_file(&native, 0o700, program.as_bytes())?;
     let engine = Listeners::new(here, here, Some(&native));
     let row = engine.taste(&track("fail"), &json!({})).await.ok_or("lost the preview")?;

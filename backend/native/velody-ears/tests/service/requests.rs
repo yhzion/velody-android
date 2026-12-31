@@ -240,9 +240,14 @@ impl Body for BrokenUpload {
 
 async fn upload_error(service: &Service, size: u64) -> Value {
     let request = Request::post("/transcribe").header(CONTENT_LENGTH, size).body(BrokenUpload(size)).unwrap();
-    let answer = handle(service, request, |_| panic!("failed upload logged as speech"), |line| {
-        assert!(!line.to_string().contains("synthetic read failure"));
-    })
+    let answer = handle(
+        service,
+        request,
+        |_| panic!("failed upload logged as speech"),
+        |line| {
+            assert!(!line.to_string().contains("synthetic read failure"));
+        },
+    )
     .await
     .unwrap();
     assert_eq!(answer.status(), 500);

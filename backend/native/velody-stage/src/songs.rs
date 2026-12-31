@@ -174,11 +174,8 @@ impl Resident {
 
     /// Use the same resident protocol, but only from the installed sibling, never from PATH or a linked build.
     pub(crate) fn native_palate(worker: &Path, clock: Clock) -> Self {
-        let command = CommandSpec {
-            argv: vec![worker.into(), "palate".into()],
-            program_label: Some("velody-eyes palate"),
-            ..CommandSpec::default()
-        };
+        let command =
+            CommandSpec { argv: vec![worker.into(), "palate".into()], program_label: Some("velody-eyes palate"), ..CommandSpec::default() };
         let launch = |command: &CommandSpec, tasks: &TaskSet| {
             let binary = command.argv.first().ok_or_else(|| raised("missing velody-eyes worker"))?;
             let file = fs::symlink_metadata(binary)?;

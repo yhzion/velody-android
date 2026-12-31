@@ -124,11 +124,7 @@ impl Config {
 }
 
 fn native_eyes(key: &str) -> io::Result<Option<PathBuf>> {
-    if env::var_os(key).is_some_and(|flag| flag == "1") {
-        Ok(Some(env::current_exe()?.with_file_name("velody-eyes")))
-    } else {
-        Ok(None)
-    }
+    if env::var_os(key).is_some_and(|flag| flag == "1") { Ok(Some(env::current_exe()?.with_file_name("velody-eyes"))) } else { Ok(None) }
 }
 
 fn or(name: &str, otherwise: &str) -> String {

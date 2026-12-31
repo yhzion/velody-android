@@ -1,7 +1,7 @@
 //! `helper.requests`: the idle interval starts afresh even when a read ends midway through a request.
 
 use std::io::{self, BufRead};
-use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::Duration;
 use velody_logic::sys;
 
