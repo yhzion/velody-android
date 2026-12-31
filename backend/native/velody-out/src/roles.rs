@@ -500,7 +500,7 @@ mod tests {
         .await?;
         // the first two find `a` silent; its own stand-in is asked for the call that nobody waits for any more
         let count = |name: &str| asked.iter().filter(|one| *one == name).count();
-        assert_eq!((count("a"), count("b"), count("anthropic/claude-sonnet-5-6")), (2, 2, 1), "{asked:?}");
+        assert_eq!((count("a"), count("b"), count("zai/glm-5.4")), (2, 2, 1), "{asked:?}");
         Ok(())
     }
 

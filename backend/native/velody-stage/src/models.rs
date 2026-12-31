@@ -101,9 +101,20 @@ struct Gate {
 }
 
 impl Gate {
+    fn ranks(&self) -> impl ExactSizeIterator<Item = i64> {
+        self.inside.iter().map(|(_, who)| who.rank())
+    }
+
+    /// Whether one of this rank would be inside at once if he joined now, behind all who wait.
+    fn lets_in(&self, rank: i64) -> bool {
+        let waiting = self.waiting.iter().map(|one| (one.who.rank(), one.ticket));
+        let he = std::iter::once((rank, u64::MAX));
+        rules::next_in(self.places, self.ranks(), waiting.chain(he)) == Some(self.waiting.len())
+    }
+
     fn admit(&mut self) {
         loop {
-            let inside = self.inside.iter().map(|(_, who)| who.rank());
+            let inside = self.ranks();
             let waiting = self.waiting.iter().map(|one| (one.who.rank(), one.ticket));
             let Some(at) = rules::next_in(self.places, inside, waiting) else { return };
             let next = self.waiting.remove(at);
@@ -149,6 +160,13 @@ impl Process {
         for gate in &mut self.0.tables.borrow_mut().gates {
             gate.admit();
         }
+    }
+
+    /// Whether `who` would be inside at the provider of `model` at once. A provider nobody has asked yet has all its places free.
+    fn lets_in(&self, model: &str, who: &dyn Who) -> bool {
+        let provider = rules::provider(model);
+        let tables = self.0.tables.borrow();
+        tables.gates.iter().find(|gate| gate.provider == provider).is_none_or(|gate| gate.lets_in(who.rank()))
     }
 
     /// Takes a place in the line at the provider of `model` now; the receiver hears when it is inside.
@@ -313,7 +331,12 @@ impl Speech {
     }
 
     fn call_next(&mut self, why: Option<Failed>) -> Result<(), Failed> {
-        match self.chain.pop_front() {
+        let next = {
+            let who = &*self.who;
+            let models = &self.models;
+            rules::passing_over(&self.chain, &who.model(), |model| models.tables.lets_in(model, who), |model| models.rests(model))
+        };
+        match self.chain.remove(next) {
             Some(model) => self.call(model.into()),
             None if self.voices.is_empty() => return Err(why.unwrap_or(Failed::Silent)),
             None => {}
@@ -511,6 +534,11 @@ impl Models {
         let now = self.clock.mono();
         let tables = self.tables.0.tables.borrow();
         rules::line_up(model, |one| tables.resting.get(one).is_some_and(|until| *until > now))
+    }
+
+    fn rests(&self, model: &str) -> bool {
+        let now = self.clock.mono();
+        self.tables.0.tables.borrow().resting.get(model).is_some_and(|until| *until > now)
     }
 
     /// A model that just failed is asked last for a while.

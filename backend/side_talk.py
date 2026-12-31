@@ -16,7 +16,7 @@ taken out of the conversation again: no caption, nothing in the memory, nothing 
 
 When it is not clear, his request wins: an ear that does not answer changes nothing, and what the router wants done is done. That is seldom: when the chosen
 model turns the ear away the next one is asked at once (``model_choice.answer``; of 104 sentences on 2026-12-24 Sonnet had 100 right in 0.8 s, Opus with room to
-think 99 in 0.9 s, dmvm-flash 98 in 1.8 s). The router begins beside
+think 99 in 0.9 s, dmvm-flash 98 in 1.8 s; GLM, which stands in first, was not among them). The router begins beside
 a slow one after ``EAR_S``, and words that only follow her answer wait for the ear before the router reads them.
 Small talk asks for nothing, and what people say to each other reads like it ("양말은 어디 뒀어?"): bunker-flash takes 22 of 52 such
 sentences for small talk with Velody. So it is hers only when something else tells so too, and so are words the
