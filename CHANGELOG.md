@@ -4,6 +4,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.75] - 2027-01-01
+
+### Changed
+
+- While a song plays, the player and other controls now fade after 8 seconds without a touch, and a touch or a key press brings them back. The touch that brings them back doesn't pause, skip, or stop the song. This works once the server also runs the same version.
+
 ## [1.2.74] - 2027-01-01
 
 ### Fixed

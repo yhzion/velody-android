@@ -50,6 +50,12 @@ internal class Standby {
         if (down) hidden = false
     }
 
+    /** A key, or a song that starts: shows the controls and begins the wait anew. A finger on the screen stays there. */
+    fun wake() {
+        touch.value = Touch(touch.value.down)
+        hidden = false
+    }
+
     /** Hides the controls whenever the screen is left alone, until a touch or the return of [moved]. Shows them when it ends. */
     suspend fun watch(moved: suspend () -> Unit) {
         try {
@@ -73,11 +79,10 @@ internal class Standby {
  * there cannot be found by a finger that listens.
  */
 @Composable
-internal fun rememberStandby(enabled: Boolean): Standby {
-    val standby = remember { Standby() }
+internal fun rememberStandby(enabled: Boolean, standby: Standby = remember { Standby() }): Standby {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(enabled, context, lifecycle) {
+    LaunchedEffect(standby, enabled, context, lifecycle) {
         if (!enabled) return@LaunchedEffect
         combine(lifecycle.currentStateFlow, touchExploration(context)) { state, explored ->
             state.isAtLeast(Lifecycle.State.RESUMED) && !explored

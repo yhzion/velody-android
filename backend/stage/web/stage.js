@@ -2738,6 +2738,22 @@ function light(x, y) {
   d.animate([{ opacity: 0.5, scale: 0.25 }, { opacity: 0 , scale: 1 }], { duration: 620, easing: 'cubic-bezier(.1,.7,.3,1)' }).finished.then(() => d.remove(), () => {});
 }
 
+// A song's player leaves the screen when the app says so (dimControls). The touch that brings it back does nothing else: nothing that lay hidden
+// under the finger is pressed, and it neither pauses the song nor counts as a tap on her.
+const WAKE_MS = 300; // the app may bring the player back before the page hears of that very touch
+let veiled = false; // the player is hidden over a song
+let unveiled = -Infinity; // when it last came back
+let waking = false; // whether the gesture under way, or the one just ended, is such a touch
+addEventListener('pointerdown', (e) => {
+  // These stay on the screen over a hidden player, and work with one touch.
+  if (e.isPrimary) waking = (veiled || performance.now() - unveiled < WAKE_MS) && !e.target.closest('#queue button, #sign.on, #kept.new, #onair');
+}, true);
+addEventListener('click', (e) => {
+  if (!waking || !e.detail) return; // a key's click has no count, and passes
+  e.preventDefault();
+  e.stopPropagation();
+}, true);
+
 let press = null;
 addEventListener('pointerdown', (e) => {
   if (e.target.closest('#sheet, #gear, #question, #cards, #sign, #onair, #support, #player, #kept, #archive, #queue button, #solid-credits')) return;
@@ -2771,7 +2787,7 @@ addEventListener('pointerup', (e) => {
   if (press?.id !== e.pointerId) return;
   const { her, free, find } = press;
   lift();
-  if (e.target.closest('#player')) return;
+  if (waking || e.target.closest('#player')) return;
   if (find === moment && resting() && !song.id && base.placeExpr?.startsWith('perch ')) {
     base.placeExpr = 'home';
     ownPlace = base.moved = propsListener = null;
@@ -2985,21 +3001,37 @@ let onAir = sessionStorage.getItem('onair') === '1';
 let bigScreen = false; // whether one is there
 let nativeControls = false; // only an app with a switch in its settings hands the page this responsibility
 let atRest = null;
+let atSong = false; // a song is loaded and nothing here waits for him
+let appHides = false; // what the app last asked
 function dimControls(hidden) {
-  const dim = hidden && atRest;
+  appHides = hidden;
+  shade();
+}
+/** The app's controls go, and the page's go with them: at rest, or over a song that asks nothing of him. */
+function shade() {
+  const dim = appHides && (atRest || atSong);
+  if (veiled && !dim) unveiled = performance.now();
+  veiled = dim && atSong;
   document.body.classList.toggle('scenery', dim);
+  transport.root.inert = dim;
   records.sign.inert = dim && !records.now.on;
   archive.sign.inert = dim && !archive.fresh;
   dock.inert = dim;
 }
 function reportStandby() {
-  const free = !song.id && !media.data && !video && !question && !records.isOpen && !archive.isOpen && !pending.size && !cards.cards.size &&
-    !subTasks.pills.length && !heard.letters.length && !lesson && (level.state === 'idle' || (records.now.on && level.state === 'listening')) &&
+  const asked = question || video || records.isOpen || archive.isOpen || lesson || pending.size || cards.cards.size || heard.letters.length;
+  const free = !asked && !song.id && !media.data && !subTasks.pills.length && (level.state === 'idle' || (records.now.on && level.state === 'listening')) &&
     (streams.size ? streams.size === 1 && streams.has('rest') : !cues.size && !queue.length);
-  if (free === atRest) return;
+  // The song's own stream, lines and player do not count, nor does 'listening': the microphone stays open through a song. Pills do not either:
+  // their row stays on the screen, and the count of open decisions can stand there for days.
+  const sung = !!song.id && !asked && !transport.open && !way.shown && level.state !== 'thinking' && level.state !== 'speaking' &&
+    streams.size === streams.has('song') + streams.has('rest');
+  if (free === atRest && sung === atSong) return;
   atRest = free;
-  if (!free) dimControls(false);
-  tell({ type: 'standby', idle: free });
+  atSong = sung;
+  if (free || sung) shade();
+  else dimControls(false);
+  tell({ type: 'standby', idle: free, song: sung });
 }
 
 function showOnAir() {

@@ -92,6 +92,10 @@ class StageState {
     var idle by mutableStateOf(false)
         private set
 
+    /** A song is loaded and nothing on the page waits for him: the controls may go while it sounds. */
+    var song by mutableStateOf(false)
+        private set
+
     /** What the page says reads well on its sky. */
     var ink by mutableLongStateOf(DEFAULT_INK)
         private set
@@ -158,6 +162,7 @@ class StageState {
                     controller.sing(false) // a page that has just been opened has not asked him
                     broadcast = null
                     idle = false
+                    song = false
                     ready = true
                     if (android.os.Build.VERSION.SDK_INT >= 37) {
                         (context as? io.github.yhzion.velody.MainActivity)?.let { activity ->
@@ -179,7 +184,10 @@ class StageState {
                 is PageMessage.Sing -> controller.sing(message.on)
                 is PageMessage.OnAir -> controller.onAir(message.on)
                 is PageMessage.Casting -> if (ready) broadcast = Broadcast(message.enabled, message.watching)
-                is PageMessage.Standby -> if (ready) idle = message.idle
+                is PageMessage.Standby -> if (ready) {
+                    idle = message.idle
+                    song = message.song
+                }
                 is PageMessage.Answer -> controller.answer(message.id, message.answer)
                 is PageMessage.Ink -> ink = message.color
             }
@@ -207,6 +215,7 @@ class StageState {
             browsing = false
             broadcast = null
             idle = false
+            song = false
             page = null
             ink = DEFAULT_INK
             controller.video(false)

@@ -119,6 +119,38 @@ class StandbyTest {
     }
 
     @Test
+    fun aKeyPressShowsThemAndBeginsTheWaitAnew() = runTest {
+        backgroundScope.launch { standby.watch { awaitCancellation() } }
+        runCurrent()
+        advanceTimeBy(STANDBY_MS)
+        runCurrent()
+        assertTrue(standby.hidden)
+        standby.wake()
+        assertFalse(standby.hidden)
+        advanceTimeBy(STANDBY_MS - 1)
+        runCurrent()
+        assertFalse(standby.hidden)
+        advanceTimeBy(1)
+        runCurrent()
+        assertTrue(standby.hidden)
+    }
+
+    @Test
+    fun aKeyPressDuringAHeldTouchDoesNotStartTheWait() = runTest {
+        backgroundScope.launch { standby.watch { awaitCancellation() } }
+        runCurrent()
+        standby.touched(true)
+        standby.wake()
+        advanceTimeBy(STANDBY_MS * 2)
+        runCurrent()
+        assertFalse(standby.hidden)
+        standby.touched(false)
+        advanceTimeBy(STANDBY_MS)
+        runCurrent()
+        assertTrue(standby.hidden)
+    }
+
+    @Test
     fun theyAreShownWhenTheWatchEnds() = runTest {
         val watch = launch { standby.watch { awaitCancellation() } }
         runCurrent()

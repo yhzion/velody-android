@@ -110,8 +110,11 @@ sealed interface PageMessage {
     /** How the web page that shows this screen stands; only a page that knows of it says so. */
     data class Casting(val enabled: Boolean, val watching: Boolean) : PageMessage
 
-    /** The page has no content that needs the controls to stay visible. The app owns the idle timer. */
-    data class Standby(val idle: Boolean) : PageMessage
+    /**
+     * Whether the controls may go; the app owns the idle timer. [idle]: the page has no content that needs them.
+     * [song]: a song is loaded and nothing on the page waits for him, so they may go while it sounds.
+     */
+    data class Standby(val idle: Boolean, val song: Boolean = false) : PageMessage
 
     /** He touched a button of the question [id]: the answer is bound to it. */
     data class Answer(val id: String, val answer: String) : PageMessage
@@ -134,7 +137,7 @@ sealed interface PageMessage {
                 "onair" -> OnAir(obj.getBoolean("on"))
                 // Real booleans alone: getBoolean would also take the word "true".
                 "broadcast" -> Casting(obj.get("enabled") as Boolean, obj.get("watching") as Boolean)
-                "standby" -> Standby(obj.get("idle") as Boolean)
+                "standby" -> Standby(obj.get("idle") as Boolean, obj.has("song") && obj.get("song") as Boolean)
                 "answer" -> obj.optText("answer").trim().ifEmpty { null }?.let { Answer(obj.optText("id"), it) }
                 "ink" -> WireCodec.parseColor(obj.optText("color"))?.let { Ink(it) }
                 else -> null

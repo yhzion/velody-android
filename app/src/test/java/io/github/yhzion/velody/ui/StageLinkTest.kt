@@ -139,11 +139,14 @@ class StageLinkTest {
         assertEquals(PageMessage.Casting(enabled = false, watching = true), PageMessage.parse("""{"type":"broadcast","enabled":false,"watching":true}"""))
         assertEquals(PageMessage.Standby(true), PageMessage.parse("""{"type":"standby","idle":true}"""))
         assertEquals(PageMessage.Standby(false), PageMessage.parse("""{"type":"standby","idle":false}"""))
+        assertEquals(PageMessage.Standby(idle = false, song = true), PageMessage.parse("""{"type":"standby","idle":false,"song":true}"""))
+        assertEquals(PageMessage.Standby(idle = true, song = false), PageMessage.parse("""{"type":"standby","idle":true,"song":false}"""))
         for (bad in listOf(
             """{"type":"broadcast"}""", """{"type":"broadcast","enabled":true}""", """{"type":"broadcast","watching":true}""",
             """{"type":"broadcast","enabled":"true","watching":false}""", """{"type":"broadcast","enabled":true,"watching":1}""",
             """{"type":"broadcast","enabled":null,"watching":false}""", """{"type":"broadcast","enabled":[true],"watching":false}""",
             """{"type":"standby"}""", """{"type":"standby","idle":"false"}""", """{"type":"standby","idle":0}""", """{"type":"standby","idle":null}""",
+            """{"type":"standby","idle":false,"song":"true"}""", """{"type":"standby","idle":false,"song":1}""", """{"type":"standby","idle":false,"song":null}""",
         )) assertNull(bad, PageMessage.parse(bad))
     }
 
