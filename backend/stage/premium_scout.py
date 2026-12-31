@@ -130,7 +130,7 @@ def _parts(m: dict) -> tuple[dict, list[dict]]:
 
 # ------------------------------------------------------------------ what the model of this house thinks of it
 
-GLIMMER = "http://127.0.0.1:8100/v1/chat/completions", "dmvm-flash"  # this one only: another port of this machine may pass on what it is told
+HOUSE = "http://127.0.0.1:8101/v1/chat/completions", "dmvm-flash"  # this one only: another port of this machine may pass on what it is told
 PATIENCE_S = 90.0
 LARGEST = 256_000  # bytes of an answer, its thoughts included
 ASKED, SAID = 60, 12  # findings it is shown, suggestions that are taken from it
@@ -157,19 +157,19 @@ _open = urllib.request.build_opener(urllib.request.ProxyHandler({}), _Stays).ope
 
 def _ask(told: str) -> str:
     """What the model says, "" when it does not."""
-    if (dance_judge.URL, dance_judge.MODEL) != GLIMMER:
+    if (dance_judge.URL, dance_judge.MODEL) != HOUSE:
         log.warning("the judge is not the model of this house, and is not asked")
         return ""
-    body = json.dumps({"model": GLIMMER[1], "max_tokens": dance_judge.ROOM, "reasoning_effort": "low",
+    body = json.dumps({"model": HOUSE[1], "max_tokens": dance_judge.ROOM, "reasoning_effort": "low",
                        "messages": [{"role": "system", "content": SCOUT}, {"role": "user", "content": told}]}).encode()
     try:
-        with _open(urllib.request.Request(GLIMMER[0], body, {"Content-Type": "application/json"}), timeout=PATIENCE_S) as r:
+        with _open(urllib.request.Request(HOUSE[0], body, {"Content-Type": "application/json"}), timeout=PATIENCE_S) as r:
             raw = r.read(LARGEST + 1)
         if len(raw) > LARGEST:
             raise ValueError("it says too much")
         said = json.loads(raw)["choices"][0]["message"]["content"]
     except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError) as why:
-        log.warning("%s does not answer: %s", GLIMMER[1], str(why)[:160])
+        log.warning("%s does not answer: %s", HOUSE[1], str(why)[:160])
         return ""
     return said if isinstance(said, str) else ""
 
@@ -229,7 +229,7 @@ def propose(manifest: dict, summary: dict | None = None) -> dict:
     for f in findings:
         topics.setdefault(f["topic"], []).append(f["id"])
     return {"advisory": True, "recording": m["recording"]["id"], "edition": m["edition"], "findings": findings, "topics": topics, "roles": roles, "apart": apart,
-            "shots": _shots(m, findings), "suggestions": suggestions, "model": GLIMMER[1] if answered else None, "asked": min(len(findings), ASKED) if answered else 0}
+            "shots": _shots(m, findings), "suggestions": suggestions, "model": HOUSE[1] if answered else None, "asked": min(len(findings), ASKED) if answered else 0}
 
 
 # ------------------------------------------------------------------ what else there is to see

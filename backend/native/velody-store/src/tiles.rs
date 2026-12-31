@@ -19,7 +19,7 @@ use velody_pil::open;
 use velody_pil::{Mode as Colours, PilError};
 
 /// Where the resident vision server is asked: straight, without a proxy, redirects or a pool of substitutes.
-pub const CLASSIFIER_URL: &str = "http://127.0.0.1:8100/v1/chat/completions";
+pub const CLASSIFIER_URL: &str = "http://127.0.0.1:8103/v1/chat/completions";
 pub const CLASSIFIER_WAIT: Duration = Duration::from_secs(25);
 
 const SCHEMA: &str = r"CREATE TABLE IF NOT EXISTS tiles (
