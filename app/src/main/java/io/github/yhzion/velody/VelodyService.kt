@@ -15,10 +15,12 @@ import android.media.AudioAttributes
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import io.github.yhzion.velody.voice.MusicState
 import io.github.yhzion.velody.voice.Track
@@ -31,6 +33,7 @@ import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 /**
  * Whether the service is to run. The system ends the app when a service it is still starting is stopped
@@ -85,6 +88,9 @@ class VelodyService : Service() {
     private var artworkCall: Call? = null
     private var artwork: Bitmap? = null
     private var foregroundShown = false
+    private var published: Published? = null
+
+    private class Published(val playing: Boolean, val position: Long, val at: Long)
 
     override fun onCreate() {
         super.onCreate()
@@ -99,6 +105,11 @@ class VelodyService : Service() {
                 override fun onFastForward() = seekRelative(10_000L)
                 override fun onRewind() = seekRelative(-10_000L)
                 override fun onStop() = media("stop")
+                // The media controls of Android 13 take the notification's place: its Stop is offered here too.
+                override fun onCustomAction(action: String, extras: Bundle?) {
+                    if (action != ACTION_STOP) return
+                    startService(Intent(this@VelodyService, VelodyService::class.java).setAction(ACTION_STOP))
+                }
             })
             setPlaybackToLocal(
                 AudioAttributes.Builder()
@@ -244,7 +255,7 @@ class VelodyService : Service() {
         if (track != null) {
             builder.setContentTitle(track.title.ifBlank { "Velody is playing music" })
                 .setContentText(track.artist.ifBlank { "Velody music" })
-                .setLargeIcon(artwork)
+                .setLargeIcon(artwork.takeIf { metadataTrack == track })
                 .setStyle(
                     Notification.MediaStyle()
                         .setMediaSession(mediaSession.sessionToken)
@@ -287,10 +298,15 @@ class VelodyService : Service() {
             music.playing != state.playing || music.previous != state.previous || music.next != state.next
         music = state
         updateMediaSession(state)
-        if (foregroundShown && notificationChanged) postNotification()
+        if (notificationChanged) postNotification()
     }
 
+    /**
+     * Keeps the song's notification current. A song that has ended changes who the service is for, so its start or stop
+     * that follows shows the rest: an update then could land after the service is gone and stay in the shade.
+     */
     private fun postNotification() {
+        if (!foregroundShown || !gate.isWanted() || music.current == null) return
         val notification = buildNotification(listening, navigating, following, music)
         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification)
     }
@@ -305,6 +321,19 @@ class VelodyService : Service() {
             return
         }
         if (metadataTrack != track) showTrack(track)
+        publishPosition(state)
+        if (!mediaSession.isActive) mediaSession.setActive(true)
+    }
+
+    /** The position runs on by itself in whoever shows it: it is told again only when it does something else, not at every tick. */
+    private fun publishPosition(state: MusicState) {
+        val now = SystemClock.elapsedRealtime()
+        val last = published
+        if (last != null && last.playing == state.playing) {
+            val expected = last.position + if (state.playing) now - last.at else 0
+            if (abs(state.positionMs - expected) < POSITION_SLACK_MS) return
+        }
+        published = Published(state.playing, state.positionMs, now)
         mediaSession.setPlaybackState(
             playbackState(
                 if (state.playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
@@ -312,7 +341,6 @@ class VelodyService : Service() {
                 state.playing,
             ),
         )
-        mediaSession.setActive(true)
     }
 
     /** Title and artist at once, the cover when it has come. Without one the song is shown and steered the same. */
@@ -340,7 +368,7 @@ class VelodyService : Service() {
                     if (artworkCall !== call || runningService !== this@VelodyService) return@post
                     artwork = bitmap
                     mediaSession.setMetadata(mediaMetadata(track, url.toString(), bitmap))
-                    if (foregroundShown) postNotification()
+                    postNotification()
                 }
             }
         })
@@ -351,6 +379,7 @@ class VelodyService : Service() {
         artworkCall = null
         artwork = null
         metadataTrack = null
+        published = null
     }
 
     private fun mediaMetadata(track: Track, artworkUrl: String?, artwork: Bitmap?): MediaMetadata {
@@ -376,6 +405,7 @@ class VelodyService : Service() {
                     PlaybackState.ACTION_FAST_FORWARD or PlaybackState.ACTION_REWIND or
                     PlaybackState.ACTION_STOP,
             )
+            .addCustomAction(PlaybackState.CustomAction.Builder(ACTION_STOP, "Stop", R.drawable.ic_media_stop).build())
             .setState(state, position.coerceAtLeast(0), if (playing) 1f else 0f)
             .build()
 
@@ -421,6 +451,7 @@ class VelodyService : Service() {
         private const val NOTIF_ID = 1001
         private const val ART_BYTES = 2L * 1024 * 1024
         private const val ART_SIDE = 640
+        private const val POSITION_SLACK_MS = 1_000L
         private val artworkClient by lazy { OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build() }
 
         /** The cover, no larger than a car or the shade shows it; null when it is no picture or far too large. */

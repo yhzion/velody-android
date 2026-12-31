@@ -978,6 +978,11 @@ class VoiceControllerTest {
             listOf("Previous", "Pause", "Next", "Stop"),
             shadowOf(service).lastForegroundNotification.actions.map { it.title.toString() },
         )
+        assertEquals(
+            "the media controls replace the notification and must keep its Stop",
+            listOf("Stop"),
+            checkNotNull(CapturingMediaSession.playbackStateByToken[token]).customActions.map { it.name.toString() },
+        )
 
         controller.media("pause")
         idle()
@@ -988,12 +993,41 @@ class VoiceControllerTest {
         )
     }
 
+    @Config(sdk = [34], shadows = [Canceller::class, EffectSwitch::class, CapturingMediaSession::class])
+    @Test
+    fun aSeekAndAPauseAreToldToWhoeverShowsThePosition() = withMusicService { service ->
+        fun published() = checkNotNull(CapturingMediaSession.playbackStateByToken[service.mediaSession.sessionToken])
+        pass(1_100)
+        idleMain()
+        controller.media("seek", 50_000)
+        idle()
+        idleMain()
+        assertEquals(50_000L, published().position)
+        assertEquals(android.media.session.PlaybackState.STATE_PLAYING, published().state)
+
+        controller.media("pause")
+        idle()
+        idleMain()
+        assertEquals(android.media.session.PlaybackState.STATE_PAUSED, published().state)
+    }
+
     @Test
     fun theStopOfTheNotificationLeavesNoNotificationOfTheSongBehind() = withMusicService { service ->
         service.onStartCommand(Intent(context, VelodyService::class.java).setAction("io.github.yhzion.velody.STOP"), 0, 2)
         idle()
         idleMain()
         assertNull(shadowOf(context.getSystemService(NotificationManager::class.java)).getNotification(1001))
+    }
+
+    /** The service's own start and stop carry the notification over a song's end; an update after them would outlive the service. */
+    @Test
+    fun theStopOfTheCarPostsNoNotificationWithoutASong() = withMusicService { _ ->
+        controller.media("stop")
+        idle()
+        idleMain()
+        // The shade keeps what the service started with; an update for no song would have only "Stop".
+        val posted = shadowOf(context.getSystemService(NotificationManager::class.java)).getNotification(1001)
+        assertTrue(posted == null || posted.actions.size == 4)
     }
 
     @Config(sdk = [34], shadows = [Canceller::class, EffectSwitch::class, CapturingMediaSession::class])
