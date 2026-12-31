@@ -4,18 +4,18 @@ Say "서울역까지 안내해 줘" and the whole screen becomes a 3D map that f
 
 ## Reality View
 
-On 2026-12-27, you asked for an experience like Reality View in Tesla FSD 15. Tesla uses multiple cameras on the car and a generative video model to recreate the surroundings in realistic detail. The phone has only one camera facing the road and can't run a generative model in real time, so we took a different approach. We place 3D models of the objects the camera detects at their real-world locations.
+On 2026-12-27, you asked for an experience like Reality View in Tesla FSD 15, and on 2026-12-31 you asked for it again (#480). Tesla uses several cameras around the car and a generative model to recreate the surroundings. The phone has one camera facing the road, so Velody lays that camera's own picture out in depth: a model reads how far away each pixel is, and the page stands the picture around you at those distances, seen from above and behind.
 
 | On screen | What you see |
 |---|---|
-| You or your car | A blue circle at the bottom center of the screen |
-| Nearby cars, trucks, buses, bicycles, motorcycles, people, and dogs | Models appear at the distance and lateral position measured by the camera and move smoothly. Oncoming vehicles face you |
-| Traffic lights | If the camera can tell which color is lit, only that color lights up |
-| Lane markings | Drawn as white lines |
-| Buildings, roads, and the route | These come from map data, not the camera |
-| Camera feed | In the upper right corner (expand for a larger view) |
+| Your surroundings | The street, buildings, signs, people, and vehicles that the camera sees, with their own shapes and colors |
+| Roadside you have passed | What stood more than 5 m to a side stays beside and behind you for up to 40 m |
+| Ground and sky | Where the camera can't see, the ground and sky take the colors that it does see |
+| You or your car | A blue model in a ring |
+| The route | A blue band on the road, behind what stands on it |
+| Camera feed | In the upper right corner |
 
-Tap "Map" to return to the overhead map. If the camera or recognition service is unavailable, only the map appears. Mount the phone so its rear camera faces the road.
+Without the `velody-reality` service, simple 3D models stand for the vehicles, people, traffic lights, and lane markings that `velody-eyes` detects, on the night map (#349). Tap "Map" to return to the overhead map. If neither service is available, only the map appears. Mount the phone so its rear camera faces the road.
 
 ## Design
 
@@ -53,8 +53,9 @@ The mode can also change during navigation. Velody switches to a driving route w
 - `backend/stage/basemap.py`: The stage fetches map tiles on behalf of the display. The display doesn't access external URLs directly.
 - App: Only during navigation, the app sends the location once a second and runs a foreground service of type `location`. It sends rear-camera frames (640×480, about 6 per second) to the stage's `/eyes` endpoint only while the app is in the foreground.
 - `tools/eyes/server.py` (127.0.0.1:8132): Detects objects, estimates distances, reads traffic light colors, and identifies lane markings in a single frame. It doesn't store the images.
-- `backend/stage/eyes.py`: Converts detections to coordinates in meters and tracks the same objects across frames.
-- `backend/stage/web/reality.js`: Places 3D models on the map using three.js.
+- `tools/reality/server.py` (127.0.0.1:8133): Turns a single frame into a grid of distances and finds the road under the camera. It doesn't store the images.
+- `backend/stage/eyes.py`: Converts detections to coordinates in meters and tracks the same objects across frames. It asks for new surroundings about twice a second.
+- `backend/stage/web/surface.js` and `reality.js`: Build the surface from the grid and draw it, or the 3D models, on the map using three.js.
 
 The [Cuestream contract](cuestream-contract.md) documents the messages.
 
@@ -91,10 +92,28 @@ We use the depth model because we don't know the angle at which the phone is mou
 
 Installation: `tools/eyes/install.sh`, `systemctl --user enable --now velody-eyes`.
 
+## Surroundings model (2026-12-31)
+
+`model-scout find` offered depth and image-to-3D models. The image-to-3D ones make a single object over many seconds, so we compared depth models on 30 front-camera frames of a Tokyo drive with their LiDAR points (`turing-motors/Japan-Open-Driving-Dataset-Sample`).
+
+| Model | Median relative error | Error after fitting the scale | Time (RTX PRO 6000) | Peak memory |
+|---|---|---|---|---|
+| **MoGe-2 ViT-S** (MIT at the pinned revision, selected) | 5.5% | 3.8% | 41 ms | 0.9 GB |
+| MoGe-2 ViT-L | 6.4% | 6.9% | 64 ms | 2.1 GB |
+| Depth Anything 3 Metric Large (Apache 2.0) | 26% | 4.1% | 80 ms | 1.7 GB |
+| Depth Anything V2 Metric Outdoor Small (in `velody-eyes`) | 49% | 8.7% | 52 ms | 0.3 GB |
+
+The authors of MoGe-2 changed the license of later uploads to CC BY-NC-SA 4.0 on 2026-12-11. `tools/reality/server.py` pins the earlier upload that was published under MIT. Check the license again before moving the pin.
+
+Installation: `tools/reality/install.sh`, `systemctl --user enable --now velody-reality`.
+
 ## Limitations
 
 - No live traffic data, lane guidance, or speed enforcement information.
-- Reality View only looks ahead. It doesn't show vehicles beside or behind you or draw anything more than 70 m away.
+- Reality View only looks ahead. It doesn't show vehicles beside or behind you. It draws surroundings up to 120 m away and simple models up to 70 m.
+- One camera sees only one side of each thing. Behind a car or a pole there is a gap, and edges look torn, more so for trees and wires.
+- Moving vehicles aren't kept after they leave the picture. Only the roadside stays behind you, and it can drift when the position is inaccurate.
+- The phone receives a new set of surroundings up to twice a second, about 200 KB each second (roughly 0.7 GB an hour). A slower connection gets them less often.
 - Distance estimates can be off by several meters. Don't use them to make driving decisions.
 - We haven't measured detection performance at night, in rain, or in backlit conditions.
 - Keeping the camera and screen on increases battery drain and heat. We haven't measured either on an actual phone.

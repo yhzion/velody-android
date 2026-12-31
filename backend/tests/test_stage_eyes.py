@@ -98,17 +98,18 @@ class LineTest(SessionCase):
         head = json.dumps({"focal": focal, "turn": turn}).encode()
         return struct.pack(">I", len(head)) + head + b"jpeg"
 
-    def scenes(self, *frames, way=True, ask=None):
+    def scenes(self, *frames, way=True, ask=None, surface=None, page=None):
         async def day():
-            page = Page()
-            s = self.session(page)
+            shown = page or Page()
+            s = self.session(shown)
             if way:
                 s.table.navigation({"route": ROUTE})
                 s.table.navigation({"at": {"lat": 37.5, "lon": 127.0, "heading": 0, "speed": 3.0, "along": 0, "left_m": 11100, "left_s": 900, "step": 0, "to_step": 11100}})
-            with mock.patch.object(eyes, "ask", ask or mock.Mock(return_value=seen(found("car", 320, 15)))) as asked:
+            self.surface = surface or mock.Mock(side_effect=OSError("not installed"))
+            with mock.patch.object(eyes, "ask", ask or mock.Mock(return_value=seen(found("car", 320, 15)))) as asked, mock.patch.object(eyes, "surface", self.surface):
                 await eyes.link(self.Phone(list(frames)), s)
             await asyncio.sleep(0.05)
-            return [m["scene"] for m in page.got if m["type"] == "navigation" and "scene" in m], asked
+            return [m["scene"] for m in shown.got if m["type"] == "navigation" and "scene" in m], asked
 
         return asyncio.run(day())
 
@@ -125,6 +126,31 @@ class LineTest(SessionCase):
     def test_a_service_that_is_away_is_said_once(self):
         scenes, _ = self.scenes(self.frame(), self.frame(), self.frame(), ask=mock.Mock(side_effect=OSError("refused")))
         self.assertEqual(scenes, [{"away": True}])
+
+    def test_his_surroundings_go_to_the_page_and_no_more_often_than_it_takes_them(self):
+        made = {"columns": 2, "rows": 1, "focal": 1.6, "down": [0.0, 1.0, 0.0], "height": 1.4, "depth": "AAAAAA==", "picture": "cGljdHVyZQ=="}
+        scenes, asked = self.scenes(self.frame(), self.frame(), self.frame(), surface=mock.Mock(return_value=made))
+        self.assertEqual(self.surface.call_args_list, [mock.call(b"jpeg", 90, 400.0)])
+        self.assertEqual([m for m in scenes if "surface" in m], [{"surface": made}])
+        self.assertEqual(sum("objects" in m for m in scenes), 3)
+
+    def test_a_line_that_has_not_taken_his_surroundings_gets_no_more(self):
+        made = {"columns": 2, "rows": 1, "focal": 1.6, "down": [0.0, 1.0, 0.0], "height": 1.4, "depth": "AAAAAA==", "picture": "cGljdHVyZQ=="}
+
+        class Slow(Page):
+            async def send(self, text: str) -> None:
+                if "surface" in text:
+                    await asyncio.sleep(1)
+                await super().send(text)
+
+        with mock.patch.object(eyes, "SURFACE_S", 0):
+            self.scenes(self.frame(), self.frame(), self.frame(), self.frame(), surface=mock.Mock(return_value=made), page=Slow())
+        self.assertEqual(self.surface.call_count, 1)
+
+    def test_without_the_reality_view_the_way_goes_on_as_before(self):
+        scenes, _ = self.scenes(self.frame(), self.frame())
+        self.assertEqual(self.surface.call_count, 1)
+        self.assertEqual([sorted(m) for m in scenes], [["lanes", "objects", "thumb"]] * 2)
 
     def test_a_broken_frame_is_passed_over(self):
         scenes, _ = self.scenes(b"\x00\x00\x00\x09{}", self.frame())

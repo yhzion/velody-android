@@ -1,5 +1,5 @@
 //! What `eyes.py` asks of the service of `tools/eyes`, and what it makes of the answer. What that means around him stands in
-//! `velody_logic::eyes`.
+//! `velody_logic::eyes`. And what it asks of the reality view of `tools/reality`, whose answer goes to the page as it is.
 
 use crate::net::{self, Headers, HttpReq, HttpValue, Method, OutError};
 use serde::Deserialize as _;
@@ -53,14 +53,12 @@ impl From<NumError> for EyesError {
     }
 }
 
-/// Shows the service at `url` one picture, to be turned by `turn` degrees, and places what it finds by the pixels `focal` of its
-/// focal length.
-pub async fn look(url: &str, jpeg: Vec<u8>, turn: i64, focal: f64) -> Result<Look, EyesError> {
-    let mut headers = Headers::default();
+/// One picture, to be turned by `turn` degrees, posted to `url`; the JSON object it answers with.
+async fn shown(url: String, jpeg: Vec<u8>, turn: i64, mut headers: Headers) -> Result<Value, EyesError> {
     headers.set("Content-Type", "image/jpeg");
     headers.set("X-Turn", turn.to_string());
     let request = HttpReq {
-        url: format!("{url}/see").into(),
+        url: url.into(),
         method: Method::Post,
         headers,
         body: Some(jpeg),
@@ -71,8 +69,15 @@ pub async fn look(url: &str, jpeg: Vec<u8>, turn: i64, focal: f64) -> Result<Loo
     };
     let HttpValue::Raw(bytes) = net::http(request).await?.value else { return Err(EyesError::Unreadable) };
     // Python's `json.load` also takes a byte order mark.
-    let mut said: Value =
+    let said: Value =
         serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).map_err(|_why| EyesError::Unreadable)?;
+    if said.is_object() { Ok(said) } else { Err(EyesError::Unreadable) }
+}
+
+/// Shows the service at `url` one picture, to be turned by `turn` degrees, and places what it finds by the pixels `focal` of its
+/// focal length.
+pub async fn look(url: &str, jpeg: Vec<u8>, turn: i64, focal: f64) -> Result<Look, EyesError> {
+    let mut said = shown(format!("{url}/see"), jpeg, turn, Headers::default()).await?;
     let Value::Object(fields) = &mut said else { return Err(EyesError::Unreadable) };
     // `seen.get("objects") or ()`
     for list in ["objects", "lanes"] {
@@ -84,4 +89,11 @@ pub async fn look(url: &str, jpeg: Vec<u8>, turn: i64, focal: f64) -> Result<Loo
     let mut seen = Seen::deserialize(said).map_err(|_why| EyesError::Unreadable)?;
     let (things, lanes) = eyes::place(&mut seen, focal)?;
     Ok(Look { things, lanes, thumb })
+}
+
+/// The reality view of `url` makes his surroundings in 3D of one picture whose focal length is `focal` pixels.
+pub async fn surface(url: &str, jpeg: Vec<u8>, turn: i64, focal: f64) -> Result<Value, EyesError> {
+    let mut headers = Headers::default();
+    headers.set("X-Focal", focal.to_string());
+    shown(format!("{url}/surface"), jpeg, turn, headers).await
 }

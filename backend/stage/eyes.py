@@ -1,5 +1,7 @@
 """The phone's camera on a way (#349): what it sees is found by the service of ``tools/eyes``, placed around him in metres, followed
-from picture to picture, and told the page, which builds the reality view of it (``web/reality.js``). Nothing of the camera is kept.
+from picture to picture, and told the page, which builds the reality view of it (``web/reality.js``). Every so often the service of
+``tools/reality`` makes the picture itself into his surroundings in 3D, which the page draws in place of the figures (#480). Nothing of
+the camera is kept.
 
 The phone sends frames on ``/eyes`` while he is on a way and the app is in front: 4 bytes big-endian length of a JSON header
 {"focal": pixels of the upright picture, "turn": degrees the picture must be turned clockwise to stand upright}, then the JPEG."""
@@ -17,6 +19,9 @@ import urllib.request
 log = logging.getLogger("eyes")
 
 EYES_URL = os.environ.get("VELODY_EYES_URL", "http://127.0.0.1:8132")
+REALITY_URL = os.environ.get("VELODY_REALITY_URL", "http://127.0.0.1:8133")
+SURFACE_S = 0.5  # his surroundings are made anew no more often: each is about 120 KB to the phone
+ABSENT_S = 10  # a reality service that is not there is asked again after so long
 NEAR_M, FAR_M = 1.0, 70.0  # closer it is the bonnet or the hand that holds the phone; farther the depth is a guess
 LARGEST = 1_000_000  # bytes of a frame
 CYCLES = ("bicycle", "motorcycle")
@@ -106,6 +111,13 @@ def ask(jpeg: bytes, turn: int) -> dict:
         return json.load(answer)
 
 
+def surface(jpeg: bytes, turn: int, focal: float) -> dict:
+    """One picture as his surroundings in 3D."""
+    headers = {"Content-Type": "image/jpeg", "X-Turn": str(turn), "X-Focal": str(focal)}
+    with urllib.request.urlopen(urllib.request.Request(f"{REALITY_URL}/surface", data=jpeg, headers=headers), timeout=5) as answer:
+        return json.load(answer)
+
+
 def _frame(raw: object) -> tuple[bytes, float, int] | None:
     if not isinstance(raw, bytes) or not 4 < len(raw) <= LARGEST:
         return None
@@ -119,9 +131,32 @@ def _frame(raw: object) -> tuple[bytes, float, int] | None:
 
 
 async def link(ws, session) -> None:
-    """The camera of one phone. Only the newest frame is looked at: while one is looked at, the ones between are passed over."""
+    """The camera of one phone. Only the newest frame is looked at: while one is looked at, the ones between are passed over. The things
+    on the road and his surroundings are each made of the newest, at their own pace."""
     latest: list = []
     new = asyncio.Event()
+    around: list = []
+    turned = asyncio.Event()
+
+    async def surround() -> None:
+        away = False
+        while True:
+            await turned.wait()
+            turned.clear()
+            jpeg, focal, turn = around.pop()
+            if session.table.way is None:
+                continue
+            try:
+                made = await asyncio.to_thread(surface, jpeg, turn, focal)
+            except Exception as exc:  # noqa: BLE001 - the figures on the map stand without it
+                if not away:
+                    log.warning("no reality view: %s", repr(exc)[:160])
+                away = True
+                await asyncio.sleep(ABSENT_S)
+                continue
+            away = False
+            await session.table.surroundings(made)
+            await asyncio.sleep(SURFACE_S)
 
     async def look() -> None:
         tracks, away = Tracks(), False
@@ -146,10 +181,13 @@ async def link(ws, session) -> None:
             session.table.scene({"objects": tracks.update(things, time.monotonic(), speed), "lanes": lanes, **({"thumb": seen["thumb"]} if seen.get("thumb") else {})})
 
     looking = session.spawn(look())
+    surrounding = session.spawn(surround())
     try:
         async for raw in ws:
             if frame := _frame(raw):
-                latest[:] = [frame]
+                latest[:] = around[:] = [frame]
                 new.set()
+                turned.set()
     finally:
         looking.cancel()
+        surrounding.cancel()

@@ -2932,6 +2932,48 @@
               "type": "boolean",
               "const": true,
               "description": "Absent when a picture was read; true: the page goes back to the map."
+            },
+            "surface": {
+              "type": "object",
+              "required": [
+                "columns",
+                "rows",
+                "focal",
+                "down",
+                "height",
+                "depth",
+                "picture"
+              ],
+              "properties": {
+                "columns": {
+                  "type": "integer"
+                },
+                "rows": {
+                  "type": "integer"
+                },
+                "focal": {
+                  "type": "number"
+                },
+                "down": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "height": {
+                  "type": "number"
+                },
+                "depth": {
+                  "type": "string"
+                },
+                "picture": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "description": "Absent unless the reality view has made his surroundings of a picture; it comes alone in its scene."
             }
           },
           "additionalProperties": false,

@@ -51,6 +51,7 @@ pub(crate) struct Config {
     pub vectors_url: String,
     pub singer_url: String,
     pub eyes_url: String,
+    pub reality_url: String,
     pub trusted: Vec<Network>,
     pub files: files::Cache,
 }
@@ -117,6 +118,7 @@ impl Config {
             vectors_url: or("CUE_VECTORS", "http://127.0.0.1:8192"),
             singer_url: "http://127.0.0.1:23765/api/sessions".to_owned(),
             eyes_url: or("VELODY_EYES_URL", "http://127.0.0.1:8132"),
+            reality_url: or("VELODY_REALITY_URL", "http://127.0.0.1:8133"),
             trusted,
             files: files::Cache::load(),
         })

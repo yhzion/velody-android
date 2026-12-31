@@ -1,0 +1,18 @@
+{
+  "type": "navigation",
+  "scene": {
+    "surface": {
+      "columns": 2,
+      "rows": 1,
+      "focal": 1.6,
+      "down": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "height": 1.4,
+      "depth": "6AMAAA==",
+      "picture": "cGljdHVyZQ=="
+    }
+  }
+}

@@ -1,0 +1,26 @@
+[Unit]
+Description=Velody reality view: his surroundings in 3D from the phone's camera, on a way (127.0.0.1:8133, GPU 1)
+After=network.target
+# Without it the map with the simple figures stands: a server that keeps failing is given up after a while.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+# About 1 GB of a card, which GPU 1 had 6 GB free of on 2026-12-31; when it is full it takes GPU 0.
+[Service]
+Type=simple
+Environment=VELODY_REALITY_DEVICE=cuda:1,cuda:0,cpu
+Environment=PYTHONUNBUFFERED=1
+Environment=HF_HUB_OFFLINE=1
+Environment=OMP_NUM_THREADS=4
+WorkingDirectory=%h/yhzion/velody-android/tools/reality
+ExecStart=%h/.local/share/velody/reality/venv/bin/python %h/yhzion/velody-android/tools/reality/server.py
+Restart=on-failure
+RestartSec=5
+RestartSteps=4
+RestartMaxDelaySec=60
+CPUWeight=50
+MemoryHigh=8G
+MemoryMax=12G
+
+[Install]
+WantedBy=default.target

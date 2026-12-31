@@ -58,6 +58,10 @@ The camera on the way (`tools/eyes`, run as a service of its own; no model is pa
 V2 Metric Outdoor Small — Apache License 2.0; YOLOP — MIT License; ONNX Runtime — MIT License. Measured on KITTI frames (CC BY-NC-SA 3.0), none
 of which is part of this repository.
 
+The reality view (`tools/reality`, run as a service of its own; no model is part of this repository): MoGe-2 ViT-S (Microsoft) at revision
+`679230677b4d`, published under the MIT License (later uploads are CC BY-NC-SA 4.0 and are not used); its code and utils3d — MIT License; its
+image encoder DINOv2 (Meta) — Apache License 2.0.
+
 Online services queried at runtime: Open-Meteo (weather), OpenStreetMap Nominatim
 (place names and destinations), OpenStreetMap tiles (maps, © OpenStreetMap contributors, ODbL), OpenFreeMap vector tiles
 (the navigation map), FOSSGIS OSRM routing, Photon and Overpass (navigation destinations), LRCLIB (synced lyrics), YouTube (music search and audio).
