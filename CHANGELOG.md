@@ -9,7 +9,11 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 ### Added
 
 - Reality View now shows your surroundings as the camera sees them. The street, buildings, signs, and vehicles stand around you in 3D with their own shapes and colors, and the roadside you pass stays beside you. Parts that the camera can't see are left empty. Tap “Map” to return to the overhead map.
-- These surroundings need the new `velody-reality` service. On the workstation, run `tools/reality/install.sh`, then `systemctl --user enable --now velody-reality`. Without it, you see the simple figures as before. While you're on the way, the phone receives about 200 KB more per second, or about 0.7 GB an hour.
+- These surroundings need the new `velody-reality` service. On the workstation, run `tools/reality/install.sh`, then `systemctl --user enable --now velody-reality`. Without it, you see the simple figures as before. While these surroundings show, the phone receives about 240 KB per second, or about 0.85 GB an hour.
+
+### Removed
+
+- Navigation no longer shows the small camera picture in the upper right corner. The camera is still used to build the view around you.
 
 ## [1.2.70] - 2026-12-31
 

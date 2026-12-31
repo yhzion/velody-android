@@ -11,11 +11,10 @@ use velody_logic::py::value;
 
 const ASK_S: f64 = 5.0;
 
-/// What one picture holds: things and lines of lanes around him, and a small copy of it when the service sends one.
+/// What one picture holds: things and lines of lanes around him.
 pub struct Look {
     pub things: Vec<Thing>,
     pub lanes: Vec<Line>,
-    pub thumb: Option<Value>,
 }
 
 /// Why nothing is seen. The map goes on without the camera's things.
@@ -85,10 +84,9 @@ pub async fn look(url: &str, jpeg: Vec<u8>, turn: i64, focal: f64) -> Result<Loo
             fields.remove(list);
         }
     }
-    let thumb = fields.remove("thumb").filter(value::truthy);
     let mut seen = Seen::deserialize(said).map_err(|_why| EyesError::Unreadable)?;
     let (things, lanes) = eyes::place(&mut seen, focal)?;
-    Ok(Look { things, lanes, thumb })
+    Ok(Look { things, lanes })
 }
 
 /// The reality view of `url` makes his surroundings in 3D of one picture whose focal length is `focal` pixels.

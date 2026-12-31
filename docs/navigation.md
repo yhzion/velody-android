@@ -4,7 +4,7 @@ Say "서울역까지 안내해 줘" and the whole screen becomes a 3D map that f
 
 ## Reality View
 
-On 2026-12-27, you asked for an experience like Reality View in Tesla FSD 15, and on 2026-12-31 you asked for it again (#480). Tesla uses several cameras around the car and a generative model to recreate the surroundings. The phone has one camera facing the road, so Velody lays that camera's own picture out in depth: a model reads how far away each pixel is, and the page stands the picture around you at those distances, seen from above and behind.
+On 2026-12-27, you asked for an experience like Reality View in Tesla FSD 15, and on 2026-12-31 you asked for it again (#480). Tesla uses several cameras around the car and a generative model to recreate the surroundings. The phone has one camera facing the road, so Velody lays that camera's own picture out in depth: a model reads how far away each pixel is, and the page stands the picture around you at those distances, seen from above and behind. The camera's picture itself isn't shown.
 
 | On screen | What you see |
 |---|---|
@@ -13,7 +13,6 @@ On 2026-12-27, you asked for an experience like Reality View in Tesla FSD 15, an
 | Ground and sky | Where the camera can't see, the ground and sky take the colors that it does see |
 | You or your car | A blue model in a ring |
 | The route | A blue band on the road, behind what stands on it |
-| Camera feed | In the upper right corner |
 
 Without the `velody-reality` service, simple 3D models stand for the vehicles, people, traffic lights, and lane markings that `velody-eyes` detects, on the night map (#349). Tap "Map" to return to the overhead map. If neither service is available, only the map appears. Mount the phone so its rear camera faces the road.
 
@@ -113,7 +112,7 @@ Installation: `tools/reality/install.sh`, `systemctl --user enable --now velody-
 - Reality View only looks ahead. It doesn't show vehicles beside or behind you. It draws surroundings up to 120 m away and simple models up to 70 m.
 - One camera sees only one side of each thing. Behind a car or a pole there is a gap, and edges look torn, more so for trees and wires.
 - Moving vehicles aren't kept after they leave the picture. Only the roadside stays behind you, and it can drift when the position is inaccurate.
-- The phone receives a new set of surroundings up to twice a second, about 200 KB each second (roughly 0.7 GB an hour). A slower connection gets them less often.
+- The phone receives a new set of surroundings up to twice a second, about 240 KB each second (roughly 0.85 GB an hour). A slower connection gets them less often.
 - Distance estimates can be off by several meters. Don't use them to make driving decisions.
 - We haven't measured detection performance at night, in rain, or in backlit conditions.
 - Keeping the camera and screen on increases battery drain and heat. We haven't measured either on an actual phone.

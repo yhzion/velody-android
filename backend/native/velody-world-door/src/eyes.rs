@@ -9,7 +9,7 @@ pub(crate) async fn call(name: &str, args: &[Value]) -> Value {
     let asked = (args.first().and_then(Value::as_str), args.get(1).and_then(Value::as_i64), args.get(2).and_then(Value::as_f64));
     let ("eyes.look", (Some(jpeg), Some(turn), Some(focal))) = (name, asked) else { return json!({"not_asked": name}) };
     match velody_out::eyes::look(URL, jpeg.into(), turn, focal).await {
-        Ok(seen) => json!({"got": {"things": seen.things, "lanes": seen.lanes, "thumb": seen.thumb}}),
+        Ok(seen) => json!({"got": {"things": seen.things, "lanes": seen.lanes}}),
         Err(_) => json!({"raises": "away"}),
     }
 }

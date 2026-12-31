@@ -178,7 +178,7 @@ async def link(ws, session) -> None:
                 continue
             away = False
             speed = float((way.get("at") or {}).get("speed") or 0)
-            session.table.scene({"objects": tracks.update(things, time.monotonic(), speed), "lanes": lanes, **({"thumb": seen["thumb"]} if seen.get("thumb") else {})})
+            session.table.scene({"objects": tracks.update(things, time.monotonic(), speed), "lanes": lanes})
 
     looking = session.spawn(look())
     surrounding = session.spawn(surround())

@@ -117,7 +117,7 @@ class LineTest(SessionCase):
         scenes, asked = self.scenes(self.frame(), self.frame())
         self.assertEqual(asked.call_args.args, (b"jpeg", 90))
         self.assertEqual([(o["kind"], o["z"]) for o in scenes[-1]["objects"]], [("car", 15)])
-        self.assertEqual(scenes[-1]["thumb"], "dGh1bWI=")
+        self.assertNotIn("thumb", scenes[-1])  # the camera's own picture is not put on his screen
 
     def test_without_a_way_nothing_is_looked_at(self):
         scenes, asked = self.scenes(self.frame(), way=False)
@@ -150,7 +150,7 @@ class LineTest(SessionCase):
     def test_without_the_reality_view_the_way_goes_on_as_before(self):
         scenes, _ = self.scenes(self.frame(), self.frame())
         self.assertEqual(self.surface.call_count, 1)
-        self.assertEqual([sorted(m) for m in scenes], [["lanes", "objects", "thumb"]] * 2)
+        self.assertEqual([sorted(m) for m in scenes], [["lanes", "objects"]] * 2)
 
     def test_a_broken_frame_is_passed_over(self):
         scenes, _ = self.scenes(b"\x00\x00\x00\x09{}", self.frame())

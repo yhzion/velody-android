@@ -115,9 +115,6 @@ async fn look(session: Rc<RefCell<Session>>, latest: Rc<Latest>, url: String, cl
         let mut scene = Map::new();
         scene.insert("objects".to_owned(), serde_json::to_value(shown)?);
         scene.insert("lanes".to_owned(), serde_json::to_value(seen.lanes)?);
-        if let Some(thumb) = seen.thumb {
-            scene.insert("thumb".to_owned(), thumb);
-        }
         table::scene(&session, Value::Object(scene));
     }
 }
@@ -151,7 +148,7 @@ mod tests {
     /// What Python sends the page for it, to the byte.
     const TOLD: &str = concat!(
         r#"{"type": "navigation", "scene": {"objects": [{"id": 1, "kind": "car", "x": 0.0, "z": 15.0}], "#,
-        r#""lanes": [[[-4.0, 8.0], [-4.0, 16.0]]], "thumb": "dGh1bWI="}}"#
+        r#""lanes": [[[-4.0, 8.0], [-4.0, 16.0]]]}}"#
     );
     const AWAY: &str = r#"{"type": "navigation", "scene": {"away": true}}"#;
     /// No service answers there.

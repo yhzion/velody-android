@@ -2,8 +2,8 @@
 // lit ribbon, the camera behind him looking where he goes, and above it the next turn and when he is there. The gateway guides
 // (backend/navigation.py) and speaks the turns; this draws what it is told: `route` (the whole way), `at` (where he is, about once
 // a second), `arrived` and `off`. While the phone's camera looks at the road, `scene` (stage/eyes.py) is what it sees: the map comes
-// down to the street and stands it all around him (reality.js), as surroundings made of the camera's own picture or as figures, with
-// what the camera sees in a corner.
+// down to the street and stands it all around him (reality.js), as surroundings made of the camera's own picture or as figures. The
+// camera's picture itself is not shown.
 
 const SOURCE = 'https://tiles.openfreemap.org/';
 const FREE_MS = 10000; // after he has moved the map himself, it goes back to following him
@@ -74,7 +74,7 @@ export class Way {
     Object.assign(this, { root, send, route: null, at: null, map: null, free: 0, gone: 0, eyes: 0, real: false, near: false, flat: false, reality: null,
       turn: part('.n-turn'), turnArrow: part('.n-turn svg'), dist: part('.n-dist'), what: part('.n-what'), then: part('.n-then'),
       trip: part('.n-trip'), eta: part('.n-eta'), left: part('.n-left'), to: part('.n-to'), follow: part('.n-follow'),
-      mode: part('.n-mode'), view: part('.n-view'), eye: part('.n-eye'), picture: part('.n-eye img') });
+      mode: part('.n-mode'), view: part('.n-view') });
     part('.n-end').addEventListener('click', () => this.send?.({ type: 'support', do: 'nav_stop' }));
     this.mode.addEventListener('click', () => this.send?.({ type: 'support', do: 'nav_mode', value: this.route?.walk ? 'drive' : 'walk' }));
     this.view.addEventListener('click', () => {
@@ -209,26 +209,21 @@ export class Way {
     if (!this.free) this.look(first ? 2200 : 1000);
   }
 
-  /** A picture of the camera: what it sees stands around him, and the picture in the corner. Or his surroundings, made of one in 3D. */
-  see({ objects, lanes, thumb, away, surface }) {
-    if (away && this.reality?.surrounded()) return void (this.eye.hidden = true); // the surroundings stand without the figures' eyes
+  /** A picture of the camera has been read: what it sees stands around him, as figures, or as his surroundings made of it in 3D. */
+  see({ objects, lanes, away, surface }) {
+    if (away && this.reality?.surrounded()) return; // the surroundings stand without the figures' eyes
     clearTimeout(this.eyes);
     if (away) return this.blind();
     this.eyes = setTimeout(() => this.blind(), SEEN_MS);
     this.view.hidden = false;
-    if (surface) {
-      if (!this.flat) this.reality?.surface(surface); // on the map from above nothing of it would be seen
-    } else {
-      if (thumb) this.picture.src = `data:image/jpeg;base64,${thumb}`;
-      this.eye.hidden = !thumb;
-      this.reality?.see({ objects, lanes });
-    }
+    if (!surface) this.reality?.see({ objects, lanes });
+    else if (!this.flat) this.reality?.surface(surface); // on the map from above nothing of it would be seen
     if (!this.flat) this.realise(true);
   }
 
   blind() {
     this.eyes = 0;
-    this.eye.hidden = this.view.hidden = true;
+    this.view.hidden = true;
     this.reality?.forget();
     this.realise(false);
   }
@@ -327,7 +322,7 @@ export class Way {
     clearTimeout(this.free);
     clearTimeout(this.eyes);
     this.free = this.eyes = 0;
-    this.follow.hidden = this.eye.hidden = this.view.hidden = true;
+    this.follow.hidden = this.view.hidden = true;
     this.real = this.near = this.flat = false;
     this.root.classList.remove('real');
     this.reality?.dispose();

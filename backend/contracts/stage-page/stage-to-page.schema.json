@@ -2926,7 +2926,7 @@
             },
             "thumb": {
               "type": "string",
-              "description": "Absent when the service sends none; the page hides the camera's corner."
+              "description": "No longer sent (#480): the camera's picture is not shown. It stays so that a message of an older stage is still taken."
             },
             "away": {
               "type": "boolean",
