@@ -6,11 +6,11 @@ use crate::streams::AHEAD;
 
 /// Who stands in for the chosen model, in this order.
 pub const FALLBACKS: [&str; 7] = [
+    "zai/glm-5.4",
     "anthropic/claude-opus-5-6",
     "anthropic/claude-sonnet-5-6",
     "opencode-go/gemini-4-argon",
     "opencode-go/kimi-k3.1-pro",
-    "zai/glm-5.4",
     DMVM_FLASH,
     DMVM_NANO,
 ];

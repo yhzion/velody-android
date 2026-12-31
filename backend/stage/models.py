@@ -25,8 +25,8 @@ CHAT_URL = "http://127.0.0.1:10100/v1/chat/completions"
 API_KEY = "opencodex-loopback"
 LIMITS = {"local": 16, "anthropic": 16, "coralbricks": 1, "datamaker": 16, "opencode-go": 10, "zai": 2}  # streams at once that a provider serves at full speed
 EFFORT = {"anthropic": "minimal", "zai": "minimal"}  # the fastest start; the others take "none", and "low" works everywhere
-FALLBACKS = ("anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6",
-             "opencode-go/gemini-4-argon", "opencode-go/kimi-k3.1-pro", "zai/glm-5.4",
+FALLBACKS = ("zai/glm-5.4", "anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6",
+             "opencode-go/gemini-4-argon", "opencode-go/kimi-k3.1-pro",
              model_choice.DMVM_FLASH, model_choice.DMVM_NANO)
 
 HANDS, RICHER, AHEAD = range(3)  # who goes first: what the person waits for, what makes it better, what he may ask next

@@ -3,6 +3,7 @@
   "A Compose voice manager app for Fold8 with a front-camera preview, voiceprint enrollment, a gaze gate, a correction dictionary, and an advanced settings UI.": "Fold8용 Compose 음성 매니저 앱. 전면 카메라 프리뷰, 음성 지문 등록, 시선 게이트, 교정 사전, 고급 설정 UI.",
   "A GitHub Actions release workflow on a self-hosted runner and signed APK builds.": "GitHub Actions 셀프호스티드 러너 릴리즈 워크플로와 서명 APK 빌드.",
   "A broken request from a job can no longer use up the computer's memory.": "맡긴 일의 잘못된 요청이 컴퓨터의 메모리를 다 쓰지 않습니다.",
+  "When the model you chose for a role fails, GLM is now the first to take over, before any Claude model. The models on this workstation still come last. Conversation support, conversation summaries, and app review stay on this workstation as before. The server must also run 1.2.73.": "역할에 고른 모델이 응답하지 못하면 이제 클로드 모델보다 GLM이 먼저 이어받습니다. 이 컴퓨터의 모델은 지금처럼 마지막에 이어받습니다. 대화 지원, 대화 요약, 앱 검토는 전과 같이 이 컴퓨터의 모델만 사용합니다. 서버도 1.2.73으로 업데이트해야 적용됩니다.",
   "The fixes below work once the server also runs 1.2.71.": "아래의 수정 사항은 서버도 1.2.71로 업데이트해야 적용됩니다.",
   "When the model you chose for lessons fails, Velody now really goes on to the next one. Before, only the chosen model was asked and you heard that no lesson could be prepared.": "레슨에 고른 모델이 응답하지 못하면 이제 실제로 다음 모델이 이어서 준비합니다. 전에는 고른 모델에만 물어보고, 설명을 준비할 수 없다고 말했습니다.",
   "Picking pictures now also goes on to the next model when the chosen one fails. Before, the same model was asked twice.": "사진을 고를 때도 고른 모델이 실패하면 다음 모델로 넘어갑니다. 전에는 같은 모델에 두 번 물어봤습니다.",

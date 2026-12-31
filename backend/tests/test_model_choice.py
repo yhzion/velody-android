@@ -123,7 +123,7 @@ class ModelChoiceTest(unittest.TestCase):
         for role, model in chosen.items():
             self.assertIsNone(model_choice.choose(role, model))
         self.assertEqual(model_choice.current(), {**model_choice.DEFAULTS, **chosen})
-        self.assertEqual(model_choice.pool("dance"), ["zai/glm-5", "anthropic/claude-opus-5-6", "zai/glm-5.4", "local/dmvm-flash", "local/dmvm-nano"])
+        self.assertEqual(model_choice.pool("dance"), ["zai/glm-5", "zai/glm-5.4", "anthropic/claude-opus-5-6", "local/dmvm-flash", "local/dmvm-nano"])
         self.assertEqual(model_choice.pool("lyrics")[0], "anthropic/claude-opus-5-6", "and once only")
         self.assertEqual(len(model_choice.pool("lyrics")), 5)
 
