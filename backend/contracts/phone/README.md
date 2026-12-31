@@ -52,6 +52,9 @@ terminal state ends the task. `reply` means an answer is on the phone,
 not that an operation was completed. The gateway sends a fixed Korean
 `assistant_text` acknowledgment, never a new request. The phone shows the
 actual result locally. Invalid reports, including extra fields, are dropped.
+`blocked` may carry `"reason":"press"`: only a button is left that the owner
+presses himself. An older gateway drops a report with this field, so the phone
+sends it only when `welcome.features` has `android_task_press`.
 Ids cannot be reused, transferred between phones or resumed on a replacement
 socket. On disconnect the binding ends; drafts and notices are not queued.
 

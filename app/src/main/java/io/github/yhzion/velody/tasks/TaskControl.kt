@@ -98,6 +98,8 @@ internal class TaskControl(
     private val send: (Long, String) -> Boolean,
     private val vpn: (String) -> Boolean,
     private val parse: (String, Boolean) -> TaskDevice,
+    /** Whether the gateway understands that only a button of his is left. */
+    private val knowsPress: () -> Boolean = { false },
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val pause: suspend () -> Unit = { delay(2_000) },
 ) {
@@ -284,7 +286,8 @@ internal class TaskControl(
         exchange(view, device ?: return, TaskReview(TaskAction.STATUS, "", submittedRev))
     }
 
-    private fun report(ticket: TaskTicket, state: String) = send(ticket.origin, WireCodec.androidTaskState(ticket.id, state))
+    private fun report(ticket: TaskTicket, state: String, press: Boolean = false) =
+        send(ticket.origin, WireCodec.androidTaskState(ticket.id, state, press && knowsPress()))
 
     private fun exchange(view: TaskPanel, ride: TaskDevice, request: TaskReview) {
         poll?.cancel()
@@ -365,7 +368,7 @@ internal class TaskControl(
         device?.close()
         device = null
         current.value = view.copy(progress = status, active = false, busy = false, cancelling = false, review = null, visible = true, notice = notice)
-        if (notify) report(view.ticket, status.state)
+        if (notify) report(view.ticket, status.state, status.press)
     }
 
     private companion object {

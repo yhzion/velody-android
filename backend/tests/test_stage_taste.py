@@ -97,7 +97,7 @@ class SongTest(LateCase):
             told = self.told(page)
             self.assertEqual([(t["id"], t["genre"][0][0], t["from"], "energy" in t) for t in told],
                              [("노래", "kpop", "part", False), ("노래", "trot", "whole", True)])
-            self.assertEqual(taste.genre(performance._known["노래"].track), "trot")
+            self.assertEqual(performance._known["노래"].track["taste"]["genre"][0][0], "trot")
         for play in ("first", "again"):
             with self.subTest(play=play):
                 self.play(story)
@@ -144,7 +144,7 @@ class SongTest(LateCase):
                 p = performance._known["song"]
                 self.assertFalse(p.task.done())
                 self.assertIn("play", [m["type"] for m in page.got])
-                self.assertIsNone(taste.genre(p.track))
+                self.assertFalse(p.track.get("taste"))
             with self.subTest(answer=answer):
                 self.play(story)
 

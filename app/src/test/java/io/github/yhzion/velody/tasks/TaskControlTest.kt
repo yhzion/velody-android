@@ -22,6 +22,7 @@ internal class TaskFixture {
     var link = 8L
     var online = true
     var routed = true
+    var knowsPress = false
     val gateway = mutableListOf<Pair<Long, JSONObject>>()
     val calls = mutableListOf<String>()
     val states get() = gateway.map { it.second.getString("state") }
@@ -48,6 +49,7 @@ internal class TaskFixture {
                 close = { calls.add("close") },
             )
         },
+        knowsPress = { knowsPress },
         io = Dispatchers.Unconfined,
         pause = { ticks.receive() },
     ).apply { bind(link) }
@@ -232,6 +234,28 @@ class TaskControlTest {
         tick()
         assertEquals(listOf("start:$goal", "guide:0:색만 변경", "status", "status", "status", "status", "close"), calls)
         assertEquals(listOf("active", "verified"), states)
+    }
+
+    @Test
+    fun aButtonThatIsLeftToHimIsToldOnlyToAGatewayThatKnowsTheWord() {
+        for (knows in listOf(false, true)) {
+            val f = TaskFixture()
+            with(f) {
+                knowsPress = knows
+                review()
+                answer = { RideStatus(0, 2, 1, "blocked", press = true) }
+                control.confirm(view)
+                assertEquals(listOf("active", "blocked"), states)
+                assertEquals(if (knows) "press" else "", gateway.last().second.optString("reason"))
+                assertFalse(gateway.first().second.has("reason"))
+                draft(id = "next")
+                control.reviewStart(view, invitation, false, "")
+                answer = { RideStatus(0, 2, 1, "blocked") }
+                control.confirm(view)
+                assertFalse("nothing is left to press here", gateway.last().second.has("reason"))
+                scope.cancel()
+            }
+        }
     }
 
     @Test

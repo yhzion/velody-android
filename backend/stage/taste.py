@@ -87,11 +87,6 @@ def record(heard: dict, track: dict, beats: dict | None = None) -> dict:
     return out
 
 
-def genre(track: dict) -> str | None:
-    found = (track.get("taste") or {}).get("genre")
-    return found[0][0] if found else None
-
-
 # ------------------------------------------------------------------ hearing it
 
 palate = songs.Resident(Path.home() / ".local/share/velody/palate", "palate.py")

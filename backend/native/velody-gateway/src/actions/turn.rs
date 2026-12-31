@@ -728,6 +728,7 @@ pub async fn on_hand(actions: &ActionsRef, phone: &PhoneRef, turn: &TurnRef) -> 
         && let Some(diary) = diary
     {
         phones::spawn(actions, "diary warmed", move |_| async move {
+            sentence_over().await?; // he may go on with “on my other phone”: then it is not read here
             diary.warm().await;
             Ok(())
         });

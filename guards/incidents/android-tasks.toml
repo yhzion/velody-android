@@ -24,3 +24,49 @@ guards = [
 file = "app/src/main/java/io/github/yhzion/velody/tasks/TaskControl.kt"
 old = "if (current.value?.finished != true) release()"
 new = "release()"
+
+[[incident]]
+id = "rust-later-task-press"
+fixed = "1.2.70"
+says = "직접 누를 버튼만 남겨 두고 멈추면, 대화에서도"
+cause = "the phone told the gateway only that the task was blocked, so the conversation said that it could not be carried out while the phone waited for one press of his"
+kind = "lost-state"
+[incident.rust]
+guards = ["cargo:velody-gateway::hearing::android_task_tests::a_button_that_is_left_to_him_is_told_apart_and_nothing_else_has_a_reason"]
+marker = "he is not told that a button is left to him"
+[incident.rust.replant]
+file = "backend/native/velody-gateway/src/android_tasks.rs"
+old = "(Status::Blocked, Some(Reason::Press)) => Status::Press,"
+new = "(Status::Blocked, Some(Reason::Press)) => Status::Blocked,"
+
+[[incident]]
+id = "rust-later-task-wait"
+fixed = "1.2.70"
+says = "휴대폰 앱과 상관없는 요청은"
+cause = "every request waited for the end of the sentence before anything was begun for it, because he could still add that a phone was to do it; the weather and small talk waited too"
+kind = "slow"
+[incident.rust]
+guards = ["cargo:velody-gateway::hearing::android_task_tests::only_what_the_phone_could_be_asked_for_waits_for_the_end_of_the_sentence"]
+marker = "nothing was begun while he could still go on"
+[incident.rust.replant]
+file = "backend/native/velody-gateway/src/android_tasks.rs"
+old = "Binding::Free => intent::private(text),"
+new = "Binding::Free => true,"
+
+[[incident]]
+id = "rust-later-road-motorbike"
+fixed = "1.2.70"
+says = "리얼리티 뷰에 오토바이도 나타납니다."
+cause = "the detector calls it a motorbike and the list of the road's things knew only motorcycle, so each one was dropped"
+kind = "dead-name"
+[incident.rust]
+guards = ["cargo:velody-eyes::road::tests::a_motorcycle_is_one_by_either_name_of_a_detector"]
+marker = "a motorcycle is left out of the road"
+[[incident.rust.replant]]
+file = "backend/native/velody-eyes/src/road/mod.rs"
+old = "const KINDS: [(&str, &str); 10] = ["
+new = "const KINDS: [(&str, &str); 9] = ["
+[[incident.rust.replant]]
+file = "backend/native/velody-eyes/src/road/mod.rs"
+old = '    ("motorbike", "motorcycle"), // what this detector says'
+new = ""

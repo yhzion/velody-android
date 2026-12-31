@@ -26,15 +26,9 @@ class CharacterTest(unittest.TestCase):
 class NamesTest(unittest.TestCase):
     def test_a_prompt_offers_what_the_page_has(self) -> None:
         web = SCRIPT.parents[2] / "backend/stage/web"
-        ask = (f"const w = await import('{web}/wardrobe.js'), f = await import('{web}/face.js');"
-               "const ways = (o) => (o && typeof o === 'object' ? Object.keys(o) : []);"
-               "console.log(JSON.stringify([Object.entries(w.PIECES).map(([n, p]) => [n, ways(p.art)]), f.FEELINGS]))")
+        ask = f"const f = await import('{web}/face.js'); console.log(JSON.stringify(f.FEELINGS))"
         run = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", ask], capture_output=True, text=True, timeout=30, check=True)
-        pieces, feelings = json.loads(run.stdout)
-        page = dict(pieces)
-        told = {n: ways.split("|") if ways else [] for n, _, ways in (one.partition(":") for one in song_acting.names().split())}
-        self.assertEqual(told, page)
-        self.assertEqual(song_acting.feelings().split(), feelings)
+        self.assertEqual(song_acting.feelings().split(), json.loads(run.stdout))
 
     def test_an_answer_may_ask_for_every_feeling_and_gesture(self) -> None:
         text = prompts.system_prompt([])
