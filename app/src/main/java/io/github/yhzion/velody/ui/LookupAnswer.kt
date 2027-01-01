@@ -42,7 +42,7 @@ internal fun LookupAnswer(tasks: TaskControl, owner: Int, line: String) {
         Box(
             Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.displayCutout)
                 .padding(start = 16.dp, end = 16.dp, top = 54.dp)
-                .drawWithContent { if (tasks.lookupVisible(owner, line)) drawContent() },
+                .drawWithContent { tasks.drawLookup(owner, line) { drawContent() } },
             contentAlignment = Alignment.TopCenter,
         ) {
             Text(

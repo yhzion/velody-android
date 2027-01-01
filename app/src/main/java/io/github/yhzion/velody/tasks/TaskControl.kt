@@ -315,13 +315,18 @@ internal class TaskControl(
     private fun armLookup(request: LookupSession) {
         request.arm(scope, lookupTimers) {
             synchronized(this@TaskControl) {
-                if (lookupSession === request && request.expired) retireLookup()
+                if (lookupSession === request && request.expired) {
+                    checkSpeechPrivacy()
+                    retireLookup()
+                }
             }
         }
     }
 
-    private fun displayable(request: LookupSession) = lookupSession === request && request.origin == conversation && live() &&
-        front == request.owner && focused && current.value == null && casts.isEmpty() && lookupReady() && !request.expired
+    private fun privateHost(request: LookupSession) = request.origin == conversation && live() && front == request.owner &&
+        focused && current.value == null && casts.isEmpty() && lookupReady()
+
+    private fun displayable(request: LookupSession) = lookupSession === request && privateHost(request) && !request.expired
 
     /** Only a submitted form can be waiting for focus. A timeout retires its ticket, not the
      * worker: a stalled system service must never accumulate another call behind it. */
@@ -418,11 +423,25 @@ internal class TaskControl(
 
     @Synchronized
     fun lookupVisible(owner: Int, text: String): Boolean {
-        val request = lookupSession ?: return false
+        val request = lookupSession ?: run { checkSpeechPrivacy(); return false }
         if (owner != request.owner || text != answer.value) return false
-        if (displayable(request)) return true
-        if (request.expired) retireLookup() else invalidateLookup()
+        if (privateHost(request)) {
+            if (!request.expired) return true
+            retireLookup()
+            return false
+        }
+        invalidateLookup()
         return false
+    }
+
+    private fun checkSpeechPrivacy() {
+        val speech = lookupSpeech ?: return
+        if (!speech.interrupted && !privateHost(speech)) interruptLookupSpeech()
+    }
+
+    @Synchronized
+    fun drawLookup(owner: Int, text: String, draw: () -> Unit) {
+        if (lookupVisible(owner, text)) draw()
     }
 
     @Synchronized
@@ -435,6 +454,7 @@ internal class TaskControl(
         if (attached == 0) return
         attached--
         if (attached != 0) return
+        checkSpeechPrivacy()
         if (answer.value == null) visualHold = false
         else if (lookupSession?.expired == true) retireLookup()
         else invalidateLookup()
@@ -558,7 +578,7 @@ internal class TaskControl(
         val view = current.value
         if (event.action == "start") {
             if (!used.add(event.id)) return
-            if (supportsLookups && phoneQuery(event.text) != null) {
+            if (lookupSession?.showing == false || supportsLookups && phoneQuery(event.text) != null) {
                 report(TaskTicket(event.origin, event.id, null), "declined")
                 return
             }

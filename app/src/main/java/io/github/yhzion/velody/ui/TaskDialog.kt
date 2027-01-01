@@ -150,7 +150,8 @@ private fun TaskForm(view: TaskPanel, tasks: TaskControl) {
         Text(spoken)
     }
     view.notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    val lookupOnly = !view.compact && spoken == null && tasks.supportsLookups && view.handoff == Handoff.None
+    val lookupOnly = !view.compact && !expanded && spoken == null && tasks.supportsLookups && view.handoff == Handoff.None &&
+        remote == null && invitation.isEmpty() && (goal.isBlank() || phoneQuery(goal) != null)
     val plain = !expanded && (view.compact || lookupOnly)
     // A retry beside invitation fields is for the failed handoff, not a new local question.
     val retry = view.handoff == Handoff.Failed && (spoken != null || phoneQuery(goal) == null)
@@ -158,7 +159,7 @@ private fun TaskForm(view: TaskPanel, tasks: TaskControl) {
         if (lookupOnly) Text("이 폰의 다음 알람, 배터리, 충전 상태나 남은 저장 공간을 물어보세요.")
         Button(
             onClick = { tasks.offer(view, goal) },
-            enabled = WireCodec.taskText(spoken ?: goal) && (!lookupOnly || phoneQuery(goal) != null),
+            enabled = WireCodec.taskText(spoken ?: goal),
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Do it on this phone") }
         if (plain) {

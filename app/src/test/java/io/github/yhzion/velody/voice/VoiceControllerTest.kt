@@ -167,6 +167,7 @@ class VoiceControllerTest {
         waitFor("the phone answers without a handoff") { link.sent("android_lookup_done").isNotEmpty() }
         val answer = checkNotNull(controller.tasks.lookupAnswer.value)
         assertTrue(answer, answer.contains("GB") || answer.contains("MB"))
+        assertTrue(link.sent.none { answer in it.toString() })
         assertEquals(setOf("type", "id"), link.sent("android_lookup_done").single().keys().asSequence().toSet())
         assertNull(controller.tasks.panel.value)
         assertNull(app.nextStartedActivity)
@@ -180,6 +181,24 @@ class VoiceControllerTest {
         assertEquals(1, link.sent("android_lookup_done").size)
         assertTrue(link.sent("android_task_answer").isEmpty())
         assertTrue(link.sent("android_task_state").isEmpty())
+    }
+
+    @Test
+    fun switchingSurfacesCannotRestoreThePreviousOwnersAnswer() {
+        goOnline()
+        controller.tasks.foreground(1, true)
+        controller.setLookupSurfaceReady(1, true)
+        fun ask(id: String) {
+            hooks.onEvent(ServerEvent.AndroidLookup(id, "다음 알람 언제야?", link.origin))
+            waitFor("answer for $id") { link.sent("android_lookup_done").any { it.getString("id") == id } }
+            assertNotNull(controller.tasks.lookupAnswer.value)
+        }
+        ask("old")
+        controller.setLookupSurfaceReady(2, true)
+        controller.setLookupSurfaceReady(1, true)
+        controller.setLookupSurfaceReady(2, false)
+        assertNull(controller.tasks.lookupAnswer.value)
+        ask("new")
     }
 
     @Test

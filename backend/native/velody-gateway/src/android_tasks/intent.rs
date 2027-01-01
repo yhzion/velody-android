@@ -90,6 +90,8 @@ enum Route {
 fn changes(words: &str) -> bool {
     // A set or registered alarm isn't an instruction to set or register one.
     contains(words, &["등록해", "등록하고", "추가해", "추가하고", "삭제해", "삭제하고", "지워", "지우고", "해제해"])
+        || contains(words, &["예약해줘", "예약해주", "예약하고"])
+        || words.ends_with("예약해")
         || contains(words, &["변경해", "취소해", "바꿔", "바꾸고", "옮겨", "끄고", "켜고", "꺼줘", "켜줘", "꺼주", "켜주"])
         || contains(words, &["만들", "보내", "전송", "공유", "실행해", "열어", "열고", "띄워", "비워", "저장해", "설치해"])
         || contains(words, &["맞춰줘", "맞춰주", "맞추고", "맞춰놓아", "맞춰놔", "맞춰둬", "맞춰서", "설정해줘", "설정해주", "설정하고"])
@@ -101,7 +103,7 @@ fn changes(words: &str) -> bool {
 
 fn advice(words: &str) -> bool {
     contains(words, &["방법", "설정법", "맞추는법", "쓰는법", "사용법", "하는법", "아끼는", "늘리는법", "사용팁", "원리", "교체비용"])
-        || contains(words, &["어떻게설정", "어떻게맞", "어떻게아껴", "절약하는", "수명늘", "추천해", "장단점", "비교해"])
+        || contains(words, &["어떻게설정", "어떻게맞", "어떻게아껴", "어떻게늘", "절약하는", "수명늘", "추천해", "장단점", "비교해"])
         || contains(words, &["맞출까", "맞추면좋", "몇시로할까", "몇시에할까", "몇시가좋", "맞추는게좋"])
 }
 
@@ -114,7 +116,7 @@ fn route(text: &str, words: &str, directed: bool) -> Route {
     let builtin = subject(words);
     let app = app_data(words);
     let external = web || navigation || connector && (!revision(words) || words.contains("커넥터"));
-    if !builtin && !directed && external && !(app && changes(words)) {
+    if !builtin && !directed && !app && external {
         return Route::Ordinary;
     }
     // A request to read in a particular app is not permission to use a connector instead.
@@ -137,6 +139,9 @@ fn route(text: &str, words: &str, directed: bool) -> Route {
         words,
         &["알려주고", "알려줘그리고", "읽고", "보여주고", "보고", "확인하고", "조회하고", "말해주고", "확인후", "한다음", "그리고"],
     );
+    if advice(words) && changes(words) && !ends(words, &["어떻게설정해", "어떻게맞춰"]) {
+        return Route::Refuse;
+    }
     if !joined && (advice(words) || !fact && !directed && (web || navigation)) {
         return Route::Ordinary;
     }
@@ -152,8 +157,7 @@ fn route(text: &str, words: &str, directed: bool) -> Route {
     if changes(words) {
         return if fact || read || joined { Route::Refuse } else { Route::Review };
     }
-    if !directed && connector && !joined && !fact && contains(words, &["메일에서", "수신함에서", "캘린더에서", "커넥터로"])
-    {
+    if !directed && connector && !joined && !fact && contains(words, &["메일에서", "수신함에서", "캘린더에서"]) {
         return Route::Ordinary;
     }
     Route::Inquiry
@@ -199,6 +203,9 @@ fn revision(words: &str) -> bool {
 /// `None` is the only route that may enter the usual planner. No normalized text leaves this function.
 pub(super) fn classify(phrases: &Patterns, text: &str, bound: bool, lookups: bool) -> Option<Intent> {
     let words = compact(text);
+    if contains(&words, &["vr1", "adbshell", "adbconnect"]) {
+        return Some(if lookups { Intent::Refuse } else { Intent::Unclear });
+    }
     let directed = target(&words);
     if lookups {
         match route(text, &words, directed) {
@@ -207,9 +214,6 @@ pub(super) fn classify(phrases: &Patterns, text: &str, bound: bool, lookups: boo
             Route::Refuse => return Some(Intent::Refuse),
             Route::Review => {}
         }
-    }
-    if contains(&words, &["vr1", "adbshell", "adbconnect"]) {
-        return Some(Intent::Unclear);
     }
     if !directed && !bound {
         return None;

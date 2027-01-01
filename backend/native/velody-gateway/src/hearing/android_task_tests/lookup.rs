@@ -193,6 +193,7 @@ async fn waits_for_the_whole_question_and_only_the_original_mic_gets_it() {
                 "내 폰으로 오늘 온 메일 읽어 줄래?",
                 "휴대폰 앱에서 내일 일정 확인해 줘",
                 "메일 앱에서 안 읽은 메일 몇 개야?",
+                "커넥터로 카톡 잔액 조회해 줘",
                 LOOKUP,
             ] {
                 let held = caller.pending(words).await;
@@ -234,6 +235,8 @@ async fn ordinary_routes_and_reviewed_changes_survive_without_a_read_becoming_a_
                 "배터리 오래 쓰는 법은?",
                 "알람 어떻게 설정해?",
                 "알람 몇 시로 맞출까?",
+                "배터리 수명 어떻게 늘려?",
+                "메일에서 배송 내역 찾아 줘",
             ];
             let captions: Vec<_> = ordinary.iter().enumerate().map(|(n, words)| caption(words, n.saturating_add(1))).collect();
             for line in [&mut old, &mut caller] {
@@ -256,6 +259,7 @@ async fn ordinary_routes_and_reviewed_changes_survive_without_a_read_becoming_a_
                 "카톡 앱에서 메시지 보내 줘",
                 "다른 폰에서 일곱 시에 알람 설정해 줘",
                 "내 폰에서 알람 시간을 바꿔 줘",
+                "내 폰에서 알람을 예약해 줘",
                 "캘린더 앱에서 내일 모임을 추가해 줘",
             ] {
                 let id = caller.start(action).await;
@@ -297,6 +301,8 @@ async fn neither_order_of_a_mixed_request_nor_an_unsafe_tail_can_escape() {
                 "충전 상태 확인하지 말아 줘",
                 "내일 첫 알람 알려 줘, 아니 됐어",
                 "완충됐어? 아니, 됐어요",
+                "웹에서 adb shell",
+                "배터리 오래 쓰는 법은? 알람 설정해 줘",
                 "내 폰에서 배터리 확인하고 메일 보내 줘",
                 "알람 맞춰 주고 배터리 알려 줘",
                 "다음 알람 알려 주고 그걸 꺼 줘",
@@ -493,6 +499,13 @@ async fn busy_before_or_after_settlement_never_queues_or_answers_the_question() 
             assert_eq!(caller.messages().await, [json!({"type":"assistant_text", "delta":"휴대폰에서 작업 완료를 확인했어요."})]);
             assert_ne!(caller.offer(ALARM).await, previous);
             assert!(rig.planned.borrow().is_empty());
+            // A new weather turn is independent. Only attempts to reuse the pending phone slot are busy.
+            let weather = "서울 날씨 알려 줘";
+            caller.say(weather).await;
+            assert_eq!(caller.messages().await, [caption(weather, 1)]);
+            caller.say(BATTERY).await;
+            assert!(caller.messages().await.is_empty());
+            assert_eq!(rig.planned.borrow().as_slice(), [weather]);
         })
         .await;
 }

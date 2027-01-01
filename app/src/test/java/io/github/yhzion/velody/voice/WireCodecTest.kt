@@ -46,7 +46,7 @@ class WireCodecTest {
         assertEquals("one", event.id)
         assertEquals(words, event.text)
         assertEquals(51L, event.origin)
-        assertFalse(event.toString().contains(words))
+        assertFalse("The diagnostic string must not start printing private questions", event.toString().contains(words))
         for (id in listOf(4, "", "bad id", "q".repeat(65))) assertNull(decode(lookup(id)))
         for (text in listOf(true, "\n", "vr1:secret", "a".repeat(1601))) assertNull(decode(lookup(text = text)))
         assertNull(decode(lookup().put("action", "start")))

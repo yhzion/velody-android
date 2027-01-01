@@ -241,6 +241,23 @@ class LookupSessionTest {
     }
 
     @Test
+    fun aRacingUnapprovedDraftCannotDisplaceAnUnansweredLookup() {
+        val queue = TestCoroutineScheduler()
+        with(fixture(StandardTestDispatcher(queue))) {
+            front()
+            lookup(question)
+            repeat(2) { draft(id = "racing", text = "시계 앱 열어 줘") }
+            assertNull(control.panel.value)
+            assertNull(control.takeOffer(1))
+            queue.runCurrent()
+            assertEquals(marker, control.lookupAnswer.value)
+            val declined = link to mapOf("type" to "android_task_state", "id" to "racing", "state" to "declined")
+            assertEquals(listOf(declined, done("read")), frames())
+            assertTrue(calls.isEmpty() && audio.isEmpty())
+        }
+    }
+
+    @Test
     fun coveredOrLockedOffersAndPreSamplingInterruptionsNeverWakeUpOnRestore() {
         val queue = TestCoroutineScheduler()
         with(fixture(StandardTestDispatcher(queue))) {
@@ -424,6 +441,45 @@ class LookupSessionTest {
         assertFalse(control.casting(this, true))
         assertTrue(drain.trySend(Unit).isSuccess)
         assertEquals(listOf("protected", "drained"), audio)
+        assertTrue(control.casting(this, true))
+    }
+
+    @Test
+    fun expiryCannotMaskLossOfPrivacyAtDrawDetachOrTimeout() {
+        for (edge in listOf("draw", "detach", "timer", "after")) with(fixture()) {
+            optIn()
+            lookup(question)
+            control.lookupAttached()
+            if (edge == "after") advanceLookup(8_000) else elapsedOffset += 8_000
+            lookupReady = false
+            when (edge) {
+                "draw", "after" -> assertFalse(control.lookupVisible(1, marker))
+                "detach" -> control.lookupDetached()
+                "timer" -> advanceLookup(8_000)
+            }
+            advanceLookup(0)
+            assertEquals(edge, listOf("protected", "interrupted"), audio)
+            assertEquals(edge, listOf(link), revoked)
+            assertFalse(control.casting(this, true))
+        }
+    }
+
+    @Test
+    fun invalidationCannotLetACastInBeforeTheLastDrawIsDetached() = with(fixture()) {
+        front()
+        lookup(question)
+        control.lookupAttached()
+        var draws = 0
+        control.drawLookup(1, marker) {
+            draws++
+            assertTrue(Thread.holdsLock(control))
+            control.invalidateLookup()
+            assertFalse(control.casting(this, true))
+        }
+        control.drawLookup(1, marker) { draws++ }
+        assertEquals(1, draws)
+        assertFalse(control.casting(this, true))
+        control.lookupDetached()
         assertTrue(control.casting(this, true))
     }
 

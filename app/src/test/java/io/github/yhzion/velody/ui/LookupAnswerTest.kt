@@ -233,6 +233,23 @@ class LookupAnswerTest {
     }
 
     @Test
+    fun aTypedActionWithoutAPeerKeepsTheOriginalInvitationReview() {
+        front()
+        f.local = false
+        f.control.open()
+        compose.setContent { VelodyTheme { TaskDialog(f.control) } }
+        val action = "시계 앱을 열어 줘"
+        compose.onNodeWithTag("Goal").performTextInput(action)
+        compose.onNodeWithText("Do it on this phone").assertDoesNotExist()
+        click("This phone")
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password)).performTextInput(f.invitation)
+        click("Review task")
+        compose.onNodeWithText(action).assertExists()
+        compose.onNodeWithText("Send task").assertIsEnabled()
+        assertTrue(reads.isEmpty() && f.gateway.isEmpty() && f.calls.isEmpty())
+    }
+
+    @Test
     fun voiceDuringTypingAndVpnSelectionKeepsTheSamePrivateDraftAndReview() {
         front()
         f.local = false

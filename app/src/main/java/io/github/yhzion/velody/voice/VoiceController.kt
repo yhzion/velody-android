@@ -369,10 +369,11 @@ class VoiceController(
     @Volatile private var sharing = false
     @Volatile private var lookupSurface: Int? = null
 
-    internal fun setLookupSurfaceReady(owner: Int, ready: Boolean) {
-        if (!ready && lookupSurface != owner) return
+    internal fun setLookupSurfaceReady(owner: Int, ready: Boolean) = synchronized(tasks) {
+        val previous = lookupSurface
+        if (!ready && previous != owner) return@synchronized
         lookupSurface = if (ready) owner else null
-        if (!ready) tasks.invalidateLookup()
+        if (previous != null && previous != lookupSurface) tasks.invalidateLookup()
     }
 
     private fun canShowLookup(): Boolean {
