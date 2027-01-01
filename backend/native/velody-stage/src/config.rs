@@ -48,6 +48,8 @@ pub(crate) struct Config {
     pub chat_url: String,
     pub painter_url: String,
     pub solids_url: String,
+    /// The quick 3D maker on loopback (`tools/flito`), when it is set up: `VELODY_FLITO_URL`. None: pictures wait for Pixal3D.
+    pub flito_url: Option<String>,
     pub vectors_url: String,
     pub singer_url: String,
     pub eyes_url: String,
@@ -115,6 +117,7 @@ impl Config {
             chat_url: "http://127.0.0.1:10100/v1/chat/completions".to_owned(),
             painter_url: "http://127.0.0.1:8188".to_owned(),
             solids_url: "http://127.0.0.1:8189".to_owned(),
+            flito_url: sys::env_var("VELODY_FLITO_URL").ok().filter(|url| !url.is_empty()),
             vectors_url: or("CUE_VECTORS", "http://127.0.0.1:8192"),
             singer_url: "http://127.0.0.1:23765/api/sessions".to_owned(),
             eyes_url: or("VELODY_EYES_URL", "http://127.0.0.1:8132"),

@@ -21,11 +21,14 @@ use tokio::sync::watch;
 use tokio::time::{Instant, sleep};
 use velody_logic::py::num;
 use velody_logic::{solids, sys};
+use velody_out::net::{Decode, Headers, HttpReq, HttpValue, Method, OutError, http};
 use velody_out::run::{CollectSpec, CommandSpec, OutputData, collect};
 use velody_serve::{Turnstile, until};
 
 /// Part of every key: a better way of making makes everything anew.
 const RECIPE: &str = "pixal3d-1";
+/// How long the quick maker may take; its first run compiles kernels.
+const QUICK_PATIENCE: f64 = 120.0;
 const PERSON: &str = "Does this picture show a real human being, living or dead: a photograph, painting or portrait of an actual person, the face, the body or a large part of it? Statues, figurines, dolls, mannequins and invented or cartoon characters are not. JSON only: {\"person\": true} or {\"person\": false}";
 
 const PIXAL: (&str, &str) = ("Comfy-Org/Pixal3D", "18e1dedea2294d98e81a74897e6e760fb268ac07");
@@ -94,6 +97,7 @@ impl Process {
             let _written = write!(stem, "{byte:02x}");
         }
         let (key, poster) = (format!("{stem}.glb"), format!("{stem}.png"));
+        let fast_name = format!("{stem}-fast.glb");
         if self.making.borrow().contains_key(&key) {
             return Ok(Some(key));
         }
@@ -123,11 +127,17 @@ impl Process {
             let (thing_done, thing_job) = watch::channel(None);
             self.making.borrow_mut().insert(poster, poster_job);
             self.making.borrow_mut().insert(key.clone(), thing_job);
+            // The quick model comes first when its maker is set up: it is made from the same cut-out, in seconds.
+            let fast = studio.places.flito.is_some().then(|| {
+                let (fast_done, fast_job) = watch::channel(None);
+                self.making.borrow_mut().insert(fast_name.clone(), fast_job);
+                fast_done
+            });
             let (maker, turn) = (Maker { studio: studio.clone(), process: self.clone(), finder: Rc::clone(finder) }, self.maker.enter());
             studio.process.tasks.spawn("solid", move |cancel| async move {
                 // What still waits for the maker when the server stops is given up.
                 let _turn = until(&cancel, turn).await?;
-                maker.make(photo, stem, poster_done, thing_done).await;
+                maker.make(photo, stem, poster_done, thing_done, fast).await;
                 Ok(())
             });
         }
@@ -155,22 +165,28 @@ struct Maker {
 }
 
 impl Maker {
-    async fn make(&self, photo: PathBuf, stem: String, poster: Done, thing: Done) {
+    async fn make(&self, photo: PathBuf, stem: String, poster: Done, thing: Done, fast: Option<Done>) {
         let began = Instant::now();
         let name = format!("{stem}-{}", (self.studio.places.stamp)());
         let given = self.studio.places.house.join("in").join(format!("{name}.png"));
-        let made = self.shape(&photo, &stem, &name, &given, &poster).await;
+        let made = self.shape(&photo, &stem, &name, &given, &poster, fast.as_ref()).await;
         if let Err(why) = unlink(vec![given]).await {
             sys::report(format_args!("the maker's copy stays: {why}"));
         }
         let free = json!({"unload_models": true, "free_memory": true}); // the card has other work
         if ask_json(&self.studio.places.solids, "/free", Some(&free), 15.0).await.is_err_and(|why| why.body_cut()) {
-            self.process.stuck.borrow_mut().extend([poster, thing]);
+            self.process.stuck.borrow_mut().extend([poster, thing].into_iter().chain(fast));
             return;
         }
         // Before anybody hears of the end, so that whoever asks again then starts anew.
-        for file in [format!("{stem}.png"), format!("{stem}.glb")] {
+        for file in [format!("{stem}.png"), format!("{stem}.glb"), format!("{stem}-fast.glb")] {
             self.process.making.borrow_mut().remove(&file);
+        }
+        // A quick model that never came is told so, so that whoever waits for it stops waiting.
+        if let Some(fast) = &fast
+            && fast.borrow().is_none()
+        {
+            fast.send_replace(Some(Err(Arc::from("no quick model"))));
         }
         let source = photo.file_name().map(|name| name.display().to_string()).unwrap_or_default();
         match made {
@@ -191,13 +207,25 @@ impl Maker {
     }
 
     /// Makes the flat picture and then the thing, and says how large the thing is.
-    async fn shape(&self, photo: &Path, stem: &str, name: &str, given: &Path, poster: &Done) -> Result<usize, Fault> {
+    async fn shape(&self, photo: &Path, stem: &str, name: &str, given: &Path, poster: &Done, fast: Option<&Done>) -> Result<usize, Fault> {
         let folder = given.parent().map(Path::to_owned).unwrap_or_default();
         aside(move || fs::create_dir_all(folder)).await??;
         let picture = self.cut_out(photo, given, name).await?;
         let (materials, flat) = (self.studio.places.materials.clone(), format!("{stem}.png"));
         let picture = aside(move || store(&materials, &flat, &picture).map(|()| picture)).await??;
         poster.send_replace(Some(Ok(())));
+        if let (Some(flito), Some(fast)) = (self.studio.places.flito.as_deref(), fast) {
+            match self.quick(flito, picture.clone(), name, stem).await {
+                Ok(size) => {
+                    sys::report(format_args!("{stem} quick model, {:.1} MB", size as f64 / 1e6));
+                    fast.send_replace(Some(Ok(())));
+                }
+                Err(why) => {
+                    sys::report(format_args!("{stem} quick model failed: {:.200}", why.to_string()));
+                    fast.send_replace(Some(Err(why.to_string().into())));
+                }
+            }
+        }
         write_to(given.to_owned(), picture).await?;
         let file = given.file_name().map(|name| name.display().to_string()).unwrap_or_default();
         let raw = self.run(solids::shaping(&file, name)).await?;
@@ -205,9 +233,7 @@ impl Maker {
         unlink(vec![raw]).await?;
         let (mut tree, rest) = light?;
         // Yaw and pitch from which the photograph saw it (web/solids.js); the graph stays at home.
-        let asset =
-            tree.get_mut("asset").and_then(Value::as_object_mut).ok_or_else(|| Fault::Picture("a model without an asset".to_owned()))?;
-        asset.insert("extras".to_owned(), json!({"pose": [0, 0]}));
+        posed(&mut tree)?;
         let glb = join_glb(&tree, &rest);
         let size = glb.len();
         let (materials, thing) = (self.studio.places.materials.clone(), format!("{stem}.glb"));
@@ -229,6 +255,23 @@ impl Maker {
         let glb = glb?;
         let (tree, rest) = split_glb(&glb)?;
         Ok((tree, rest.to_vec()))
+    }
+
+    /// The quick model of the picture, from the quick maker (`tools/flito`): lightened as the fine one is, and stored as
+    /// `<stem>-fast.glb`. Its failure ends nothing: the fine model still comes.
+    async fn quick(&self, flito: &str, picture: Vec<u8>, name: &str, stem: &str) -> Result<usize, Fault> {
+        let raw = self.studio.places.house.join("in").join(format!("{name}-quick.glb"));
+        let model = quick_model(flito, picture).await?;
+        write_to(raw.clone(), model).await?;
+        let light = self.lightened(raw.clone()).await;
+        unlink(vec![raw]).await?;
+        let (mut tree, rest) = light?;
+        posed(&mut tree)?;
+        let glb = join_glb(&tree, &rest);
+        let size = glb.len();
+        let (materials, thing) = (self.studio.places.materials.clone(), format!("{stem}-fast.glb"));
+        aside(move || store(&materials, &thing, &glb)).await??;
+        Ok(size)
     }
 
     /// The thing alone, trimmed to its size, as PNG. A picture that is cut out already is taken as it is.
@@ -271,6 +314,35 @@ impl Maker {
 
 async fn write_to(file: PathBuf, bytes: Vec<u8>) -> Result<(), Fault> {
     Ok(aside(move || File::create(file)?.write_all(&bytes)).await??)
+}
+
+/// Its pose is the front of the photograph (web/solids.js turns the model to it), for both the quick and the fine model.
+fn posed(tree: &mut Value) -> Result<(), Fault> {
+    let asset =
+        tree.get_mut("asset").and_then(Value::as_object_mut).ok_or_else(|| Fault::Picture("a model without an asset".to_owned()))?;
+    asset.insert("extras".to_owned(), json!({"pose": [0, 0]}));
+    Ok(())
+}
+
+/// One POST of the cut-out picture to the quick maker (`tools/flito/server.py`), and the binary glTF it answers with.
+async fn quick_model(flito: &str, picture: Vec<u8>) -> Result<Vec<u8>, OutError> {
+    let mut headers = Headers::default();
+    headers.set("Content-Type", "image/png");
+    let answer = http(HttpReq {
+        url: format!("{flito}/solid").into(),
+        method: Method::Post,
+        headers,
+        body: Some(picture),
+        timeout_s: QUICK_PATIENCE,
+        decode: Decode::Raw,
+        error_body: false,
+        ..HttpReq::default()
+    })
+    .await?;
+    match answer.value {
+        HttpValue::Raw(bytes) if !bytes.is_empty() => Ok(bytes.to_vec()),
+        HttpValue::Raw(_) | HttpValue::Json(_) | HttpValue::Text(_) => Err(OutError::Decode("no quick model".to_owned())),
+    }
 }
 
 /// The first picture or model that a finished job of the maker names.
@@ -348,6 +420,14 @@ pub(crate) async fn fetch(house: &Path) -> Result<(), Fault> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::painter::Staged;
+    use crate::state::Stage;
+    use std::io::{BufRead as _, BufReader, Read as _};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Mutex;
+    use tokio::task::LocalSet;
+    use velody_pil::{Mode, Picture};
+    use velody_serve::Clock;
 
     #[test]
     fn a_model_is_taken_apart_and_put_together_again() {
@@ -355,5 +435,234 @@ mod tests {
         let (tree, rest) = split_glb(&glb).unwrap();
         assert_eq!((tree, rest), (json!({"asset": {"version": "2.0"}}), b"BIN0".as_slice()));
         assert_eq!(glb.len() % 4, 0);
+    }
+
+    type Log = Arc<Mutex<Vec<String>>>;
+
+    /// A loopback stand-in for a service: `answer` gives the status and body of each request, and every request is logged.
+    fn service(log: &Log, answer: impl Fn(&str, &str) -> (u16, Vec<u8>) + Send + 'static) -> Result<String, Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let log = Arc::clone(log);
+        sys::thread_named("stage-test-service", move || {
+            for mut stream in listener.incoming().flatten() {
+                let Some((method, path)) = request(&mut stream) else { continue };
+                if let Ok(mut seen) = log.lock() {
+                    seen.push(format!("{method} {path}"));
+                }
+                let (status, body) = answer(&method, &path);
+                let head = format!("HTTP/1.1 {status} -\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                if let Err(why) = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body)) {
+                    sys::report(format_args!("test service: {why}"));
+                }
+            }
+        })?;
+        Ok(url)
+    }
+
+    /// The method and path of one request on a connection that is then closed; its body is read and dropped.
+    fn request(stream: &mut TcpStream) -> Option<(String, String)> {
+        let mut reader = BufReader::new(stream.try_clone().ok()?);
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()?;
+        let mut words = line.split_whitespace();
+        let (method, path) = (words.next()?.to_owned(), words.next()?.to_owned());
+        let mut length = 0;
+        loop {
+            let mut header = String::new();
+            reader.read_line(&mut header).ok()?;
+            if header.trim().is_empty() {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                length = value.trim().parse().ok()?;
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).ok()?;
+        Some((method, path))
+    }
+
+    /// ComfyUI as the maker asks it: a job that finishes with `fine.glb`, or one that fails.
+    fn comfy(finishes: bool) -> impl Fn(&str, &str) -> (u16, Vec<u8>) + Send + 'static {
+        move |method: &str, path: &str| match (method, path) {
+            ("GET", "/system_stats") => (200, b"{}".to_vec()),
+            ("POST", "/prompt") => (200, br#"{"prompt_id":"job"}"#.to_vec()),
+            ("POST", "/free") => (200, b"{}".to_vec()),
+            ("GET", "/history/job") if finishes => (
+                200,
+                br#"{"job":{"status":{"status_str":"success","messages":[]},"outputs":{"9":{"3d":[{"filename":"fine.glb"}]}}}}"#.to_vec(),
+            ),
+            ("GET", "/history/job") => {
+                (200, br#"{"job":{"status":{"status_str":"error","messages":["out of memory"]},"outputs":{}}}"#.to_vec())
+            }
+            _ => (404, Vec::new()),
+        }
+    }
+
+    fn glb(part: &str) -> Vec<u8> {
+        join_glb(&json!({"asset": {"version": "2.0"}}), part.as_bytes())
+    }
+
+    /// The tree and the rest of the model in the file `path`.
+    fn part(path: &Path) -> Result<(Value, Vec<u8>), Box<dyn std::error::Error>> {
+        let data = fs::read(path)?;
+        let (tree, rest) = split_glb(&data).map_err(|why| why.to_string())?;
+        Ok((tree, rest.to_vec()))
+    }
+
+    /// A red square in the middle of a transparent picture, as a cut-out is.
+    fn cut_out() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let mut data = vec![0_u8; 64 * 64 * 4];
+        for row in data.as_chunks_mut::<{ 64 * 4 }>().0.iter_mut().skip(16).take(32) {
+            for pixel in row.as_chunks_mut::<4>().0.iter_mut().skip(16).take(32) {
+                *pixel = [200, 30, 30, 255];
+            }
+        }
+        let picture = Picture::new(Mode::RGBA, 64, 64, data).map_err(|why| why.to_string())?;
+        Ok(velody_pil::encode::encode_png(&picture).map_err(|why| why.to_string())?)
+    }
+
+    /// What the fast model of the test says of a picture: a verdict on whether a real person is in it, or nothing.
+    struct Looks(Result<Value, String>);
+
+    impl Finder for Looks {
+        fn ask<'a>(&'a self, _question: &'a str, _jpeg: &'a [u8]) -> Answer<'a, Value> {
+            Box::pin(async move { self.0.clone() })
+        }
+        fn lighten(&self, raw: PathBuf) -> Answer<'_, Vec<u8>> {
+            Box::pin(async move { fs::read(raw).map_err(|why| why.to_string()) })
+        }
+    }
+
+    fn not_a_person() -> Looks {
+        Looks(Ok(json!({"person": false})))
+    }
+
+    /// A stage of its own in `root`: ComfyUI at `solids`, and the quick maker at `flito` when it is set up.
+    fn stage_at(root: &Path, solids: String, flito: Option<String>) -> Result<Stage, Box<dyn std::error::Error>> {
+        let mut config = crate::Config::at(root)?;
+        config.solids_url = solids;
+        config.flito_url = flito;
+        config.materials = root.join("materials");
+        fs::create_dir_all(&config.materials)?;
+        Ok(Stage::new(Arc::new(config), Clock::system()))
+    }
+
+    /// A stage with a cut-out picture and a fine model ready in its house, ComfyUI finishing or failing, and a quick maker
+    /// answering `quick` (status and body) when it is set up.
+    fn setup(quick: Option<(u16, Vec<u8>)>, finishes: bool) -> Result<(tempfile::TempDir, Stage, Log), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let log: Log = Arc::default();
+        let solids = service(&log, comfy(finishes))?;
+        let flito = match quick {
+            Some((status, body)) => Some(service(&log, move |_: &str, _: &str| (status, body.clone()))?),
+            None => None,
+        };
+        let stage = stage_at(root.path(), solids, flito)?;
+        let places = stage.studio().places;
+        let out = places.house.join("out");
+        fs::create_dir_all(&out)?;
+        store(&out, "fine.glb", &glb("fine"))?;
+        store(&places.materials, "cut.png", &cut_out()?)?;
+        Ok((root, stage, log))
+    }
+
+    /// Whether a job ended well: `Some(true)`, badly: `Some(false)`, or was never started: `None`.
+    async fn ended(job: Option<Painting>) -> Option<bool> {
+        let mut job = job?;
+        let end = job.wait_for(Option::is_some).await.ok()?;
+        Some(matches!(&*end, Some(Ok(()))))
+    }
+
+    /// Orders the solid of `cut.png`: its key, and whether the quick model and the fine one ended well.
+    async fn made(stage: &Stage, looks: Looks) -> Result<(Option<String>, Option<bool>, Option<bool>), Fault> {
+        let finder: Rc<dyn Finder> = Rc::new(looks);
+        let studio = stage.studio();
+        let Some(key) = stage.solids.order(&studio, &finder, "cut.png").await? else { return Ok((None, None, None)) };
+        // Taken at once: a job that has ended is removed from the table.
+        let quick = stage.solids.job(&studio.places.materials.join(format!("{}-fast.glb", key.trim_end_matches(".glb"))));
+        let fine = stage.solids.job(&studio.places.materials.join(&key));
+        Ok((Some(key.clone()), ended(quick).await, ended(fine).await))
+    }
+
+    fn posts(log: &Log) -> Vec<String> {
+        log.lock().map(|seen| seen.clone()).unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn a_quick_model_is_made_before_the_fine_one() -> Result<(), Box<dyn std::error::Error>> {
+        let (_root, stage, log) = setup(Some((200, glb("quick"))), true)?;
+        let local = LocalSet::new();
+        let (key, quick, fine) = tokio::time::timeout(Duration::from_secs(30), local.run_until(made(&stage, not_a_person()))).await??;
+        assert_eq!((quick, fine), (Some(true), Some(true)));
+        let materials = stage.studio().places.materials.clone();
+        let key = key.ok_or("no key")?;
+        let (tree, rest) = part(&materials.join(format!("{}-fast.glb", key.trim_end_matches(".glb"))))?;
+        assert_eq!(rest, b"quick".as_slice());
+        assert_eq!(tree["asset"]["extras"]["pose"], json!([0, 0]));
+        let (_tree, rest) = part(&materials.join(&key))?;
+        assert_eq!(rest, b"fine".as_slice());
+        let seen = posts(&log);
+        let quick_at = seen.iter().position(|row| row == "POST /solid").ok_or("no quick request")?;
+        let fine_at = seen.iter().position(|row| row == "POST /prompt").ok_or("no fine request")?;
+        assert!(quick_at < fine_at, "{seen:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_a_quick_maker_the_fine_model_alone_is_made() -> Result<(), Box<dyn std::error::Error>> {
+        let (_root, stage, log) = setup(None, true)?;
+        let local = LocalSet::new();
+        let (key, quick, fine) = tokio::time::timeout(Duration::from_secs(30), local.run_until(made(&stage, not_a_person()))).await??;
+        assert_eq!((quick, fine), (None, Some(true)));
+        let materials = stage.studio().places.materials.clone();
+        assert!(!materials.join(format!("{}-fast.glb", key.ok_or("no key")?.trim_end_matches(".glb"))).exists());
+        assert!(posts(&log).iter().all(|row| row != "POST /solid"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failing_quick_maker_leaves_the_fine_model_to_come() -> Result<(), Box<dyn std::error::Error>> {
+        let (_root, stage, _log) = setup(Some((500, b"no model".to_vec())), true)?;
+        let local = LocalSet::new();
+        let (key, quick, fine) = tokio::time::timeout(Duration::from_secs(30), local.run_until(made(&stage, not_a_person()))).await??;
+        assert_eq!((quick, fine), (Some(false), Some(true)));
+        let materials = stage.studio().places.materials.clone();
+        let key = key.ok_or("no key")?;
+        assert!(!materials.join(format!("{}-fast.glb", key.trim_end_matches(".glb"))).exists());
+        let (_tree, rest) = part(&materials.join(&key))?;
+        assert_eq!(rest, b"fine".as_slice());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failing_fine_maker_keeps_the_quick_model() -> Result<(), Box<dyn std::error::Error>> {
+        let (_root, stage, _log) = setup(Some((200, glb("quick"))), false)?;
+        let local = LocalSet::new();
+        let (key, quick, fine) = tokio::time::timeout(Duration::from_secs(30), local.run_until(made(&stage, not_a_person()))).await??;
+        assert_eq!((quick, fine), (Some(true), Some(false)));
+        let materials = stage.studio().places.materials.clone();
+        let key = key.ok_or("no key")?;
+        let (_tree, rest) = part(&materials.join(format!("{}-fast.glb", key.trim_end_matches(".glb"))))?;
+        assert_eq!(rest, b"quick".as_slice());
+        assert!(!materials.join(&key).exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_real_person_is_sent_to_neither_maker() -> Result<(), Box<dyn std::error::Error>> {
+        let (_root, stage, log) = setup(Some((200, glb("quick"))), true)?;
+        let local = LocalSet::new();
+        let result =
+            tokio::time::timeout(Duration::from_secs(30), local.run_until(made(&stage, Looks(Ok(json!({"person": true})))))).await?;
+        assert!(matches!(result, Err(Fault::Person)));
+        let seen = posts(&log);
+        assert!(seen.iter().all(|row| row != "POST /solid" && row != "POST /prompt"), "{seen:?}");
+        let materials = stage.studio().places.materials.clone();
+        assert!(fs::read_dir(materials)?.flatten().all(|entry| !entry.file_name().to_string_lossy().starts_with("3d-")));
+        Ok(())
     }
 }

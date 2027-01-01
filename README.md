@@ -123,6 +123,7 @@ python3 tools/stage/health.py           # Check which services respond
 | `velody-images` | `127.0.0.1:8188` | Generates images (FLUX.2-klein-4B) and cutouts with ComfyUI |
 | `velody-vectors` | `127.0.0.1:8192` | Turns images into illustrations with independently animated parts (SAM 3.1) |
 | `velody-solids` | `127.0.0.1:8189` | Turns objects in images into 3D models (Pixal3D, a second ComfyUI instance) |
+| `velody-flito` | `127.0.0.1:8190` | Optional quick 3D model from one picture while Pixal3D works (FLiTo, Apple research model: research use only; opt-in, see `tools/flito/install.sh`) |
 | `velody-songs` | `127.0.0.1:23765` | Song generation model |
 
 Text-to-speech for reports (`tts-serve`, `127.0.0.1:18765`) and the language model connection (OpenCodeX, `127.0.0.1:10100`) are managed outside this repository. The stage also needs the `ffmpeg`, `yt-dlp`, `uv`, `omp`, `acemusic`, and `pdftoppm` (poppler-utils) commands. To follow the logs, use a command like `journalctl --user -u velody-stage -f`.

@@ -28,6 +28,9 @@ Server-side dependencies (not bundled in the APK):
 - Pixal3D (Tencent ARC Lab), the TRELLIS.2 VAEs (Microsoft) and MoGe-2 (Microsoft), all as repackaged by Comfy-Org — MIT License;
   its image encoder DINOv3 (Meta) — DINOv3 License; BiRefNet — MIT License; ComfyUI — GPL-3.0, run as a program of its own.
   They make a thing in a picture into 3D (backend/stage/solids.py); none of them is part of this repository.
+- FLiTo (Apple) — Apple Machine Learning Research Model license: research purposes only, no commercial exploitation or product
+  development. Optional; `tools/flito/install.sh` fetches its code and weights on the machine that runs it, which then accepts
+  that license. Nothing of it is part of this repository, and the quick model it makes is not to be used commercially.
 
 Queue service (`backend/queue`):
 

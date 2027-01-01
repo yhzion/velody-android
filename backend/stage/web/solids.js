@@ -442,7 +442,14 @@ class Solid {
     this.rest.renderOrder = -1;
     this.rest.frustumCulled = this.rest.visible = false;
     this.scene.add(this.key, this.turn, this.rest);
-    loader.loadAsync(`media/materials/${id}`).then((g) => this.take(g)).catch((e) => this.fail(e));
+    this.queue = Promise.resolve(); // the models that arrive are shown one after the other
+    this.shown = this.made = false;
+    // A quick model of the same picture may come first (tools/flito); the made one replaces it in place when it arrives.
+    const quick = loader.loadAsync(`media/materials/${id.replace(/\.glb$/, '-fast.glb')}`).then((g) => this.adopt(g)).catch(() => {});
+    loader.loadAsync(`media/materials/${id}`).then((g) => this.adopt(g, true)).catch(async (e) => {
+      await quick; // the quick one may still be on its way, and then it stays
+      if (!this.shown) this.fail(e);
+    });
   }
 
   fail(error) {
@@ -464,45 +471,78 @@ class Solid {
     console.warn(`solid ${this.id}: ${error?.message ?? 'unavailable'}`);
   }
 
+  /** A model of this solid has arrived: the first one shows, and a made one replaces a quick one in place. */
+  adopt(gltf, made = false) {
+    this.queue = this.queue.then(async () => {
+      if (this.dead || (this.made && !made)) return releaseMeshes(gltf.scene);
+      this.made ||= made;
+      await this.take(gltf);
+    }).catch((e) => {
+      if (!this.shown && made) this.fail(e);
+      else console.warn(`solid ${this.id}: ${e?.message ?? 'a model could not be shown'}`);
+    });
+    return this.queue;
+  }
+
   async take(gltf) {
     const model = gltf.scene;
     if (this.dead) return releaseMeshes(model);
-    this.turn.add(model); // own the resources before the first yield, including on a failed survey
-    const pose = gltf.asset.extras?.pose; // a thing made from a photograph knows from where that was taken
-    if (pose) [this.front.yaw, this.front.pitch] = pose;
-    model.traverse((o) => {
-      o.frustumCulled = false; // it is always looked at
-      if (!o.isMesh) return;
-      if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
-      for (const m of [o.material].flat()) if (!m.formed) forming(m, this.uniforms).formed = true;
-    });
-    const clip = gltf.animations[0];
-    if (clip) {
-      this.mixer = new THREE.AnimationMixer(model);
-      this.mixer.clipAction(clip).play();
-    }
-    const body = survey(model, this.mixer, clip?.duration);
-    await breath();
-    if (this.dead) return;
-    const unit = new THREE.Group();
-    unit.scale.setScalar(1 / body.r);
-    unit.add(model);
-    model.position.sub(body.centre);
-    this.turn.add(unit);
-    this.floor = ground(footprint(body));
-    this.floor.position.y = body.lo - 0.005;
-    this.floor.renderOrder = -2;
-    this.turn.add(this.floor);
-    this.scene.environment = air.target.texture;
-    const textures = new Set();
-    this.scene.traverse((o) => o.isMesh && [o.material].flat().forEach((m) => Object.values(m).forEach((t) => t?.isTexture && textures.add(t))));
-    for (const t of textures) { // one upload per frame, so that nothing on the screen stutters
-      renderer.initTexture(t);
-      await new Promise(requestAnimationFrame);
+    const next = new THREE.Group(); // prepared out of sight: what is shown stays until this one is ready
+    next.visible = false;
+    next.add(model);
+    try {
+      model.traverse((o) => {
+        o.frustumCulled = false; // it is always looked at
+        if (!o.isMesh) return;
+        if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
+        for (const m of [o.material].flat()) if (!m.formed) forming(m, this.uniforms).formed = true;
+      });
+      const clip = gltf.animations[0];
+      const mixer = clip ? new THREE.AnimationMixer(model) : null;
+      mixer?.clipAction(clip).play();
+      const body = survey(model, mixer, clip?.duration); // before it hangs in the turned group, so in its own space
+      this.turn.add(next); // own the resources before the first yield
+      await breath();
       if (this.dead) return;
+      const unit = new THREE.Group();
+      unit.scale.setScalar(1 / body.r);
+      unit.add(model);
+      model.position.sub(body.centre);
+      next.add(unit);
+      const floor = ground(footprint(body));
+      floor.position.y = body.lo - 0.005;
+      floor.renderOrder = -2;
+      next.add(floor);
+      this.scene.environment = air.target.texture;
+      const textures = new Set();
+      next.traverse((o) => o.isMesh && [o.material].flat().forEach((m) => Object.values(m).forEach((t) => t?.isTexture && textures.add(t))));
+      for (const t of textures) { // one upload per frame, so that nothing on the screen stutters
+        renderer.initTexture(t);
+        await new Promise(requestAnimationFrame);
+        if (this.dead) return;
+      }
+      await renderer.compileAsync(next, camera, this.scene);
+      if (this.dead) return;
+      // All at once, between two frames: the one shown until now goes.
+      for (const o of [...this.turn.children]) {
+        if (o === next) continue;
+        this.turn.remove(o);
+        releaseMeshes(o);
+      }
+      next.visible = true;
+      this.floor = floor;
+      this.mixer = mixer;
+      this.body = body;
+      const pose = gltf.asset.extras?.pose; // a thing made from a photograph knows from where that was taken
+      if (pose) [this.front.yaw, this.front.pitch] = pose;
+      this.room = this.edge = drawn = null;
+      this.shown = true;
+      if (this.ready) for (const t of this.tags) t.aim(); // the words point at the new surface
+    } catch (e) {
+      this.turn.remove(next);
+      releaseMeshes(next);
+      throw e;
     }
-    await renderer.compileAsync(this.scene, camera);
-    if (!this.dead) this.body = body;
   }
 
   /** The solid is ready and its flat picture stands still: everything needed to begin exactly as that picture. */

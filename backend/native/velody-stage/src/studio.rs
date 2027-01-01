@@ -70,6 +70,7 @@ impl Staged for Stage {
             painter: config.painter_url.clone(),
             vectors: config.vectors_url.clone(),
             solids: config.solids_url.clone(),
+            flito: config.flito_url.clone(),
             materials: config.materials.clone(),
             painted: config.share.join("images"),
             input: config.comfy.join("input"),
