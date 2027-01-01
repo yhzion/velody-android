@@ -313,10 +313,6 @@ def write_decision(decision: dict, output: Path | None) -> None:
         stream.write(f"reused_from={json.dumps(decision['reused_from'], ensure_ascii=False) if decision['reused_from'] else ''}\n")
         for key, value in decision["outputs"].items():
             stream.write(f"{key}={value}\n")
-        if decision["job"] == "guards":
-            stream.write(f"general={decision['outputs'].get('general', '')}\n")
-        if decision["job"] in {"prove", "prove-rust", "prove_app"}:
-            stream.write(f"replay={decision['outputs'].get('replay', '')}\n")
 
 
 def decide(job: str, base: str, output: Path | None) -> None:
