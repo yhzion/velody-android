@@ -60,6 +60,47 @@ class WireCodecTest {
     }
 
     @Test
+    fun onlyTheBooleanOnThisWelcomeAndAContentFreeEndCount() {
+        fun welcome(field: String) = WireCodec.decodeServerEvent(
+            """{"type":"welcome","features":["android_task_speech"]$field}""", 17,
+        ) as ServerEvent.Welcome
+        assertFalse(welcome("").taskSpeech)
+        for (bad in listOf("false", "1", "null", "\"true\"", "[true]")) {
+            assertFalse(welcome(",\"android_task_speech\":$bad").taskSpeech)
+        }
+        val enabled = welcome(",\"android_task_speech\":true")
+        assertTrue(enabled.taskSpeech)
+        assertEquals(17L, enabled.origin)
+        fun end(fields: String) = WireCodec.decodeServerEvent("""{"type":"android_task_speech_end",$fields}""", 28)
+        val ack = end(""""id":"t1"""") as ServerEvent.TaskSpeechEnd
+        assertEquals("t1", ack.id)
+        assertEquals(28L, ack.origin)
+        for (bad in listOf("\"id\":4", "\"id\":\"\"", "\"id\":\"bad id\"", "\"id\":\"t1\",\"text\":\"x\"")) assertNull(end(bad))
+    }
+
+    @Test
+    fun privateAnswerIsSeparateBoundedAtASentenceAndNeverSplitsASurrogate() {
+        fun answer(text: String): String {
+            val frame = JSONObject(WireCodec.androidTaskAnswer("t1", text))
+            assertEquals(setOf("type", "id", "text"), frame.keys().asSequence().toSet())
+            assertEquals("android_task_answer", frame.getString("type"))
+            assertEquals("t1", frame.getString("id"))
+            return frame.getString("text")
+        }
+        val exact = "  확인\n\"Bébé\"".padEnd(300)
+        assertEquals(exact, answer(exact))
+        val rest = " 나머지는 화면에 있어요."
+        assertEquals("하나. 둘!$rest", answer("하나. 둘! " + "가".repeat(300)))
+        val prefix = "가".repeat(299 - rest.length)
+        assertEquals(prefix + rest, answer(prefix + "\ud840\udc00" + "가".repeat(30)))
+        assertEquals(300, answer("가".repeat(1600)).length)
+        for (bad in listOf(" ", "x\u0001", "\ud800", "VR1:code", "a".repeat(1601))) {
+            assertTrue(runCatching { answer(bad) }.isFailure)
+        }
+        assertTrue(runCatching { WireCodec.androidTaskAnswer("a b", "답변") }.isFailure)
+    }
+
+    @Test
     fun encodesQuestionsAndAnswers() {
         val hello = JSONObject(WireCodec.hello("d", "1", Mode.CONTINUOUS, null, aecho = true))
         assertTrue(hello.getBoolean("aecho"))

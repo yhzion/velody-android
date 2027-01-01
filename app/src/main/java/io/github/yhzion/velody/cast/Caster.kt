@@ -67,7 +67,7 @@ internal class Caster private constructor(private val owner: Context, private va
         if (asking !== activity) return
         asking = null
         val data = result.data
-        if (controller.tasks.panel.value != null || result.resultCode != Activity.RESULT_OK || data == null) {
+        if (controller.tasks.blocksCast || result.resultCode != Activity.RESULT_OK || data == null) {
             stop()
         } else guard {
             service = true
@@ -81,7 +81,7 @@ internal class Caster private constructor(private val owner: Context, private va
 
     fun toggle(on: Boolean, stage: StageAddress?) {
         if (!on) return stop()
-        if (link != null || stage == null || controller.tasks.panel.value != null) return
+        if (link != null || stage == null || !controller.tasks.casting(this, true)) return
         address = stage.cast
         pages.values.forEach { it(true) }
         link = CastLink(stage.cast, ::order).also { it.connect() }
@@ -91,7 +91,7 @@ internal class Caster private constructor(private val owner: Context, private va
     fun pageOpened(activity: MainActivity, stage: StageAddress, page: (Boolean) -> Unit) {
         if (address != null && address != stage.cast) stop()
         pages[activity] = page
-        if (link != null) page(true)
+        if (link != null && !controller.tasks.blocksCast) page(true)
     }
 
     fun front(activity: MainActivity, on: Boolean) {
@@ -121,6 +121,7 @@ internal class Caster private constructor(private val owner: Context, private va
     }
 
     private fun requestIfNeeded() {
+        if (controller.tasks.blocksCast) return stop()
         if (!wanted || asking != null || service || projection != null) return
         val activity = focused ?: return
         val config = MediaProjectionConfig.Builder()
@@ -134,6 +135,7 @@ internal class Caster private constructor(private val owner: Context, private va
 
     private fun share(grant: MediaProjection) {
         projection = grant
+        if (controller.tasks.blocksCast) return stop()
         val current = gate
         val version = generation
         val failed: (Exception) -> Unit = { error ->
@@ -148,7 +150,9 @@ internal class Caster private constructor(private val owner: Context, private va
         }, main)
         val socket = checkNotNull(link)
         val video = ScreenEncoder(grant, owner.resources.displayMetrics.densityDpi, current,
-            { socket.queued }, { kind, at, bytes -> (sending && current.open).also { if (it) socket.send(kind, at, bytes) } }, failed)
+            { socket.queued }, { kind, at, bytes ->
+                (sending && current.open && !controller.tasks.blocksCast).also { if (it) socket.send(kind, at, bytes) }
+            }, failed)
         screen = video
         val bounds = windows.latest.windowManager.currentWindowMetrics.bounds
         video.start(Shape(bounds.width(), bounds.height()))
@@ -162,6 +166,7 @@ internal class Caster private constructor(private val owner: Context, private va
     }
 
     private fun sync() {
+        if (controller.tasks.blocksCast) return stop()
         if (!matched && gate.open) {
             matched = true
             Log.i("Cast", "window matched ${gate.window}")
@@ -181,7 +186,10 @@ internal class Caster private constructor(private val owner: Context, private va
             val current = gate
             lateinit var capture: SoundCapture
             capture = SoundCapture(checkNotNull(projection),
-                { k, at, bytes -> (sending && current.open && audio === capture && socket.queued < 1_875_000).also { if (it) socket.send(k, at, bytes) } },
+                { k, at, bytes ->
+                    (sending && current.open && audio === capture && !controller.tasks.blocksCast && socket.queued < 1_875_000)
+                        .also { if (it) socket.send(k, at, bytes) }
+                },
                 { e -> main.post { if (version == generation && audio === capture) fail(e) } })
             audio = capture
             capture.start()
@@ -232,7 +240,7 @@ internal class Caster private constructor(private val owner: Context, private va
         override fun run() = guard {
             if (link == null) return@guard
             // A voice draft can arrive while the activity (and Compose) is paused.
-            if (controller.tasks.panel.value != null) return@guard stop()
+            if (controller.tasks.blocksCast) return@guard stop()
             updateWindow()
             requestIfNeeded()
             sync()
@@ -283,5 +291,6 @@ internal class Caster private constructor(private val owner: Context, private va
         link = null
         address = null
         pages.values.forEach { it(false) }
+        controller.tasks.casting(this, false)
     }
 }

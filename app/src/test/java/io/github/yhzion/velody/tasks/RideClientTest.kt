@@ -137,6 +137,31 @@ class RideClientTest {
         }
     }
 
+    @Test fun immediateRunningTakesOnlyTheDeltaAtTheCurrentRevisionThenRepliesWithoutSharing() {
+        val goal = "  확인\n원래 내용  "
+        val delta = "  월요일만\n표시  "
+        session(claim,
+            Exchange("start") { req ->
+                assertEquals(goal, req.getString("text"))
+                frame(snapshot(req, "running", 1))
+            },
+            Exchange("guide") { req ->
+                assertEquals(0, req.getInt("rev"))
+                assertEquals(delta, req.getString("text"))
+                frame(snapshot(req, "running", 2, rev = 1))
+            },
+            Exchange("status") { req ->
+                frame(snapshot(req, "reply", 3, rev = 1).dropLast(1) + """, "text":"확인했어요."}""")
+            },
+        ) { client ->
+            assertEquals("running", client.start(goal).state)
+            rejected { client.guide(1, delta) }
+            assertEquals(1, client.guide(0, delta).rev)
+            rejected { client.guide(0, delta) }
+            assertEquals("확인했어요.", client.status().text)
+        }
+    }
+
     @Test fun everyFreshSocketNeedsItsOwnRouteBeforeConnecting() {
         var routes = 0
         session(claim, bind = { socket, address ->

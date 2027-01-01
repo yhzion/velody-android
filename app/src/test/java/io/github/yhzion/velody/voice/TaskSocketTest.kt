@@ -32,6 +32,52 @@ class TaskSocketTest {
     }
 
     @Test
+    fun missingEndRevokesOnlyItsOwnSocketAndNoLaterSoundCanBeQueued() {
+        var heard = 0
+        var losses = 0
+        val events = mutableListOf<ServerEvent>()
+        lateinit var peer: Peer
+        val link = VoiceSocket(
+            onEvent = { events.add(it) }, onAudio = { heard++ }, onOpen = {},
+            onConnection = { if (it == Connection.OFFLINE) losses++ }, onFailure = {},
+            client = object : WebSocket.Factory {
+                override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket =
+                    Peer(request, listener).also { peer = it }
+            },
+        )
+        try {
+            link.connect("127.0.0.1", "one")
+            peer.open()
+            val old = link.origin
+            val first = peer
+            link.connect("127.0.0.1", "two")
+            peer.open()
+            link.revoke(old)
+            val current = link.origin
+            assertTrue(current != 0L)
+            val end = """{"type":"android_task_speech_end","id":"turn"}"""
+            peer.listener.onMessage(first, end)
+            first.listener.onMessage(first, end)
+            assertTrue(events.isEmpty())
+            peer.listener.onMessage(peer, end)
+            assertEquals(current, (events.single() as ServerEvent.TaskSpeechEnd).origin)
+            val pcm = ByteString.of(1, 2)
+            first.listener.onMessage(first, pcm)
+            peer.listener.onMessage(first, pcm)
+            assertEquals(0, heard)
+            peer.listener.onMessage(peer, pcm)
+            assertEquals(1, heard)
+            link.revoke(current)
+            assertEquals(0L, link.origin)
+            assertEquals(1, losses)
+            peer.listener.onMessage(peer, pcm)
+            assertEquals(1, heard)
+        } finally {
+            link.disconnect()
+        }
+    }
+
+    @Test
     fun oldDraftAndOldTerminalAreBothRejectedAfterSwapAndClosuresCountOnce() {
         val drafts = mutableListOf<ServerEvent>()
         val failures = mutableListOf<String?>()

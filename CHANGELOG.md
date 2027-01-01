@@ -4,12 +4,18 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
-## [1.2.81] - 2027-01-01
+## [1.2.82] - 2027-01-02
 
 ### Fixed
 
 - Stopping a server rollout by hand no longer makes Velody ask you later to repair a failure that did not happen.
 - Velody no longer asks whether to repair a failed server rollout after a later one has applied that version.
+
+## [1.2.81] - 2027-01-01
+
+### Added
+
+- With Veloride 0.11.0 or later on this phone, you can approve a request in Velody and allow screen sharing without copying an invitation. The answer comes back to Velody. If your PC supports private speech, you can also hear the answer without adding it to your conversation history.
 
 ## [1.2.80] - 2027-01-01
 

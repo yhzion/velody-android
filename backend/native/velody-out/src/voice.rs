@@ -68,14 +68,96 @@ impl From<Unusable> for VoiceError {
     }
 }
 
-/// Her ears and her voice. The sounds she has made are kept here by their words.
-#[derive(Default)]
+/// Her ears and her voice. Only ordinary synthesis keeps sounds by their words.
 pub struct Voice {
+    synthesis: Option<Arc<str>>,
     sounds: Mutex<HashMap<String, Arc<Vec<f32>>>>,
     behind: Behind,
 }
 
+impl Default for Voice {
+    fn default() -> Self {
+        Self::at(SYNTHESIS)
+    }
+}
+
+fn local_service(base: &str) -> Option<String> {
+    let port = base.strip_suffix('/').unwrap_or(base).strip_prefix("http://127.0.0.1:")?;
+    if !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port = port.parse::<std::num::NonZeroU16>().ok()?;
+    Some(format!("http://127.0.0.1:{port}"))
+}
+
+#[derive(serde::Deserialize)]
+struct Health {
+    private_synthesis: bool,
+}
+
+fn private_request(url: String, limit: usize, timeout_s: f64) -> HttpReq {
+    HttpReq {
+        url: url.into(),
+        timeout_s,
+        max_bytes: Some(limit),
+        redirects: net::Redirects::None,
+        use_proxy: false,
+        decode: net::Decode::Raw,
+        error_body: false,
+        ..HttpReq::default()
+    }
+}
+
+async fn private_response(request: HttpReq) -> Option<net::HttpResp> {
+    let within = std::time::Duration::from_secs_f64(request.timeout_s);
+    let reply = tokio::time::timeout(within, net::http(request)).await.ok()?.ok()?;
+    (reply.status == 200).then_some(reply)
+}
+
 impl Voice {
+    /// Only a port may vary, not the host, scheme, path, credentials or query. A bad override disables synthesis.
+    pub fn at(base: &str) -> Self {
+        let synthesis = local_service(base).map(Arc::from);
+        Self { synthesis, sounds: Mutex::default(), behind: Behind::default() }
+    }
+
+    /// Positive opt-in only. A slow, missing or older service leaves the phone in screen-only mode.
+    pub async fn private_synthesis(&self) -> bool {
+        let Some(base) = &self.synthesis else { return false };
+        let request = private_request(format!("{base}/health"), 16 * 1024, 0.5);
+        let Some(reply) = private_response(request).await else { return false };
+        let net::HttpValue::Raw(bytes) = reply.value else { return false };
+        // Serde can also read a struct from a positional array. Only a named field grants this capability.
+        bytes.trim_ascii_start().starts_with(b"{") && serde_json::from_slice::<Health>(&bytes).is_ok_and(|health| health.private_synthesis)
+    }
+
+    /// A single in-memory response, never a cache key, file or follow-up URL. Cancellation drops the exchange.
+    pub async fn synthesize_private(&self, text: &str) -> Option<Vec<f32>> {
+        // The service may have changed since the welcome. Never give an older one the words.
+        if !self.private_synthesis().await {
+            return None;
+        }
+        let base = self.synthesis.as_deref()?;
+        let mut request = private_request(format!("{base}/synth-private"), 8 * 1024 * 1024, SYNTH_S);
+        request.method = Method::Post;
+        request.headers.set("Content-Type", "application/json");
+        request.body = Some(services::synth_request(text).into_bytes());
+        let reply = private_response(request).await?;
+        let has = |key: &str, expected: &str| {
+            reply.headers.iter().any(|(name, value)| name.eq_ignore_ascii_case(key) && value.trim().eq_ignore_ascii_case(expected))
+        };
+        if !has("Content-Type", "audio/wav") || !has("Cache-Control", "no-store") {
+            return None;
+        }
+        let net::HttpValue::Raw(file) = reply.value else { return None };
+        let (samples, rate) = velody_logic::voice_gateway::wave::whole(&file)?;
+        // Bound also the resampled size before asking the decoder to allocate it.
+        if !(8_000..=96_000).contains(&rate) || samples.len() > usize::try_from(rate).ok()?.saturating_mul(240) {
+            return None;
+        }
+        services::spoken(&file).ok()
+    }
+
     /// What is said in a WAV file.
     pub async fn transcribe(&self, wav: &[u8]) -> Result<String, VoiceError> {
         self.ear(services::ear_request(wav, None)).await
@@ -99,10 +181,11 @@ impl Voice {
         if let Some(sound) = self.kept(text) {
             return Ok(sound);
         }
+        let base = self.synthesis.clone().ok_or(Unusable("no local synthesis service"))?;
         let body = services::synth_request(text).into_bytes();
         let made = self.behind.start(async move {
-            let answer = ask(format!("{SYNTHESIS}/synth"), Some(body), JSON, SYNTH_S).await?;
-            let file = ask(services::sound_address(SYNTHESIS, &answer)?, None, None, FETCH_S).await?;
+            let answer = ask(format!("{base}/synth"), Some(body), JSON, SYNTH_S).await?;
+            let file = ask(services::sound_address(&base, &answer)?, None, None, FETCH_S).await?;
             Ok::<_, VoiceError>(Arc::new(services::spoken(&file)?))
         });
         let sound = made.await.unwrap_or(Err(VoiceError::Lost))?;
@@ -217,5 +300,30 @@ impl Senses {
     /// Waits for what is still being asked.
     pub async fn settle(&self) {
         self.behind.settle().await;
+    }
+}
+
+#[cfg(test)]
+mod android_task_tests {
+    use super::local_service;
+
+    #[test]
+    fn the_override_can_only_change_the_loopback_port() {
+        assert_eq!(local_service("http://127.0.0.1:24321/").as_deref(), Some("http://127.0.0.1:24321"));
+        for address in [
+            "",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:65536",
+            "http://localhost:1234",
+            "http://127.0.0.2:1234",
+            "http://127.0.0.1:1234@other.invalid",
+            "http://127.0.0.1:1234/synth",
+            "http://127.0.0.1:1234?x=1",
+            "http://127.0.0.1:1234#other",
+            "https://127.0.0.1:1234",
+            "http://other.invalid:1234",
+        ] {
+            assert_eq!(local_service(address), None, "{address}");
+        }
     }
 }
