@@ -1,4 +1,5 @@
 {
+  "CI uses a dedicated release runner and reuses successful checks only for identical code, scope and tool environment. Missing or stale evidence still runs the full checks.": "CI는 전용 릴리즈 실행기를 사용하고, 코드·검사 범위·도구 환경이 같은 경우만 성공한 검사를 재사용합니다. 증거가 없거나 오래된 경우에는 전체 검사를 다시 실행합니다.",
   "When explaining a mechanism, Velody can build a labelled 3D diagram and focus on the parts as she names them.": "작동 원리를 설명할 때 부품 이름을 붙인 3D 모형을 만들고 설명하는 부품을 강조할 수 있습니다.",
   "Drag a 3D object to turn it, pinch to zoom in or out, and double-tap to reset the view. The view stays where you leave it.": "3D 물체를 한 손가락으로 돌리고 두 손가락으로 확대하거나 축소할 수 있습니다. 손을 떼면 그대로 유지되고 두 번 탭하면 처음 시점으로 돌아갑니다.",
   "A 3D model that arrives after the answer now replaces the photo on the same screen without a second request.": "답변이 끝난 뒤에 3D 모형이 준비돼도 다시 묻지 않아도 됩니다. 보고 있던 화면에서 사진이 모형으로 바뀝니다.",
