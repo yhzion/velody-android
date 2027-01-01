@@ -132,7 +132,7 @@ pub async fn on_audio(phone: &PhoneRef, sound: Bytes) -> Result<(), Stop> {
         let now = phone.core.clock.mono();
         (phone.last_active, phone.last_uplink) = (now, now);
         // Do not even assemble possible private echo for recognition, look-ahead or conversation support.
-        if now <= phone.speaking.private_echo_until {
+        if android_tasks::private_echo(&phone, now) {
             phone.hearing.uplink = Frames::default();
             return Ok(());
         }

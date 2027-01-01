@@ -193,6 +193,106 @@ class TaskControlTest {
     }
 
     @Test
+    fun losingTheLineWhileAwayRestoresEditableWordsButRequiresFreshApproval() = with(f) {
+        front()
+        welcome()
+        draft()
+        val old = take()
+        assertTrue(old.spoken)
+        val ticket = view.ticket
+        control.pause(1)
+        link = 0L
+        control.linkLost()
+        assertNull(control.panel.value)
+        assertFalse(control.open())
+        link = 9L
+        control.bind(link)
+        front()
+        val restored = view
+        assertEquals(goal, restored.goal)
+        assertNull(restored.ticket.spoken)
+        assertEquals(link, restored.ticket.origin)
+        assertFalse(ticket.id == restored.ticket.id)
+        assertTrue(restored.visible)
+        assertTrue("다시 확인" in restored.notice.orEmpty())
+        assertNull(restored.target)
+        assertNull(restored.review)
+        assertNull(control.takeOffer(1))
+        approve(old)
+        draft(origin = ticket.origin)
+        welcome(origin = ticket.origin)
+        assertSame(restored, view)
+
+        val edited = "수정한 요청만 확인해 줘"
+        control.offer(restored, edited)
+        val fresh = take()
+        assertFalse(old.launch == fresh.launch)
+        assertFalse(fresh.spoken)
+        assertEquals(edited, fresh.text)
+        assertTrue(gateway.isEmpty())
+        assertTrue(calls.isEmpty())
+        welcome() // Speech support arriving now cannot revive the old approval.
+        answer = { RideStatus(0, 1, 1, "reply", "화면 전용") }
+        approve(fresh)
+        assertEquals(listOf("start:$edited", "close"), calls)
+        assertEquals(listOf("active", "reply"), states)
+        assertTrue(gateway.all { it.first == link && it.second.getString("id") == restored.ticket.id })
+        assertTrue(audio.isEmpty())
+    }
+
+    @Test
+    fun replacingTheLineBeforeLaunchRestoresTypedWordsButRejectsTheOldForm() = with(f) {
+        front()
+        assertTrue(control.open())
+        val old = view
+        control.offer(old, goal)
+        assertSame(Handoff.Offered, view.handoff)
+        link++
+        control.bind(link)
+        val restored = view
+        assertEquals(goal, restored.goal)
+        assertNull(restored.ticket.spoken)
+        assertEquals(link, restored.ticket.origin)
+        assertFalse(old.ticket.id == restored.ticket.id)
+        assertTrue("다시 확인" in restored.notice.orEmpty())
+        assertNull(control.takeOffer(1))
+        control.offer(old, "이전 요청")
+        control.reviewStart(old, invitation, false, "이전 요청")
+        control.sheetClosed(old)
+        assertSame(restored, view)
+        control.dismiss(restored)
+        assertNull(control.panel.value)
+        link++
+        control.bind(link)
+        assertNull(control.panel.value)
+        assertTrue(gateway.isEmpty())
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun turningVelodyOffForgetsPendingWordsEvenBetweenLines() = with(f) {
+        front()
+        draft()
+        val old = take()
+        link = 0L
+        control.linkLost()
+        control.close()
+        link = 9L
+        control.bind(link)
+        approve(old)
+        assertNull(control.panel.value)
+        assertTrue(control.open())
+        assertNull(view.goal)
+        control.offer(view, goal)
+        control.close()
+        link++
+        control.bind(link)
+        assertNull(control.panel.value)
+        assertTrue(gateway.isEmpty())
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
     fun aPausedClientDoesNotClaimAndAResumeWithoutItsResultDoesNotWait() = with(f) {
         front()
         draft()

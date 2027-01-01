@@ -356,6 +356,8 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val jitter = PcmJitterBuffer()
     @Volatile private var reading = false
+    private var readingBlocked = false // under voice, until this answer has drained
+    private var draining = false
     @Volatile private var capturable = false
     private val micSmoother = AudioMath.LevelSmoother()
     init {
@@ -465,6 +467,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     private fun report(now: Boolean) {
         if (now == heardNow) return
         heardNow = now
+        if (!now) blockReading()
         Log.i(TAG, "her voice is ${if (now) "heard" else "not heard"} ($voiceMode)")
         listener?.onHeardNow(now)
         thread.handler.post { if (sessionActive) tellAudioInUse() }
@@ -482,7 +485,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         }
     }
 
-    private fun gainFor(heard: Boolean) = if (heard && !debugMute) 1f else 0f
+    private fun gainFor(heard: Boolean) = if (heard && !readingBlocked && !debugMute) 1f else 0f
 
     /** Under [voice]. A gain is remembered only once the track has taken it, so a call that failed is made again. */
     private fun setGain(gain: Float) {
@@ -632,6 +635,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
             }
             listenModes()
             routeAudio()
+            routeChanging = false
         }
 
         override fun reroute() {
@@ -639,10 +643,12 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
             if (fits(next.route)) {
                 route = next
                 routeAudio()
+                routeChanging = false
                 // The headset went while its microphone was still awaited: the phone's own one is it now.
                 if (microphones.coming != null) listenWith(call = true, microphoneOf(route?.device?.type))
             } else {
                 // Its audio objects are built for the other kind. Devices come and go in several steps: act on the last.
+                changingRoute()
                 thread.handler.removeCallbacks(rebuild)
                 thread.handler.postDelayed(rebuild, SETTLE_MS)
             }
@@ -659,6 +665,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         override fun suspend() {
             // The call's routing decides now. The mode listener stays: it is what hears the call end. So does the
             // memory of the route we asked for: it is given back when the conversation is over, call or no call.
+            changingRoute()
             thread.handler.removeCallbacks(rebuild)
             Log.d(TAG, "audio route given up: a phone call has the audio")
         }
@@ -670,16 +677,28 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     @Volatile
     private var callModeSet = false
 
+    @Volatile private var routeChanging = false
+    private val allowCapture get() = elsewhere && !reading
+
+    private fun changingRoute() = synchronized(voice) {
+        routeChanging = true
+        blockReading()
+    }
+
     /** Whether the session that is running can go on with [next]: both kinds of call audio share their audio objects. */
     private fun fits(next: AudioRoute): Boolean = route?.route.let {
-        (it == next || it?.call == true && next.call) && capturable == elsewhere
+        (it == next || it?.call == true && next.call) && capturable == allowCapture
     }
 
     private val rebuild = Runnable { rebuildForRoute() }
 
     /** The conversation goes on with audio objects of the other kind; what she has not said yet is kept. */
     private fun rebuildForRoute() {
-        if (!sessionActive || !call.on || fits(decideRoute().route)) return
+        if (!sessionActive || !call.on) return
+        if (fits(decideRoute().route)) {
+            routeChanging = false
+            return
+        }
         stopSession(tell = false, keepVoice = true, keepMicrophone = true)
         startSession()
     }
@@ -734,15 +753,30 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     /** A computer in the room takes all sound of the phone and plays it. */
     @Volatile
     private var elsewhere = false
+    @Volatile private var elsewhereRequested = false
     @Volatile var castDelayMs: Long? = null
 
     /** The conversation that is open goes on, with the microphone and the voice that suit the place where she is heard. */
-    fun soundElsewhere(on: Boolean) = thread.run {
-        if (elsewhere == on) return@run
-        elsewhere = on
-        routeAnew()
-        synchronized(voice) { audioTrack?.let(::look) }
-        lookForHeadset()
+    fun soundElsewhere(on: Boolean) {
+        synchronized(voice) {
+            // The audio thread can be busy opening a stream. Close the gate now, not after that work.
+            elsewhereRequested = on
+            if (on) blockReading()
+        }
+        thread.run {
+            if (elsewhere == on) return@run
+            synchronized(voice) {
+                if (sessionActive) routeChanging = true
+                if (on && reading) {
+                    blockReading()
+                    if (trackGain > 0f) hush() // do not move a still-audible queue if this thread beat ears
+                }
+                elsewhere = on
+            }
+            routeAnew()
+            synchronized(voice) { audioTrack?.let(::look) }
+            lookForHeadset()
+        }
     }
 
     /** He opened this conversation with a touch for one request and has the phone in his hand. */
@@ -792,7 +826,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                 if (sessionActive && captureMode != CaptureMode.OFF) {
                     val before = route?.route?.call
                     call.enter()
-                    if (before != route?.route?.call) { // a headset came or the loudspeaker went during the call
+                    if (before != route?.route?.call || capturable != allowCapture) { // the route or broadcast changed during the call
                         stopSession(tell = false, keepVoice = true, keepMicrophone = true)
                         startSession()
                     }
@@ -978,16 +1012,29 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     fun voiceWave(): FloatArray = voiceWaveform.snapshot()
 
     /** Only an explicit broadcast gets a capturable track. A previous cast may still be changing routes. */
-    val privateRoute get() = heardNow && !elsewhere && !capturable
+    val privateRoute get() = heardNow && !elsewhereRequested && !elsewhere && !capturable && !routeChanging
 
     fun beginReading() {
-        reading = true
+        synchronized(voice) {
+            reading = true
+            if (!privateRoute) blockReading()
+        }
+    }
+
+    /** Under [voice]. Losing the route retires the whole answer, including partial writes and the jitter backlog.
+     * The caller may be on the screen thread: let [ears] discard what the track has already queued. */
+    private fun blockReading() {
+        if (!reading || readingBlocked) return
+        readingBlocked = true
+        val track = audioTrack ?: return
+        ears.post { synchronized(voice) { if (readingBlocked && audioTrack === track) hush() } }
     }
 
     /** The server has stopped sending, not necessarily the speaker. Hold the microphone, debug tap and
      * cast gate through the last write and the track and mixer tail. Discard a stalled session instead
      * of ever releasing an unplayed private block into another route. Never wait on the UI thread. */
     suspend fun drainReading() {
+        synchronized(voice) { draining = true }
         val drained = withTimeoutOrNull(4_000) {
             while (!jitter.drained()) delay(20)
             true
@@ -1007,7 +1054,13 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         }
         val frames = audioTrack?.let { runCatching { it.bufferCapacityInFrames }.getOrNull() } ?: 0
         delay(frames * 1000L / AudioMath.SAMPLE_RATE + HerVoice.TAIL_MS)
-        reading = false
+        synchronized(voice) {
+            readingBlocked = false
+            draining = false
+            reading = false
+        }
+        // A broadcast may have opened a noncapturable media track during the answer.
+        thread.run { if (allowCapture && !capturable) rebuildForRoute() }
     }
 
     fun enqueuePlayback(pcm16le: ByteArray) {
@@ -1020,8 +1073,12 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         if (wanted.get() == CaptureMode.OFF) return
         if (micHandedOver) return // nothing plays while another app records
         if (pcm16le.size < 2) return
-        val samples = AudioMath.bytesToShorts(pcm16le)
-        jitter.offer(samples)
+        if (reading) {
+            // A lone late frame must not wait for the first public frame to start it.
+            synchronized(voice) { if (reading && !draining) jitter.offer(AudioMath.bytesToShorts(pcm16le)) }
+        } else {
+            jitter.offer(AudioMath.bytesToShorts(pcm16le))
+        }
     }
 
     /** Whether the conversation ([mode]) keeps Velody's own voice out of the microphone: with the call audio mode's
@@ -1090,7 +1147,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
             )
-            capturable = elsewhere && !reading
+            capturable = allowCapture
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
@@ -1318,7 +1375,12 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     /** [keepMicrophone]: another session follows, and what he says until its own microphone is open is heard by this one. */
     private fun stopSession(tell: Boolean = true, keepVoice: Boolean = false, keepMicrophone: Boolean = false) {
         if (!sessionActive && microphones.heard == null && audioTrack == null) return
-        sessionActive = false
+        synchronized(voice) {
+            sessionActive = false
+            // Keep the gate closed through leave and the next enter, even on a restart after a phone call.
+            routeChanging = keepVoice
+            if (keepVoice && reading) readingBlocked = true // this track is flushed below
+        }
         val track = audioTrack
         try {
             track?.pause()
@@ -1517,17 +1579,19 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                 }
                 try {
                     val rms = AudioMath.rms(out, 0, n)
-                    val level = voiceSmoother.next(AudioMath.dbLevel(rms))
-                    voiceLevel = level
-                    voiceWaveform.push(level)
-                    emitLevels()
-                    if (!reading && active()) debugPlaybackTap?.invoke(out, n)
-                    if (!reading || !capturable) {
-                        try {
-                            writeVoice(track, out, quiet, n, active)
-                        } catch (_: Exception) {
-                        }
-                        if (heardNow && rms > HerVoice.VOICED_RMS) herVoice?.played(System.nanoTime() / 1_000_000)
+                    val privateBlock = reading
+                    if (!privateBlock) {
+                        showVoice(rms)
+                        if (!reading && active()) debugPlaybackTap?.invoke(out, n)
+                    }
+                    val sounded = try {
+                        writeVoice(track, out, quiet, n, rms, active)
+                    } catch (_: Exception) {
+                        0f
+                    }
+                    if (privateBlock && active()) {
+                        if (sounded == 0f) voiceSmoother.reset()
+                        showVoice(sounded)
                     }
                 } finally {
                     jitter.written()
@@ -1538,27 +1602,55 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         }
     }
 
+    private fun showVoice(rms: Float) {
+        val level = voiceSmoother.next(AudioMath.dbLevel(rms))
+        voiceLevel = level
+        voiceWaveform.push(level)
+        emitLevels()
+    }
+
     /**
      * Her voice goes to the track, or as much silence while she is not heard: the track stays routed and keeps the pace,
-     * and nothing of hers is left in it for later. With a headset only, where it plays is looked at before every write.
+     * and nothing of hers is left in it for later. Private and headset writes are nonblocking so the route can be
+     * revoked between any two pieces without waiting for a full track. Returns the loudest piece actually heard.
      */
-    private fun writeVoice(track: AudioTrack, samples: ShortArray, quiet: ShortArray, count: Int, active: () -> Boolean) {
-        if (voiceMode != VoiceMode.HEADSET) {
-            synchronized(voice) { setGain(gainFor(heardNow)) } // or a volume that failed stays as it was
+    private fun writeVoice(track: AudioTrack, samples: ShortArray, quiet: ShortArray, count: Int, rms: Float, active: () -> Boolean): Float {
+        fun played(at: Int, wrote: Int): Float {
+            if (wrote <= 0) return 0f
+            val sound = if (wrote == count) rms else AudioMath.rms(samples, at, wrote)
+            if (sound > HerVoice.VOICED_RMS) herVoice?.played(System.nanoTime() / 1_000_000)
+            return sound
+        }
+
+        if (!reading && voiceMode != VoiceMode.HEADSET) {
+            val audible = synchronized(voice) {
+                if (!active()) return 0f
+                setGain(gainFor(heardNow)) // or a volume that failed stays as it was
+                trackGain > 0f
+            }
             if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play() // the headset mode had stopped it
-            track.write(if (heardNow) samples else quiet, 0, count)
-            return
+            val heard = heardNow && !reading
+            val wrote = track.write(if (heard) samples else quiet, 0, count)
+            return if (heard && audible && active()) played(0, wrote) else 0f
         }
         var at = 0
-        while (at < count && active()) {
+        var loudest = 0f
+        while (at < count) {
             val wrote = synchronized(voice) {
+                if (!active() || audioTrack !== track) return loudest
                 if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play() // or it does not say where it plays
-                track.write(if (look(track)) samples else quiet, at, count - at, AudioTrack.WRITE_NON_BLOCKING)
+                val heard = look(track)
+                if (reading && !privateRoute) blockReading()
+                val sendVoice = heard && !readingBlocked && (!reading || trackGain > 0f && !debugMute)
+                val n = track.write(if (sendVoice) samples else quiet, at, count - at, AudioTrack.WRITE_NON_BLOCKING)
+                if (sendVoice && trackGain > 0f) loudest = maxOf(loudest, played(at, n))
+                n
             }
-            if (wrote < 0) return
+            if (wrote < 0) break
             at += wrote
             if (at < count) Thread.sleep(FULL_WAIT_MS)
         }
+        return loudest
     }
 
     private fun emitLevels() {

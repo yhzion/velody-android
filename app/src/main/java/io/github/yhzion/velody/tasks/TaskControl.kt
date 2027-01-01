@@ -129,6 +129,7 @@ internal class TaskControl(
     private val current = MutableStateFlow<TaskPanel?>(null)
     val panel: StateFlow<TaskPanel?> = current
     private var conversation = 0L
+    private var interruptedGoal: String? = null
     private val used = mutableSetOf<String>()
     private var device: TaskDevice? = null
     private val exchanges = Mutex()
@@ -188,14 +189,23 @@ internal class TaskControl(
         if (link == conversation || link != 0L && link != origin()) return
         speaks = false
         endReading()
+        // Only the unsent words survive a pending handoff, whether or not we pass through bind(0).
+        val view = current.value
+        if (view?.pending == true) interruptedGoal = view.goal
         if (current.value?.finished != true) release()
         used.clear()
         conversation = link
+        val goal = interruptedGoal
+        if (goal != null && live()) {
+            interruptedGoal = null
+            current.value = manualDraft(goal, "대화 연결이 바뀌어 요청을 보내지 않았어요. 내용을 다시 확인해 주세요.")
+        }
     }
 
     /** Velody is turned off. Nothing stays, not even a result. */
     @Synchronized
     fun close() {
+        interruptedGoal = null
         release()
         speaks = false
         endReading()
@@ -325,13 +335,15 @@ internal class TaskControl(
         },
     )
 
+    private fun manualDraft(goal: String? = null, notice: String? = null) = TaskPanel(
+        TaskTicket(conversation, UUID.randomUUID().toString().replace("-", ""), null),
+        goal = goal, notice = notice, compact = local(),
+    )
+
     @Synchronized
     fun open(): Boolean {
         if (!live()) return false
-        current.value = current.value?.copy(visible = true) ?: TaskPanel(
-            TaskTicket(conversation, UUID.randomUUID().toString().replace("-", ""), null),
-            compact = local(),
-        )
+        current.value = current.value?.copy(visible = true) ?: manualDraft()
         return true
     }
 

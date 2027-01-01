@@ -161,7 +161,8 @@ async fn one_private_reading_only_to_the_owner_and_no_echo_even_with_aecho() {
                 echo.extend_from_slice(&audio);
             }
             assert!(caller.phone.borrow().speak_lock.locked());
-            assert!(!caller.phone.borrow().voice_marks().is_empty());
+            assert!(caller.phone.borrow().voice_marks().is_empty());
+            assert!(!caller.phone.borrow().turn.assistant_spoke);
             caller.expect(json!({"type":"state", "state":"listening"})).await;
             caller.end(&id).await;
             caller.report(&id, "reply").await;
@@ -190,6 +191,101 @@ async fn one_private_reading_only_to_the_owner_and_no_echo_even_with_aecho() {
             hearing::close_speech(&caller.phone);
             tokio::time::timeout(Duration::from_secs(1), calls.heard.notified()).await.unwrap();
             assert_eq!(calls.ears.get(), 1);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn private_echo_follows_the_device_through_replacement_and_disconnect() {
+    LocalSet::new()
+        .run_until(async {
+            let calls = Rc::new(Recording::default());
+            let rig = Rig::with(calls.deps());
+            let mut caller = rig.open("owner", Some(json!(true))).await;
+            let other = rig.open("other", None).await;
+            let no_echo_canceller = json!({"type":"aecho", "aecho":false});
+            caller.control(&no_echo_canceller).await;
+            caller.reply(MANUAL).await;
+            caller.submit(MANUAL, MARKER).await;
+            caller.expect(json!({"type":"state", "state":"speaking"})).await;
+            let Message::Binary(audio) = caller.next().await else { panic!("missing private audio") };
+            assert!(caller.next().await.is_binary());
+            let echo = socket::Bytes::from(audio.repeat(6));
+            let feed = async |client: &Client| {
+                client.control(&no_echo_canceller).await;
+                assert!(!client.phone.borrow().aecho);
+                hearing::on_audio(&client.phone, echo.clone()).await.unwrap();
+                hearing::close_speech(&client.phone);
+            };
+            let blocked = async |client: &Client| {
+                feed(client).await;
+                let phone = client.phone.borrow();
+                assert!(phone.vad.recent.is_empty() && phone.sentence.is_none() && phone.segments.is_empty());
+            };
+            let replacement = rig.open("owner", Some(json!(true))).await;
+            let lock = caller.phone.borrow().speak_lock.clone();
+            let drain = caller.phone.borrow().speaking.plays_until;
+            assert!(lock.locked() && drain > rig.core.clock.mono());
+            blocked(&replacement).await;
+            feed(&other).await;
+            assert!(!other.phone.borrow().segments.is_empty());
+
+            // Hang up mid-drain, then lose both sockets. Only the finite device deadline may survive.
+            {
+                let mut phone = caller.phone.borrow_mut();
+                phone.closed = true;
+                crate::android_tasks::disconnect(&mut phone);
+                phone.tasks.cancel();
+            }
+            drop(tokio::time::timeout(Duration::from_secs(1), lock.enter()).await.unwrap());
+            let old = Rc::downgrade(&caller.phone);
+            drop(caller);
+            drop(replacement);
+            assert!(old.upgrade().is_none());
+            let tail = rig.open("owner", None).await;
+            rig.core.clock.sleep_until(drain + crate::phone::ECHO_TAIL_S - 0.02).await;
+            blocked(&tail).await;
+            tokio::time::advance(Duration::from_millis(300)).await;
+            feed(&tail).await;
+            hearing::workers(&tail.phone);
+            tokio::time::timeout(Duration::from_secs(1), calls.heard.notified()).await.unwrap();
+            assert_eq!(calls.ears.get(), 1);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn private_frames_preserve_the_previous_public_voice() {
+    LocalSet::new()
+        .run_until(async {
+            let rig = Rig::with(Rc::new(Recording::default()).deps());
+            let mut caller = rig.open("owner", Some(json!(true))).await;
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(crate::speak::play_frame(&caller.phone, &[0.5; FRAME_SAMPLES]).await.unwrap());
+            assert!(caller.next().await.is_binary());
+            let public = caller.phone.borrow().assistant_last_voice;
+            let unchanged = |phone: &Phone| {
+                assert!(phone.voice_marks().iter().copied().eq([public]));
+                assert_eq!(
+                    (phone.assistant_last_voice, phone.turn.last_assistant_voice, phone.turn.assistant_spoke),
+                    (public, public, true)
+                );
+            };
+            unchanged(&caller.phone.borrow());
+            tokio::time::advance(Duration::from_secs(2)).await;
+            caller.reply(MANUAL).await;
+            caller.phone.borrow_mut().mode = Mode::Idle;
+            caller.submit(MANUAL, MARKER).await;
+            caller.expect(json!({"type":"mode", "mode":"tap", "reason":"report"})).await;
+            caller.expect(json!({"type":"state", "state":"speaking"})).await;
+            for _ in 0..6 {
+                assert!(caller.next().await.is_binary());
+                unchanged(&caller.phone.borrow());
+            }
+            caller.expect(json!({"type":"state", "state":"idle"})).await;
+            caller.expect(json!({"type":"mode", "mode":"idle", "reason":"stop_phrase"})).await;
+            caller.end(MANUAL).await;
+            unchanged(&caller.phone.borrow());
         })
         .await;
 }

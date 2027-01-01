@@ -231,6 +231,7 @@ class FirstWordsTest {
     }
 
     @Test
+    @Config(shadows = [VoiceTrackVolume::class])
     fun heIsNotShownAsHeardWhileTheMicrophoneThatStandsInHearsHer() {
         wear(BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET)
         RecordersInARoom.linkAt = RecordersInARoom.now() + 4_000 * 24

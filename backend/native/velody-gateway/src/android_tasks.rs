@@ -1,7 +1,7 @@
 //! Android work stays on the phone. An approved answer may be read once on its own line, outside the conversation.
 //! In particular, never use `actions::phones::hand` here: it can redirect and replay onto a later socket.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
@@ -31,10 +31,16 @@ impl Id {
     }
 }
 
+/// Only the microphone deadline survives the line. A replacement must not inherit the task or its audio.
+struct Device {
+    line: Weak<RefCell<Phone>>,
+    echo_until: Rc<Cell<f64>>,
+}
+
 /// A new hello can arrive before the old line is known to be dead. Never hand a binding to its successor.
 #[derive(Default)]
 pub(crate) struct Registry {
-    newest: RefCell<HashMap<String, Weak<RefCell<Phone>>>>,
+    newest: RefCell<HashMap<String, Device>>,
     used: RefCell<HashSet<Id>>,
 }
 
@@ -94,12 +100,30 @@ pub(crate) fn hello(phone: &PhoneRef, device: &str, capable: bool) {
     }
     here.android_tasks.binding = if enabled { Binding::Free } else { Binding::Unavailable };
     if !device.trim().is_empty() {
-        let mut newest = here.core.android_tasks.newest.borrow_mut();
-        newest.retain(|_, old| old.upgrade().is_some_and(|old| !old.borrow().closed));
-        if let Some(old) = newest.insert(device.to_owned(), Rc::downgrade(phone)).and_then(|old| old.upgrade()) {
-            disconnect(&mut old.borrow_mut());
+        let core = Rc::clone(&here.core);
+        let now = core.clock.mono();
+        let mut newest = core.android_tasks.newest.borrow_mut();
+        newest.retain(|_, old| now <= old.echo_until.get() || old.line.upgrade().is_some_and(|old| !old.borrow().closed));
+        let line = Rc::downgrade(phone);
+        if let Some(previous) = newest.get_mut(device) {
+            here.speaking.private_echo_until = Rc::clone(&previous.echo_until);
+            if let Some(old) = previous.line.upgrade() {
+                disconnect(&mut old.borrow_mut());
+            }
+            previous.line = line;
+        } else {
+            let echo_until = Rc::clone(&here.speaking.private_echo_until);
+            newest.insert(device.to_owned(), Device { line, echo_until });
         }
     }
+}
+
+pub(crate) fn private_echo(phone: &Phone, now: f64) -> bool {
+    // Before hello the line cannot yet be distinguished from a reconnect. Never buffer that PCM for later.
+    if phone.android_tasks.binding == Binding::BeforeHello {
+        return phone.core.android_tasks.newest.borrow().values().any(|device| now <= device.echo_until.get());
+    }
+    now <= phone.speaking.private_echo_until.get()
 }
 
 pub(crate) fn disconnect(phone: &mut Phone) {
