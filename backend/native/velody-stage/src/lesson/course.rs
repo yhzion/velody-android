@@ -245,3 +245,50 @@ fn a_real_lesson_has_those_who_stand_in_for_its_writer() {
     let authors = Director.authors(&stage(home.path(), Clock::by_hand(BASE, WALL))).expect("the authors");
     assert!(authors.len() > 1, "nobody stands in for the writer of a lesson");
 }
+
+#[test]
+fn generated_parts_follow_the_spoken_clip_not_the_step_number() {
+    let parts = json!([
+        {"id":"axle", "label":"축", "pieces":[["cylinder",0,0,0,0.5,1,0.5,90,0,0]]},
+        {"id":"vane", "label":"날개", "motion":"spinZ", "pivot":[0,0,0], "pieces":[["box",0,0,0,4,0.4,0.2,0,0,0]]},
+        {"id":"base", "label":"받침", "zoom":1.5, "pieces":[["box",0,-2,0,2,0.2,1,0,0,0]]}
+    ]);
+    let lesson = json!({"title":"회전 모형", "parts":parts,"steps":[{"say":"{axle|축}을 봐요."},{"say":"날개가 돌아요."},{"say":"받침이 지지해요."}]});
+    let scene = json!({"screen":{"w":475,"h":751}, "model":[{"say":lesson},{"say":{"heart":true,"faults":[]}}], "until":1.0, "steps":[
+        {"at":0.0,"do":"new","sid":"q1","req":"speaker"},
+        {"at":0.1,"do":"prepare","ask":"회전 장치의 구조를 설명해 줘","request":{},"facts":{}},
+        {"at":0.2,"do":"hello","screen":{"w":821,"h":1088}},
+        {"at":0.3,"do":"begin"},
+        {"at":0.4,"do":"saying","msg":{"n":30,"from":0,"to":8,"wait":0.42,"lasts":3.15}},
+        {"at":0.5,"do":"saying","msg":{"n":10,"from":0,"to":6,"wait":0.13,"lasts":2.75}},
+        {"at":0.6,"do":"saying","msg":{"n":20,"from":0,"to":7,"wait":0.24,"lasts":3.8}},
+        {"at":0.7,"do":"saying","msg":{"done":true}}
+    ]});
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build().unwrap();
+    let tape = LocalSet::new().block_on(&runtime, play(scene));
+    let sent: Vec<_> = tape.iter().filter(|r| r[1] == "send").map(|r| &r[2]).collect();
+    assert!(
+        sent.iter().any(|m| m["xml"].as_str().is_some_and(|s| s.contains("data-assembly") && s.contains("805px") && s.contains("spinZ")))
+    );
+    let timing: Vec<_> =
+        sent.iter().filter(|m| m["type"] == "saying").map(|m| json!([m["marks"], m["wait"], m["lasts"], m["done"]])).collect();
+    assert_eq!(
+        timing,
+        vec![
+            json!([[[0.0, "base"]], 0.42, 3.15, null]),
+            json!([[[0.0, "axle"]], 0.13, 2.75, null]),
+            json!([[[0.0, "vane"]], 0.24, 3.8, null]),
+            json!([null, null, null, true])
+        ]
+    );
+}
+
+#[test]
+fn ambiguous_parts_never_acquire_a_spoken_mark() {
+    for say in ["축받이가 움직여요.", "고리가 돌아요.", "{b|축}이 돌아요.", "축이 {a|돌아요}."] {
+        let piece = json!([["box", 0, 0, 0, 1, 1, 1, 0, 0, 0]]);
+        let raw = json!({"parts":[{"id":"a","label":"축","pieces":piece},{"id":"b","label":"축받이","pieces":piece}],
+            "steps":[{"say":"{a|축}이에요."},{"say":"{b|축받이}예요."},{"say":say}]});
+        assert!(super::Drawn::of(raw.as_object().unwrap().clone(), String::new(), (475, 751)).is_err(), "bad spoken mark accepted: {say}");
+    }
+}

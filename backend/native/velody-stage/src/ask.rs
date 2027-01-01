@@ -473,6 +473,17 @@ async fn facts_of(
     } else if holds(session, answer) {
         // it is on its way with less than this
         learn(stage, session, answer, found, true, me, cancel).await?;
+        let a = answer.borrow();
+        let mut screen = session.borrow_mut();
+        if a.rules.in_3d
+            && !a.private
+            && !a.rules.optional
+            && screen.said == a.rules.ask
+            && matches!(screen.answers.as_slice(), [one] if Rc::ptr_eq(one, answer))
+            && let Some(materials) = a.rules.data.get("materials")
+        {
+            screen.data.insert("materials".into(), materials.clone());
+        }
     }
     Ok(())
 }
@@ -499,6 +510,13 @@ async fn grow(
     let mut parts = look::look_up_stream(stage, asked, cancel);
     while let Some(part) = until(cancel, parts.recv()).await? {
         looked.found = part?;
+        let shaping = looked.found.shift_remove("shape").is_some_and(|hint| hint == true);
+        if shaping {
+            if !holds(session, answer) {
+                break;
+            }
+            answer.borrow_mut().rules.in_3d = true;
+        }
         let found = &looked.found;
         if first.done()
             && let Some(materials) = found.get("materials").filter(|materials| value::truthy(materials))
@@ -508,7 +526,7 @@ async fn grow(
         let pending = found.get("pending").filter(|pending| value::truthy(pending));
         // a picture alone gives the words nothing to say
         let facts = found.keys().any(|key| key != "materials" && director::tells(key));
-        if (facts || director::known(found) && pending.is_none()) && all_looks(pending)? {
+        if (facts || (director::known(found) || shaping && found.contains_key("pending")) && pending.is_none()) && all_looks(pending)? {
             let late = first.done() && !looked.told;
             if !first.done() {
                 first.set(Some(found));

@@ -68,6 +68,11 @@ export class Lesson {
   /** She says a piece of a step: `from` to `to` are its characters, which sound `wait` s from now for `lasts` s; `whole` is how long all of the
    *  step takes, `marks` are the moments at which she names something in this piece and `names` those of the whole step, as far as they can be told. */
   say({ n, from, to, wait, lasts, whole, marks, names }) {
+    if (!from && wait > 0 && this.all('figure[data-assembly]').length) {
+      // The gateway queues the next clip while the previous one is still audible.
+      this.later(wait, () => this.say({ n, from, to, wait: 0, lasts, whole, marks, names }));
+      return;
+    }
     this.over = false;
     if (!from || n !== this.step) {
       const before = Math.max(0, ...[...this.acts.keys()].filter((k) => k < n));
@@ -88,6 +93,7 @@ export class Lesson {
       at += u.textContent.length + 1;
     }
     for (const [seconds, name] of marks ?? []) this.later(wait + seconds, () => this.point(name));
+    if (this.all('figure[data-assembly]').length) this.later(wait + lasts, () => this.point());
   }
 
   words(n) {
@@ -96,6 +102,7 @@ export class Lesson {
 
   /** One thing is spoken of: it is bright, what stands around it steps back. */
   point(name) {
+    for (const figure of this.all('figure[data-assembly]')) figure.lessonPart = name;
     for (const g of this.all('[data-id]')) g.classList.toggle('v-lit', !!name && g.dataset.part === name);
     for (const c of this.cues()) c.classList.toggle('v-pointing', !!name);
     if (name) this.log.push({ n: this.step, what: name, at: performance.now() });

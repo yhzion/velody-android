@@ -705,6 +705,47 @@ fn scenes(folder: &Path, kept: bool) -> io::Result<Vec<(Value, Value, PathBuf)>>
 }
 
 #[test]
+fn late_solid_replaces_photo_only_on_its_own_screen() -> io::Result<()> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/ask");
+    let scripts = unzipped(&folder.join("scenes.json.gz"))?;
+    let template = scripts["scenes"].as_array().unwrap().iter().find(|s| s["name"] == "look-1").unwrap();
+    for cleared in [false, true] {
+        let mut script = template.clone();
+        let ask = "풍차 구조를 설명해 줘";
+        let photo = json!({"kind":"photo", "key":"tower.webp", "of":"풍차", "source":"test"});
+        let model = json!({"kind":"solid", "key":"3d-0123456789ab.glb", "of":"풍차", "source":"test"});
+        script["look"] = json!({(ask): [
+            [0.1, {"shape": true, "pending": [], "notes":"풍차", "materials":[photo]}],
+            [18.0, {"shape": true, "notes":"풍차", "materials":[photo, model]}]
+        ]});
+        let steps = script["steps"].as_array_mut().unwrap();
+        steps.truncate(4);
+        steps[3]["msg"]["ask"] = ask.into();
+        if cleared {
+            steps.push(json!({"at":16.0,"do":"say","name":"gw","msg":{"type":"clear","device":"fold"}}));
+        }
+        let home = tempfile::tempdir()?;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build()?;
+        let trace = LocalSet::new().block_on(&runtime, play(home.path().to_owned(), script))?;
+        let page: Vec<(f64, Value)> = trace["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r[1] == "p1")
+            .filter_map(|r| Some((r[0].as_f64()?, serde_json::from_str(r[2].as_str()?).ok()?)))
+            .collect();
+        let stream = &page.iter().find(|(_, m)| m["type"] == "stream" && m["state"] == "start" && m["id"] != "rest").unwrap().1["id"];
+        let shown =
+            |m: &Value, key: &str| m["type"] == "cue" && &m["stream"] == stream && m["xml"].as_str().is_some_and(|s| s.contains(key));
+        assert!(page.iter().any(|(at, m)| *at < 16.0 && shown(m, "tower.webp")));
+        assert!(page.iter().any(|(at, m)| *at < 16.0 && m["type"] == "stream" && &m["id"] == stream && m["state"] == "end"));
+        assert!(page.iter().any(|(at, m)| *at > 19.0 && shown(m, "3d-0123456789ab.glb")) != cleared, "late solid lost its answer");
+        assert!(!page.iter().any(|(at, m)| *at > 19.0 && m["type"] == "moment"));
+    }
+    Ok(())
+}
+
+#[test]
 fn the_requests_take_the_course_of_director_py() -> io::Result<()> {
     let random = sys::env_var("VELODY_STAGE_SCRIPTS").ok();
     let folder = random.as_ref().map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/ask"), PathBuf::from);

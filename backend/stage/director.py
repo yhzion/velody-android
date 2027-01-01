@@ -598,11 +598,16 @@ class Session:
         try:
             have = {**self.data, "on_screen": shown} if a.in_3d else self.data
             async for found in look_up_stream(a.ask, a.model, have, self.location, self.said, a.guests):
+                shaping = found.pop("shape", False)
+                if shaping:
+                    if a not in self.answers:
+                        break
+                    a.in_3d = True
                 if first.done() and (materials := found.get("materials")):
                     a.see(materials)
                 pending = found.get("pending") or ()
                 facts = known({k: v for k, v in found.items() if k != "materials"})  # a picture alone gives the words nothing to say
-                if (facts or known(found) and not pending) and all(map(is_look, pending)):
+                if (facts or (known(found) or shaping and "pending" in found) and not pending) and all(map(is_look, pending)):
                     late = first.done() and not told
                     if not first.done():
                         first.set_result(found)
@@ -634,6 +639,8 @@ class Session:
             first.set_result(found)
         elif a in self.answers:  # it is on its way with less than this
             await self._learn(a, found, a.add)
+            if a.in_3d and not a.private and not a.optional and self.answers == [a] and self.said == a.ask and "materials" in found:
+                self.data["materials"] = found["materials"]
 
     async def _tell_facts(self, a: Answer, data: dict):
         await self.tell({"type": "facts", "id": a.req, "data": data, "empty": not known(data)})
