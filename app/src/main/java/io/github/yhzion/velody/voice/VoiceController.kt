@@ -20,6 +20,8 @@ import io.github.yhzion.velody.tasks.TaskControl
 import io.github.yhzion.velody.tasks.TaskDevice
 import io.github.yhzion.velody.tasks.VeloridePeer
 import io.github.yhzion.velody.tasks.hasTaskVpn
+import io.github.yhzion.velody.ServiceGate
+import io.github.yhzion.velody.tasks.TaskTicket
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -85,7 +87,7 @@ class VoiceController(
         parse = { invitation, remote -> TaskDevice.parse(appContext, invitation, remote) },
         knowsPress = { WireCodec.TASK_PRESS in features },
         local = { VeloridePeer.local(appContext) },
-        beforeLocalStart = { syncService() },
+        beforeLocalStart = { awaitTaskService(it) },
         privateRoute = { !watched && !sharing && audio.privateRoute },
         beginReading = audio::beginReading,
         drainReading = audio::drainReading,
@@ -111,6 +113,7 @@ class VoiceController(
     private var listening = false
     private var songOn = false
     private var serviceFor: Triple<Boolean, Boolean, Boolean>? = null
+    private val taskService = MutableStateFlow<Pair<TaskTicket, ServiceGate.Start?>?>(null)
 
     private val main = Handler(Looper.getMainLooper())
     private val giveUpWay = Runnable { navigate(false) } // the gateway has been away too long to guide him
@@ -164,7 +167,16 @@ class VoiceController(
         // A way (#349) is gone by car when the phone is connected to one: it says where it is again as soon as that changes.
         audio.onCar = { main.post { requestLocationAndSend() } }
         scope.launch {
-            tasks.panel.map { it?.active == true }.distinctUntilChanged().collect { synchronized(this@VoiceController) { syncService() } }
+            // One request per active ticket. The exchange waits for this result rather than racing
+            // the collector with a second start if Android refused the first one.
+            tasks.panel.map { if (it?.active == true) it.ticket else null }.distinctUntilChanged().collect { ticket ->
+                synchronized(this@VoiceController) {
+                    val task = tasks.panel.value?.takeIf { it.active }
+                    if (task?.ticket !== ticket) return@collect
+                    syncService(localStart = task?.localRun == true)
+                    taskService.value = ticket?.let { it to VelodyService.request }
+                }
+            }
         }
 
         musicPlayer = MusicPlayer(
@@ -526,17 +538,30 @@ class VoiceController(
         syncService(effective != CaptureMode.OFF)
     }
 
+    internal suspend fun awaitTaskService(ticket: TaskTicket, timeoutMs: Long = 4_000): ServiceGate.Start? {
+        val ready = withTimeoutOrNull(timeoutMs) {
+            taskService.first { it?.first === ticket }?.second?.await()
+        }
+        if (ready == null) taskService.value?.takeIf { it.first === ticket }?.second?.expire()
+        return ready
+    }
+
     /** The service runs while Velody listens or a song is on: without it Android mutes the song once the app is left.
      * It also runs while another app works on a task: Android freezes an app that was left, and the result would never arrive. */
     @Synchronized
-    private fun syncService(listening: Boolean = this.listening, songOn: Boolean = this.songOn) {
+    private fun syncService(listening: Boolean = this.listening, songOn: Boolean = this.songOn, localStart: Boolean = false) {
         if (!powered && (listening || songOn)) return
         this.listening = listening
         this.songOn = songOn
         val navigating = follow != null
         val following = tasks.panel.value?.active == true
         val purpose = if (listening || songOn || navigating || following) Triple(listening, songOn, navigating) else null
-        if (purpose == serviceFor) return
+        if (purpose == serviceFor) {
+            if (!localStart) return
+            val start = VelodyService.request
+            // Share a running service or a pending audio/navigation start, not another task's pending start.
+            if (start?.ready == true || start?.viable == true && start !== taskService.value?.second) return
+        }
         val before = serviceFor
         serviceFor = purpose
         try {

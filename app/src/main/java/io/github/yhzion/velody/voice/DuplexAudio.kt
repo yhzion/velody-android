@@ -243,10 +243,23 @@ internal class MicRelay<M : Any>(private val hear: (ShortArray, Int) -> Unit, pr
         pause = EnergyGate(hangTimeMs = PAUSE_MS)
     }
 
+    /** Snapshot before each blocking read. Only the voice lock's owner changes the epoch; odd while reading aloud. */
+    @Volatile
+    var captureEpoch = 0L
+        private set
+
+    var reading: Boolean
+        get() = (captureEpoch and 1L) != 0L
+        set(value) {
+            if (value != reading) captureEpoch++
+        }
+
     /** [mic] recorded [count] samples, read when the clock (in samples) said [now]. [delivers]: they are sound of the
      * microphone it was opened for, not of another one or of a link that is still being made. */
     @Synchronized
-    fun push(mic: M, samples: ShortArray, count: Int, now: Long, delivers: Boolean = true) {
+    fun push(mic: M, samples: ShortArray, count: Int, now: Long, readEpoch: Long, delivers: Boolean = true) {
+        // A read can stall across an entire answer. Keep both clocks moving, but never hold private PCM past drain.
+        if ((readEpoch and 1L) != 0L || readEpoch != captureEpoch) samples.fill(0, 0, count)
         if (mic === heard) {
             heardTo = heardLine.end(count, now)
             pass(samples, count)
@@ -355,7 +368,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val jitter = PcmJitterBuffer()
-    @Volatile private var reading = false
+    private val reading get() = microphones.reading
     private var readingBlocked = false // under voice, until this answer has drained
     private var draining = false
     @Volatile private var capturable = false
@@ -1016,7 +1029,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
 
     fun beginReading() {
         synchronized(voice) {
-            reading = true
+            microphones.reading = true
             if (!privateRoute) blockReading()
         }
     }
@@ -1057,7 +1070,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         synchronized(voice) {
             readingBlocked = false
             draining = false
-            reading = false
+            microphones.reading = false
         }
         // A broadcast may have opened a noncapturable media track during the answer.
         thread.run { if (allowCapture && !capturable) rebuildForRoute() }
@@ -1456,6 +1469,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         try {
             if (debugCapture == null) mic.record.startRecording()
             while (!mic.closed) {
+                val readEpoch = microphones.captureEpoch
                 val source = debugCapture
                 val n = if (source != null) {
                     val block = source()
@@ -1475,7 +1489,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                     if (there) sounded += n else sounded = 0
                     live = there && ((0 until n).any { buf[it].toInt() != 0 } || own && sounded >= AudioMath.SAMPLE_RATE)
                 }
-                microphones.push(mic, buf, n, now, live)
+                microphones.push(mic, buf, n, now, readEpoch, live)
             }
         } catch (e: Exception) {
             if (!mic.closed) Log.e(TAG, "capture loop failed", e)

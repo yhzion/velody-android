@@ -10,6 +10,7 @@ import io.github.yhzion.velody.voice.ServerEvent
 import io.github.yhzion.velody.voice.WireCodec
 import java.net.InetAddress
 import java.util.UUID
+import io.github.yhzion.velody.ServiceGate
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -119,7 +120,7 @@ internal class TaskControl(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val pause: suspend () -> Unit = { delay(2_000) },
     private val local: () -> Boolean = { false },
-    private val beforeLocalStart: () -> Unit = {},
+    private val beforeLocalStart: suspend (TaskTicket) -> ServiceGate.Start? = { null },
     private val privateRoute: () -> Boolean = { true },
     private val beginReading: () -> Unit = {},
     private val drainReading: suspend () -> Unit = {},
@@ -137,6 +138,7 @@ internal class TaskControl(
     private var failures = 0
     private var submittedRev = 0
     private var cancelSent = false
+    private var awaitingStart = false // active at the gateway but no request has gone to the device
     private var front: Int? = null
     private var foregroundEpoch = 0L
     private var focused = false
@@ -191,7 +193,7 @@ internal class TaskControl(
         endReading()
         // Only the unsent words survive a pending handoff, whether or not we pass through bind(0).
         val view = current.value
-        if (view?.pending == true) interruptedGoal = view.goal
+        if (view?.pending == true || awaitingStart) interruptedGoal = view?.goal
         if (current.value?.finished != true) release()
         used.clear()
         conversation = link
@@ -224,13 +226,15 @@ internal class TaskControl(
         val old = current.value
         val ride = device
         val cancelled = cancelSent
+        val unclaimed = awaitingStart
+        awaitingStart = false
         cancelSent = false
         device = null
         current.value = null
         submittedRev = 0
         failures = 0
         if (ride == null) return
-        if (old == null || !old.active) {
+        if (old == null || !old.active || unclaimed) {
             ride.close()
             return
         }
@@ -450,10 +454,16 @@ internal class TaskControl(
         }
         used.add(view.ticket.id)
         if (!report(view.ticket, "active")) {
-            finish(view, RideStatus(0, 1, 0, "blocked"), "대화 연결이 끊겨서 요청을 보내지 않았어요.", notify = false)
+            val notice = "대화 연결이 끊겨서 요청을 보내지 않았어요."
+            if (view.localRun) unsent(view, notice) else finish(view, RideStatus(0, 1, 0, "blocked"), notice, notify = false)
             return
         }
         exchange(view.copy(active = true, review = null), ride, request)
+    }
+
+    private fun unsent(view: TaskPanel, notice: String) {
+        release()
+        current.value = manualDraft(view.goal, notice)
     }
 
     @Synchronized
@@ -470,19 +480,32 @@ internal class TaskControl(
         poll = null
         val launching = view.localRun && request.action == TaskAction.START
         val epoch = foregroundEpoch
+        if (launching) awaitingStart = true
         current.value = view.copy(busy = true, notice = null)
         scope.launch(io) {
-            if (launching) beforeLocalStart()
+            val service = if (launching) beforeLocalStart(view.ticket) else null
             exchanges.withLock {
                 val routed = !view.remote || vpn(ride.address)
                 synchronized(this@TaskControl) {
-                    if (device !== ride || !live()) return@withLock
+                    if (device !== ride || !live()) {
+                        // The socket origin can disappear before its disconnect callback reaches us.
+                        if (launching && device === ride) linkLost()
+                        return@withLock
+                    }
+                    if (launching && current.value?.ticket !== view.ticket) return@withLock
                     // A pause while starting the service or waiting for an older exchange revokes
                     // this dispatch, even if the owner already came back in the meantime.
                     if (launching && (epoch != foregroundEpoch || front == null || !local())) {
+                        awaitingStart = false
                         finish(view, uncertain(null), "작업을 시작하기 전에 화면이 바뀌었어요. 요청을 보내지 않았어요.")
                         return@withLock
                     }
+                    if (launching && service?.ready != true) {
+                        unsent(view, "백그라운드에서 작업을 확인할 수 없어 요청을 보내지 않았어요. 다시 확인해 주세요.")
+                        report(view.ticket, "blocked")
+                        return@withLock
+                    }
+                    if (launching) awaitingStart = false
                     if (request.action == TaskAction.CANCEL) cancelSent = true
                 }
                 val status = if (!routed) null else try {

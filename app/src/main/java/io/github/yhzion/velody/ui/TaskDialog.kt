@@ -22,6 +22,8 @@ import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,14 +72,23 @@ internal fun TaskDialog(tasks: TaskControl) {
             }
         }
     }
-    key(view.ticket, view.finished && !view.localRun) { TaskSheet(view, tasks) }
+    key(view.ticket) {
+        val progress = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        // Update an open local sheet in place, but never inherit a hide in flight.
+        // Sample only at completion so dismissing the result won't reopen it.
+        val replace = remember(view.finished) {
+            view.finished && (!view.localRun || progress.targetValue == SheetValue.Hidden)
+        }
+        val state = if (replace) rememberModalBottomSheetState(skipPartiallyExpanded = true) else progress
+        key(replace) { TaskSheet(view, tasks, state) }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TaskSheet(view: TaskPanel, tasks: TaskControl) {
+private fun TaskSheet(view: TaskPanel, tasks: TaskControl, state: SheetState) {
     ModalBottomSheet(
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = state,
         onDismissRequest = { tasks.sheetClosed(view) },
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
     ) {

@@ -1,5 +1,6 @@
 package io.github.yhzion.velody.tasks
 
+import io.github.yhzion.velody.ServiceGate
 import io.github.yhzion.velody.voice.ServerEvent
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +32,7 @@ internal class TaskFixture {
     val audio = mutableListOf<String>()
     var sent: (JSONObject) -> Unit = {}
     var onStarting: () -> Unit = {}
+    val service = ServiceGate().apply { open(); enter() }
     val gateway = mutableListOf<Pair<Long, JSONObject>>()
     val calls = mutableListOf<String>()
     val states get() = gateway.map { it.second.getString("state") }
@@ -66,7 +68,7 @@ internal class TaskFixture {
         io = Dispatchers.Unconfined,
         pause = { ticks.receive() },
         local = { local }, privateRoute = { privateRoute },
-        beforeLocalStart = { onStarting() },
+        beforeLocalStart = { onStarting(); service.request?.await() },
         beginReading = { audio.add("protected") },
         drainReading = { draining?.receive(); audio.add("drained") },
         speechDeadline = { deadlines.receive() }, revoke = { revoked.add(it) },
@@ -307,6 +309,102 @@ class TaskControlTest {
         assertEquals(goal, view.goal)
         assertTrue(gateway.isEmpty())
         assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun failedPromotionClosesTheUnclaimedSessionAndOnlyANewApprovalCanRetry() = with(f) {
+        front()
+        welcome()
+        draft()
+        val old = take()
+        val ticket = view.ticket
+        service.open()
+        approve(old)
+        assertTrue(view.active && view.busy)
+        assertTrue(calls.isEmpty())
+        service.failed(checkNotNull(service.request).id)
+        assertEquals(listOf("close"), calls)
+        assertEquals(listOf("active", "blocked"), states)
+        assertEquals(goal, view.goal)
+        assertTrue(view.visible && !view.active && !view.busy && !view.localRun)
+        assertTrue("보내지 않았어요" in view.notice.orEmpty())
+        assertNull(view.target)
+        assertNull(view.review)
+        assertNull(view.ticket.spoken)
+        assertFalse(ticket.id == view.ticket.id)
+        service.open()
+        service.enter()
+        approve(old)
+        assertNull(control.takeOffer(1))
+        assertEquals(listOf("close"), calls)
+        control.offer(view, goal)
+        val fresh = take()
+        assertFalse(old.launch == fresh.launch)
+        assertEquals(goal, fresh.text)
+        answer = { RideStatus(0, 1, 0, "running") }
+        approve(fresh)
+        assertEquals(listOf("close", "start:$goal"), calls)
+        assertEquals(listOf("active", "blocked", "active"), states)
+    }
+
+    @Test
+    fun refusedServiceDoesNotClaimEvenATypedTask() = with(f) {
+        front()
+        control.open()
+        control.offer(view, goal)
+        service.refused(service.open())
+        approve(take())
+        assertEquals(listOf("close"), calls)
+        assertEquals(listOf("active", "blocked"), states)
+        assertEquals(goal, view.goal)
+        assertNull(control.takeOffer(1))
+    }
+
+    @Test
+    fun aLatePromotionCannotClaimAcrossLinksOrCancelAnUnsentRequest() = with(f) {
+        front()
+        draft()
+        service.open()
+        approve(take())
+        assertTrue(calls.isEmpty())
+        link++
+        control.bind(link)
+        val restored = view
+        service.enter()
+        assertSame(restored, view)
+        assertEquals(goal, restored.goal)
+        assertEquals(link, restored.ticket.origin)
+        assertNull(control.takeOffer(1))
+        assertEquals(listOf("close"), calls)
+        assertEquals(listOf("active"), states)
+    }
+
+    @Test
+    fun aReadyServiceCannotClaimAfterTheSocketOriginDisappears() = with(f) {
+        front()
+        draft()
+        onStarting = { link = 0L }
+        approve(take())
+        assertEquals(listOf("close"), calls)
+        assertNull(control.panel.value)
+        link = 9L
+        control.bind(link)
+        assertEquals(goal, view.goal)
+        assertNull(control.takeOffer(1))
+        assertEquals(listOf("active"), states)
+    }
+
+    @Test
+    fun promotionResumesOnlyTheWaitingLocalStart() = with(f) {
+        front()
+        draft()
+        service.open()
+        answer = { RideStatus(0, 1, 0, "running") }
+        approve(take())
+        assertEquals(listOf("active"), states)
+        assertTrue(calls.isEmpty())
+        service.enter()
+        assertEquals(listOf("start:$goal"), calls)
     }
 
     @Test

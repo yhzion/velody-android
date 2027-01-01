@@ -8,8 +8,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.Text
 import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -18,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import io.github.yhzion.velody.tasks.RideStatus
 import io.github.yhzion.velody.tasks.TaskFixture
@@ -29,7 +32,9 @@ import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -37,6 +42,7 @@ import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 
 @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -49,6 +55,14 @@ class TaskDialogTest {
     private fun click(text: String) = compose.onNodeWithText(text).performScrollTo().performClick()
     private fun show() = compose.setContent { VelodyTheme { TaskDialog(f.control) } }
     private fun secure() = compose.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+    private fun secureSheetDecor() = compose.runOnIdle {
+        assertTrue(secure())
+        val dialog = checkNotNull(ShadowDialog.getLatestDialog())
+        assertTrue(dialog.isShowing)
+        val window = checkNotNull(dialog.window)
+        assertTrue(window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+        window.decorView
+    }
 
     @After
     fun close() = f.scope.cancel()
@@ -123,6 +137,7 @@ class TaskDialogTest {
         compose.onNodeWithText(goal).assertExists()
         compose.onNodeWithText("작업 중이에요").assertExists()
         compose.onNodeWithText("Cancel task").assertIsEnabled()
+        val progressDecor = secureSheetDecor()
         compose.runOnIdle {
             assertTrue(secure())
             f.draft("guide", text = "  평일만\n확인  ")
@@ -147,9 +162,52 @@ class TaskDialogTest {
         noSetup()
         compose.onNodeWithText("첫 알람은 오전 7시예요.").assertExists()
         compose.onNodeWithText("Cancel task").assertDoesNotExist()
-        compose.runOnIdle { assertTrue(secure()) }
+        assertSame(progressDecor, secureSheetDecor())
         click("Close")
         compose.runOnIdle { assertFalse(secure()) }
+    }
+
+    @Test
+    fun localReplyInterruptsAnAnimatedDismissalWithAVisibleSecureResult() {
+        f.front()
+        f.draft(text = "첫 알람을 확인해 줘")
+        f.answer = { RideStatus(0, 1, 1, "running") }
+        f.approve(f.take())
+        show()
+        val progress = compose.onNodeWithText("작업 중이에요").assertIsDisplayed()
+        val expandedTop = progress.fetchSemanticsNode().boundsInRoot.top
+        val progressDecor = secureSheetDecor()
+        val reply = "첫 알람은 오전 7시예요."
+        compose.mainClock.autoAdvance = false
+        try {
+            // Use the drag handle's dismissal, not the app's immediate Hide button.
+            compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss), useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.Dismiss)
+            for (frame in 1..10) {
+                compose.mainClock.advanceTimeByFrame()
+                if (progress.fetchSemanticsNode().boundsInRoot.top > expandedTop) break
+            }
+            val movingTop = progress.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+            assertTrue("The sheet must be sliding down", movingTop > expandedTop)
+            compose.runOnIdle {
+                assertTrue(f.view.localRun && f.view.active && f.view.visible)
+                f.answer = { RideStatus(0, 2, 2, "reply", reply) }
+                f.tick()
+            }
+            compose.mainClock.advanceTimeBy(1_000)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+
+        // A hidden sheet can still contribute both nodes to the semantics tree.
+        compose.onNodeWithText(reply).assertIsDisplayed()
+        val close = compose.onNodeWithText("Close").assertIsDisplayed()
+        assertNotSame(progressDecor, secureSheetDecor())
+        close.performClick()
+        compose.runOnIdle {
+            assertNull(f.control.panel.value)
+            assertFalse(secure())
+        }
     }
 
     @Test

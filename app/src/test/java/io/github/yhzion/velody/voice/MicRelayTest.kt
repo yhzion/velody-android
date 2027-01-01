@@ -28,10 +28,13 @@ class MicRelayTest {
         var at = from
         val due get() = at + block + if ((at / block) % 3 == 0L) 0 else jitter
 
-        fun read() {
+        fun read(during: () -> Unit = {}) {
             val now = due
             val end = at + block
-            relay.push(name, ShortArray(block) { sound(at + it - behind) }, block, now, delivers(end))
+            val readEpoch = relay.captureEpoch
+            val samples = ShortArray(block) { sound(at + it - behind) }
+            during()
+            relay.push(name, samples, block, now, readEpoch, delivers(end))
             at = end
         }
     }
@@ -42,6 +45,40 @@ class MicRelayTest {
     }
 
     private fun sound(count: Int, of: (Long) -> Short) = ShortArray(count) { of(it.toLong()) }
+
+    @Test
+    fun `when the phone stops after drain a stalled headset hands over silence then speech`() {
+        relay.begin("phone")
+        relay.begin("headset", otherPlace = true)
+        val headset = Recorder("headset", 0, sound = { if (it < block) -12_345 else talk(it) })
+        relay.reading = true
+        headset.read() // Less than SETTLE: the block is held until the phone exits.
+        relay.reading = false
+        assertEquals("headset", relay.coming)
+        assertTrue(heard.isEmpty())
+
+        relay.end("phone")
+        assertEquals(listOf("phone>headset"), taken)
+        assertArrayEquals(ShortArray(block), heard.toShortArray())
+        headset.read()
+        assertArrayEquals(sound(2 * block) { if (it < block) 0 else talk(it) }, heard.toShortArray())
+    }
+
+    @Test
+    fun `the active recorder silences reads crossing either edge or the whole answer without losing adjacent speech`() {
+        relay.begin("phone")
+        val phone = Recorder("phone", 0, sound = ::talk)
+        phone.read()
+        phone.read { relay.reading = true }
+        phone.read()
+        phone.read { relay.reading = false }
+        phone.read {
+            relay.reading = true
+            relay.reading = false
+        }
+        phone.read()
+        assertArrayEquals(sound(6 * block) { if (it < block || it >= 5 * block) talk(it) else 0 }, heard.toShortArray())
+    }
 
     @Test
     fun `a second recorder of the same microphone goes on at the sample where the first one ends`() {

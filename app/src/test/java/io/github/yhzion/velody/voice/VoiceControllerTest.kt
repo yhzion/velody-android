@@ -12,6 +12,10 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.audiofx.AcousticEchoCanceler
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,6 +58,14 @@ class Canceller : EffectSwitch() {
         @JvmStatic
         @Implementation
         fun create(audioSession: Int): AcousticEchoCanceler? = Shadow.newInstanceOf(AcousticEchoCanceler::class.java)
+    }
+}
+
+@Implements(android.app.Service::class)
+class DeniedForeground : org.robolectric.shadows.ShadowService() {
+    @Implementation
+    override fun startForeground(id: Int, notification: Notification, foregroundServiceType: Int) {
+        throw SecurityException()
     }
 }
 
@@ -422,6 +434,73 @@ class VoiceControllerTest {
     }
 
     private fun title(service: VelodyService) = shadowOf(service).lastForegroundNotification.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+
+    @Test
+    fun aSuccessfulServiceRequestAloneTimesOutWithoutASecondLaunch() = runBlocking<Unit> {
+        goOnline()
+        drainStarted()
+        followTask().use {
+            waitFor("the task requested a service") { isService(app.peekNextStartedService()) }
+            val intent = app.nextStartedService
+            val ticket = checkNotNull(controller.tasks.panel.value).ticket
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { controller.awaitTaskService(ticket, 100) }
+            assertFalse(pending.isCompleted)
+            assertNull(withTimeout(2_000) { pending.await() })
+            assertFalse(checkNotNull(VelodyService.request).viable)
+            assertNull(app.peekNextStartedService())
+            controller.tasks.close()
+            waitFor("the pending start is revoked") { VelodyService.request == null }
+            assertNull(app.nextStoppedService)
+            val late = Robolectric.buildService(VelodyService::class.java, intent).create().startCommand(0, 1)
+            assertTrue(shadowOf(late.get()).isStoppedBySelf)
+            late.destroy()
+        }
+    }
+
+    @Config(shadows = [DeniedForeground::class])
+    @Test
+    fun aFailedStartForegroundReleasesTheWaiterBeforeItsDeadline() = runBlocking<Unit> {
+        goOnline()
+        drainStarted()
+        followTask().use {
+            waitFor("the service was requested") { isService(app.peekNextStartedService()) }
+            val ticket = checkNotNull(controller.tasks.panel.value).ticket
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { controller.awaitTaskService(ticket, 30_000) }
+            assertFalse(pending.isCompleted)
+            val service = Robolectric.buildService(VelodyService::class.java, app.nextStartedService).create().startCommand(0, 1)
+            assertTrue(shadowOf(service.get()).isStoppedBySelf)
+            assertNull(withTimeout(1_000) { pending.await() })
+            assertNull(app.peekNextStartedService())
+            controller.tasks.close()
+            service.destroy()
+        }
+    }
+
+    @Test
+    fun aPromotedMicrophoneServiceCanCoverATaskOnlyUntilDestroyed() = runBlocking<Unit> {
+        goOnline()
+        controller.toggleMute()
+        val service = Robolectric.buildService(VelodyService::class.java, app.nextStartedService).create().startCommand(0, 1)
+        followTask().use {
+            val ticket = checkNotNull(controller.tasks.panel.value).ticket
+            val foreground = checkNotNull(controller.awaitTaskService(ticket))
+            assertTrue(foreground.ready)
+            assertNull(app.peekNextStartedService())
+            service.destroy()
+            assertFalse(foreground.ready)
+            controller.tasks.close()
+        }
+    }
+
+    @Test
+    fun aRefusedForegroundServiceStartDoesNotLeaveARequestToWaitOn() {
+        val rejecting = object : android.content.ContextWrapper(context) {
+            override fun startForegroundService(service: Intent): android.content.ComponentName = throw SecurityException()
+        }
+        val result = runCatching { VelodyService.start(rejecting, false, false, false) }
+        assertTrue(result.exceptionOrNull() is SecurityException)
+        assertNull(VelodyService.request)
+    }
 
     /** Android freezes an app that is left, and the answer of the other app would never arrive. */
     @Test
