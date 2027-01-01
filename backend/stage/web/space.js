@@ -13,6 +13,7 @@ export const CAST = ['head', 'toeL', 'toeR', 'footL', 'footR', 'kneeL', 'kneeR',
 const HALOS = 160;
 // Units 0 to 2 are Velody's, 6 and 7 those of the letters.
 const [SHADOW, MIRROR, HERS, PAINTED, MATTER] = [8, 9, 10, 11, 12];
+const [BASE, ORM, GLOW] = [17, 18, 19]; // the pictures of a model
 // The surfaces in matter.webp, one square under the other (tools/stage/matter.py), and which matter has which: [layer, how many metres a square covers,
 // how much lighter and darker it makes, how far it is raised in metres]. One set for all songs: the colour comes from the song, so nothing is painted while he waits.
 const SKINS = ['plaster', 'stone', 'concrete', 'marble', 'wood', 'metal', 'cloth', 'brick', 'asphalt', 'sand', 'snow', 'rust', 'velvet', 'paper'];
@@ -85,6 +86,18 @@ void main() {
   gl_Position = uView * vec4(p, 1.);
 }`;
 
+/** How much of the sun reaches a point; the shader declares `uShadow` and `vS` before it. */
+const SUNLIT = `float shade() {
+  vec3 s = vS.xyz * .5 + .5;
+  vec2 q = abs(s.xy - .5);
+  float edge = smoothstep(.5, .44, max(q.x, q.y));
+  if (edge <= 0. || s.z > 1.) return 1.;
+  vec2 e = vec2(1.3 / ${SHADE}., 0.);
+  s.z -= .0009;
+  float l = texture(uShadow, s) * .28 + (texture(uShadow, s + vec3(e.xy, 0.)) + texture(uShadow, s - vec3(e.xy, 0.)) + texture(uShadow, s + vec3(e.yx, 0.)) + texture(uShadow, s - vec3(e.yx, 0.))) * .18;
+  return mix(1., l, edge);
+}`;
+
 const kind = (name) => `${KINDS.indexOf(name)}.`;
 /** The shader of all matter, or only of a `group` of it, and then for a place of which nothing is cut away: one that may throw points away has to be run for all that lies
  *  behind something else as well, which was a fifth of the whole picture. */
@@ -115,16 +128,7 @@ vec3 bump(vec3 n, float h) {
   return normalize(max(abs(det), 1e-9) * n - sign(det) * (dFdx(h) * a + dFdy(h) * b));
 }
 float line(float x, float w, float every) { float d = abs(fract(x / every + .5) - .5) * every, f = fwidth(x), W = max(w, f * .75); return (1. - smoothstep(W - f * .5, W + f * .5 + 1e-4, d)) * (w / W) * clamp(1.6 - f / (every * .3), 0., 1.); } // never thinner than a point; fainter instead
-float shade() {
-  vec3 s = vS.xyz * .5 + .5;
-  vec2 q = abs(s.xy - .5);
-  float edge = smoothstep(.5, .44, max(q.x, q.y));
-  if (edge <= 0. || s.z > 1.) return 1.;
-  vec2 e = vec2(1.3 / ${SHADE}., 0.);
-  s.z -= .0009;
-  float l = texture(uShadow, s) * .28 + (texture(uShadow, s + vec3(e.xy, 0.)) + texture(uShadow, s - vec3(e.xy, 0.)) + texture(uShadow, s + vec3(e.yx, 0.)) + texture(uShadow, s - vec3(e.yx, 0.))) * .18;
-  return mix(1., l, edge);
-}
+${SUNLIT}
 // Trace from the receiving surface toward the sun against the drop and her limbs. The sun has width:
 // the farther the blocker, the wider its penumbra. The other term is contact shade from the sky.
 vec2 castShade(vec3 p, vec3 n) {
@@ -293,6 +297,58 @@ void main() { gl_Position = uView * vec4(aP, 1.); }`;
 const SHADOW_FRAG = `#version 300 es
 precision lowp float;
 void main() {}`;
+
+// A model stands in many places at once: each place has the rows of its matrix and the light that was found for the shape it stands for.
+const STAND = `layout(location=0) in vec3 aP; layout(location=3) in vec4 iX; layout(location=4) in vec4 iY; layout(location=5) in vec4 iZ;
+uniform mat4 uView;`;
+const CAST_VERT = `#version 300 es
+${STAND}
+void main() { vec4 q = vec4(aP, 1.); gl_Position = uView * vec4(dot(iX, q), dot(iY, q), dot(iZ, q), 1.); }`;
+const PROP_VERT = `${COMMON}
+${STAND}
+layout(location=1) in vec3 aN; layout(location=2) in vec2 aU; layout(location=6) in vec4 iL;
+uniform mat4 uShade, uMove;
+out vec3 vP, vN; out vec2 vU; out vec4 vS; flat out vec4 vL;
+void main() {
+  vec4 q = vec4(aP, 1.);
+  vec3 p = (uMove * vec4(dot(iX, q), dot(iY, q), dot(iZ, q), 1.)).xyz;
+  vN = mat3(uMove) * vec3(dot(iX.xyz, aN), dot(iY.xyz, aN), dot(iZ.xyz, aN));
+  vP = p; vU = aU; vL = iL;
+  vS = uShade * vec4(p + normalize(vN) * .05, 1.);
+  gl_Position = uView * vec4(p, 1.);
+}`;
+const PROP_FRAG = `${COMMON}${GRAIN}
+precision highp sampler2DShadow;
+uniform sampler2DShadow uShadow; uniform sampler2D uBase, uOrm, uEmit;
+uniform vec3 uColor, uGlow, uStuff; // of the material: metal, rough, clear
+uniform vec4 uCut; uniform float uVeil, uRich, uLit; uniform vec4 uLamp[2]; uniform vec3 uLampC[2];
+in vec3 vP, vN; in vec2 vU; in vec4 vS; flat in vec4 vL;
+out vec4 o;
+${SUNLIT}
+void main() {
+  if (dot(vP, uCut.xyz) < uCut.w) discard;
+  vec3 V = normalize(uEye - vP), n = normalize(vN);
+  if (!gl_FrontFacing && dot(n, V) < 0.) n = -n;
+  vec3 c = uColor * texture(uBase, vU).rgb, orm = texture(uOrm, vU).rgb;
+  float metal = uStuff.x * orm.b, rough = clamp(uStuff.y * orm.g, .05, 1.);
+  float s = shade(), nl = dot(n, uSun);
+  vec3 base = mix(sky(vec3(0., .35 + n.y * .5, 0.)) * .6 + uFill, vL.rgb, uLit * vL.a);
+  vec3 lit = base + uSunny * s * max(0., nl);
+  for (int i = 0; i < 2; i++) { vec3 q = uLamp[i].xyz - vP; float d = dot(q, q); lit += uLampC[i] * (max(0., dot(n, q) / sqrt(d + .01)) * .8 + .2) * uLamp[i].w / (d + .8); }
+  vec3 R = reflect(-V, n), H = normalize(V + uSun);
+  float a = rough * rough + .002, nh = max(0., dot(n, H)), q = nh * nh * (a * a - 1.) + 1.;
+  float spec = min(a * a / (q * q + 1e-5) * .25, 14.) * max(0., nl) * s;
+  vec3 f0 = mix(vec3(.04), c, metal), F = f0 + (max(vec3(1. - rough), f0) - f0) * pow(1. - clamp(dot(n, V), 0., 1.), 5.);
+  float open = clamp(dot(base, vec3(.33)) / (dot(mix(uLow, uTop, .4) + uFill, vec3(.33)) + .02), .12, 1.4);
+  vec3 env = (sky(R) * mix(1., .75, rough) + glare(R) * (1. - rough) * s) * open + base * .25;
+  // bare metal keeps some of its colour where there is little to mirror, as in a dark hall
+  vec3 col = c * lit * (1. - metal * .65) + F * env * (metal > .5 ? 1.1 : 1.) + F * uSunny * spec * 3. + uGlow * texture(uEmit, vU).rgb;
+  if (uStuff.z > 0.) { vec3 T = refract(-V, n, .75); float f = pow(1. - max(0., dot(n, V)), 2.); col = mix((sky(T) * 1.5 + glare(T) * 2. + uFill) * c * 1.2, c * lit + env, .12 + .75 * f) + uSunny * spec * 1.5; }
+  float w = max(air(vP), uVeil);
+  vec3 dir = -V;
+  float up = dot(dir, uZenith);
+  o = vec4(shown(mix(col, sky(dir - uZenith * (up - max(up, 0.) * w)) + glare(dir) * .8, w), vP), 1.);
+}`;
 
 // Draw the out-of-focus image against the world's depth, before the singer and text. The depth buffer is never copied or replaced.
 const FOCUS_VERT = `#version 300 es
@@ -574,12 +630,22 @@ export function weatherAt(scene, time, out) {
   return out;
 }
 
+/** The light that the worker found for a shape, as one colour: what a model in its place is lit by. */
+function mean(bytes) {
+  const s = new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >> 1);
+  const sum = [0, 0, 0];
+  let n = 0;
+  for (let o = 16; o < s.length; o += (3 * STRIDE) / 2, n++) for (let c = 0; c < 3; c++) sum[c] += (s[o + c] / 65535) ** 2 * 8; // of every third corner
+  return sum.map((v) => v / n);
+}
+
 /** One scene on the graphics card. */
 class Place {
   constructor(space, matters) {
     this.space = space;
     this.pieces = [];
     this.halos = 0;
+    this.stood = new Map(); // id of a shape -> the model that stands in its place
     this.lit = 0; // how far its real light has come up
     this.done = false;
     this.pattern = new Float32Array(SURFACES.length);
@@ -590,14 +656,17 @@ class Place {
     });
   }
 
-  /** The worker sends a shape and later its light. A complete model replaces both at the same index. */
-  piece({ id, bytes, n, runs, box, lit, moves, back, key }) {
+  /** The worker sends a shape and later its light. A model may take the shape's place; of the light it keeps the mean. */
+  piece({ id, bytes, n, runs, box, lit, moves, back, model }) {
+    const stood = this.stood.get(id);
+    if (stood) {
+      if (lit) stood.data.set([...mean(bytes), 1], 12);
+      return;
+    }
     const { gl } = this.space;
     let p = this.pieces[id];
-    if (p?.key) return;
-    if (!p || key) {
-      const previous = p;
-      p = { vao: gl.createVertexArray(), buffer: gl.createBuffer(), n, runs, box, moves, back, key };
+    if (!p) {
+      p = this.pieces[id] = { vao: gl.createVertexArray(), buffer: gl.createBuffer(), n, runs, box, moves, back };
       gl.bindVertexArray(p.vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, p.buffer);
       gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.STATIC_DRAW);
@@ -613,22 +682,32 @@ class Place {
         const r = Math.max(box[3] - box[0], box[5] - box[2], /swinging|toppling/.test(moves.kind) ? (box[4] - box[1]) * 1.7 : 0) * 0.6 + 0.3;
         p.box = [moves.x - r, box[1] - 0.5, moves.z - r, moves.x + r, box[4] + 0.5, moves.z + r];
       }
-      if (previous) {
-        if (gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE) !== bytes.byteLength) {
-          gl.deleteVertexArray(p.vao);
-          gl.deleteBuffer(p.buffer);
-          return;
-        }
-        gl.deleteVertexArray(previous.vao);
-        gl.deleteBuffer(previous.buffer);
-      }
-      this.pieces[id] = p;
       this.shadow = null;
     } else {
       gl.bindBuffer(gl.ARRAY_BUFFER, p.buffer);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, bytes);
     }
     p.lit = lit;
+    p.takes ||= !!model;
+    if (lit && p.takes) p.light = mean(bytes);
+  }
+
+  /** A model stands where the shape at `id` stood. Of the shape nothing is kept but its room and its light. False when one stands there already. */
+  stand({ id, key, model, at, box, moves, back }) {
+    if (this.stood.has(id)) return false;
+    const { gl } = this.space;
+    const p = this.pieces[id];
+    const data = new Float32Array(16);
+    data.set(at);
+    if (p?.light) data.set([...p.light, 1], 12);
+    this.stood.set(id, { prop: this.space.prop(key, model), data, box: (moves && p?.box) || box, moves, back });
+    if (p) {
+      gl.deleteVertexArray(p.vao);
+      gl.deleteBuffer(p.buffer);
+      delete this.pieces[id];
+    }
+    this.shadow = null;
+    return true;
   }
 
   /** Lamps that shine through the air: [{x, y, z, r, color, glow}]. */
@@ -656,7 +735,9 @@ class Place {
     if (this.shadow) return;
     this.shadow = this.texture ??= shadows.pop() ?? this.space.shadowTexture();
     const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
-    this.pieces.forEach((p, k) => k && !p.back && p.box.forEach((v, c) => (b[c] = c < 3 ? Math.min(b[c], v) : Math.max(b[c], v))));
+    const widen = (box) => box.forEach((v, c) => (b[c] = c < 3 ? Math.min(b[c], v) : Math.max(b[c], v)));
+    this.pieces.forEach((p, k) => k && !p.back && widen(p.box));
+    for (const s of this.stood.values()) if (!s.back) widen(s.box);
     if (b[0] > b[3]) b.splice(0, 6, -1, 0, -1, 1, 1, 1);
     const L = w.sun.map((v) => -v);
     const l = Math.hypot(L[0], L[2]) || 1e-6;
@@ -689,6 +770,9 @@ class Place {
       gl.bindVertexArray(p.vao);
       gl.drawArrays(gl.TRIANGLES, 0, p.n);
     });
+    gl.useProgram(programs.cast.program);
+    gl.uniformMatrix4fv(programs.cast.at.uView, false, m);
+    this.space.stamp([...this.stood.values()].filter((s) => !s.moves && !s.back));
     gl.bindVertexArray(null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
@@ -706,6 +790,7 @@ class Place {
       gl.deleteVertexArray(p.vao);
       gl.deleteBuffer(p.buffer);
     }
+    for (const s of this.stood.values()) this.space.drop(s.prop);
     if (this.haloArray) gl.deleteVertexArray(this.haloArray);
     if (this.haloBuffer) gl.deleteBuffer(this.haloBuffer);
     if (this.texture) shadows.push(this.texture);
@@ -758,7 +843,7 @@ export class Space {
     this.sharp = gl.getExtension('EXT_texture_filter_anisotropic');
     if (this.sharp) this.anisotropy = Math.min(4, gl.getParameter(this.sharp.MAX_TEXTURE_MAX_ANISOTROPY_EXT));
     this.programs = Object.fromEntries(Object.entries({ world: [WORLD_VERT, WORLD_FRAG()], shadow: [SHADOW_VERT, SHADOW_FRAG], sky: [SKY_VERT, SKY_FRAG], halo: [HALO_VERT, HALO_FRAG], mote: [MOTE_VERT, MOTE_FRAG], card: [CARD_VERT, CARD_FRAG], pane: [PANE_VERT, PANE_FRAG], focus: [FOCUS_VERT, FOCUS_FRAG],
-      scenery: [FOCUS_VERT, SCENERY], shoal: [SHOAL_VERT, SHOAL_FRAG], ...Object.fromEntries(Array.from({ length: GROUPS }, (_, g) => [`matter${g}`, [WORLD_VERT, WORLD_FRAG(g)]])) }).map(([name, [v, f]]) => {
+      scenery: [FOCUS_VERT, SCENERY], shoal: [SHOAL_VERT, SHOAL_FRAG], prop: [PROP_VERT, PROP_FRAG], cast: [CAST_VERT, SHADOW_FRAG], ...Object.fromEntries(Array.from({ length: GROUPS }, (_, g) => [`matter${g}`, [WORLD_VERT, WORLD_FRAG(g)]])) }).map(([name, [v, f]]) => {
       const program = gl.createProgram();
       for (const [type, text] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) {
         const s = gl.createShader(type);
@@ -803,6 +888,10 @@ export class Space {
     this.mirrorDepth = gl.createRenderbuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this.empty = gl.createVertexArray();
+    this.props = new Map(); // key of a model -> it on the card, once for all scenes
+    this.crowd = new Float32Array(16 * 32); // the places where the one that is drawn stands
+    this.crowdBuffer = gl.createBuffer();
+    this.white = this.picture(null, gl.RGBA8);
   }
 
   /** All programs are there; they are made beside the page, and nothing waits for them. */
@@ -821,7 +910,7 @@ export class Space {
         p.at[name] = gl.getUniformLocation(p.program, name);
       }
       gl.useProgram(p.program);
-      for (const [name, unit] of [['uNoise', 7], ['uShadow', SHADOW], ['uMirror', MIRROR], ['uPicture', HERS], ['uMatter', MATTER]]) if (p.at[name]) gl.uniform1i(p.at[name], unit);
+      for (const [name, unit] of [['uNoise', 7], ['uShadow', SHADOW], ['uMirror', MIRROR], ['uPicture', HERS], ['uMatter', MATTER], ['uBase', BASE], ['uOrm', ORM], ['uEmit', GLOW]]) if (p.at[name]) gl.uniform1i(p.at[name], unit);
       if (p.at.uScene) gl.uniform1i(p.at.uScene, FOCUS);
       if (p.at.uTile) gl.uniform1iv(p.at.uTile, SURFACES.map((_, i) => TILE + i));
     }
@@ -1087,9 +1176,9 @@ export class Space {
         gl.bindVertexArray(p.vao);
         gl.drawArrays(gl.TRIANGLES, parted ? p.runs.slice(0, g).reduce((a, k) => a + k, 0) : 0, n);
         if (!flip) this.drawn += n;
-        if (!flip && p.key) this.modelKeys.add(p.key);
       }
     }
+    this.furniture(layer, flip, rich);
     for (const p of place.pictures ?? []) {
       const c = this.use('card', layer, flip);
       gl.uniformMatrix4fv(c.uView, false, view);
@@ -1107,6 +1196,118 @@ export class Space {
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
     gl.bindVertexArray(null);
+  }
+
+  picture(image, format) {
+    const { gl } = this;
+    gl.activeTexture(gl.TEXTURE0 + BASE);
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    if (image) gl.texImage2D(gl.TEXTURE_2D, 0, format, gl.RGBA, gl.UNSIGNED_BYTE, image);
+    else gl.texImage2D(gl.TEXTURE_2D, 0, format, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4).fill(255));
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    if (image && this.sharp) gl.texParameteri(gl.TEXTURE_2D, this.sharp.TEXTURE_MAX_ANISOTROPY_EXT, this.anisotropy);
+    return t;
+  }
+
+  /** A model on the card, shared by all scenes in which one stands. `model`: {parts: [{corners, indices, base, orm, glow, color, light, metal, rough, clear}]}. */
+  prop(key, model) {
+    const { gl } = this;
+    let prop = this.props.get(key);
+    if (!prop) {
+      const parts = model.parts.map(({ corners, indices, base, orm, glow, color, light, metal, rough, clear }) => {
+        const part = {
+          vao: gl.createVertexArray(), buffers: [gl.createBuffer(), gl.createBuffer()], count: indices.length, type: indices instanceof Uint16Array ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT,
+          textures: [base && this.picture(base, gl.SRGB8_ALPHA8), orm && this.picture(orm, gl.RGBA8), glow && this.picture(glow, gl.SRGB8_ALPHA8)],
+          color, light, stuff: [metal, rough, clear],
+        };
+        gl.bindVertexArray(part.vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, part.buffers[0]);
+        gl.bufferData(gl.ARRAY_BUFFER, corners, gl.STATIC_DRAW);
+        for (const [k, size, from] of [[0, 3, 0], [1, 3, 12], [2, 2, 24]]) gl.vertexAttribPointer(k, size, gl.FLOAT, false, 32, from);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.crowdBuffer);
+        for (let k = 0; k < 4; k++) {
+          gl.vertexAttribPointer(3 + k, 4, gl.FLOAT, false, 64, k * 16);
+          gl.vertexAttribDivisor(3 + k, 1);
+        }
+        for (let k = 0; k < 7; k++) gl.enableVertexAttribArray(k);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, part.buffers[1]);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+        gl.bindVertexArray(null);
+        return part;
+      });
+      this.props.set(key, (prop = { key, parts, users: 0 }));
+    }
+    prop.users++;
+    return prop;
+  }
+
+  drop(prop) {
+    const { gl } = this;
+    if (--prop.users) return;
+    for (const { vao, buffers, textures } of prop.parts) {
+      gl.deleteVertexArray(vao);
+      for (const b of buffers) gl.deleteBuffer(b);
+      for (const t of textures) if (t) gl.deleteTexture(t);
+    }
+    if (this.props.get(prop.key) === prop) this.props.delete(prop.key);
+  }
+
+  /** Draws with the program in use: each model once for all places of `list` where it stands. `at`: where its material goes, unless only its shape counts. */
+  stamp(list, at) {
+    const { gl } = this;
+    const kinds = new Map();
+    for (const s of list) kinds.get(s.prop)?.push(s) ?? kinds.set(s.prop, [s]);
+    for (const [prop, all] of kinds) {
+      if (this.crowd.length < all.length * 16) this.crowd = new Float32Array(all.length * 32);
+      for (const [k, s] of all.entries()) this.crowd.set(s.data, k * 16);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.crowdBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, this.crowd, gl.STREAM_DRAW, 0, all.length * 16);
+      for (const part of prop.parts) {
+        if (at) {
+          for (const [k, t] of part.textures.entries()) {
+            gl.activeTexture(gl.TEXTURE0 + BASE + k);
+            gl.bindTexture(gl.TEXTURE_2D, t || this.white);
+          }
+          gl.uniform3fv(at.uColor, part.color);
+          gl.uniform3fv(at.uGlow, part.light);
+          gl.uniform3fv(at.uStuff, part.stuff);
+        }
+        gl.bindVertexArray(part.vao);
+        gl.drawElementsInstanced(gl.TRIANGLES, part.count, part.type, 0, all.length);
+      }
+    }
+  }
+
+  /** The models of a scene: those that stand still all at once, what moves one by one. */
+  furniture(layer, flip, rich) {
+    const { gl, time, pulse } = this;
+    const { place, weather: w } = layer;
+    if (!place.stood.size) return;
+    const seen = [...place.stood.values()].filter((s) => this.inSight(layer, s.box, flip));
+    if (!seen.length) return;
+    const at = this.use('prop', layer, flip);
+    gl.uniformMatrix4fv(at.uView, false, flip ? layer.flipped : layer.view);
+    gl.uniformMatrix4fv(at.uShade, false, place.sunView);
+    gl.uniform2f(at.uSize, flip ? this.mw : this.dw, flip ? this.mh : this.dh);
+    gl.uniform4fv(at.uCut, flip ? [0, 1, 0, 0.02] : layer.cut ?? NOWHERE);
+    gl.uniform1f(at.uRich, rich);
+    gl.uniform1f(at.uLit, place.lit);
+    gl.uniform1f(at.uVeil, layer.veil ?? 0);
+    gl.uniform4fv(at.uLamp, layer.lamps ? this.lamps : this.none);
+    gl.uniform3fv(at.uLampC, this.lampColors);
+    gl.uniformMatrix4fv(at.uMove, false, STILL);
+    this.stamp(seen.filter((s) => !s.moves), at);
+    for (const s of seen) if (s.moves) {
+      gl.uniformMatrix4fv(at.uMove, false, moved(s.moves, time, pulse, this.motion ??= new Float32Array(16)));
+      this.stamp([s], at);
+    }
+    if (flip) return;
+    for (const s of seen) {
+      this.modelKeys.add(s.prop.key);
+      for (const part of s.prop.parts) this.drawn += part.count;
+    }
   }
 
   heaven(layer, flip) {
