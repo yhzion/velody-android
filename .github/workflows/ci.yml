@@ -43,6 +43,8 @@ jobs:
       - name: Decide whether to reuse CI evidence
         id: reuse
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 guards/ci_reuse.py --job guards --base "$CI_BASE" || true
 
       - name: What can be seen without running her (guards/README.md)
@@ -107,6 +109,8 @@ jobs:
       - name: Decide whether to reuse CI evidence
         id: reuse
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 guards/ci_reuse.py --job test --base "$CI_BASE" || true
 
 
@@ -290,6 +294,8 @@ jobs:
       - name: Decide whether to reuse CI evidence
         id: reuse
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 guards/ci_reuse.py --job prove --base "$CI_BASE" || true
 
       - name: Build for non-app replants
@@ -333,6 +339,8 @@ jobs:
       - name: Decide whether to reuse CI evidence
         id: reuse
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 guards/ci_reuse.py --job prove-rust --base "$CI_BASE" || true
 
       - name: Put the Rust failures back (offline, with no live services)
@@ -387,6 +395,8 @@ jobs:
       - name: Decide whether to reuse CI evidence
         id: reuse
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 guards/ci_reuse.py --job prove_app --base "$CI_BASE" || true
 
       - name: Replant incidents guarded only by Android tests or lint
