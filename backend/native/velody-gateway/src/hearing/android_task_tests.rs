@@ -54,13 +54,17 @@ impl Rig {
         Self { core, planned }
     }
 
-    async fn open(&self, device: &str, capability: Option<Value>) -> Client {
+    async fn connect(&self, id: &str) -> Client {
         let (near, far) = duplex(1 << 16);
         let (socket, incoming) = socket::open(near, Limits::new(1 << 16), self.core.clock.clone(), &Cancel::new()).await;
         let state = line::State { socket, aecho_declared: false };
-        let phone = Rc::new(RefCell::new(Phone::new(Rc::clone(&self.core), device.to_owned(), state, &Cancel::new())));
+        let phone = Rc::new(RefCell::new(Phone::new(Rc::clone(&self.core), id.to_owned(), state, &Cancel::new())));
         let peer = WebSocketStream::from_raw_socket(far, Side::Client, None).await;
-        let client = Client { phone, peer, _incoming: incoming };
+        Client { phone, peer, _incoming: incoming }
+    }
+
+    async fn open(&self, device: &str, capability: Option<Value>) -> Client {
+        let client = self.connect(device).await;
         let mut hello =
             json!({"type":"hello", "device":device, "app_version":"test", "wake":false, "aecho":true, "mode":"idle", "location":null});
         if let Some(value) = capability {

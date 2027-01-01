@@ -370,6 +370,7 @@ class VoiceControllerTest {
         assertEquals("her voice goes on", AudioManager.MODE_IN_COMMUNICATION, manager.mode)
     }
 
+    @Config(shadows = [VoiceTrackVolume::class])
     @Test
     fun whatSheWasSayingWhenHeMutedIsPlayedToItsEnd() {
         goOnline()

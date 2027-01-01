@@ -195,6 +195,128 @@ async fn one_private_reading_only_to_the_owner_and_no_echo_even_with_aecho() {
         .await;
 }
 
+async fn reading(rig: &Rig) -> (Client, socket::Bytes) {
+    let mut owner = rig.open("owner", Some(json!(true))).await;
+    owner.reply(MANUAL).await;
+    owner.submit(MANUAL, MARKER).await;
+    owner.expect(json!({"type":"state", "state":"speaking"})).await;
+    let Message::Binary(frame) = owner.next().await else { panic!("missing private audio") };
+    (owner, frame)
+}
+
+fn unheard(client: &Client) {
+    let phone = client.phone.borrow();
+    assert!(phone.vad.recent.is_empty() && phone.vad.speech.is_empty() && phone.sentence.is_none() && phone.segments.is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn without_private_playback_a_legacy_hello_does_not_split_an_utterance() {
+    LocalSet::new()
+        .run_until(async {
+            let rig = Rig::new();
+            let line = rig.connect("legacy").await;
+            let half = socket::Bytes::from(f32_to_pcm16(&[0.5; FRAME_SAMPLES.div_ceil(2)]));
+            hearing::on_audio(&line.phone, half.repeat(5).into()).await.unwrap();
+            assert!(line.phone.borrow().vad.active, "clear audio waited for hello");
+            line.control(&json!({"type":"hello"})).await;
+            hearing::on_audio(&line.phone, half.repeat(5).into()).await.unwrap();
+            hearing::close_speech(&line.phone);
+            assert!(!line.phone.borrow().segments.is_empty(), "lost the half-frame across hello");
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn another_phones_opening_reaches_the_ear_once_in_order_after_hello() {
+    LocalSet::new()
+        .run_until(async {
+            let calls = Rc::new(Recording::default());
+            let rig = Rig::with(calls.deps());
+            let known = rig.open("known", None).await;
+            let (_owner, _) = reading(&rig).await;
+            let early = rig.connect("new-line").await;
+            hearing::workers(&early.phone);
+            let mut expected = Vec::new();
+            for level in [0.5, -0.5] {
+                let block = socket::Bytes::from(f32_to_pcm16(&[level; FRAME_SAMPLES]).repeat(3));
+                expected.extend_from_slice(&block);
+                hearing::on_audio(&known.phone, block.clone()).await.unwrap();
+                hearing::on_audio(&early.phone, block).await.unwrap();
+                unheard(&early);
+            }
+            hearing::close_speech(&known.phone);
+            assert!(!known.phone.borrow().segments.is_empty());
+            let hello = json!({"type":"hello", "device":"other", "aecho":false});
+            early.control(&hello).await;
+            early.control(&hello).await;
+            let heard = hearing::joined(&early.phone.borrow().vad.speech).unwrap();
+            assert!(heard == velody_logic::audio::pcm16_to_f32(&expected).unwrap());
+            hearing::close_speech(&early.phone);
+            tokio::time::timeout(Duration::from_secs(1), calls.heard.notified()).await.unwrap();
+            assert_eq!(calls.ears.get(), 1);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn delayed_owner_hello_cannot_release_echo_after_the_old_line_and_tail_are_gone() {
+    LocalSet::new()
+        .run_until(async {
+            let calls = Rc::new(Recording::default());
+            let rig = Rig::with(calls.deps());
+            let (mut owner, frame) = reading(&rig).await;
+            let early = rig.connect("replacement").await;
+            hearing::workers(&early.phone);
+            let echo = socket::Bytes::from(frame.repeat(6));
+            hearing::on_audio(&early.phone, echo.clone()).await.unwrap();
+            unheard(&early);
+            for _ in 1..6 {
+                assert!(owner.next().await.is_binary());
+            }
+            owner.expect(json!({"type":"state", "state":"listening"})).await;
+            owner.end(MANUAL).await;
+            owner.phone.borrow_mut().closed = true;
+            drop(owner);
+            tokio::time::advance(Duration::from_millis(1100)).await;
+            let intervening = rig.open("owner", None).await; // Prunes the old device and creates a fresh deadline.
+            early.control(&json!({"type":"hello", "device":"owner", "aecho":false})).await;
+            unheard(&early);
+            unheard(&intervening);
+            assert_eq!(calls.ears.get(), 0);
+            // The very same block arriving now is ordinary speech.
+            hearing::on_audio(&early.phone, echo).await.unwrap();
+            hearing::close_speech(&early.phone);
+            tokio::time::timeout(Duration::from_secs(1), calls.heard.notified()).await.unwrap();
+            assert_eq!(calls.ears.get(), 1);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn ambiguous_or_overflowed_openings_cannot_be_recovered_by_another_hello() {
+    LocalSet::new()
+        .run_until(async {
+            let rig = Rig::with(Rc::new(Recording::default()).deps());
+            let (_owner, frame) = reading(&rig).await;
+            let hello = json!({"type":"hello", "device":"other"});
+            for invalid in [json!({"type":"hello"}), json!({"type":"hello", "device":"  "})] {
+                let line = rig.connect("unknown").await;
+                hearing::on_audio(&line.phone, frame.clone()).await.unwrap();
+                line.control(&invalid).await;
+                hearing::on_audio(&line.phone, frame.clone()).await.unwrap();
+                line.control(&hello).await;
+                unheard(&line);
+            }
+            let line = rig.connect("overflow").await;
+            hearing::on_audio(&line.phone, frame.repeat(6).into()).await.unwrap();
+            hearing::on_audio(&line.phone, frame.repeat(3).into()).await.unwrap();
+            hearing::on_audio(&line.phone, frame).await.unwrap();
+            line.control(&hello).await;
+            unheard(&line);
+        })
+        .await;
+}
+
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn private_echo_follows_the_device_through_replacement_and_disconnect() {
     LocalSet::new()

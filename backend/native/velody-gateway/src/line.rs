@@ -251,9 +251,10 @@ async fn hello(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop> {
     let mode = mode_of(&value::str_or(data.get("mode"), "idle"));
     tell_actions(phone, data).await?;
     match mode {
-        Some(mode @ (Mode::Tap | Mode::Continuous)) if mode != phone.borrow().mode => modes::set_mode(phone, mode, "hello").await,
-        _ => Ok(()),
+        Some(mode @ (Mode::Tap | Mode::Continuous)) if mode != phone.borrow().mode => modes::set_mode(phone, mode, "hello").await?,
+        _ => {}
     }
+    hearing::after_hello(phone)
 }
 
 async fn set_mode(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop> {

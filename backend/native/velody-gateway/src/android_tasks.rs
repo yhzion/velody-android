@@ -8,6 +8,8 @@ use std::rc::{Rc, Weak};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use velody_logic::protocol::msg;
+use velody_logic::voice_gateway::sound::FRAME_SAMPLES;
+use velody_serve::socket::Bytes;
 use velody_serve::{Cancel, Stop};
 
 use crate::line;
@@ -40,7 +42,7 @@ struct Device {
 /// A new hello can arrive before the old line is known to be dead. Never hand a binding to its successor.
 #[derive(Default)]
 pub(crate) struct Registry {
-    newest: RefCell<HashMap<String, Device>>,
+    newest: RefCell<HashMap<Rc<str>, Device>>,
     used: RefCell<HashSet<Id>>,
 }
 
@@ -81,25 +83,62 @@ enum Readback {
     Spent(Cancel),
 }
 
+// About a second of PCM16, on this line only. A stalled handshake must not retain it indefinitely.
+const OPENING_BYTES: usize = 8 * FRAME_SAMPLES * 2;
+const OPENING_S: f64 = 4.0;
+const MAX_SOURCES: usize = 8;
+
+#[derive(Default)]
+enum Microphone {
+    #[default]
+    Waiting,
+    Held {
+        until: f64,
+        sources: Vec<Rc<str>>,
+        pcm: Vec<u8>,
+    },
+    // No second chance to identify a discarded opening.
+    Anonymous,
+    Known,
+}
+
+pub(crate) enum Uplink {
+    Hear(Bytes),
+    Wait,
+    Discard,
+}
+
 /// Part of `Phone`, not the device context which is shared with later connections.
 #[derive(Default)]
 pub(crate) struct Session {
     binding: Binding,
     readback: Readback,
+    microphone: Microphone,
 }
 
 pub(crate) fn hello(phone: &PhoneRef, device: &str, capable: bool) {
     let mut here = phone.borrow_mut();
-    let enabled = capable && !device.trim().is_empty() && !here.closed;
+    let identified = !device.trim().is_empty() && !here.closed;
+    let enabled = capable && identified;
     if here.android_tasks.binding != Binding::BeforeHello {
         // A second greeting cannot revive a superseded line or move its task to a different device.
+        if here.device != device || !matches!(here.android_tasks.microphone, Microphone::Known) {
+            here.android_tasks.microphone = Microphone::Anonymous;
+        }
         if !enabled || here.device != device {
             disconnect(&mut here);
         }
         return;
     }
     here.android_tasks.binding = if enabled { Binding::Free } else { Binding::Unavailable };
-    if !device.trim().is_empty() {
+    if !identified {
+        here.android_tasks.microphone = Microphone::Anonymous;
+        return;
+    }
+    if !matches!(here.android_tasks.microphone, Microphone::Held { .. }) {
+        here.android_tasks.microphone = Microphone::Known;
+    }
+    {
         let core = Rc::clone(&here.core);
         let now = core.clock.mono();
         let mut newest = core.android_tasks.newest.borrow_mut();
@@ -113,20 +152,71 @@ pub(crate) fn hello(phone: &PhoneRef, device: &str, capable: bool) {
             previous.line = line;
         } else {
             let echo_until = Rc::clone(&here.speaking.private_echo_until);
-            newest.insert(device.to_owned(), Device { line, echo_until });
+            newest.insert(device.into(), Device { line, echo_until });
         }
     }
 }
 
-pub(crate) fn private_echo(phone: &Phone, now: f64) -> bool {
-    // Before hello the line cannot yet be distinguished from a reconnect. Never buffer that PCM for later.
-    if phone.android_tasks.binding == Binding::BeforeHello {
-        return phone.core.android_tasks.newest.borrow().values().any(|device| now <= device.echo_until.get());
+/// Keep the possible sources at receipt, not their deadlines or sockets: both may be gone by hello.
+pub(crate) fn private_echo(phone: &mut Phone, sound: Bytes) -> Uplink {
+    let now = phone.last_uplink;
+    if phone.closed || now <= phone.speaking.private_echo_until.get() {
+        return Uplink::Discard;
     }
-    now <= phone.speaking.private_echo_until.get()
+    let mic = &mut phone.android_tasks.microphone;
+    if matches!(mic, Microphone::Known) || sound.is_empty() {
+        return Uplink::Hear(sound);
+    }
+    let newest = phone.core.android_tasks.newest.borrow();
+    let mut active = newest.iter().filter(|(_, device)| now <= device.echo_until.get()).map(|(name, _)| name).peekable();
+    // Once held, even a later clear block must not overtake the opening.
+    if !matches!(mic, Microphone::Held { .. }) && active.peek().is_none() {
+        return Uplink::Hear(sound);
+    }
+    if matches!(mic, Microphone::Waiting) {
+        *mic = Microphone::Held { until: now + OPENING_S, sources: Vec::new(), pcm: Vec::new() };
+    }
+    let Microphone::Held { until, sources, pcm } = mic else { return Uplink::Discard };
+    if now > *until || pcm.len().saturating_add(sound.len()) > OPENING_BYTES {
+        *mic = Microphone::Anonymous;
+        return Uplink::Discard;
+    }
+    for name in active {
+        if !sources.contains(name) {
+            if sources.len() == MAX_SOURCES {
+                *mic = Microphone::Anonymous;
+                return Uplink::Discard;
+            }
+            sources.push(Rc::clone(name));
+        }
+    }
+    pcm.extend_from_slice(&sound);
+    Uplink::Wait
+}
+
+/// Only after the greeting has installed this line's context and mode, before the next socket message.
+pub(crate) fn opening(phone: &mut Phone) -> Uplink {
+    let mic = &mut phone.android_tasks.microphone;
+    match mic {
+        // Nothing held: even a nameless greeting must leave ordinary partial frames alone.
+        Microphone::Known | Microphone::Waiting | Microphone::Anonymous => Uplink::Wait,
+        Microphone::Held { until, sources, pcm } => {
+            let now = phone.core.clock.mono();
+            let safe = !phone.closed
+                && now <= *until
+                && now > phone.speaking.private_echo_until.get()
+                && !sources.iter().any(|name| name.as_ref() == phone.device);
+            let result = if safe { Uplink::Hear(std::mem::take(pcm).into()) } else { Uplink::Discard };
+            *mic = Microphone::Known;
+            result
+        }
+    }
 }
 
 pub(crate) fn disconnect(phone: &mut Phone) {
+    if !matches!(phone.android_tasks.microphone, Microphone::Known) {
+        phone.android_tasks.microphone = Microphone::Anonymous;
+    }
     phone.android_tasks.bind(Binding::Unavailable);
 }
 
@@ -168,6 +258,15 @@ enum Report {
 }
 
 impl Session {
+    pub(crate) fn expire_opening(&mut self, now: f64) -> bool {
+        if matches!(self.microphone, Microphone::Held { until, .. } if now > until) {
+            // A valid hello may already be waiting for its mode change. Only its opening expires.
+            self.microphone = if self.binding == Binding::BeforeHello { Microphone::Anonymous } else { Microphone::Known };
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn interrupt(&self) {
         if let Readback::Spent(stop) = &self.readback {
             stop.cancel();

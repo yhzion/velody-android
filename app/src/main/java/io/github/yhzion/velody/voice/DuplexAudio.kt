@@ -1163,7 +1163,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build(),
                 )
-                .setBufferSizeInBytes(maxOf(minTrack, AudioMath.SAMPLE_RATE * 2 * 2 / 5))
+                .setBufferSizeInBytes(maxOf(minTrack, AudioMath.SAMPLE_RATE * 2 * TRACK_BUFFER_MS / 1000))
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             herVoice = HerVoice(track.bufferSizeInFrames * 1000L / AudioMath.SAMPLE_RATE) {
@@ -1579,8 +1579,11 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                 }
                 try {
                     val rms = AudioMath.rms(out, 0, n)
-                    val privateBlock = reading
-                    if (!privateBlock) {
+                    // TaskControl begins reading before requesting PCM. Even a mixed block keeps reading set
+                    // through written() or track retirement. False here proves the whole copied range public;
+                    // a later beginReading cannot change it, but writeVoice still checks each piece anew.
+                    val mayBePrivate = reading
+                    if (!mayBePrivate) {
                         showVoice(rms)
                         if (!reading && active()) debugPlaybackTap?.invoke(out, n)
                     }
@@ -1589,7 +1592,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                     } catch (_: Exception) {
                         0f
                     }
-                    if (privateBlock && active()) {
+                    if (mayBePrivate && active()) {
                         if (sounded == 0f) voiceSmoother.reset()
                         showVoice(sounded)
                     }
@@ -1611,8 +1614,9 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
 
     /**
      * Her voice goes to the track, or as much silence while she is not heard: the track stays routed and keeps the pace,
-     * and nothing of hers is left in it for later. Private and headset writes are nonblocking so the route can be
-     * revoked between any two pieces without waiting for a full track. Returns the loudest piece actually heard.
+     * and nothing of hers is left in it for later. An answer or broadcast can start even between ordinary short
+     * writes. Check the route and submit each piece under [voice], never waiting for space with the lock held.
+     * Returns the loudest piece actually heard.
      */
     private fun writeVoice(track: AudioTrack, samples: ShortArray, quiet: ShortArray, count: Int, rms: Float, active: () -> Boolean): Float {
         fun played(at: Int, wrote: Int): Float {
@@ -1622,17 +1626,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
             return sound
         }
 
-        if (!reading && voiceMode != VoiceMode.HEADSET) {
-            val audible = synchronized(voice) {
-                if (!active()) return 0f
-                setGain(gainFor(heardNow)) // or a volume that failed stays as it was
-                trackGain > 0f
-            }
-            if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play() // the headset mode had stopped it
-            val heard = heardNow && !reading
-            val wrote = track.write(if (heard) samples else quiet, 0, count)
-            return if (heard && audible && active()) played(0, wrote) else 0f
-        }
+        var stalledMs = 0L
         var at = 0
         var loudest = 0f
         while (at < count) {
@@ -1643,12 +1637,19 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                 if (reading && !privateRoute) blockReading()
                 val sendVoice = heard && !readingBlocked && (!reading || trackGain > 0f && !debugMute)
                 val n = track.write(if (sendVoice) samples else quiet, at, count - at, AudioTrack.WRITE_NON_BLOCKING)
+                // A full buffer's time without a single sample is a stall. Don't pin ordinary playback to it.
+                if (n == 0 && stalledMs >= TRACK_BUFFER_MS && !reading && voiceMode != VoiceMode.HEADSET) return loudest
                 if (sendVoice && trackGain > 0f) loudest = maxOf(loudest, played(at, n))
                 n
             }
             if (wrote < 0) break
-            at += wrote
-            if (at < count) Thread.sleep(FULL_WAIT_MS)
+            if (wrote == 0) {
+                Thread.sleep(FULL_WAIT_MS)
+                stalledMs += FULL_WAIT_MS
+            } else {
+                at += wrote
+                stalledMs = 0L
+            }
         }
         return loudest
     }
@@ -1699,6 +1700,9 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
 
         /** About 60 ms of her voice. */
         private const val HEADSET_QUEUE_FRAMES = AudioMath.SAMPLE_RATE * 60 / 1000
+
+        /** The requested capacity of the voice track. */
+        private const val TRACK_BUFFER_MS = 400
 
         /** How long a full track is left before it is looked at and written to again. */
         private const val FULL_WAIT_MS = 5L

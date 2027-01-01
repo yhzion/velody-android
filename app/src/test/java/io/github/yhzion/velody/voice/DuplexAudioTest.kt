@@ -91,6 +91,7 @@ class VoiceTrackVolume : org.robolectric.shadows.ShadowAudioTrack() {
     }
 
     @Volatile var routed: AudioDeviceInfo? = null
+    @Volatile var onWrite: ((ShortArray) -> Unit)? = null
     @Volatile var afterPartial: (() -> Unit)? = null
     val writes = java.util.concurrent.CopyOnWriteArrayList<String>()
 
@@ -105,6 +106,7 @@ class VoiceTrackVolume : org.robolectric.shadows.ShadowAudioTrack() {
         val after = afterPartial
         afterPartial = null
         val accepted = if (after == null) size else size / 2
+        onWrite?.invoke(data.copyOfRange(offset, offset + accepted))
         val sound = (offset until offset + accepted).any { data[it].toInt() != 0 }
         writes.add(if (sound) "sound@$gain" else "silence")
         after?.invoke()
@@ -145,8 +147,8 @@ class DuplexAudioTest {
         idle()
     }
 
-    @Test
     @Config(shadows = [VoiceTrackVolume::class])
+    @Test
     fun voiceMuteAppliesDuringPlaybackAndBeforeTheNextTrackPlays() {
         val audio = audio()
         val events = VoiceTrackVolume.events
@@ -421,8 +423,8 @@ class DuplexAudioTest {
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
 
-    @Test
     @Config(shadows = [VoiceTrackVolume::class])
+    @Test
     fun herVoiceFromALoudspeakerDoesNotReachTheGatewayAndHisVoiceBeforeAndAfterDoes() {
         connectBluetooth(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER)
         val heard = java.util.concurrent.ConcurrentLinkedQueue<Boolean>()
@@ -606,8 +608,8 @@ class DuplexAudioTest {
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
 
-    @Test
     @Config(shadows = [VoiceTrackVolume::class])
+    @Test
     fun evenMediaPlaybackOfAPrivateAnswerCannotBeCapturedOrWrittenToTheLoopbackFile() {
         connectBluetooth(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER)
         val audio = audio()
@@ -636,8 +638,8 @@ class DuplexAudioTest {
     private fun DuplexAudio.sink() = Shadow.extract<VoiceTrackVolume>(track())
     private fun DuplexAudio.echo() = ReflectionHelpers.getField<HerVoice>(this, "herVoice")
 
-    @Test
     @Config(shadows = [VoiceTrackVolume::class])
+    @Test
     fun unmutingDoesNotReleaseAQueuedPrivateFrame() {
         val audio = audio()
         audio.switch(CaptureMode.FULL)
@@ -655,8 +657,55 @@ class DuplexAudioTest {
         assertEquals(listOf("silence", "sound@1.0"), sink.writes)
     }
 
-    @Test
     @Config(shadows = [VoiceTrackVolume::class])
+    @Test
+    fun readingAndSharingDuringAnOrdinaryShortWriteCannotBroadcastTheAnswer() {
+        val audio = audio()
+        audio.switch(CaptureMode.FULL)
+        assertTrue("the answer starts on a private route", audio.privateRoute)
+        val phone = audio.sink()
+        val pcm = java.util.concurrent.CopyOnWriteArrayList<ShortArray>()
+        val ordinary = ShortArray(480) { 4_000 }
+        val answer = AudioMath.shortBytes(ShortArray(480) { 8_000 })
+        val busy = Busy(thread)
+        try {
+            phone.onWrite = { piece ->
+                pcm.add(piece)
+                if (pcm.size == 1) { // the track already has its public argument, but has not returned yet
+                    audio.beginReading()
+                    audio.enqueuePlayback(answer)
+                }
+            }
+            phone.afterPartial = { audio.soundElsewhere(true) }
+            audio.enqueuePlayback(AudioMath.shortBytes(ordinary))
+            audio.enqueuePlayback(AudioMath.shortBytes(ordinary + ordinary)) // 480 left to mix with the answer
+            assertSoon("the retry and the mixed block finish before rerouting") { phone.writes.size >= 3 }
+        } finally {
+            busy.release()
+        }
+        idle()
+        audio.enqueuePlayback(answer) // only the drain starts this last frame
+        kotlinx.coroutines.runBlocking { audio.drainReading() }
+        assertEquals(listOf(480, 480, 960, 480), pcm.map { it.size })
+        assertTrue("the in-flight half was public", pcm.first().contentEquals(ordinary))
+        assertTrue("no answer samples after sharing, even at zero gain", pcm.drop(1).all { piece -> piece.all { it.toInt() == 0 } })
+
+        settle()
+        assertEquals(android.media.AudioAttributes.ALLOW_CAPTURE_BY_ALL, audio.track().audioAttributes.allowedCapturePolicy)
+        val shared = audio.sink()
+        val fresh = ShortArray(480) { 12_000 }
+        pcm.clear()
+        shared.onWrite = { pcm.add(it) }
+        shared.afterPartial = {} // an ordinary short write must still play both halves, in order
+        audio.enqueuePlayback(AudioMath.shortBytes(ordinary))
+        audio.enqueuePlayback(AudioMath.shortBytes(fresh))
+        assertSoon("both public halves play in the broadcast") { shared.writes.size >= 2 }
+        assertEquals(listOf("sound@1.0", "sound@1.0"), shared.writes)
+        assertTrue(pcm.first().contentEquals(ordinary) && pcm.last().contentEquals(fresh))
+    }
+
+    @Config(shadows = [VoiceTrackVolume::class])
+    @Test
     fun aBroadcastStartingDuringReadingGetsSilenceBeforeAndAfterTheRouteRebuild() {
         val audio = audio()
         audio.switch(CaptureMode.FULL)
@@ -690,8 +739,8 @@ class DuplexAudioTest {
         assertEquals(listOf("sound@1.0"), publicTrack.writes)
     }
 
-    @Test
     @Config(shadows = [VoiceTrackVolume::class])
+    @Test
     fun theOldCapturableTrackGetsOnlySilenceAfterSharingStops() {
         val audio = audio()
         audio.soundElsewhere(true)
@@ -709,8 +758,8 @@ class DuplexAudioTest {
         assertFalse(voice.sounds(0, Long.MAX_VALUE))
     }
 
-    @Test
     @Config(shadows = [VoiceTrackVolume::class])
+    @Test
     fun aPrivateFrameWaitingForPlaybackCannotFollowADeviceRebuild() {
         val audio = audio()
         audio.switch(CaptureMode.FULL)
@@ -727,8 +776,8 @@ class DuplexAudioTest {
         assertTrue("the settled local route can take a new answer", audio.privateRoute)
     }
 
-    @Test
     @Config(shadows = [VoiceTrackVolume::class])
+    @Test
     fun aBriefCastBetweenHeadsetWritesRetiresTheRestOfThePrivateAnswer() {
         shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>()).grantPermissions(android.Manifest.permission.BLUETOOTH_CONNECT)
         val audio = audio()
