@@ -4,6 +4,10 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+### Added
+
+- A rough 3D model can now appear first, within seconds, while the finer one is still being made from a picture, and the finer one then takes its place. This works only on a server where the research-only FLiTo model was installed with `tools/flito/install.sh`.
+
 ## [1.2.75] - 2027-01-01
 
 ### Changed

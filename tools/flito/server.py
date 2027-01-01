@@ -11,8 +11,10 @@ machine by tools/flito/install.sh and are never committed. Opt-in: nothing start
 from __future__ import annotations
 
 import io
+import json
 import logging
 import os
+import struct
 import sys
 import threading
 import time
@@ -59,6 +61,19 @@ def framed(cut: np.ndarray, side: int, fill: float = 0.8) -> np.ndarray:
     x, y = (side - size[0]) // 2, (side - size[1]) // 2
     out[y : y + size[1], x : x + size[0]] = solid
     return out
+
+
+def upright(glb: bytes) -> bytes:
+    """FLiTo's world has z up and faces x; glTF has y up and faces z, as Pixal3D's models do. One turning node above all."""
+    size = int.from_bytes(glb[12:16], "little")
+    tree = json.loads(glb[20 : 20 + size])
+    scene = tree["scenes"][tree.get("scene", 0)]
+    tree["nodes"].append({"rotation": [-0.5, -0.5, -0.5, 0.5], "children": scene["nodes"]})  # x, y, z <- y, z, x
+    scene["nodes"] = [len(tree["nodes"]) - 1]
+    head = json.dumps(tree, separators=(",", ":")).encode()
+    head += b" " * (-len(head) % 4)
+    rest = glb[20 + size :]
+    return struct.pack("<III", 0x46546C67, 2, 20 + len(head) + len(rest)) + struct.pack("<II", len(head), 0x4E4F534A) + head + rest
 
 
 class Workshop:
@@ -171,7 +186,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 log.exception("no quick model from this picture")
                 return self.answer(500, b"no model")
-        self.answer(200, data, "model/gltf-binary")
+        self.answer(200, upright(data), "model/gltf-binary")
 
     def log_message(self, *_: object) -> None:
         pass
