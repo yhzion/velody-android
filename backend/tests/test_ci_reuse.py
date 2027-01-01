@@ -179,6 +179,10 @@ class RecordingTest(unittest.TestCase):
             path.write_text(json.dumps({"jobs": jobs}))
             self.assertEqual(ci_reuse.validate(path), 0)
 
+    def test_runner_home_in_a_java_notice_is_not_part_of_the_version(self):
+        notice = "import sys; print('Picked up JAVA_TOOL_OPTIONS: -Duser.home=/runner-2', file=sys.stderr); print('openjdk 17', file=sys.stderr)"
+        self.assertEqual(ci_reuse.version([sys.executable, "-c", notice]), "openjdk 17")
+
 
 if __name__ == "__main__":
     unittest.main()

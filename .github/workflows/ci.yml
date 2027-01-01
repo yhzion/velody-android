@@ -75,8 +75,9 @@ jobs:
     outputs:
       native: ${{ steps.reuse.outputs.native || steps.native.outcome }}
       judges: ${{ steps.reuse.outputs.judges || steps.judges.outcome }}
-      queue_programs: ${{ steps.reuse.outputs.queue_programs || steps.queue_programs.outcome }}
-      queue: ${{ steps.reuse.outputs.queue || steps.queue.outcome }}
+      # The queue's own judge requires these two steps to run unconditionally, so they are never reused.
+      queue_programs: ${{ steps.queue_programs.outcome }}
+      queue: ${{ steps.queue.outcome }}
       screen_core: ${{ steps.reuse.outputs.screen_core || steps.screen_core.outcome }}
       backend: ${{ steps.reuse.outputs.backend || steps.backend.outcome }}
       syntax: ${{ steps.reuse.outputs.syntax || steps.syntax.outcome }}
@@ -151,7 +152,6 @@ jobs:
 
       - name: Queue service, the two programs
         id: queue_programs
-        if: steps.reuse.outputs.skip != 'true'
         # The backend tests play the queue's conversations against these programs.
         shell: bash
         working-directory: backend/queue
@@ -224,7 +224,6 @@ jobs:
 
       - name: Queue service
         id: queue
-        if: steps.reuse.outputs.skip != 'true'
         shell: bash
         working-directory: backend/queue
         timeout-minutes: 30

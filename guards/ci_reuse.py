@@ -86,7 +86,8 @@ def version(command: list[str]) -> str | None:
         return None
     except subprocess.SubprocessError:
         return None
-    lines = [line.strip() for line in (done.stdout + done.stderr).splitlines() if line.strip()]
+    # "Picked up JAVA_TOOL_OPTIONS" carries one runner instance's home folder: not a version, and not for a public record.
+    lines = [line.strip() for line in (done.stdout + done.stderr).splitlines() if line.strip() and not line.startswith("Picked up ")]
     return " | ".join(lines[:2])[:400] if done.returncode == 0 and lines else None
 
 
