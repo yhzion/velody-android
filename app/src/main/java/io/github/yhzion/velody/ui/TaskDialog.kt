@@ -14,6 +14,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -41,6 +42,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.SecureFlagPolicy
+import io.github.yhzion.velody.tasks.Handoff
 import io.github.yhzion.velody.tasks.TaskAction
 import io.github.yhzion.velody.tasks.TaskControl
 import io.github.yhzion.velody.tasks.TaskPanel
@@ -51,7 +53,7 @@ import io.github.yhzion.velody.voice.WireCodec
 @Composable
 internal fun TaskDialog(tasks: TaskControl) {
     val snapshot by tasks.panel.collectAsState()
-    val view = snapshot?.takeIf { it.visible } ?: return
+    val view = snapshot?.takeIf { it.visible && !it.pending } ?: return
     val activity = LocalActivity.current
     DisposableEffect(activity) {
         val window = activity?.window
@@ -68,7 +70,7 @@ internal fun TaskDialog(tasks: TaskControl) {
             }
         }
     }
-    key(view.ticket, view.finished) { TaskSheet(view, tasks) }
+    key(view.ticket, view.finished && !view.localRun) { TaskSheet(view, tasks) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -81,15 +83,21 @@ private fun TaskSheet(view: TaskPanel, tasks: TaskControl) {
     ) {
         // Text fields may install their own savers. Opt out for the entire private subtree.
         CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
-            key(view.review) {
+            key(view.review, view.finished) {
                 Surface(shape = MaterialTheme.shapes.extraLarge) {
                     Column(
                         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text("Android task", style = MaterialTheme.typography.titleLarge)
-                        if (view.target == null) TaskForm(view, tasks) else TaskDetails(view, tasks)
-                        view.notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        if (view.localRun) {
+                            LocalDetails(view)
+                            TaskControls(view, tasks)
+                        } else {
+                            Text(if (view.compact && view.target == null) "What can I do?" else "Android task",
+                                style = MaterialTheme.typography.titleLarge)
+                            if (view.target == null) TaskForm(view, tasks) else TaskDetails(view, tasks)
+                        }
+                        if (view.target != null || view.localRun) view.notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         TextButton(onClick = { tasks.dismiss(view) }, modifier = Modifier.fillMaxWidth()) {
                             Text(when {
                                 view.finished -> "Close"
@@ -109,13 +117,27 @@ private fun TaskSheet(view: TaskPanel, tasks: TaskControl) {
 private fun TaskForm(view: TaskPanel, tasks: TaskControl) {
     var remote by remember { mutableStateOf<Boolean?>(null) }
     var invitation by remember { mutableStateOf("") }
-    var goal by remember { mutableStateOf("") }
+    var goal by remember { mutableStateOf(view.goal.orEmpty()) }
+    var expanded by remember { mutableStateOf(false) }
     val spoken = view.ticket.spoken
     if (spoken == null) {
         TaskField("Goal", goal) { goal = it }
     } else {
         TaskLabel("Voice draft")
         Text(spoken)
+    }
+    view.notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    if ((view.compact && !expanded) || view.handoff == Handoff.Failed) {
+        Button(
+            onClick = { tasks.offer(view, goal) }, enabled = WireCodec.taskText(spoken ?: goal),
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Do it on this phone") }
+        if (view.compact) {
+            TextButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+                Text("Another phone or invitation")
+            }
+            return
+        }
     }
     TaskLabel("Target device")
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -144,9 +166,50 @@ private fun TaskForm(view: TaskPanel, tasks: TaskControl) {
 }
 
 @Composable
+private fun LocalDetails(view: TaskPanel) {
+    val status = view.progress
+    val title = when {
+        view.cancelling -> "작업을 멈추고 있어요"
+        view.review?.action == TaskAction.GUIDE -> "이 내용을 덧붙일까요?"
+        view.review?.action == TaskAction.CANCEL -> "작업을 취소할까요?"
+        status == null -> "작업을 시작하고 있어요"
+        status.state == "reply" -> "확인했어요"
+        status.state == "verified" -> "작업을 마쳤어요"
+        status.state == "blocked" && status.press -> "이제 직접 눌러 주세요"
+        status.state == "blocked" -> "작업을 진행할 수 없어요"
+        status.state == "uncertain" -> "결과를 확인하지 못했어요"
+        view.finished -> "작업을 중단했어요"
+        else -> "작업 중이에요"
+    }
+    Text(title, style = MaterialTheme.typography.titleLarge)
+    if (view.active) {
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        if (view.limited) Text("요청을 다시 보내지 않아요. 상태 확인과 취소만 가능해요.")
+        else if (!view.cancelling && view.review == null && status != null) {
+            Text("작업하던 앱의 화면으로 돌아가면 계속할 수 있어요.")
+            if (status.rev >= 4) Text("추가 요청은 네 번까지만 보낼 수 있어요.")
+        }
+    } else if (status?.state == "reply") {
+        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer) {
+            Text(status.text.orEmpty(), modifier = Modifier.fillMaxWidth().padding(16.dp), style = MaterialTheme.typography.bodyLarge)
+        }
+    } else if (status?.press == true) {
+        Text("작업하던 앱에서 내용을 확인하고, 맞으면 직접 눌러 주세요.")
+    } else if (status?.state == "uncertain") {
+        Text("다시 요청하기 전에 작업하던 앱에서 진행 상황을 확인해 주세요.")
+    }
+    TaskLabel("Your request")
+    Text(view.goal.orEmpty())
+    view.additions.forEachIndexed { index, text ->
+        TaskLabel("Clarification ${index + 1}")
+        Text(text)
+    }
+    if (status != null && !view.finished) TaskLabel("Steps: ${status.steps}")
+}
+
+@Composable
 private fun TaskDetails(view: TaskPanel, tasks: TaskControl) {
     val status = view.progress
-    val request = view.review
     TaskLabel(if (view.remote) "Remote (VPN)" else "This phone")
     Text(view.target.orEmpty())
     TaskLabel("Goal")
@@ -176,17 +239,23 @@ private fun TaskDetails(view: TaskPanel, tasks: TaskControl) {
         else if (view.limited) Text("요청을 다시 보내지 않아요. 상태 확인과 취소만 가능해요.")
         else if (status != null && status.rev >= 4) Text("추가 요청은 네 번까지만 보낼 수 있어요.")
     }
+    TaskControls(view, tasks)
+}
+
+@Composable
+private fun TaskControls(view: TaskPanel, tasks: TaskControl) {
+    val request = view.review
     if (request != null) {
         when (request.action) {
             TaskAction.START -> Text("이 기기에 위의 요청을 보낼까요? 보낸 뒤 Veloride에서 별도로 승인해야 해요.")
             TaskAction.GUIDE -> {
-                TaskLabel("Clarification")
+                TaskLabel(if (view.localRun) "New clarification" else "Clarification")
                 Text(request.text)
-                Text("이 기기에 추가 요청을 그대로 보낼까요? Veloride에서 다시 승인해야 해요.")
+                if (!view.localRun) Text("이 기기에 추가 요청을 그대로 보낼까요? Veloride에서 다시 승인해야 해요.")
             }
             TaskAction.CANCEL -> {
                 if (request.text.isNotEmpty()) Text(request.text)
-                Text("이 기기에서 진행 중인 작업을 취소할까요?")
+                if (!view.localRun) Text("이 기기에서 진행 중인 작업을 취소할까요?")
             }
             TaskAction.STATUS -> return
         }

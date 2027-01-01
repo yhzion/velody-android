@@ -69,6 +69,17 @@ internal class TaskTicket(val origin: Long, val id: String, val spoken: String?)
 internal enum class TaskAction { START, GUIDE, CANCEL, STATUS }
 internal class TaskReview(val action: TaskAction, val text: String, val rev: Int)
 
+internal sealed interface Handoff {
+    data object None : Handoff
+    data object Offered : Handoff
+    class Away(val owner: Int, val launch: String, val spoken: Boolean) : Handoff
+    class Accepted(val spoken: Boolean) : Handoff
+    data object Failed : Handoff
+}
+
+internal class TaskOffer(val launch: String, val text: String, val spoken: Boolean)
+internal class TaskReturn(val launch: String, val invitation: String?, val reason: String? = null)
+
 /** Immutable button snapshot. Not a part of the stage feed, voice history, preferences or saved state. */
 internal data class TaskPanel(
     val ticket: TaskTicket,
@@ -83,7 +94,12 @@ internal data class TaskPanel(
     val limited: Boolean = false,
     val cancelling: Boolean = false,
     val visible: Boolean = true,
+    val handoff: Handoff = Handoff.None,
+    val compact: Boolean = false,
+    val additions: List<String> = emptyList(),
 ) {
+    val pending get() = handoff == Handoff.Offered || handoff is Handoff.Away
+    val localRun get() = handoff is Handoff.Accepted
     val finished get() = progress != null && progress.state in WireCodec.taskOutcomes
     val canGuide get() = active && !limited && !cancelling && progress?.state == "running" && progress.rev < 4
     override fun toString() = "TaskPanel"
@@ -102,6 +118,13 @@ internal class TaskControl(
     private val knowsPress: () -> Boolean = { false },
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val pause: suspend () -> Unit = { delay(2_000) },
+    private val local: () -> Boolean = { false },
+    private val beforeLocalStart: () -> Unit = {},
+    private val privateRoute: () -> Boolean = { true },
+    private val beginReading: () -> Unit = {},
+    private val drainReading: suspend () -> Unit = {},
+    private val revoke: (Long) -> Unit = {},
+    private val speechDeadline: suspend () -> Unit = { delay(120_000) },
 ) {
     private val current = MutableStateFlow<TaskPanel?>(null)
     val panel: StateFlow<TaskPanel?> = current
@@ -113,12 +136,58 @@ internal class TaskControl(
     private var failures = 0
     private var submittedRev = 0
     private var cancelSent = false
+    private var front: Int? = null
+    private var foregroundEpoch = 0L
+    private var focused = false
+    private var speaks = false
+    private val casts = mutableSetOf<Any>()
+    private val reading = MutableStateFlow(false)
+    val speaking: StateFlow<Boolean> = reading
+    private var readingId: String? = null
+    private var watchdog: Job? = null
+
+    /** Recheck at capture startup and each outgoing packet, independently of Compose. */
+    val blocksCast get() = current.value != null || reading.value
+
+    @Synchronized
+    fun casting(source: Any, on: Boolean): Boolean {
+        if (!on) casts.remove(source)
+        else if (blocksCast) return false
+        else casts.add(source)
+        return true
+    }
+
+    @Synchronized
+    fun welcome(event: ServerEvent.Welcome) {
+        if (live() && event.origin == conversation) speaks = event.taskSpeech
+    }
+
+    private fun canRead() = speaks && !reading.value && casts.isEmpty() && privateRoute()
+
+    @Synchronized
+    fun speechEnd(event: ServerEvent.TaskSpeechEnd) {
+        if (live() && event.origin == conversation && event.id == readingId) endReading()
+    }
+
+    /** A new ticket, closing the result and ordinary voice states cannot lift this lock. */
+    private fun endReading() {
+        if (readingId == null) return
+        watchdog?.cancel()
+        watchdog = null
+        readingId = null
+        scope.launch(io) {
+            drainReading()
+            reading.value = false
+        }
+    }
 
     /** Binding happens only after hello. A closed or superseded socket cannot come back to life.
      * A result is only read. It has no device and no say in a conversation, so it waits for the owner through a reconnect. */
     @Synchronized
     fun bind(link: Long) {
         if (link == conversation || link != 0L && link != origin()) return
+        speaks = false
+        endReading()
         if (current.value?.finished != true) release()
         used.clear()
         conversation = link
@@ -128,6 +197,8 @@ internal class TaskControl(
     @Synchronized
     fun close() {
         release()
+        speaks = false
+        endReading()
         used.clear()
         conversation = 0L
     }
@@ -170,28 +241,117 @@ internal class TaskControl(
     private fun live() = conversation != 0L && conversation == origin()
     private fun owns(view: TaskPanel) = view == current.value && (live() || view.finished)
 
+    /** The top-resumed task owns launches. Its own sheet can have the window focus for a typed tap. */
+    @Synchronized
+    fun foreground(owner: Int, hasFocus: Boolean) {
+        if (front != owner) foregroundEpoch++
+        if (front != owner || !hasFocus && focused) withdraw()
+        front = owner
+        focused = hasFocus
+        val view = current.value ?: return
+        if (view.handoff == Handoff.None && !view.compact && view.ticket.spoken != null && view.review == null &&
+            !view.active && !view.finished && view.notice == null && local()
+        ) current.value = view.copy(compact = true)
+    }
+
+    @Synchronized
+    fun pause(owner: Int) {
+        if (front != owner) return
+        foregroundEpoch++
+        front = null
+        focused = false
+        withdraw()
+    }
+
+    private fun withdraw() {
+        val view = current.value ?: return
+        if (view.handoff == Handoff.Offered) current.value = view.copy(handoff = Handoff.None)
+    }
+
+    @Synchronized
+    fun offer(view: TaskPanel, typed: String) {
+        if (!owns(view) || view.pending || view.active || view.finished || view.review != null || front == null) return
+        val goal = view.ticket.spoken ?: typed
+        if (!WireCodec.taskText(goal)) return
+        val draft = view.copy(goal = goal, notice = null)
+        current.value = if (local()) draft.copy(handoff = Handoff.Offered) else fallback(draft)
+    }
+
+    @Synchronized
+    fun takeOffer(owner: Int): TaskOffer? {
+        val view = current.value ?: return null
+        if (view.handoff != Handoff.Offered || front != owner || !live()) return null
+        if (!local()) {
+            current.value = view.copy(handoff = Handoff.None, compact = false)
+            return null
+        }
+        val away = Handoff.Away(owner, UUID.randomUUID().toString().replace("-", ""), canRead())
+        current.value = view.copy(handoff = away)
+        return TaskOffer(away.launch, checkNotNull(view.goal), away.spoken)
+    }
+
+    /** Called on resume, not when Android delivers a result to a paused activity. */
+    @Synchronized
+    fun returned(owner: Int, result: TaskReturn?) {
+        val view = current.value ?: return
+        val away = view.handoff as? Handoff.Away ?: return
+        if (!live() || away.owner != owner) return
+        if (result != null && front != owner) return
+        val matched = result?.takeIf { it.launch == away.launch }
+        val ride = if (matched?.invitation == null || !local()) null else try {
+            parse(matched.invitation, false)
+        } catch (_: Exception) {
+            null
+        }
+        if (ride == null) {
+            current.value = fallback(view, matched?.reason)
+            return
+        }
+        val request = TaskReview(TaskAction.START, checkNotNull(view.goal), 0)
+        val approved = view.copy(handoff = Handoff.Accepted(away.spoken), compact = false)
+        device = ride
+        start(approved, ride, request)
+    }
+
+    private fun fallback(view: TaskPanel, reason: String? = null) = view.copy(
+        handoff = Handoff.Failed, compact = false,
+        notice = when (reason) {
+            "setup" -> "Veloride를 열어 설정을 마친 뒤 다시 시도해 주세요."
+            "busy" -> "진행 중인 작업을 마친 뒤 다시 시도해 주세요."
+            "locked" -> "잠금을 해제한 뒤 다시 시도해 주세요."
+            "share" -> "화면 공유를 시작하지 못했어요. 요청은 보내지 않았어요."
+            "expired" -> "확인 시간이 지났어요. 요청은 보내지 않았어요."
+            else -> "요청을 보내지 않았어요."
+        },
+    )
+
     @Synchronized
     fun open(): Boolean {
         if (!live()) return false
         current.value = current.value?.copy(visible = true) ?: TaskPanel(
             TaskTicket(conversation, UUID.randomUUID().toString().replace("-", ""), null),
+            compact = local(),
         )
         return true
     }
 
     @Synchronized
     fun draft(event: ServerEvent.AndroidTask) {
-        if (!live() || event.origin != conversation) return
+        if (!live() || event.origin != conversation || !WireCodec.taskText(event.text)) return
         val view = current.value
         if (event.action == "start") {
             if (event.id in used) return
-            if (view?.active == true || (view?.ticket?.spoken != null && !view.finished)) {
+            if (view?.active == true || view?.pending == true || (view?.ticket?.spoken != null && !view.finished)) {
                 used.add(event.id)
                 return
             }
             release() // An unsent manual form is not approval for this incoming draft.
             used.add(event.id)
-            current.value = TaskPanel(TaskTicket(conversation, event.id, event.text))
+            val here = local()
+            current.value = TaskPanel(
+                TaskTicket(conversation, event.id, event.text), compact = here,
+                handoff = if (here && front != null && focused) Handoff.Offered else Handoff.None,
+            )
         } else if (view != null && view.active && view.ticket.id == event.id && view.review == null && !view.cancelling) {
             val action = when (event.action) {
                 "cancel" -> TaskAction.CANCEL
@@ -204,7 +364,7 @@ internal class TaskControl(
 
     @Synchronized
     fun reviewStart(view: TaskPanel, invitation: String, remote: Boolean, typed: String) {
-        if (!owns(view) || view.active || view.finished || view.review != null) return
+        if (!owns(view) || view.pending || view.active || view.finished || view.review != null) return
         val text = view.ticket.spoken ?: typed
         if (!WireCodec.taskText(text)) return
         val ride = try {
@@ -238,14 +398,14 @@ internal class TaskControl(
     @Synchronized
     fun sheetClosed(view: TaskPanel) {
         val latest = current.value ?: return
-        if (view.ticket !== latest.ticket || !live() && !latest.finished) return
+        if (view.ticket !== latest.ticket || view.handoff !== latest.handoff || latest.pending || !live() && !latest.finished) return
         if (latest.active) current.value = latest.copy(visible = false, review = null)
         else if (view.finished == latest.finished) dismiss(latest)
     }
 
     @Synchronized
     fun dismiss(view: TaskPanel) {
-        if (!owns(view)) return
+        if (!owns(view) || view.pending) return
         when {
             view.active -> current.value = if (view.review != null) view.copy(review = null) else view.copy(visible = false)
             else -> {
@@ -260,24 +420,28 @@ internal class TaskControl(
         if (!owns(view) || view.busy) return
         val request = view.review ?: return
         val ride = device ?: return
-        if (request.action == TaskAction.START) {
-            if (view.remote && !vpn(ride.address)) {
-                current.value = view.copy(notice = VPN_REQUIRED)
-                return
-            }
-            used.add(view.ticket.id)
-            if (!report(view.ticket, "active")) {
-                finish(view, RideStatus(0, 1, 0, "blocked"), "대화 연결이 끊겨서 요청을 보내지 않았어요.", notify = false)
-                return
-            }
-        } else {
-            if (!view.active || view.cancelling) return
-            if (request.action == TaskAction.GUIDE) {
-                if (!view.canGuide || request.rev != view.progress?.rev) return
-                submittedRev = request.rev + 1
-            }
+        if (request.action == TaskAction.START) return start(view, ride, request)
+        if (!view.active || view.cancelling) return
+        if (request.action == TaskAction.GUIDE) {
+            if (!view.canGuide || request.rev != view.progress?.rev) return
+            if (view.localRun && (front == null || !local())) return
+            submittedRev = request.rev + 1
         }
-        exchange(view.copy(active = true, review = null, cancelling = request.action == TaskAction.CANCEL), ride, request)
+        val additions = if (view.localRun && request.action == TaskAction.GUIDE) view.additions + request.text else view.additions
+        exchange(view.copy(review = null, cancelling = request.action == TaskAction.CANCEL, additions = additions), ride, request)
+    }
+
+    private fun start(view: TaskPanel, ride: TaskDevice, request: TaskReview) {
+        if (view.remote && !vpn(ride.address)) {
+            current.value = view.copy(notice = VPN_REQUIRED)
+            return
+        }
+        used.add(view.ticket.id)
+        if (!report(view.ticket, "active")) {
+            finish(view, RideStatus(0, 1, 0, "blocked"), "대화 연결이 끊겨서 요청을 보내지 않았어요.", notify = false)
+            return
+        }
+        exchange(view.copy(active = true, review = null), ride, request)
     }
 
     @Synchronized
@@ -292,12 +456,21 @@ internal class TaskControl(
     private fun exchange(view: TaskPanel, ride: TaskDevice, request: TaskReview) {
         poll?.cancel()
         poll = null
+        val launching = view.localRun && request.action == TaskAction.START
+        val epoch = foregroundEpoch
         current.value = view.copy(busy = true, notice = null)
         scope.launch(io) {
+            if (launching) beforeLocalStart()
             exchanges.withLock {
                 val routed = !view.remote || vpn(ride.address)
                 synchronized(this@TaskControl) {
                     if (device !== ride || !live()) return@withLock
+                    // A pause while starting the service or waiting for an older exchange revokes
+                    // this dispatch, even if the owner already came back in the meantime.
+                    if (launching && (epoch != foregroundEpoch || front == null || !local())) {
+                        finish(view, uncertain(null), "작업을 시작하기 전에 화면이 바뀌었어요. 요청을 보내지 않았어요.")
+                        return@withLock
+                    }
                     if (request.action == TaskAction.CANCEL) cancelSent = true
                 }
                 val status = if (!routed) null else try {
@@ -368,7 +541,21 @@ internal class TaskControl(
         device?.close()
         device = null
         current.value = view.copy(progress = status, active = false, busy = false, cancelling = false, review = null, visible = true, notice = notice)
-        if (notify) report(view.ticket, status.state, status.press)
+        if (!notify || !report(view.ticket, status.state, status.press)) return
+        val approval = view.handoff as? Handoff.Accepted ?: return
+        val text = status.text ?: return
+        if (!approval.spoken || status.state != "reply" || view.remote || !live() || !canRead() || !local() || !WireCodec.taskText(text)) return
+        reading.value = true
+        readingId = view.ticket.id
+        beginReading()
+        val link = view.ticket.origin
+        val id = view.ticket.id
+        watchdog = scope.launch(io) {
+            speechDeadline()
+            // Expiry revokes this source; it does NOT itself unlock casting. Link loss must drain audio first.
+            if (synchronized(this@TaskControl) { conversation == link && readingId == id }) revoke(link)
+        }
+        if (!send(link, WireCodec.androidTaskAnswer(id, text))) endReading()
     }
 
     private companion object {

@@ -1,4 +1,4 @@
-//! Android work stays on the phone. A draft and a closed set of status words are the entire voice bridge.
+//! Android work stays on the phone. An approved answer may be read once on its own line, outside the conversation.
 //! In particular, never use `actions::phones::hand` here: it can redirect and replay onto a later socket.
 
 use std::cell::RefCell;
@@ -8,7 +8,7 @@ use std::rc::{Rc, Weak};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use velody_logic::protocol::msg;
-use velody_serve::Stop;
+use velody_serve::{Cancel, Stop};
 
 use crate::line;
 use crate::phone::{Mode, Phone, PhoneRef};
@@ -63,10 +63,23 @@ enum Binding {
     Active(Id),
 }
 
+/// The line owns only a deadline or a way to stop the work, never the answer or its audio.
+#[derive(Default)]
+enum Readback {
+    #[default]
+    None,
+    Permit {
+        id: Id,
+        until: f64,
+    },
+    Spent(Cancel),
+}
+
 /// Part of `Phone`, not the device context which is shared with later connections.
 #[derive(Default)]
 pub(crate) struct Session {
     binding: Binding,
+    readback: Readback,
 }
 
 pub(crate) fn hello(phone: &PhoneRef, device: &str, capable: bool) {
@@ -90,7 +103,7 @@ pub(crate) fn hello(phone: &PhoneRef, device: &str, capable: bool) {
 }
 
 pub(crate) fn disconnect(phone: &mut Phone) {
-    phone.android_tasks.binding = Binding::Unavailable;
+    phone.android_tasks.bind(Binding::Unavailable);
 }
 
 #[derive(Deserialize)]
@@ -131,14 +144,27 @@ enum Report {
 }
 
 impl Session {
-    fn accept(&mut self, registry: &Registry, id: Id, state: Status) -> Option<&'static str> {
+    pub(crate) fn interrupt(&self) {
+        if let Readback::Spent(stop) = &self.readback {
+            stop.cancel();
+        }
+    }
+
+    fn bind(&mut self, binding: Binding) {
+        self.interrupt();
+        self.readback = Readback::None;
+        self.binding = binding;
+    }
+
+    fn accept(&mut self, core: &crate::gateway::Core, id: Id, state: Status) -> Option<&'static str> {
+        let registry = &core.android_tasks;
         match &self.binding {
             Binding::Free if matches!(state, Status::Active) && registry.reserve(&id) => {
-                self.binding = Binding::Active(id);
+                self.bind(Binding::Active(id));
                 return None;
             }
             Binding::Review(expected) if expected == &id && matches!(state, Status::Active) => {
-                self.binding = Binding::Active(id);
+                self.bind(Binding::Active(id));
                 return None;
             }
             // A confirmed manual start can cross a draft still in transit. Only a fresh manual ID can win;
@@ -149,7 +175,7 @@ impl Session {
                     && id.0.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
                     && registry.reserve(&id) =>
             {
-                self.binding = Binding::Active(id);
+                self.bind(Binding::Active(id));
                 return None;
             }
             Binding::Review(expected) if expected == &id && matches!(state, Status::Declined) => {}
@@ -159,7 +185,12 @@ impl Session {
         let words = match state {
             Status::Active => return None,
             Status::Verified => "휴대폰에서 작업 완료를 확인했어요.",
-            Status::Reply => "휴대폰에 답이 도착했어요. 화면에서 확인해 주세요.",
+            Status::Reply => {
+                if core.deps.synthesize_private.is_some() {
+                    self.readback = Readback::Permit { id, until: core.clock.mono() + 10.0 };
+                }
+                "휴대폰에 답이 도착했어요. 화면에서 확인해 주세요."
+            }
             Status::Blocked => "휴대폰에서 작업을 진행할 수 없었어요.",
             Status::Press => "휴대폰에 직접 누르실 버튼만 남았어요. 화면을 확인하고, 맞으면 눌러 주세요.",
             Status::Uncertain => "휴대폰 작업이 끝났는지 확인하지 못했어요.",
@@ -186,10 +217,53 @@ pub(crate) async fn reported(phone: &PhoneRef, message: Value) -> Result<(), Sto
             return Ok(());
         }
         let core = Rc::clone(&here.core);
-        here.android_tasks.accept(&core.android_tasks, id, state)
+        here.android_tasks.accept(&core, id, state)
     };
     if let Some(words) = words {
         notice(phone, words).await?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Answer {
+    AndroidTaskAnswer { id: String, text: String },
+}
+
+/// Consume the permit before yielding. Neither a duplicate nor a different socket may end a reading in progress.
+pub(crate) async fn answer(phone: &PhoneRef, message: Value) -> Result<(), Stop> {
+    let Ok(Answer::AndroidTaskAnswer { id, text }) = serde_json::from_value(message) else { return Ok(()) };
+    let Some(id) = Id::parse(&id) else { return Ok(()) };
+    let stop = {
+        let mut here = phone.borrow_mut();
+        let Readback::Permit { id: expected, until } = &here.android_tasks.readback else { return Ok(()) };
+        if *expected != id || here.closed {
+            return Ok(());
+        }
+        let eligible = here.core.clock.mono() < *until
+            && !text.trim().is_empty()
+            && text.encode_utf16().nth(300).is_none()
+            && crate::speak::may_read_private(&here);
+        let stop = eligible.then(Cancel::new);
+        here.android_tasks.readback = stop.clone().map_or(Readback::None, Readback::Spent);
+        stop
+    };
+    let Some(stop) = stop else {
+        drop(text);
+        return speech_end(phone, &id).await;
+    };
+    drop(crate::phone::spawn(phone, "private task answer", move |phone| async move {
+        let played = crate::speak::read_private(&phone, text, &stop).await;
+        speech_end(&phone, &id).await?;
+        played
+    }));
+    Ok(())
+}
+
+async fn speech_end(phone: &PhoneRef, id: &Id) -> Result<(), Stop> {
+    if !phone.borrow().closed {
+        line::send_json(phone, msg("android_task_speech_end", [("id", Value::from(id.0.as_ref()))])).await?;
     }
     Ok(())
 }
@@ -266,7 +340,7 @@ impl Request {
                 }
                 let id = phone.core.android_tasks.fresh().ok_or(UNAVAILABLE)?;
                 let message = draft(&id, "start", text);
-                phone.android_tasks.binding = Binding::Review(id);
+                phone.android_tasks.bind(Binding::Review(id));
                 Ok(message)
             }
             Binding::Active(id) => Ok(draft(id, if self.intent == Intent::Cancel { "cancel" } else { "guide" }, text)),

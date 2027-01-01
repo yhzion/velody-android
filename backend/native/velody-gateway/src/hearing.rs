@@ -127,11 +127,16 @@ fn both(one: &str, other: &str) -> String {
 /// # Errors
 /// On half a sample, and what hearing it raises.
 pub async fn on_audio(phone: &PhoneRef, sound: Bytes) -> Result<(), Stop> {
-    let audio = pcm16_to_f32(&sound).map_err(|why| Stop::Failed(format!("{why:?}").into()))?;
     let (now, frames) = {
         let mut phone = phone.borrow_mut();
         let now = phone.core.clock.mono();
         (phone.last_active, phone.last_uplink) = (now, now);
+        // Do not even assemble possible private echo for recognition, look-ahead or conversation support.
+        if now <= phone.speaking.private_echo_until {
+            phone.hearing.uplink = Frames::default();
+            return Ok(());
+        }
+        let audio = pcm16_to_f32(&sound).map_err(|why| Stop::Failed(format!("{why:?}").into()))?;
         (now, phone.hearing.uplink.push::<Frame>(&audio))
     };
     for frame in frames {

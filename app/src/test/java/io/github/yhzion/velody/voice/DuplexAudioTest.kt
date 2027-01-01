@@ -581,6 +581,50 @@ class DuplexAudioTest {
         audio.switch(CaptureMode.OFF)
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
+
+    @Test
+    fun evenMediaPlaybackOfAPrivateAnswerCannotBeCapturedOrWrittenToTheLoopbackFile() {
+        connectBluetooth(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER)
+        val audio = audio()
+        audio.switch(CaptureMode.FULL)
+        val track = ReflectionHelpers.getField<android.media.AudioTrack>(audio, "audioTrack")
+        assertEquals(android.media.AudioAttributes.USAGE_MEDIA, track.audioAttributes.usage)
+        assertEquals(android.media.AudioAttributes.ALLOW_CAPTURE_BY_NONE, track.audioAttributes.allowedCapturePolicy)
+        assertTrue(audio.privateRoute)
+        val recorded = java.util.concurrent.atomic.AtomicInteger()
+        DuplexAudio.debugPlaybackTap = { _, n -> recorded.addAndGet(n) }
+        try {
+            audio.beginReading()
+            audio.enqueuePlayback(ByteArray(6400) { 25 })
+            kotlinx.coroutines.runBlocking { audio.drainReading() }
+            assertEquals(0, recorded.get())
+            repeat(2) { audio.enqueuePlayback(ByteArray(6400) { 12 }) }
+            val until = System.nanoTime() + 5_000_000_000
+            while (recorded.get() < 6400 && System.nanoTime() < until) Thread.sleep(10)
+            assertEquals(6400, recorded.get())
+        } finally {
+            DuplexAudio.debugPlaybackTap = null
+        }
+    }
+
+    @Test
+    fun aMediaRouteThatAlreadyExistedMustStillChangeItsCapturePolicyAtBothCastEdges() {
+        connectBluetooth(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER)
+        val audio = audio()
+        audio.switch(CaptureMode.FULL)
+        fun policy() = ReflectionHelpers.getField<android.media.AudioTrack>(audio, "audioTrack")
+            .audioAttributes.allowedCapturePolicy
+        audio.soundElsewhere(true)
+        settle()
+        assertFalse(audio.privateRoute)
+        assertEquals(android.media.AudioAttributes.ALLOW_CAPTURE_BY_ALL, policy())
+        audio.soundElsewhere(false)
+        idle()
+        assertFalse("the shared track has not been replaced yet", audio.privateRoute)
+        settle()
+        assertTrue(audio.privateRoute)
+        assertEquals(android.media.AudioAttributes.ALLOW_CAPTURE_BY_NONE, policy())
+    }
 }
 
 /** Android 11: the mode listener exists since API 31 only; a conversation must still open there. */

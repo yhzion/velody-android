@@ -24,6 +24,8 @@ use crate::promise::Promise;
 use crate::speech::{Audience, Guests};
 use crate::{line, side_talk};
 
+mod readback;
+
 const LOOKUP: &str = "벨로디야, 다른 휴대전화인 별빛에서 내일 회의 메일 찾아 줘.";
 const MANUAL: &str = "0123456789abcdef0123456789abcdef";
 
@@ -34,6 +36,10 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        Self::with(Deps::default())
+    }
+
+    fn with(deps: Deps) -> Self {
         let planned = Rc::new(RefCell::new(Vec::new()));
         let calls = Rc::clone(&planned);
         let deps = Deps {
@@ -42,7 +48,7 @@ impl Rig {
                 Box::pin(async { Ok(()) })
             })),
             for_her: Some(Rc::new(|_, _, _, _| Box::pin(async { Ok(true) }))),
-            ..Deps::default()
+            ..deps
         };
         let core = Core::new(Config::read().unwrap(), Clock::system(), Ids::Random, Chance::First, deps).unwrap();
         Self { core, planned }

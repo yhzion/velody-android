@@ -21,6 +21,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import io.github.yhzion.velody.tasks.RideStatus
 import io.github.yhzion.velody.tasks.TaskFixture
+import io.github.yhzion.velody.tasks.TaskReturn
 import io.github.yhzion.velody.voice.Connection
 import io.github.yhzion.velody.voice.PreviewVoiceController
 import io.github.yhzion.velody.voice.UiState
@@ -51,6 +52,154 @@ class TaskDialogTest {
 
     @After
     fun close() = f.scope.cancel()
+
+    private fun noSetup() {
+        password.assertDoesNotExist()
+        for (words in listOf("Invitation", "Target device", "Veloride", "Remote (VPN)", f.target, "Send task", "This phone")) {
+            compose.onNodeWithText(words, substring = true).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun typedOptInKeepsTheGoalAfterDecline() {
+        f.front()
+        f.control.open()
+        show()
+        val goal = "내일 첫 알람이 몇 시인지 알려 줘"
+        noSetup()
+        compose.onNodeWithText("Do it on this phone").assertIsNotEnabled()
+        compose.onNodeWithTag("Goal").performTextInput(goal)
+        compose.onNodeWithText("Do it on this phone").assertIsEnabled()
+        compose.runOnIdle { assertNull(f.control.takeOffer(1)) }
+        click("Do it on this phone")
+        compose.onNodeWithTag("Goal").assertDoesNotExist()
+        val once = compose.runOnIdle { f.take() }
+        assertEquals(goal, once.text)
+        compose.runOnIdle { f.control.returned(1, TaskReturn(once.launch, null, "declined")) }
+        assertEquals(goal, compose.onNodeWithTag("Goal").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        password.performTextInput(f.invitation)
+        compose.onNodeWithText("Review task").assertIsNotEnabled()
+        click("This phone")
+        click("Review task")
+        compose.onNodeWithText(goal).assertExists()
+        compose.onNodeWithText(f.target).assertExists()
+        assertTrue(f.gateway.isEmpty())
+    }
+
+    @Test
+    fun aCompactTypedRequestCanExplicitlyChooseTheOldRemoteForm() {
+        f.front()
+        f.control.open()
+        show()
+        compose.onNodeWithTag("Goal").performTextInput("다른 폰에서 확인해 줘")
+        click("Another phone or invitation")
+        password.performTextInput(f.remoteInvitation)
+        compose.onNodeWithText("Review task").assertIsNotEnabled()
+        click("Remote (VPN)")
+        click("Review task")
+        compose.onNodeWithText("다른 폰에서 확인해 줘").assertExists()
+        compose.onNodeWithText(f.remoteTarget).assertExists()
+        compose.onNodeWithText("Send task").assertIsEnabled()
+        assertTrue(f.calls.isEmpty())
+        assertNull(f.control.takeOffer(1))
+    }
+
+    @Test
+    fun approvedVoiceShowsOnePrivatePanelFromProgressToReply() {
+        f.front()
+        show()
+        val goal = "내일 첫 알람이 몇 시인지 알려 줘"
+        compose.runOnIdle { f.draft(text = goal) }
+        noSetup()
+        compose.onNodeWithText(goal).assertDoesNotExist()
+        val launch = compose.runOnIdle { f.take() }
+        noSetup()
+        compose.onNodeWithText(goal).assertDoesNotExist()
+        compose.runOnIdle {
+            f.answer = { RideStatus(0, 1, 1, "running") }
+            f.approve(launch)
+        }
+        noSetup()
+        compose.onNodeWithText(goal).assertExists()
+        compose.onNodeWithText("작업 중이에요").assertExists()
+        compose.onNodeWithText("Cancel task").assertIsEnabled()
+        compose.runOnIdle {
+            assertTrue(secure())
+            f.draft("guide", text = "  평일만\n확인  ")
+            f.answer = { RideStatus(1, 2, 2, "running") }
+        }
+        compose.onNodeWithText("  평일만\n확인  ").assertExists()
+        assertEquals(listOf("start:$goal"), f.calls)
+        click("Send clarification")
+        compose.runOnIdle {
+            assertEquals("guide:0:  평일만\n확인  ", f.calls.last())
+            f.draft("guide", text = "제목도 알려 줘")
+        }
+        noSetup()
+        compose.onNodeWithText(goal).assertExists()
+        compose.onNodeWithText("  평일만\n확인  ").assertExists()
+        compose.onNodeWithText("제목도 알려 줘").assertExists()
+        click("Dismiss")
+        compose.runOnIdle {
+            f.answer = { RideStatus(1, 3, 4, "reply", "첫 알람은 오전 7시예요.") }
+            f.tick()
+        }
+        noSetup()
+        compose.onNodeWithText("첫 알람은 오전 7시예요.").assertExists()
+        compose.onNodeWithText("Cancel task").assertDoesNotExist()
+        compose.runOnIdle { assertTrue(secure()) }
+        click("Close")
+        compose.runOnIdle { assertFalse(secure()) }
+    }
+
+    @Test
+    fun missingOrMalformedResultRefusedConsentAndSetupRestoreTheVoiceForm() {
+        f.front()
+        show()
+        for (reason in listOf("missing", "malformed", "share", "setup")) {
+            compose.runOnIdle {
+                f.draft(id = reason)
+                val launch = f.take().launch
+                val result = when (reason) {
+                    "missing" -> null
+                    "malformed" -> TaskReturn(launch, "invalid")
+                    else -> TaskReturn(launch, null, reason)
+                }
+                f.control.returned(1, result)
+            }
+            compose.onNodeWithText(f.goal).assertExists()
+            password.assertExists()
+            if (reason == "setup") compose.onNodeWithText("설정을 마친 뒤", substring = true).assertExists()
+            assertTrue(f.calls.isEmpty())
+            assertFalse(f.states.contains("active"))
+            click("Decline")
+        }
+    }
+
+    @Test
+    fun castSwitchStaysLockedAfterClosingUntilMatchingSpeechEnd() {
+        f.front()
+        f.welcome()
+        f.draft()
+        f.answer = { RideStatus(0, 1, 1, "reply", "비공개 답변") }
+        f.approve(f.take())
+        val controller = PreviewVoiceController(UiState(connection = Connection.ONLINE))
+        compose.setContent {
+            val panel by f.control.panel.collectAsState()
+            val reading by f.control.speaking.collectAsState()
+            val ui by controller.ui.collectAsState()
+            VelodyTheme {
+                if (panel != null) TaskDialog(f.control)
+                else SettingsSheet(ui, controller, Broadcast(false, false), {}, {}, {}, reading = reading)
+            }
+        }
+        click("Close")
+        compose.onNodeWithContentDescription("Cast screen").assertIsNotEnabled()
+        compose.runOnIdle { f.end(origin = f.link - 1) }
+        compose.onNodeWithContentDescription("Cast screen").assertIsNotEnabled()
+        compose.runOnIdle { f.end() }
+        compose.onNodeWithContentDescription("Cast screen").assertIsEnabled()
+    }
 
     @Test
     fun voiceNeedsExplicitTargetThenExactReviewAndProofStaysOnThisPhone() {

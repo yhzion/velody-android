@@ -18,6 +18,7 @@ import io.github.yhzion.velody.AppUpdater
 import io.github.yhzion.velody.VelodyService
 import io.github.yhzion.velody.tasks.TaskControl
 import io.github.yhzion.velody.tasks.TaskDevice
+import io.github.yhzion.velody.tasks.VeloridePeer
 import io.github.yhzion.velody.tasks.hasTaskVpn
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -83,6 +84,12 @@ class VoiceController(
         send = { link, text -> powered && socket.sendFor(link, text) }, vpn = appContext::hasTaskVpn,
         parse = { invitation, remote -> TaskDevice.parse(appContext, invitation, remote) },
         knowsPress = { WireCodec.TASK_PRESS in features },
+        local = { VeloridePeer.local(appContext) },
+        beforeLocalStart = { syncService() },
+        privateRoute = { !watched && !sharing && audio.privateRoute },
+        beginReading = audio::beginReading,
+        drainReading = audio::drainReading,
+        revoke = { socket.revoke(it) },
     )
 
     @Volatile
@@ -247,7 +254,6 @@ class VoiceController(
             start()
             return
         }
-        tasks.close()
         main.removeCallbacks(letGo)
         navigate(false)
         locating?.cancel()
@@ -267,6 +273,7 @@ class VoiceController(
         socket.sendText(WireCodec.setMode(Mode.IDLE, "power_off", false))
         socket.sendText("""{"type":"location","off":true}""")
         socket.disconnect()
+        tasks.close()
         _ui.value = UiState(settings = settings, powered = false, voiceMode = _ui.value.voiceMode, heardNow = audio.heardNow)
     }
 
@@ -339,8 +346,8 @@ class VoiceController(
         if (powered) heSings = on
     }
 
-    private var watched = false
-    private var sharing = false
+    @Volatile private var watched = false
+    @Volatile private var sharing = false
 
     override fun onAir(on: Boolean) {
         watched = on
@@ -577,7 +584,12 @@ class VoiceController(
     private fun handleServerEvent(event: ServerEvent) {
         if (!powered) return
         when (event) {
-            is ServerEvent.Welcome -> features = event.features.toSet()
+            is ServerEvent.Welcome -> if (event.origin == socket.origin) {
+                features = event.features.toSet()
+                tasks.welcome(event)
+            }
+
+            is ServerEvent.TaskSpeechEnd -> tasks.speechEnd(event)
 
             is ServerEvent.AndroidTask -> tasks.draft(event)
 

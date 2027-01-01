@@ -38,6 +38,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * PCM jitter buffer: playback starts once 2 frames have arrived, and backlog beyond
@@ -54,6 +57,7 @@ class PcmJitterBuffer(
     private var queuedSamples = 0
     private var receivedFrames = 0
     private var started = false
+    private var writesInFlight = 0
 
     fun offer(samples: ShortArray) {
         if (samples.isEmpty()) return
@@ -130,6 +134,7 @@ class PcmJitterBuffer(
             started = false
             receivedFrames = 0
         }
+        if (copied > 0) writesInFlight++
         return copied
     }
 
@@ -142,6 +147,18 @@ class PcmJitterBuffer(
             started = false
             dataAvailable.signalAll()
         }
+    }
+
+    /** The single playback thread acknowledges a block after the track takes it, not at dequeue. */
+    internal fun written() = lock.withLock { writesInFlight-- }
+
+    /** End of private audio: play even one final frame that would otherwise wait for the next utterance. */
+    internal fun drained(): Boolean = lock.withLock {
+        if (!started && queuedSamples > 0) {
+            started = true
+            dataAvailable.signalAll()
+        }
+        queuedSamples == 0 && writesInFlight == 0
     }
 
     fun backlogSamples(): Int = lock.withLock { queuedSamples }
@@ -338,6 +355,8 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val jitter = PcmJitterBuffer()
+    @Volatile private var reading = false
+    @Volatile private var capturable = false
     private val micSmoother = AudioMath.LevelSmoother()
     init {
         debugTarget = this
@@ -652,7 +671,9 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     private var callModeSet = false
 
     /** Whether the session that is running can go on with [next]: both kinds of call audio share their audio objects. */
-    private fun fits(next: AudioRoute): Boolean = route?.route.let { it == next || it?.call == true && next.call }
+    private fun fits(next: AudioRoute): Boolean = route?.route.let {
+        (it == next || it?.call == true && next.call) && capturable == elsewhere
+    }
 
     private val rebuild = Runnable { rebuildForRoute() }
 
@@ -956,6 +977,39 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     fun micWave(): FloatArray = micWaveform.snapshot()
     fun voiceWave(): FloatArray = voiceWaveform.snapshot()
 
+    /** Only an explicit broadcast gets a capturable track. A previous cast may still be changing routes. */
+    val privateRoute get() = heardNow && !elsewhere && !capturable
+
+    fun beginReading() {
+        reading = true
+    }
+
+    /** The server has stopped sending, not necessarily the speaker. Hold the microphone, debug tap and
+     * cast gate through the last write and the track and mixer tail. Discard a stalled session instead
+     * of ever releasing an unplayed private block into another route. Never wait on the UI thread. */
+    suspend fun drainReading() {
+        val drained = withTimeoutOrNull(4_000) {
+            while (!jitter.drained()) delay(20)
+            true
+        }
+        if (drained == null) {
+            val stopped = CompletableDeferred<Unit>()
+            thread.run {
+                jitter.clear()
+                if (sessionActive) {
+                    val restart = wanted.get() != CaptureMode.OFF
+                    stopSession(tell = false, keepMicrophone = restart)
+                    if (restart) startSession()
+                }
+                stopped.complete(Unit)
+            }
+            stopped.await()
+        }
+        val frames = audioTrack?.let { runCatching { it.bufferCapacityInFrames }.getOrNull() } ?: 0
+        delay(frames * 1000L / AudioMath.SAMPLE_RATE + HerVoice.TAIL_MS)
+        reading = false
+    }
+
     fun enqueuePlayback(pcm16le: ByteArray) {
         if (debugDropGatewayPlayback) return // echo test: the injected recording is the only playback
         feedPlayback(pcm16le)
@@ -1036,11 +1090,13 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
             )
+            capturable = elsewhere && !reading
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(if (callAudio) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .setAllowedCapturePolicy(if (capturable) AudioAttributes.ALLOW_CAPTURE_BY_ALL else AudioAttributes.ALLOW_CAPTURE_BY_NONE)
                         .build(),
                 )
                 .setAudioFormat(
@@ -1279,6 +1335,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         joinThread(playbackThread)
         playbackThread = null
         synchronized(voice) { audioTrack = null } // the signs of [ears] leave it alone from here on
+        capturable = false
         lookForHeadset()
         try {
             track?.stop()
@@ -1380,7 +1437,8 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
     private var heardSince = 0L
 
     private fun hear(samples: ShortArray, count: Int) {
-        val mode = wanted.get() // not the session's: the touch counts at once, the session follows it half a second later
+        val requested = wanted.get()
+        val mode = if (reading && requested == CaptureMode.FULL) CaptureMode.MUTED else requested
         if (mode != heardAs) hearAs(mode)
         if (mode == CaptureMode.OFF) return
         if (mode == CaptureMode.MUTED) return send(silence, count)
@@ -1436,13 +1494,17 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         val out = ShortArray(AudioMath.SAMPLE_RATE * 2 / 50) // 40 ms writes
         val quiet = ShortArray(out.size)
         val self = Thread.currentThread()
+        val track = audioTrack ?: return
         val active = { sessionActive && playbackThread === self }
         try {
             while (active()) {
                 // Only a level that still falls needs a beat; in silence the thread sleeps until she speaks or it ends.
                 val silent = voiceLevel == 0f
                 val n = if (silent) jitter.take(out, active) else jitter.poll(out, waitMs = 10L)
-                if (!active()) break
+                if (!active()) {
+                    if (n > 0) jitter.written()
+                    break
+                }
                 if (n <= 0) {
                     if (silent) break // interrupted
                     if (voiceLevel > 0f) {
@@ -1453,17 +1515,23 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
                     }
                     continue
                 }
-                val rms = AudioMath.rms(out, 0, n)
-                val level = voiceSmoother.next(AudioMath.dbLevel(rms))
-                voiceLevel = level
-                voiceWaveform.push(level)
-                emitLevels()
-                debugPlaybackTap?.invoke(out, n)
                 try {
-                    writeVoice(out, quiet, n, active)
-                } catch (_: Exception) {
+                    val rms = AudioMath.rms(out, 0, n)
+                    val level = voiceSmoother.next(AudioMath.dbLevel(rms))
+                    voiceLevel = level
+                    voiceWaveform.push(level)
+                    emitLevels()
+                    if (!reading && active()) debugPlaybackTap?.invoke(out, n)
+                    if (!reading || !capturable) {
+                        try {
+                            writeVoice(track, out, quiet, n, active)
+                        } catch (_: Exception) {
+                        }
+                        if (heardNow && rms > HerVoice.VOICED_RMS) herVoice?.played(System.nanoTime() / 1_000_000)
+                    }
+                } finally {
+                    jitter.written()
                 }
-                if (heardNow && rms > HerVoice.VOICED_RMS) herVoice?.played(System.nanoTime() / 1_000_000)
             }
         } catch (e: Exception) {
             Log.e(TAG, "playback loop failed", e)
@@ -1474,8 +1542,7 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
      * Her voice goes to the track, or as much silence while she is not heard: the track stays routed and keeps the pace,
      * and nothing of hers is left in it for later. With a headset only, where it plays is looked at before every write.
      */
-    private fun writeVoice(samples: ShortArray, quiet: ShortArray, count: Int, active: () -> Boolean) {
-        val track = audioTrack ?: return
+    private fun writeVoice(track: AudioTrack, samples: ShortArray, quiet: ShortArray, count: Int, active: () -> Boolean) {
         if (voiceMode != VoiceMode.HEADSET) {
             synchronized(voice) { setGain(gainFor(heardNow)) } // or a volume that failed stays as it was
             if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play() // the headset mode had stopped it

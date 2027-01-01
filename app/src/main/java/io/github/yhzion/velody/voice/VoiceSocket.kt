@@ -94,6 +94,11 @@ interface VoiceLink {
 
     fun sendFor(origin: Long, text: String): Boolean = origin != 0L && origin == this.origin && sendText(text)
 
+    /** A missing private-speech end must never time out into a live cast on the same link. */
+    fun revoke(origin: Long) {
+        if (origin == this.origin) disconnect()
+    }
+
     fun connect(host: String, token: String)
     fun disconnect()
 
@@ -135,6 +140,12 @@ class VoiceSocket(
     /** A reconnect cannot slip between checking the owner and queueing its state. */
     override fun sendFor(origin: Long, text: String): Boolean = synchronized(lock) {
         wanted && generation == origin && webSocket?.send(text) == true
+    }
+
+    override fun revoke(origin: Long) {
+        val stale = synchronized(lock) { webSocket?.takeIf { wanted && generation == origin } } ?: return
+        handleLost(origin, null)
+        stale.cancel()
     }
 
     override fun connect(host: String, token: String) {
@@ -222,13 +233,16 @@ class VoiceSocket(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (!isCurrent(gen)) return
+                if (!isCurrent(gen, webSocket)) return
                 WireCodec.decodeServerEvent(text, gen)?.let { onEvent(it) }
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                if (!isCurrent(gen)) return
-                onAudio(bytes.toByteArray())
+                // Queueing PCM and invalidating the generation are ordered. No late block can
+                // arrive after the old link's private playback has drained.
+                synchronized(lock) {
+                    if (wanted && generation == gen && this@VoiceSocket.webSocket === webSocket) onAudio(bytes.toByteArray())
+                }
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -247,7 +261,9 @@ class VoiceSocket(
         })
     }
 
-    private fun isCurrent(gen: Long): Boolean = synchronized(lock) { wanted && generation == gen }
+    private fun isCurrent(gen: Long, source: WebSocket): Boolean = synchronized(lock) {
+        wanted && generation == gen && webSocket === source
+    }
 
     private fun handleLost(gen: Long, message: String?) {
         synchronized(lock) {

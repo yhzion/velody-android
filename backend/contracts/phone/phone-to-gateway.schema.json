@@ -31,6 +31,32 @@
       },
       "additionalProperties": false
     },
+    "android_task_answer": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "android_task_answer"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "The id of the accepted reply on this socket. Endpoints require graphic ASCII (U+0021 through U+007E)."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Only after same-phone approval for speech and welcome.android_task_speech true. Endpoints require nonblank text of at most 300 UTF-16 units."
+        }
+      },
+      "additionalProperties": false
+    },
     "android_task_state": {
       "type": "object",
       "required": [
@@ -623,6 +649,9 @@
   "oneOf": [
     {
       "$ref": "#/$defs/aecho"
+    },
+    {
+      "$ref": "#/$defs/android_task_answer"
     },
     {
       "$ref": "#/$defs/android_task_state"
