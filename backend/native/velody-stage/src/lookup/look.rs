@@ -1210,8 +1210,7 @@ fn jobs(gathering: &Rc<Gathering>, here: &Value, shown: Option<&Value>) -> Resul
                 String::new(),
                 part("materials", async move {
                     // a ready model, or one made from its photo; a real person stays a photo, unsaid
-                    let mut told =
-                        three(&gathering.house, &gathering.ask, (&ko, &en), &gathering.have, &shown, Some(&pictures)).await?;
+                    let mut told = three(&gathering.house, &gathering.ask, (&ko, &en), &gathering.have, &shown, Some(&pictures)).await?;
                     Ok(told.shift_remove("materials").unwrap_or_else(|| json!([])))
                 }),
             ));
