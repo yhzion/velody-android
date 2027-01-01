@@ -13,6 +13,10 @@ import roles
 
 
 class NotThinkingTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.object(model_choice, "_refused_efforts", set()))
+        self.enterContext(mock.patch.object(model_choice, "current", return_value=model_choice.DEFAULTS.copy()))
+
     def test_a_summary_is_asked_without_thinking(self):
         sent = []
 
@@ -20,14 +24,20 @@ class NotThinkingTest(unittest.TestCase):
             sent.append((payload["model"], payload.get("reasoning_effort")))
             return {"choices": [{"message": {"content": "{}"}}]}
 
-        with mock.patch.object(model_choice, "PATH", Path("/nonexistent/models.json")), mock.patch.object(model_choice, "post", send), mock.patch.object(model_choice, "_rests", {}):
+        with mock.patch.object(model_choice, "post", send), mock.patch.object(model_choice, "_rests", {}):
             model_choice.answer("notes", [{"role": "user", "content": "x"}], 2400, 5)
         self.assertEqual(sent, [(model_choice.DMVM_FLASH, "none")])
 
-    def test_no_pool_asks_the_flash_model_for_a_little_thought(self):
-        pools = roles.load_roles()
-        self.assertTrue(pools)
-        for name, entries in pools.items():
-            for entry in entries:
-                if entry["model"] == model_choice.DMVM_FLASH:
-                    self.assertNotEqual(entry.get("reasoning_effort"), "low", name)
+    def test_flash_stand_ins_skip_thinking_only_for_quick_answers(self):
+        sent = {}
+
+        def send(url, payload, headers, timeout):
+            if payload["model"] != model_choice.DMVM_FLASH:
+                return {"choices": [{"message": {"content": ""}}]}
+            sent[name] = payload.get("reasoning_effort")
+            return {"choices": [{"message": {"content": "ok"}}]}
+
+        with mock.patch.object(roles, "_resting", {}):
+            for name in roles.load_roles():
+                roles.call_role(name, [{"role": "user", "content": "x"}], transport=send)
+        self.assertEqual(sent, {"mind": "none", "quick": "none", "creative": "none", "lesson": "none", "speech": "none", "deep": "high", "hard": "xhigh"})
