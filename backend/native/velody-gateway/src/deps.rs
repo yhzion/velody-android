@@ -23,6 +23,8 @@ pub type Transcribe = Rc<dyn Fn(Vec<u8>) -> Later<Result<String, Stop>>>;
 pub type Overhear = Rc<dyn Fn(Vec<u8>, String) -> Later<Result<String, Stop>>>;
 /// Text in her voice (`tts_synthesize`).
 pub type Synthesize = Rc<dyn Fn(String) -> Later<Result<Rc<[f32]>, Stop>>>;
+/// Readback alone borrows the words and owns the samples. Neither goes to the ordinary cache.
+pub type PrivateSynthesis = Rc<dyn for<'a> Fn(&'a str) -> LocalBoxFuture<'a, Option<Vec<f32>>>>;
 /// Whether words, after those turns and with music or without, are for Velody (`side_talk.ask_ear`).
 pub type ForHer = Rc<dyn Fn(Rc<Core>, String, Vec<(Role, String)>, bool) -> Later<Result<bool, Stop>>>;
 /// Whether he sings along where she has asked him to (`side_talk.ask_singing`).
@@ -51,6 +53,8 @@ pub struct Deps {
     pub overhear: Option<Overhear>,
     /// `None`: what she says is shown.
     pub synthesize: Option<Synthesize>,
+    /// Present only after a positive health check. No error body or ordinary speech fallback.
+    pub synthesize_private: Option<PrivateSynthesis>,
     pub for_her: Option<ForHer>,
     pub singing: Option<Singing>,
     pub recall: Option<Recall>,

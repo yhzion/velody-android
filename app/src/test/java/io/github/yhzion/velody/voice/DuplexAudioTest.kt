@@ -11,7 +11,6 @@ import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.After
 import org.junit.Before
@@ -76,8 +75,11 @@ class VoiceTrackVolume : org.robolectric.shadows.ShadowAudioTrack() {
         val events = mutableListOf<String>()
     }
 
+    private var gain = Float.NaN
+
     @Implementation
     fun setVolume(gain: Float): Int {
+        this.gain = gain
         events.add("gain=$gain")
         return android.media.AudioTrack.SUCCESS
     }
@@ -86,6 +88,29 @@ class VoiceTrackVolume : org.robolectric.shadows.ShadowAudioTrack() {
     public override fun play() {
         events.add("play")
         super.play()
+    }
+
+    @Volatile var routed: AudioDeviceInfo? = null
+    @Volatile var onWrite: ((ShortArray) -> Unit)? = null
+    @Volatile var afterPartial: (() -> Unit)? = null
+    val writes = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    @Implementation
+    public override fun getRoutedDevice(): AudioDeviceInfo? = routed
+
+    @Implementation
+    fun write(data: ShortArray, offset: Int, size: Int): Int = write(data, offset, size, android.media.AudioTrack.WRITE_BLOCKING)
+
+    @Implementation
+    fun write(data: ShortArray, offset: Int, size: Int, mode: Int): Int {
+        val after = afterPartial
+        afterPartial = null
+        val accepted = if (after == null) size else size / 2
+        onWrite?.invoke(data.copyOfRange(offset, offset + accepted))
+        val sound = (offset until offset + accepted).any { data[it].toInt() != 0 }
+        writes.add(if (sound) "sound@$gain" else "silence")
+        after?.invoke()
+        return accepted
     }
 }
 
@@ -122,8 +147,8 @@ class DuplexAudioTest {
         idle()
     }
 
-    @Test
     @Config(shadows = [VoiceTrackVolume::class])
+    @Test
     fun voiceMuteAppliesDuringPlaybackAndBeforeTheNextTrackPlays() {
         val audio = audio()
         val events = VoiceTrackVolume.events
@@ -398,6 +423,7 @@ class DuplexAudioTest {
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
 
+    @Config(shadows = [VoiceTrackVolume::class])
     @Test
     fun herVoiceFromALoudspeakerDoesNotReachTheGatewayAndHisVoiceBeforeAndAfterDoes() {
         connectBluetooth(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER)
@@ -580,6 +606,232 @@ class DuplexAudioTest {
         audio.switch(CaptureMode.FULL)
         audio.switch(CaptureMode.OFF)
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+    }
+
+    @Config(shadows = [VoiceTrackVolume::class])
+    @Test
+    fun evenMediaPlaybackOfAPrivateAnswerCannotBeCapturedOrWrittenToTheLoopbackFile() {
+        connectBluetooth(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER)
+        val audio = audio()
+        audio.switch(CaptureMode.FULL)
+        val track = ReflectionHelpers.getField<android.media.AudioTrack>(audio, "audioTrack")
+        assertEquals(android.media.AudioAttributes.USAGE_MEDIA, track.audioAttributes.usage)
+        assertEquals(android.media.AudioAttributes.ALLOW_CAPTURE_BY_NONE, track.audioAttributes.allowedCapturePolicy)
+        assertTrue(audio.privateRoute)
+        val recorded = java.util.concurrent.atomic.AtomicInteger()
+        DuplexAudio.debugPlaybackTap = { _, n -> recorded.addAndGet(n) }
+        try {
+            audio.beginReading()
+            audio.enqueuePlayback(ByteArray(6400) { 25 })
+            kotlinx.coroutines.runBlocking { audio.drainReading() }
+            assertEquals(0, recorded.get())
+            repeat(2) { audio.enqueuePlayback(ByteArray(6400) { 12 }) }
+            val until = System.nanoTime() + 5_000_000_000
+            while (recorded.get() < 6400 && System.nanoTime() < until) Thread.sleep(10)
+            assertEquals(6400, recorded.get())
+        } finally {
+            DuplexAudio.debugPlaybackTap = null
+        }
+    }
+
+    private fun DuplexAudio.track() = ReflectionHelpers.getField<android.media.AudioTrack>(this, "audioTrack")
+    private fun DuplexAudio.sink() = Shadow.extract<VoiceTrackVolume>(track())
+    private fun DuplexAudio.echo() = ReflectionHelpers.getField<HerVoice>(this, "herVoice")
+
+    @Config(shadows = [VoiceTrackVolume::class])
+    @Test
+    fun unmutingDoesNotReleaseAQueuedPrivateFrame() {
+        val audio = audio()
+        audio.switch(CaptureMode.FULL)
+        val sink = audio.sink()
+        audio.beginReading()
+        audio.enqueuePlayback(ByteArray(960) { 25 }) // still waiting for the second frame
+        audio.setVoiceMode(VoiceMode.MUTED)
+        audio.setVoiceMode(VoiceMode.ALWAYS)
+        idle()
+        kotlinx.coroutines.runBlocking { audio.drainReading() }
+        assertEquals(listOf("silence"), sink.writes)
+        assertFalse(audio.echo().sounds(0, Long.MAX_VALUE))
+        repeat(2) { audio.enqueuePlayback(ByteArray(960) { 25 }) }
+        assertSoon("ordinary voice plays after unmuting") { sink.writes.size >= 2 }
+        assertEquals(listOf("silence", "sound@1.0"), sink.writes)
+    }
+
+    @Config(shadows = [VoiceTrackVolume::class])
+    @Test
+    fun readingAndSharingDuringAnOrdinaryShortWriteCannotBroadcastTheAnswer() {
+        val audio = audio()
+        audio.switch(CaptureMode.FULL)
+        assertTrue("the answer starts on a private route", audio.privateRoute)
+        val phone = audio.sink()
+        val pcm = java.util.concurrent.CopyOnWriteArrayList<ShortArray>()
+        val ordinary = ShortArray(480) { 4_000 }
+        val answer = AudioMath.shortBytes(ShortArray(480) { 8_000 })
+        val busy = Busy(thread)
+        try {
+            phone.onWrite = { piece ->
+                pcm.add(piece)
+                if (pcm.size == 1) { // the track already has its public argument, but has not returned yet
+                    audio.beginReading()
+                    audio.enqueuePlayback(answer)
+                }
+            }
+            phone.afterPartial = { audio.soundElsewhere(true) }
+            audio.enqueuePlayback(AudioMath.shortBytes(ordinary))
+            audio.enqueuePlayback(AudioMath.shortBytes(ordinary + ordinary)) // 480 left to mix with the answer
+            assertSoon("the retry and the mixed block finish before rerouting") { phone.writes.size >= 3 }
+        } finally {
+            busy.release()
+        }
+        idle()
+        audio.enqueuePlayback(answer) // only the drain starts this last frame
+        kotlinx.coroutines.runBlocking { audio.drainReading() }
+        assertEquals(listOf(480, 480, 960, 480), pcm.map { it.size })
+        assertTrue("the in-flight half was public", pcm.first().contentEquals(ordinary))
+        assertTrue("no answer samples after sharing, even at zero gain", pcm.drop(1).all { piece -> piece.all { it.toInt() == 0 } })
+
+        settle()
+        assertEquals(android.media.AudioAttributes.ALLOW_CAPTURE_BY_ALL, audio.track().audioAttributes.allowedCapturePolicy)
+        val shared = audio.sink()
+        val fresh = ShortArray(480) { 12_000 }
+        pcm.clear()
+        shared.onWrite = { pcm.add(it) }
+        shared.afterPartial = {} // an ordinary short write must still play both halves, in order
+        audio.enqueuePlayback(AudioMath.shortBytes(ordinary))
+        audio.enqueuePlayback(AudioMath.shortBytes(fresh))
+        assertSoon("both public halves play in the broadcast") { shared.writes.size >= 2 }
+        assertEquals(listOf("sound@1.0", "sound@1.0"), shared.writes)
+        assertTrue(pcm.first().contentEquals(ordinary) && pcm.last().contentEquals(fresh))
+    }
+
+    @Config(shadows = [VoiceTrackVolume::class])
+    @Test
+    fun aBroadcastStartingDuringReadingGetsSilenceBeforeAndAfterTheRouteRebuild() {
+        val audio = audio()
+        audio.switch(CaptureMode.FULL)
+        val phone = audio.sink()
+        val loud = AudioMath.shortBytes(ShortArray(480) { 8_000 })
+        audio.beginReading()
+        repeat(2) { audio.enqueuePlayback(loud) }
+        assertSoon("the private answer really plays before sharing") { phone.writes.isNotEmpty() }
+        assertEquals(listOf("sound@1.0"), phone.writes)
+
+        audio.soundElsewhere(true)
+        idle()
+        repeat(2) { audio.enqueuePlayback(loud) }
+        assertSoon("a write on the old track while the switch settles") { phone.writes.size >= 2 }
+        assertEquals(listOf("sound@1.0", "silence"), phone.writes)
+        settle()
+        val media = audio.sink()
+        val voice = audio.echo()
+        assertEquals(android.media.AudioAttributes.USAGE_MEDIA, audio.track().audioAttributes.usage)
+        assertEquals(android.media.AudioAttributes.ALLOW_CAPTURE_BY_NONE, audio.track().audioAttributes.allowedCapturePolicy)
+        audio.enqueuePlayback(loud)
+        kotlinx.coroutines.runBlocking { audio.drainReading() }
+        assertEquals("even a noncapturable track must not play the answer elsewhere", listOf("silence"), media.writes)
+        assertFalse("silence has no echo", voice.sounds(0, Long.MAX_VALUE))
+
+        settle()
+        assertEquals(android.media.AudioAttributes.ALLOW_CAPTURE_BY_ALL, audio.track().audioAttributes.allowedCapturePolicy)
+        val publicTrack = audio.sink()
+        repeat(2) { audio.enqueuePlayback(loud) }
+        assertSoon("ordinary voice still plays in the broadcast") { publicTrack.writes.isNotEmpty() }
+        assertEquals(listOf("sound@1.0"), publicTrack.writes)
+    }
+
+    @Config(shadows = [VoiceTrackVolume::class])
+    @Test
+    fun theOldCapturableTrackGetsOnlySilenceAfterSharingStops() {
+        val audio = audio()
+        audio.soundElsewhere(true)
+        audio.switch(CaptureMode.FULL)
+        val shared = audio.sink()
+        val voice = audio.echo()
+        audio.soundElsewhere(false)
+        idle()
+        assertEquals(android.media.AudioAttributes.ALLOW_CAPTURE_BY_ALL, audio.track().audioAttributes.allowedCapturePolicy)
+        audio.beginReading()
+        repeat(2) { audio.enqueuePlayback(ByteArray(960) { 25 }) }
+        assertSoon("the old track took a block") { shared.writes.isNotEmpty() }
+        kotlinx.coroutines.runBlocking { audio.drainReading() }
+        assertEquals(listOf("silence"), shared.writes)
+        assertFalse(voice.sounds(0, Long.MAX_VALUE))
+    }
+
+    @Config(shadows = [VoiceTrackVolume::class])
+    @Test
+    fun aPrivateFrameWaitingForPlaybackCannotFollowADeviceRebuild() {
+        val audio = audio()
+        audio.switch(CaptureMode.FULL)
+        audio.beginReading()
+        audio.enqueuePlayback(ByteArray(960) { 25 }) // still waiting for a second frame
+        shadow.addOutputDevice(bluetooth(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER), true)
+        idle()
+        assertFalse("not while the route is settling", audio.privateRoute)
+        settle()
+        assertEquals(android.media.AudioAttributes.USAGE_MEDIA, audio.track().audioAttributes.usage)
+        val media = audio.sink()
+        kotlinx.coroutines.runBlocking { audio.drainReading() }
+        assertEquals(listOf("silence"), media.writes)
+        assertTrue("the settled local route can take a new answer", audio.privateRoute)
+    }
+
+    @Config(shadows = [VoiceTrackVolume::class])
+    @Test
+    fun aBriefCastBetweenHeadsetWritesRetiresTheRestOfThePrivateAnswer() {
+        shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>()).grantPermissions(android.Manifest.permission.BLUETOOTH_CONNECT)
+        val audio = audio()
+        audio.setVoiceMode(VoiceMode.HEADSET)
+        shadowOf(audio.ears.looper).idle()
+        audio.switch(CaptureMode.FULL)
+        val headset = audio.sink()
+        headset.routed = bluetooth(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET)
+        val quiet = ByteArray(960)
+        repeat(2) { audio.enqueuePlayback(quiet) }
+        assertSoon("the track is routed to a known headset") { headset.writes.isNotEmpty() && audio.privateRoute }
+        headset.writes.clear()
+        val voice = audio.echo()
+        val busy = Busy(thread)
+        try {
+            audio.beginReading()
+            headset.afterPartial = {
+                audio.soundElsewhere(true)
+                audio.soundElsewhere(false)
+            }
+            audio.enqueuePlayback(quiet) // the only half accepted before the cast
+            audio.enqueuePlayback(ByteArray(2880) { 25 }) // voiced second half and another full block queued behind it
+            assertSoon("the headset consumed both pieces and the backlog before the audio thread caught up") { headset.writes.size >= 3 }
+        } finally {
+            busy.release()
+        }
+        idle()
+        kotlinx.coroutines.runBlocking { audio.drainReading() }
+        assertEquals(listOf("silence", "silence", "silence"), headset.writes)
+        assertFalse("the voiced half was never accepted", voice.sounds(0, Long.MAX_VALUE))
+        audio.beginReading()
+        repeat(2) { audio.enqueuePlayback(ByteArray(960) { 25 }) }
+        kotlinx.coroutines.runBlocking { audio.drainReading() }
+        assertEquals("a new private answer plays normally", listOf("silence", "silence", "silence", "sound@1.0"), headset.writes)
+        assertTrue(voice.sounds(0, Long.MAX_VALUE))
+    }
+
+    @Test
+    fun aMediaRouteThatAlreadyExistedMustStillChangeItsCapturePolicyAtBothCastEdges() {
+        connectBluetooth(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER)
+        val audio = audio()
+        audio.switch(CaptureMode.FULL)
+        fun policy() = ReflectionHelpers.getField<android.media.AudioTrack>(audio, "audioTrack")
+            .audioAttributes.allowedCapturePolicy
+        audio.soundElsewhere(true)
+        settle()
+        assertFalse(audio.privateRoute)
+        assertEquals(android.media.AudioAttributes.ALLOW_CAPTURE_BY_ALL, policy())
+        audio.soundElsewhere(false)
+        idle()
+        assertFalse("the shared track has not been replaced yet", audio.privateRoute)
+        settle()
+        assertTrue(audio.privateRoute)
+        assertEquals(android.media.AudioAttributes.ALLOW_CAPTURE_BY_NONE, policy())
     }
 }
 

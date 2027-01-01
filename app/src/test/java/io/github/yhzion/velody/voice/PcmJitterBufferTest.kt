@@ -221,6 +221,22 @@ class PcmJitterBufferTest {
         assertEquals(pcm(0..7), takeNow(buffer, active = true))
     }
 
+    @Test
+    fun aPrivateTailCannotWaitForTheNextCastOrFinishWhileItsLastWriteIsInFlight() {
+        val buffer = PcmJitterBuffer()
+        buffer.offer(frame(1, 8))
+        assertFalse(buffer.isStarted())
+        assertFalse(buffer.drained())
+        assertEquals(pcm(1..8), takeNow(buffer, true))
+        assertFalse(buffer.drained())
+        buffer.written()
+        assertTrue(buffer.drained())
+        buffer.offer(frame(91, 2))
+        assertFalse(buffer.isStarted())
+        buffer.offer(frame(93, 2))
+        assertEquals(pcm(91..94), buffer.drain())
+    }
+
     private companion object {
         /** Far more than any step needs; only a broken buffer waits this long. */
         const val WAIT_S = 5L

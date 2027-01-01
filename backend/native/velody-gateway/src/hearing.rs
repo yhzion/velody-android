@@ -127,12 +127,31 @@ fn both(one: &str, other: &str) -> String {
 /// # Errors
 /// On half a sample, and what hearing it raises.
 pub async fn on_audio(phone: &PhoneRef, sound: Bytes) -> Result<(), Stop> {
-    let audio = pcm16_to_f32(&sound).map_err(|why| Stop::Failed(format!("{why:?}").into()))?;
-    let (now, frames) = {
-        let mut phone = phone.borrow_mut();
+    receive(phone, |phone| {
         let now = phone.core.clock.mono();
         (phone.last_active, phone.last_uplink) = (now, now);
-        (now, phone.hearing.uplink.push::<Frame>(&audio))
+        android_tasks::private_echo(phone, sound)
+    })
+}
+
+pub(crate) fn after_hello(phone: &PhoneRef) -> Result<(), Stop> {
+    receive(phone, android_tasks::opening)
+}
+
+fn receive(phone: &PhoneRef, input: impl FnOnce(&mut Phone) -> android_tasks::Uplink) -> Result<(), Stop> {
+    let (now, frames) = {
+        let mut phone = phone.borrow_mut();
+        // No assembly, recognition, look-ahead or support for possible private echo.
+        let sound = match input(&mut phone) {
+            android_tasks::Uplink::Hear(sound) => sound,
+            android_tasks::Uplink::Wait => return Ok(()),
+            android_tasks::Uplink::Discard => {
+                phone.hearing.uplink = Frames::default();
+                return Ok(());
+            }
+        };
+        let audio = pcm16_to_f32(&sound).map_err(|why| Stop::Failed(format!("{why:?}").into()))?;
+        (phone.last_uplink, phone.hearing.uplink.push::<Frame>(&audio))
     };
     for frame in frames {
         let (silent, held) = {
@@ -1352,7 +1371,13 @@ async fn ticker(phone: PhoneRef) -> Result<(), Stop> {
     loop {
         spawn::wait(core.clock.sleep(0.25)).await?;
         let now = core.clock.mono();
-        let quiet = now - phone.borrow().last_uplink > 0.6;
+        let quiet = {
+            let mut phone = phone.borrow_mut();
+            if phone.android_tasks.expire_opening(now) {
+                phone.hearing.uplink = Frames::default();
+            }
+            now - phone.last_uplink > 0.6
+        };
         if quiet {
             close_speech(&phone);
             let silent = phone.borrow().silent();

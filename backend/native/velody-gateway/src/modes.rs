@@ -40,6 +40,7 @@ pub struct State {
 pub async fn goes_silent(phone: &PhoneRef) -> Result<(), Stop> {
     let speech = {
         let mut phone = phone.borrow_mut();
+        phone.android_tasks.interrupt();
         phone.modes.open_before = phone.mode == Mode::Continuous;
         phone.speech.clone()
     };

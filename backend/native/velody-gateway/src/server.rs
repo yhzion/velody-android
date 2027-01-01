@@ -50,14 +50,24 @@ type Answered = io::Result<Response<Full<Bytes>>>;
 
 /// `make_deps`: her memory, her ears, her voice and the quick looks at whom words are for. What the actions do is
 /// added by `actions::phones::install`.
-#[must_use]
-pub fn make_deps(config: &Config) -> Deps {
+pub async fn make_deps(config: &Config) -> Deps {
     let memory = log::spared("her whole memory", false, Memory::new(&config.memory_db)).map(Arc::new);
-    let voice = Rc::new(Voice::default());
+    let voice = Rc::new(Voice::at(&config.tts_url));
+    // Probe once before accepting lines, never from the live control loop.
+    let synthesize_private: Option<crate::deps::PrivateSynthesis> = if voice.private_synthesis().await {
+        let private = Rc::clone(&voice);
+        Some(Rc::new(move |text| {
+            let private = Rc::clone(&private);
+            async move { private.synthesize_private(text).await }.boxed_local()
+        }))
+    } else {
+        None
+    };
     let (ears, around) = (Rc::clone(&voice), Rc::clone(&voice));
     // What the voice service was asked goes on when whoever waits is cancelled, as the Python's thread does.
     Deps {
         memory,
+        synthesize_private,
         transcribe: Some(Rc::new(move |wav| {
             let voice = Rc::clone(&ears);
             async move { Ok(spawn::wait(voice.transcribe(&wav)).await??) }.boxed_local()

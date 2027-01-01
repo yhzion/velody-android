@@ -1,0 +1,7 @@
+{
+  "type": "welcome",
+  "session": "test-session",
+  "server_version": "1.2.80",
+  "features": ["wake", "stop_phrase", "stage", "music", "memory", "models", "question", "connectors", "android_task_press"],
+  "android_task_speech": "true"
+}

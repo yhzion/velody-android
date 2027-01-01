@@ -1,5 +1,6 @@
 package io.github.yhzion.velody.tasks
 
+import io.github.yhzion.velody.ServiceGate
 import io.github.yhzion.velody.voice.ServerEvent
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -23,23 +24,37 @@ internal class TaskFixture {
     var online = true
     var routed = true
     var knowsPress = false
+    var local = false
+    var privateRoute = true
+    var draining: Channel<Unit>? = null
+    val deadlines = Channel<Unit>()
+    val revoked = mutableListOf<Long>()
+    val audio = mutableListOf<String>()
+    var sent: (JSONObject) -> Unit = {}
+    var onStarting: () -> Unit = {}
+    val service = ServiceGate().apply { open(); enter() }
     val gateway = mutableListOf<Pair<Long, JSONObject>>()
     val calls = mutableListOf<String>()
     val states get() = gateway.map { it.second.getString("state") }
     val target = "127.0.0.1:4555"
     val invitation = "vr1:$target:pin-for-test:key-for-test"
+    private val remoteIp = "100.64.0.7"
+    val remoteTarget = "$remoteIp:4555"
+    val remoteInvitation = invitation.replace(target, remoteTarget)
     val goal = "  항목 Bébé 확인\n나머지는 그대로  "
     var answer: () -> RideStatus = { RideStatus(0, 1, 0, "approval") }
     val control = TaskControl(
         scope, { link },
         send = { epoch, message ->
             gateway.add(epoch to JSONObject(message))
-            online && epoch == link
+            val delivered = online && epoch == link
+            sent(gateway.last().second)
+            delivered
         },
-        vpn = { it == "100.64.0.2" && routed },
+        vpn = { it == remoteIp && routed },
         parse = { code, remote ->
-            val ip = if (remote) "100.64.0.2" else "127.0.0.1"
-            if (code != invitation.replace("127.0.0.1", ip)) throw IOException(code)
+            val ip = if (remote) remoteIp else "127.0.0.1"
+            if (code != (if (remote) remoteInvitation else invitation)) throw IOException(code)
             TaskDevice(
                 ip,
                 start = { calls.add("start:$it"); answer() },
@@ -52,11 +67,24 @@ internal class TaskFixture {
         knowsPress = { knowsPress },
         io = Dispatchers.Unconfined,
         pause = { ticks.receive() },
+        local = { local }, privateRoute = { privateRoute },
+        beforeLocalStart = { onStarting(); service.request?.await() },
+        beginReading = { audio.add("protected") },
+        drainReading = { draining?.receive(); audio.add("drained") },
+        speechDeadline = { deadlines.receive() }, revoke = { revoked.add(it) },
     ).apply { bind(link) }
     val view get() = checkNotNull(control.panel.value)
     fun draft(action: String = "start", id: String = "first", text: String = goal, origin: Long = link) =
         control.draft(ServerEvent.AndroidTask(id, action, text, origin))
     fun tick() = check(ticks.trySend(Unit).isSuccess)
+    fun front() {
+        local = true
+        control.foreground(1, true)
+    }
+    fun welcome(on: Boolean = true, origin: Long = link) = control.welcome(ServerEvent.Welcome("", "", emptyList(), on, origin))
+    fun end(id: String = "first", origin: Long = link) = control.speechEnd(ServerEvent.TaskSpeechEnd(id, origin))
+    fun take() = checkNotNull(control.takeOffer(1))
+    fun approve(offer: TaskOffer) = control.returned(1, TaskReturn(offer.launch, invitation))
     fun review() {
         draft()
         control.reviewStart(view, invitation, false, "not the spoken goal")
@@ -68,6 +96,497 @@ class TaskControlTest {
 
     @After
     fun close() = f.scope.cancel()
+
+    @Test
+    fun oneOfferOnlyWhileFocusedAndUnlockedNeverReappearsAfterPauseOrReturn() = with(f) {
+        local = true
+        draft(id = "background")
+        front()
+        assertNull(control.takeOffer(1))
+        assertTrue(view.compact)
+        control.dismiss(view)
+        control.foreground(1, false)
+        draft(id = "covered")
+        front()
+        assertNull(control.takeOffer(1))
+        control.dismiss(view)
+        draft(id = "paused")
+        assertTrue(view.pending)
+        control.pause(1)
+        front()
+        assertNull(control.takeOffer(1))
+        control.dismiss(view)
+        draft(id = "lock")
+        local = false
+        assertNull(control.takeOffer(1))
+        front()
+        assertNull(control.takeOffer(1))
+        control.dismiss(view)
+        draft()
+        assertNull(control.takeOffer(2))
+        val once = take()
+        assertTrue(once.launch.matches(Regex("[0-9a-f]{32}")))
+        assertEquals(goal, once.text)
+        assertFalse(once.spoken)
+        assertNull(control.takeOffer(1))
+        control.pause(1)
+        front()
+        draft(id = "not queued")
+        control.returned(1, TaskReturn(once.launch, null, "declined"))
+        draft()
+        assertNull(control.takeOffer(1))
+        assertEquals(goal, view.goal)
+        assertTrue(calls.isEmpty())
+        assertEquals(List(4) { "declined" }, states)
+        control.dismiss(view)
+        draft(id = "not queued")
+        draft()
+        assertNull(control.panel.value)
+    }
+
+    @Test
+    fun typedGoalSurvivesEveryFailureAndOnlyTheCurrentLaunchMayStartIt() = with(f) {
+        front()
+        control.open()
+        control.offer(view, "  ")
+        assertNull(control.takeOffer(1))
+        val reasons = listOf("declined", "share", "busy", "locked", "setup", "invalid", "expired")
+        for (reason in reasons + listOf("missing", "malformed", "remote", "lock")) {
+            control.offer(view, goal)
+            val launch = take().launch
+            draft(id = "crossed-$reason")
+            val result = when (reason) {
+                "missing" -> null
+                "malformed" -> TaskReturn(launch, "not an invitation")
+                "remote" -> TaskReturn(launch, remoteInvitation)
+                "lock" -> TaskReturn(launch, invitation).also { local = false }
+                else -> TaskReturn(launch, null, reason)
+            }
+            control.returned(1, result)
+            local = true
+            assertSame(Handoff.Failed, view.handoff)
+            assertEquals(goal, view.goal)
+            assertFalse(view.compact)
+            if (reason == "setup") assertTrue("Veloride" in view.notice.orEmpty())
+            assertFalse(invitation in view.notice.orEmpty())
+            control.returned(1, TaskReturn(launch, invitation))
+        }
+        control.offer(view, goal)
+        val old = take()
+        control.returned(1, null)
+        control.offer(view, goal)
+        val replacement = take()
+        assertFalse(old.launch == replacement.launch)
+        approve(old)
+        approve(replacement)
+        assertTrue(gateway.isEmpty())
+        assertTrue(calls.isEmpty())
+        control.offer(view, goal)
+        val latest = take()
+        answer = { RideStatus(0, 1, 0, "running") }
+        control.returned(2, TaskReturn(latest.launch, invitation))
+        assertTrue(calls.isEmpty())
+        approve(latest)
+        approve(latest)
+        assertEquals(listOf("start:$goal"), calls)
+        assertEquals(listOf("active"), states)
+        assertTrue(view.localRun)
+        assertNull(view.target)
+    }
+
+    @Test
+    fun losingTheLineWhileAwayRestoresEditableWordsButRequiresFreshApproval() = with(f) {
+        front()
+        welcome()
+        draft()
+        val old = take()
+        assertTrue(old.spoken)
+        val ticket = view.ticket
+        control.pause(1)
+        link = 0L
+        control.linkLost()
+        assertNull(control.panel.value)
+        assertFalse(control.open())
+        link = 9L
+        control.bind(link)
+        front()
+        val restored = view
+        assertEquals(goal, restored.goal)
+        assertNull(restored.ticket.spoken)
+        assertEquals(link, restored.ticket.origin)
+        assertFalse(ticket.id == restored.ticket.id)
+        assertTrue(restored.visible)
+        assertTrue("다시 확인" in restored.notice.orEmpty())
+        assertNull(restored.target)
+        assertNull(restored.review)
+        assertNull(control.takeOffer(1))
+        approve(old)
+        draft(origin = ticket.origin)
+        welcome(origin = ticket.origin)
+        assertSame(restored, view)
+
+        val edited = "수정한 요청만 확인해 줘"
+        control.offer(restored, edited)
+        val fresh = take()
+        assertFalse(old.launch == fresh.launch)
+        assertFalse(fresh.spoken)
+        assertEquals(edited, fresh.text)
+        assertTrue(gateway.isEmpty())
+        assertTrue(calls.isEmpty())
+        welcome() // Speech support arriving now cannot revive the old approval.
+        answer = { RideStatus(0, 1, 1, "reply", "화면 전용") }
+        approve(fresh)
+        assertEquals(listOf("start:$edited", "close"), calls)
+        assertEquals(listOf("active", "reply"), states)
+        assertTrue(gateway.all { it.first == link && it.second.getString("id") == restored.ticket.id })
+        assertTrue(audio.isEmpty())
+    }
+
+    @Test
+    fun replacingTheLineBeforeLaunchRestoresTypedWordsButRejectsTheOldForm() = with(f) {
+        front()
+        assertTrue(control.open())
+        val old = view
+        control.offer(old, goal)
+        assertSame(Handoff.Offered, view.handoff)
+        link++
+        control.bind(link)
+        val restored = view
+        assertEquals(goal, restored.goal)
+        assertNull(restored.ticket.spoken)
+        assertEquals(link, restored.ticket.origin)
+        assertFalse(old.ticket.id == restored.ticket.id)
+        assertTrue("다시 확인" in restored.notice.orEmpty())
+        assertNull(control.takeOffer(1))
+        control.offer(old, "이전 요청")
+        control.reviewStart(old, invitation, false, "이전 요청")
+        control.sheetClosed(old)
+        assertSame(restored, view)
+        control.dismiss(restored)
+        assertNull(control.panel.value)
+        link++
+        control.bind(link)
+        assertNull(control.panel.value)
+        assertTrue(gateway.isEmpty())
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun turningVelodyOffForgetsPendingWordsEvenBetweenLines() = with(f) {
+        front()
+        draft()
+        val old = take()
+        link = 0L
+        control.linkLost()
+        control.close()
+        link = 9L
+        control.bind(link)
+        approve(old)
+        assertNull(control.panel.value)
+        assertTrue(control.open())
+        assertNull(view.goal)
+        control.offer(view, goal)
+        control.close()
+        link++
+        control.bind(link)
+        assertNull(control.panel.value)
+        assertTrue(gateway.isEmpty())
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun aPausedClientDoesNotClaimAndAResumeWithoutItsResultDoesNotWait() = with(f) {
+        front()
+        draft()
+        val offer = take()
+        control.pause(1)
+        approve(offer)
+        assertTrue(calls.isEmpty())
+        front()
+        control.returned(1, null)
+        approve(offer)
+        assertSame(Handoff.Failed, view.handoff)
+        assertEquals(goal, view.goal)
+        assertTrue(gateway.isEmpty())
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun failedPromotionClosesTheUnclaimedSessionAndOnlyANewApprovalCanRetry() = with(f) {
+        front()
+        welcome()
+        draft()
+        val old = take()
+        val ticket = view.ticket
+        service.open()
+        approve(old)
+        assertTrue(view.active && view.busy)
+        assertTrue(calls.isEmpty())
+        service.failed(checkNotNull(service.request).id)
+        assertEquals(listOf("close"), calls)
+        assertEquals(listOf("active", "blocked"), states)
+        assertEquals(goal, view.goal)
+        assertTrue(view.visible && !view.active && !view.busy && !view.localRun)
+        assertTrue("보내지 않았어요" in view.notice.orEmpty())
+        assertNull(view.target)
+        assertNull(view.review)
+        assertNull(view.ticket.spoken)
+        assertFalse(ticket.id == view.ticket.id)
+        service.open()
+        service.enter()
+        approve(old)
+        assertNull(control.takeOffer(1))
+        assertEquals(listOf("close"), calls)
+        control.offer(view, goal)
+        val fresh = take()
+        assertFalse(old.launch == fresh.launch)
+        assertEquals(goal, fresh.text)
+        answer = { RideStatus(0, 1, 0, "running") }
+        approve(fresh)
+        assertEquals(listOf("close", "start:$goal"), calls)
+        assertEquals(listOf("active", "blocked", "active"), states)
+    }
+
+    @Test
+    fun refusedServiceDoesNotClaimEvenATypedTask() = with(f) {
+        front()
+        control.open()
+        control.offer(view, goal)
+        service.refused(service.open())
+        approve(take())
+        assertEquals(listOf("close"), calls)
+        assertEquals(listOf("active", "blocked"), states)
+        assertEquals(goal, view.goal)
+        assertNull(control.takeOffer(1))
+    }
+
+    @Test
+    fun aLatePromotionCannotClaimAcrossLinksOrCancelAnUnsentRequest() = with(f) {
+        front()
+        draft()
+        service.open()
+        approve(take())
+        assertTrue(calls.isEmpty())
+        link++
+        control.bind(link)
+        val restored = view
+        service.enter()
+        assertSame(restored, view)
+        assertEquals(goal, restored.goal)
+        assertEquals(link, restored.ticket.origin)
+        assertNull(control.takeOffer(1))
+        assertEquals(listOf("close"), calls)
+        assertEquals(listOf("active"), states)
+    }
+
+    @Test
+    fun aReadyServiceCannotClaimAfterTheSocketOriginDisappears() = with(f) {
+        front()
+        draft()
+        onStarting = { link = 0L }
+        approve(take())
+        assertEquals(listOf("close"), calls)
+        assertNull(control.panel.value)
+        link = 9L
+        control.bind(link)
+        assertEquals(goal, view.goal)
+        assertNull(control.takeOffer(1))
+        assertEquals(listOf("active"), states)
+    }
+
+    @Test
+    fun promotionResumesOnlyTheWaitingLocalStart() = with(f) {
+        front()
+        draft()
+        service.open()
+        answer = { RideStatus(0, 1, 0, "running") }
+        approve(take())
+        assertEquals(listOf("active"), states)
+        assertTrue(calls.isEmpty())
+        service.enter()
+        assertEquals(listOf("start:$goal"), calls)
+    }
+
+    @Test
+    fun leavingWhileTheForegroundServiceStartsCannotDeferTheClaimUntilReturn() = with(f) {
+        front()
+        draft()
+        onStarting = {
+            control.pause(1)
+            front()
+        }
+        approve(take())
+        assertEquals(listOf("close"), calls)
+        assertEquals(listOf("active", "uncertain"), states)
+        assertTrue(view.finished)
+        assertNull(control.takeOffer(1))
+    }
+
+    @Test
+    fun exactClarificationsAreOnlySentByTheCurrentButtonAndOldRepliesStayOut() = with(f) {
+        front()
+        welcome()
+        draft()
+        answer = { RideStatus(0, 1, 1, "running") }
+        approve(take())
+        draft("guide", text = "  월요일만\n확인  ")
+        val earlier = view
+        assertEquals(listOf("start:$goal"), calls)
+        answer = { RideStatus(1, 2, 2, "running") }
+        control.confirm(earlier)
+        assertEquals(listOf("  월요일만\n확인  "), view.additions)
+        assertEquals("guide:0:  월요일만\n확인  ", calls.last())
+        draft("guide", text = "다른 요청", origin = link - 1)
+        draft("guide", text = "다른 요청", id = "second")
+        assertNull(view.review)
+        control.reviewGuide(view, " 한 줄 더 ")
+        control.confirm(earlier)
+        assertEquals(2, calls.size)
+        val stale = view
+        answer = {
+            link++
+            control.bind(link)
+            draft(text = "다음 작업")
+            answer = { RideStatus(0, 1, 0, "cancelled") }
+            RideStatus(2, 3, 2, "reply", "오래된 답변")
+        }
+        control.confirm(stale)
+        control.confirm(stale)
+        assertEquals(listOf("start:$goal", "guide:0:  월요일만\n확인  ", "guide:1: 한 줄 더 ", "cancel", "close"), calls)
+        assertEquals("다음 작업", view.goal)
+        assertNull(view.progress)
+        assertEquals(listOf("active"), states)
+        assertFalse(take().spoken)
+    }
+
+    @Test
+    fun replyThenOnePrivateAnswerAndEvenClosingCannotUnlockCastBeforeSameLinkEndAndDrain() = with(f) {
+        front()
+        welcome()
+        draft()
+        val once = take()
+        assertTrue(once.spoken)
+        val marker = "첫 알람은 오전 7시예요."
+        val result = RideStatus(0, 2, 3, "reply", marker)
+        answer = { RideStatus(0, 1, 1, "running") }
+        approve(once)
+        control.sheetClosed(view)
+        assertTrue(control.blocksCast)
+        val drained = Channel<Unit>()
+        draining = drained
+        sent = { if (it.getString("type") == "android_task_answer") {
+            assertEquals(listOf("protected"), audio)
+            assertTrue(control.speaking.value)
+        } }
+        answer = { result }
+        tick()
+        assertTrue(view.visible)
+        assertEquals(marker, view.progress?.text)
+        approve(once)
+        control.refresh(view)
+        assertEquals(listOf("android_task_state", "android_task_state", "android_task_answer"), gateway.map { it.second.getString("type") })
+        assertEquals(listOf("active", "reply"), gateway.take(2).map { it.second.getString("state") })
+        assertTrue(gateway.take(2).none { it.second.has("text") })
+        assertEquals(marker, gateway.last().second.getString("text"))
+        assertTrue(gateway.all { it.first == link && it.second.getString("id") == "first" })
+        control.dismiss(view)
+        assertNull(control.panel.value)
+        assertFalse(control.casting(this, true))
+        end(origin = link - 1)
+        end(id = "second")
+        assertFalse(drained.trySend(Unit).isSuccess)
+        assertTrue(control.blocksCast)
+        end()
+        assertFalse(control.casting(this, true))
+        assertTrue(drained.trySend(Unit).isSuccess)
+        assertTrue(control.casting(this, true))
+        assertFalse(control.speaking.value)
+        end()
+        assertEquals(listOf("protected", "drained"), audio)
+        assertFalse(deadlines.trySend(Unit).isSuccess)
+    }
+
+    @Test
+    fun missingEndRevokesTheSourceBeforeTheCastLockCanDrain() = with(f) {
+        front()
+        welcome()
+        control.open()
+        control.offer(view, goal)
+        val id = view.ticket.id
+        answer = { RideStatus(0, 2, 2, "reply", "읽어 주세요") }
+        approve(take())
+        assertEquals(id, gateway.last().second.getString("id"))
+        assertEquals("android_task_answer", gateway.last().second.getString("type"))
+        control.dismiss(view)
+        assertTrue(deadlines.trySend(Unit).isSuccess)
+        assertEquals(listOf(link), revoked)
+        assertTrue(control.blocksCast)
+        val drained = Channel<Unit>()
+        draining = drained
+        link++
+        control.bind(link)
+        assertTrue(control.blocksCast)
+        assertTrue(drained.trySend(Unit).isSuccess)
+        assertFalse(control.blocksCast)
+        draft(id = id)
+        assertFalse(take().spoken)
+    }
+
+    @Test
+    fun manualInvitationsIncludingFallbackAndVpnNeverDiscloseEvenWithSpeechEnabled() = with(f) {
+        front()
+        welcome()
+        answer = { RideStatus(0, 2, 2, "reply", "화면 전용") }
+        for (remote in listOf(false, true)) {
+            draft(id = "draft-$remote")
+            val once = take()
+            assertTrue(once.spoken)
+            control.returned(1, null)
+            val code = if (remote) remoteInvitation else invitation
+            control.reviewStart(view, code, remote, "")
+            control.confirm(view)
+            assertEquals("화면 전용", view.progress?.text)
+        }
+        assertEquals(listOf("active", "reply", "active", "reply"), states)
+        assertTrue(audio.isEmpty())
+    }
+
+    @Test
+    fun bothApprovalAndReplyRequireTheSameFeaturePrivateRouteAndSuccessfulReport() = with(f) {
+        front()
+        answer = { RideStatus(0, 2, 2, "reply", "화면 전용") }
+        val native = Any()
+        val page = Any()
+        assertTrue(control.casting(native, true))
+        assertTrue(control.casting(page, true))
+        control.casting(native, false)
+        welcome()
+        draft(id = "casting")
+        val cast = take()
+        assertFalse(cast.spoken)
+        control.casting(page, false)
+        approve(cast)
+        for (condition in listOf("old", "lost", "muted", "report", "wrong-link")) {
+            welcome(condition != "old")
+            welcome(false, link - 1)
+            draft(id = condition)
+            val offered = take()
+            assertEquals(condition != "old", offered.spoken)
+            answer = { RideStatus(0, 1, 0, "running") }
+            approve(offered)
+            welcome(condition != "lost")
+            privateRoute = condition != "muted"
+            online = condition != "report"
+            sent = { if (condition == "wrong-link" && it.optString("state") == "reply") link++ }
+            answer = { RideStatus(0, 2, 2, "reply", "화면 전용") }
+            tick()
+            privateRoute = true
+            online = true
+            assertEquals("화면 전용", view.progress?.text)
+        }
+        assertEquals(List(6) { listOf("active", "reply") }.flatten(), states)
+        assertTrue(audio.isEmpty())
+    }
 
     @Test
     fun aSupersededManualReviewAndDuplicateOrMismatchedDraftsCannotAct() = with(f) {
@@ -343,7 +862,7 @@ class TaskControlTest {
         control.reviewStart(view, invitation, true, "typed")
         assertNull(view.target)
         assertFalse(view.notice.orEmpty().contains(invitation))
-        control.reviewStart(view, invitation.replace("127.0.0.1", "100.64.0.2"), true, "typed")
+        control.reviewStart(view, remoteInvitation, true, "typed")
         routed = false
         control.confirm(view)
         assertTrue(gateway.isEmpty())

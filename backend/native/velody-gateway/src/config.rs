@@ -154,7 +154,8 @@ impl Config {
             port: port("VELODY_GATEWAY_PORT", GATEWAY_PORT)?,
             debug: set("VELODY_DEBUG_LOG")?.as_deref() == Some("1"),
             stt_url: "http://127.0.0.1:8130/transcribe".to_owned(),
-            tts_url: "http://127.0.0.1:18765".to_owned(),
+            // An invalid override disables synthesis; never fall back to the live port for an isolated trial.
+            tts_url: or("VELODY_TTS_URL", "http://127.0.0.1:18765").unwrap_or_default(),
             models_url: "http://127.0.0.1:10100/v1".to_owned(),
             models_file: home.join(".config/velody/models.json"),
             stage_url: or("VELODY_STAGE_WS", "ws://127.0.0.1:8122/control")?,

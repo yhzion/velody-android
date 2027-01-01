@@ -24,13 +24,13 @@ fn run() -> Result<(), Box<dyn Error>> {
     let trusted = access::load(&config)?;
     let token = access::token(&config.token_file)?;
     let clock = Clock::system();
-    let mut deps = server::make_deps(&config);
+    let runtime =
+        tokio::runtime::Builder::new_current_thread().max_blocking_threads(blocking_threads()).enable_io().enable_time().build()?;
+    let mut deps = runtime.block_on(server::make_deps(&config));
     phones::install(&mut deps, &config, &clock)?;
     let core = Core::new(config, clock, Ids::Random, Chance::Random, deps)?;
     let port = core.config.port;
     let gateway = Gateway::new(core, token, trusted);
-    let runtime =
-        tokio::runtime::Builder::new_current_thread().max_blocking_threads(blocking_threads()).enable_io().enable_time().build()?;
     // All state lives on this thread (`velody_serve`).
     LocalSet::new().block_on(&runtime, async {
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))).await?;

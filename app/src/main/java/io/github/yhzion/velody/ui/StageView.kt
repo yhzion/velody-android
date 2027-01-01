@@ -41,6 +41,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import io.github.yhzion.velody.voice.Connection
+import io.github.yhzion.velody.voice.VoiceController
 import io.github.yhzion.velody.voice.VoiceControllerApi
 import io.github.yhzion.velody.voice.VoiceEndpoint
 import kotlinx.coroutines.CompletableDeferred
@@ -149,6 +150,7 @@ class StageState {
         val arrived = CompletableDeferred<Boolean>()
         var telling: Job? = null
         lateinit var current: StagePage
+        val tasks = (controller as? VoiceController)?.tasks
         current = StagePage(context, address) { message ->
             if (page !== current || current.lost.isCompleted) return@StagePage // a page that is over has no say
             when (message) {
@@ -183,7 +185,10 @@ class StageState {
                 is PageMessage.Video -> controller.video(message.playing)
                 is PageMessage.Sing -> controller.sing(message.on)
                 is PageMessage.OnAir -> controller.onAir(message.on)
-                is PageMessage.Casting -> if (ready) broadcast = Broadcast(message.enabled, message.watching)
+                is PageMessage.Casting -> if (ready) {
+                    broadcast = Broadcast(message.enabled, message.watching)
+                    if (tasks?.casting(this@StageState, message.enabled) == false) broadcastTo(false)
+                }
                 is PageMessage.Standby -> if (ready) {
                     idle = message.idle
                     song = message.song
@@ -221,6 +226,7 @@ class StageState {
             controller.video(false)
             controller.onAir(false) // the sound went out through the page that is gone
             current.close()
+            tasks?.casting(this@StageState, false)
         }
     }
 }

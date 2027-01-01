@@ -37,6 +37,25 @@
       },
       "additionalProperties": false
     },
+    "android_task_speech_end": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "android_task_speech_end"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "The id of the answer whose audio has ended or was skipped on this socket. Endpoints require graphic ASCII (U+0021 through U+007E)."
+        }
+      },
+      "additionalProperties": false
+    },
     "app_update": {
       "type": "object",
       "required": [
@@ -865,6 +884,11 @@
             ]
           }
         },
+        "android_task_speech": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent unless the local voice service confirms private synthesis. With no flag the phone shows answers only and sends no answer text."
+        },
         "server_version": {
           "type": "string"
         },
@@ -878,6 +902,9 @@
   "oneOf": [
     {
       "$ref": "#/$defs/android_task"
+    },
+    {
+      "$ref": "#/$defs/android_task_speech_end"
     },
     {
       "$ref": "#/$defs/app_update"

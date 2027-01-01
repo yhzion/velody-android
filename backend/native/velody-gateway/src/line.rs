@@ -94,13 +94,20 @@ async fn hang_up(phone: &PhoneRef) -> Result<(), Stop> {
     Ok(())
 }
 
-async fn converse(phone: &PhoneRef, incoming: &mut Incoming) -> Result<(), Stop> {
-    let (welcome, mode) = {
+pub(crate) async fn welcome(phone: &PhoneRef) -> Result<(), Stop> {
+    let welcome = {
         let phone = phone.borrow();
         let fields = [("session", json!(phone.id)), ("server_version", json!(server_version())), ("features", json!(FEATURES))];
-        (msg("welcome", fields), msg("mode", [("mode", json!(phone.mode.as_str())), ("reason", json!("connect"))]))
+        let speech = phone.core.deps.synthesize_private.is_some().then(|| (velody_logic::protocol::ANDROID_TASK_SPEECH, Value::Bool(true)));
+        msg("welcome", fields.into_iter().chain(speech))
     };
     send_json(phone, welcome).await?;
+    Ok(())
+}
+
+async fn converse(phone: &PhoneRef, incoming: &mut Incoming) -> Result<(), Stop> {
+    welcome(phone).await?;
+    let mode = msg("mode", [("mode", json!(phone.borrow().mode.as_str())), ("reason", json!("connect"))]);
     send_json(phone, mode).await?;
     hearing::workers(phone);
     loop {
@@ -165,6 +172,7 @@ pub(crate) async fn on_control(phone: &PhoneRef, message: &str) -> Result<(), St
     match kind {
         "hello" => return hello(phone, data).await,
         "android_task_state" => return android_tasks::reported(phone, Value::Object(data)).await,
+        "android_task_answer" => return android_tasks::answer(phone, Value::Object(data)).await,
         "set_mode" => return set_mode(phone, data).await,
         "release" => return release(phone).await,
         "location" => {
@@ -243,13 +251,15 @@ async fn hello(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop> {
     let mode = mode_of(&value::str_or(data.get("mode"), "idle"));
     tell_actions(phone, data).await?;
     match mode {
-        Some(mode @ (Mode::Tap | Mode::Continuous)) if mode != phone.borrow().mode => modes::set_mode(phone, mode, "hello").await,
-        _ => Ok(()),
+        Some(mode @ (Mode::Tap | Mode::Continuous)) if mode != phone.borrow().mode => modes::set_mode(phone, mode, "hello").await?,
+        _ => {}
     }
+    hearing::after_hello(phone)
 }
 
 async fn set_mode(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop> {
     let Some(mode) = mode_of(&value::str_or(data.get("mode"), "idle")) else { return Ok(()) };
+    phone.borrow().android_tasks.interrupt();
     // the noise of the microphone (`mic_noise`), which the phone sends too, is read by nobody
     let changed = {
         let mut phone = phone.borrow_mut();

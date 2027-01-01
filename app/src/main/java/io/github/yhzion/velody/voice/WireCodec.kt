@@ -7,7 +7,10 @@ data class LocationPayload(val lat: Double, val lon: Double, val accuracy: Doubl
 
 /** Everything the gateway can send over the text channel. Unknown types are dropped. */
 sealed interface ServerEvent {
-    data class Welcome(val session: String, val serverVersion: String, val features: List<String>) : ServerEvent
+    data class Welcome(
+        val session: String, val serverVersion: String, val features: List<String>,
+        val taskSpeech: Boolean = false, val origin: Long = 0L,
+    ) : ServerEvent
     data class ModeChanged(val mode: Mode, val reason: String) : ServerEvent
     data class StateChanged(val state: VoiceState) : ServerEvent
     data class UserText(val text: String, val sentence: Long?) : ServerEvent
@@ -30,6 +33,7 @@ sealed interface ServerEvent {
 
     /** Not speech or an instruction. Only the phone owner can turn this draft into a request. */
     class AndroidTask(val id: String, val action: String, val text: String, val origin: Long) : ServerEvent
+    class TaskSpeechEnd(val id: String, val origin: Long) : ServerEvent
 }
 
 /** Phone <-> gateway JSON wire codec. Mirrors backend/protocol.py. */
@@ -88,7 +92,7 @@ object WireCodec {
     fun answer(id: String, answer: String): String =
         JSONObject().put("type", "answer").put("id", id).put("answer", answer).toString()
 
-    /** Never serialize task data (especially the provider's reply) onto the voice socket.
+    /** State is always content-free. Reading an approved answer has a separate message and lifetime.
      * [press]: it is blocked before a button that he presses himself. Only for a gateway with the feature [TASK_PRESS]. */
     internal fun androidTaskState(id: String, state: String, press: Boolean = false): String {
         require(taskId(id) && (state == "active" || state in taskOutcomes) && (!press || state == "blocked"))
@@ -97,6 +101,24 @@ object WireCodec {
     }
 
     internal const val TASK_PRESS = "android_task_press"
+
+    private const val ANSWER_LIMIT = 300
+    private const val REMAINDER = " 나머지는 화면에 있어요."
+
+    internal fun androidTaskAnswer(id: String, text: String): String {
+        require(taskId(id) && taskText(text))
+        val words = if (text.length <= ANSWER_LIMIT) text else {
+            val room = ANSWER_LIMIT - REMAINDER.length
+            val end = text.lastIndexOfAny(charArrayOf('.', '!', '?', '。', '！', '？', '\n'), room - 1)
+            val cut = when {
+                end >= 0 -> end + 1
+                text[room - 1].isHighSurrogate() -> room - 1
+                else -> room
+            }
+            text.substring(0, cut).trimEnd() + REMAINDER
+        }
+        return JSONObject().put("type", "android_task_answer").put("id", id).put("text", words).toString()
+    }
 
     internal val taskOutcomes = setOf("verified", "reply", "blocked", "uncertain", "cancelled", "declined")
 
@@ -173,10 +195,17 @@ object WireCodec {
                 ) ServerEvent.AndroidTask(id, action, draft, origin) else null
             }
 
+            "android_task_speech_end" -> {
+                val id = obj.opt("id")
+                if (obj.length() == 2 && id is String && taskId(id)) ServerEvent.TaskSpeechEnd(id, origin) else null
+            }
+
             "welcome" -> ServerEvent.Welcome(
                 session = obj.optText("session"),
                 serverVersion = obj.optText("server_version"),
                 features = obj.optJSONArray("features").stringList(),
+                taskSpeech = obj.opt("android_task_speech") == true,
+                origin = origin,
             )
 
             "mode" -> ServerEvent.ModeChanged(

@@ -13,16 +13,24 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.ActivityOptionsCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.yhzion.velody.cast.Caster
+import io.github.yhzion.velody.tasks.Handoff
+import io.github.yhzion.velody.tasks.TaskReturn
+import io.github.yhzion.velody.tasks.VeloridePeer
 import io.github.yhzion.velody.voice.VoiceController
 import io.github.yhzion.velody.ui.VelodyRoot
 import io.github.yhzion.velody.ui.Standby
 import io.github.yhzion.velody.ui.VelodyTheme
 import io.github.yhzion.velody.ui.mergeProvisioning
 import io.github.yhzion.velody.voice.VoiceControllerApi
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     internal var caster: Caster? = null
@@ -51,6 +59,47 @@ class MainActivity : ComponentActivity() {
     }
     private var mayAskAgain = false
 
+    private val tasks get() = (controller as? VoiceController)?.tasks
+    private var top = false
+    private var resumed = false
+    private var pending: TaskReturn? = null
+    private var returning = false
+    private val taskLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        val result = VeloridePeer.result(it)
+        pending = result
+        returning = true
+        resumeTasks()
+    }
+
+    private fun resumeTasks() {
+        if (!resumed || !top) return
+        tasks?.foreground(taskId, hasWindowFocus())
+        if (returning) {
+            returning = false
+            tasks?.returned(taskId, pending)
+            pending = null
+        }
+    }
+
+    private fun followOffers() {
+        val control = tasks ?: return
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                control.panel.collect { panel ->
+                    if (panel?.handoff != Handoff.Offered || !top || !resumed) return@collect
+                    val offer = control.takeOffer(taskId) ?: return@collect
+                    try {
+                        val options = ActivityOptionsCompat.makeCustomAnimation(this@MainActivity, 0, 0)
+                            .setShareIdentityEnabled(true)
+                        taskLauncher.launch(VeloridePeer.intent(packageName, offer), options)
+                    } catch (_: RuntimeException) {
+                        control.returned(taskId, null)
+                    }
+                }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         controller = VelodyRuntime.controller(applicationContext)
@@ -58,6 +107,7 @@ class MainActivity : ComponentActivity() {
             (controller as? VoiceController)?.let { caster = Caster.attach(this, it) }
         }
         applyIntentExtras(intent)
+        followOffers()
         enterImmersive()
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         val introSeen = prefs.getBoolean(KEY_PERMISSION_INTRO, false)
@@ -87,14 +137,26 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         if (Build.VERSION.SDK_INT >= 37) caster?.front(this, true)
         if (::controller.isInitialized) controller.onPermissionsChanged()
+        resumed = true
+        returning = true
+        resumeTasks()
     }
 
     override fun onPause() {
+        resumed = false
+        tasks?.pause(taskId)
         if (Build.VERSION.SDK_INT >= 37) caster?.front(this, false)
         super.onPause()
     }
 
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        top = isTopResumedActivity
+        if (top) resumeTasks() else tasks?.pause(taskId)
+    }
+
     override fun onDestroy() {
+        if (isFinishing) tasks?.returned(taskId, null)
         if (Build.VERSION.SDK_INT >= 37) caster?.detach(this)
         super.onDestroy()
     }
@@ -102,6 +164,7 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) enterImmersive()
+        if (resumed && top) tasks?.foreground(taskId, hasFocus)
         if (Build.VERSION.SDK_INT >= 37) caster?.focusChanged()
     }
 

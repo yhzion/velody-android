@@ -25,6 +25,8 @@ import android.util.Log
 import io.github.yhzion.velody.voice.MusicState
 import io.github.yhzion.velody.voice.Track
 import io.github.yhzion.velody.voice.VoiceController
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -42,11 +44,29 @@ import kotlin.math.abs
 class ServiceGate {
     private var wanted = false
     private var shown = false
+    private var serial = 0L
+    @Volatile internal var request: Start? = null
+        private set
+
+    /** One command, not one service lifetime. Promotion can still be revoked before dispatch. */
+    internal class Start(val id: Long, val wasWanted: Boolean) {
+        val result = MutableStateFlow<Boolean?>(null)
+        val ready get() = result.value == true
+        val viable get() = result.value != false
+
+        suspend fun await(): Start? = if (result.first { it != null } == true) this else null
+
+        fun expire() {
+            result.compareAndSet(null, false) // a late notification cannot revive a timed-out start
+        }
+    }
 
     /** A start is on its way, and until it has come nothing is stopped from outside. Returns whether the service was there already. */
     @Synchronized
     fun open(): Boolean {
         val wasShown = shown
+        request?.result?.value = false
+        request = Start(++serial, wanted)
         wanted = true
         shown = false
         return wasShown
@@ -56,6 +76,20 @@ class ServiceGate {
     @Synchronized
     fun refused(wasShown: Boolean) {
         shown = wasShown
+        wanted = request?.wasWanted == true
+        invalidate()
+    }
+
+    @Synchronized
+    internal fun failed(id: Long) {
+        if (id != serial) return
+        shown = false
+        invalidate()
+    }
+
+    private fun invalidate() {
+        request?.result?.value = false
+        request = null
     }
 
     @Synchronized
@@ -65,13 +99,18 @@ class ServiceGate {
     @Synchronized
     fun close(): Boolean {
         wanted = false
+        invalidate()
         return shown.also { shown = false }
     }
 
     /** The service shows its notification. Returns whether it is still wanted. */
     @Synchronized
-    fun enter(): Boolean {
-        shown = wanted
+    fun enter(id: Long = serial): Boolean {
+        // An older command must not confirm a newer start or let it be stopped early.
+        if (id == serial || request == null) {
+            shown = wanted
+            if (wanted) request?.result?.compareAndSet(null, true)
+        }
         return wanted
     }
 }
@@ -98,6 +137,7 @@ class VelodyService : Service() {
     private var artworkCall: Call? = null
     private var artwork: Bitmap? = null
     private var foregroundShown = false
+    private var requestId = 0L
     private var published: Published? = null
 
     private class Published(val state: Int, val speed: Float, val position: Long, val at: Long)
@@ -128,6 +168,7 @@ class VelodyService : Service() {
             }
             return if (following) START_NOT_STICKY else START_STICKY
         }
+        requestId = intent?.getLongExtra(EXTRA_START, 0L) ?: 0L
         listening = intent?.getBooleanExtra(EXTRA_LISTENING, true) ?: true
         val songOn = intent?.getBooleanExtra(EXTRA_SONG, false) ?: false
         navigating = intent?.getBooleanExtra(EXTRA_WAY, false) ?: false
@@ -141,12 +182,14 @@ class VelodyService : Service() {
             (if (following) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0)
         // Android lets no microphone be opened from the background. On a way the rest goes on without it: she still says the turns.
         if (!show(notification, types) && !(navigating && listening && show(notification, types and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE.inv()))) {
+            foregroundShown = false
+            gate.failed(requestId)
             releaseWakeLock()
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
         foregroundShown = true
-        if (!gate.enter()) {
+        if (!gate.enter(requestId)) {
             foregroundShown = false
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf(startId) // a newer start is already on its way otherwise
@@ -170,7 +213,10 @@ class VelodyService : Service() {
 
     override fun onDestroy() {
         foregroundShown = false
-        if (runningService === this) runningService = null
+        if (runningService === this) {
+            gate.failed(requestId)
+            runningService = null
+        }
         closeSession()
         // A song's last states come from another thread than the stop, and one may have put the notification back.
         getSystemService(NotificationManager::class.java).cancel(NOTIF_ID)
@@ -427,14 +473,18 @@ class VelodyService : Service() {
             }
         }
 
+        internal val request get() = gate.request
+
         /** Again with another purpose, it changes to that one. With none of the three it follows an Android task. */
         fun start(context: Context, listening: Boolean, songOn: Boolean, navigating: Boolean) {
             val wasShown = gate.open()
             try {
-                context.startForegroundService(
+                val started = context.startForegroundService(
                     Intent(context, VelodyService::class.java).setAction(ACTION_START)
+                        .putExtra(EXTRA_START, checkNotNull(gate.request).id)
                         .putExtra(EXTRA_LISTENING, listening).putExtra(EXTRA_SONG, songOn).putExtra(EXTRA_WAY, navigating),
                 )
+                checkNotNull(started) { "Foreground service start refused" }
             } catch (e: Exception) {
                 gate.refused(wasShown)
                 throw e
@@ -446,6 +496,7 @@ class VelodyService : Service() {
         }
 
         private const val ACTION_START = "io.github.yhzion.velody.START"
+        private const val EXTRA_START = "start"
         private const val EXTRA_LISTENING = "listening"
         private const val EXTRA_SONG = "song"
         private const val EXTRA_WAY = "way"
