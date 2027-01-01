@@ -936,6 +936,37 @@ fn a_roll_that_somebody_stopped_proposes_no_repair() {
 }
 
 #[test]
+fn a_roll_that_lands_withdraws_only_what_it_has_made_untrue() {
+    let asked = "서버에 새 버전이 제대로 적용됐는지 확인하지 못했어요. 원인을 찾아서 고쳐 볼까요?";
+    let mut w = World::new(ACTIONS);
+    let waits = |key: &str, text: &str, about: Option<&str>| {
+        let mut one = json!({"key": key, "text": text, "order": "o"});
+        if let Some(commit) = about {
+            one["about"] = commit.into();
+        }
+        one
+    };
+    let waiting = [
+        waits("other", "?", None),
+        waits("before", asked, None),
+        waits("typo", asked, Some("typo")),
+        waits("now", asked, Some(NEW)),
+        waits("later", asked, Some(LATER)),
+    ];
+    let known = json!({"other": 1.0, "before": 1.0, "typo": 1.0, "now": 1.0, "later": 1.0, "decided": 1.0});
+    let path = w.state.join("growth.json");
+    put(&path, &json!({"known": known, "waiting": waiting, "asked_at": 0.0}).to_string());
+    assert!(w.execute(&["--to", "v1.2.3", "--dry"]).ok);
+    assert_eq!(read(&path)["waiting"], json!(waiting), "nothing was applied");
+    let told = w.inject(&FORWARD, |_, args, _| {
+        matches!(args, ["git", "rev-list", "-n1", range] if range.ends_with("..typo")).then(|| failed("unknown revision"))
+    });
+    assert!(told.ok, "{told:?}");
+    assert_eq!(read(&path)["waiting"], json!([waiting[0], waiting[2], waiting[4]]), "what has landed is still asked about");
+    assert_eq!(read(&path)["known"], json!({"other": 1.0, "typo": 1.0, "later": 1.0, "decided": 1.0}));
+}
+
+#[test]
 fn back_refuses_missing_stale_and_consumed_records_and_never_fetches() {
     let mut w = World::new(ACTIONS);
     assert!(w.execute(&BACK).problem.starts_with("no recorded roll"));

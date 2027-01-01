@@ -1,4 +1,4 @@
-# A server rollout that somebody stopped, told as one that failed.
+# What a server rollout wrongly left asking for repair: one that somebody stopped, and one whose version has since landed.
 
 [[incident]]
 id = "rust-later-roll-stopped"
@@ -18,3 +18,22 @@ marker = "a stopped roll is proposed for repair"
 file = "backend/native/velody-work/src/roll.rs"
 old = '!options.undo() && !stopped {'
 new = '!options.undo() {'
+
+[[incident]]
+id = "rust-later-roll-landed"
+fixed = "1.2.81"
+says = "앞서 실패한 배포를 고쳐 볼지"
+cause = "a repair proposed by a roll that failed went on waiting after a later roll had applied the same commit, and he would still be asked whether the new version had reached the server"
+kind = "order"
+guards = ["test:test_roll.MainTest.test_a_roll_that_lands_withdraws_only_what_it_has_made_untrue"]
+[incident.replant]
+file = "deploy/roll.py"
+old = 'repairs.withdraw(ASK, lambda commit: landed(told["to"], commit))'
+new = 'pass'
+[incident.rust]
+guards = ["cargo:velody-work::roll::a_roll_that_lands_withdraws_only_what_it_has_made_untrue"]
+marker = "what has landed is still asked about"
+[incident.rust.replant]
+file = "backend/native/velody-work/src/roll.rs"
+old = 'repairs.withdraw(ASK, |commit| ctl.contains(&told.to, commit).unwrap_or(false))'
+new = 'Ok(())'

@@ -66,6 +66,11 @@ impl Repairs {
 
     /// `what` names it, so that it is not proposed again for two weeks. Returns whether it is now proposed.
     pub fn propose(&self, what: &str, text: &str, order: &str, now: f64) -> Result<bool> {
+        self.propose_about(what, text, order, "", now)
+    }
+
+    /// The same for a proposal that may come to be untrue: `about`, where not empty, is what `withdraw` asks about.
+    pub fn propose_about(&self, what: &str, text: &str, order: &str, about: &str, now: f64) -> Result<bool> {
         let key = repair_key(what);
         self.open(|kept| {
             let known =
@@ -74,8 +79,36 @@ impl Repairs {
                 return Ok(false);
             }
             known.insert(key.clone(), json!(now));
-            waiting(kept)?.push(json!(Proposal { key, text: text.to_owned(), order: order.to_owned() }));
+            // `about` only where there is one: the others are kept as they always were
+            let mut one = json!(Proposal { key, text: text.to_owned(), order: order.to_owned() });
+            if !about.is_empty()
+                && let Some(fields) = one.as_object_mut()
+            {
+                fields.insert("about".to_owned(), about.into());
+            }
+            waiting(kept)?.push(one);
             Ok(true)
+        })
+    }
+
+    /// Takes back what waits with `text` and is no longer true: it names nothing it is about, or `settled` says that what it names
+    /// is done. It may be proposed anew.
+    pub fn withdraw(&self, text: &str, mut settled: impl FnMut(&str) -> bool) -> Result<()> {
+        self.open(|kept| {
+            let mut gone = Vec::new();
+            waiting(kept)?.retain(|one| {
+                let done = one["text"] == text && one.get("about").and_then(Value::as_str).is_none_or(&mut settled);
+                if done {
+                    gone.extend(one["key"].as_str().map(str::to_owned));
+                }
+                !done
+            });
+            if let Some(known) = kept.get_mut("known").and_then(Value::as_object_mut) {
+                for key in gone {
+                    known.remove(&key);
+                }
+            }
+            Ok(())
         })
     }
 

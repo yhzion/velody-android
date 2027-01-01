@@ -1,4 +1,5 @@
 {
+  "Velody no longer asks whether to repair a failed server rollout after a later one has applied that version.": "그 뒤의 배포로 해당 버전이 적용되면, 벨로디가 앞서 실패한 배포를 고쳐 볼지 더는 묻지 않습니다.",
   "Stopping a server rollout by hand no longer makes Velody ask you later to repair a failure that did not happen.": "서버에 새 버전을 적용하던 일을 중간에 멈춰도, 벨로디가 나중에 실패한 줄 알고 고쳐 볼지 묻지 않습니다.",
   "When explaining a mechanism, Velody can build a labelled 3D diagram and focus on the parts as she names them.": "작동 원리를 설명할 때 부품 이름을 붙인 3D 모형을 만들고 설명하는 부품을 강조할 수 있습니다.",
   "Drag a 3D object to turn it, pinch to zoom in or out, and double-tap to reset the view. The view stays where you leave it.": "3D 물체를 한 손가락으로 돌리고 두 손가락으로 확대하거나 축소할 수 있습니다. 손을 떼면 그대로 유지되고 두 번 탭하면 처음 시점으로 돌아갑니다.",

@@ -10,7 +10,7 @@ import json
 import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 LOOK_BACK_S = 30 * 86400
 ENOUGH = 6  # so many cards of a kind must have been seen before anything is made of it
@@ -66,15 +66,24 @@ class Repairs:
                 new.write_text(json.dumps(kept, ensure_ascii=False))
                 new.replace(self.path)
 
-    def propose(self, what: str, text: str, order: str, now: float | None = None) -> bool:
-        """``what``: names it, so that it is not proposed again for two weeks. ``order``: what the development loop is told when he agrees."""
+    def propose(self, what: str, text: str, order: str, now: float | None = None, about: str = "") -> bool:
+        """``what``: names it, so that it is not proposed again for two weeks. ``order``: what the development loop is told when he agrees.
+
+        ``about``: for a proposal that may come to be untrue, what ``withdraw`` asks about."""
         now, key = time.time() if now is None else now, hashlib.sha1(what.encode()).hexdigest()[:12]
         with self._open() as kept:
             if now - kept["known"].get(key, 0.0) < AGAIN_S:
                 return False
             kept["known"][key] = now
-            kept["waiting"].append({"key": key, "text": text, "order": order})
+            kept["waiting"].append({"key": key, "text": text, "order": order} | ({"about": about} if about else {}))
             return True
+
+    def withdraw(self, text: str, settled: Callable[[str], bool]) -> None:
+        """Takes back what waits with ``text`` and is no longer true: it names nothing it is about, or ``settled`` says that what it names is done. It may be proposed anew."""
+        with self._open() as kept:
+            for one in [w for w in kept["waiting"] if w["text"] == text and ("about" not in w or settled(w["about"]))]:
+                kept["waiting"].remove(one)
+                kept["known"].pop(one["key"], None)
 
     def next(self, now: float | None = None) -> dict | None:
         """The one to ask him about now, if there is one and he was not asked today."""

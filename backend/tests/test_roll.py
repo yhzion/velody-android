@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,6 +20,9 @@ spec = importlib.util.spec_from_file_location("roll", ROOT / "deploy/roll.py")
 roll = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(roll)
 roll.UNITS = roll.STATE = Path("/nonexistent")  # no test reads or writes what is installed or noted on this machine
+sys.path.insert(0, str(ROOT / "backend"))
+import growth  # noqa: E402
+
 UNITS = roll.units(ROOT)
 STARTS = {name: roll.runs(file.read_text()) for name, file in UNITS.items()}
 
@@ -227,8 +231,8 @@ class MainTest(unittest.TestCase):
             code = roll.main()
         return code, json.loads(out.getvalue()), calls
 
-    def told_and_proposed(self, rolls):
-        growth = mock.Mock()
+    def told_with(self, growth, rolls, *flags):
+        """Runs a roll that ends as ``rolls`` says, and returns its receipt; a dry one writes none."""
         with (
             tempfile.TemporaryDirectory() as folder,
             mock.patch.object(roll, "roll", side_effect=rolls),
@@ -236,12 +240,48 @@ class MainTest(unittest.TestCase):
             mock.patch.object(roll, "STATE", Path(folder)),
             mock.patch.dict(sys.modules, {"growth": growth}),
             mock.patch.object(sys, "path", list(sys.path)),
-            mock.patch("sys.argv", ["roll.py", "--to", "origin/main"]),
+            mock.patch("sys.argv", ["roll.py", *(flags if "--back" in flags else ("--to", "origin/main", *flags))]),
             contextlib.redirect_stdout(io.StringIO()),
         ):
             roll.main()
-            receipt = json.loads((Path(folder) / "roll.json").read_text())
+            receipt = Path(folder) / "roll.json"
+            return json.loads(receipt.read_text()) if receipt.exists() else None
+
+    def told_and_proposed(self, rolls):
+        growth = mock.Mock()
+        receipt = self.told_with(growth, rolls)
         return receipt, growth.Repairs.return_value.propose.call_count
+
+    def test_a_roll_that_lands_withdraws_only_what_it_has_made_untrue(self):
+        history = old, new, later = "a" * 40, "b" * 40, "c" * 40
+        asked = "서버에 새 버전이 제대로 적용됐는지 확인하지 못했어요. 원인을 찾아서 고쳐 볼까요?"
+
+        def ends(to, ok=True):
+            result = {"ok": ok, "requested": to, "from": old, "to": to, "services": [], "problem": "" if ok else "velody-stage does not come back"}
+            return lambda *_, **__: result
+
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            mock.patch.object(roll, "contains", lambda commit, earlier: history.index(earlier) <= history.index(commit)),
+        ):
+            repairs = growth.Repairs(Path(folder) / "growth.json")
+            kept = SimpleNamespace(Repairs=lambda: repairs)
+
+            def waiting():
+                return [one["order"] if one["text"] != asked else one.get("about") for one in json.loads(repairs.path.read_text())["waiting"]]
+
+            repairs.propose("something else", "?", "another mistake")
+            repairs.propose("roll of before", asked, "from before proposals named their commit")
+            self.told_with(kept, ends(later, ok=False))
+            self.told_with(kept, ends(new))
+            self.assertEqual(waiting(), ["another mistake", later], "what has not landed is still asked about")
+            self.told_with(kept, ends(later), "--dry")
+            self.told_with(kept, ends(later), "--back")
+            self.assertEqual(waiting(), ["another mistake", later], "nothing was applied")
+            self.told_with(kept, ends(later))
+            self.assertEqual(waiting(), ["another mistake"], "what has landed is still asked about")
+            self.told_with(kept, ends(later, ok=False))
+            self.assertEqual(waiting(), ["another mistake", later], "a new failure of what was withdrawn is lost")
 
     def test_a_roll_that_somebody_stopped_proposes_no_repair(self):
         child_probe(type(self).__name__, "probe_stopped_roll")
@@ -277,6 +317,7 @@ class MainTest(unittest.TestCase):
             tempfile.TemporaryDirectory() as folder,
             mock.patch.object(roll, "STATE", Path(folder)),
             mock.patch.object(roll, "roll", return_value=result),
+            mock.patch.dict(sys.modules, {"growth": mock.Mock()}),
             mock.patch("sys.argv", ["roll.py", "--to", asked]),
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),

@@ -30,7 +30,7 @@ back; a queue whose jobs the version before cannot read is then left stopped, wi
 ``--back`` returns to the version the last roll left. It asks for no commit, so it writes ``roll.json`` and no receipt by commit. Across a change of the queue's database it restores
 the backup from before the change, and refuses to forget jobs without ``--drop-newer``.
 
-A roll that somebody stops is told as not done. It proposes no repair, unless something else went wrong, too.
+A roll that somebody stops is told as not done. It proposes no repair, unless something else went wrong, too. A roll that lands takes back the proposals still waiting about what it has applied.
 
 It never merges branches, tags or releases anything, and it leaves the checkout alone when somebody works in it: while the folder is on another branch, has commits that
 origin/main does not have, or has uncommitted work (staged, untracked or ignored by git) where the new version writes, it waits for that, too. Work that is exactly what the
@@ -105,6 +105,7 @@ RUNNABLE = ("queued", "starting", "running", "retry_wait", "cancelling", "awaiti
 FAILURES = (RuntimeError, OSError, subprocess.SubprocessError, ValueError, sqlite3.Error)
 ROLL_SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
 STOPPED = {f"interrupted by {sig.name}" for sig in ROLL_SIGNALS}  # all a roll has to tell when somebody stopped it and nothing else went wrong
+ASK = "서버에 새 버전이 제대로 적용됐는지 확인하지 못했어요. 원인을 찾아서 고쳐 볼까요?"  # what a roll that failed proposes
 
 
 class RollInterrupted(Exception):
@@ -766,6 +767,14 @@ def contains(commit: str, earlier: str) -> bool:
     return commit == earlier or not run("git", "rev-list", "-n1", f"{commit}..{earlier}", cwd=LIVE)
 
 
+def landed(to: str, commit: str) -> bool:
+    """Whether ``commit`` is in ``to``; a name git cannot tell of has not landed."""
+    try:
+        return contains(to, commit)
+    except RuntimeError:
+        return False
+
+
 def recorded_from(to: str, name: str) -> str:
     """The earlier commit that the file ``name`` notes as the way back from ``to``; "" without a note that can be used: a damaged or foreign one is passed over."""
     try:
@@ -1226,18 +1235,23 @@ def report_locked(asked: argparse.Namespace, finish: Callable[[], None]) -> int:
         except OSError:
             print("could not write the roll's receipt", file=sys.stderr)
     print(json.dumps(told))
-    if not asked.dry and not told["ok"] and not asked.back and told["problem"] not in STOPPED:
+    if not asked.dry and not asked.back and told["problem"] not in STOPPED:
         sys.path.insert(0, str(LIVE / "backend"))
         try:
             import growth
 
-            growth.Repairs().propose(
-                f"roll {told.get('to')}",
-                "서버에 새 버전이 제대로 적용됐는지 확인하지 못했어요. 원인을 찾아서 고쳐 볼까요?",
-                f"벨로디 서버를 새 버전으로 바꾸는 deploy/roll.py가 실패했어. 원인을 찾아서 고쳐 줘. 결과는 이 컴퓨터의 {STATE / 'roll.json'}에 있어.",
-            )
+            repairs = growth.Repairs()
+            if told["ok"]:
+                repairs.withdraw(ASK, lambda commit: landed(told["to"], commit))
+            else:
+                repairs.propose(
+                    f"roll {told.get('to')}",
+                    ASK,
+                    f"벨로디 서버를 새 버전으로 바꾸는 deploy/roll.py가 실패했어. 원인을 찾아서 고쳐 줘. 결과는 이 컴퓨터의 {STATE / 'roll.json'}에 있어.",
+                    about=told.get("to") or "",
+                )
         except (ImportError, *FAILURES):
-            print("could not propose a repair", file=sys.stderr)
+            print("could not bring the proposed repairs up to date", file=sys.stderr)
     return code
 
 
