@@ -4,6 +4,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.80] - 2027-01-01
+
+### Fixed
+
+- Stopping a server rollout by hand no longer makes Velody ask you later to repair a failure that did not happen.
+
 ## [1.2.79] - 2027-01-01
 
 ### Changed

@@ -325,7 +325,9 @@ pub(crate) fn report(paths: &Paths, runner: &mut dyn Runner, options: &Options) 
         if told.write(&paths.state).is_err() {
             runner.notice("could not write the roll's receipt");
         }
-        if !told.ok && !options.undo() {
+        // A roll that somebody stopped, and that has nothing else to tell of, leaves nothing to repair.
+        let stopped = matches!(told.problem.as_str(), "interrupted by SIGHUP" | "interrupted by SIGINT" | "interrupted by SIGTERM");
+        if !told.ok && !options.undo() && !stopped {
             let repair = Repairs::new(paths.state.join("growth.json")).propose(
                 &format!("roll {}", told.to),
                 "서버에 새 버전이 제대로 적용됐는지 확인하지 못했어요. 원인을 찾아서 고쳐 볼까요?",

@@ -1,0 +1,20 @@
+# A server rollout that somebody stopped, told as one that failed.
+
+[[incident]]
+id = "rust-later-roll-stopped"
+fixed = "1.2.80"
+says = "적용하던 일을 중간에 멈춰도"
+cause = "a roll that somebody stopped while it only waited for quiet ended like a failed one and proposed its own repair; he was asked a day later, when a second roll of the same commit had long succeeded and had written over the receipt the order points to"
+kind = "release"
+guards = ["test:test_roll.MainTest.test_a_roll_that_somebody_stopped_proposes_no_repair"]
+[incident.replant]
+file = "deploy/roll.py"
+old = 'not asked.back and told["problem"] not in STOPPED:'
+new = 'not asked.back:'
+[incident.rust]
+guards = ["cargo:velody-work::roll::a_roll_that_somebody_stopped_proposes_no_repair"]
+marker = "a stopped roll is proposed for repair"
+[incident.rust.replant]
+file = "backend/native/velody-work/src/roll.rs"
+old = '!options.undo() && !stopped {'
+new = '!options.undo() {'

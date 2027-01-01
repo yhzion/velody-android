@@ -921,6 +921,21 @@ fn signal_deferred_through_move_and_ignored_during_recovery_but_another_checkout
 }
 
 #[test]
+fn a_roll_that_somebody_stopped_proposes_no_repair() {
+    for signal in [Signal::SIGHUP, Signal::SIGINT, Signal::SIGTERM] {
+        let mut w = World::new(ACTIONS);
+        let told = w.inject(&FORWARD, |w, args, _| {
+            if matches!(args, ["git", "fetch", ..]) {
+                w.pending = Some(signal);
+            }
+            None
+        });
+        assert_eq!((told.code(), told.problem.as_str()), (1, format!("interrupted by {signal}").as_str()));
+        assert!(!w.state.join("growth.json").exists(), "a stopped roll is proposed for repair");
+    }
+}
+
+#[test]
 fn back_refuses_missing_stale_and_consumed_records_and_never_fetches() {
     let mut w = World::new(ACTIONS);
     assert!(w.execute(&BACK).problem.starts_with("no recorded roll"));

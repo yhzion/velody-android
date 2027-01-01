@@ -227,6 +227,37 @@ class MainTest(unittest.TestCase):
             code = roll.main()
         return code, json.loads(out.getvalue()), calls
 
+    def told_and_proposed(self, rolls):
+        growth = mock.Mock()
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            mock.patch.object(roll, "roll", side_effect=rolls),
+            mock.patch.object(roll, "run", lambda *argv, **more: ""),
+            mock.patch.object(roll, "STATE", Path(folder)),
+            mock.patch.dict(sys.modules, {"growth": growth}),
+            mock.patch.object(sys, "path", list(sys.path)),
+            mock.patch("sys.argv", ["roll.py", "--to", "origin/main"]),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            roll.main()
+            receipt = json.loads((Path(folder) / "roll.json").read_text())
+        return receipt, growth.Repairs.return_value.propose.call_count
+
+    def test_a_roll_that_somebody_stopped_proposes_no_repair(self):
+        child_probe(type(self).__name__, "probe_stopped_roll")
+
+    def probe_stopped_roll(self):
+        for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, signal.SIG_DFL)
+            receipt, proposed = self.told_and_proposed(lambda *_, **__: signal.raise_signal(sig))
+            self.assertEqual((receipt["ok"], receipt["exit"], receipt["problem"], proposed), (False, 1, f"interrupted by {sig.name}", 0), "a stopped roll is proposed for repair")
+
+    def test_what_went_wrong_besides_a_stop_is_still_proposed_for_repair(self):
+        for problem in ("velody-gateway does not come back", "interrupted by SIGTERM; velody-stage does not come back"):
+            with self.subTest(problem=problem):
+                result = {"ok": False, "requested": "", "from": "", "to": "new", "services": [], "problem": problem}
+                self.assertEqual(self.told_and_proposed(lambda *_, **__: result)[1], 1)
+
     def test_a_failure_names_the_commit_it_was_asked_for(self):
         for rev_parse, wanted in (("c" * 40, "c" * 40), ("", "origin/main")):
             with self.subTest(rev_parse=rev_parse):
@@ -321,8 +352,6 @@ class BackRefusalsTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, r"1 job\(s\).*--drop-newer"):
                 roll.refuse_loss(roll.forgotten(live, copy), False)
             roll.refuse_loss(roll.forgotten(live, copy), True)
-
-
 
 
 class RunTest(unittest.TestCase):

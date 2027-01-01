@@ -30,6 +30,8 @@ back; a queue whose jobs the version before cannot read is then left stopped, wi
 ``--back`` returns to the version the last roll left. It asks for no commit, so it writes ``roll.json`` and no receipt by commit. Across a change of the queue's database it restores
 the backup from before the change, and refuses to forget jobs without ``--drop-newer``.
 
+A roll that somebody stops is told as not done. It proposes no repair, unless something else went wrong, too.
+
 It never merges branches, tags or releases anything, and it leaves the checkout alone when somebody works in it: while the folder is on another branch, has commits that
 origin/main does not have, or has uncommitted work (staged, untracked or ignored by git) where the new version writes, it waits for that, too. Work that is exactly what the
 new version has holds nothing up. ``--wait`` is all the time there is, however often somebody comes in between."""
@@ -102,6 +104,7 @@ QUEUE_HOME = Path.home() / ".local/share/velody/queue"
 RUNNABLE = ("queued", "starting", "running", "retry_wait", "cancelling", "awaiting_user")
 FAILURES = (RuntimeError, OSError, subprocess.SubprocessError, ValueError, sqlite3.Error)
 ROLL_SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+STOPPED = {f"interrupted by {sig.name}" for sig in ROLL_SIGNALS}  # all a roll has to tell when somebody stopped it and nothing else went wrong
 
 
 class RollInterrupted(Exception):
@@ -1223,7 +1226,7 @@ def report_locked(asked: argparse.Namespace, finish: Callable[[], None]) -> int:
         except OSError:
             print("could not write the roll's receipt", file=sys.stderr)
     print(json.dumps(told))
-    if not asked.dry and not told["ok"] and not asked.back:
+    if not asked.dry and not told["ok"] and not asked.back and told["problem"] not in STOPPED:
         sys.path.insert(0, str(LIVE / "backend"))
         try:
             import growth
