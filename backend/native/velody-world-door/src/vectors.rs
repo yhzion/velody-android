@@ -23,6 +23,7 @@ impl Drawings {
         let places = Places {
             painter: "http://127.0.0.1:8188".into(),
             vectors: "http://127.0.0.1:8192".into(),
+            flito: None,
             solids: "http://127.0.0.1:8189".into(),
             materials,
             painted: share.join("images"),
