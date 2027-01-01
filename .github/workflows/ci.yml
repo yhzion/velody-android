@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   # Only a newer run of the same PR supersedes a run. Every main push gets its own checks.
@@ -24,11 +25,13 @@ jobs:
     runs-on: [self-hosted, linux, x64, velody-isolated]
     timeout-minutes: 10
     outputs:
-      general: ${{ steps.general.outcome }}
+      general: ${{ steps.reuse.outputs.general || steps.general.outcome }}
       selection: ${{ steps.scope.outputs.selection }}
       prove: ${{ steps.scope.outputs.prove }}
       rust: ${{ steps.scope.outputs.rust }}
       app: ${{ steps.scope.outputs.app }}
+      environment: ${{ steps.reuse.outputs.environment }}
+      reused_from: ${{ steps.reuse.outputs.reused_from }}
     steps:
       - name: Checkout
         id: checkout
@@ -37,8 +40,14 @@ jobs:
           fetch-tags: true
           fetch-depth: 0
 
+      - name: Decide whether to reuse CI evidence
+        id: reuse
+        shell: bash
+        run: python3 guards/ci_reuse.py --job guards --base "$CI_BASE" || true
+
       - name: What can be seen without running her (guards/README.md)
         id: general
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.reuse.outputs.skip != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -50,34 +59,35 @@ jobs:
         run: python3 guards/ci_scope.py plan > "$RUNNER_TEMP/scope.json"
 
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.reuse.outputs.skip != 'true'
         with:
           name: guard-scope-${{ github.run_attempt }}
           if-no-files-found: error
           path: |
             ${{ runner.temp }}/guards.log
             ${{ runner.temp }}/scope.json
-
   test:
     runs-on: [self-hosted, linux, x64, velody]
     timeout-minutes: 30
     outputs:
-      native: ${{ steps.native.outcome }}
-      judges: ${{ steps.judges.outcome }}
-      queue_programs: ${{ steps.queue_programs.outcome }}
-      queue: ${{ steps.queue.outcome }}
-      screen_core: ${{ steps.screen_core.outcome }}
-      backend: ${{ steps.backend.outcome }}
-      syntax: ${{ steps.syntax.outcome }}
-      checker: ${{ steps.checker.outcome }}
-      examples: ${{ steps.examples.outcome }}
-      android: ${{ steps.android.outcome }}
-      fields: ${{ steps.fields.outcome }}
-      compat: ${{ steps.compat.outcome }}
-      tag: ${{ steps.compat.outputs.tag }}
-      revision: ${{ steps.compat.outputs.revision }}
-      release: ${{ steps.compat.outputs.baseline == 'release' && steps.compat.outcome || 'skipped' }}
-      fixture: ${{ steps.compat.outputs.baseline == 'fixture' && steps.compat.outcome || 'skipped' }}
+      native: ${{ steps.reuse.outputs.native || steps.native.outcome }}
+      judges: ${{ steps.reuse.outputs.judges || steps.judges.outcome }}
+      queue_programs: ${{ steps.reuse.outputs.queue_programs || steps.queue_programs.outcome }}
+      queue: ${{ steps.reuse.outputs.queue || steps.queue.outcome }}
+      screen_core: ${{ steps.reuse.outputs.screen_core || steps.screen_core.outcome }}
+      backend: ${{ steps.reuse.outputs.backend || steps.backend.outcome }}
+      syntax: ${{ steps.reuse.outputs.syntax || steps.syntax.outcome }}
+      checker: ${{ steps.reuse.outputs.checker || steps.checker.outcome }}
+      examples: ${{ steps.reuse.outputs.examples || steps.examples.outcome }}
+      android: ${{ steps.reuse.outputs.android || steps.android.outcome }}
+      fields: ${{ steps.reuse.outputs.fields || steps.fields.outcome }}
+      compat: ${{ steps.reuse.outputs.compat || steps.compat.outcome }}
+      tag: ${{ steps.reuse.outputs.tag || steps.compat.outputs.tag }}
+      revision: ${{ steps.reuse.outputs.revision || steps.compat.outputs.revision }}
+      release: ${{ steps.reuse.outputs.release || (steps.compat.outputs.baseline == 'release' && steps.compat.outcome || 'skipped') }}
+      fixture: ${{ steps.reuse.outputs.fixture || (steps.compat.outputs.baseline == 'fixture' && steps.compat.outcome || 'skipped') }}
+      environment: ${{ steps.reuse.outputs.environment }}
+      reused_from: ${{ steps.reuse.outputs.reused_from }}
     steps:
       - name: Checkout
         id: checkout
@@ -94,9 +104,15 @@ jobs:
       - name: Add Cargo to PATH
         id: cargo
         run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Decide whether to reuse CI evidence
+        id: reuse
+        shell: bash
+        run: python3 guards/ci_reuse.py --job test --base "$CI_BASE" || true
+
 
       - name: Rust module of the backend
         id: native
+        if: steps.reuse.outputs.skip != 'true'
         timeout-minutes: 15
         shell: bash
         run: |
@@ -112,6 +128,7 @@ jobs:
 
       - name: Native service and outbound judges
         id: judges
+        if: steps.reuse.outputs.skip != 'true'
         timeout-minutes: 15
         shell: bash
         working-directory: backend/native
@@ -129,6 +146,7 @@ jobs:
 
       - name: Queue service, the two programs
         id: queue_programs
+        if: steps.reuse.outputs.skip != 'true'
         # The backend tests play the queue's conversations against these programs.
         shell: bash
         working-directory: backend/queue
@@ -140,6 +158,7 @@ jobs:
 
       - name: Backend unit tests
         id: backend
+        if: steps.reuse.outputs.skip != 'true'
         env:
           CONTRACT_PLAY_NO_SKIP: "1"  # the queue is built above: a skip is a failure
         shell: bash
@@ -151,6 +170,7 @@ jobs:
 
       - name: Web and tool scripts, syntax
         id: syntax
+        if: steps.reuse.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -163,7 +183,7 @@ jobs:
       - name: Contracts, the checker in Rust
         id: checker
         # A Python example can already have failed in the backend tests. Keep both decisions.
-        if: ${{ !cancelled() && steps.cargo.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.cargo.outcome == 'success' && steps.reuse.outputs.skip != 'true' }}
         timeout-minutes: 15
         shell: bash
         run: |
@@ -176,7 +196,7 @@ jobs:
 
       - name: Compare the Rust and Python decisions on the same examples
         id: examples
-        if: ${{ !cancelled() && steps.checker.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.checker.outcome == 'success' && steps.reuse.outputs.skip != 'true' }}
         timeout-minutes: 15
         shell: bash
         run: |
@@ -193,11 +213,13 @@ jobs:
 
       - name: Android unit tests, Lint and debug build
         id: android
+        if: steps.reuse.outputs.skip != 'true'
         shell: bash
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon --console=plain
 
       - name: Queue service
         id: queue
+        if: steps.reuse.outputs.skip != 'true'
         shell: bash
         working-directory: backend/queue
         timeout-minutes: 30
@@ -214,6 +236,7 @@ jobs:
 
       - name: Song screen core, the Rust module
         id: screen_core
+        if: steps.reuse.outputs.skip != 'true'
         shell: bash
         working-directory: backend/stage/core
         timeout-minutes: 15
@@ -226,14 +249,14 @@ jobs:
 
       - name: Generate the contract field lists
         id: fields
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.reuse.outputs.skip != 'true' }}
         run: |
           mkdir -p "$RUNNER_TEMP/contracts"
           python3 guards/ci_scope.py fields > "$RUNNER_TEMP/contracts/fields.md"
 
       - name: Contract compatibility with the previous release
         id: compat
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.reuse.outputs.skip != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -241,7 +264,7 @@ jobs:
           python3 guards/ci_scope.py compat 2>&1 | tee "$RUNNER_TEMP/contracts/compat.txt"
 
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.reuse.outputs.skip != 'true'
         with:
           name: contracts-${{ github.run_attempt }}
           path: ${{ runner.temp }}/contracts/
@@ -251,7 +274,9 @@ jobs:
     needs: guards
     if: needs.guards.outputs.prove == 'true'
     outputs:
-      replay: ${{ steps.replay.outcome }}
+      replay: ${{ steps.reuse.outputs.replay || steps.replay.outcome }}
+      environment: ${{ steps.reuse.outputs.environment }}
+      reused_from: ${{ steps.reuse.outputs.reused_from }}
     runs-on: [self-hosted, linux, x64, velody]
     timeout-minutes: 30
     steps:
@@ -262,12 +287,18 @@ jobs:
 
       - name: Add Cargo to PATH
         run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Decide whether to reuse CI evidence
+        id: reuse
+        shell: bash
+        run: python3 guards/ci_reuse.py --job prove --base "$CI_BASE" || true
 
       - name: Build for non-app replants
+        if: steps.reuse.outputs.skip != 'true'
         run: tools/native/build.sh
 
       - name: Replant incidents with non-app guards
         id: replay
+        if: steps.reuse.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -275,7 +306,7 @@ jobs:
           python3 guards/ci_scope.py require prove "$RUNNER_TEMP/prove.log"
 
       - uses: actions/upload-artifact@v4
-        if: always() && steps.replay.outcome != 'skipped'
+        if: always() && steps.reuse.outputs.skip != 'true'
         with:
           name: prove-${{ github.run_attempt }}
           path: ${{ runner.temp }}/prove.log
@@ -286,7 +317,9 @@ jobs:
     needs: guards
     if: needs.guards.outputs.rust == 'true'
     outputs:
-      replay: ${{ steps.replay.outcome }}
+      replay: ${{ steps.reuse.outputs.replay || steps.replay.outcome }}
+      environment: ${{ steps.reuse.outputs.environment }}
+      reused_from: ${{ steps.reuse.outputs.reused_from }}
     runs-on: [self-hosted, linux, x64, velody-isolated]
     timeout-minutes: 60  # the proof ends itself after 40, so that its verdict is still written
     steps:
@@ -297,9 +330,14 @@ jobs:
 
       - name: Add Cargo to PATH
         run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Decide whether to reuse CI evidence
+        id: reuse
+        shell: bash
+        run: python3 guards/ci_reuse.py --job prove-rust --base "$CI_BASE" || true
 
       - name: Put the Rust failures back (offline, with no live services)
         id: replay
+        if: steps.reuse.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -322,7 +360,7 @@ jobs:
           exit "$((proof || moved))"
 
       - uses: actions/upload-artifact@v4
-        if: always() && steps.replay.outcome != 'skipped'
+        if: always() && steps.reuse.outputs.skip != 'true'
         with:
           name: prove-rust-${{ github.run_attempt }}
           path: ${{ runner.temp }}/rust-proof/
@@ -333,7 +371,9 @@ jobs:
     needs: [guards, test]
     if: needs.guards.outputs.app == 'true' && needs.test.outputs.android == 'success'
     outputs:
-      replay: ${{ steps.replay.outcome }}
+      replay: ${{ steps.reuse.outputs.replay || steps.replay.outcome }}
+      environment: ${{ steps.reuse.outputs.environment }}
+      reused_from: ${{ steps.reuse.outputs.reused_from }}
     runs-on: [self-hosted, linux, x64, velody-isolated]
     timeout-minutes: 60
     steps:
@@ -344,9 +384,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - name: Decide whether to reuse CI evidence
+        id: reuse
+        shell: bash
+        run: python3 guards/ci_reuse.py --job prove_app --base "$CI_BASE" || true
 
       - name: Replant incidents guarded only by Android tests or lint
         id: replay
+        if: steps.reuse.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -354,7 +399,7 @@ jobs:
           python3 guards/ci_scope.py require app "$RUNNER_TEMP/prove-app.log"
 
       - uses: actions/upload-artifact@v4
-        if: always() && steps.replay.outcome != 'skipped'
+        if: always() && steps.reuse.outputs.skip != 'true'
         with:
           name: prove-app-${{ github.run_attempt }}
           path: ${{ runner.temp }}/prove-app.log
@@ -374,6 +419,7 @@ jobs:
         run: |
           jq -n --argjson jobs "$JOBS" '{event: env.GITHUB_EVENT_NAME, base: env.CI_BASE, head: env.GITHUB_SHA,
             pr_head: env.PR_HEAD, run: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT, jobs: $jobs}' > "$RUNNER_TEMP/results.json"
+          python3 guards/ci_reuse.py --validate "$RUNNER_TEMP/results.json"
           jq -r '
             .jobs as $j | $j.guards.outputs as $g | $j.test.outputs as $t |
             "### CI: \(.event) at `\(.head)`",

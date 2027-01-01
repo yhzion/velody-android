@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -19,7 +20,7 @@ env:
 
 jobs:
   release:
-    runs-on: [self-hosted, linux, x64, velody]
+    runs-on: [self-hosted, linux, x64, velody-release]
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -73,10 +74,17 @@ jobs:
       - name: Add Cargo to PATH
         run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
+      - name: Decide whether to reuse CI evidence
+        id: reuse
+        shell: bash
+        run: python3 guards/ci_reuse.py --job release --base "$(git rev-parse HEAD^1)" || true
+
       - name: Build the backend Rust module
+        if: steps.reuse.outputs.skip != 'true'
         run: tools/native/build.sh
 
       - name: Unit tests
+        if: steps.reuse.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
