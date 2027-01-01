@@ -4,11 +4,22 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
-## [1.2.80] - 2027-01-01
+## [1.2.81] - 2027-01-01
 
 ### Added
 
 - With Veloride 0.11.0 or later on this phone, you can approve a request in Velody and allow screen sharing without copying an invitation. The answer comes back to Velody. If your PC supports private speech, you can also hear the answer without adding it to your conversation history.
+
+## [1.2.80] - 2027-01-01
+
+### Added
+
+- When explaining a mechanism, Velody can build a labelled 3D diagram and focus on the parts as she names them.
+- Drag a 3D object to turn it, pinch to zoom in or out, and double-tap to reset the view. The view stays where you leave it.
+
+### Fixed
+
+- A 3D model that arrives after the answer now replaces the photo on the same screen without a second request.
 
 ## [1.2.79] - 2027-01-01
 

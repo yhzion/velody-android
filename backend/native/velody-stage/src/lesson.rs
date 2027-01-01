@@ -2,6 +2,7 @@
 //! (`velody_logic::lesson`). Here are the writer and the second reader who are asked, the lessons that are put away, and one
 //! lesson on one device as it is performed.
 
+mod assembly;
 #[cfg(test)]
 mod course;
 
@@ -137,6 +138,7 @@ struct Drawn {
     raw: Object,
     facts: String,
     size: (i64, i64),
+    articulated: bool,
     steps: Vec<Object>,
     lines: BTreeMap<i64, Line>,
     faults: Vec<(i64, String)>,
@@ -232,11 +234,14 @@ fn written(value: &Drawing) -> Value {
 
 impl Drawn {
     fn of(raw: Object, facts: String, size: (i64, i64)) -> Result<Self, rules::Error> {
+        if raw.contains_key("parts") {
+            return assembly::draw(raw, facts, size);
+        }
         let script = Script::new(raw, facts, size)?;
         let told = script.told().map_err(|why| if matches!(why, rules::Error::Type) { "TypeError" } else { "KeyError" });
         let acts: Object = script.acts.iter().map(|(step, acts)| (step.to_string(), acts.iter().map(written).collect::<Value>())).collect();
         let Script { raw, facts, size, steps, lines, faults, truths, svg, .. } = script;
-        Ok(Self { raw, facts, size, steps, lines, faults, truths, svg, acts: Value::Object(acts), told })
+        Ok(Self { raw, facts, size, steps, lines, faults, truths, svg, acts: Value::Object(acts), told, articulated: false })
     }
 
     fn said(&self, n: i64) -> Result<&str, Raised> {
@@ -651,6 +656,17 @@ impl Course<'_> {
         Ok((faults, *heart))
     }
 
+    async fn author_board(&self, system: &str, user: &str) -> Result<Object, Raised> {
+        let (raw, model) = self.say(system, user, f64::INFINITY).await?;
+        self.lecture.borrow_mut().model = model;
+        if let Some(cannot) = raw.get("cannot").filter(|cannot| value::truthy(cannot)) {
+            static PATTERNS: LazyLock<Option<Patterns>> = LazyLock::new(|| Patterns::load().ok());
+            let patterns = PATTERNS.as_ref().ok_or_else(|| Raised::Other("the patterns of speech".into()))?;
+            return Err(Raised::Unknown(patterns.spoken(&value::str(cannot))));
+        }
+        Ok(raw)
+    }
+
     /// The whole lesson, written and checked; `Unknown` when there is none that is right. `before`: the one he has had and
     /// wants in another way.
     async fn write(&self, ask: &str, facts: &Object, size: (i64, i64), before: Option<Rc<Drawn>>) -> Result<Rc<Drawn>, Raised> {
@@ -666,15 +682,30 @@ impl Course<'_> {
         }
         let user = write_prompt(ask, &rows, &had);
         let effort = self.author()?.reasoning_effort.ok_or_else(|| Raised::Other("KeyError".into()))?;
-        let system = writer(effort == "none");
-        let (raw, model) = self.say(&system, &user, f64::INFINITY).await?;
-        self.lecture.borrow_mut().model = model;
-        if let Some(cannot) = raw.get("cannot").filter(|cannot| value::truthy(cannot)) {
-            static PATTERNS: LazyLock<Option<Patterns>> = LazyLock::new(|| Patterns::load().ok());
-            let patterns = PATTERNS.as_ref().ok_or_else(|| Raised::Other("the patterns of speech".into()))?;
-            return Err(Raised::Unknown(patterns.spoken(&value::str(cannot))));
+        let mut system = writer(effort == "none");
+        let mut diagram = None;
+        if assembly::requested(ask, facts) {
+            let raw = self.author_board(assembly::PROMPT, &user).await?;
+            if raw.contains_key("parts") {
+                match draw(raw, known.clone(), size, self.cancel).await {
+                    Ok(script) => {
+                        diagram = Some(script);
+                        assembly::PROMPT.clone_into(&mut system);
+                    }
+                    Err(Raised::Value(_)) => sys::report(format_args!("lesson: invalid 3D lesson, trying the ordinary board")),
+                    Err(why) => return Err(why),
+                }
+            }
         }
-        let mut script = draw(raw, known.clone(), size, self.cancel).await?;
+        let mut script = if let Some(script) = diagram {
+            script
+        } else {
+            let raw = self.author_board(&system, &user).await?;
+            if raw.contains_key("parts") {
+                return Err(Raised::Value("unexpected 3D lesson".into()));
+            }
+            draw(raw, known.clone(), size, self.cancel).await?
+        };
         sys::report(format_args!(
             "lesson: written in {:.1}s: {} steps, code finds {} faults",
             clock.mono() - began,
@@ -701,6 +732,9 @@ impl Course<'_> {
                     mend_prompt(&listed)
                 );
                 let (again, _) = self.say(&system, &user, f64::INFINITY).await?;
+                if again.contains_key("parts") != script.articulated {
+                    return Err(Raised::Value("the board type changed".into()));
+                }
                 draw(again, known.clone(), size, self.cancel).await
             };
             match mended.await {
@@ -724,6 +758,9 @@ impl Course<'_> {
             ));
         }
         let doubted = !faults.is_empty() || !heart;
+        if script.articulated && (!script.faults.is_empty() || doubted) {
+            return Err(Raised::Unknown(if doubted { DONT_KNOW } else { NOT_NOW }.into()));
+        }
         // what is still wrong is left out
         for _ in 0..4 {
             let bad: BTreeSet<i64> = script.faults.iter().chain(&faults).map(|(k, _)| *k).filter(|k| *k != 0).collect();
@@ -801,6 +838,9 @@ impl Course<'_> {
         static PATTERNS: LazyLock<Option<Patterns>> = LazyLock::new(|| Patterns::load().ok());
         let missing = || Raised::Other("KeyError".into());
         let script = self.script()?;
+        if script.articulated {
+            return Ok(());
+        }
         let k = n.div_euclid(BRANCHES);
         // Python's index: what is below nothing counts from the end.
         let at = k.saturating_sub(1);

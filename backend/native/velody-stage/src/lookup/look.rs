@@ -22,6 +22,8 @@ const DEADLINE: f64 = 7.0; // seconds after which an answer goes out with what i
 const LEAST: f64 = 4.0; // seconds the sources get in any case, however long the plan took
 const PHOTO_PATIENCE: f64 = 8.0; // seconds a true photo has from when it is asked for
 const THING_PATIENCE: f64 = 15.0; // as long as he wants to see it in 3D: the photo is found, cut out and looked at before the making
+/// Extra time for the model key only. Loading the mesh itself has a separate lifetime.
+const LATE_SOLID_S: f64 = 60.0;
 const LIBRARY_S: f64 = 3.0; // seconds a ready 3D model may take before the photograph is made into one
 const NAMED_PATIENCE: f64 = 2.5; // seconds for all sources of something that is known by its name
 const CUT_AT_MOST: usize = 3; // products whose photos are shown
@@ -116,7 +118,7 @@ pub(crate) async fn look_up<S: Homes>(stage: &Rc<S>, asked: LookUp, cancel: &Can
     let house = stage.house()?;
     let told = {
         let shared = Rc::clone(&house);
-        house.aside(async move { look(shared, asked, Box::new(|_| {})).await })
+        house.aside(async move { look(shared, asked, Box::new(|_| {}), false).await })
     };
     awaited(told, cancel).await
 }
@@ -141,7 +143,7 @@ pub(crate) fn look_up_stream<S: Homes>(stage: &Rc<S>, asked: LookUp, cancel: &Ca
     let (shared, show, done) = (Rc::clone(&house), grown.clone(), grown.clone());
     drop(house.aside(async move {
         let show = Box::new(move |data| drop(show.put(Grown::Data(data), WhenFull::Refuse)));
-        let data = look(shared, asked, show).await;
+        let data = look(shared, asked, show, true).await;
         drop(done.put(Grown::End(data), WhenFull::Refuse));
     }));
     let cancel = cancel.clone();
@@ -1097,7 +1099,7 @@ fn part(key: &'static str, work: impl Future<Output = Result<Value, Fail>> + 'st
 }
 
 /// What the plan asks for. `shown`: which pictures stand on the screen; `None` when nothing to look at is fetched.
-fn jobs(gathering: &Rc<Gathering>, here: &Value, shown: Option<&Value>) -> Result<Vec<Job>, Fail> {
+fn jobs(gathering: &Rc<Gathering>, here: &Value, shown: Option<&Value>, late: Option<oneshot::Sender<Value>>) -> Result<Vec<Job>, Fail> {
     let (house, plan) = (&gathering.house, &gathering.plan);
     let mut jobs: Vec<Job> = Vec::new();
     // the phone knows better where it is than the name of its quarter does
@@ -1211,7 +1213,12 @@ fn jobs(gathering: &Rc<Gathering>, here: &Value, shown: Option<&Value>) -> Resul
                 part("materials", async move {
                     // a ready model, or one made from its photo; a real person stays a photo, unsaid
                     let mut told = three(&gathering.house, &gathering.ask, (&ko, &en), &gathering.have, &shown, Some(&pictures)).await?;
-                    Ok(told.shift_remove("materials").unwrap_or_else(|| json!([])))
+                    let models = told.shift_remove("materials").unwrap_or_else(|| json!([]));
+                    if let Some(late) = late.filter(|_| gathering.state.borrow().closed) {
+                        drop(late.send(models));
+                        return Ok(json!([]));
+                    }
+                    Ok(models)
                 }),
             ));
         } else {
@@ -1322,7 +1329,7 @@ fn asked_before(have: &Object) -> Result<Vec<Value>, Fail> {
 }
 
 /// `_look`
-async fn look(house: Rc<House>, asked: LookUp, show: Box<dyn Fn(Object)>) -> Result<Object, Fail> {
+async fn look(house: Rc<House>, asked: LookUp, show: Box<dyn Fn(Object)>, streaming: bool) -> Result<Object, Fail> {
     let LookUp { ask, model, have, location, said, guests, facts_only, ahead } = asked;
     let t0 = house.clock.mono();
     let mut have = have.unwrap_or_default();
@@ -1416,8 +1423,14 @@ async fn look(house: Rc<House>, asked: LookUp, show: Box<dyn Fn(Object)>) -> Res
         changed: Notify::new(),
         show,
     });
-    let jobs = jobs(&gathering, &here, (!facts_only).then_some(&shown))?;
+    let automatic =
+        streaming && !in_3d && !facts_only && said_in(&gathering.plan, "shape").is_some() && said_in(&gathering.plan, "see").is_some();
+    let (give, late) = oneshot::channel();
+    let jobs = jobs(&gathering, &here, (!facts_only).then_some(&shown), automatic.then_some(give))?;
     let mut data = carried(&gathering.have, &gathering.plan, in_3d)?;
+    if automatic {
+        data.insert("shape".into(), true.into());
+    }
     data.insert("now".to_owned(), Value::from(house.now()?.strftime("%Y-%m-%d %H:%M (%a)")?));
     let mut asked_all = if said_in(&gathering.plan, "follows").is_some() { asked_before(&gathering.have)? } else { Vec::new() };
     asked_all.push(Value::from(gathering.ask.as_str()));
@@ -1450,7 +1463,7 @@ async fn look(house: Rc<House>, asked: LookUp, show: Box<dyn Fn(Object)>) -> Res
         );
     }
     let end = (t0 + DEADLINE).max(house.clock.mono() + LEAST);
-    let done = loop {
+    let mut done = loop {
         let patience = {
             let mut state = gathering.state.borrow_mut();
             let left: Vec<&Waiting> = state.waiting.iter().filter(|w| !w.done).collect();
@@ -1472,6 +1485,9 @@ async fn look(house: Rc<House>, asked: LookUp, show: Box<dyn Fn(Object)>) -> Res
         // a wake by a part that is in, or the end of the patience: both are looked into again above
         let _either = house.clock.timeout(patience, gathering.changed.notified()).await;
     };
+    if automatic {
+        finish_shape(&house.clock, &mut done, late, &*gathering.show).await?;
+    }
     let state = gathering.state.borrow();
     let took: Vec<String> = state.took.iter().map(|(key, seconds)| format!("{key} {seconds:.1}")).collect();
     let among = if guests { " among others" } else { "" };
@@ -1482,4 +1498,27 @@ async fn look(house: Rc<House>, asked: LookUp, show: Box<dyn Fn(Object)>) -> Res
         state.lost.len()
     ));
     Ok(done)
+}
+
+/// Only the model order survives the ordinary deadline. A closed sender means it already merged or failed.
+pub(super) async fn finish_shape(
+    clock: &velody_serve::Clock,
+    done: &mut Object,
+    mut late: oneshot::Receiver<Value>,
+    show: &dyn Fn(Object),
+) -> Result<(), Fail> {
+    let models = match late.try_recv() {
+        Ok(models) => Some(models),
+        Err(oneshot::error::TryRecvError::Closed) => None,
+        Err(oneshot::error::TryRecvError::Empty) => {
+            let mut early = done.clone();
+            early.insert("pending".into(), json!([]));
+            show(early);
+            clock.timeout(LATE_SOLID_S, late).await.ok().and_then(Result::ok)
+        }
+    };
+    if let Some(models) = models.filter(value::truthy) {
+        add_materials(done, &models)?;
+    }
+    Ok(())
 }

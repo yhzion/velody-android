@@ -50,6 +50,7 @@ DEADLINE = 7.0  # seconds after which an answer goes out with what is there
 LEAST = 4.0  # seconds the sources get in any case, however long the plan took
 PHOTO_PATIENCE = 8.0  # seconds a true photo has from when it is asked for
 THING_PATIENCE = 15.0  # as long as he wants to see it in 3D: the photo is found, cut out and looked at for people before the making begins
+LATE_SOLID_S = 60.0  # only the key; the stage loads the mesh separately
 SEOUL = ZoneInfo("Asia/Seoul")
 LIBRARY_S = 3.0  # seconds a ready 3D model may take before the photograph is made into one
 POINTS = re.compile(r"이거|이것|이걸|요거|요걸|그거|그것|그걸|저거|저것|저걸|화면|여기|이 (?:사진|그림)")  # he means what he sees
@@ -1549,7 +1550,7 @@ def _still_meant(materials: list[dict], see: dict, in_3d: bool) -> list[dict]:
 
 
 def _look(ask: str, model: str, have: dict | None, location: dict | None, said: str, show: Callable[[dict], None], guests: bool = False, facts_only: bool = False,
-          ahead: bool = False) -> dict:
+          ahead: bool = False, *, deferred: list[Future] | None = None) -> dict:
     t0 = time.monotonic()
     have = json.loads(json.dumps(have or {}, ensure_ascii=False))  # it is still on a screen, and this one grows
     shown = have.pop("on_screen", [])  # which pictures stand there; only the 3D maker asks
@@ -1597,6 +1598,9 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
         if kept := _still_meant(data.pop("materials", []), plan["see"], in_3d):
             data["materials"] = kept
     data.update({"now": f"{datetime.now(SEOUL):%Y-%m-%d %H:%M (%a)}", "asked": [*(have.get("asked") or [])[-2:], ask] if keep else [ask]})
+    automatic = deferred is not None and bool(plan.get("shape") and plan["see"]) and not phrases.in_3d(ask)
+    if automatic:
+        data["shape"] = True  # consumed by the director, never spoken
     answered: set[str] = set()
     lock = threading.Lock()
     closed = False
@@ -1665,7 +1669,7 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
             facts.setdefault(kind, []).append(found)
         merge({"web": facts}, "")
 
-    def run(label: str, work: Callable[[], dict | None]):
+    def run(label: str, work: Callable[[], dict | None]) -> list[dict] | None:
         try:
             part = work()
         except Exception as exc:  # noqa: BLE001
@@ -1673,6 +1677,9 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
             part = {"not_found": [label]}
         if part:
             merge(part, label)
+            if automatic and not label:
+                return [m for m in part.get("materials", []) if isinstance(m, dict) and m.get("kind") == "solid"] or None
+        return None
 
     def look(q: str):
         def told(kind: str, found):
@@ -1696,6 +1703,8 @@ def _look(ask: str, model: str, have: dict | None, location: dict | None, said: 
                 done = snapshot()
                 break
         wait(left, patience, FIRST_COMPLETED)
+    if automatic and deferred is not None:
+        deferred.extend(f for f in left if not waiting[f])  # only the unannounced model order
     if guests:  # what others have said is written nowhere but in his own record
         log.info("%.1fs (plan %.1fs) among others, at=%s, %d lost", time.monotonic() - t0, planned, took, len(lost))
     else:
@@ -1731,8 +1740,15 @@ async def look_up_stream(ask: str, model: str, have: dict | None = None, locatio
     thing nobody asked for may still come. `guests`: others see and hear it, so his work is not looked at.
     """
     loop, grown = asyncio.get_running_loop(), asyncio.Queue()
-    job = loop.run_in_executor(None, partial(_look, ask, model, have, location, said, lambda d: loop.call_soon_threadsafe(grown.put_nowait, d), guests))
+    deferred: list[Future] = []
+    job = loop.run_in_executor(None, partial(_look, ask, model, have, location, said, lambda d: loop.call_soon_threadsafe(grown.put_nowait, d), guests, deferred=deferred))
     job.add_done_callback(lambda _: grown.put_nowait(None))
     while (data := await grown.get()) is not None:
         yield data
-    yield await job
+    done = await job
+    if deferred:
+        yield {**done, "pending": []}
+        with contextlib.suppress(TimeoutError):
+            if models := await asyncio.wait_for(asyncio.wrap_future(deferred[0]), LATE_SOLID_S):
+                done["materials"] = [*(m for m in done.get("materials", []) if m["kind"] != "solid"), *models]
+    yield done
