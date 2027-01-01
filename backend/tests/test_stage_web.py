@@ -21,6 +21,37 @@ class SyntaxTest(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr.decode(errors="replace")[-600:])
 
 
+class ModelGestureTest(unittest.TestCase):
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_pinching_then_lifting_one_finger_keeps_the_view(self):
+        script = """
+import { Gestures } from './gestures.js';
+import assert from 'node:assert/strict';
+const g = new Gestures();
+let resets = 0;
+const v = {zoom:1, yaw:0, pitch:0, panX:0, panY:0, at:{x:150,y:100,s:100}, reset(){resets++}};
+const event = (pointerId,clientX,clientY=100,timeStamp=10,type='pointerup')=>({pointerId,clientX,clientY,timeStamp,type});
+g.down(v,event(1,150)); g.move(event(1,180,150));
+assert.ok(v.yaw>0 && v.pitch>0);
+const before = [v.yaw,v.pitch];
+g.down(v,event(2,280,150)); g.move(event(2,380,150));
+assert.deepEqual([v.zoom,v.panX,v.panY],[2,-30,-50]);
+assert.deepEqual([v.yaw,v.pitch],before);
+g.up(event(2,380,150)); assert.ok(v.held);
+g.move(event(1,181,150)); assert.ok(v.yaw>before[0] && v.yaw-before[0]<0.01);
+g.up(event(1,181,150)); assert.ok(v.keep && !v.held && v.zoom===2);
+g.down(v,event(3,100)); g.down(v,event(4,300)); g.move(event(4,160));
+g.up(event(4,160)); g.up(event(3,100)); assert.ok(Math.abs(v.zoom-0.6)<0.001);
+assert.equal(resets,0);
+g.down(v,event(5,100)); g.up(event(5,100,100,110,'pointercancel'));
+g.down(v,event(6,100)); g.up(event(6,100,100,130)); assert.equal(resets,0);
+g.down(v,event(7,100)); g.up(event(7,100,100,170)); assert.equal(resets,1);
+g.down(v,event(8,100)); g.forget(v); assert.ok(!v.held && !g.move(event(8,130)));
+"""
+        done = subprocess.run([NODE, "--input-type=module", "-"], input=script, capture_output=True, text=True, cwd=WEB, timeout=10)
+        self.assertEqual(done.returncode, 0, done.stderr[-600:])
+
+
 class LayoutPlansTest(unittest.TestCase):
     @unittest.skipUnless(NODE, "node is not installed")
     def test_what_is_tried_first_and_what_only_at_the_end(self):

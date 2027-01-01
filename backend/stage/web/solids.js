@@ -4,10 +4,11 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { assemble } from './assembly.js';
+import { Gestures } from './gestures.js';
 
 const FORM_S = 2.1; // from picture to solid
 const TOUR_S = 15; // then it shows itself from all sides once
-const LEFT_S = 20; // left alone this long after a touch, it comes back to its front
 const EDGE = 10; // px kept free at the edge of the screen
 const TOP = 44; // the clock's line, where words do not go
 const FOV = 26;
@@ -38,19 +39,29 @@ function spring(o, k, to, w, dt) {
 document.head.append(Object.assign(document.createElement('style'), { textContent: `
   .cue [data-material$=".glb"].solid > img { transition: none; filter: none; }
   [data-material$=".glb"] > [data-at] { position: absolute; visibility: hidden; }
+  .cue figure[data-assembly] { display:block; position:relative; width:100% !important; height:100% !important; user-select:none; pointer-events:auto; touch-action:none; cursor:grab; overflow:visible; }
+  .cue figure[data-assembly] > svg { width:100%; height:100%; }
+  .cue figure[data-assembly].solid > svg { visibility:hidden; }
+  figure[data-assembly] > [data-at] { position:absolute; visibility:hidden; }
   .solid-tag { position: fixed; inset: 0 auto auto 0; margin: 0; padding: 0; border: 0; background: none; color: inherit; overflow: visible;
     width: max-content; height: auto; max-width: min(46vw, 240px); pointer-events: none; }
   .solid-tag [data-say] { pointer-events: auto; }
   .solid-tag { --halo: oklch(from currentColor clamp(0, (.6 - l) * 99, 1) 0 0 / .65); } /* dark behind light words, light behind dark ones */
   :where(.solid-tag > [data-at]) { display: block; position: relative; text-align: center; line-height: 1.25; text-shadow: 0 0 2px var(--halo), 0 0 9px var(--halo); }
   .solid-tag svg { position: absolute !important; left: 50% !important; top: 50% !important; width: 1px !important; height: 1px !important; overflow: visible !important; }
+  .solid-tag.joint { font: 600 clamp(15px, 2.65vw, 23px)/1.25 'Noto Sans KR', sans-serif; color:#edfbff; }
+  .solid-tag.joint > [data-at] { border:1px solid #94bdc975; background:#112736eb; border-radius:0.65em; padding:.26em .62em; white-space:nowrap; }
+  .solid-tag.joint.lit { color:#ffd47d; }
+  .solid-tag.joint.lit > [data-at] { border-color:currentColor; box-shadow:0 0 20px #ffb23d40; }
+  .solid-tag.joint path:last-of-type { stroke-width:1.6; }
 ` }));
 
 // ------------------------------------------------------------------ the engine
 
 const stage = document.getElementById('stage');
 const canvas = document.getElementById('solids');
-const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
+// A multisampled canvas can resolve only the first few meshes of a frame on ANGLE.
+const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: false, powerPreference: 'high-performance' });
 renderer.toneMapping = THREE.NeutralToneMapping; // keeps hues; only the brightest highlights are rolled off
 renderer.autoClear = false;
 renderer.debug.checkShaderErrors = false; // waiting for a link report stalls a frame; compileAsync waits better
@@ -419,14 +430,14 @@ function releaseMeshes(root) {
 }
 
 class Solid {
-  constructor(id) {
+  constructor(id, figure) {
     this.id = id;
     this.v = {};
     this.yaw = this.pitch = 0;
     this.front = { yaw: STAND[0], pitch: STAND[1] };
     this.zoom = 1;
     this.panX = this.panY = 0;
-    this.keep = this.large = false; // the finger chose this pose, this size
+    this.keep = false;
     this.tour = 0;
     this.idle = 0;
     this.waited = 0;
@@ -451,6 +462,17 @@ class Solid {
     this.scene.add(this.key, this.turn, this.rest);
     this.queue = Promise.resolve(); // the models that arrive are shown one after the other
     this.shown = this.made = false;
+    if (figure.hasAttribute('data-assembly')) {
+      const model = assemble(figure.dataset.assembly);
+      if (!model) {
+        this.failed = true;
+        return;
+      }
+      this.rig = model.rig;
+      this.form = 1;
+      this.adopt(model, true);
+      return;
+    }
     // A quick model of the same picture may come first (tools/flito); the made one replaces it in place when it arrives.
     const quick = loader.loadAsync(`media/materials/${id.replace(/\.glb$/, '-fast.glb')}`).then((g) => this.adopt(g)).catch(() => {});
     loader.loadAsync(`media/materials/${id}`).then((g) => this.adopt(g, true)).catch(async (e) => {
@@ -591,6 +613,14 @@ class Solid {
     const before = this.tags;
     this.figure = figure;
     drawn = null;
+    if (this.rig) {
+      for (const [name, joint] of this.rig.labels) {
+        const el = document.createElement('span');
+        el.dataset.at = name;
+        el.textContent = joint.text;
+        figure.append(el);
+      }
+    }
     this.tags = [...figure.querySelectorAll('[data-at]')].map((el) => new Tag(el, this, before));
     this.part = -1; // new words, from the first of them
     this.focus = null;
@@ -644,7 +674,8 @@ class Solid {
     const r = this.reach(this.front.pitch);
     const inside = Math.min(spot.w / (2 * r.x), spot.h / (r.t - r.b));
     let s = this.pic ? Math.max(inside, Math.min(this.pictured().s, inside * 1.25)) : inside;
-    if (this.tags.length) { // words need air beside it
+    if (this.rig) s *= 0.86;
+    else if (this.tags.length) { // words need air beside it
       const word = Math.max(...this.tags.map((t) => t.w ?? 0));
       s = Math.min(s, Math.max(0.6 * s, (W - 2 * (EDGE + word + 18)) / (2 * r.x)));
     }
@@ -668,8 +699,11 @@ class Solid {
     if (this.music < 0.002) this.music = 0;
     this.mixer?.update(dt);
     this.idle += dt;
-    if (this.keep && this.idle > LEFT_S) this.keep = this.large = false;
-    this.narrate(dt, beat);
+    if (this.rig) {
+      const name = this.figure.lessonPart || '';
+      this.rig.update(name, dt);
+      this.focus = this.tags.find((t) => t.el.dataset.at === name);
+    } else this.narrate(dt, beat);
     if (!this.held) this.move(dt, beat);
 
     // Where it is. The finger may pull it beyond the edges; without the finger it is always whole.
@@ -685,13 +719,20 @@ class Solid {
     for (const a of ['x', 'y', 's']) this.at[a] = follow(this.at[a], home[a], k, 0.03);
     const r = this.reach(this.pitch);
     const most = Math.min((W - 2 * EDGE) / (2 * r.x), (H - 2 * EDGE) / (r.t - r.b));
-    if (!this.held) {
-      spring(this, 'zoom', Math.min(this.large ? Math.max(1, this.zoom) : 1, most / this.at.s), 8, dt);
+    if (this.rig && !this.held && !this.keep) {
+      const joint = this.focus?.joint;
+      const magnify = joint?.zoom ?? 1;
+      spring(this, 'zoom', magnify, 10, dt);
+      if (magnify > 1) joint.group.getWorldPosition(at3);
+      const s = magnify > 1 ? (FAR / (FAR - at3.z)) * this.at.s * this.zoom : 0;
+      spring(this, 'panX', s ? -at3.x * s : 0, 9, dt);
+      spring(this, 'panY', s ? at3.y * s : 0, 9, dt);
+    } else if (!this.held && !this.keep) {
+      spring(this, 'zoom', Math.min(1, most / this.at.s), 8, dt);
       const s = this.at.s * this.zoom;
       const [hx, up, down] = [s * r.x, s * r.t, -s * r.b];
-      const stay = this.large && this.zoom > 1.03 ? 1 : 0;
-      const x = clamp(this.at.x + this.panX * stay, Math.min(W / 2, EDGE + hx), Math.max(W / 2, W - EDGE - hx));
-      const y = clamp(this.at.y + this.panY * stay, Math.min(H / 2 + (up - down) / 2, EDGE + up), Math.max(H / 2 + (up - down) / 2, H - EDGE - down));
+      const x = clamp(this.at.x, Math.min(W / 2, EDGE + hx), Math.max(W / 2, W - EDGE - hx));
+      const y = clamp(this.at.y, Math.min(H / 2 + (up - down) / 2, EDGE + up), Math.max(H / 2 + (up - down) / 2, H - EDGE - down));
       const whole = this.pic ? smooth(this.form * 2) : 1; // it begins where its picture is, even if that is cut
       spring(this, 'panX', (x - this.at.x) * whole, 8, dt);
       spring(this, 'panY', (y - this.at.y) * whole, 8, dt);
@@ -700,7 +741,6 @@ class Solid {
     this.x = this.at.x + this.panX;
     this.y = this.at.y + this.panY;
     this.s = this.at.s * this.zoom * (1 + kick);
-    if (!this.held && this.form === 1) this.s = Math.min(this.s, Math.max(most, this.at.s * this.zoom));
     this.squash = kick * 0.7;
     this.lift = this.music * (0.35 * beat.bass + 0.5 * beat.pulse * beat.bass);
   }
@@ -722,24 +762,16 @@ class Solid {
     this.focus = this.tags[this.part]?.point ? this.tags[this.part] : null;
   }
 
-  /** Its own movement: the throw of the finger, one look at all its sides, the way back to the front, the dance. */
+  /** The user's view takes precedence over the tour and the speaker. */
   move(dt, beat) {
-    const { v, front } = this;
+    const { front } = this;
     const calm = this.tags.length > 0; // a part that is spoken of stays in sight
-    if (this.keep) {
-      this.yaw += (v.yaw ?? 0) * dt;
-      this.pitch += (v.pitch ?? 0) * dt;
-      const drag = Math.exp(-dt * 2.1);
-      for (const a of ['yaw', 'pitch']) v[a] = Math.abs(v[a] ?? 0) * drag < 0.004 ? 0 : v[a] * drag;
-      if (Math.abs(this.pitch) > TILT) {
-        v.pitch = 0;
-        this.pitch = clamp(this.pitch, -TILT, TILT);
-      }
-      if (this.music > 0.05 && this.idle > 3) this.keep = this.large = false;
-      return;
-    }
+    if (this.keep) return;
     let to = front.yaw;
-    if (this.focus) { // the part she speaks of comes towards him, a little from the side so that its word stays beside it
+    if (this.rig && this.rig.active) {
+      this.tour = 1;
+      to = front.yaw;
+    } else if (this.focus) { // the part she speaks of comes towards him, a little from the side so that its word stays beside it
       this.tour = 1;
       const { x, z } = this.focus.point;
       const facing = x * x + z * z > 0.04 ? 0.35 - Math.atan2(x, z) : front.yaw; // a part on the axis is seen from the front
@@ -768,7 +800,9 @@ class Solid {
 
   /** Back to the front the short way, in its own size. */
   reset() {
-    this.keep = this.large = false;
+    this.keep = false;
+    this.v = {};
+    this.pitch = Math.atan2(Math.sin(this.pitch), Math.cos(this.pitch));
     this.tour = 1;
     this.dance = 0;
     this.yaw = this.front.yaw + Math.atan2(Math.sin(this.yaw - this.front.yaw), Math.cos(this.yaw - this.front.yaw));
@@ -777,6 +811,7 @@ class Solid {
   /** Everything that decides how it looks right now. */
   sign(out) {
     out.push(this.x, this.y, this.s * 4, this.yaw * 200, this.pitch * 200, this.form * 900, this.here * 900, this.squash * 200, this.lift * 60, this.mixer ? this.mixer.time * 99 : 0);
+    if (this.rig) out.push(this.rig.phase * 100, this.tags.indexOf(this.focus));
   }
 
   /** The view is the whole stage, shifted so that the thing sits in its place: nothing clips it when it is pulled larger. */
@@ -797,15 +832,20 @@ class Solid {
     camera.aspect = W / H;
     camera.zoom = (this.s * PLANE * 2) / H;
     camera.setViewOffset(W, H, W / 2 - this.x, H / 2 - this.y, W, H);
-    renderer.render(this.scene, camera);
+    if (this.rig) {
+      const { x, y, w, h } = this.spot;
+      renderer.setScissor(x, H - y - h, w, h);
+      renderer.setScissorTest(true);
+      try { renderer.render(this.scene, camera); } finally { renderer.setScissorTest(false); }
+    } else renderer.render(this.scene, camera);
   }
 
   dispose() {
     if (this.dead) return;
     this.dead = true;
     releaseMeshes(this.scene);
-    for (const [pointer, t] of touches) if (t.s === this) touches.delete(pointer);
-    if (tapped?.s === this) tapped = null;
+    for (const tag of this.tags) tag.box.remove();
+    gestures.forget(this);
     this.figure?.classList.remove('solid');
   }
 }
@@ -842,6 +882,12 @@ class Tag {
 
   /** Finds the spot on the real surface that was meant, and from where it can be seen. */
   aim() {
+    this.joint = this.solid.rig?.labels.get(this.el.dataset.at);
+    if (this.joint) {
+      this.box.classList.add('joint');
+      this.point = new THREE.Vector3();
+      return;
+    }
     const { points, normals, owner } = this.solid.body;
     const { yaw, pitch } = this.solid.front;
     matrix.makeRotationFromEuler(euler.set(pitch, yaw, 0));
@@ -890,7 +936,9 @@ class Tag {
       this.shown = this.want.z > -0.5 ? 1 : 0;
     }
     if (s.ready && s.x != null && this.point) {
-      if (s.mixer) {
+      if (this.joint) {
+        this.joint.anchor.getWorldPosition(this.point).applyMatrix4(matrix.copy(s.turn.matrixWorld).invert());
+      } else if (s.mixer) {
         const [o, i] = this.owner;
         this.point.copy(o.getVertexPosition(i, at3).applyMatrix4(o.matrixWorld).applyMatrix4(matrix.copy(s.turn.matrixWorld).invert()));
       }
@@ -899,7 +947,8 @@ class Tag {
       const e = x == null ? 1 : smooth(s.form);
       x = mix(x ?? 0, s.x + at3.x * f, e);
       y = mix(y ?? 0, s.y - at3.y * f, e);
-      if (e > 0.5) this.shown = x == null ? 0 : this.visible() * (s.pic ? 1 : smooth(s.form * 3 - 2));
+      if (this.joint) this.shown = 1;
+      else if (e > 0.5) this.shown = x == null ? 0 : this.visible() * (s.pic ? 1 : smooth(s.form * 3 - 2));
     }
     [this.ax, this.ay] = [x, y];
     return x != null;
@@ -912,6 +961,15 @@ function placeTags(dt, W, H) {
     for (const t of s.tags) {
       if (!t.project()) continue;
       t.goal = s.absent || (s.held && s.zoom > 2.2) ? 0 : s.focus && s.focus !== t ? t.shown * 0.3 : t.shown;
+      if (t.joint && !s.absent) {
+        const part = s.rig.active;
+        const lit = s.focus === t;
+        t.box.classList.toggle('lit', lit);
+        const close = s.focus?.joint?.zoom > 1;
+        const { x, y, w, h } = s.spot;
+        const outside = t.ax < x || t.ax > x + w || t.ay < y || t.ay > y + h;
+        t.goal = outside || (close && !lit && !s.keep) ? 0 : !part || lit ? 1 : 0.52;
+      }
       if (t.goal > 0.01 && !t.on) {
         t.on = true;
         t.box.showPopover(); // from here on its own entrance plays
@@ -962,8 +1020,13 @@ function placeTags(dt, W, H) {
       }
     }
     for (const t of real) {
-      t.x = clamp(t.x, EDGE + t.w / 2, Math.max(W / 2, W - EDGE - t.w / 2));
-      t.y = clamp(t.y, TOP + t.h / 2, H - EDGE - t.h / 2);
+      const room = t.joint && t.solid.spot;
+      const left = room ? Math.max(EDGE, room.x) : EDGE;
+      const right = room ? Math.min(W - EDGE, room.x + room.w) : W - EDGE;
+      const top = room ? Math.max(TOP, room.y) : TOP;
+      const bottom = room ? Math.min(H - EDGE, room.y + room.h) : H - EDGE;
+      t.x = clamp(t.x, left + t.w / 2, right - t.w / 2);
+      t.y = clamp(t.y, top + t.h / 2, bottom - t.h / 2);
     }
     if (!clash) break;
   }
@@ -1017,7 +1080,7 @@ function resize(W, H) {
   drawn = null;
 }
 
-/** Nothing is on it: a full screen with its smoothed edges and depth would hold graphics memory that the cues need. */
+/** Release the full-screen colour and depth buffers while the stage is empty. */
 function release() {
   size = '';
   renderer.setDrawingBufferSize(1, 1, 1);
@@ -1038,23 +1101,23 @@ export function sync(dt, spots, glow, beat) {
   const H = innerHeight;
   for (const [id, f] of spots) {
     const old = solids.get(id);
-    if (!old || (old.failed && old.figure !== f)) solids.set(id, new Solid(id));
+    if (!old || (old.failed && old.figure !== f) || (old.rig && old.figure !== f)) {
+      old?.dispose();
+      solids.set(id, new Solid(id, f));
+    }
   }
   if (!lost) air.step(dt);
   let top = null; // it stands in front of the layer that holds it, and behind the words of the layers above
   const show = [];
   for (const [id, s] of solids) {
     const f = spots.get(id);
+    if (!f && !s.absent) gestures.forget(s);
     s.absent = !f;
     if (f) {
       s.hold(f);
       const r = f.getBoundingClientRect();
       const was = s.spot;
       s.spot = { x: r.left, y: r.top, w: r.width, h: r.height };
-      if (s.chosenAt && !s.held && (Math.hypot(s.spot.x - s.chosenAt.x, s.spot.y - s.chosenAt.y) > 40 || Math.abs(s.spot.w - s.chosenAt.w) > 0.15 * s.chosenAt.w)) {
-        s.chosenAt = null; // a new place: its own size again, the pose stays
-        s.large = false;
-      }
       if (!r.width || !r.height) {
         s.spot = was;
         if (!was) continue;
@@ -1069,7 +1132,7 @@ export function sync(dt, spots, glow, beat) {
       continue;
     }
     if (f && !s.begun && !lost && !s.failed) {
-      const calm = settled(s, f);
+      const calm = s.rig || settled(s, f);
       if (s.body && (calm || (s.waited += dt) > 2)) {
         try { s.begin(); } catch (e) { s.fail(e); }
       }
@@ -1110,73 +1173,39 @@ export function sync(dt, spots, glow, beat) {
 
 // ------------------------------------------------------------------ the finger
 
-const touches = new Map();
-let tapped = null;
-const wrap = { passive: false, capture: true };
+const gestures = new Gestures();
+const hit = (e) => {
+  if (lost || e.target.closest?.('button, a, input, [data-say], #solid-credits, #question, #sheet, #cards, #player')) return;
+  const figure = e.target.closest?.('[data-material$=".glb"], figure[data-assembly]');
+  let enlarged;
+  for (const s of solids.values()) {
+    if (!s.ready || s.absent) continue;
+    if (s.figure === figure) return s;
+    if (!s.rig && s.zoom > 1.1 && Math.hypot(e.clientX - s.x, e.clientY - s.y) < s.s * 0.95) enlarged = s;
+  }
+  return enlarged;
+};
 addEventListener('pointerdown', (e) => {
-  if (e.target.closest?.('[data-say], #solid-credits')) return;
-  const id = e.target.closest?.('[data-material$=".glb"]')?.dataset.material;
-  const s = solids.get(id) ?? [...solids.values()].reverse().find((o) => o.zoom > 1.1 && Math.hypot(e.clientX - o.x, e.clientY - o.y) < o.s * 0.9);
-  if (!s?.ready || lost) return;
-  touches.set(e.pointerId, { s, x: e.clientX, y: e.clientY, from: [e.clientX, e.clientY], since: e.timeStamp, trail: [] });
-  s.held = s.keep = s.large = true;
-  s.tour = 1;
-  s.dance = 0;
-  s.v = {};
+  if (e.button !== 0) return;
+  const s = hit(e);
+  if (!s || !gestures.down(s, e)) return;
+  s.figure.setPointerCapture(e.pointerId);
+  e.preventDefault();
   e.stopPropagation();
 }, true);
-addEventListener('touchstart', (e) => touches.size && e.cancelable && e.preventDefault(), wrap); // the page keeps still
 addEventListener('pointermove', (e) => {
-  const t = touches.get(e.pointerId);
-  if (!t) return;
-  const { s } = t;
-  const [dx, dy] = [e.clientX - t.x, e.clientY - t.y];
-  const other = [...touches].find(([p, o]) => p !== e.pointerId && o.s === s)?.[1];
-  if (other) { // two fingers: nearer and farther, around the point between them
-    const by = Math.hypot(e.clientX - other.x, e.clientY - other.y) / Math.max(20, Math.hypot(t.x - other.x, t.y - other.y));
-    const zoom = clamp(s.zoom * by, 0.6, 5);
-    const f = zoom / s.zoom;
-    const [mx, my] = [(t.x + other.x) / 2, (t.y + other.y) / 2];
-    s.panX += (mx - s.at.x - s.panX) * (1 - f) + dx / 2;
-    s.panY += (my - s.at.y - s.panY) * (1 - f) + dy / 2;
-    s.zoom = zoom;
-    t.trail = other.trail = [];
-  } else { // one finger: the surface goes with it
-    const per = 1 / (s.at.s * s.zoom * 0.72);
-    s.yaw += dx * per;
-    const over = Math.max(0, Math.abs(s.pitch) - 1) / (TILT - 1);
-    s.pitch = clamp(s.pitch + dy * per * (dy * s.pitch > 0 ? 1 - over : 1), -TILT, TILT);
-    t.trail.push([e.timeStamp, dx * per, dy * per]);
-  }
-  s.idle = 0;
-  t.x = e.clientX;
-  t.y = e.clientY;
+  if (gestures.move(e)) e.stopPropagation();
 }, true);
-for (const kind of ['pointerup', 'pointercancel']) {
-  addEventListener(kind, (e) => {
-    const t = touches.get(e.pointerId);
-    if (!t) return;
-    const { s } = t;
-    touches.delete(e.pointerId);
-    s.held = [...touches.values()].some((o) => o.s === s);
-    s.idle = 0;
-    s.chosenAt = { ...s.spot };
-    const last = t.trail.filter(([at]) => e.timeStamp - at < 90);
-    if (last.length > 1 && !s.held) { // thrown: it goes on as fast as the finger went
-      const over = Math.max(16, e.timeStamp - last[0][0]) / 1000;
-      s.v.yaw = clamp(last.reduce((a, q) => a + q[1], 0) / over, -14, 14);
-      s.v.pitch = clamp(last.reduce((a, q) => a + q[2], 0) / over, -6, 6);
-    }
-    const still = kind === 'pointerup' && e.timeStamp - t.since < 260 && Math.hypot(e.clientX - t.from[0], e.clientY - t.from[1]) < 12;
-    if (still && tapped?.s === s && e.timeStamp - tapped.at < 340) {
-      s.reset();
-      tapped = null;
-    } else tapped = still ? { s, at: e.timeStamp } : null;
+for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  addEventListener(event, (e) => {
+    if (gestures.up(e)) e.stopPropagation();
   }, true);
 }
+addEventListener('blur', () => gestures.clear());
 
 const round = (v, n = 2) => (v == null ? v : +v.toFixed(n));
 export const state = () => [...solids.values()].map((s) => ({
   id: s.id, ready: !!s.ready, failed: !!s.failed, form: round(s.form), here: round(s.here), yaw: round(s.yaw), pitch: round(s.pitch), zoom: round(s.zoom), front: [round(s.front.yaw), round(s.front.pitch)], fit: round(s.fit),
   at: s.x == null ? null : [s.x, s.y, s.s].map((v) => Math.round(v)), draws, tags: s.tags.map((t) => ({ text: t.text, alpha: round(t.alpha), at: [Math.round(t.x), Math.round(t.y)] })),
+  ...(s.rig ? { part: s.rig.active, phase: round(s.rig.phase) } : {}),
 }));

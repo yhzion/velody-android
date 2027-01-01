@@ -740,7 +740,7 @@ class Cue {
     layerEl[this.layer].append(this.root);
     this.wrap();
     // A cue whose only content is one drawing or one material is artwork: it fills its box instead of being text-fitted.
-    this.isArt = !this.words.some((w) => w.parentElement === this.body) && this.body.children.length === 1 && this.body.firstElementChild.matches('svg, [data-material]');
+    this.isArt = !this.words.some((w) => w.parentElement === this.body) && this.body.children.length === 1 && this.body.firstElementChild.matches('svg, [data-material], figure[data-assembly]');
     this.backdrop = this.layer === 'back' && (this.isArt && this.body.firstElementChild.matches('[data-material^="pic-"]')
       || this.body.matches(':has(> div:only-child > [data-material^="pic-"])'));
     this.root.classList.toggle('v-art', this.isArt);
@@ -772,6 +772,7 @@ class Cue {
       const { img, ready } = picture(key);
       const own = img.cloneNode();
       own.decoding = 'sync'; // left to the browser's leisure, a picture on a layer of its own may never appear
+      if (key.endsWith('.glb')) own.draggable = false; // a hidden poster must not take the drag from the model
       if (key.endsWith('.glb')) f.classList.remove('solid'); // only the renderer can take the poster away
       f.prepend(own);
       if (key.endsWith('.glb')) own.addEventListener('error', () => own.remove(), { once: true });
@@ -2523,6 +2524,10 @@ function syncSolids(dt) {
   if (activeSolids.size) activeSolids.clear();
   for (const c of cues.values()) {
     if (c.leaving != null) continue;
+    if (c.id === 'board' && !c.stale) {
+      const board = c.body.querySelector(':scope > figure[data-assembly]');
+      if (board) spots.set(`board:${c.stream}`, board);
+    }
     for (const f of c.body.querySelectorAll('[data-material$=".glb"]')) {
       const key = f.dataset.material;
       if (!/^[\w.-]+\.glb$/.test(key)) continue; // a material name, never a path
@@ -2945,6 +2950,7 @@ const greet = () => send({ type: 'hello', version: 'cuestream/1', device: Q.get(
 // soon as nobody would notice: no song, nobody speaking, no question waiting, nothing on the screen that he may be reading, now or
 // when he comes back.
 const FILES = ['./', 'stage.js', 'player.js', 'player.css', 'lesson.js', 'pace.js', 'velody.js', 'liquid.js', 'body.js', 'clearance.js', 'face.js', 'score.js', 'tailor.js', 'wardrobe.js', 'moves.js', 'dance.js', 'dance/dances.json', 'dance/recorded.json', 'ground.js', 'solids.js', 'credits.js', 'letters.js', 'type.js', 'ink.js', 'field.js', 'signs.js', 'core.js', 'core.wasm', 'tumble.js', 'spell.js', 'take.js', 'song-models.js', 'thin.js', 'way.js', 'blocking.js', 'obstacles.js', 'encore.js', 'ensemble.js', 'spectacle.js', 'singalong.js', 'singer.js', 'verses.js', 'space.js', 'matter.webp', 'forms.js', 'bake.js', 'cards.js', 'cards.css', 'records.js', 'archive.js', 'queue.js', 'fit.js'];
+FILES.push('assembly.js', 'gestures.js');
 const versions = () => Promise.all(FILES.map((f) => fetch(f, { cache: 'no-cache' }).then((r) => (r.ok ? r.headers.get('etag') : null)))).then((v) => (v.includes(null) ? null : v.join()), () => null);
 let version = versions();
 let outgrown = 0;
@@ -3067,11 +3073,15 @@ else {
 
 let lesson = null;
 /** Her voice moves the board of a lesson. */
-function follow(msg) {
-  if (!lesson) return;
-  if (!lesson.all('[data-id]').length) return setTimeout(follow, 100, msg); // a page that comes back gets the board and the words at once
-  if (msg.done) lesson.rest();
-  else lesson.say(msg);
+function follow(msg, owner = lesson, at = performance.now()) {
+  if (!owner || owner !== lesson || owner.stream !== msg.stream) return;
+  if (msg.done) return owner.rest();
+  const elapsed = (performance.now() - at) / 1000;
+  if (!owner.all('[data-id], figure[data-assembly]').length) {
+    if (elapsed < msg.wait + msg.lasts) owner.later(0.05, () => follow(msg, owner, at));
+    return;
+  }
+  owner.say({ ...msg, wait: msg.wait - elapsed });
 }
 
 if (WATCH) addEventListener('message', (e) => { // the page around it, which the server has let in, passes on a question that was touched there
@@ -3170,7 +3180,9 @@ function takeIn(msg) {
     media.audio.onended = media.audio.onpause = () => setPerforming(false);
     media.audio.play().catch(() => {});
   } else if (msg.type === 'lesson') {
+    lesson?.rest();
     lesson = new Lesson(msg.acts, () => ['board', 'lead'].map((id) => cues.get(`${msg.stream}/${id}`)?.root).filter(Boolean));
+    lesson.stream = msg.stream;
     lesson.put(0);
   } else if (msg.type === 'saying') follow(msg);
   else if (msg.type === 'say') {

@@ -345,11 +345,11 @@ impl Answer {
         if !only {
             return Ok(Great::Main);
         }
-        if self.thing.is_some() {
+        if self.thing.is_some() || self.in_3d && self.data.get("pending").is_some() {
             return Ok(Great::Thing);
         }
         for label in truthy(&self.data, "pending").map_or(Ok(Vec::new()), labels)? {
-            if self.in_3d || prompts::is_look(label.as_str().ok_or(Wrong::Attribute)?) {
+            if prompts::is_look(label.as_str().ok_or(Wrong::Attribute)?) {
                 return Ok(Great::Thing);
             }
         }

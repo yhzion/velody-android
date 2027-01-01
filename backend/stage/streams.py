@@ -299,7 +299,7 @@ class Answer(Stream):
         listed = prompts.entries(self.data) and len(self.data.get("goods") or ()) < 2  # of several products their photos and names say more than rows
         # A chart and a list tell what he asked. A drawing tells nothing, so whatever else is known, it does not take the place of the true photo.
         only = self.in_3d or self.thing and self.thing["kind"] == "video" or not (listed or self.chart)
-        return "thing" if only and (self.thing or any(self.in_3d or is_look(p) for p in self.data.get("pending") or ())) else "main"
+        return "thing" if only and (self.thing or self.in_3d and "pending" in self.data or any(is_look(p) for p in self.data.get("pending") or ())) else "main"
 
     async def _settle(self):
         """As soon as the light is up, the place of everything is known."""

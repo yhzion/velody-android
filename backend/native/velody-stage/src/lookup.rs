@@ -6,6 +6,9 @@ pub(crate) mod house;
 pub(crate) mod look;
 pub(crate) mod sources;
 
+#[cfg(test)]
+mod guard_shape;
+
 pub(crate) use crate::between::LookUp;
 use crate::models;
 use crate::models::Models;

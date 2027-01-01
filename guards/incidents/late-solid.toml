@@ -1,0 +1,18 @@
+[[incident]]
+id = "rust-later-late-solid"
+fixed = "1.2.80"
+says = "답변이 끝난 뒤에 3D 모형이 준비돼도"
+cause = "the ordinary source deadline threw away the automatic solid order and the composed answer kept its photo even after the model became available"
+kind = "order"
+guards = ["test:test_stage_lookup.LookUpTest.test_a_late_solid_is_delivered_after_the_facts"]
+[incident.replant]
+file = "backend/stage/lookup.py"
+old = "if automatic and deferred is not None:"
+new = "if not automatic and deferred is not None:"
+[incident.rust]
+guards = ["cargo:velody-stage::lookup::guard_shape::late_solid_follows_the_facts"]
+marker = "late solid lost its answer"
+[incident.rust.replant]
+file = "backend/native/velody-stage/src/lookup/look.rs"
+old = "add_materials(done, &models)?;"
+new = "drop(models);"
