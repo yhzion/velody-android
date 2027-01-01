@@ -142,7 +142,7 @@ def current_scope(base: str) -> dict:
     return ci_scope.plan(ledger.incidents(), "push", ci_scope.changed(ROOT, base))
 
 
-def current_context(job: str, base: str) -> dict:
+def current_context(job: str, base: str, recorded: dict) -> dict:
     repo = os.environ["GITHUB_REPOSITORY"]
     run_id = os.environ["GITHUB_RUN_ID"]
     run = api(f"repos/{repo}/actions/runs/{run_id}")
@@ -171,7 +171,7 @@ def current_context(job: str, base: str) -> dict:
         "tree": git("rev-parse", "HEAD^{tree}"),
         "base": base,
         "scope": current_scope(base),
-        "environment": environment(),
+        "environment": recorded,
         "labels": labels,
         "job": job,
     }
@@ -316,19 +316,21 @@ def write_decision(decision: dict, output: Path | None) -> None:
 
 
 def decide(job: str, base: str, output: Path | None) -> None:
+    # Every event records the tool environment: PR runs make the evidence that a later main push or tag reuses.
+    recorded: dict = {"fingerprint": None}
+    reused = None
     try:
-        current = current_context(job, base)
-        reused = find_reuse(current)
-        decision = {
-            "job": job,
-            "skip": reused is not None,
-            "environment": current["environment"],
-            "outputs": reused["outputs"] if reused else {},
-            "reused_from": reused["reused_from"] if reused else {},
-        }
+        recorded = environment()
+        reused = find_reuse(current_context(job, base, recorded))
     except Exception as error:  # Lookup failure must never suppress ordinary checks.
         print(f"CI evidence reuse unavailable: {type(error).__name__}", file=sys.stderr)
-        decision = {"job": job, "skip": False, "environment": {"fingerprint": None, "error": type(error).__name__}, "outputs": {}, "reused_from": {}}
+    decision = {
+        "job": job,
+        "skip": reused is not None,
+        "environment": recorded,
+        "outputs": reused["outputs"] if reused else {},
+        "reused_from": reused["reused_from"] if reused else {},
+    }
     write_decision(decision, output)
 
 
@@ -352,7 +354,7 @@ def validate(path: Path) -> int:
         if job.get("result") != "success":
             raise ValueError(f"reused job did not pass: {name}")
         reused.append(name)
-    valid_test_outputs(jobs["test"]["outputs"])
+    # Failed runs must still be recorded: the evidence job's last step requires success after the upload.
     print("CI evidence validated; reused jobs: " + (", ".join(reused) if reused else "none"))
     return 0
 

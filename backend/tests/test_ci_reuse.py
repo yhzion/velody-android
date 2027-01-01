@@ -158,5 +158,27 @@ class ReuseTest(unittest.TestCase):
         self.assertEqual(self.validate("test")["outputs"]["native"], "success")
 
 
+class RecordingTest(unittest.TestCase):
+    def test_pull_request_run_records_evidence_a_main_push_can_parse(self):
+        run = {"head_sha": MERGE, "head_repository": {"full_name": "yhzion/velody-android"}, "event": "pull_request", "path": ci_reuse.CI_PATH, "run_attempt": 1}
+        with tempfile.TemporaryDirectory() as folder:
+            destination = Path(folder) / "output"
+            destination.touch()
+            env = {"GITHUB_OUTPUT": str(destination), "GITHUB_REPOSITORY": "yhzion/velody-android", "GITHUB_RUN_ID": "1", "GITHUB_REF": "refs/pull/1/merge"}
+            with patch.dict(os.environ, env), patch.object(ci_reuse, "api", return_value=run), patch.object(ci_reuse, "git", return_value=MERGE):
+                expected = ci_reuse.environment()["fingerprint"]
+                ci_reuse.decide("test", BASE, None)
+            written = dict(line.split("=", 1) for line in destination.read_text().splitlines())
+        self.assertEqual(written["skip"], "false")
+        self.assertEqual(ci_reuse.parse_environment(written["environment"])["fingerprint"], expected)
+
+    def test_failed_run_is_still_recordable(self):
+        jobs = {name: {"result": "failure", "outputs": {}} for name in ("guards", "test", "prove", "prove-rust", "prove_app")}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "results.json"
+            path.write_text(json.dumps({"jobs": jobs}))
+            self.assertEqual(ci_reuse.validate(path), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
