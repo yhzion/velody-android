@@ -9,6 +9,7 @@ This project includes or depends on the following third-party software:
 Bundled with the stage page (not in the APK):
 
 - MapLibre GL JS 6.23.1 (`backend/stage/web/vendor/maplibre/`) — BSD-3-Clause License (`LICENSE.txt` beside it).
+- meshoptimizer 1.3.0, the simplifier (`backend/stage/web/vendor/meshopt_simplifier.js`), Copyright (C) 2016-2026 Arseny Kapoulkine — MIT License.
 
 Server-side dependencies (not bundled in the APK):
 
