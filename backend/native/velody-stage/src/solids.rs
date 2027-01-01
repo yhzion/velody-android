@@ -21,11 +21,14 @@ use tokio::sync::watch;
 use tokio::time::{Instant, sleep};
 use velody_logic::py::num;
 use velody_logic::{solids, sys};
+use velody_out::net::{Decode, Headers, HttpReq, HttpValue, Method, OutError, http};
 use velody_out::run::{CollectSpec, CommandSpec, OutputData, collect};
 use velody_serve::{Turnstile, until};
 
 /// Part of every key: a better way of making makes everything anew.
 const RECIPE: &str = "pixal3d-1";
+/// How long the quick maker may take; its first run compiles kernels.
+const QUICK_PATIENCE: f64 = 120.0;
 const PERSON: &str = "Does this picture show a real human being, living or dead: a photograph, painting or portrait of an actual person, the face, the body or a large part of it? Statues, figurines, dolls, mannequins and invented or cartoon characters are not. JSON only: {\"person\": true} or {\"person\": false}";
 
 const PIXAL: (&str, &str) = ("Comfy-Org/Pixal3D", "18e1dedea2294d98e81a74897e6e760fb268ac07");
@@ -94,6 +97,7 @@ impl Process {
             let _written = write!(stem, "{byte:02x}");
         }
         let (key, poster) = (format!("{stem}.glb"), format!("{stem}.png"));
+        let fast_name = format!("{stem}-fast.glb");
         if self.making.borrow().contains_key(&key) {
             return Ok(Some(key));
         }
@@ -123,11 +127,17 @@ impl Process {
             let (thing_done, thing_job) = watch::channel(None);
             self.making.borrow_mut().insert(poster, poster_job);
             self.making.borrow_mut().insert(key.clone(), thing_job);
+            // The quick model comes first when its maker is set up: it is made from the same cut-out, in seconds.
+            let fast = studio.places.flito.is_some().then(|| {
+                let (fast_done, fast_job) = watch::channel(None);
+                self.making.borrow_mut().insert(fast_name.clone(), fast_job);
+                fast_done
+            });
             let (maker, turn) = (Maker { studio: studio.clone(), process: self.clone(), finder: Rc::clone(finder) }, self.maker.enter());
             studio.process.tasks.spawn("solid", move |cancel| async move {
                 // What still waits for the maker when the server stops is given up.
                 let _turn = until(&cancel, turn).await?;
-                maker.make(photo, stem, poster_done, thing_done).await;
+                maker.make(photo, stem, poster_done, thing_done, fast).await;
                 Ok(())
             });
         }
@@ -155,22 +165,28 @@ struct Maker {
 }
 
 impl Maker {
-    async fn make(&self, photo: PathBuf, stem: String, poster: Done, thing: Done) {
+    async fn make(&self, photo: PathBuf, stem: String, poster: Done, thing: Done, fast: Option<Done>) {
         let began = Instant::now();
         let name = format!("{stem}-{}", (self.studio.places.stamp)());
         let given = self.studio.places.house.join("in").join(format!("{name}.png"));
-        let made = self.shape(&photo, &stem, &name, &given, &poster).await;
+        let made = self.shape(&photo, &stem, &name, &given, &poster, fast.as_ref()).await;
         if let Err(why) = unlink(vec![given]).await {
             sys::report(format_args!("the maker's copy stays: {why}"));
         }
         let free = json!({"unload_models": true, "free_memory": true}); // the card has other work
         if ask_json(&self.studio.places.solids, "/free", Some(&free), 15.0).await.is_err_and(|why| why.body_cut()) {
-            self.process.stuck.borrow_mut().extend([poster, thing]);
+            self.process.stuck.borrow_mut().extend([poster, thing].into_iter().chain(fast));
             return;
         }
         // Before anybody hears of the end, so that whoever asks again then starts anew.
-        for file in [format!("{stem}.png"), format!("{stem}.glb")] {
+        for file in [format!("{stem}.png"), format!("{stem}.glb"), format!("{stem}-fast.glb")] {
             self.process.making.borrow_mut().remove(&file);
+        }
+        // A quick model that never came is told so, so that whoever waits for it stops waiting.
+        if let Some(fast) = &fast {
+            if fast.borrow().is_none() {
+                fast.send_replace(Some(Err(Arc::from("no quick model"))));
+            }
         }
         let source = photo.file_name().map(|name| name.display().to_string()).unwrap_or_default();
         match made {
@@ -191,13 +207,25 @@ impl Maker {
     }
 
     /// Makes the flat picture and then the thing, and says how large the thing is.
-    async fn shape(&self, photo: &Path, stem: &str, name: &str, given: &Path, poster: &Done) -> Result<usize, Fault> {
+    async fn shape(&self, photo: &Path, stem: &str, name: &str, given: &Path, poster: &Done, fast: Option<&Done>) -> Result<usize, Fault> {
         let folder = given.parent().map(Path::to_owned).unwrap_or_default();
         aside(move || fs::create_dir_all(folder)).await??;
         let picture = self.cut_out(photo, given, name).await?;
         let (materials, flat) = (self.studio.places.materials.clone(), format!("{stem}.png"));
         let picture = aside(move || store(&materials, &flat, &picture).map(|()| picture)).await??;
         poster.send_replace(Some(Ok(())));
+        if let (Some(flito), Some(fast)) = (self.studio.places.flito.as_deref(), fast) {
+            match self.quick(flito, picture.clone(), name, stem).await {
+                Ok(size) => {
+                    sys::report(format_args!("{stem} quick model, {:.1} MB", size as f64 / 1e6));
+                    fast.send_replace(Some(Ok(())));
+                }
+                Err(why) => {
+                    sys::report(format_args!("{stem} quick model failed: {:.200}", why.to_string()));
+                    fast.send_replace(Some(Err(why.to_string().into())));
+                }
+            }
+        }
         write_to(given.to_owned(), picture).await?;
         let file = given.file_name().map(|name| name.display().to_string()).unwrap_or_default();
         let raw = self.run(solids::shaping(&file, name)).await?;
@@ -205,9 +233,7 @@ impl Maker {
         unlink(vec![raw]).await?;
         let (mut tree, rest) = light?;
         // Yaw and pitch from which the photograph saw it (web/solids.js); the graph stays at home.
-        let asset =
-            tree.get_mut("asset").and_then(Value::as_object_mut).ok_or_else(|| Fault::Picture("a model without an asset".to_owned()))?;
-        asset.insert("extras".to_owned(), json!({"pose": [0, 0]}));
+        posed(&mut tree)?;
         let glb = join_glb(&tree, &rest);
         let size = glb.len();
         let (materials, thing) = (self.studio.places.materials.clone(), format!("{stem}.glb"));
@@ -229,6 +255,23 @@ impl Maker {
         let glb = glb?;
         let (tree, rest) = split_glb(&glb)?;
         Ok((tree, rest.to_vec()))
+    }
+
+    /// The quick model of the picture, from the quick maker (`tools/flito`): lightened as the fine one is, and stored as
+    /// `<stem>-fast.glb`. Its failure ends nothing: the fine model still comes.
+    async fn quick(&self, flito: &str, picture: Vec<u8>, name: &str, stem: &str) -> Result<usize, Fault> {
+        let raw = self.studio.places.house.join("in").join(format!("{name}-quick.glb"));
+        let model = quick_model(flito, picture).await?;
+        write_to(raw.clone(), model).await?;
+        let light = self.lightened(raw.clone()).await;
+        unlink(vec![raw]).await?;
+        let (mut tree, rest) = light?;
+        posed(&mut tree)?;
+        let glb = join_glb(&tree, &rest);
+        let size = glb.len();
+        let (materials, thing) = (self.studio.places.materials.clone(), format!("{stem}-fast.glb"));
+        aside(move || store(&materials, &thing, &glb)).await??;
+        Ok(size)
     }
 
     /// The thing alone, trimmed to its size, as PNG. A picture that is cut out already is taken as it is.
@@ -271,6 +314,34 @@ impl Maker {
 
 async fn write_to(file: PathBuf, bytes: Vec<u8>) -> Result<(), Fault> {
     Ok(aside(move || File::create(file)?.write_all(&bytes)).await??)
+}
+
+/// Its pose is the front of the photograph (web/solids.js turns the model to it), for both the quick and the fine model.
+fn posed(tree: &mut Value) -> Result<(), Fault> {
+    let asset = tree.get_mut("asset").and_then(Value::as_object_mut).ok_or_else(|| Fault::Picture("a model without an asset".to_owned()))?;
+    asset.insert("extras".to_owned(), json!({"pose": [0, 0]}));
+    Ok(())
+}
+
+/// One POST of the cut-out picture to the quick maker (`tools/flito/server.py`), and the binary glTF it answers with.
+async fn quick_model(flito: &str, picture: Vec<u8>) -> Result<Vec<u8>, OutError> {
+    let mut headers = Headers::default();
+    headers.set("Content-Type", "image/png");
+    let answer = http(HttpReq {
+        url: format!("{flito}/solid").into(),
+        method: Method::Post,
+        headers,
+        body: Some(picture),
+        timeout_s: QUICK_PATIENCE,
+        decode: Decode::Raw,
+        error_body: false,
+        ..HttpReq::default()
+    })
+    .await?;
+    match answer.value {
+        HttpValue::Raw(bytes) if !bytes.is_empty() => Ok(bytes.to_vec()),
+        _ => Err(OutError::Decode("no quick model".to_owned())),
+    }
 }
 
 /// The first picture or model that a finished job of the maker names.

@@ -442,7 +442,11 @@ class Solid {
     this.rest.renderOrder = -1;
     this.rest.frustumCulled = this.rest.visible = false;
     this.scene.add(this.key, this.turn, this.rest);
-    loader.loadAsync(`media/materials/${id}`).then((g) => this.take(g)).catch((e) => this.fail(e));
+    this.queue = Promise.resolve(); // the models that arrive are shown one after the other
+    this.shown = this.made = false;
+    // A quick model of the same picture may come first (tools/flito); the made one replaces it in place when it arrives.
+    loader.loadAsync(`media/materials/${id.replace(/\.glb$/, '-fast.glb')}`).then((g) => this.adopt(g)).catch(() => {});
+    loader.loadAsync(`media/materials/${id}`).then((g) => this.adopt(g, true)).catch((e) => { if (!this.shown) this.fail(e); });
   }
 
   fail(error) {
@@ -462,6 +466,28 @@ class Solid {
     this.turn.clear();
     this.body = this.mixer = null;
     console.warn(`solid ${this.id}: ${error?.message ?? 'unavailable'}`);
+  }
+
+  /** A model of this solid has arrived: the first one shows, and a made one replaces a quick one in place. */
+  adopt(gltf, made = false) {
+    this.queue = this.queue.then(async () => {
+      if (this.dead || (this.made && !made)) return releaseMeshes(gltf.scene);
+      this.made ||= made;
+      const old = [...this.turn.children];
+      for (const o of old) o.visible = false; // the old one stays until the new one is ready, and then goes
+      this.mixer?.stopAllAction();
+      this.mixer = null;
+      await this.take(gltf);
+      this.shown = true;
+      for (const o of old) {
+        this.turn.remove(o);
+        releaseMeshes(o);
+      }
+    }).catch((e) => {
+      if (!this.shown) this.fail(e);
+      else console.warn(`solid ${this.id}: ${e?.message ?? 'replacement failed'}`);
+    });
+    return this.queue;
   }
 
   async take(gltf) {

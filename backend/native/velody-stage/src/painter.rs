@@ -206,6 +206,8 @@ pub(crate) struct Places {
     pub painter: String,
     pub vectors: String,
     pub solids: String,
+    /// The quick 3D maker (`tools/flito`) on loopback, when it is set up; None: the fine maker alone.
+    pub flito: Option<String>,
     pub materials: PathBuf,
     /// Where the image model leaves what it painted.
     pub painted: PathBuf,

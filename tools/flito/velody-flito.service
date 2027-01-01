@@ -1,0 +1,26 @@
+[Unit]
+Description=Velody quick 3D from one picture (FLiTo, Apple research model, GPU 0, 127.0.0.1:8190). Opt-in; research use only.
+After=network-online.target
+# Without it pictures simply wait for the Pixal3D model: a server that keeps failing is given up after a while.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h/yhzion/velody-android/tools/flito
+Environment=CUDA_VISIBLE_DEVICES=0
+Environment=ATTN_BACKEND=xformers
+Environment=FLITO_REPO=%h/llms/flito/ml-flito
+Environment=FLITO_PORT=8190
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONWARNINGS=ignore
+ExecStart=%h/llms/flito/ml-flito/.pixi/envs/infer/bin/python %h/yhzion/velody-android/tools/flito/server.py
+Restart=on-failure
+RestartSec=5
+CPUWeight=30
+MemoryHigh=28G
+MemoryMax=36G
+OOMScoreAdjust=600
+
+[Install]
+WantedBy=default.target
