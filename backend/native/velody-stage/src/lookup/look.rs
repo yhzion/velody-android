@@ -1177,6 +1177,8 @@ fn jobs(gathering: &Rc<Gathering>, here: &Value, shown: Option<&Value>) -> Resul
         let (house, video) = (Rc::clone(house), words(video)?.to_owned());
         jobs.push(("영상".to_owned(), part("materials", async move { Ok(Value::Array(youtube(&house, &video).await?)) })));
     }
+    // its form is the answer: nobody has to ask for it to stand there
+    let formed = shown.filter(|_| !gathering.in_3d() && said_in(plan, "shape").is_some());
     let shown = shown.filter(|_| gathering.in_3d());
     let asked_three = |names: (String, String), shown: Value, found: Option<Rc<Pictures>>| -> Later<Result<Option<Object>, Fail>> {
         let gathering = Rc::clone(gathering);
@@ -1202,6 +1204,16 @@ fn jobs(gathering: &Rc<Gathering>, here: &Value, shown: Option<&Value>) -> Resul
         if let Some(shown) = shown {
             let called = if ko.is_empty() { &en } else { &ko };
             jobs.push((format!("{called} 3D 모델"), asked_three((ko.clone(), en), shown.clone(), Some(pictures))));
+        } else if let Some(shown) = formed {
+            let (gathering, shown) = (Rc::clone(gathering), shown.clone());
+            jobs.push((
+                String::new(),
+                part("materials", async move {
+                    // a ready model, or one made from its photo; a real person stays a photo, unsaid
+                    let mut told = three(&gathering.house, &gathering.ask, (&ko, &en), &gathering.have, &shown, Some(&pictures)).await?;
+                    Ok(told.shift_remove("materials").unwrap_or_else(|| json!([])))
+                }),
+            ));
         } else {
             // whether there is a true one is seen by the finder, not guessed by the plan; only who asked for it is told when not
             let house = Rc::clone(house);

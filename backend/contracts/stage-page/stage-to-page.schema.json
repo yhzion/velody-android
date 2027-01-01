@@ -2485,6 +2485,13 @@
               "type": "string",
               "description": "Absent unless the key is music, and when the track names no title."
             },
+            "made": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Absent unless the key is made: a song's own things that have been made into 3D, name -> file of the materials."
+            },
             "troupe": {
               "type": "string",
               "description": "Absent unless the key is music, and when no approved edition of this recording dances; then she dances alone."

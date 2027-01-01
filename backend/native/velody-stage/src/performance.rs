@@ -207,6 +207,10 @@ pub(crate) struct Performance {
     describing: Option<Task>,
     inviting: Option<Task>,
     translating: Option<Task>,
+    sculpting: Option<Task>,
+    /// The song's own things that have been tried to be made into 3D, and of those that were, name -> file.
+    tried: BTreeSet<String>,
+    own: Object,
     /// Beats and sections are there.
     measured: Cancel,
     heard: Cancel,
@@ -338,6 +342,10 @@ pub(crate) trait Hands {
         cancel: Cancel,
     ) -> Later<Result<i64, Stop>>;
     fn tell(&self, stage: &Rc<RefCell<Stage>>, message: Object, cancel: Cancel) -> Later<Result<(), Stop>>;
+    /// The file of a thing of this name made into 3D from a true photo of it, when it is there. A played hand has no maker.
+    fn sculpt(&self, _stage: &Rc<RefCell<Stage>>, _name: String, _cancel: Cancel) -> Later<Result<Option<String>, Stop>> {
+        Box::pin(async { Ok(None) })
+    }
     fn leave(&self, stage: &Rc<RefCell<Stage>>, session: &Rc<RefCell<Session>>);
     #[allow(clippy::too_many_arguments, reason = "what Session.answer is asked")]
     fn answer(
@@ -355,6 +363,11 @@ pub(crate) trait Hands {
 struct Real;
 
 impl Hands for Real {
+    fn sculpt(&self, stage: &Rc<RefCell<Stage>>, name: String, cancel: Cancel) -> Later<Result<Option<String>, Stop>> {
+        let stage = Rc::clone(stage);
+        Box::pin(async move { sculpted(&stage, &name, &cancel).await })
+    }
+
     fn look(&self, stage: &Rc<RefCell<Stage>>, track: Rc<RefCell<Object>>, model: String, looks: Vec<String>) -> Play {
         let look = concept::new_look(stage, track, model, looks);
         let concept = Rc::clone(&look.borrow().concept);
@@ -646,6 +659,9 @@ fn new_performance(
         describing: None,
         inviting: None,
         translating: None,
+        sculpting: None,
+        tried: BTreeSet::new(),
+        own: Map::new(),
         measured: Cancel::new(),
         heard: Cancel::new(),
         ready: Cancel::new(),
@@ -677,7 +693,7 @@ async fn run(stage: &Rc<RefCell<Stage>>, p: &Shared, cancel: Cancel) {
     match during(stage, p, &group).await {
         Ok(beside) => {
             let p = p.borrow();
-            for task in beside.iter().chain([&p.describing, &p.inviting, &p.translating]).flatten() {
+            for task in beside.iter().chain([&p.describing, &p.inviting, &p.translating, &p.sculpting]).flatten() {
                 task.cancel();
             }
         }
@@ -1274,12 +1290,22 @@ async fn tell_all(stage: &Rc<RefCell<Stage>>, p: &Shared, cancel: &Cancel) -> Re
         object([("type", "data".into()), ("key", "space".into()), ("value", Value::Object(of))])
     };
     tell_once(stage, p, "space", space, cancel).await?;
+    tell_own(stage, p, cancel).await?;
+    let waits = {
+        let p = p.borrow();
+        p.sculpting.is_none() && next_own(&p).is_some()
+    };
+    if waits {
+        let stage = Rc::clone(stage);
+        let task = child(p, "sculpt", |p, cancel| async move { sculpt(&stage, &p, &cancel).await });
+        p.borrow_mut().sculpting = task;
+    }
     let cues = cue_list(p)?;
     let gone: Vec<String> = p
         .borrow()
         .told
         .keys()
-        .filter(|name| *name != "space" && *name != "music" && !cues.iter().any(|(had, _)| had == *name))
+        .filter(|name| *name != "space" && *name != "music" && *name != "made" && !cues.iter().any(|(had, _)| had == *name))
         .cloned()
         .collect();
     let patterns = CUES.as_ref().map_err(|why| Stop::Failed(why.as_str().into()))?;
@@ -1365,6 +1391,70 @@ async fn tell_gateway(stage: &Rc<RefCell<Stage>>, p: &Shared, cancel: &Cancel) -
 }
 
 /// A message that the page does not have yet.
+/// A song's own things that are made into 3D. The maker takes one at a time, so a question of his waits for one only.
+const OWN_THINGS: usize = 3;
+
+/// The next great thing of a scene that neither the store nor the library has: it is drawn from simple shapes.
+fn next_own(p: &Performance) -> Option<String> {
+    if p.tried.len() >= OWN_THINGS {
+        return None;
+    }
+    let library = crate::simready::catalog();
+    p.rules
+        .scenes
+        .iter()
+        .filter_map(|scene| scene.get("set")?.get(0)?.get("form")?.as_str())
+        .find(|name| !p.tried.contains(*name) && !song_space::in_store(name) && library.is_none_or(|library| library.prop(name).is_none()))
+        .map(str::to_owned)
+}
+
+/// Makes them while the song goes on; the page puts each in the drawn one's place when it is there.
+async fn sculpt(stage: &Rc<RefCell<Stage>>, p: &Shared, cancel: &Cancel) -> Result<(), Stop> {
+    loop {
+        let Some(name) = next_own(&p.borrow()) else { break };
+        p.borrow_mut().tried.insert(name.clone());
+        let hands = hands(stage);
+        if let Some(key) = hands.sculpt(stage, name.clone(), cancel.clone()).await? {
+            p.borrow_mut().own.insert(name, key.into());
+            tell_own(stage, p, cancel).await?;
+        }
+    }
+    p.borrow_mut().sculpting = None;
+    Ok(())
+}
+
+async fn sculpted(stage: &Rc<RefCell<Stage>>, name: &str, cancel: &Cancel) -> Result<Option<String>, Stop> {
+    let words = name.replace(['-', '_'], " ");
+    let photos = crate::finder::photos::photos(stage, words, String::new(), 1, true, false, cancel).await?;
+    let Some(photo) = photos.first().and_then(|photo| photo.get("key")).and_then(Value::as_str) else { return Ok(None) };
+    let (studio, finder) = (crate::painter::studio(stage), crate::finder::photos::for_solids(stage));
+    let solids = stage.borrow().solids.clone();
+    let key = match solids.order(&studio, &finder, photo).await {
+        Ok(Some(key)) => key,
+        Ok(None) => return Ok(None),
+        Err(why) => {
+            sys::report(format_args!("performance: {name} stays drawn: {why}"));
+            return Ok(None);
+        }
+    };
+    if let Some(mut job) = solids.job(&studio.places.materials.join(&key)) {
+        let made = until(cancel, job.wait_for(Option::is_some)).await?.is_ok_and(|end| matches!(*end, Some(Ok(()))));
+        if !made {
+            return Ok(None);
+        }
+    }
+    Ok(Some(key))
+}
+
+async fn tell_own(stage: &Rc<RefCell<Stage>>, p: &Shared, cancel: &Cancel) -> Result<(), Stop> {
+    let own = p.borrow().own.clone();
+    if own.is_empty() {
+        return Ok(());
+    }
+    let message = object([("type", "data".into()), ("key", "made".into()), ("value", object([("made", Value::Object(own))]).into())]);
+    tell_once(stage, p, "made", message, cancel).await
+}
+
 async fn tell_once(stage: &Rc<RefCell<Stage>>, p: &Shared, name: &str, message: Object, cancel: &Cancel) -> Result<(), Stop> {
     let message = Value::Object(message);
     let said = dumps(&message);

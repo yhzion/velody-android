@@ -53,6 +53,10 @@ The stage server (`backend/stage/director.py`) and the page it serves (`backend/
 | `touched` | stage-to-page | `backend/stage/director.py` (`watch_link`) | `backend/stage/web/stage.js` (`takeIn`) |
 | `watched` | stage-to-page | `backend/stage/director.py` (`arrive`), `backend/stage/director.py` (`tell_page_who_looks`) | `backend/stage/web/stage.js` (`takeIn`) |
 
+## Sent by the Rust stage only
+
+- `data` with the key `made`: `value.made` maps a song's own things to the 3D files made from photos of them (`backend/native/velody-stage/src/performance.rs` (`tell_own`)); the page reads it in `takeIn`.
+
 ## Differences between the ends
 
 A difference is stated here, not repaired. Sent and not read means the sender sends it and the receiver does not read it by name; read and never sent means the receiver reads it and no sender in the tree sends it.

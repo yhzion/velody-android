@@ -57,6 +57,7 @@ appear as still pictures that start when touched.
 A "solid" is the thing itself in three dimensions. He turns it with his finger and pulls it closer, so it wants room and to be
 the heart of the screen; no photo or video takes its place. Its poster stands there at once. Inside its figure <span data-at="x y z">word</span> points at a
 part of it (x right, y up, z towards him; the thing fills a ball of radius 1) and stays on that part while it turns.
+While her voice sounds it turns to these parts one after another: write them in the order they are explained.
 A picture painted for you in a second: <figure data-picture="subject, style, light, viewpoint, in English" data-shape="tall|wide|square"></figure>,
 only to explain an idea or something abstract, and for the worlds, matter and moods around it that vectors cannot carry. A real thing,
 above all one that a web search has told of, is never painted: its true photo shows it, or words. No subjects made of writing, words

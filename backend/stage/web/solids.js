@@ -15,6 +15,10 @@ const HALF = (FOV / 2) * (Math.PI / 180);
 const FAR = 1 / Math.sin(HALF); // from here a ball of radius 1 fills the view
 const PLANE = FAR * Math.tan(HALF); // half the height of the view, measured at the ball's centre
 const TILT = 1.35;
+const SAYS = 0.08; // her voice above this is speaking
+const BREATH_S = 0.35; // a silence this long ends a sentence
+const STAYS_S = 1.6; // and no part is left sooner than this
+const DONE_S = 2.5; // so long silent, and she has finished
 const STAND = [-0.5, 0.12]; // yaw and pitch from which ready models are photographed for their picture (finder.py)
 const FITS = 0.6; // below this the picture surely shows another view, and only gives way; above it, the pose is trusted
 
@@ -430,6 +434,9 @@ class Solid {
     this.here = 1;
     this.music = 0;
     this.tags = [];
+    this.part = -1; // which of its parts her voice has come to
+    this.stayed = this.quiet = 0;
+    this.focus = null;
     this.uniforms = {
       uForm: { value: 0 }, uHere: { value: 1 }, uGlow: { value: new THREE.Vector3(1, 1, 1) }, uSpan: { value: new THREE.Vector2(-1, 1) },
       uPic: { value: null }, uPicAt: { value: new THREE.Vector4() }, uAlike: { value: 0 }, uToFront: { value: new THREE.Matrix4() },
@@ -585,6 +592,8 @@ class Solid {
     this.figure = figure;
     drawn = null;
     this.tags = [...figure.querySelectorAll('[data-at]')].map((el) => new Tag(el, this, before));
+    this.part = -1; // new words, from the first of them
+    this.focus = null;
     leaving.push(...before.filter((t) => !t.heir));
   }
 
@@ -660,6 +669,7 @@ class Solid {
     this.mixer?.update(dt);
     this.idle += dt;
     if (this.keep && this.idle > LEFT_S) this.keep = this.large = false;
+    this.narrate(dt, beat);
     if (!this.held) this.move(dt, beat);
 
     // Where it is. The finger may pull it beyond the edges; without the finger it is always whole.
@@ -695,6 +705,23 @@ class Solid {
     this.lift = this.music * (0.35 * beat.bass + 0.5 * beat.pulse * beat.bass);
   }
 
+  /** Her voice goes through its parts: each new sentence brings the next one to the front, and after the last the whole thing. */
+  narrate(dt, beat) {
+    if (!this.tags.length || this.music || this.keep || this.form < 1) {
+      this.focus = null;
+      return;
+    }
+    this.stayed += dt;
+    if (beat.voice > SAYS) {
+      if (this.part < 0 || (this.quiet > BREATH_S && this.stayed > STAYS_S)) {
+        this.part++;
+        this.stayed = 0;
+      }
+      this.quiet = 0;
+    } else if ((this.quiet += dt) > DONE_S) this.part = -1;
+    this.focus = this.tags[this.part]?.point ? this.tags[this.part] : null;
+  }
+
   /** Its own movement: the throw of the finger, one look at all its sides, the way back to the front, the dance. */
   move(dt, beat) {
     const { v, front } = this;
@@ -712,7 +739,12 @@ class Solid {
       return;
     }
     let to = front.yaw;
-    if (this.tour < 1) {
+    if (this.focus) { // the part she speaks of comes towards him, a little from the side so that its word stays beside it
+      this.tour = 1;
+      const { x, z } = this.focus.point;
+      const facing = x * x + z * z > 0.04 ? 0.35 - Math.atan2(x, z) : front.yaw; // a part on the axis is seen from the front
+      to = this.yaw + Math.atan2(Math.sin(facing - this.yaw), Math.cos(facing - this.yaw));
+    } else if (this.tour < 1) {
       if (this.form > 0.2 || !this.pic) this.tour = Math.min(1, this.tour + dt / (calm ? TOUR_S * 0.6 : TOUR_S));
       const p = this.tour;
       to = calm ? front.yaw + 0.6 * Math.sin(p * 2 * Math.PI) * smooth(p * 4) * smooth((1 - p) * 4) : front.yaw + 2 * Math.PI * (p * p * (3 - 2 * p));
@@ -729,6 +761,7 @@ class Solid {
       this.yaw -= this.dance - Math.atan2(Math.sin(this.dance), Math.cos(this.dance));
       this.dance = 0;
     }
+    if (!this.focus && this.tour === 1 && !this.music) to = this.yaw + Math.atan2(Math.sin(to - this.yaw), Math.cos(to - this.yaw));
     spring(this, 'yaw', to, 3.2, dt);
     spring(this, 'pitch', front.pitch, 3.2, dt);
   }
@@ -878,7 +911,7 @@ function placeTags(dt, W, H) {
   for (const s of solids.values()) {
     for (const t of s.tags) {
       if (!t.project()) continue;
-      t.goal = s.absent || (s.held && s.zoom > 2.2) ? 0 : t.shown;
+      t.goal = s.absent || (s.held && s.zoom > 2.2) ? 0 : s.focus && s.focus !== t ? t.shown * 0.3 : t.shown;
       if (t.goal > 0.01 && !t.on) {
         t.on = true;
         t.box.showPopover(); // from here on its own entrance plays
@@ -947,6 +980,7 @@ function placeTags(dt, W, H) {
     over.setAttribute('d', d);
     dot.setAttribute('cx', dx.toFixed(1));
     dot.setAttribute('cy', dy.toFixed(1));
+    dot.setAttribute('r', t.solid.focus === t ? 5 : 2.4);
   }
   leaving = leaving.filter((t) => {
     t.alpha -= dt * 3.5;
