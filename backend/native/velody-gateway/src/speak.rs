@@ -6,9 +6,10 @@
 //! What plays is cut by what he says (`play_clip` looks before every frame), and nothing of hers begins while he speaks
 //! (`let_boss_finish`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use futures_util::FutureExt as _;
 use serde_json::Value;
 use velody_logic::audio::f32_to_pcm16;
 use velody_logic::handover::Said;
@@ -51,6 +52,8 @@ pub struct State {
     pub wordless_s: f64,
     /// When the phone will have played the clips it has been sent.
     pub plays_until: f64,
+    /// Shared by lines of this device, even if the replacement has no echo canceller or task capability.
+    pub(crate) private_echo_until: Rc<Cell<f64>>,
     pub said_seq: u64,
     /// The wait that ends the muting for a sound that has stopped, for music
     pub music_ends: Option<Task>,
@@ -65,10 +68,18 @@ impl Default for State {
             waited_s: 0.0,
             wordless_s: 0.0,
             plays_until: f64::NEG_INFINITY,
+            private_echo_until: Rc::new(Cell::new(f64::NEG_INFINITY)),
             said_seq: 0,
             music_ends: None,
             video_ends: None,
         }
+    }
+}
+
+impl State {
+    /// Renew only through actual playback and its tail. An older line's cleanup must never shorten a newer read.
+    fn protect_private(&self, through: f64) {
+        self.private_echo_until.set(self.private_echo_until.get().max(through + crate::phone::ECHO_TAIL_S));
     }
 }
 
@@ -124,16 +135,34 @@ pub async fn address(phone: &PhoneRef, talk: &Rc<Speech>) -> Result<(), Stop> {
 /// # Errors
 /// When the wait cannot go on.
 pub async fn play_frame(phone: &PhoneRef, audio: &[f32]) -> Result<bool, Stop> {
-    if stopped(&phone.borrow()) {
-        return Ok(false);
+    paced_frame(phone, audio, Playback::Public).await
+}
+
+enum Playback {
+    Public,
+    Private,
+}
+
+async fn paced_frame(phone: &PhoneRef, audio: &[f32], playback: Playback) -> Result<bool, Stop> {
+    {
+        let phone = phone.borrow();
+        if stopped(&phone) {
+            return Ok(false);
+        }
+        if let Playback::Private = playback {
+            // The send can yield or be cancelled after handing the frame to the socket.
+            phone.speaking.protect_private(phone.core.clock.mono().max(phone.speaking.plays_until) + FRAME_SECONDS);
+        }
     }
     line::send_audio(phone, f32_to_pcm16(audio).into()).await?;
     let (clock, ahead) = {
         let mut phone = phone.borrow_mut();
         let now = phone.core.clock.mono();
         phone.speaking.plays_until = now.max(phone.speaking.plays_until) + FRAME_SECONDS;
-        if rms(audio) > VOICE_RMS {
-            sounds_at(&mut phone, now);
+        match playback {
+            Playback::Public if rms(audio) > VOICE_RMS => sounds_at(&mut phone, now),
+            Playback::Public => {}
+            Playback::Private => phone.speaking.protect_private(phone.speaking.plays_until),
         }
         (phone.core.clock.clone(), phone.speaking.plays_until - 2.0 * FRAME_SECONDS - now)
     };
@@ -212,6 +241,7 @@ async fn sound(phone: &PhoneRef, source: Source, playing: bool, ends_after: Opti
             *source.playing(&mut phone.sounds) = true;
         }
         if muted {
+            phone.android_tasks.interrupt();
             tracing::info!(target: log::GATEWAY, "session {} {} playing: conversation muted", phone.id, source.as_str());
         }
         muted
@@ -310,6 +340,85 @@ pub async fn report(phone: &PhoneRef, speech: &str, again: bool, passing: bool) 
     // a question keeps the conversation, and would end with it
     let back = passing && muted && !phone.borrow().question_waits();
     speak(phone, &speech, back, !back).await
+}
+
+/// Never queue a private reading behind another speaker, even if the line may be free later.
+pub(crate) fn may_read_private(phone: &Phone) -> bool {
+    crate::android_tasks::private_voice(phone)
+        && !phone.clip_playing
+        && !phone.speak_lock.locked()
+        && !phone.boss_goes_on()
+        && phone.turn.held != Some(true)
+}
+
+/// No normal speech hooks, error text, memory, captions or transcript. Synthesis does not hold the speech lock.
+pub(crate) async fn read_private(phone: &PhoneRef, text: String, stop: &Cancel) -> Result<(), Stop> {
+    let core = core_of(phone);
+    let Some(synthesize) = &core.deps.synthesize_private else { return Ok(()) };
+    if stop.is_cancelled() || !may_read_private(&phone.borrow()) {
+        return Ok(());
+    }
+    let Ok(Some(audio)) = spawn::wait(velody_serve::until(stop, synthesize(&text))).await? else { return Ok(()) };
+    // The microphone gate handles echo. Even temporarily replacing `said` would expose these words to side talk.
+    drop(text);
+    if audio.is_empty() || stop.is_cancelled() || !may_read_private(&phone.borrow()) {
+        return Ok(());
+    }
+    let Some(_floor) = phone.borrow().speak_lock.enter().now_or_never() else { return Ok(()) };
+    let muted = {
+        let mut phone = phone.borrow_mut();
+        let muted = phone.mode == Mode::Idle;
+        if muted {
+            phone.mode = Mode::Tap;
+        }
+        phone.clip_playing = true;
+        phone.cut = false;
+        phone.speaking.protect_private(core.clock.mono());
+        muted
+    };
+    // Cleanup also runs when the line is cancelled in the middle of a send or a wait.
+    let played = play_private(phone, &audio, muted, stop).await;
+    drop(audio);
+    let restore = {
+        let mut phone = phone.borrow_mut();
+        phone.clip_playing = false;
+        phone.speaking.protect_private(core.clock.mono().max(phone.speaking.plays_until));
+        !phone.closed && (phone.state == PhoneState::Speaking || muted && phone.state == PhoneState::Idle)
+    };
+    if restore {
+        let back = {
+            let phone = phone.borrow();
+            muted && phone.mode == Mode::Tap && phone.turn.held.is_none() && !phone.silent() && !phone.question_waits()
+        };
+        if back {
+            modes::set_mode(phone, Mode::Idle, "stop_phrase").await?;
+        } else {
+            modes::rest(phone).await?;
+        }
+    }
+    played
+}
+
+async fn play_private(phone: &PhoneRef, audio: &[f32], muted: bool, stop: &Cancel) -> Result<(), Stop> {
+    if muted {
+        line::send_json(phone, msg("mode", [("mode", Value::from("tap")), ("reason", Value::from("report"))])).await?;
+    }
+    if stop.is_cancelled() || !crate::android_tasks::private_voice(&phone.borrow()) {
+        return Ok(());
+    }
+    modes::set_state(phone, PhoneState::Speaking).await?;
+    for chunk in audio.chunks(FRAME_SAMPLES) {
+        if stop.is_cancelled() || !crate::android_tasks::private_voice(&phone.borrow()) {
+            break;
+        }
+        if !paced_frame(phone, chunk, Playback::Private).await? {
+            break;
+        }
+    }
+    // Even after interruption, frames already sent are ahead of playback. Do not release the cast gate early.
+    let until = phone.borrow().speaking.plays_until;
+    spawn::wait(core_of(phone).clock.sleep_until(until)).await?;
+    Ok(())
 }
 
 fn out_of_patience(state: &State) -> bool {

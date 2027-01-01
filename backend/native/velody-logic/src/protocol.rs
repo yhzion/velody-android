@@ -12,6 +12,8 @@ pub const STATES: [&str; 4] = ["idle", "listening", "thinking", "speaking"];
 /// `android_task_press`: a task's `blocked` may say that only a button of the owner is left.
 pub const FEATURES: [&str; 9] =
     ["wake", "stop_phrase", "stage", "music", "memory", "models", "question", "connectors", "android_task_press"];
+/// Optional top-level welcome field, not a member of the released feature enum.
+pub const ANDROID_TASK_SPEECH: &str = "android_task_speech";
 /// What he does with the services she reads for him.
 pub const CONNECTING: [&str; 5] = ["connectors", "set_connector", "connect", "disconnect", "signed_in"];
 

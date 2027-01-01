@@ -39,9 +39,10 @@ Rust gateway offers drafts. An older gateway ignores the capability and
 reports. Without the capability, an explicit phone request gets an unavailable
 notice, not a connector lookup. Neither an operator injection nor `say` is
 an owner's spoken request. A device named in the request stays in its text:
-only the originating phone gets it, and its owner selects and approves the
-local or remote destination there. No credentials, invitations, addresses,
-screen contents or findings travel back to the gateway.
+only the originating phone gets it. Its owner may approve the same-phone
+task on a sheet over Velody, or select and approve a destination manually.
+Credentials, invitations, addresses and screen images never travel back to
+the gateway. Only the separately approved readback below carries an answer.
 
 One start waits for review. The phone can decline it or send `active` upon
 confirmation; a manual start may instead open with `active` and a fresh id.
@@ -58,10 +59,36 @@ sends it only when `welcome.features` has `android_task_press`.
 Ids cannot be reused, transferred between phones or resumed on a replacement
 socket. On disconnect the binding ends; drafts and notices are not queued.
 
+### Private readback
+
+The Rust gateway adds the optional **top-level** `welcome.android_task_speech: true`
+only after the local voice service confirms `private_synthesis: true` on
+`GET /health`. It is not a value in the closed `features` list. Older phones
+ignore the field. Without it (including on the Python gateway), the approval
+does not offer speech and the answer stays on the screen.
+
+The phone sends `android_task_answer` only for an accepted same-phone handoff
+whose approval disclosed sending the answer to the PC to read aloud. This
+includes typed goals. Manual invitations and remote tasks never send one.
+The phone enforces the kind of approval: `active` and `reply` do not identify
+it to the gateway. The state frame never carries the goal or the answer.
+The phone sends at most 300 UTF-16 units, including the notice that the rest
+is on screen if it shortened the answer.
+
+An accepted `reply` allows one answer within 10 seconds on that connection
+and id, until a new task or disconnect. Without private listening conditions
+or if `POST /synth-private` fails, nothing is spoken. No queued playback,
+ordinary synthesis, cache, caption, transcript, memory, model or stage event.
+Only the submitting socket gets PCM and an `android_task_speech_end` for that
+id after the final frame, or just the end if speech is skipped. A mismatched
+or duplicate submission gets neither. The phone prevents casting through the
+end and local playback drain, or until that line is discarded.
+
 ## Messages
 | Message | Direction | Sent by | Read by |
 |---|---|---|---|
 | `android_task` | gateway-to-phone | `backend/native/velody-gateway/src/android_tasks.rs` (`draft`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
+| `android_task_speech_end` | gateway-to-phone | `backend/native/velody-gateway/src/android_tasks.rs` (`speech_end`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
 | `app_update` | gateway-to-phone | `backend/actions.py` (`update`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
 | `assistant_text` | gateway-to-phone | `backend/native/velody-gateway/src/android_tasks.rs` (`notice`), `backend/speech.py` (`_tell`), `backend/voice_gateway.py` (`listen`), `backend/voice_gateway.py` (`_speak_locked`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
 | `connectors` | gateway-to-phone | `backend/actions.py` (`answer_connectors`), `backend/actions.py` (`switch`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
@@ -75,8 +102,9 @@ socket. On disconnect the binding ends; drafts and notices are not queued.
 | `sign_in` | gateway-to-phone | `backend/actions.py` (`answer_connectors`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
 | `state` | gateway-to-phone | `backend/voice_gateway.py` (`set_state`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
 | `user_text` | gateway-to-phone | `backend/voice_gateway.py` (`show_polished`), `backend/voice_gateway.py` (`show_said`), `backend/voice_gateway.py` (`unshow_said`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
-| `welcome` | gateway-to-phone | `backend/voice_gateway.py` (`run`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
+| `welcome` | gateway-to-phone | `backend/native/velody-gateway/src/line.rs` (`welcome`), `backend/voice_gateway.py` (`run`) | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`decodeServerEvent`) |
 | `aecho` | phone-to-gateway | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`aecho`) | `backend/voice_gateway.py` (`on_control`) |
+| `android_task_answer` | phone-to-gateway | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`androidTaskAnswer`) | `backend/native/velody-gateway/src/android_tasks.rs` (`answer`) |
 | `android_task_state` | phone-to-gateway | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`androidTaskState`) | `backend/native/velody-gateway/src/line.rs` (`on_control`), `backend/native/velody-gateway/src/android_tasks.rs` (`reported`) |
 | `answer` | phone-to-gateway | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`answer`) | `backend/voice_gateway.py` (`on_answer`), `backend/voice_gateway.py` (`on_control`) |
 | `connect` | phone-to-gateway | `app/src/main/java/io/github/yhzion/velody/voice/WireCodec.kt` (`connect`) | `backend/actions.py` (`on_control`), `backend/connectors.py` (`answer`), `backend/voice_gateway.py` (`on_control`) |

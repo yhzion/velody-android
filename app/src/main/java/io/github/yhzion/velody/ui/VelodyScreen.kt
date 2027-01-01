@@ -159,6 +159,7 @@ internal fun VelodyRoot(
         remember(it) { it.panel.map { panel -> panel != null }.distinctUntilChanged() }
             .collectAsState(remember(it) { it.panel.value != null }).value
     } == true
+    val reading = tasks?.speaking?.collectAsState()?.value == true
 
     val context = LocalContext.current
     LaunchedEffect(signIn) {
@@ -295,12 +296,12 @@ internal fun VelodyRoot(
             caster.broadcast(address != null && stage.ready)
         } else stage.broadcast
         fun cast(on: Boolean) {
-            if (on && tasks?.panel?.value != null) return
+            if (on && tasks?.blocksCast == true) return
             if (android.os.Build.VERSION.SDK_INT >= 37 && caster != null) caster.toggle(on, address)
-            else stage.broadcastTo(on)
+            else if (!on || tasks?.casting(stage, true) != false) stage.broadcastTo(on)
         }
-        LaunchedEffect(taskOpen, broadcast?.enabled, native) {
-            if (taskOpen && broadcast?.enabled == true) cast(false)
+        LaunchedEffect(taskOpen, reading, broadcast?.enabled, native) {
+            if ((taskOpen || reading) && broadcast?.enabled == true) cast(false)
         }
         if (showSettings) {
             // Without the levels, or the whole sheet would be composed anew thirty times a second while she speaks.
@@ -314,6 +315,7 @@ internal fun VelodyRoot(
                 broadcast = broadcast,
                 onBroadcast = ::cast,
                 taskOpen = taskOpen,
+                reading = reading,
                 openTasks = tasks?.let { { if (it.open()) showSettings = false } },
                 onDismiss = { showSettings = false },
             )

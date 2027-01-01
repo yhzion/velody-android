@@ -72,6 +72,7 @@ internal fun SettingsSheet(
     checkAtOnce: Boolean = controller is VoiceController,
     openTasks: (() -> Unit)? = null,
     taskOpen: Boolean = false,
+    reading: Boolean = false,
 ) {
     var confirmOff by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -203,6 +204,7 @@ internal fun SettingsSheet(
                 title = "Cast screen",
                 subtitle = when {
                     taskOpen -> "Unavailable during an Android task"
+                    reading -> "Unavailable while Velody reads a private answer"
                     broadcast == null -> "Available when the screen is ready"
                     !broadcast.enabled -> "Share your phone's screen and audio on the presentation display"
                     broadcast.watching -> "Casting to the presentation display"
@@ -214,7 +216,7 @@ internal fun SettingsSheet(
                     onBroadcast(on)
                 },
                 modifier = Modifier.semantics { contentDescription = "Cast screen" },
-                enabled = broadcast != null && (!taskOpen || broadcast.enabled),
+                enabled = broadcast != null && ((!taskOpen && !reading) || broadcast.enabled),
             )
 
             if (openTasks != null) {
