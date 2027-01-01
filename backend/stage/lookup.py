@@ -79,6 +79,8 @@ Whatever you write for "wiki", "see", "web", "news", "near" and "video" is read 
   building, dish, product, artwork, planet. Whoever asks about it is shown its true photo, so it goes along with nearly every
   "wiki"; not for ideas, laws, sums or firms. It also brings the thing itself in three dimensions, to be turned by hand: whoever
   wants to see something in 3D, from all sides or turning ("3D로 보여 줘", "돌려 보고 싶어") gets it by "see" and "wiki", never by "web" or "video".
+"shape": true  beside "see" when the answer lies in the thing's form, its parts, how it is built or works: it then stands in 3D
+  unasked. Never for a person.
 "goods": true  beside "see" or "web" when it is about things that are made and sold: a product by its name, what to buy, a new one that
   has come out, its price or its reviews. A product asked about by its name is named in "see" as well. Only true photos are shown of
   such things, cut from their background, and no picture of them is painted.
@@ -1375,6 +1377,11 @@ def in_three(ask: str, names: tuple[str, str], have: dict, shown: list[str], fou
     return made_of(new, names[0] or names[1]) if new else []
 
 
+def formed(ask: str, names: tuple[str, str], have: dict, shown: list[str], found) -> list[dict]:
+    """The thing whose form is the answer, unasked: a ready model, or one made from its photo. A real person stays a photo, unsaid."""
+    return three(ask, names, have, shown, found).get("materials", [])
+
+
 # ---------------------------------------------------------------- one question
 
 def _gist(value, room: int = 240):
@@ -1519,6 +1526,8 @@ def _jobs(plan: dict, here: str, ask: str, model: str, location: dict | None, ha
         add(f"{names[0]} 사진", "materials", pictures.result)
         if in_3d:
             jobs.append((f"{names[0] or names[1]} 3D 모델", partial(three, ask, names, have, shown, pictures)))
+        elif plan.get("shape") and shown is not None:  # its form is the answer: nobody has to ask for it to stand there
+            add("", "materials", formed, ask, names, have, shown, pictures)
         else:  # Always: whether there is a true one is seen by the finder, not guessed by the plan. Only who asked for it is told when there is none.
             add("", "materials", solid, *names)
     elif in_3d and (POINTS.search(ask) or not plan["web"] and not plan["wiki"]):  # "이거 3D로": it is what is on the screen, and nobody has to name it

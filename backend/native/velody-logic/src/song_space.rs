@@ -1207,6 +1207,11 @@ pub fn _part(kind: &str, matter: &str, position: [f64; 3], size: [f64; 3]) -> Pa
     Part { kind: kind.to_owned(), matter: Some(matter.to_owned()), x, y, z, w, h, d, turn: Some(0.0), tilt: Some(0.0), ..Part::default() }
 }
 
+/// Whether the store has a thing of this name; any other was drawn for its song.
+pub fn in_store(name: &str) -> bool {
+    stock().is_ok_and(|stock| lookup(&stock.things, name).is_some())
+}
+
 fn thing(name: &str) -> Result<Vec<Part>> {
     let stock = stock()?;
     let (parts, _) = lookup(&stock.things, name).ok_or(Fault::Missing("thing"))?;

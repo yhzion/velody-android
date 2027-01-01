@@ -128,6 +128,16 @@ export class SongModels {
     this.active = 0;
     this.asked = new Map(); // to the thinner: id -> answer
     this.serial = 0;
+    this.own = new Map(); // a song's own things that the server has made from a photo: name -> file
+    this.lacking = []; // what stands as its drawn shape, because there was no model for it yet
+  }
+
+  /** Models that came while the song goes on take their shapes' places. */
+  know(made) {
+    for (const [name, key] of Object.entries(made)) this.own.set(name, key);
+    const lacking = this.lacking;
+    this.lacking = [];
+    for (const [set, data] of lacking) if (!set.disposed) this.request(set, data);
   }
 
   reset() {
@@ -136,10 +146,12 @@ export class SongModels {
     this.keys.clear();
     for (const entry of this.models.values()) entry.pending.then((model) => model && closed(model));
     this.models.clear();
+    this.lacking = [];
     for (const job of this.queue.splice(0)) job.resolve(null);
   }
 
   forget(set) {
+    this.lacking = this.lacking.filter(([other]) => other !== set);
     for (const [key, entry] of this.models) {
       entry.sets.delete(set);
       if (entry.sets.size) continue;
@@ -153,12 +165,13 @@ export class SongModels {
     if (!/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$/.test(name)) return;
     const { signal } = this.controller;
     try {
-      if (!this.keys.has(name)) {
+      if (!this.own.has(name) && !this.keys.has(name)) {
         const request = this.fetch(`/simready/props/${name}`, signal).then(async (r) => r.status === 200 ? (await r.json())[name] : null);
         this.keys.set(name, request);
       }
-      const key = await this.keys.get(name);
-      if (set.disposed || signal.aborted || !/^3d-[0-9a-f]{12}\.glb$/.test(key)) return;
+      const key = this.own.get(name) ?? await this.keys.get(name);
+      if (set.disposed || signal.aborted) return;
+      if (!/^3d-[0-9a-f]{12}\.glb$/.test(key)) return void this.lacking.push([set, { id, model: item, moves, back }]);
       let entry = this.models.get(key);
       if (!entry) {
         const sets = new Set();

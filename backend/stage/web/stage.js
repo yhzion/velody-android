@@ -2284,10 +2284,12 @@ function enterSpace() {
   settleIn();
 }
 let surroundings = null; // the description of the space, as the server has sent it last
+let ownThings = {}; // the songs' own things that have been made into 3D, as the server has sent them last
 /** What the space is like, and its colours for whatever the page itself writes over it. */
 function settleIn() {
   if (!surroundings || surroundings.id !== media.data?.id) return;
   take?.learn(surroundings);
+  take?.models.know(ownThings);
   without(surroundings.away ?? []);
   setPalette(surroundings.palette, surroundings.ink);
   base.setPalette(surroundings.palette.slice(1, 4));
@@ -3155,6 +3157,9 @@ function takeIn(msg) {
   } else if (msg.type === 'data' && msg.key === 'space') {
     surroundings = msg.value;
     settleIn();
+  } else if (msg.type === 'data' && msg.key === 'made') {
+    ownThings = msg.value;
+    take?.models.know(ownThings);
   } else if (msg.type === 'dance') {
     dances.set(msg.id, msg.plan);
     if (dances.size > 8) dances.delete(dances.keys().next().value);

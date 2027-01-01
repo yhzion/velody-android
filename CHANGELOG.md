@@ -4,6 +4,14 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.78] - 2027-01-01
+
+### Added
+
+- When the shape of a thing is the answer, it now stands in 3D without being asked for.
+- A 3D thing with labelled parts now turns to one part after another and marks it while Velody speaks.
+- A main object of a 3D music video that neither the object store nor the model library has is now also made into 3D from a photo, and takes the place of its simple drawn shape when it is ready.
+
 ## [1.2.77] - 2027-01-01
 
 ### Added
