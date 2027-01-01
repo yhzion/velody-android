@@ -1451,7 +1451,7 @@ async fn tell_own(stage: &Rc<RefCell<Stage>>, p: &Shared, cancel: &Cancel) -> Re
     if own.is_empty() {
         return Ok(());
     }
-    let message = object([("type", "data".into()), ("key", "made".into()), ("value", Value::Object(own))]);
+    let message = object([("type", "data".into()), ("key", "made".into()), ("value", object([("made", Value::Object(own))]).into())]);
     tell_once(stage, p, "made", message, cancel).await
 }
 

@@ -3158,7 +3158,7 @@ function takeIn(msg) {
     surroundings = msg.value;
     settleIn();
   } else if (msg.type === 'data' && msg.key === 'made') {
-    ownThings = msg.value;
+    ownThings = msg.value.made;
     take?.models.know(ownThings);
   } else if (msg.type === 'dance') {
     dances.set(msg.id, msg.plan);
