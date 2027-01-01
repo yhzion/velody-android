@@ -4,6 +4,8 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.76] - 2027-01-01
+
 ### Changed
 
 - Objects in 3D music videos that are replaced with NVIDIA SimReady models now show their real colors and surfaces instead of looking like white metal. Large models such as vending machines, lockers and school desks now appear too, and repeated objects no longer run out of room. The server must also be updated.
