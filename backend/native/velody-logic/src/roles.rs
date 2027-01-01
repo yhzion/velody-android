@@ -315,6 +315,28 @@ mod tests {
     }
 
     #[test]
+    fn the_flash_model_is_not_asked_for_a_little_thought() {
+        let file: BTreeMap<String, Vec<Written>> = serde_json::from_str(include_str!("../../../model_roles.json")).unwrap_or_default();
+        let flash = super::model_choice::DMVM_FLASH;
+        assert!(!file.is_empty(), "the model pools could not be read");
+        let chosen = ["mind", "lesson", "speech"].map(|slot| (slot.to_owned(), "primary".to_owned())).into();
+        for (name, entries) in file {
+            let entries = pool(entries, &chosen).unwrap_or_default();
+            let asked = entries.iter().find(|one| one.model == flash);
+            let effort = match name.as_str() {
+                "deep" => "high",
+                "hard" => "xhigh",
+                _ => "none",
+            };
+            let request = asked.and_then(|entry| payload(entry, Vec::new(), 600, false, false, &BTreeSet::new()).ok());
+            let sent = request.as_ref().and_then(|p| p.get("reasoning_effort")).and_then(serde_json::Value::as_str);
+            assert_eq!(sent, Some(effort), "flash stand-in for {name}");
+        }
+        let notes = super::model_choice::named("notes").map(|role| role.effort);
+        assert_eq!(notes, Some("none"), "summaries are asked with thinking");
+    }
+
+    #[test]
     fn an_effort_refused_is_left_out_but_its_room_stays() {
         let entry = Entry {
             model: "m".into(),

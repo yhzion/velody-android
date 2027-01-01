@@ -1,0 +1,20 @@
+# The flash model thought its answer's budget away.
+
+[[incident]]
+fixed = "1.2.79"
+says = "생각만 하다가 실패하던"
+cause = "notes were asked of dmvm-flash at effort low, the default of a role: its thought grew with the talk until the token limit, and the JSON of the summary came back cut off or empty, which no stand-in takes over (9 of 60 made-up talks)"
+kind = "outside"
+guards = ["test:test_guard_flash_effort.NotThinkingTest.test_a_summary_is_asked_without_thinking"]
+[incident.replant]
+file = "backend/model_choice.py"
+old = 'stand_ins=_DMVM_FALLBACKS, effort="none", within=90),'
+new = 'stand_ins=_DMVM_FALLBACKS, within=90),'
+[incident.rust]
+guards = ["cargo:velody-logic::roles::tests::the_flash_model_is_not_asked_for_a_little_thought"]
+marker = "summaries are asked with thinking"
+[incident.rust.replant]
+file = "backend/native/velody-logic/src/model_choice.rs"
+old = '''        effort: "none",
+        within: 90.0,'''
+new = '''        within: 90.0,'''

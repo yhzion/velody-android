@@ -162,6 +162,7 @@ pub const ROLES: [Role; 15] = [
     Role {
         default: DMVM_FLASH,
         stand_ins: &[DMVM_FLASH, DMVM_NANO],
+        effort: "none",
         within: 90.0,
         ..role("notes", "Conversation summaries", "Turns transcripts into meeting notes.")
     },

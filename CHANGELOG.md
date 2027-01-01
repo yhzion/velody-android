@@ -4,6 +4,16 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.79] - 2027-01-01
+
+### Changed
+
+- When the usual model is away, the on-premise stand-in now answers sooner because it no longer thinks before a quick reply.
+
+### Fixed
+
+- Conversation summaries, especially of long conversations, no longer fail because the on-premise model spent its whole answer on thinking, and they are ready sooner.
+
 ## [1.2.78] - 2027-01-01
 
 ### Added
