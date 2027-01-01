@@ -1,5 +1,6 @@
 package io.github.yhzion.velody.voice
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
@@ -150,6 +151,78 @@ class VoiceControllerTest {
     }
 
     private fun isService(intent: Intent?) = intent?.component?.className == VelodyService::class.java.name
+
+    @Test
+    fun phoneLookupStaysOnThisScreenWithoutStartingAnActivityOrService() {
+        goOnline()
+        assertTrue(link.sent("hello").single().getBoolean("android_lookups"))
+        controller.tasks.foreground(1, true)
+        controller.setLookupSurfaceReady(1, true)
+        org.robolectric.shadows.ShadowStatFs.registerStats(context.filesDir, 2_000_000, 900_000, 800_000)
+        drainStarted()
+        val before = controller.ui.value
+        val msg = """{"type":"android_lookup","id":"free","text":"저장 공간 얼마나 남았어?"}"""
+        val event = checkNotNull(WireCodec.decodeServerEvent(msg, link.origin))
+        hooks.onEvent(event)
+        waitFor("the phone answers without a handoff") { link.sent("android_lookup_done").isNotEmpty() }
+        val answer = checkNotNull(controller.tasks.lookupAnswer.value)
+        assertTrue(answer, answer.contains("GB") || answer.contains("MB"))
+        assertEquals(setOf("type", "id"), link.sent("android_lookup_done").single().keys().asSequence().toSet())
+        assertNull(controller.tasks.panel.value)
+        assertNull(app.nextStartedActivity)
+        assertEquals(0, drainStarted())
+        assertEquals(before.words, controller.ui.value.words)
+        assertEquals(before.heard, controller.ui.value.heard)
+        controller.onAir(true)
+        assertNull(controller.tasks.lookupAnswer.value)
+        controller.onAir(false)
+        hooks.onEvent(event)
+        assertEquals(1, link.sent("android_lookup_done").size)
+        assertTrue(link.sent("android_task_answer").isEmpty())
+        assertTrue(link.sent("android_task_state").isEmpty())
+    }
+
+    @Test
+    fun aLockedOrCastingPhoneDropsLookupsWithoutDeferringUntilItsPrivateAgain() {
+        goOnline()
+        controller.tasks.foreground(1, true)
+        hooks.onEvent(ServerEvent.AndroidLookup("covered", "다음 알람 언제야?", link.origin))
+        assertNull(controller.tasks.lookupAnswer.value)
+        controller.setLookupSurfaceReady(1, true)
+        val keyguard = shadowOf(context.getSystemService(KeyguardManager::class.java))
+        keyguard.setKeyguardLocked(true)
+        try {
+            hooks.onEvent(ServerEvent.AndroidLookup("locked", "다음 알람 언제야?", link.origin))
+            assertNull(controller.tasks.lookupAnswer.value)
+        } finally {
+            keyguard.setKeyguardLocked(false)
+        }
+        controller.sharing(true, null)
+        hooks.onEvent(ServerEvent.AndroidLookup("shared", "충전 중이야?", link.origin))
+        controller.sharing(false, null)
+        assertEquals(listOf("covered", "locked", "shared"), link.sent("android_lookup_done").map { it.getString("id") })
+        assertNull(controller.tasks.lookupAnswer.value)
+        assertNull(controller.tasks.panel.value)
+        assertNull(app.nextStartedActivity)
+    }
+
+    @Test
+    fun changingTheServerOrItsCredentialsCannotTransferPrivateReadbackPermission() {
+        val initial = controller.ui.value.settings
+        assertFalse(initial.readPhoneAnswers)
+        controller.updateSettings(initial.copy(readPhoneAnswers = true))
+        assertTrue(controller.ui.value.settings.readPhoneAnswers)
+        controller.updateSettings(controller.ui.value.settings.copy(serverHost = "127.0.0.1"))
+        val changed = controller.ui.value.settings
+        assertFalse(changed.readPhoneAnswers)
+        controller.updateSettings(changed.copy(readPhoneAnswers = true))
+        assertTrue(controller.ui.value.settings.readPhoneAnswers)
+        controller.updateSettings(controller.ui.value.settings.copy(token = "new-test-server"))
+        assertFalse(controller.ui.value.settings.readPhoneAnswers)
+        controller.power(false)
+        val restored = VoiceController(context) { FakeLink(it) }
+        assertFalse(restored.ui.value.settings.readPhoneAnswers)
+    }
 
     @Test
     fun voiceDraftLivesOnlyOnTheLinkThatDeliveredIt() {

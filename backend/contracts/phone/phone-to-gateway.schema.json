@@ -31,6 +31,30 @@
       },
       "additionalProperties": false
     },
+    "android_lookup_done": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "const": "android_lookup_done"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "The lookup id on the same socket. Endpoints require graphic ASCII (U+0021 through U+007E)."
+        },
+        "speak": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent unless the owner enabled private readback and the line supports it. Without it the gateway grants no speech permit."
+        }
+      },
+      "additionalProperties": false
+    },
     "android_task_answer": {
       "type": "object",
       "required": [
@@ -46,13 +70,13 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64,
-          "description": "The id of the accepted reply on this socket. Endpoints require graphic ASCII (U+0021 through U+007E)."
+          "description": "The id of the accepted reply or opted-in lookup on this socket. Endpoints require graphic ASCII (U+0021 through U+007E)."
         },
         "text": {
           "type": "string",
           "minLength": 1,
           "maxLength": 300,
-          "description": "Only after same-phone approval for speech and welcome.android_task_speech true. Endpoints require nonblank text of at most 300 UTF-16 units."
+          "description": "Only with owner permission for private speech and welcome.android_task_speech true. Endpoints require nonblank text of at most 300 UTF-16 units."
         }
       },
       "additionalProperties": false
@@ -203,6 +227,11 @@
         },
         "aecho": {
           "type": "boolean"
+        },
+        "android_lookups": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent on older phones. The gateway offers local lookups only if both this and android_tasks are true on the first identified hello."
         },
         "android_tasks": {
           "type": "boolean",
@@ -649,6 +678,9 @@
   "oneOf": [
     {
       "$ref": "#/$defs/aecho"
+    },
+    {
+      "$ref": "#/$defs/android_lookup_done"
     },
     {
       "$ref": "#/$defs/android_task_answer"

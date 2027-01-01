@@ -2,11 +2,16 @@ package io.github.yhzion.velody.tasks
 
 import io.github.yhzion.velody.ServiceGate
 import io.github.yhzion.velody.voice.ServerEvent
+import io.github.yhzion.velody.voice.WireCodec
 import java.io.IOException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -17,7 +22,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Synthetic peer; clocks are explicit and every call includes its real argument. */
-internal class TaskFixture {
+@OptIn(ExperimentalCoroutinesApi::class)
+internal class TaskFixture(
+    lookupIo: CoroutineDispatcher,
+    readFact: ((PhoneQuery) -> PhoneFact)?,
+) {
+    constructor(readFact: ((PhoneQuery) -> PhoneFact)? = null) : this(Dispatchers.Unconfined, readFact)
+
     val scope = CoroutineScope(Dispatchers.Unconfined)
     val ticks = Channel<Unit>()
     var link = 8L
@@ -26,6 +37,11 @@ internal class TaskFixture {
     var knowsPress = false
     var local = false
     var privateRoute = true
+    var lookupReady = true
+    var readAloud = false
+    private val clock = TestCoroutineScheduler()
+    var elapsedOffset = 0L
+    var onRevoke: (Long) -> Unit = {}
     var draining: Channel<Unit>? = null
     val deadlines = Channel<Unit>()
     val revoked = mutableListOf<Long>()
@@ -71,9 +87,20 @@ internal class TaskFixture {
         beforeLocalStart = { onStarting(); service.request?.await() },
         beginReading = { audio.add("protected") },
         drainReading = { draining?.receive(); audio.add("drained") },
-        speechDeadline = { deadlines.receive() }, revoke = { revoked.add(it) },
+        speechDeadline = { deadlines.receive() }, revoke = { revoked.add(it); onRevoke(it) },
+        readFact = readFact, lookupReady = { lookupReady }, readAloud = { readAloud },
+        interruptReading = { audio.add("interrupted") }, elapsed = { clock.currentTime + elapsedOffset },
+        lookupIo = lookupIo, lookupTimers = StandardTestDispatcher(clock),
     ).apply { bind(link) }
     val view get() = checkNotNull(control.panel.value)
+    fun advanceLookup(ms: Long) {
+        clock.advanceTimeBy(ms)
+        clock.runCurrent()
+    }
+    fun lookup(text: String, id: String = "read", origin: Long = link) {
+        val wire = JSONObject().put("type", "android_lookup").put("id", id).put("text", text)
+        control.lookup(WireCodec.decodeServerEvent(wire.toString(), origin) as ServerEvent.AndroidLookup)
+    }
     fun draft(action: String = "start", id: String = "first", text: String = goal, origin: Long = link) =
         control.draft(ServerEvent.AndroidTask(id, action, text, origin))
     fun tick() = check(ticks.trySend(Unit).isSuccess)

@@ -11,18 +11,21 @@ Phone -> gateway
   binary   PCM16 little-endian, mono, 24 kHz microphone audio, any chunk size
            (the app sends 3200-sample chunks).
   hello    {"type":"hello","device":str,"app_version":str,"mode":Mode,
-            "wake":bool,"location":Location|null,"aecho":bool,"navigation":true?,"navigating":bool?,"android_tasks":true?}
+            "wake":bool,"location":Location|null,"aecho":bool,"navigation":true?,"navigating":bool?,"android_tasks":true?,"android_lookups":true?}
            android_tasks: the phone can review Android task drafts on this connection; absent means unavailable.
+           android_lookups: with android_tasks and an identified phone, accept read-only questions without opening another app.
            navigation: the phone can follow a way (below); navigating: it still is
            aecho: the phone cancels Velody's own voice with its playback reference (the call
            audio mode's echo canceller fed by her voice track). Private readback always discards microphone input through its echo tail.
+  android_lookup_done {"type":"android_lookup_done","id":str,"speak":true?}
+           Close the matching lookup silently on this line. No facts or status. Only an opted-in answer may request speech.
   android_task_state {"type":"android_task_state","id":str,"state":"active"|"verified"|"reply"|"blocked"|"uncertain"|"cancelled"|"declined"}
            This socket's draft id, or a fresh id on a typed start. State only, never the goal, answer or connection details.
            "reason":"press" with "blocked" only, and only to a gateway whose welcome has the feature "android_task_press": the task
            stopped before a button that the owner presses himself.
   android_task_answer {"type":"android_task_answer","id":str,"text":str}
-           Once within 10 s of reply on the same line, only with welcome.android_task_speech true and explicit approval
-           for a spoken same-phone handoff. Nonblank, at most 300 UTF-16 units. Never for manual invitations or remote tasks.
+           Once within 10 s of an approved reply or an opted-in lookup completion on the same line, only with welcome.android_task_speech true.
+           Nonblank, at most 300 UTF-16 units. Never for manual invitations or remote tasks.
   set_mode {"type":"set_mode","mode":Mode,"reason":str,"aecho":bool}   aecho: for the mode asked for.
            reason "orb_hold" (tap): the phone is muted and he holds the screen to talk; the exchange stays open until ``release``.
            reason "mute" (tap): he has muted a continuous conversation; what is under way is finished, then it is idle
@@ -60,6 +63,8 @@ Gateway -> phone
   mode     {"type":"mode","mode":Mode,"reason":str}       authoritative mode
   state    {"type":"state","state":State}
   assistant_text {"type":"assistant_text","delta":str}
+  android_lookup {"type":"android_lookup","id":str,"text":str}
+           Original spoken question on this phone, never an action. The lookup expires in ten seconds.
   android_task {"type":"android_task","id":str,"text":str,"action":"start"|"guide"|"cancel"}
            A draft for review, never an execution order. A local approval sheet can open over Velody on this phone.
            A fresh graphic ASCII id (1..64) for a start, the same id while active. Nonblank text up to 1600 UTF-16 units.
@@ -108,7 +113,7 @@ import json
 
 SAMPLE_RATE = 24_000
 GATEWAY_PORT = 8121
-SERVER_VERSION = "1.2.81"
+SERVER_VERSION = "1.2.82"
 TAP_IDLE_SECONDS = 2.5
 MODES = ("idle", "tap", "continuous")
 STATES = ("idle", "listening", "thinking", "speaking")

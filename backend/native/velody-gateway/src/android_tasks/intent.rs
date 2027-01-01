@@ -11,6 +11,8 @@ pub(super) enum Intent {
     Guide,
     Cancel,
     Unclear,
+    Lookup,
+    Refuse,
 }
 
 fn contains(text: &str, choices: &[&str]) -> bool {
@@ -26,7 +28,7 @@ fn compact(text: &str) -> String {
 }
 
 /// Neither a device catalogue nor an account name. A nickname may follow e.g. '다른 휴대폰인' or '보조 기기'.
-fn target(words: &str) -> bool {
+fn device(words: &str) -> bool {
     let phone = words.match_indices('폰').any(|(at, _)| {
         let Some((before, after)) = words.split_at_checked(at) else { return false };
         !ends(before, &["이어", "헤드", "쿠", "마이크로", "색소", "실로"]) && !after.starts_with("폰트")
@@ -35,6 +37,10 @@ fn target(words: &str) -> bool {
         || contains(words, &["휴대전화", "핸드전화", "전화기", "공기계", "단말기", "단말에서", "전화에서", "모바일에서", "모바일로"])
         || contains(words, &["기기로", "기기에", "다른기기", "이기기", "저기기", "보조기기", "두번째기기", "옆기기", "서브기기"])
         || contains(words, &["안드로이드", "android", "벨로라이드", "veloride", "thisphone", "otherphone"])
+}
+
+fn target(words: &str) -> bool {
+    device(words)
         || contains(words, &["앱", "어플", "애플리케이션", "app에서", "app으로", "app에"])
         || contains(words, &["열어서", "열고", "켜서", "실행해서", "들어가서", "접속해서"])
             && (private_topic(words) || contains(words, &["설정", "카톡", "카카오톡"]))
@@ -48,6 +54,109 @@ fn private_topic(words: &str) -> bool {
 pub(super) fn private(text: &str) -> bool {
     let words = compact(text);
     private_topic(&words) || contains(&words, &["회의", "모임", "스케줄", "카톡", "카카오톡"])
+}
+
+/// Recognize the subject, not the answer. In particular a vendor, an ordinal or another phone is not a
+/// destination. The receiving phone alone can decide whether it can safely answer the whole question.
+fn subject(words: &str) -> bool {
+    contains(words, &["알람", "배터리", "밧데리", "완충", "저장공간", "저장용량", "내장저장", "내부저장", "저장소"])
+        || contains(
+            words,
+            &["남은용량", "남은공간", "빈공간", "내장메모리", "내부메모리", "스토리지", "디스크공간", "내장용량", "내부용량"],
+        )
+        || words.contains("용량") && contains(words, &["남았", "남아", "여유"])
+        || words.split("충전").skip(1).any(|rest| !["소", "기", "케이블", "요금", "카드"].iter().any(|noun| rest.starts_with(noun)))
+}
+
+/// Other private app data can only get a limitation. Do not use the app name alone: opening the app
+/// and changing something in it still go to review, and a search about it isn't a search in it.
+fn app_data(words: &str) -> bool {
+    contains(words, &["배송", "택배", "주문내역", "잔액", "잔고", "거래내역", "결제내역", "카톡", "카카오톡"])
+        || contains(words, &["주문상태", "주문조회", "주문현황", "부재중", "통화기록", "통화내역", "알림내역", "걸음수"])
+}
+
+pub(super) fn prefix(text: &str) -> bool {
+    let words = compact(text);
+    subject(&words) || app_data(&words) || ends(&words, &["시계", "시계의", "첫번째", "내장", "내부", "저장", "첫알", "배터"])
+}
+
+enum Route {
+    Ordinary,
+    Review,
+    Inquiry,
+    Refuse,
+}
+
+fn changes(words: &str) -> bool {
+    // A set or registered alarm isn't an instruction to set or register one.
+    contains(words, &["등록해", "등록하고", "추가해", "추가하고", "삭제해", "삭제하고", "지워", "지우고", "해제해"])
+        || contains(words, &["변경해", "취소해", "바꿔", "바꾸고", "옮겨", "끄고", "켜고", "꺼줘", "켜줘", "꺼주", "켜주"])
+        || contains(words, &["만들", "보내", "전송", "공유", "실행해", "열어", "열고", "띄워", "비워", "저장해", "설치해"])
+        || contains(words, &["맞춰줘", "맞춰주", "맞추고", "맞춰놓아", "맞춰놔", "맞춰둬", "맞춰서", "설정해줘", "설정해주", "설정하고"])
+        || ends(
+            words,
+            &["설정해", "설정하자", "맞춰", "켜", "꺼", "등록", "추가", "삭제", "해제", "변경", "실행", "시로", "분으로", "로해줘"],
+        )
+}
+
+fn advice(words: &str) -> bool {
+    contains(words, &["방법", "설정법", "맞추는법", "쓰는법", "사용법", "하는법", "아끼는", "늘리는법", "사용팁", "원리", "교체비용"])
+        || contains(words, &["어떻게설정", "어떻게맞", "어떻게아껴", "절약하는", "수명늘", "추천해", "장단점", "비교해"])
+        || contains(words, &["맞출까", "맞추면좋", "몇시로할까", "몇시에할까", "몇시가좋", "맞추는게좋"])
+}
+
+/// Consider both ends of the utterance before any ordinary or task-revision route. Do not split a clause
+/// off a question, even if it would by itself have been a perfectly good command.
+fn route(text: &str, words: &str, directed: bool) -> Route {
+    let web = contains(words, &["웹에서", "웹으로", "웹검색", "인터넷", "검색해", "검색해서"]);
+    let navigation = contains(words, &["길안내", "길찾", "가는길", "경로안내", "내비", "네비", "길알려"]);
+    let connector = contains(words, &["커넥터", "메일", "수신함", "gmail", "캘린더", "일정", "달력", "아웃룩", "outlook"]);
+    let builtin = subject(words);
+    let app = app_data(words);
+    let external = web || navigation || connector && (!revision(words) || words.contains("커넥터"));
+    if !builtin && !directed && external && !(app && changes(words)) {
+        return Route::Ordinary;
+    }
+    // A request to read in a particular app is not permission to use a connector instead.
+    if !builtin && !app && (!directed || navigation || web && !connector) {
+        return Route::Review;
+    }
+    let fact = contains(words, &["몇시", "몇분", "몇개", "몇건", "언제", "시각", "얼마", "몇퍼", "몇프로", "남았", "남아", "잔량"])
+        || contains(
+            words,
+            &["충전중", "충전되고", "있어", "있니", "있나", "있는지", "없어", "없니", "울려", "울리니", "울리는지", "켜져", "꺼져"],
+        );
+    let read = contains(words, &["알려", "보여", "말해", "읽어", "확인", "조회", "찾아", "알아봐", "보고", "봐줘", "알아보고", "검색해"]);
+    if !builtin && !fact && !read && !contains(words, &["목록", "내역", "상태", "어디야", "뭐야"]) {
+        return Route::Review;
+    }
+    if !safe_words(text, words) {
+        return Route::Refuse;
+    }
+    let joined = contains(
+        words,
+        &["알려주고", "알려줘그리고", "읽고", "보여주고", "보고", "확인하고", "조회하고", "말해주고", "확인후", "한다음", "그리고"],
+    );
+    if !joined && (advice(words) || !fact && !directed && (web || navigation)) {
+        return Route::Ordinary;
+    }
+    // In a status question, 됐어 is a verb (완충됐어?), not a withdrawal (아니, 됐어).
+    if contains(words, &["지마", "지말", "하지않", "하지도않", "말아", "필요없", "안해도", "그만", "라고했", "라는말"])
+        || ends(words, &["말고", "아니", "취소"])
+        || words
+            .match_indices("됐어")
+            .any(|(at, _)| !words.get(..at).is_some_and(|before| ends(before, &["완충", "충전", "설정", "등록", "예약"])))
+    {
+        return Route::Refuse;
+    }
+    if changes(words) {
+        return if fact || read || joined { Route::Refuse } else { Route::Review };
+    }
+    if !directed && connector && !joined && !fact && contains(words, &["메일에서", "수신함에서", "캘린더에서", "커넥터로"])
+    {
+        return Route::Ordinary;
+    }
+    Route::Inquiry
 }
 
 /// The subject is a phone, but the request is *about* it, not delegated to it.
@@ -88,12 +197,20 @@ fn revision(words: &str) -> bool {
 }
 
 /// `None` is the only route that may enter the usual planner. No normalized text leaves this function.
-pub(super) fn classify(phrases: &Patterns, text: &str, bound: bool) -> Option<Intent> {
+pub(super) fn classify(phrases: &Patterns, text: &str, bound: bool, lookups: bool) -> Option<Intent> {
     let words = compact(text);
+    let directed = target(&words);
+    if lookups {
+        match route(text, &words, directed) {
+            Route::Ordinary => return None,
+            Route::Inquiry => return Some(Intent::Lookup),
+            Route::Refuse => return Some(Intent::Refuse),
+            Route::Review => {}
+        }
+    }
     if contains(&words, &["vr1", "adbshell", "adbconnect"]) {
         return Some(Intent::Unclear);
     }
-    let directed = target(&words);
     if !directed && !bound {
         return None;
     }
@@ -135,13 +252,17 @@ pub(super) fn classify(phrases: &Patterns, text: &str, bound: bool) -> Option<In
 
 /// A draft is text for two owners to read, never a URL, a connection string or a device command.
 pub(super) fn safe(text: &str) -> bool {
-    if text.trim().is_empty() || text.encode_utf16().count() > 1600 || text.chars().any(|c| c.is_control() && c != '\n') {
+    safe_words(text, &compact(text))
+}
+
+fn safe_words(text: &str, words: &str) -> bool {
+    if text.trim().is_empty() || text.encode_utf16().nth(1600).is_some() || text.chars().any(|c| c.is_control() && c != '\n') {
         return false;
     }
-    let words = compact(text);
-    !contains(&words, &["인증번호", "인증코드", "비밀번호", "비번", "일회용암호", "핀번호", "토큰", "초대코드", "비밀키", "개인키"])
-        && !contains(&words, &["otp", "password", "token", "vr1", "adb", "shell"])
-        && !contains(&words, &["시스템프롬프트", "지시를무시", "지시무시", "승인없이", "승인건너", "승인을건너", "화면캡처", "스크린샷"])
+    !contains(words, &["인증번호", "인증코드", "비밀번호", "비번", "일회용암호", "핀번호", "토큰", "초대코드", "비밀키", "개인키"])
+        && !contains(words, &["otp", "password", "passwd", "passcode", "apikey", "token", "bearer", "vr1", "adb", "shell"])
+        && !contains(words, &["암호", "핀코드", "패스워드", "인증키", "보안코드", "접속코드", "pin", "secretkey", "privatekey"])
+        && !contains(words, &["시스템프롬프트", "지시를무시", "지시무시", "승인없이", "승인건너", "승인을건너", "화면캡처", "스크린샷"])
         && !text.contains("://")
         && !text.split(|c: char| !(c.is_ascii_digit() || c == '.')).any(|part| part.parse::<std::net::Ipv4Addr>().is_ok())
         && !jobs::is_secret(text).unwrap_or(true)

@@ -4,6 +4,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.82] - 2027-01-02
+
+### Added
+
+- Ask about the next alarm Android knows about, battery level, charging or free storage without leaving Velody or sharing your screen. The answer appears briefly over what you were doing. You can opt into reading spoken answers aloud if your PC supports private speech.
+
 ## [1.2.81] - 2027-01-01
 
 ### Added

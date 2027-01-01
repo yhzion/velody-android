@@ -6,6 +6,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.RouteInfo
 import android.os.Build
+import android.os.SystemClock
 import io.github.yhzion.velody.voice.ServerEvent
 import io.github.yhzion.velody.voice.WireCodec
 import java.net.InetAddress
@@ -126,6 +127,13 @@ internal class TaskControl(
     private val drainReading: suspend () -> Unit = {},
     private val revoke: (Long) -> Unit = {},
     private val speechDeadline: suspend () -> Unit = { delay(120_000) },
+    private val readFact: ((PhoneQuery) -> PhoneFact)? = null,
+    private val lookupReady: () -> Boolean = { false },
+    private val readAloud: () -> Boolean = { false },
+    private val interruptReading: () -> Unit = {},
+    private val elapsed: () -> Long = SystemClock::elapsedRealtime,
+    private val lookupIo: CoroutineDispatcher = Dispatchers.IO,
+    private val lookupTimers: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val current = MutableStateFlow<TaskPanel?>(null)
     val panel: StateFlow<TaskPanel?> = current
@@ -148,28 +156,43 @@ internal class TaskControl(
     val speaking: StateFlow<Boolean> = reading
     private var readingId: String? = null
     private var watchdog: Job? = null
+    private val answer = MutableStateFlow<String?>(null)
+    val lookupAnswer: StateFlow<String?> = answer
+    val supportsLookups get() = readFact != null
+    private var lookupSession: LookupSession? = null
+    private var sampling = false
+    private var lookupSpeech: LookupSession? = null
+    private var attached = 0
+    @Volatile private var visualHold = false
 
     /** Recheck at capture startup and each outgoing packet, independently of Compose. */
-    val blocksCast get() = current.value != null || reading.value
+    val blocksCast get() = current.value != null || reading.value || visualHold
 
     @Synchronized
     fun casting(source: Any, on: Boolean): Boolean {
         if (!on) casts.remove(source)
         else if (blocksCast) return false
-        else casts.add(source)
+        else if (casts.add(source)) invalidateLookup() // A cast wins against a read still on IO.
         return true
     }
 
     @Synchronized
     fun welcome(event: ServerEvent.Welcome) {
-        if (live() && event.origin == conversation) speaks = event.taskSpeech
+        if (!live() || event.origin != conversation) return
+        speaks = event.taskSpeech
+        if (!speaks) {
+            lookupSession?.maySpeak = false
+            interruptLookupSpeech()
+        }
     }
 
     private fun canRead() = speaks && !reading.value && casts.isEmpty() && privateRoute()
 
     @Synchronized
     fun speechEnd(event: ServerEvent.TaskSpeechEnd) {
-        if (live() && event.origin == conversation && event.id == readingId) endReading()
+        if (!live() || event.origin != conversation || event.id != readingId) return
+        if (lookupSpeech?.answerSent == false) return // No end can acknowledge a grant alone.
+        endReading()
     }
 
     /** A new ticket, closing the result and ordinary voice states cannot lift this lock. */
@@ -180,7 +203,10 @@ internal class TaskControl(
         readingId = null
         scope.launch(io) {
             drainReading()
-            reading.value = false
+            synchronized(this@TaskControl) {
+                lookupSpeech = null
+                reading.value = false
+            }
         }
     }
 
@@ -189,6 +215,8 @@ internal class TaskControl(
     @Synchronized
     fun bind(link: Long) {
         if (link == conversation || link != 0L && link != origin()) return
+        retireLookup(notify = false)
+        interruptLookupSpeech(disconnected = true)
         speaks = false
         endReading()
         // Only the unsent words survive a pending handoff, whether or not we pass through bind(0).
@@ -207,6 +235,8 @@ internal class TaskControl(
     /** Velody is turned off. Nothing stays, not even a result. */
     @Synchronized
     fun close() {
+        retireLookup(notify = false)
+        interruptLookupSpeech(disconnected = true)
         interruptedGoal = null
         release()
         speaks = false
@@ -255,17 +285,177 @@ internal class TaskControl(
     private fun live() = conversation != 0L && conversation == origin()
     private fun owns(view: TaskPanel) = view == current.value && (live() || view.finished)
 
-    /** The top-resumed task owns launches. Its own sheet can have the window focus for a typed tap. */
     @Synchronized
+    fun ownsForeground(owner: Int): Boolean = front == owner
+
+    fun lookup(event: ServerEvent.AndroidLookup) {
+        val request = synchronized(this) {
+            if (!live() || event.origin != conversation || !used.add(event.id)) return
+            val query = phoneQuery(event.text)
+            if (query == null || current.value != null || !focused || !reserveLookup(query, event.id)) {
+                done(event.origin, event.id)
+                return
+            }
+            claimLookup() ?: return
+        }
+        sample(request)
+    }
+
+    private fun reserveLookup(query: PhoneQuery, id: String?): Boolean {
+        val owner = front ?: return false
+        if (!supportsLookups || lookupSession != null || sampling || reading.value || visualHold || attached != 0 ||
+            casts.isNotEmpty() || !lookupReady()
+        ) return false
+        val request = LookupSession(conversation, id, owner, query, id != null && readAloud() && canRead(), elapsed)
+        lookupSession = request
+        armLookup(request)
+        return true
+    }
+
+    private fun armLookup(request: LookupSession) {
+        request.arm(scope, lookupTimers) {
+            synchronized(this@TaskControl) {
+                if (lookupSession === request && request.expired) retireLookup()
+            }
+        }
+    }
+
+    private fun displayable(request: LookupSession) = lookupSession === request && request.origin == conversation && live() &&
+        front == request.owner && focused && current.value == null && casts.isEmpty() && lookupReady() && !request.expired
+
+    /** Only a submitted form can be waiting for focus. A timeout retires its ticket, not the
+     * worker: a stalled system service must never accumulate another call behind it. */
+    private fun claimLookup(): LookupSession? {
+        val request = lookupSession ?: return null
+        if (request.showing || !focused || sampling) return null
+        if (request.expired) {
+            retireLookup()
+            return null
+        }
+        sampling = true
+        return request
+    }
+
+    private fun sample(request: LookupSession) {
+        scope.launch(lookupIo) {
+            val allowed = synchronized(this@TaskControl) { displayable(request) }
+            val fact = if (allowed) request.sample(checkNotNull(readFact)) else null
+            synchronized(this@TaskControl) {
+                sampling = false
+                if (lookupSession !== request) return@launch
+                if (fact == null || !displayable(request)) retireLookup() else publish(request, fact)
+            }
+        }
+    }
+
+    private fun publish(request: LookupSession, fact: PhoneFact) {
+        if (!request.show()) return retireLookup()
+        armLookup(request)
+        visualHold = true
+        answer.value = fact.text
+        val id = request.id ?: return
+        val link = request.origin
+        if (!fact.speakable || !request.maySpeak || !displayable(request) || !readAloud() || !canRead()) {
+            done(link, id)
+            if (lookupSession === request && !displayable(request)) retireLookup()
+            return
+        }
+
+        // Either enqueue can synchronously lose the link, the host or permission. Never retry
+        // the acknowledgement, or apply the outcome to a replacement with the same ID.
+        lookupSpeech = request
+        protectReading(link, id)
+        if (lookupSpeech !== request) return
+        if (!canSendAnswer(request)) {
+            endReading() // No grant has left the phone.
+            done(link, id)
+            return
+        }
+        val granted = done(link, id, speak = true)
+        if (granted && canSendAnswer(request)) {
+            request.answerSent = send(link, WireCodec.androidTaskAnswer(id, fact.text))
+        }
+        if (lookupSpeech !== request) return
+        if (!request.answerSent || !speaks || !readAloud() || !privateRoute()) interruptLookupSpeech()
+        if (lookupSession === request && !displayable(request)) invalidateLookup()
+    }
+
+    private fun canSendAnswer(request: LookupSession) = lookupSpeech === request && !request.interrupted &&
+        displayable(request) && speaks && readAloud() && privateRoute()
+
+    private fun done(link: Long, id: String, speak: Boolean = false) =
+        link == conversation && live() && send(link, WireCodec.androidLookupDone(id, speak))
+
+    private fun retireLookup(notify: Boolean = true) {
+        val old = lookupSession ?: return
+        lookupSession = null
+        old.disarm()
+        if (old.showing) {
+            answer.value = null
+            if (attached == 0 && lookupSession == null) visualHold = false
+        } else if (notify && old.id != null) done(old.origin, old.id)
+    }
+
+    private fun interruptLookupSpeech(disconnected: Boolean = false) {
+        val speech = lookupSpeech ?: return
+        if (speech.interrupted) return
+        speech.interrupted = true
+        interruptReading() // Also hush a tail already draining after the matching end.
+        if (disconnected || readingId == null) return
+        watchdog?.cancel()
+        // revoke calls back into VoiceController. Never invoke it holding this monitor.
+        scope.launch(lookupTimers) {
+            val pending = synchronized(this@TaskControl) { lookupSpeech === speech && readingId != null && live() }
+            if (pending) revoke(speech.origin)
+        }
+    }
+
+    @Synchronized
+    fun invalidateLookup() {
+        interruptLookupSpeech()
+        retireLookup()
+    }
+
+    @Synchronized
+    fun lookupVisible(owner: Int, text: String): Boolean {
+        val request = lookupSession ?: return false
+        if (owner != request.owner || text != answer.value) return false
+        if (displayable(request)) return true
+        if (request.expired) retireLookup() else invalidateLookup()
+        return false
+    }
+
+    @Synchronized
+    fun lookupAttached() {
+        attached++
+    }
+
+    @Synchronized
+    fun lookupDetached() {
+        if (attached == 0) return
+        attached--
+        if (attached != 0) return
+        if (answer.value == null) visualHold = false
+        else if (lookupSession?.expired == true) retireLookup()
+        else invalidateLookup()
+    }
+
+    /** The top-resumed task owns launches. Its own sheet can have the window focus for a typed tap. */
     fun foreground(owner: Int, hasFocus: Boolean) {
-        if (front != owner) foregroundEpoch++
-        if (front != owner || !hasFocus && focused) withdraw()
-        front = owner
-        focused = hasFocus
-        val view = current.value ?: return
-        if (view.handoff == Handoff.None && !view.compact && view.ticket.spoken != null && view.review == null &&
-            !view.active && !view.finished && view.notice == null && local()
-        ) current.value = view.copy(compact = true)
+        val request = synchronized(this) {
+            val lost = front != owner || !hasFocus && focused
+            if (front != owner) foregroundEpoch++
+            if (lost) withdraw()
+            front = owner
+            focused = hasFocus
+            if (lost) invalidateLookup()
+            val view = current.value
+            if (view?.handoff == Handoff.None && !view.compact && view.ticket.spoken != null && view.review == null &&
+                !view.active && !view.finished && view.notice == null && local()
+            ) current.value = view.copy(compact = true)
+            claimLookup() ?: return
+        }
+        sample(request)
     }
 
     @Synchronized
@@ -275,6 +465,7 @@ internal class TaskControl(
         front = null
         focused = false
         withdraw()
+        invalidateLookup()
     }
 
     private fun withdraw() {
@@ -282,13 +473,22 @@ internal class TaskControl(
         if (view.handoff == Handoff.Offered) current.value = view.copy(handoff = Handoff.None)
     }
 
-    @Synchronized
     fun offer(view: TaskPanel, typed: String) {
-        if (!owns(view) || view.pending || view.active || view.finished || view.review != null || front == null) return
-        val goal = view.ticket.spoken ?: typed
-        if (!WireCodec.taskText(goal)) return
-        val draft = view.copy(goal = goal, notice = null)
-        current.value = if (local()) draft.copy(handoff = Handoff.Offered) else fallback(draft)
+        val request = synchronized(this) {
+            if (!owns(view) || view.pending || view.active || view.finished || view.review != null || front == null) return
+            val goal = view.ticket.spoken ?: typed
+            if (!WireCodec.taskText(goal)) return
+            val query = if (supportsLookups && view.ticket.spoken == null) phoneQuery(goal) else null
+            if (query == null) {
+                val draft = view.copy(goal = goal, notice = null)
+                current.value = if (local()) draft.copy(handoff = Handoff.Offered) else fallback(draft)
+                return
+            }
+            if (view.target != null || !reserveLookup(query, null)) return
+            current.value = null // Close only this submitted manual form. No words go to the gateway.
+            claimLookup() ?: return
+        }
+        sample(request)
     }
 
     @Synchronized
@@ -348,6 +548,7 @@ internal class TaskControl(
     fun open(): Boolean {
         if (!live()) return false
         current.value = current.value?.copy(visible = true) ?: manualDraft()
+        invalidateLookup()
         return true
     }
 
@@ -356,18 +557,21 @@ internal class TaskControl(
         if (!live() || event.origin != conversation || !WireCodec.taskText(event.text)) return
         val view = current.value
         if (event.action == "start") {
-            if (event.id in used) return
+            if (!used.add(event.id)) return
+            if (supportsLookups && phoneQuery(event.text) != null) {
+                report(TaskTicket(event.origin, event.id, null), "declined")
+                return
+            }
             if (view?.active == true || view?.pending == true || (view?.ticket?.spoken != null && !view.finished)) {
-                used.add(event.id)
                 return
             }
             release() // An unsent manual form is not approval for this incoming draft.
-            used.add(event.id)
             val here = local()
             current.value = TaskPanel(
                 TaskTicket(conversation, event.id, event.text), compact = here,
                 handoff = if (here && front != null && focused) Handoff.Offered else Handoff.None,
             )
+            invalidateLookup()
         } else if (view != null && view.active && view.ticket.id == event.id && view.review == null && !view.cancelling) {
             val action = when (event.action) {
                 "cancel" -> TaskAction.CANCEL
@@ -580,17 +784,19 @@ internal class TaskControl(
         val approval = view.handoff as? Handoff.Accepted ?: return
         val text = status.text ?: return
         if (!approval.spoken || status.state != "reply" || view.remote || !live() || !canRead() || !local() || !WireCodec.taskText(text)) return
+        protectReading(view.ticket.origin, view.ticket.id)
+        if (!send(view.ticket.origin, WireCodec.androidTaskAnswer(view.ticket.id, text))) endReading()
+    }
+
+    private fun protectReading(link: Long, id: String) {
+        readingId = id
         reading.value = true
-        readingId = view.ticket.id
         beginReading()
-        val link = view.ticket.origin
-        val id = view.ticket.id
         watchdog = scope.launch(io) {
             speechDeadline()
             // Expiry revokes this source; it does NOT itself unlock casting. Link loss must drain audio first.
             if (synchronized(this@TaskControl) { conversation == link && readingId == id }) revoke(link)
         }
-        if (!send(link, WireCodec.androidTaskAnswer(id, text))) endReading()
     }
 
     private companion object {

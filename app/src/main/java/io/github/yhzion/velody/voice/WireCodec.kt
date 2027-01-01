@@ -31,6 +31,9 @@ sealed interface ServerEvent {
     /** A question with its buttons, or with [done] the end of the question [id]. */
     data class Question(val id: String, val text: String, val buttons: List<Choice>, val done: Boolean) : ServerEvent
 
+    /** A lookup cannot be promoted to a task, even if this phone cannot answer it. */
+    class AndroidLookup(val id: String, val text: String, val origin: Long) : ServerEvent
+
     /** Not speech or an instruction. Only the phone owner can turn this draft into a request. */
     class AndroidTask(val id: String, val action: String, val text: String, val origin: Long) : ServerEvent
     class TaskSpeechEnd(val id: String, val origin: Long) : ServerEvent
@@ -61,6 +64,7 @@ object WireCodec {
             .put("aecho", aecho)
             .put("navigation", true) // this phone can report where it is as it moves
             .put("android_tasks", true)
+            .put("android_lookups", true)
             .put("navigating", navigating)
             .put(
                 "location",
@@ -91,6 +95,12 @@ object WireCodec {
     /** The boss touched a button of the question [id]. */
     fun answer(id: String, answer: String): String =
         JSONObject().put("type", "answer").put("id", id).put("answer", answer).toString()
+
+    internal fun androidLookupDone(id: String, speak: Boolean = false): String {
+        require(taskId(id))
+        return JSONObject().put("type", "android_lookup_done").put("id", id)
+            .apply { if (speak) put("speak", true) }.toString()
+    }
 
     /** State is always content-free. Reading an approved answer has a separate message and lifetime.
      * [press]: it is blocked before a button that he presses himself. Only for a gateway with the feature [TASK_PRESS]. */
@@ -186,6 +196,14 @@ object WireCodec {
     fun decodeServerEvent(text: String, origin: Long = 0): ServerEvent? = try {
         val obj = JSONObject(text)
         when (obj.optText("type")) {
+            "android_lookup" -> {
+                val id = obj.opt("id")
+                val question = obj.opt("text")
+                if (obj.length() == 3 && id is String && taskId(id) && question is String && taskText(question)) {
+                    ServerEvent.AndroidLookup(id, question, origin)
+                } else null
+            }
+
             "android_task" -> {
                 val id = obj.opt("id")
                 val action = obj.opt("action")

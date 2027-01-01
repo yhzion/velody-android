@@ -640,6 +640,26 @@ class DuplexAudioTest {
 
     @Config(shadows = [VoiceTrackVolume::class])
     @Test
+    fun coveringTheAnswerSilencesPendingAndLateSpeechWithoutMutingTheNextTurn() {
+        val audio = audio()
+        audio.switch(CaptureMode.FULL)
+        val sink = audio.sink()
+        val block = ByteArray(960) { 25 }
+        audio.beginReading()
+        audio.enqueuePlayback(block)
+        audio.interruptReading()
+        idle()
+        audio.enqueuePlayback(block)
+        kotlinx.coroutines.runBlocking { audio.drainReading() }
+        assertEquals(listOf("silence"), sink.writes)
+        assertFalse(audio.echo().sounds(0, Long.MAX_VALUE))
+        repeat(2) { audio.enqueuePlayback(block) }
+        assertSoon("regular voice resumes") { sink.writes.size >= 2 }
+        assertEquals(listOf("silence", "sound@1.0"), sink.writes)
+    }
+
+    @Config(shadows = [VoiceTrackVolume::class])
+    @Test
     fun unmutingDoesNotReleaseAQueuedPrivateFrame() {
         val audio = audio()
         audio.switch(CaptureMode.FULL)
