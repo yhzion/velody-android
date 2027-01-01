@@ -54,7 +54,7 @@ ROLES = {  # in the order in which he sees them
     # What others say around him: whoever he chooses, nobody outside this workstation stands in.
     "support": Role("Conversation support", "Listens to nearby conversations and selects helpful cards.", DMVM_FLASH, stand_ins=_DMVM_FALLBACKS, effort="none", within=7),
     "cards": Role("Support cards", "Reads sources and writes cards using the question and recent conversation.", SONNET, stand_ins=(GLM, *_DMVM_FALLBACKS)),
-    "notes": Role("Conversation summaries", "Turns transcripts into meeting notes.", DMVM_FLASH, stand_ins=_DMVM_FALLBACKS, within=90),
+    "notes": Role("Conversation summaries", "Turns transcripts into meeting notes.", DMVM_FLASH, stand_ins=_DMVM_FALLBACKS, effort="none", within=90),
     "song": Role("Song scenes", "Directs scenes and writes new songs. Changes take effect on the next track.", stand_ins=(GLM, *_DMVM_FALLBACKS)),
     "dance": Role("Choreography", "Plans dance movements for songs.", stand_ins=(GLM, OPUS, *_DMVM_FALLBACKS), effort="none"),
     "lyrics": Role("Lyrics translation", "Translates lyrics into Korean.", stand_ins=(GLM, OPUS, SONNET, *_DMVM_FALLBACKS), effort="none"),

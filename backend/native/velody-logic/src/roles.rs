@@ -315,6 +315,16 @@ mod tests {
     }
 
     #[test]
+    fn the_flash_model_is_not_asked_for_a_little_thought() {
+        let file: BTreeMap<String, Vec<Written>> = serde_json::from_str(include_str!("../../../model_roles.json")).unwrap_or_default();
+        let flash = super::model_choice::DMVM_FLASH;
+        let little = file.values().flatten().filter(|one| one.model.as_deref() == Some(flash) && one.reasoning_effort.as_deref() == Some("low"));
+        assert_eq!((file.is_empty(), little.count()), (false, 0), "a pool asks the flash model to think a little");
+        let notes = super::model_choice::named("notes").map(|role| role.effort);
+        assert_eq!(notes, Some("none"), "summaries are asked with thinking");
+    }
+
+    #[test]
     fn an_effort_refused_is_left_out_but_its_room_stays() {
         let entry = Entry {
             model: "m".into(),
