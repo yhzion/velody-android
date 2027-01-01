@@ -55,6 +55,6 @@ for file in flito_1step.ckpt flito_4step_dmdinit.ckpt lito_new_ft_voxel.ckpt; do
 done
 
 mkdir -p "$units"
-install -m 0644 "$here/velody-flito.service" "$units/"
+sed "s#%h/llms/flito#$root#g" "$here/velody-flito.service" > "$units/velody-flito.service"   # the unit follows FLITO_HOME
 systemctl --user daemon-reload
 echo "Installed. Not started. See the header of tools/flito/install.sh to turn it on."

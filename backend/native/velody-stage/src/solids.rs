@@ -183,10 +183,10 @@ impl Maker {
             self.process.making.borrow_mut().remove(&file);
         }
         // A quick model that never came is told so, so that whoever waits for it stops waiting.
-        if let Some(fast) = &fast {
-            if fast.borrow().is_none() {
-                fast.send_replace(Some(Err(Arc::from("no quick model"))));
-            }
+        if let Some(fast) = &fast
+            && fast.borrow().is_none()
+        {
+            fast.send_replace(Some(Err(Arc::from("no quick model"))));
         }
         let source = photo.file_name().map(|name| name.display().to_string()).unwrap_or_default();
         match made {
@@ -318,7 +318,8 @@ async fn write_to(file: PathBuf, bytes: Vec<u8>) -> Result<(), Fault> {
 
 /// Its pose is the front of the photograph (web/solids.js turns the model to it), for both the quick and the fine model.
 fn posed(tree: &mut Value) -> Result<(), Fault> {
-    let asset = tree.get_mut("asset").and_then(Value::as_object_mut).ok_or_else(|| Fault::Picture("a model without an asset".to_owned()))?;
+    let asset =
+        tree.get_mut("asset").and_then(Value::as_object_mut).ok_or_else(|| Fault::Picture("a model without an asset".to_owned()))?;
     asset.insert("extras".to_owned(), json!({"pose": [0, 0]}));
     Ok(())
 }
@@ -340,7 +341,7 @@ async fn quick_model(flito: &str, picture: Vec<u8>) -> Result<Vec<u8>, OutError>
     .await?;
     match answer.value {
         HttpValue::Raw(bytes) if !bytes.is_empty() => Ok(bytes.to_vec()),
-        _ => Err(OutError::Decode("no quick model".to_owned())),
+        HttpValue::Raw(_) | HttpValue::Json(_) | HttpValue::Text(_) => Err(OutError::Decode("no quick model".to_owned())),
     }
 }
 
@@ -443,7 +444,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let url = format!("http://{}", listener.local_addr()?);
         let log = Arc::clone(log);
-        std::thread::spawn(move || {
+        sys::thread_named("stage-test-service", move || {
             for mut stream in listener.incoming().flatten() {
                 let Some((method, path)) = request(&mut stream) else { continue };
                 if let Ok(mut seen) = log.lock() {
@@ -451,9 +452,11 @@ mod tests {
                 }
                 let (status, body) = answer(&method, &path);
                 let head = format!("HTTP/1.1 {status} -\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-                stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body)).ok();
+                if let Err(why) = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body)) {
+                    sys::report(format_args!("test service: {why}"));
+                }
             }
-        });
+        })?;
         Ok(url)
     }
 
@@ -492,7 +495,9 @@ mod tests {
                 200,
                 br#"{"job":{"status":{"status_str":"success","messages":[]},"outputs":{"9":{"3d":[{"filename":"fine.glb"}]}}}}"#.to_vec(),
             ),
-            ("GET", "/history/job") => (200, br#"{"job":{"status":{"status_str":"error","messages":["out of memory"]},"outputs":{}}}"#.to_vec()),
+            ("GET", "/history/job") => {
+                (200, br#"{"job":{"status":{"status_str":"error","messages":["out of memory"]},"outputs":{}}}"#.to_vec())
+            }
             _ => (404, Vec::new()),
         }
     }
@@ -511,9 +516,9 @@ mod tests {
     /// A red square in the middle of a transparent picture, as a cut-out is.
     fn cut_out() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         let mut data = vec![0_u8; 64 * 64 * 4];
-        for y in 16..48 {
-            for x in 16..48 {
-                data[(y * 64 + x) * 4..][..4].copy_from_slice(&[200, 30, 30, 255]);
+        for row in data.as_chunks_mut::<{ 64 * 4 }>().0.iter_mut().skip(16).take(32) {
+            for pixel in row.as_chunks_mut::<4>().0.iter_mut().skip(16).take(32) {
+                *pixel = [200, 30, 30, 255];
             }
         }
         let picture = Picture::new(Mode::RGBA, 64, 64, data).map_err(|why| why.to_string())?;
@@ -558,9 +563,10 @@ mod tests {
         };
         let stage = stage_at(root.path(), solids, flito)?;
         let places = stage.studio().places;
-        fs::create_dir_all(places.house.join("out"))?;
-        fs::write(places.house.join("out/fine.glb"), glb("fine"))?;
-        fs::write(places.materials.join("cut.png"), cut_out()?)?;
+        let out = places.house.join("out");
+        fs::create_dir_all(&out)?;
+        store(&out, "fine.glb", &glb("fine"))?;
+        store(&places.materials, "cut.png", &cut_out()?)?;
         Ok((root, stage, log))
     }
 
@@ -650,7 +656,8 @@ mod tests {
     async fn a_real_person_is_sent_to_neither_maker() -> Result<(), Box<dyn std::error::Error>> {
         let (_root, stage, log) = setup(Some((200, glb("quick"))), true)?;
         let local = LocalSet::new();
-        let result = tokio::time::timeout(Duration::from_secs(30), local.run_until(made(&stage, Looks(Ok(json!({"person": true})))))).await?;
+        let result =
+            tokio::time::timeout(Duration::from_secs(30), local.run_until(made(&stage, Looks(Ok(json!({"person": true})))))).await?;
         assert!(matches!(result, Err(Fault::Person)));
         let seen = posts(&log);
         assert!(seen.iter().all(|row| row != "POST /solid" && row != "POST /prompt"), "{seen:?}");

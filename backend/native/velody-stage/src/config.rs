@@ -117,7 +117,7 @@ impl Config {
             chat_url: "http://127.0.0.1:10100/v1/chat/completions".to_owned(),
             painter_url: "http://127.0.0.1:8188".to_owned(),
             solids_url: "http://127.0.0.1:8189".to_owned(),
-            flito_url: env::var("VELODY_FLITO_URL").ok().filter(|url| !url.is_empty()),
+            flito_url: sys::env_var("VELODY_FLITO_URL").ok().filter(|url| !url.is_empty()),
             vectors_url: or("CUE_VECTORS", "http://127.0.0.1:8192"),
             singer_url: "http://127.0.0.1:23765/api/sessions".to_owned(),
             eyes_url: or("VELODY_EYES_URL", "http://127.0.0.1:8132"),
