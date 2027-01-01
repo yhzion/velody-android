@@ -106,6 +106,27 @@ class LookUpTest(Staged):
         self.assertIn("236.7m", data["encyclopedia"]["text"])
         self.assertFalse({"materials", "not_found"} & set(data))
 
+    def test_a_late_solid_is_delivered_after_the_facts(self) -> None:
+        self.plan = {"shape": True, "see": {"ko": "풍차", "en": "windmill"}}
+        released = threading.Event()
+        self.addCleanup(released.set)
+        self.patch("formed", lambda *args: [{"kind": "solid", "key": "mill.glb", "of": "풍차"}] if released.wait(3) else [])
+        for name in ("DEADLINE", "LEAST", "PHOTO_PATIENCE"):
+            self.patch(name, 0.1)
+
+        async def ask():
+            parts = []
+            async for part in lookup.look_up_stream("풍차의 구조는?", "some/model"):
+                parts.append(part)
+                if part.get("pending") == []:
+                    released.set()
+            return parts
+
+        parts = asyncio.run(ask())
+        self.assertTrue(released.is_set())
+        self.assertEqual([m["kind"] for m in parts[-2]["materials"]], ["photo"])
+        self.assertEqual([m["kind"] for m in parts[-1]["materials"]], ["photo", "solid"])
+
     def test_the_thing_itself_comes_in_3d_when_there_is_a_true_one_and_silently_not_otherwise(self) -> None:
         self.plan = {"see": {"ko": "뮤", "en": "Mew"}}
         self.assertNotIn("not_found", self.look_up())

@@ -182,6 +182,42 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
 
 
 class LectureTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_generated_assembly_uses_its_own_spoken_parts_and_survives_a_resize(self):
+        for ask, name, label, motion in (("펌프의 작동 원리는?", "plunger", "피스톤", "slideY"), ("선풍기의 구조를 설명해 줘", "rotor", "날개", "spinZ")):
+            with self.subTest(ask=ask):
+                recipe = {"title": "모형", "parts": [
+                    {"id": name, "label": label, "motion": motion, "pieces": [["box", 0, 0, 0, 1, 0.1, 0.1, 0, 0, 0]]},
+                    {"id": "body", "label": "몸체", "pieces": [["cylinder", 0, 0, -0.3, 0.6, 1, 0.6, 90, 0, 0]]}],
+                    "steps": [{"say": "{body|몸체}를 봐요."}, {"say": f"{label}가 움직여요."}, {"say": "{body|몸체}가 지지해요."}]}
+                session = mock.Mock(hello=HELLO, send=mock.AsyncMock(), tell=mock.AsyncMock(), watched=lambda: True)
+                lecture = lesson.Lecture(session, "q1", "test")
+                with mock.patch.object(lesson, "_say_with_model", side_effect=[(recipe, "test/model"), (APPROVED, "test/model")]), tempfile.TemporaryDirectory() as home, mock.patch.object(lesson, "KEPT", Path(home)):
+                    await lecture.prepare(ask, {}, mock.AsyncMock(return_value={}))
+                    self.assertEqual(session.tell.await_args.args[0]["steps"][1]["say"], f"{label}가 움직여요.")
+                    session.hello = {"w": 821, "h": 1088}
+                    await lecture.begin()
+                    board = next(c.args[0]["xml"] for c in session.send.await_args_list if "data-assembly" in c.args[0].get("xml", ""))
+                    self.assertIn("805px", board)
+                    self.assertIn(motion, board)
+                    await lecture.saying({"n": 20, "from": 0, "to": 8, "wait": 0.38, "lasts": 2.25})
+                    self.assertEqual(session.send.await_args.args[0]["marks"], [[0, name]])
+
+    def test_a_missing_mark_is_not_guessed_from_order_or_ambiguous_labels(self):
+        part = {"id": "a", "label": "축", "pieces": [["box", 0, 0, 0, 1, 1, 1, 0, 0, 0]]}
+        for text in ("축받이가 움직여요.", "고리가 돌아요.", "{b|축}이 돌아요.", "축이 {a|돌아요}."):
+            recipe = {"parts": [part, {**part, "id": "b", "label": "축받이"}],
+                      "steps": [{"say": "{a|축}이에요."}, {"say": "{b|축받이}예요."}, {"say": text}]}
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                Script(recipe, "", SIZE)
+
+    async def test_an_invalid_mechanism_falls_back_to_a_checked_board(self):
+        part = {"id": "a", "label": "축", "pieces": [["box", 0, 0, 0, 1, 1, 1, 0, 0, 0]]}
+        for bad in ({"id": "a"}, {"motion": "unknown"}, {"zoom": 99}, {"label": "<svg>"}, {"pieces": part["pieces"] * 65}):
+            recipe = {"parts": [part, {**part, "id": "b", "label": "끈", **bad}], "steps": [{"say": "{a|축}이에요."}, {"say": "{b|끈}이에요."}, {"say": "{a|축}이 돌아요."}]}
+            with mock.patch.object(lesson, "_say_with_model", side_effect=[(r, "test/model") for r in (recipe, GOOD, APPROVED)]):
+                script = await lesson.prepare("장치 구조를 설명해 줘", {}, SIZE)
+                self.assertEqual(script.raw, GOOD)
+
     def test_the_buttons_under_a_lesson_have_english_names(self) -> None:
         self.assertRegex(lesson.BUTTONS, 'data-do="back" title="Back".*<span>Back</span>.*data-do="pause" title="Pause".*<span>Pause</span>.*data-do="next" title="Next".*<span>Next</span>')
 

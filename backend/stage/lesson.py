@@ -17,6 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from html import escape
 
+import assembly
 import figures
 import lesson_prompts as prompts
 import models
@@ -139,6 +140,20 @@ class Script:
         self.known = [v for v, _ in numbers(facts)]
         self.truths: dict[int, float | None] = {}  # of the questions
         self.worked: dict[int, list[tuple[str, object]]] = {}  # every claim with what it comes to, on the board as it stands in its step
+        self.assembly = "parts" in raw
+        if self.assembly:
+            parts = assembly.validate(raw)
+            self.lines = {k * BRANCHES: line(k * BRANCHES, assembly.marked(step["say"], parts)) for k, step in enumerate(self.steps, 1)}
+            self.acts = {}
+            self.svg = assembly.figure(parts, size)
+            for k, spoken in enumerate(self.lines.values(), 1):
+                if len(spoken.marks) != 1 or spoken.marks[0][0] != 0 or not spoken.say or len(spoken.say) > 80 or spoken.marks[0][1] not in parts:
+                    raise ValueError("invalid narration mark")
+                self.faults.extend((k, why) for why in sums_wrong(spoken.say))
+                for v, slack in numbers(spoken.say):
+                    if not any(abs(v - known) <= slack for known in self.known):
+                        self.faults.append((k, "number not in the sources"))
+            return
         for k, step in enumerate(self.steps, 1):
             for statement in step.get("board") or ():
                 self.figure.add(str(statement), k)
@@ -256,6 +271,8 @@ class Script:
 
     def told(self) -> list[str]:
         """Every step as somebody hears and sees it."""
+        if self.assembly:
+            return assembly.describe(self.raw)
         rows = []
         for k, step in enumerate(self.steps, 1):
             board = "\n".join(f"  {row}" for row in self.figure.told(k)) or "  nothing new"
@@ -394,12 +411,27 @@ async def prepare(ask: str, facts: dict, size: tuple[int, int], tell: Callable[[
     rows = prompts.sources(facts)
     known = "\n".join([*rows, ask])
     user, writer = prompts.write_prompt(ask, rows, [before.lines[k * BRANCHES].say for k in range(1, len(before.steps) + 1)] if before else ()), prompts.writer(plans=author()["reasoning_effort"] == "none")
-    raw, model = await _say_with_model(writer, user)
+    script = None
+    model = ""
+    if assembly.requested(ask, facts):
+        raw, model = await _say_with_model(assembly.PROMPT, user)
+        if raw.get("cannot"):
+            raise Unknown(phrases.spoken(str(raw["cannot"])))
+        if "parts" in raw:
+            try:
+                script = await asyncio.to_thread(Script, raw, known, size)
+                writer = assembly.PROMPT
+            except ValueError:
+                log.warning("invalid 3D lesson, trying the ordinary board")
+    if script is None:
+        raw, model = await _say_with_model(writer, user)
+        if raw.get("cannot"):
+            raise Unknown(phrases.spoken(str(raw["cannot"])))
+        if "parts" in raw:
+            raise ValueError("unexpected 3D lesson")
+        script = await asyncio.to_thread(Script, raw, known, size)
     if on_model:
         on_model(model)
-    if raw.get("cannot"):
-        raise Unknown(phrases.spoken(str(raw["cannot"])))
-    script = await asyncio.to_thread(Script, raw, known, size)  # the stage has other screens to serve meanwhile
     wrote = time.monotonic() - began
     tell("checking")
     log.info("lesson on %r written in %.1fs: %d steps, code finds %s", ask[:60], wrote, len(script.steps), script.faults)
@@ -411,7 +443,10 @@ async def prepare(ask: str, facts: dict, size: tuple[int, int], tell: Callable[[
         tell("mending")
         listed = [f"step {k}: {why}" if k else why for k, why in [*script.faults, *faults]]
         try:
-            again = await asyncio.to_thread(Script, await _say(writer, f"{user}\n\nThis is what you wrote:\n{json.dumps(script.raw, ensure_ascii=False)}\n\n{prompts.mend_prompt(listed)}"), known, size)
+            revision = await _say(writer, f"{user}\n\nThis is what you wrote:\n{json.dumps(script.raw, ensure_ascii=False)}\n\n{prompts.mend_prompt(listed)}")
+            if ("parts" in revision) != script.assembly:
+                raise ValueError("the board type changed")
+            again = await asyncio.to_thread(Script, revision, known, size)
             script = again if len(again.steps) >= 3 else script
         except (TimeoutError, ValueError) as exc:
             log.warning("the lesson was not mended: %s", str(exc)[:160])
@@ -419,6 +454,8 @@ async def prepare(ask: str, facts: dict, size: tuple[int, int], tell: Callable[[
         faults, heart = await _read(ask, rows, script)
         log.info("mended after %.1fs: code finds %s, the reader %s", time.monotonic() - began, script.faults, faults)
     doubted = faults or not heart
+    if script.assembly and (script.faults or faults or not heart):
+        raise Unknown(DONT_KNOW if doubted else NOT_NOW)
     for _ in range(4):  # what is still wrong is left out
         bad = {k for k, _ in [*script.faults, *faults] if k}
         if not bad:
@@ -567,6 +604,8 @@ class Lecture:
     async def begin(self) -> None:
         """The board goes up; from here on it follows her voice."""
         s = self.session
+        if self.script is None:
+            return
         if s.lecture is not self or not self.begun:
             size = board_size(s.hello)
             if self.script.size != size:  # the phone has been folded or turned meanwhile
@@ -612,6 +651,8 @@ class Lecture:
 
     async def answered(self, n: int, words: str) -> None:
         """What she says to his answer. A wrong one is drawn beside the true one."""
+        if self.script is None or self.script.assembly:
+            return
         step = self.script.steps[n // BRANCHES - 1]
         ask = step["ask"]
         truth = self.script.truths[n // BRANCHES]
