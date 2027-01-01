@@ -8,11 +8,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::fs::{self, File};
 use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
 use velody_logic::growth::{AGAIN_S, ASK_AGAIN_S, OFTEN, errors, proposal, repair_key};
 use velody_logic::py::{num::json_dumps, value::truthy};
 use velody_logic::sys;
 
 pub struct Repairs {
+    patience: Option<Duration>,
     path: PathBuf,
 }
 
@@ -38,14 +41,32 @@ fn read(one: &Value) -> Result<Proposal> {
 
 impl Repairs {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self { path: path.into(), patience: None }
+    }
+
+    /// Waits only so long while another one has them, instead of until it is done.
+    #[must_use]
+    pub fn patient_for(mut self, patience: Duration) -> Self {
+        self.patience = Some(patience);
+        self
     }
 
     /// Hands what is kept to `change` and writes it where that has changed it, under the lock of the file beside it.
+    #[expect(clippy::disallowed_methods, reason = "sleeps only where a patience is set, as in the one-shot roll: no service waits here")]
     fn open<T>(&self, change: impl FnOnce(&mut Map<String, Value>) -> Result<T>) -> Result<T> {
         db::make_parent(&self.path)?;
         let lock = File::create(self.path.with_extension("lock"))?;
-        flock(&lock, FlockOperation::LockExclusive).map_err(std::io::Error::from)?;
+        let began = Instant::now();
+        loop {
+            let how = if self.patience.is_none() { FlockOperation::LockExclusive } else { FlockOperation::NonBlockingLockExclusive };
+            match flock(&lock, how) {
+                Ok(()) => break,
+                Err(rustix::io::Errno::WOULDBLOCK) if self.patience.is_some_and(|patience| began.elapsed() < patience) => {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                Err(error) => return Err(std::io::Error::from(error).into()),
+            }
+        }
         let mut kept =
             Map::from_iter([("known".to_owned(), json!({})), ("waiting".to_owned(), json!([])), ("asked_at".to_owned(), json!(0.0))]);
         // what cannot be read is begun anew
@@ -91,21 +112,23 @@ impl Repairs {
         })
     }
 
-    /// Takes back what waits with `text` and is no longer true: it names nothing it is about, or `settled` says that what it names
-    /// is done. It may be proposed anew.
-    pub fn withdraw(&self, text: &str, mut settled: impl FnMut(&str) -> bool) -> Result<()> {
+    /// Takes back what waits with `text` about something that `landed` says is done, and what else waits under its name. It may be
+    /// proposed anew. What names nothing it is about stays: nothing shows that it is no longer true.
+    pub fn withdraw(&self, text: &str, mut landed: impl FnMut(&str) -> bool) -> Result<()> {
         self.open(|kept| {
-            let mut gone = Vec::new();
-            waiting(kept)?.retain(|one| {
-                let done = one["text"] == text && one.get("about").and_then(Value::as_str).is_none_or(&mut settled);
-                if done {
-                    gone.extend(one["key"].as_str().map(str::to_owned));
-                }
-                !done
-            });
+            let waiting = waiting(kept)?;
+            let done: Vec<String> = waiting
+                .iter()
+                .filter(|one| {
+                    one.get("text").and_then(Value::as_str) == Some(text)
+                        && one.get("about").and_then(Value::as_str).is_some_and(&mut landed)
+                })
+                .filter_map(|one| one.get("key").and_then(Value::as_str).map(str::to_owned))
+                .collect();
+            waiting.retain(|one| !one.get("key").and_then(Value::as_str).is_some_and(|key| done.iter().any(|gone| gone == key)));
             if let Some(known) = kept.get_mut("known").and_then(Value::as_object_mut) {
-                for key in gone {
-                    known.remove(&key);
+                for key in &done {
+                    known.remove(key);
                 }
             }
             Ok(())

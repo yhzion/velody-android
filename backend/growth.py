@@ -47,15 +47,24 @@ def told(liked: dict[str, str]) -> str:
 class Repairs:
     """What she would like to have repaired, until he has decided. One thing at a time, and at most one a day."""
 
-    def __init__(self, path: Path = FOUND):
-        self.path = path
+    def __init__(self, path: Path = FOUND, patience: float | None = None):
+        """``patience``: how many seconds to wait while another one has them; None: until it is done."""
+        self.path, self.patience = path, patience
 
     @contextmanager
     def _open(self) -> Iterator[dict]:
         """What is kept, to be read and changed by one at a time: the night's look and the gateway are two processes, and he may press a button twice."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.with_suffix(".lock").open("w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            began = time.monotonic()
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX if self.patience is None else fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if self.patience is None or time.monotonic() - began >= self.patience:
+                        raise
+                    time.sleep(0.05)
             kept = {"known": {}, "waiting": [], "asked_at": 0.0}
             with suppress(OSError, ValueError):
                 kept |= json.loads(self.path.read_text())
@@ -78,12 +87,15 @@ class Repairs:
             kept["waiting"].append({"key": key, "text": text, "order": order} | ({"about": about} if about else {}))
             return True
 
-    def withdraw(self, text: str, settled: Callable[[str], bool]) -> None:
-        """Takes back what waits with ``text`` and is no longer true: it names nothing it is about, or ``settled`` says that what it names is done. It may be proposed anew."""
+    def withdraw(self, text: str, landed: Callable[[str], bool]) -> None:
+        """Takes back what waits with ``text`` about something that ``landed`` says is done, and what else waits under its name. It may be proposed anew.
+
+        What names nothing it is about stays: nothing shows that it is no longer true."""
         with self._open() as kept:
-            for one in [w for w in kept["waiting"] if w["text"] == text and ("about" not in w or settled(w["about"]))]:
-                kept["waiting"].remove(one)
-                kept["known"].pop(one["key"], None)
+            done = {w["key"] for w in kept["waiting"] if w["text"] == text and "about" in w and landed(w["about"])}
+            kept["waiting"] = [w for w in kept["waiting"] if w["key"] not in done]
+            for key in done:
+                kept["known"].pop(key, None)
 
     def next(self, now: float | None = None) -> dict | None:
         """The one to ask him about now, if there is one and he was not asked today."""

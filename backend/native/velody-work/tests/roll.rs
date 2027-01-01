@@ -7,11 +7,14 @@ mod roll;
 
 use nix::sys::signal::Signal;
 use roll::{Call, Error, Options, Output, Paths, QueueHealth, Receipt, Runner};
+use rustix::fs::{FlockOperation, flock};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 use velody_logic::sys;
 use velody_store::db;
@@ -946,10 +949,12 @@ fn a_roll_that_lands_withdraws_only_what_it_has_made_untrue() {
         }
         one
     };
+    // From before proposals named their commit: nothing tells whether theirs has landed, unless the same failure names it later.
     let waiting = [
         waits("other", "?", None),
         waits("before", asked, None),
         waits("typo", asked, Some("typo")),
+        waits("now", asked, None),
         waits("now", asked, Some(NEW)),
         waits("later", asked, Some(LATER)),
     ];
@@ -962,8 +967,41 @@ fn a_roll_that_lands_withdraws_only_what_it_has_made_untrue() {
         matches!(args, ["git", "rev-list", "-n1", range] if range.ends_with("..typo")).then(|| failed("unknown revision"))
     });
     assert!(told.ok, "{told:?}");
-    assert_eq!(read(&path)["waiting"], json!([waiting[0], waiting[2], waiting[4]]), "what has landed is still asked about");
-    assert_eq!(read(&path)["known"], json!({"other": 1.0, "typo": 1.0, "later": 1.0, "decided": 1.0}));
+    let stays = [&waiting[0], &waiting[1], &waiting[2], &waiting[5]];
+    assert_eq!(read(&path)["waiting"], json!(stays), "only what is shown to have landed is taken back");
+    assert_eq!(read(&path)["known"], json!({"other": 1.0, "before": 1.0, "typo": 1.0, "later": 1.0, "decided": 1.0}));
+}
+
+#[test]
+fn a_repair_order_names_the_receipt_of_its_own_roll() {
+    let mut w = World::new(ACTIONS);
+    let told = w.inject(&FORWARD, |_, args, _| matches!(args, ["git", "fetch", ..]).then(|| failed("the remote does not answer")));
+    assert!(!told.ok && !told.requested.is_empty(), "{told:?}");
+    let order = read(&w.state.join("growth.json"))["waiting"][0]["order"].as_str().unwrap().to_owned();
+    let own = w.state.join("rolls").join(format!("{}.json", told.requested));
+    assert!(order.contains(&format!("{}에 있어", own.display())), "the order sends him to another roll's receipt: {order}");
+    assert_eq!(read(&own)["ok"], json!(false));
+}
+
+#[test]
+fn a_roll_does_not_wait_for_ever_for_the_proposals() {
+    let mut w = World::new(ACTIONS);
+    fs::create_dir_all(&w.state).unwrap();
+    let held = fs::File::create(w.state.join("growth.lock")).unwrap();
+    flock(&held, FlockOperation::LockExclusive).unwrap();
+    let (done, ended) = mpsc::sync_channel::<()>(1);
+    let let_go = thread::scope(|scope| {
+        let holder = scope.spawn(move || {
+            let let_go = ended.recv_timeout(Duration::from_secs(20)).is_err();
+            drop(held);
+            let_go
+        });
+        assert!(w.execute(&FORWARD).ok);
+        done.send(()).unwrap();
+        holder.join().unwrap()
+    });
+    assert!(!let_go, "the roll waited for as long as another one held the lock");
+    assert!(!w.state.join("growth.json").exists());
 }
 
 #[test]

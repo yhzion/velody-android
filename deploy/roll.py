@@ -106,6 +106,7 @@ FAILURES = (RuntimeError, OSError, subprocess.SubprocessError, ValueError, sqlit
 ROLL_SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
 STOPPED = {f"interrupted by {sig.name}" for sig in ROLL_SIGNALS}  # all a roll has to tell when somebody stopped it and nothing else went wrong
 ASK = "서버에 새 버전이 제대로 적용됐는지 확인하지 못했어요. 원인을 찾아서 고쳐 볼까요?"  # what a roll that failed proposes
+REPAIRS_S = 5.0  # how long a roll waits for the proposals while another process has them
 
 
 class RollInterrupted(Exception):
@@ -1218,6 +1219,16 @@ def report(asked: argparse.Namespace, finish: Callable[[], None]) -> int:
 
 
 def report_locked(asked: argparse.Namespace, finish: Callable[[], None]) -> int:
+    repairs = None
+    if not asked.dry and not asked.back:
+        # Taken before the roll moves any checkout, and from the tree of this roll.py: what LIVE holds afterwards may be another release.
+        sys.path.insert(0, str(SOURCE / "backend"))
+        try:
+            import growth
+
+            repairs = growth.Repairs(patience=REPAIRS_S)
+        except ImportError:
+            print("could not bring the proposed repairs up to date", file=sys.stderr)
     try:
         told = roll(asked.to or "", asked.wait, asked.dry, undo=asked.back, drop_newer=asked.drop_newer, finish=finish)
     except (RollInterrupted, *FAILURES) as exc:
@@ -1235,22 +1246,20 @@ def report_locked(asked: argparse.Namespace, finish: Callable[[], None]) -> int:
         except OSError:
             print("could not write the roll's receipt", file=sys.stderr)
     print(json.dumps(told))
-    if not asked.dry and not asked.back and told["problem"] not in STOPPED:
-        sys.path.insert(0, str(LIVE / "backend"))
+    if repairs and told["problem"] not in STOPPED:
         try:
-            import growth
-
-            repairs = growth.Repairs()
             if told["ok"]:
                 repairs.withdraw(ASK, lambda commit: landed(told["to"], commit))
             else:
+                # its own receipt, where it has one: the next roll writes over roll.json
+                receipt = STATE / "rolls" / f"{told['requested']}.json" if told["requested"] else STATE / "roll.json"
                 repairs.propose(
                     f"roll {told.get('to')}",
                     ASK,
-                    f"벨로디 서버를 새 버전으로 바꾸는 deploy/roll.py가 실패했어. 원인을 찾아서 고쳐 줘. 결과는 이 컴퓨터의 {STATE / 'roll.json'}에 있어.",
+                    f"벨로디 서버를 새 버전으로 바꾸는 deploy/roll.py가 실패했어. 원인을 찾아서 고쳐 줘. 결과는 이 컴퓨터의 {receipt}에 있어.",
                     about=told.get("to") or "",
                 )
-        except (ImportError, *FAILURES):
+        except FAILURES:
             print("could not bring the proposed repairs up to date", file=sys.stderr)
     return code
 

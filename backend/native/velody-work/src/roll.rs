@@ -285,6 +285,9 @@ impl Receipt {
     }
 }
 
+/// How long a roll waits for the proposals while another process has them.
+const REPAIRS_WAIT: Duration = Duration::from_secs(5);
+
 fn lock(state: &Path) -> io::Result<Option<File>> {
     fs::create_dir_all(state)?;
     let file = File::create(state.join("roll.lock"))?;
@@ -330,14 +333,16 @@ pub(crate) fn report(paths: &Paths, runner: &mut dyn Runner, options: &Options) 
         if !options.undo() && !stopped {
             const ASK: &str = "서버에 새 버전이 제대로 적용됐는지 확인하지 못했어요. 원인을 찾아서 고쳐 볼까요?";
             ctl.interruptible = false;
-            let repairs = Repairs::new(paths.state.join("growth.json"));
+            let repairs = Repairs::new(paths.state.join("growth.json")).patient_for(REPAIRS_WAIT);
             let kept = if told.ok {
                 // A roll that lands takes back what it has made untrue; a name git cannot tell of has not landed.
                 repairs.withdraw(ASK, |commit| ctl.contains(&told.to, commit).unwrap_or(false))
             } else {
+                // its own receipt, where it has one: the next roll writes over roll.json
+                let receipt = if told.requested.is_empty() { "roll.json".to_owned() } else { format!("rolls/{}.json", told.requested) };
                 let order = format!(
                     "벨로디 서버를 새 버전으로 바꾸는 deploy/roll.py가 실패했어. 원인을 찾아서 고쳐 줘. 결과는 이 컴퓨터의 {}에 있어.",
-                    paths.state.join("roll.json").display()
+                    paths.state.join(receipt).display()
                 );
                 repairs.propose_about(&format!("roll {}", told.to), ASK, &order, &told.to, now).map(drop)
             };
