@@ -2,7 +2,7 @@
 
 [[incident]]
 id = "rust-later-roll-stopped"
-fixed = "1.2.82"
+fixed = "1.2.83"
 says = "적용하던 일을 중간에 멈춰도"
 cause = "a roll that somebody stopped while it only waited for quiet ended like a failed one and proposed its own repair; he was asked a day later, when a second roll of the same commit had long succeeded and had written over the receipt the order points to"
 kind = "release"
@@ -21,7 +21,7 @@ new = '!options.undo() {'
 
 [[incident]]
 id = "rust-later-roll-landed"
-fixed = "1.2.82"
+fixed = "1.2.83"
 says = "앞서 실패한 배포를 고쳐 볼지"
 cause = "a repair proposed by a roll that failed went on waiting after a later roll had applied the same commit, and he would still be asked whether the new version had reached the server"
 kind = "order"

@@ -2,6 +2,32 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "phone: gateway-to-phone",
   "$defs": {
+    "android_lookup": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "android_lookup"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Fresh id on the originating voice line. Endpoints require graphic ASCII (U+0021 through U+007E)."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1600,
+          "description": "Original spoken question, at most 1600 UTF-16 units. Never an instruction to open an app or start screen sharing."
+        }
+      },
+      "additionalProperties": false
+    },
     "android_task": {
       "type": "object",
       "required": [
@@ -900,6 +926,9 @@
     }
   },
   "oneOf": [
+    {
+      "$ref": "#/$defs/android_lookup"
+    },
     {
       "$ref": "#/$defs/android_task"
     },

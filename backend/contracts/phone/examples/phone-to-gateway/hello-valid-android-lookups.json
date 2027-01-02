@@ -1,0 +1,11 @@
+{
+  "type": "hello",
+  "device": "test-phone",
+  "app_version": "1.2.82",
+  "mode": "tap",
+  "wake": false,
+  "location": null,
+  "aecho": true,
+  "android_tasks": true,
+  "android_lookups": true
+}

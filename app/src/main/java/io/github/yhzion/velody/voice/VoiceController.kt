@@ -2,6 +2,7 @@ package io.github.yhzion.velody.voice
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
@@ -11,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.CancellationSignal
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -20,6 +22,7 @@ import io.github.yhzion.velody.tasks.TaskControl
 import io.github.yhzion.velody.tasks.TaskDevice
 import io.github.yhzion.velody.tasks.VeloridePeer
 import io.github.yhzion.velody.tasks.hasTaskVpn
+import io.github.yhzion.velody.tasks.readPhoneFact
 import io.github.yhzion.velody.ServiceGate
 import io.github.yhzion.velody.tasks.TaskTicket
 import kotlinx.coroutines.CoroutineScope
@@ -61,7 +64,7 @@ class VoiceController(
     private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    private var settings: Settings = loadSettings()
+    @Volatile private var settings: Settings = loadSettings()
     @Volatile private var powered = prefs.getBoolean(KEY_POWER, true)
     private var locating: Job? = null
     private var fix: CancellationSignal? = null
@@ -90,8 +93,12 @@ class VoiceController(
         beforeLocalStart = { awaitTaskService(it) },
         privateRoute = { !watched && !sharing && audio.privateRoute },
         beginReading = audio::beginReading,
+        interruptReading = audio::interruptReading,
         drainReading = audio::drainReading,
         revoke = { socket.revoke(it) },
+        readFact = { readPhoneFact(appContext, it) },
+        lookupReady = ::canShowLookup,
+        readAloud = { settings.readPhoneAnswers && audio.privateRoute },
     )
 
     @Volatile
@@ -360,10 +367,26 @@ class VoiceController(
 
     @Volatile private var watched = false
     @Volatile private var sharing = false
+    @Volatile private var lookupSurface: Int? = null
+
+    internal fun setLookupSurfaceReady(owner: Int, ready: Boolean) = synchronized(tasks) {
+        val previous = lookupSurface
+        if (!ready && previous != owner) return@synchronized
+        lookupSurface = if (ready) owner else null
+        if (previous != null && previous != lookupSurface) tasks.invalidateLookup()
+    }
+
+    private fun canShowLookup(): Boolean {
+        if (!powered || watched || sharing || !tasks.ownsForeground(lookupSurface ?: return false)) return false
+        val lock = appContext.getSystemService(KeyguardManager::class.java) ?: return false
+        return !lock.isKeyguardLocked && !lock.isDeviceLocked &&
+            appContext.getSystemService(PowerManager::class.java)?.isInteractive == true
+    }
 
     override fun onAir(on: Boolean) {
         watched = on
         audio.soundElsewhere(watched || sharing)
+        if (on) tasks.invalidateLookup()
     }
 
     fun sharing(on: Boolean, delayMs: Long?) {
@@ -371,6 +394,7 @@ class VoiceController(
         if (sharing != on) {
             sharing = on
             audio.soundElsewhere(watched || sharing)
+            if (on) tasks.invalidateLookup()
         }
     }
 
@@ -469,17 +493,19 @@ class VoiceController(
             return
         }
         val old = this.settings
-        this.settings = settings
+        val changedServer = settings.serverHost != old.serverHost || settings.token != old.token
+        val saved = if (changedServer) settings.copy(readPhoneAnswers = false) else settings
+        this.settings = saved
+        if (changedServer || old.readPhoneAnswers && !saved.readPhoneAnswers) tasks.invalidateLookup()
         prefs.edit()
             .putString(KEY_HOST, settings.serverHost)
             .putString(KEY_TOKEN, settings.token)
             .putBoolean(KEY_KEEP_SCREEN, settings.keepScreenOn)
             .putBoolean(KEY_SHOW_CLOCK, settings.showClock)
+            .putBoolean(KEY_READ_PHONE_ANSWERS, saved.readPhoneAnswers)
             .apply()
-        _ui.update { it.copy(settings = settings, error = null) }
-        if (powered && (settings.serverHost != old.serverHost || settings.token != old.token)) {
-            socket.connect(settings.serverHost.ifBlank { DEFAULT_HOST }, settings.token)
-        }
+        _ui.update { it.copy(settings = saved, error = null) }
+        if (powered && changedServer) socket.connect(saved.serverHost.ifBlank { DEFAULT_HOST }, saved.token)
     }
 
     override fun onPermissionsChanged() {
@@ -615,6 +641,8 @@ class VoiceController(
             }
 
             is ServerEvent.TaskSpeechEnd -> tasks.speechEnd(event)
+
+            is ServerEvent.AndroidLookup -> tasks.lookup(event)
 
             is ServerEvent.AndroidTask -> tasks.draft(event)
 
@@ -817,6 +845,7 @@ class VoiceController(
         token = prefs.getString(KEY_TOKEN, "") ?: "",
         keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN, true),
         showClock = prefs.getBoolean(KEY_SHOW_CLOCK, true),
+        readPhoneAnswers = prefs.getBoolean(KEY_READ_PHONE_ANSWERS, false),
     )
 
     companion object {
@@ -830,6 +859,7 @@ class VoiceController(
         private const val KEY_TOKEN = "token"
         private const val KEY_KEEP_SCREEN = "keep_screen_on"
         private const val KEY_SHOW_CLOCK = "show_clock"
+        private const val KEY_READ_PHONE_ANSWERS = "read_phone_answers"
         private const val KEY_POWER = "powered"
         private const val KEY_VOICE_MODE = "voice_mode"
 

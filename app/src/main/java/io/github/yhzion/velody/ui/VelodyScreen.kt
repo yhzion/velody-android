@@ -96,6 +96,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.collectAsState
 import io.github.yhzion.velody.eyes.RoadEyes
@@ -176,6 +177,13 @@ internal fun VelodyRoot(
     }
 
     val activity = LocalActivity.current
+    if (controller is VoiceController && activity != null && !showPermissionIntro && !showSettings) {
+        LifecycleResumeEffect(controller, activity) {
+            val owner = activity.taskId
+            controller.setLookupSurfaceReady(owner, true)
+            onPauseOrDispose { controller.setLookupSurfaceReady(owner, false) }
+        }
+    }
     BackHandler(enabled = stage.ready && !showPermissionIntro) {
         stage.back(unused = { activity?.moveTaskToBack(true) })
     }
@@ -265,7 +273,10 @@ internal fun VelodyRoot(
                 update = update,
                 unreachable = !online && !stage.ready, // the page has its own way to show it
                 onRequestPermissions = onRequestPermissions,
-                onSettings = { showSettings = true },
+                onSettings = {
+                    tasks?.invalidateLookup()
+                    showSettings = true
+                },
             )
         }
 
@@ -301,7 +312,10 @@ internal fun VelodyRoot(
             else if (!on || tasks?.casting(stage, true) != false) stage.broadcastTo(on)
         }
         LaunchedEffect(taskOpen, reading, broadcast?.enabled, native) {
-            if ((taskOpen || reading) && broadcast?.enabled == true) cast(false)
+            // A lookup can block a new cast, never stop a presentation. Recheck stale sheet/speech events.
+            if (broadcast?.enabled == true && tasks != null &&
+                (taskOpen && tasks.panel.value != null || reading && tasks.speaking.value && tasks.lookupAnswer.value == null)
+            ) cast(false)
         }
         if (showSettings) {
             // Without the levels, or the whole sheet would be composed anew thirty times a second while she speaks.

@@ -877,7 +877,7 @@ async fn handle(phone: &PhoneRef, handed: &Rc<Handed>, earlier: Option<&Handed>)
         let rule = handed.rule.borrow();
         (rule.text.clone(), rule.began, rule.over_sound, !rule.reply.is_empty())
     };
-    if stops { tell_stopped(phone, handed).await } else { on_user_text(phone, &text, false, Some(began), over_sound, false).await }
+    if stops { tell_stopped(phone, handed).await } else { on_user_text(phone, &text, false, Some(began), over_sound, None).await }
 }
 
 /// What he had asked for is not done: he hears that, and the conversation keeps it.
@@ -1009,6 +1009,10 @@ pub async fn unheard(phone: &PhoneRef, text: &str, touched: bool) -> Result<(), 
         return Ok(());
     }
     let core = core_of(phone);
+    let corrected = corrected_words(&core, text);
+    if corrected != text && android_tasks::request(&phone.borrow(), &corrected).is_some() {
+        return Ok(());
+    }
     if phone.borrow().silent() {
         return support::heard(phone, text, core.clock.wall(), true).await;
     }
@@ -1030,12 +1034,12 @@ pub async fn unheard(phone: &PhoneRef, text: &str, touched: bool) -> Result<(), 
         phone.context.borrow_mut().unheard = Some(text.to_owned());
         phone.busy_actions = phone.busy_actions.saturating_add(1);
     }
-    let done = as_said(phone, text, touched).await;
+    let done = as_said(phone, text, touched, corrected).await;
     work_ends(phone).await?;
     done
 }
 
-async fn as_said(phone: &PhoneRef, text: &str, touched: bool) -> Result<(), Stop> {
+async fn as_said(phone: &PhoneRef, text: &str, touched: bool, corrected: String) -> Result<(), Stop> {
     let muted = touched || phone.borrow().mode != Mode::Continuous;
     if muted {
         modes::hold(phone).await?;
@@ -1044,7 +1048,7 @@ async fn as_said(phone: &PhoneRef, text: &str, touched: bool) -> Result<(), Stop
         let phone = phone.borrow();
         (phone.core.clock.mono(), phone.sounds.any())
     };
-    on_user_text(phone, text, touched, Some(now), over_sound, true).await
+    on_user_text(phone, text, touched, Some(now), over_sound, Some(corrected)).await
 }
 
 /// Whether `text`, heard after the waiting question was asked and over no other sound, presses its first button: it is
@@ -1066,21 +1070,44 @@ fn approved_aloud(phone: &mut Phone, text: &str, began: Option<f64>) -> Result<b
     Ok(!(consent.quotes_approval(&aloud) && phone.velody_spoke_around(began)))
 }
 
-/// `began`: when he started to say `heard` (`None`: unknown, counted as now). `over_sound`: music or a video played on
-/// the phone while it was heard, so the microphone may carry that and not him. `typed`: it did not come through the
-/// microphone.
-async fn on_user_text(phone: &PhoneRef, heard: &str, touched: bool, began: Option<f64>, over_sound: bool, typed: bool) -> Result<(), Stop> {
-    let core = core_of(phone);
-    let phrases = &core.phrases;
-    let corrected = core
-        .deps
+fn corrected_words(core: &Core, heard: &str) -> String {
+    core.deps
         .memory
         .as_ref()
-        .and_then(|memory| log::spared("the corrections he has taught her", false, memory.apply_corrections(heard)));
-    let text = corrected.unwrap_or_else(|| heard.to_owned());
-    // Neither spelling may fall through to connector planning. Only the original can become a draft.
-    let task = android_tasks::request(&phone.borrow(), heard)
-        .or_else(|| if heard == text { None } else { android_tasks::request(&phone.borrow(), &text).map(android_tasks::Request::unclear) });
+        .and_then(|memory| log::spared("the corrections he has taught her", false, memory.apply_corrections(heard)))
+        .unwrap_or_else(|| heard.to_owned())
+}
+
+/// `began`: when he started to say `heard` (`None`: unknown, counted as now). `over_sound`: music or a video played on
+/// the phone while it was heard, so the microphone may carry that and not him. Typed words were checked before
+/// opening a turn and carry their correction already.
+async fn on_user_text(
+    phone: &PhoneRef,
+    heard: &str,
+    touched: bool,
+    began: Option<f64>,
+    over_sound: bool,
+    supplied: Option<String>,
+) -> Result<(), Stop> {
+    let core = core_of(phone);
+    let phrases = &core.phrases;
+    let typed = supplied.is_some();
+    let text = supplied.unwrap_or_else(|| corrected_words(&core, heard));
+    // Neither spelling may fall through to planning. A correction cannot supply a wake, target or action,
+    // or turn an inquiry into a guide. Never transmit a corrected question in place of the original.
+    let mut task = android_tasks::request(&phone.borrow(), heard);
+    if heard != text {
+        let corrected = android_tasks::request(&phone.borrow(), &text);
+        if task.iter().chain(&corrected).any(android_tasks::Request::inquiry)
+            || (task.is_some() || corrected.is_some()) && phrases.match_wake(heard) != phrases.match_wake(&text)
+        {
+            return Ok(());
+        }
+        task = task.or_else(|| corrected.map(android_tasks::Request::unclear));
+    }
+    if task.as_ref().is_some_and(android_tasks::Request::refused) {
+        return Ok(());
+    }
     if task.is_some() && (typed || touched || over_sound || !android_tasks::private_voice(&phone.borrow())) {
         if typed {
             phone.borrow().context.borrow_mut().unheard = None;
@@ -1191,7 +1218,16 @@ async fn on_user_text(phone: &PhoneRef, heard: &str, touched: bool, began: Optio
 async fn phone_request(phone: &PhoneRef, task: android_tasks::Request, heard: &str, request: &str) -> Result<(), Stop> {
     let Some(handed) = spawn::current() else { return Ok(()) };
     // Side-talk settlement may consume the tap, and the call window may close while the sentence settles.
-    let addressed = modes::addressed(phone);
+    let addressed = if task.inquiry() {
+        // Neither an active task nor an earlier call in the conversation lends a read its authority.
+        let began = handed.rule.borrow().began;
+        let here = phone.borrow();
+        let tap =
+            here.mode == Mode::Tap && (here.side.held(began) || here.side.one_request(here.side_mode()) && side_talk::counts(phone, began));
+        (tap || here.core.phrases.match_wake(heard)) && !here.side.speaking.as_ref().is_some_and(|words| words.denied)
+    } else {
+        modes::addressed(phone)
+    };
     let entry = Line::new(Role::User, Words::Plain(heard.to_owned()));
     request.clone_into(&mut handed.rule.borrow_mut().words);
     *handed.line.borrow_mut() = Some(Rc::clone(&entry));
@@ -1373,6 +1409,7 @@ async fn ticker(phone: PhoneRef) -> Result<(), Stop> {
         let now = core.clock.mono();
         let quiet = {
             let mut phone = phone.borrow_mut();
+            phone.android_tasks.expire_lookup(now);
             if phone.android_tasks.expire_opening(now) {
                 phone.hearing.uplink = Frames::default();
             }
