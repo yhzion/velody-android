@@ -215,9 +215,11 @@ internal class PhoneApproval(
                 revoke()
                 val now = elapsed()
                 val owner = device()
+                val epoch = runtime?.verificationEpoch() ?: 0L
                 val command = try {
                     val request = runtime?.takeOriginal(event)
-                    if (request != null && owner.isNotBlank() && runtime.available() && privateHost() &&
+                    if (request != null && owner.isNotBlank() && runtime != null && runtime.available() &&
+                        privateHost() && runtime.verificationEpoch() == epoch &&
                         request.eligible(now - 30_000, now)
                     ) request.command else null
                 } catch (_: Exception) {
@@ -227,7 +229,7 @@ internal class PhoneApproval(
                 if (runtime == null || command == null || command.tool.mode != expected || !live(event.origin)) {
                     refusal = event
                 } else {
-                    val d = Decision(event, owner, command, runtime.verificationEpoch(), now)
+                    val d = Decision(event, owner, command, epoch, now)
                     active = d
                     d.guard = scope.launch(timers) { guard(d) }
                     d.worker = scope.launch(io) { prepare(d) }

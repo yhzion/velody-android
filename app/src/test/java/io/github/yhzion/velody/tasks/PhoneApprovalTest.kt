@@ -659,4 +659,43 @@ class PhoneApprovalTest {
         assertTrue(calls.isEmpty())
         assertEquals("revoked", frames.last().getString("authorization"))
     }
+
+    @Test fun anOutageObservedDuringTakeOriginalCannotExecuteTheStaleFinal() {
+        val clock = TestCoroutineScheduler()
+        val dispatcher = StandardTestDispatcher(clock)
+        val scope = CoroutineScope(dispatcher)
+        val frames = mutableListOf<JSONObject>()
+        var now = 50_000L
+        var epoch = 0L
+        var executions = 0
+        val runtime = object : PhoneRuntime {
+            override fun available() = true
+            override fun verificationEpoch() = epoch
+            override fun takeOriginal(offer: PhoneToolOffer): PhoneFinal {
+                val final = PhoneFinal("미디어 음량 알려 줘", PhoneFinal.Source.OWNER_HOLD, now - 500, now - 10)
+                epoch++ // An audio callback observes a brief outage while this offer is being accepted.
+                return final
+            }
+            override suspend fun prepare(command: PhoneCommand): PhoneRuntime.Preparation =
+                PhoneRuntime.Prepared(command, { true }) {
+                    executions++
+                    ToolResult.Answer("private")
+                }
+            override fun listen(final: (PhoneFinal) -> Unit): PhoneListener? = null
+            override fun localResult(result: ToolResult) = Unit
+        }
+        val approval = PhoneApproval(
+            Any(), scope, dispatcher, dispatcher, { now }, { true }, { "handset" }, { true },
+            { _, text -> frames.add(JSONObject(text)); true }, runtime, null, null, { error("unexpected refusal") },
+        )
+        try {
+            approval.offer(PhoneToolOffer("id", "nonce", PhoneToolMode.READ, 5L))
+            dispatcher.scheduler.runCurrent()
+            assertEquals(0, executions)
+            assertEquals(listOf("phone_approval"), frames.map { it.getString("type") })
+            assertEquals("revoked", frames.single().getString("authorization"))
+        } finally {
+            scope.cancel()
+        }
+    }
 }
