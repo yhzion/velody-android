@@ -173,6 +173,22 @@ class PhoneApprovalTest {
         assertTrue(calls.isEmpty())
     }
 
+    @Test fun aDuplicateOfferDuringVerifierLossCannotResumeOnRecovery() = withRig {
+        open()
+        val queued = callbacks.single()
+        verifier = false
+        control.phoneOffer(event)
+        verifier = true // No guard tick between the loss and the delayed microphone final.
+        queued(approval())
+        run()
+        assertEquals(listOf("phone_ready", "phone_approval"), frames.map { it.getString("type") })
+        assertEquals("revoked", frames.last().getString("authorization"))
+        assertEquals(event.id, frames.last().getString("id"))
+        assertEquals(event.nonce, frames.last().getString("nonce"))
+        assertFalse(protected)
+        assertTrue(calls.isEmpty())
+    }
+
     @Test fun gatewayRestartClosesReusedPairWithoutDisturbingTheNextDecision() = withRig {
         open()
         val oldFinal = callbacks.single()

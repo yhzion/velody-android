@@ -200,10 +200,25 @@ class VoiceControllerTest {
         link.epoch++
         greet()
         assertTrue(link.sent("hello").last().getBoolean("android_tools"))
+        val session = link.origin
+        receive(ServerEvent.Question("other", "Other question", emptyList(), false))
         verifier.ready = false
         receive(ServerEvent.PhoneToolOffer("new", "second", PhoneToolMode.READ, link.origin))
-        assertTrue(link.sent.none { it.optString("type").startsWith("phone_") })
-        assertFalse(link.isOnline)
+        assertTrue("verifier loss must not disconnect the conversation", link.isOnline)
+        assertEquals(session, link.origin)
+        val refusal = link.sent.filter { it.getString("type").startsWith("phone_") }.single()
+        assertEquals("phone_approval", refusal.getString("type"))
+        assertEquals("new", refusal.getString("id"))
+        assertEquals("second", refusal.getString("nonce"))
+        assertEquals("revoked", refusal.getString("authorization"))
+        assertEquals("other", controller.ui.value.question?.id)
+        controller.answer("other", "later")
+        val reply = link.sent("answer").single()
+        assertEquals("other", reply.getString("id"))
+        assertEquals("later", reply.getString("answer"))
+        receive(ServerEvent.Question("other", "", emptyList(), true))
+        assertNull(controller.ui.value.question)
+        assertEquals(2, link.sent("hello").size)
     }
 
     @Test

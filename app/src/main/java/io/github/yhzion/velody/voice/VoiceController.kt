@@ -825,10 +825,10 @@ class VoiceController internal constructor(
             }
 
             is ServerEvent.PhoneToolOffer -> if (event.origin == source && source == toolsOrigin) {
-                if (phoneOwner.available()) tasks.phoneOffer(event) else {
-                    socket.revoke(source)
-                    tasks.linkLost()
-                }
+                // Even an unrelated offer can expose an outage before the matching offer arrives.
+                // Drop the private capture, not the link that must carry the revocation.
+                if (!phoneOwner.available()) phoneOwner.invalidate()
+                tasks.phoneOffer(event)
             }
 
             is ServerEvent.TaskSpeechEnd -> tasks.speechEnd(event)

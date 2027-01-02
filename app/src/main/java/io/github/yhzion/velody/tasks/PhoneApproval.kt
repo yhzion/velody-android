@@ -188,12 +188,14 @@ internal class PhoneApproval(
             if (event.id.length !in 1..64 || event.nonce.length !in 1..64 ||
                 event.id.any { it !in '!'..'~' } || event.nonce.any { it !in '!'..'~' }) return null
             if (!live(event.origin)) return null
-            // An opposite-mode retransmission is a revocation of the local decision too.
-            // Otherwise its old prepared token could remain executable after a refusal.
-            val pending = active?.offer
-            if (pending?.origin == event.origin && pending.id == event.id && pending.nonce == event.nonce) {
-                if (pending.mode == event.mode) return null
-                revoke()
+            // Ignore only a retransmission of a still valid decision. Retire through the
+            // original decision so cancellation cannot overtake an in-flight approval.
+            val pending = active
+            if (pending != null && pending.offer.origin == event.origin &&
+                pending.offer.id == event.id && pending.offer.nonce == event.nonce
+            ) {
+                if (pending.offer.mode == event.mode && accepts(pending)) return null
+                revoke(pending)
                 return PhoneToolResult.UNAVAILABLE
             }
             // Only an exact retransmission of the current offer can safely go unanswered.

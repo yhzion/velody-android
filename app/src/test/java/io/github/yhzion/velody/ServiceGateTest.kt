@@ -136,6 +136,7 @@ internal class PhoneSession : VoiceLink, AutoCloseable {
     }
 
     @Volatile private var verified = true
+    @Volatile private var ordinary = false
     private var lastRequest: String? = null
     private val verifier = object : PhoneOwnerRecognizer {
         override fun available() = verified
@@ -149,7 +150,8 @@ internal class PhoneSession : VoiceLink, AutoCloseable {
                 return null
             }
             override fun finish() = last?.let {
-                PhoneFinal("앱 전용 파일 local.txt 읽어 줘", PhoneFinal.Source.OWNER_HOLD, it, it)
+                val text = if (ordinary) "웹에서 서울 날씨 알려 줘" else "앱 전용 파일 local.txt 읽어 줘"
+                PhoneFinal(text, PhoneFinal.Source.OWNER_HOLD, it, it)
             }
             override fun close() { finished.incrementAndGet() }
         }
@@ -216,14 +218,20 @@ internal class PhoneSession : VoiceLink, AutoCloseable {
         down()
         hooks.onEvent(origin, ServerEvent.ModeChanged(Mode.TAP, "orb_hold"))
         until("verifier received microphone audio") { sampled.get() > samples }
+        if (ordinary) assertEquals("classify before sending any audio", 0, packets.get())
         up()
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
         until("capture closed and release delivered") { finished.get() > closed && releases() > before }
         assertEquals(before + 1, releases())
         val requests = frames.drop(start).filter { it.optString("type") == "phone_request" }
-        if (cancelled) assertTrue(requests.isEmpty()) else assertEquals(1, requests.size)
+        if (ordinary) {
+            assertTrue(frames.drop(start).none { it.optString("type").startsWith("phone_") })
+            assertTrue("only a fresh ordinary utterance reaches the planner", packets.get() > 0)
+        } else {
+            if (cancelled) assertTrue(requests.isEmpty()) else assertEquals(1, requests.size)
+            assertEquals("no private microphone recording goes to the planner", 0, packets.get())
+        }
         lastRequest = requests.singleOrNull()?.getString("id")
-        assertEquals("no private microphone recording goes to the planner", 0, packets.get())
     }
 
     fun startSupport() = hooks.onEvent(origin, ServerEvent.ModeChanged(Mode.CONTINUOUS, "support"))
@@ -238,8 +246,38 @@ internal class PhoneSession : VoiceLink, AutoCloseable {
         val id = requireNotNull(lastRequest)
         verified = false
         hooks.onEvent(origin, ServerEvent.PhoneToolOffer(id, "lost", PhoneToolMode.READ, origin))
-        assertTrue(frames.none { it.optString("id") == id && it.optString("type") != "phone_request" })
+        assertTrue("the negotiated voice link must stay online", isOnline)
+        assertFalse(controller.tasks.canCapturePhone())
+        val refusal = frames.filter { it.optString("id") == id && it.optString("type") != "phone_request" }.single()
+        assertEquals("phone_approval", refusal.getString("type"))
+        assertEquals("revoked", refusal.getString("authorization"))
+        assertEquals("lost", refusal.getString("nonce"))
+        assertEquals(0, packets.get())
         verified = true
+        val before = frames.size
+        hooks.onEvent(origin, ServerEvent.PhoneToolOffer(id, "late", PhoneToolMode.READ, origin))
+        val late = frames.drop(before).single { it.optString("id") == id }
+        assertEquals("phone_approval", late.getString("type"))
+        assertEquals("late", late.getString("nonce"))
+        assertEquals("revoked", late.getString("authorization"))
+        assertEquals(0, packets.get())
+        assertTrue(frames.none { secret in it.toString() || file.name in it.toString() })
+    }
+
+    fun loseVerifierBeforeMatchingOffer() {
+        verified = false
+        hooks.onEvent(origin, ServerEvent.PhoneToolOffer("other", "unrelated", PhoneToolMode.READ, origin))
+        verified = true
+        assertTrue(isOnline)
+        assertEquals("revoked", frames.single { it.optString("id") == "other" }.getString("authorization"))
+        offer("delayed")
+        assertEquals(0, packets.get())
+    }
+
+    fun ordinaryHold() {
+        until("previous decision retired") { controller.tasks.canCapturePhone() }
+        ordinary = true
+        try { capture() } finally { ordinary = false }
     }
 
     fun offer(id: String, accepted: Boolean = false) {
@@ -303,19 +341,34 @@ class PhoneServiceTest {
         }
     }
 
-    @Test fun verifierLossBetweenPrivateRequestAndOfferRetiresOnlyItsLink() {
+    @Test fun aVerifierOutageInvalidatesTheRecordingEvenIfTheMatchingOfferComesLater() {
+        PhoneSession().use { phone ->
+            phone.controller.tasks.foreground(1, true)
+            phone.controller.setLookupSurfaceReady(1, true)
+            phone.capture()
+            phone.loseVerifierBeforeMatchingOffer()
+        }
+    }
+
+    @Test fun verifierLossRevokesOnlyTheRequestAndKeepsTheConversation() {
         PhoneSession().use { phone ->
             val tasks = phone.controller.tasks
             tasks.foreground(1, true)
             phone.controller.setLookupSurfaceReady(1, true)
+            val session = phone.origin
             phone.capture()
             phone.loseVerifierDuringOffer()
-            assertFalse(phone.isOnline)
+            assertTrue(phone.isOnline)
+            assertEquals(session, phone.origin)
             assertNull(tasks.lookupAnswer.value)
-            assertFalse(tasks.canCapturePhone())
-            phone.reconnect()
+            phone.endTurn()
             phone.capture()
             phone.offer("replacement", accepted = true)
+            assertEquals(session, phone.origin)
+            tasks.cancelPhone()
+            phone.endTurn()
+            phone.ordinaryHold()
+            assertEquals(session, phone.origin)
         }
     }
 
