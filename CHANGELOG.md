@@ -4,11 +4,24 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
-## [1.2.82] - 2027-01-01
+## [1.2.84] - 2027-01-02
 
 ### Changed
 
 - CI uses a dedicated release runner and reuses successful checks only for identical code, scope and tool environment. Missing or stale evidence still runs the full checks.
+
+## [1.2.83] - 2027-01-02
+
+### Fixed
+
+- Stopping a server rollout by hand no longer makes Velody ask you later to repair a failure that did not happen.
+- Velody no longer asks whether to repair a failed server rollout after a later one has applied that version.
+
+## [1.2.82] - 2027-01-02
+
+### Added
+
+- Ask about the next alarm Android knows about, battery level, charging or free storage without leaving Velody or sharing your screen. The answer appears briefly over what you were doing. You can opt into reading spoken answers aloud if your PC supports private speech.
 
 ## [1.2.81] - 2027-01-01
 

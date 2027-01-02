@@ -79,7 +79,7 @@ class TaskDialogTest {
         f.front()
         f.control.open()
         show()
-        val goal = "내일 첫 알람이 몇 시인지 알려 줘"
+        val goal = "내일 오전 7시 알람을 설정해 줘"
         noSetup()
         compose.onNodeWithText("Do it on this phone").assertIsNotEnabled()
         compose.onNodeWithTag("Goal").performTextInput(goal)
@@ -122,7 +122,7 @@ class TaskDialogTest {
     fun approvedVoiceShowsOnePrivatePanelFromProgressToReply() {
         f.front()
         show()
-        val goal = "내일 첫 알람이 몇 시인지 알려 줘"
+        val goal = "내일 오전 7시 알람을 설정해 줘"
         compose.runOnIdle { f.draft(text = goal) }
         noSetup()
         compose.onNodeWithText(goal).assertDoesNotExist()
@@ -170,7 +170,7 @@ class TaskDialogTest {
     @Test
     fun localReplyInterruptsAnAnimatedDismissalWithAVisibleSecureResult() {
         f.front()
-        f.draft(text = "첫 알람을 확인해 줘")
+        f.draft(text = "알람 앱을 열어 줘")
         f.answer = { RideStatus(0, 1, 1, "running") }
         f.approve(f.take())
         show()

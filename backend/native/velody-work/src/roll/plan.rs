@@ -50,7 +50,7 @@ impl Controller<'_> {
         Ok(target.to_owned())
     }
 
-    fn contains(&mut self, commit: &str, earlier: &str) -> Result<bool> {
+    pub(super) fn contains(&mut self, commit: &str, earlier: &str) -> Result<bool> {
         Ok(commit == earlier || self.git(&["rev-list", "-n1", &format!("{commit}..{earlier}")])?.is_empty())
     }
 

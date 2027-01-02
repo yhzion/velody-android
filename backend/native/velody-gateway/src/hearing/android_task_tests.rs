@@ -24,6 +24,7 @@ use crate::promise::Promise;
 use crate::speech::{Audience, Guests};
 use crate::{line, side_talk};
 
+mod lookup;
 mod readback;
 
 const LOOKUP: &str = "벨로디야, 다른 휴대전화인 별빛에서 내일 회의 메일 찾아 줘.";
@@ -47,7 +48,7 @@ impl Rig {
                 calls.borrow_mut().push(text);
                 Box::pin(async { Ok(()) })
             })),
-            for_her: Some(Rc::new(|_, _, _, _| Box::pin(async { Ok(true) }))),
+            for_her: deps.for_her.or_else(|| Some(Rc::new(|_, _, _, _| Box::pin(async { Ok(true) })))),
             ..deps
         };
         let core = Core::new(Config::read().unwrap(), Clock::system(), Ids::Random, Chance::First, deps).unwrap();
@@ -56,7 +57,9 @@ impl Rig {
 
     async fn connect(&self, id: &str) -> Client {
         let (near, far) = duplex(1 << 16);
-        let (socket, incoming) = socket::open(near, Limits::new(1 << 16), self.core.clock.clone(), &Cancel::new()).await;
+        // The deadline cases advance nearly 50 seconds without a WebSocket control reader.
+        let limits = Limits { ping_every: 60.0, ..Limits::new(1 << 16) };
+        let (socket, incoming) = socket::open(near, limits, self.core.clock.clone(), &Cancel::new()).await;
         let state = line::State { socket, aecho_declared: false };
         let phone = Rc::new(RefCell::new(Phone::new(Rc::clone(&self.core), id.to_owned(), state, &Cancel::new())));
         let peer = WebSocketStream::from_raw_socket(far, Side::Client, None).await;
@@ -107,6 +110,10 @@ impl Client {
 
     fn begin(&self, words: &str, over: bool) -> Rc<Handed> {
         side_talk::begins(&self.phone, "orb_press");
+        self.hear(words, over)
+    }
+
+    fn hear(&self, words: &str, over: bool) -> Rc<Handed> {
         let began = self.phone.borrow().core.clock.mono();
         side_talk::hears(&self.phone, words, began);
         let handed = Handed::new(words.to_owned(), began, over, &Sentence::default());

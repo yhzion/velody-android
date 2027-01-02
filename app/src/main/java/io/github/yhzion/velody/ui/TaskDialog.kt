@@ -44,10 +44,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import io.github.yhzion.velody.tasks.Handoff
 import io.github.yhzion.velody.tasks.TaskAction
 import io.github.yhzion.velody.tasks.TaskControl
 import io.github.yhzion.velody.tasks.TaskPanel
+import io.github.yhzion.velody.tasks.phoneQuery
 import io.github.yhzion.velody.voice.WireCodec
 
 /** Native only. The projection and recent-apps preview must not see even a single frame of this window. */
@@ -55,8 +59,14 @@ import io.github.yhzion.velody.voice.WireCodec
 @Composable
 internal fun TaskDialog(tasks: TaskControl) {
     val snapshot by tasks.panel.collectAsState()
-    val view = snapshot?.takeIf { it.visible && !it.pending } ?: return
+    val answer by tasks.lookupAnswer.collectAsState()
+    val view = snapshot?.takeIf { it.visible && !it.pending }
     val activity = LocalActivity.current
+    val line = answer?.takeIf {
+        activity != null && LocalLifecycleOwner.current.lifecycle.currentStateAsState().value == Lifecycle.State.RESUMED &&
+            tasks.lookupVisible(activity.taskId, it)
+    }
+    if (view == null && line == null) return
     DisposableEffect(activity) {
         val window = activity?.window
         val secure = WindowManager.LayoutParams.FLAG_SECURE
@@ -72,6 +82,8 @@ internal fun TaskDialog(tasks: TaskControl) {
             }
         }
     }
+    if (line != null && activity != null) LookupAnswer(tasks, activity.taskId, line)
+    if (view == null) return
     key(view.ticket) {
         val progress = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         // Update an open local sheet in place, but never inherit a hide in flight.
@@ -138,12 +150,19 @@ private fun TaskForm(view: TaskPanel, tasks: TaskControl) {
         Text(spoken)
     }
     view.notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    if ((view.compact && !expanded) || view.handoff == Handoff.Failed) {
+    val lookupOnly = !view.compact && !expanded && spoken == null && tasks.supportsLookups && view.handoff == Handoff.None &&
+        remote == null && invitation.isEmpty() && (goal.isBlank() || phoneQuery(goal) != null)
+    val plain = !expanded && (view.compact || lookupOnly)
+    // A retry beside invitation fields is for the failed handoff, not a new local question.
+    val retry = view.handoff == Handoff.Failed && (spoken != null || phoneQuery(goal) == null)
+    if (plain || retry) {
+        if (lookupOnly) Text("이 폰의 다음 알람, 배터리, 충전 상태나 남은 저장 공간을 물어보세요.")
         Button(
-            onClick = { tasks.offer(view, goal) }, enabled = WireCodec.taskText(spoken ?: goal),
+            onClick = { tasks.offer(view, goal) },
+            enabled = WireCodec.taskText(spoken ?: goal),
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Do it on this phone") }
-        if (view.compact) {
+        if (plain) {
             TextButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
                 Text("Another phone or invitation")
             }

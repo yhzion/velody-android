@@ -136,6 +136,7 @@ data class Settings(
     val token: String = "",
     val keepScreenOn: Boolean = true,
     val showClock: Boolean = true,
+    val readPhoneAnswers: Boolean = false,
 )
 
 /** Everything the screen renders. Produced by the voice controller. */
