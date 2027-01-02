@@ -1,0 +1,6 @@
+{
+  "type": "android_lookup",
+  "id": "local-read-1",
+  "text": "내일 첫 알람이 몇 시야?",
+  "action": "start"
+}

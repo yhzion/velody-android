@@ -1034,6 +1034,9 @@ internal class DuplexAudio(private val context: Context, private val thread: Aud
         }
     }
 
+    /** A private lookup lost its owner while the answer was still playing. */
+    internal fun interruptReading() = synchronized(voice) { blockReading() }
+
     /** Under [voice]. Losing the route retires the whole answer, including partial writes and the jitter backlog.
      * The caller may be on the screen thread: let [ears] discard what the track has already queued. */
     private fun blockReading() {

@@ -24,6 +24,7 @@ class WireCodecTest {
         assertEquals("1.0.0", json.getString("app_version"))
         assertEquals("tap", json.getString("mode"))
         assertFalse("the gateway takes a phone that says nothing of it for one that waits for a call", json.getBoolean("wake"))
+        assertEquals(true, json.get("android_lookups"))
         val loc = json.getJSONObject("location")
         assertEquals(37.5, loc.getDouble("lat"), 1e-9)
         assertEquals(127.0, loc.getDouble("lon"), 1e-9)
@@ -33,6 +34,31 @@ class WireCodecTest {
         assertEquals("idle", noLoc.getString("mode"))
         assertTrue(noLoc.isNull("location"))
         assertFalse("no playback reference is not claimed", noLoc.getBoolean("aecho"))
+    }
+
+    @Test
+    fun phoneLookupIsNotATaskAndItsReceiptDoesNotDiscloseTheAnswer() {
+        val words = "  내일 첫 알람이 몇 시야?  "
+        fun lookup(id: Any = "one", text: Any = words) = JSONObject()
+            .put("type", "android_lookup").put("id", id).put("text", text)
+        fun decode(frame: JSONObject) = WireCodec.decodeServerEvent(frame.toString(), 51)
+        val event = decode(lookup()) as ServerEvent.AndroidLookup
+        assertEquals("one", event.id)
+        assertEquals(words, event.text)
+        assertEquals(51L, event.origin)
+        assertFalse("The diagnostic string must not start printing private questions", event.toString().contains(words))
+        for (id in listOf(4, "", "bad id", "q".repeat(65))) assertNull(decode(lookup(id)))
+        for (text in listOf(true, "\n", "vr1:secret", "a".repeat(1601))) assertNull(decode(lookup(text = text)))
+        assertNull(decode(lookup().put("action", "start")))
+        assertNull(decode(lookup().put("speak", true)))
+        assertNull(decode(lookup().apply { remove("text") }))
+        for (speak in listOf(false, true)) {
+            val frame = JSONObject(WireCodec.androidLookupDone(event.id, speak))
+            assertEquals("android_lookup_done", frame.getString("type"))
+            assertEquals(event.id, frame.getString("id"))
+            assertEquals(if (speak) setOf("type", "id", "speak") else setOf("type", "id"), frame.keys().asSequence().toSet())
+            if (speak) assertEquals(true, frame.get("speak"))
+        }
     }
 
     @Test

@@ -172,6 +172,7 @@ pub(crate) async fn on_control(phone: &PhoneRef, message: &str) -> Result<(), St
     match kind {
         "hello" => return hello(phone, data).await,
         "android_task_state" => return android_tasks::reported(phone, Value::Object(data)).await,
+        "android_lookup_done" => android_tasks::completed(phone, Value::Object(data)),
         "android_task_answer" => return android_tasks::answer(phone, Value::Object(data)).await,
         "set_mode" => return set_mode(phone, data).await,
         "release" => return release(phone).await,
@@ -228,7 +229,13 @@ fn mode_of(word: &str) -> Option<Mode> {
 
 async fn hello(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop> {
     let device = data.get("device").and_then(Value::as_str).unwrap_or_default();
-    android_tasks::hello(phone, device, data.get("android_tasks").and_then(Value::as_bool) == Some(true));
+    let enabled = |flag: &str| data.get(flag).and_then(Value::as_bool) == Some(true);
+    let capability = match (enabled("android_tasks"), enabled("android_lookups")) {
+        (false, _) => android_tasks::Capability::None,
+        (true, false) => android_tasks::Capability::Tasks,
+        (true, true) => android_tasks::Capability::Lookups,
+    };
+    android_tasks::hello(phone, device, capability);
     let support = {
         let mut phone = phone.borrow_mut();
         phone.device = value::str_or(data.get("device"), "");

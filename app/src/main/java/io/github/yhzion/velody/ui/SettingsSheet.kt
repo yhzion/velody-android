@@ -226,6 +226,14 @@ internal fun SettingsSheet(
                 if (ui.connection != Connection.ONLINE) Text("대화에 연결한 뒤 시작할 수 있어요.")
             }
 
+            SettingsToggle(
+                title = "Read phone answers aloud",
+                subtitle = "When you ask by voice, Velody sends the answer to your PC for speech. People nearby may hear it.",
+                checked = ui.settings.readPhoneAnswers,
+                onCheckedChange = { controller.updateSettings(ui.settings.copy(readPhoneAnswers = it)) },
+                modifier = Modifier.semantics { contentDescription = "Read phone answers aloud" },
+            )
+
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Connection status", fontSize = 20.sp, modifier = Modifier.weight(1f))
                 val (label, color) = when (ui.connection) {
