@@ -345,23 +345,42 @@ class PhoneCommsExecutorsSecurityTest {
                 received.incrementAndGet()
             }
         }
+        val permission = "${app.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        val shadow = org.robolectric.Shadows.shadowOf(app)
+        shadow.grantPermissions(permission)
         registerSmsReceiptReceiver(app, receiver, android.content.IntentFilter(action))
         val wrapper = org.robolectric.Shadows.shadowOf(app).registeredReceivers.single {
             it.broadcastReceiver === receiver
         }
-        // ContextCompat preserves pre-33 non-exported protection with this signature permission;
-        // the API 33 flag itself is not retained by the pre-33 implementation.
-        org.junit.Assert.assertEquals(android.Manifest.permission.BROADCAST_SMS, wrapper.broadcastPermission)
+        org.junit.Assert.assertEquals(permission, wrapper.broadcastPermission)
         val forged = android.content.Intent(action)
             .putExtra("message", "m7")
             .putExtra("part", 1)
             .putExtra("kind", "sent")
-        app.sendBroadcast(forged)
-        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-        org.junit.Assert.assertEquals(0, received.get())
-        org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.BROADCAST_SMS)
-        app.sendBroadcast(forged)
-        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-        org.junit.Assert.assertEquals(1, received.get())
+        val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        try {
+            val other = "example.unprivileged"
+            org.robolectric.Shadows.shadowOf(app.packageManager).installPackage(android.content.pm.PackageInfo().apply {
+                packageName = other
+                applicationInfo = android.content.pm.ApplicationInfo().apply {
+                    packageName = other
+                    uid = android.os.Process.myUid() + 1
+                }
+            })
+            val sender = app.createPackageContext(other, 0)
+            assertEquals(other, sender.packageName)
+            assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED, app.packageManager.checkPermission(permission, other))
+            sender.sendBroadcast(forged)
+            main.idle()
+            org.junit.Assert.assertEquals(0, received.get())
+            org.junit.Assert.assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED,
+                app.checkSelfPermission(android.Manifest.permission.BROADCAST_SMS))
+            android.app.PendingIntent.getBroadcast(app, 1, forged.setPackage(app.packageName),
+                android.app.PendingIntent.FLAG_ONE_SHOT or android.app.PendingIntent.FLAG_IMMUTABLE).send()
+            main.idle()
+            org.junit.Assert.assertEquals(1, received.get())
+        } finally {
+            app.unregisterReceiver(receiver)
+        }
     }
 }

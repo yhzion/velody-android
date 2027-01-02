@@ -28,8 +28,10 @@ Phone -> gateway
   android_task_answer {"type":"android_task_answer","id":str,"text":str}
            Once within 10 s of an approved reply or an opted-in lookup completion on the same line, only with welcome.android_task_speech true.
            Nonblank, at most 300 UTF-16 units. Never for manual invitations or remote tasks.
+  phone_request {"type":"phone_request","id":str,"authorization":"read"|"write"}
+           Only after mutual negotiation and a verified local microphone final. A fresh opaque id requests an offer. No text or command. Never grants consent.
   phone_ready {"type":"phone_ready","id":str,"nonce":str,"authorization":"read"|"write"}
-           The same decision id and fresh nonce from phone_offer on this socket. read needs no approval; write requires a separate fresh approval.
+           Match the phone_offer on this socket. Reads have 120 seconds to complete. Writes require fresh approval within 30 seconds, then have 120 seconds to complete.
   phone_approval {"type":"phone_approval","id":str,"nonce":str,"authorization":"approved"|"declined"|"revoked"}
            approved and declined are valid only in Ready(Write). revoked is valid in Offered and Ready for both read and write; after Approved, revoked must not change state. approved is consumed once. No proposal, action or arguments.
   phone_completion {"type":"phone_completion","id":str,"nonce":str,"result":"verified"|"unverified"|"failed"|"denied"|"unavailable"|"ambiguous"|"cancelled"}
@@ -82,7 +84,7 @@ Gateway -> phone
            Only on the submitting line, after the last audio frame or when the matching answer could not be spoken.
            The phone keeps casting off until playback drains or the line ends.
   phone_offer {"type":"phone_offer","id":str,"nonce":str,"authorization":"read"|"write"}
-           Fresh opaque decision id and nonce on this mutually negotiated line. read needs no approval; write requires a separate fresh approval. Never a proposal, action, argument, Intent, URI, class or shell command.
+           Echo the phone_request id and mode with a fresh gateway nonce on this line only. Expire after 120 seconds without readiness. Never a proposal, action, argument, Intent, URI, class or shell command.
 
   user_text {"type":"user_text","text":str,"final":bool,"seq":int}  the same seq again corrects the words in place
   models   {"type":"models","items":[{"id":str,"name":str,"provider":str}],"roles":[{"id":str,"title":str,"about":str}],

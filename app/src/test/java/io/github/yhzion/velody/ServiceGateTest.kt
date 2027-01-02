@@ -213,14 +213,16 @@ internal class PhoneSession : VoiceLink, AutoCloseable {
         until("verifier received microphone audio") { sampled.get() > samples }
         up()
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
-        until("capture closed") { finished.get() > closed }
+        until("capture closed and release delivered") { finished.get() > closed && releases() > before }
         assertEquals(before + 1, releases())
+        assertEquals("no private microphone recording goes to the planner", 0, packets.get())
     }
 
     fun offer(id: String, accepted: Boolean = false) {
-        hooks.onEvent(ServerEvent.PhoneToolOffer(id, "nonce-$id", PhoneToolMode.READ, origin))
+        val decision = if (accepted) frames.last { it.optString("type") == "phone_request" }.getString("id") else id
+        hooks.onEvent(ServerEvent.PhoneToolOffer(decision, "nonce-$id", PhoneToolMode.READ, origin))
         if (accepted) until("secure result published") { controller.tasks.lookupAnswer.value == secret }
-        val responses = frames.filter { it.optString("id") == id }
+        val responses = frames.filter { it.optString("id") == decision && it.optString("type") != "phone_request" }
         if (accepted) {
             assertEquals(listOf("phone_ready", "phone_completion"), responses.map { it.getString("type") })
             assertEquals("verified", responses.last().getString("result"))

@@ -287,6 +287,8 @@ class VoiceControllerTest {
                 assertEquals(closed, finished.get())
                 passOnMain(100)
                 waitFor("the delayed release finalized the local stream") { finished.get() > closed }
+                assertEquals(0, link.loud)
+                assertEquals("read", link.sent("phone_request").last().getString("authorization"))
             }
             request()
             controller.tasks.foreground(1, false)
@@ -307,10 +309,13 @@ class VoiceControllerTest {
             assertTrue(controller.tasks.canCapturePhone())
             request()
             hooks.onEvent(ServerEvent.UserText("미디어 음량 알려 줘", 1))
-            hooks.onEvent(ServerEvent.PhoneToolOffer("new", "second", PhoneToolMode.READ, link.origin))
+            val id = link.sent("phone_request").last().getString("id")
+            hooks.onEvent(ServerEvent.PhoneToolOffer("unrelated", "foreign", PhoneToolMode.READ, link.origin))
+            assertEquals("revoked", link.sent("phone_approval").last().getString("authorization"))
+            hooks.onEvent(ServerEvent.PhoneToolOffer(id, "second", PhoneToolMode.READ, link.origin))
             waitFor("only the private display receives the local read") { controller.tasks.lookupAnswer.value != null }
             assertEquals("localSecret", controller.tasks.lookupAnswer.value)
-            assertEquals("new", link.sent("phone_ready").single().getString("id"))
+            assertEquals(id, link.sent("phone_ready").single().getString("id"))
             assertEquals("verified", link.sent("phone_completion").single().getString("result"))
             assertFalse(link.sent.any { "localSecret" in it.toString() || "local.txt" in it.toString() })
         } finally {
@@ -364,6 +369,18 @@ class VoiceControllerTest {
             waitFor("A legacy gateway may wait for hello") { peer.frames.any { it.optString("type") == "hello" } }
             peer.receive(welcome)
             assertFalse(peer.frames.single { it.getString("type") == "hello" }.has("android_tools"))
+            transport.connect("127.0.0.1", "press")
+            peer.open()
+            owner.onHold()
+            val first = peer.frames.filter { it.getString("type") in setOf("hello", "set_mode") }
+            assertEquals(listOf("hello", "set_mode"), first.map { it.getString("type") })
+            assertFalse(first.first().has("android_tools"))
+            assertEquals("orb_hold", first.last().getString("reason"))
+            peer.receive(welcome)
+            assertEquals(1, peer.frames.count { it.getString("type") == "hello" })
+            owner.onRelease()
+            passOnMain(300)
+            assertEquals(1, peer.frames.count { it.getString("type") == "release" })
         } finally {
             transport.disconnect()
             owner.stopFromService()

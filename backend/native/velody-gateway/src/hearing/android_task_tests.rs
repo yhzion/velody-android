@@ -721,6 +721,55 @@ async fn phone_decision_expiry_allows_fresh_pair_without_response() {
         .await;
 }
 
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn phone_decision_starts_only_from_a_negotiated_private_request_and_keeps_the_turn() {
+    LocalSet::new()
+        .run_until(async {
+            let rig = Rig::new();
+            let mut client = open_tools(&rig, "owner", Some(json!(true)), Some(json!(true))).await;
+            let request = json!({"type":"phone_request", "id":"local", "authorization":"read"});
+            let mut old = open_tools(&rig, "old", None, Some(json!(true))).await;
+            old.control(&request).await;
+            assert!(old.messages().await.is_empty());
+            for bad in [
+                json!({"type":"phone_request","id":"local","authorization":"read","text":"private"}),
+                json!({"type":"phone_request","id":"local","authorization":{"read":null}}),
+                json!({"type":"phone_request","id":"local","authorization":"approved"}),
+                json!({"type":"phone_request","id":"bad id","authorization":"write"}),
+            ] {
+                client.control(&bad).await;
+            }
+            client.phone.borrow_mut().clip_playing = true;
+            client.control(&request).await;
+            client.phone.borrow_mut().clip_playing = false;
+            assert!(client.messages().await.is_empty());
+            client.control(&request).await;
+            let frames = client.messages().await;
+            let [offer] = frames.as_slice() else { panic!("expected one opaque read offer") };
+            let nonce = offer["nonce"].as_str().unwrap();
+            assert!(!nonce.is_empty() && nonce != "local");
+            assert_eq!(offer, &json!({"type":"phone_offer", "id":"local", "nonce":nonce, "authorization":"read"}));
+            client.control(&json!({"type":"phone_ready", "id":"local", "nonce":nonce, "authorization":"read"})).await;
+            let write = json!({"type":"phone_request", "id":"next", "authorization":"write"});
+            tokio::time::advance(Duration::from_secs(119)).await;
+            assert!(!super::exchange_over(&client.phone, rig.core.clock.mono()));
+            client.control(&write).await;
+            assert!(client.messages().await.is_empty());
+            tokio::time::advance(Duration::from_secs(1)).await;
+            client.control(&request).await;
+            client.control(&write).await;
+            let frames = client.messages().await;
+            let [next] = frames.as_slice() else { panic!("expected only a fresh write offer") };
+            assert_eq!(next["id"], "next");
+            assert_ne!(next["nonce"], nonce);
+            client.control(&json!({"type":"phone_completion","id":"local","nonce":nonce,"result":"verified"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Write)));
+            assert!(client.phone.borrow().transcript.is_empty());
+            assert!(rig.planned.borrow().is_empty());
+        })
+        .await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn welcome_advertises_android_tools_as_top_level_boolean() {
     LocalSet::new()

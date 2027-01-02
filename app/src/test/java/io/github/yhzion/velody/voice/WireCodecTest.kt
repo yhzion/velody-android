@@ -432,6 +432,13 @@ class WireCodecTest {
 
     @Test
     fun phoneToolResponsesCarryOnlyDecisionState() {
+        for (mode in PhoneToolMode.values()) {
+            val request = JSONObject(WireCodec.phoneToolRequest("D", mode))
+            assertEquals(setOf("type", "id", "authorization"), request.keys().asSequence().toSet())
+            assertEquals("phone_request", request.getString("type"))
+            assertEquals("D", request.getString("id"))
+            assertEquals(mode.wire, request.getString("authorization"))
+        }
         val ready = JSONObject(WireCodec.phoneToolReady("D", "N", PhoneToolMode.WRITE))
         assertEquals(setOf("type", "id", "nonce", "authorization"), ready.keys().asSequence().toSet())
         assertEquals("phone_ready", ready.getString("type"))
@@ -450,6 +457,7 @@ class WireCodecTest {
             assertEquals(result.wire, frame.getString("result"))
         }
         for (bad in listOf("", "a b", "한", "x".repeat(65), "\u007f")) {
+            assertTrue(runCatching { WireCodec.phoneToolRequest(bad, PhoneToolMode.WRITE) }.isFailure)
             assertTrue(runCatching { WireCodec.phoneToolReady(bad, "N", PhoneToolMode.READ) }.isFailure)
             assertTrue(runCatching { WireCodec.phoneToolApproval("D", bad, PhoneToolApproval.APPROVED) }.isFailure)
             assertTrue(runCatching { WireCodec.phoneToolCompletion("D", bad, PhoneToolResult.VERIFIED) }.isFailure)

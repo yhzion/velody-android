@@ -7,6 +7,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.json.JSONObject
@@ -239,6 +240,79 @@ class PhoneApprovalTest {
         assertNull(prepared)
     }
 
+    @Test fun eachWriteRequiresItsOwnSpokenActionAndCannotUseAGenericReply() {
+        for (line in phoneToolRequests.lineSequence().filter { it.startsWith("W ") }) {
+            val (_, id, text) = line.split(' ', limit = 3)
+            for (approve in listOf(false, true)) withRig {
+                val year = java.time.Year.now().value
+                request = text.replace("2030년", "${year + 1}년").replace("2026년", "${year - 1}년")
+                open()
+                val resolved = requireNotNull(prepared) { id }
+                assertEquals(id, resolved.tool.id)
+                assertEquals(id, resolved.proposal, speak)
+                assertTrue(id, calls.isEmpty())
+                val callback = callbacks.single()
+                callback(approval(if (approve) "방금 들은 작업을 승인해" else "네"))
+                callback(approval())
+                run()
+                if (approve) assertSame(id, resolved, calls.single()) else assertTrue(id, calls.isEmpty())
+                assertEquals(id, if (approve) "approved" else "declined", frames[1].getString("authorization"))
+                assertFalse(id, frames.any { resolved.target in it.toString() || id in it.toString() })
+            }
+        }
+    }
+
+    @Test fun explicitApprovalRefersOnlyToTheJustHeardAction() {
+        for (phrase in listOf("방금 들은 작업을 승인해", "벨로디 방금 들은 작업을 승인해")) withRig {
+            open()
+            callbacks.single()(approval(phrase))
+            callbacks.single()(approval(phrase))
+            run()
+            assertSame(prepared, calls.single())
+            assertEquals("approved", frames[1].getString("authorization"))
+        }
+        for (phrase in listOf("방금 들은 작업을 승인해 줬어", "방금 들은 작업을 승인해 라고 말했어", "방금 들은 작업을 승인해?")) withRig {
+            open()
+            callbacks.single()(approval(phrase))
+            run()
+            assertTrue(calls.isEmpty())
+            assertEquals("declined", frames.last().getString("authorization"))
+        }
+    }
+
+    @Test fun aLongProposalGetsTheFullReplyWindowButAnExpiredOfferCannotReopen() {
+        for (duration in listOf(119_000L, 120_000L)) withRig {
+            start()
+            now += duration
+            speakDone()
+            quiet.complete(true)
+            run()
+            if (duration == 120_000L) {
+                assertEquals("revoked", frames.single().getString("authorization"))
+                assertNull(input)
+                assertTrue(calls.isEmpty())
+            } else {
+                assertEquals("phone_ready", frames.single().getString("type"))
+                now += 29_900
+                requireNotNull(input).push(shortArrayOf(1), 1)
+                run()
+                assertSame(prepared, calls.single())
+            }
+        }
+    }
+
+    @Test fun slowListenerSetupCannotRestartAnExpiredWindow() = withRig {
+        start()
+        speakDone()
+        sent = { if (it.getString("type") == "phone_ready") now += 30_000; true }
+        quiet.complete(true)
+        run()
+        assertNull(input)
+        assertFalse(protected)
+        assertEquals("revoked", frames.last().getString("authorization"))
+        assertTrue(calls.isEmpty())
+    }
+
     @Test fun exactlyOneOfTwoFinalsWinsAt29900msButNeitherWinsAt30000ms() {
         for (delta in listOf(29_900L, 30_000L)) withRig {
             open()
@@ -391,5 +465,114 @@ class PhoneApprovalTest {
         checkNotNull(input).push(shortArrayOf(1), 1)
         run()
         assertEquals(1, calls.size)
+    }
+
+    @Test fun aBlockedBackgroundBindingCheckCannotHoldTheDecisionOpenPastTheDeadline() = withRig {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val listening = CountDownLatch(1)
+        val workers = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val started = java.util.concurrent.atomic.AtomicBoolean()
+        val block = java.util.concurrent.atomic.AtomicBoolean()
+        val runtime = object : PhoneRuntime by this {
+            override suspend fun prepare(command: PhoneCommand) = PhoneRuntime.Prepared(command, {
+                if (block.get() && started.compareAndSet(false, true)) {
+                    entered.countDown()
+                    check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                }
+                true
+            }) { error("expired decision") }
+        }
+        val prompt = object : PhonePrompt {
+            override suspend fun play(utterance: String, text: String) = true
+            override fun valid() = true
+            override fun stop() = Unit
+        }
+        val approval = PhoneApproval(
+            control, scope, workers.asCoroutineDispatcher(), dispatcher, { clock.currentTime }, { true },
+            { "device" }, { true }, { _, _ -> listening.countDown(); true }, runtime, this, { prompt },
+            { error("unexpected refusal") },
+        )
+        now = 0
+        quiet.complete(true)
+        approval.offer(event)
+        try {
+            assertTrue(listening.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            val barrier = CountDownLatch(1)
+            workers.execute { barrier.countDown() }
+            assertTrue(barrier.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(PhoneApproval.State.LISTENING, approval.state)
+            block.set(true)
+            clock.advanceTimeBy(101)
+            assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            clock.advanceTimeBy(30_000)
+            assertEquals(PhoneApproval.State.REVOKED, approval.state)
+        } finally {
+            release.countDown()
+            approval.revoke()
+            workers.shutdown()
+            assertTrue(workers.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS))
+        }
+    }
+
+    @Test fun blockedPreparedCurrentDoesNotBlockRevocationOrLatePublish() = withRig {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val at = now
+        var executions = 0
+        var published = 0
+        val runtime = object : PhoneRuntime {
+            override fun available() = true
+            override fun takeOriginal(offer: PhoneToolOffer) =
+                PhoneFinal("미디어 음량 알려 줘", PhoneFinal.Source.OWNER_HOLD, at - 500, at - 10)
+            override suspend fun prepare(command: PhoneCommand) = PhoneRuntime.Prepared(command, {
+                entered.countDown()
+                check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                true
+            }) {
+                executions++
+                ToolResult.Answer("private")
+            }
+            override fun listen(final: (PhoneFinal) -> Unit): PhoneListener? = null
+            override fun localResult(result: ToolResult) { published++ }
+        }
+        val approval = PhoneApproval(
+            control, scope, dispatcher, dispatcher, { now }, { true }, { "handset" }, { true },
+            { _, _ -> true }, runtime, null, null, { error("unexpected refusal") },
+        )
+        val worker = thread {
+            approval.offer(event.copy(mode = PhoneToolMode.READ))
+            run()
+        }
+        try {
+            assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            val canceller = thread { approval.revoke() }
+            try {
+                canceller.join(2_000)
+                assertFalse(canceller.isAlive)
+            } finally {
+                release.countDown()
+                canceller.join(2_000)
+            }
+            worker.join(2_000)
+            assertFalse(worker.isAlive)
+            run()
+            assertEquals(0, executions)
+            assertEquals(0, published)
+        } finally {
+            release.countDown()
+            worker.join(2_000)
+        }
+    }
+
+    @Test fun oppositeModeReplayRevokesLocalDecisionAndRejectsLateFinal() = withRig {
+        open()
+        val late = callbacks.single()
+        control.phoneOffer(event.copy(mode = PhoneToolMode.READ))
+        run()
+        late(approval())
+        run()
+        assertTrue(calls.isEmpty())
+        assertEquals("revoked", frames.last().getString("authorization"))
     }
 }

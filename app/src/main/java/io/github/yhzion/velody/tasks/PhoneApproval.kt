@@ -19,10 +19,13 @@ import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.coroutineScope
 
 /** Only the local owner verifier may issue a final. Neither a gateway transcript nor
  * the existence of an open recorder proves who spoke or who was addressed. */
@@ -33,6 +36,7 @@ internal class PhoneFinal(
     val ended: Long,
 ) {
     enum class Source { OWNER_HOLD, OWNER_WAKE, UNVERIFIED }
+    val command by lazy { PhoneCommandParser.parse(original) }
     fun eligible(since: Long, now: Long) = source != Source.UNVERIFIED && began >= since &&
         ended in began..now && WireCodec.taskText(original)
 }
@@ -50,11 +54,33 @@ internal interface PhoneListener {
 internal interface PhoneRuntime {
     fun available(): Boolean
     fun takeOriginal(offer: PhoneToolOffer): PhoneFinal?
-    suspend fun prepare(command: PhoneCommand): Prepared?
+    suspend fun prepare(command: PhoneCommand): Preparation?
     fun listen(final: (PhoneFinal) -> Unit): PhoneListener?
     fun localResult(result: ToolResult)
 
-    class Prepared(val command: PhoneCommand, val current: () -> Boolean, val executor: PhoneToolExecutor)
+    sealed interface Preparation
+    class Prepared(
+        val command: PhoneCommand,
+        val current: () -> Boolean,
+        val callSlot: Int? = null,
+        val executor: PhoneToolExecutor,
+    ) : Preparation
+
+    // Only fixed local explanations may cross from a failed resolver to the secure display.
+    enum class Refusal(val text: String) : Preparation {
+        AMBIGUOUS("대상을 하나로 정할 수 없어요. 대상을 다시 지정해 주세요."),
+        SDK("이 안드로이드 버전에서는 지원하지 않아요."),
+        SCHEDULE("이 앱에는 알람이나 타이머가 울릴 때 처리할 수신기가 없어요."),
+        PROVIDER("이 앱에 연결된 자료 제공자가 없어요."),
+        ACCOUNT("이 앱에 계정을 관리할 인증 서비스가 없어요."),
+        CALL("일반 전화를 걸려면 전화 권한과 발신 가능한 회선, 긴급 번호가 아닌 대상 번호를 확인해야 해요."),
+        SMS("문자를 보내려면 문자 전송 권한과 사용 가능한 회선, 수신 번호를 확인해야 해요."),
+        CONTROL("이 앱에 연결된 조명 제어 서비스가 없어요."),
+        WIDGET("이 앱에서 갱신할 수 있는 위젯을 찾지 못했어요."),
+        LISTENER("알림 접근이 허용된 서비스에 연결할 수 없어요."),
+        FUNCTION("실행 권한이 있는 앱 함수를 확인할 수 없어요."),
+        UNAVAILABLE("필요한 권한이나 작업 대상을 확인할 수 없어 실행하지 않았어요."),
+    }
 }
 
 internal interface PhonePrompt {
@@ -71,8 +97,9 @@ internal interface PhoneAudio {
     fun release()
 }
 
-/** Uses TaskControl's monitor, including for foreground loss and the final dispatch check.
- * No pending proposal, recognition callback, or consent is transferable to another decision. */
+/** Fast ownership and route guards use TaskControl's monitor. Provider checks, prompt
+ * lifecycle, transport and executor work run on IO without that monitor held. No pending
+ * proposal, recognition callback, or consent is transferable to another decision. */
 internal class PhoneApproval(
     private val lock: Any,
     private val scope: CoroutineScope,
@@ -86,6 +113,7 @@ internal class PhoneApproval(
     private val runtime: PhoneRuntime?,
     private val audio: PhoneAudio?,
     private val prompt: (() -> PhonePrompt)?,
+    private val refused: (PhoneRuntime.Refusal) -> Unit,
 ) {
     enum class State { OFFERED, SPEAKING, LISTENING, CONSUMED, REVOKED }
 
@@ -94,36 +122,55 @@ internal class PhoneApproval(
         var state = State.OFFERED
         var expires = now + 120_000
         var opened = 0L
-        var bound: PhoneRuntime.Prepared? = null
-        var speech: PhonePrompt? = null
-        var protected = false
-        var listener: PhoneListener? = null
+        @Volatile var bound: PhoneRuntime.Prepared? = null
+        @Volatile var speech: PhonePrompt? = null
+        @Volatile var protected = false
+        @Volatile var listener: PhoneListener? = null
         @Volatile var received = false
         var approved = false
         var worker: Job? = null
         var guard: Job? = null
         var dispatched = false
+        var terminalNotified = false
     }
 
     private val reserved = mutableSetOf<String>() // As on the gateway, never evict a replay reservation.
+    private val resources = Mutex()
+    private var resourceTail: Job? = null
     @Volatile private var active: Decision? = null
-    val busy get() = active != null
+    private var retiring = 0
+    val busy get() = synchronized(lock) { active != null || retiring > 0 }
     val state get() = synchronized(lock) { active?.state ?: State.REVOKED }
 
+    /** Only cheap ownership/route checks belong here. In particular, prepared.current()
+     * and PhonePrompt.valid() can call provider code and must be evaluated on IO. */
     private fun accepts(d: Decision): Boolean = try {
-        active === d && live(d.offer.origin) && device() == d.device && privateHost() &&
-            d.speech?.valid() != false && d.bound?.current?.invoke() != false &&
-            // A live binding check may outlast a change of verifier, route or foreground.
-            runtime?.available() == true && privateHost() && active === d &&
+        active === d && d.state != State.REVOKED && live(d.offer.origin) &&
+            device() == d.device && privateHost() && runtime?.available() == true && privateHost() &&
             elapsed() < d.expires && device() == d.device && live(d.offer.origin)
     } catch (_: Exception) {
         false
     }
 
-    private fun checkCurrent(d: Decision): Boolean {
-        if (accepts(d)) return true
-        if (active === d) revoke()
-        return false
+    /** Run the slow binding/prompt checks outside the TaskControl monitor. The caller
+     * rechecks accepts afterwards, so a revocation during either call wins. */
+    private fun slowAccepts(d: Decision): Boolean {
+        val snapshot = synchronized(lock) {
+            if (active !== d || d.dispatched) null else d.bound to d.speech
+        } ?: return false
+        val (bound, speech) = snapshot
+        return try {
+            (bound == null || bound.current() != false) && (speech?.valid() != false)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun checkCurrent(d: Decision): Boolean = synchronized(lock) {
+        if (accepts(d)) true else {
+            revoke(d)
+            false
+        }
     }
 
     private fun refuse(event: PhoneToolOffer): PhoneToolResult {
@@ -131,149 +178,325 @@ internal class PhoneApproval(
         return PhoneToolResult.UNAVAILABLE
     }
 
-    fun offer(event: PhoneToolOffer): PhoneToolResult? = synchronized(lock) {
-        if (event.id.length !in 1..64 || event.nonce.length !in 1..64 ||
-            event.id.any { it !in '!'..'~' } || event.nonce.any { it !in '!'..'~' }) return null
-        if (!live(event.origin)) return null
-        // Only an exact retransmission of the current offer can safely go unanswered.
-        // After a gateway restart, however, its replay registry may be younger than ours.
-        val pending = active?.offer
-        if (pending?.origin == event.origin && pending.id == event.id && pending.nonce == event.nonce &&
-            pending.mode == event.mode) return null
-        if (event.id in reserved || event.nonce in reserved || reserved.size > 65_534) return refuse(event)
-        reserved.add(event.id)
-        reserved.add(event.nonce)
-        revoke()
-        val now = elapsed()
-        val owner = device()
-        val command = try {
-            val request = runtime?.takeOriginal(event)
-            if (request != null && owner.isNotBlank() && runtime.available() && privateHost() && request.eligible(now - 30_000, now)) {
-                PhoneCommandParser.parse(request.original)
-            } else null
-        } catch (_: Exception) {
-            null
-        }
-        val expected = if (event.mode == PhoneToolMode.READ) PhoneTool.Mode.R else PhoneTool.Mode.W
-        if (runtime == null || command == null || command.tool.mode != expected || !live(event.origin)) return refuse(event)
-        val d = Decision(event, owner, command, now)
-        active = d
-        d.guard = scope.launch(timers) {
-            while (true) {
-                delay(100)
-                synchronized(lock) {
-                    if (active !== d) return@launch
-                    if (d.dispatched) {
-                        if (elapsed() >= d.expires) revoke()
-                    } else if (!checkCurrent(d)) return@launch
+    fun offer(event: PhoneToolOffer): PhoneToolResult? {
+        var refusal: PhoneToolOffer? = null
+        synchronized(lock) {
+            if (event.id.length !in 1..64 || event.nonce.length !in 1..64 ||
+                event.id.any { it !in '!'..'~' } || event.nonce.any { it !in '!'..'~' }) return null
+            if (!live(event.origin)) return null
+            // An opposite-mode retransmission is a revocation of the local decision too.
+            // Otherwise its old prepared token could remain executable after a refusal.
+            val pending = active?.offer
+            if (pending?.origin == event.origin && pending.id == event.id && pending.nonce == event.nonce) {
+                if (pending.mode == event.mode) return null
+                revoke()
+                return PhoneToolResult.UNAVAILABLE
+            }
+            // Only an exact retransmission of the current offer can safely go unanswered.
+            // After a gateway restart, however, its replay registry may be younger than ours.
+            if (event.id in reserved || event.nonce in reserved || reserved.size > 65_534) {
+                refusal = event
+            } else {
+                reserved.add(event.id)
+                reserved.add(event.nonce)
+                revoke()
+                val now = elapsed()
+                val owner = device()
+                val command = try {
+                    val request = runtime?.takeOriginal(event)
+                    if (request != null && owner.isNotBlank() && runtime.available() && privateHost() &&
+                        request.eligible(now - 30_000, now)
+                    ) request.command else null
+                } catch (_: Exception) {
+                    null
+                }
+                val expected = if (event.mode == PhoneToolMode.READ) PhoneTool.Mode.R else PhoneTool.Mode.W
+                if (runtime == null || command == null || command.tool.mode != expected || !live(event.origin)) {
+                    refusal = event
+                } else {
+                    val d = Decision(event, owner, command, now)
+                    active = d
+                    d.guard = scope.launch(timers) { guard(d) }
+                    d.worker = scope.launch(io) { prepare(d) }
                 }
             }
         }
-        d.worker = scope.launch(io) {
-            try {
-                val bound = runtime.prepare(command)
+        return refusal?.let { refuse(it) }
+    }
+
+    private suspend fun guard(d: Decision): Unit = coroutineScope {
+        var checking: Job? = null
+        while (true) {
+            delay(100)
+            val dispatched = synchronized(lock) {
+                if (active !== d) return@coroutineScope
+                if (elapsed() >= d.expires || !d.dispatched && !accepts(d)) {
+                    revoke(d)
+                    return@coroutineScope
+                }
+                d.dispatched
+            }
+            // A slow resolver must neither suspend the deadline nor accumulate probes.
+            if (!dispatched && checking?.isCompleted != false) checking = launch(io) {
+                val current = slowAccepts(d)
                 synchronized(lock) {
-                    if (active !== d) return@launch
-                    if (bound == null || bound.command !== command) return@launch revoke()
+                    if (active === d && !d.dispatched && (!current || !accepts(d))) revoke(d)
+                }
+            }
+        }
+    }
+
+    private suspend fun prepare(d: Decision) {
+        try {
+            val previous = synchronized(lock) { resourceTail }
+            previous?.join()
+            if (!checkCurrent(d)) return
+            val preparation = checkNotNull(runtime).prepare(d.command)
+            if (preparation !is PhoneRuntime.Prepared) {
+                synchronized(lock) {
+                    if (preparation is PhoneRuntime.Refusal && accepts(d)) refused(preparation)
+                    revoke(d)
+                }
+                return
+            }
+            val bound = preparation
+            val valid = synchronized(lock) {
+                if (active !== d || bound.command !== d.command) false
+                else {
                     d.bound = bound
-                    if (!checkCurrent(d)) return@launch
-                    if (event.mode == PhoneToolMode.READ) {
-                        if (ready(d)) consume(d)
-                        return@launch
-                    }
-                    val speech = prompt?.invoke() ?: return@launch revoke()
-                    d.speech = speech
-                    d.protected = audio?.protect() == true
-                    if (!d.protected) return@launch revoke()
-                    if (!checkCurrent(d)) return@launch
-                    d.state = State.SPEAKING
+                    true
                 }
-                val played = checkNotNull(d.speech).play(d.utterance, checkNotNull(command.proposal))
-                val clear = played && synchronized(lock) { checkCurrent(d) } && audio?.clearEcho() == true
-                synchronized(lock) {
-                    if (!checkCurrent(d)) return@launch
-                    if (!clear) return@launch revoke()
-                    val listener = runtime.listen { final -> reply(d, final) } ?: return@launch revoke()
-                    d.listener = listener
-                    if (!ready(d)) return@launch
-                    d.opened = elapsed()
-                    d.expires = d.opened + 30_000
-                    d.state = State.LISTENING
-                    val input = object : PhoneListener by listener {
-                        override fun push(samples: ShortArray, count: Int) {
-                            if (active !== d || count <= 0) return
-                            d.received = true
-                            listener.push(samples, count)
-                        }
-                    }
-                    if (audio?.listen(input) != true) revoke() else checkCurrent(d)
-                }
-            } catch (_: Exception) {
-                synchronized(lock) { if (active === d) revoke() }
             }
+            if (!valid || !slowAccepts(d) || !checkCurrent(d)) {
+                revoke(d)
+                return
+            }
+            if (d.offer.mode == PhoneToolMode.READ) {
+                if (ready(d)) consume(d)
+                return
+            }
+            openWrite(d)
+        } catch (_: Exception) {
+            revoke(d)
         }
-        null
+    }
+
+    /** The resource mutex is not TaskControl's monitor. It keeps a revoked prompt/audio
+     * resource from being released concurrently with its replacement's setup. */
+    private suspend fun openWrite(d: Decision) {
+        resources.lock()
+        try {
+            if (!checkCurrent(d)) return
+            val speech = prompt?.invoke()
+            if (speech == null) {
+                revoke(d)
+                return
+            }
+            synchronized(lock) { d.speech = speech }
+            if (!checkCurrent(d)) return
+            val protected = audio?.protect() == true
+            synchronized(lock) { d.protected = protected }
+            if (!protected || !checkCurrent(d)) {
+                revoke(d)
+                return
+            }
+            if (!slowAccepts(d) || !checkCurrent(d)) {
+                revoke(d)
+                return
+            }
+            val speaking = synchronized(lock) {
+                if (active === d && accepts(d)) {
+                    d.state = State.SPEAKING
+                    true
+                } else false
+            }
+            if (!speaking) {
+                revoke(d)
+                return
+            }
+            val proposal = checkNotNull(d.command.proposal)
+            val slot = d.bound?.callSlot
+            val played = speech.play(d.utterance, if (slot == null) proposal else "${slot + 1}번 유심으로 $proposal")
+            val clear = played && slowAccepts(d) && checkCurrent(d) && audio?.clearEcho() == true
+            if (!slowAccepts(d) || !checkCurrent(d) || !clear) {
+                revoke(d)
+                return
+            }
+            val listener = checkNotNull(runtime).listen { final -> reply(d, final) }
+            if (listener == null) {
+                revoke(d)
+                return
+            }
+            synchronized(lock) { d.listener = listener }
+            val readyAt = elapsed()
+            synchronized(lock) {
+                if (!checkCurrent(d)) return
+                d.expires = readyAt + 30_000
+            }
+            if (!ready(d)) return
+            val input = object : PhoneListener by listener {
+                override fun push(samples: ShortArray, count: Int) {
+                    val accepted = synchronized(lock) {
+                        active === d && d.state == State.LISTENING && count > 0
+                    }
+                    if (!accepted) return
+                    d.received = true
+                    // The runtime listener must not be entered while TaskControl's monitor is held.
+                    listener.push(samples, count)
+                }
+            }
+            if (audio?.listen(input) != true) {
+                revoke(d)
+                return
+            }
+            if (!slowAccepts(d) || !checkCurrent(d)) {
+                revoke(d)
+                return
+            }
+            val listening = synchronized(lock) {
+                if (active === d && accepts(d)) {
+                    // The server's 30 seconds start at readiness. Never extend the window by setup time.
+                    d.opened = elapsed()
+                    d.state = State.LISTENING
+                    true
+                } else false
+            }
+            if (!listening) revoke(d)
+        } finally {
+            resources.unlock()
+        }
     }
 
     private fun ready(d: Decision): Boolean {
-        val e = d.offer
         if (!checkCurrent(d)) return false
+        val e = d.offer
+        // Transport may synchronously revoke; never call it under TaskControl's monitor.
         if (!send(e.origin, WireCodec.phoneToolReady(e.id, e.nonce, e.mode))) {
-            if (active === d) revoke()
+            revoke(d)
             return false
         }
         return checkCurrent(d)
     }
 
-    private fun reply(d: Decision, final: PhoneFinal) = synchronized(lock) {
-        if (active !== d || d.state != State.LISTENING || !checkCurrent(d)) return@synchronized
-        if (!d.received || !final.eligible(d.opened, elapsed())) return@synchronized revoke()
+    private fun reply(d: Decision, final: PhoneFinal) {
+        val opened = synchronized(lock) {
+            if (active !== d || d.state != State.LISTENING) return
+            d.opened
+        }
+        val valid = try { d.received && final.eligible(opened, elapsed()) } catch (_: Exception) { false }
+        val fast = synchronized(lock) {
+            active === d && d.state == State.LISTENING && accepts(d)
+        }
+        if (!fast || !valid) {
+            revokeIfListening(d, declined = false)
+            return
+        }
         when (final.original.trim().trimEnd('.', '!')) {
-            "승인해", "승인해 줘", "승인합니다", "벨로디 승인해", "헤이 벨로디 승인해" -> consume(d)
-            else -> revoke(declined = true)
+            "방금 들은 작업을 승인해", "벨로디 방금 들은 작업을 승인해", "헤이 벨로디 방금 들은 작업을 승인해",
+            "승인해", "승인해 줘", "승인합니다", "벨로디 승인해", "헤이 벨로디 승인해" -> consume(d, requireListening = true)
+            else -> revokeIfListening(d, declined = true)
         }
     }
 
-    private fun consume(d: Decision) {
-        d.state = State.CONSUMED // Before posting, sending anything or running any callback.
-        d.worker = scope.launch(io) {
-            val e = d.offer
-            val bound = checkNotNull(d.bound)
+    private fun revokeIfListening(d: Decision, declined: Boolean) {
+        synchronized(lock) {
+            if (active === d && d.state == State.LISTENING) revoke(d, declined = declined)
+        }
+    }
+
+    private fun consume(d: Decision, requireListening: Boolean = false) {
+        val claimed = synchronized(lock) {
+            if (active !== d || d.state == State.CONSUMED || d.state == State.REVOKED ||
+                requireListening && d.state != State.LISTENING || !accepts(d) ||
+                d.bound?.command !== d.command
+            ) false else {
+                d.state = State.CONSUMED // Claim before posting, sending, or running a callback.
+                d.worker = scope.launch(io) { consumeOnIo(d) }
+                true
+            }
+        }
+        if (!claimed) {
             synchronized(lock) {
-                if (!checkCurrent(d)) return@launch
-                if (e.mode == PhoneToolMode.WRITE) {
-                    d.approved = true // The transport can synchronously call back and revoke this decision.
-                    if (!send(e.origin, WireCodec.phoneToolApproval(e.id, e.nonce, PhoneToolApproval.APPROVED))) {
-                        d.approved = false
-                        if (active === d) revoke()
-                        return@launch
-                    }
-                    if (!checkCurrent(d)) return@launch
+                if (active === d && d.state != State.CONSUMED && d.state != State.REVOKED &&
+                    (!requireListening || d.state == State.LISTENING)
+                ) revoke(d)
+            }
+        }
+    }
+
+    private suspend fun consumeOnIo(d: Decision) {
+        val e = d.offer
+        try {
+            val bound = synchronized(lock) { d.bound } ?: return
+            if (e.mode == PhoneToolMode.WRITE) {
+                if (!slowAccepts(d) || !checkCurrent(d)) {
+                    revoke(d)
+                    return
                 }
-                d.dispatched = true
-                d.expires = elapsed() + 120_000
-                // Enter the bound executor in this critical section. If it suspends, its job
-                // remains cancellable. No queued continuation can *begin* a revoked call.
-                launch(start = CoroutineStart.UNDISPATCHED) {
-                    val result = try {
-                        bound.executor.execute(d.command)
-                    } catch (_: Exception) {
-                        ToolResult.Unverified(ToolResult.Stage.DISPATCH)
+                val approved = synchronized(lock) {
+                    if (active !== d || d.state != State.CONSUMED || !accepts(d)) false
+                    else {
+                        d.approved = true // Transport can synchronously call back and revoke.
+                        true
                     }
-                    synchronized(lock) {
-                        if (active === d) {
-                            val status = try { result.status(e.mode) } catch (_: Exception) { PhoneToolResult.UNVERIFIED }
-                            if (live(e.origin) && d.device == device()) {
-                                send(e.origin, WireCodec.phoneToolCompletion(e.id, e.nonce, status))
-                                if (active === d && live(e.origin) && privateHost() &&
-                                    (result !is ToolResult.Answer || status == PhoneToolResult.VERIFIED)
-                                ) runtime?.localResult(result)
-                            }
-                            if (active === d) retire(d)
-                        }
-                    }
+                }
+                if (!approved) {
+                    revoke(d)
+                    return
+                }
+                if (!send(e.origin, WireCodec.phoneToolApproval(e.id, e.nonce, PhoneToolApproval.APPROVED))) {
+                    synchronized(lock) { if (active === d) d.approved = false }
+                    revoke(d)
+                    return
                 }
             }
+            if (!slowAccepts(d)) {
+                revoke(d)
+                return
+            }
+            val dispatch = synchronized(lock) {
+                if (active !== d || d.state != State.CONSUMED || d.dispatched ||
+                    d.bound !== bound || d.bound?.command !== d.command ||
+                    e.mode == PhoneToolMode.WRITE && !d.approved || !accepts(d) || elapsed() >= d.expires
+                ) false else {
+                    d.dispatched = true
+                    d.expires = elapsed() + 120_000
+                    true
+                }
+            }
+            if (!dispatch) {
+                revoke(d)
+                return
+            }
+            // Once claimed, revocation cannot wait for or cancel a blocking provider call.
+            // Any later result is prevented from publishing by the terminal/active checks.
+            val result = try {
+                currentCoroutineContext().ensureActive()
+                bound.executor.execute(d.command)
+            } catch (_: Exception) {
+                ToolResult.Unverified(ToolResult.Stage.DISPATCH)
+            }
+            // Answer.current() is provider code too; keep it off TaskControl's monitor.
+            val status = try { result.status(e.mode) } catch (_: Exception) { PhoneToolResult.UNVERIFIED }
+            val note = synchronized(lock) {
+                if (active !== d || d.state != State.CONSUMED || d.terminalNotified || !accepts(d)) null
+                else {
+                    d.terminalNotified = true
+                    Pair(e.origin, WireCodec.phoneToolCompletion(e.id, e.nonce, status))
+                }
+            }
+            if (note == null) {
+                revoke(d)
+                return
+            }
+            send(note.first, note.second)
+            val fresh = result !is ToolResult.Answer || status == PhoneToolResult.VERIFIED && result.current()
+            synchronized(lock) {
+                if (fresh && accepts(d)) runtime?.localResult(result)
+            }
+            synchronized(lock) { if (active === d) retire(d) }
+        } catch (_: Exception) {
+            revoke(d)
         }
     }
 
@@ -293,33 +516,61 @@ internal class PhoneApproval(
 
     fun revoke(notify: Boolean = true, declined: Boolean = false) {
         synchronized(lock) {
-            val d = active ?: return
-            val e = d.offer
-            val consumed = d.state == State.CONSUMED
-            d.state = State.REVOKED
-            retire(d)
-            d.worker?.cancel()
-            if (!notify || !live(e.origin)) return
-            if (d.dispatched || d.approved || consumed && e.mode == PhoneToolMode.READ) {
-                val status = if (d.dispatched) PhoneToolResult.UNVERIFIED else PhoneToolResult.CANCELLED
-                send(e.origin, WireCodec.phoneToolCompletion(e.id, e.nonce, status))
-            } else {
-                val reason = if (declined) PhoneToolApproval.DECLINED else PhoneToolApproval.REVOKED
-                send(e.origin, WireCodec.phoneToolApproval(e.id, e.nonce, reason))
-            }
+            val d = active
+            if (d != null) revoke(d, notify, declined)
         }
     }
 
-    private fun retire(d: Decision) {
+    private fun revoke(d: Decision, notify: Boolean = true, declined: Boolean = false) {
+        synchronized(lock) {
+            if (active !== d) return@synchronized
+            val e = d.offer
+            val consumed = d.state == State.CONSUMED
+            val shouldNotify = notify && live(e.origin) && !d.terminalNotified
+            if (shouldNotify) d.terminalNotified = true
+            d.state = State.REVOKED
+            d.worker?.cancel()
+            val note = if (!shouldNotify) null else if (d.dispatched || d.approved ||
+                consumed && e.mode == PhoneToolMode.READ
+            ) {
+                val status = if (d.dispatched) PhoneToolResult.UNVERIFIED else PhoneToolResult.CANCELLED
+                Pair(e.origin, WireCodec.phoneToolCompletion(e.id, e.nonce, status))
+            } else {
+                val reason = if (declined) PhoneToolApproval.DECLINED else PhoneToolApproval.REVOKED
+                Pair(e.origin, WireCodec.phoneToolApproval(e.id, e.nonce, reason))
+            }
+            retire(d, note)
+        }
+    }
+
+    /** Called with TaskControl's monitor held only to publish the retirement. All listener,
+     * prompt and audio callbacks, and any terminal frame, run later on IO. */
+    private fun retire(d: Decision, notification: Pair<Long, String>? = null) {
         active = null
         d.guard?.cancel()
-        try {
-            d.listener?.close()
-        } finally {
+        retiring++
+        val previous = resourceTail
+        resourceTail = scope.launch(io) {
             try {
-                d.speech?.stop()
+                // Cleanup is ordered even when IO has several threads. A replacement waits
+                // for this tail before touching the shared prompt/audio resources.
+                previous?.join()
+                resources.lock()
+                try {
+                    try {
+                        try { d.listener?.close() } finally {
+                            try { d.speech?.stop() } finally {
+                                if (d.protected) audio?.release()
+                            }
+                        }
+                    } finally {
+                        if (notification != null) send(notification.first, notification.second)
+                    }
+                } finally {
+                    resources.unlock()
+                }
             } finally {
-                if (d.protected) audio?.release()
+                synchronized(lock) { retiring-- }
             }
         }
     }

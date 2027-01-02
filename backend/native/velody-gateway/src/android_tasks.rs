@@ -27,6 +27,12 @@ const CLARIFY: &str = "어느 휴대폰이나 앱에서 무엇을 할지 다시 
 struct Id(Rc<str>);
 
 impl Id {
+    fn random() -> Option<Self> {
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).ok()?;
+        Some(Self(format!("{:032x}", u128::from_be_bytes(bytes)).into()))
+    }
+
     fn parse(text: &str) -> Option<Self> {
         let valid = (1..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_graphic());
         valid.then(|| Self(text.into()))
@@ -64,9 +70,7 @@ impl Registry {
     }
 
     fn fresh(&self) -> Option<Id> {
-        let mut bytes = [0; 16];
-        getrandom::fill(&mut bytes).ok()?;
-        let id = Id(format!("{:032x}", u128::from_be_bytes(bytes)).into());
+        let id = Id::random()?;
         self.reserve(&id).then_some(id)
     }
 }
@@ -95,8 +99,8 @@ impl Binding {
 const LOOKUP_S: f64 = 10.0;
 const ANSWER_S: f64 = 10.0;
 const TOOL_OFFER_S: f64 = 120.0;
-const TOOL_READY_S: f64 = 30.0;
-const TOOL_APPROVED_S: f64 = 120.0;
+const TOOL_APPROVAL_S: f64 = 30.0;
+const TOOL_EXECUTION_S: f64 = 120.0;
 
 pub(crate) enum Capability {
     None,
@@ -106,7 +110,7 @@ pub(crate) enum Capability {
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
-pub enum ToolMode {
+pub(crate) enum ToolMode {
     Read,
     Write,
 }
@@ -459,6 +463,11 @@ impl Session {
         }
     }
 
+    pub(crate) fn deciding(&mut self, now: f64) -> bool {
+        self.expire_tool_decision(now);
+        self.decision.is_some()
+    }
+
     fn permit(&mut self, core: &crate::gateway::Core, id: Id, source: Source) {
         if core.deps.synthesize_private.is_some() {
             self.readback = Readback::Permit { id, source, until: core.clock.mono() + ANSWER_S };
@@ -514,8 +523,37 @@ impl Session {
         Some(words)
     }
 }
-/// Offer one opaque decision on a mutually negotiated line. The payload stays on the phone.
-pub async fn offer(phone: &PhoneRef, id: &str, nonce: &str, mode: ToolMode) -> Result<bool, Stop> {
+/// The phone classifies its private microphone recording. This line sees only a
+/// correlation ID and the kind of approval needed, never the recording or command.
+pub(crate) async fn requested_tool(phone: &PhoneRef, message: Value) -> Result<(), Stop> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RequestFrame {
+        id: String,
+        authorization: String,
+    }
+    let Ok(request) = serde_json::from_value::<RequestFrame>(message) else { return Ok(()) };
+    let mode = match request.authorization.as_str() {
+        "read" => ToolMode::Read,
+        "write" => ToolMode::Write,
+        _ => return Ok(()),
+    };
+    {
+        let here = phone.borrow();
+        if here.android_tasks.tools != Tools::Enabled
+            || here.mode == Mode::Idle
+            || !private_voice(&here)
+            || busy(&here)
+            || !matches!(here.android_tasks.binding, Binding::Free | Binding::Unavailable)
+        {
+            return Ok(());
+        }
+    }
+    let Some(nonce) = Id::random() else { return Ok(()) };
+    offer(phone, &request.id, &nonce.0, mode).await.map(drop)
+}
+
+pub(crate) async fn offer(phone: &PhoneRef, id: &str, nonce: &str, mode: ToolMode) -> Result<bool, Stop> {
     let Some(id) = Id::parse(id) else { return Ok(false) };
     let Some(nonce) = Id::parse(nonce) else { return Ok(false) };
     let message = {
@@ -526,7 +564,7 @@ pub async fn offer(phone: &PhoneRef, id: &str, nonce: &str, mode: ToolMode) -> R
         let core = Rc::clone(&here.core);
         let now = core.clock.mono();
         here.android_tasks.expire_tool_decision(now);
-        if here.android_tasks.decision.is_some() {
+        if here.android_tasks.decision.is_some() || id == nonce {
             return Ok(false);
         }
         if !core.android_tasks.reserve_pair(&id, &nonce) {
@@ -587,7 +625,11 @@ pub(crate) fn tool_frame(phone: &PhoneRef, message: Value) {
                     id: decision.id.clone(),
                     nonce: decision.nonce.clone(),
                     phase: ToolPhase::Ready(authorization),
-                    expires_at: now + TOOL_READY_S,
+                    expires_at: now
+                        + match authorization {
+                            ToolMode::Read => TOOL_EXECUTION_S,
+                            ToolMode::Write => TOOL_APPROVAL_S,
+                        },
                 }))
             }
             (ToolPhase::Ready(ToolMode::Write), ToolFrame::Approval { authorization: ToolApproval::Approved, .. }) => {
@@ -595,7 +637,7 @@ pub(crate) fn tool_frame(phone: &PhoneRef, message: Value) {
                     id: decision.id.clone(),
                     nonce: decision.nonce.clone(),
                     phase: ToolPhase::Approved,
-                    expires_at: now + TOOL_APPROVED_S,
+                    expires_at: now + TOOL_EXECUTION_S,
                 }))
             }
             (ToolPhase::Offered(_) | ToolPhase::Ready(_), ToolFrame::Approval { authorization: ToolApproval::Revoked, .. }) => Some(None),

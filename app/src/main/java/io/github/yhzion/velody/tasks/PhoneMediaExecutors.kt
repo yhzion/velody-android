@@ -11,7 +11,11 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
 import android.database.Cursor
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSession
@@ -28,15 +32,21 @@ import android.provider.MediaStore
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import io.github.yhzion.velody.tasks.PhoneArgs as A
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
 import java.nio.ByteBuffer
-import java.nio.file.Files
-import java.nio.file.attribute.BasicFileAttributes
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.ArrayList
 import java.util.Collections
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** A stable identity and an exact byte snapshot, not a filename-only match. */
@@ -279,12 +289,15 @@ internal class PhoneMediaExecutors(
 
     /** Prepare is side-effect free with respect to Android writes. Retain the returned prepared
      * object until dispatch or execute so the approval-time binding cannot be lost. */
-    suspend fun prepare(command: PhoneCommand): PreparedPhoneMediaCommand? {
+    suspend fun prepare(command: PhoneCommand, rejected: (ToolResult) -> Unit = {}): PreparedPhoneMediaCommand? {
         if (command.tool.mode == PhoneTool.Mode.W &&
             (preparedCommands.containsKey(command) || consumedCommands.containsKey(command))
         ) return null
         val prepared = prepareInternal(command)
-        if (prepared.failure != null) return null
+        prepared.failure?.let {
+            rejected(it)
+            return null
+        }
         issued[prepared] = true
         if (command.tool.mode == PhoneTool.Mode.W) preparedCommands[command] = true
         synchronized(pending) {
@@ -349,6 +362,7 @@ internal class PhoneMediaExecutors(
         if (prepared.command.tool.mode == PhoneTool.Mode.W) consumedCommands[prepared.command] = true
         prepared.failure?.let { return it }
         val command = prepared.command
+        currentCoroutineContext().ensureActive()
         return try {
             when (command.tool.id) {
                 "media.sessions" -> readMediaSessions()
@@ -413,7 +427,7 @@ internal class PhoneMediaExecutors(
         return when (expected) {
             is PhoneMediaBinding.Media -> {
                 val other = actual as PhoneMediaBinding.Media
-                if (expected.session.token != other.session.token) return false
+                if (!sameMediaToken(expected.session.token, other.session.token)) return false
                 val state = other.state ?: return false
                 when (command.tool.id) {
                     "media.play" -> state.actions and PlaybackState.ACTION_PLAY != 0L
@@ -539,15 +553,12 @@ internal class PhoneMediaExecutors(
 
     private fun readMediaState(prepared: PreparedPhoneMediaCommand): ToolResult {
         val binding = prepared.binding as? PhoneMediaBinding.Media ?: return unverified(ToolResult.Stage.READ)
-        val session = binding.session
-        if (activeMediaSessions()?.any { it.token === session.token } != true) {
-            return ToolResult.Ambiguous
-        }
+        val session = resolveMediaSession(binding.session) ?: return ToolResult.Ambiguous
         val state = session.state() ?: return unverified(ToolResult.Stage.READ)
         val text = "state=${state.state};position=${state.positionMs};actions=${state.actions};updated=${state.updatedAtMs}"
         return ToolResult.Answer(text, current {
-            activeMediaSessions()?.any { it.token === session.token } == true &&
-                session.state()?.let { it.state == state.state && it.positionMs == state.positionMs && it.updatedAtMs == state.updatedAtMs } == true
+            val now = resolveMediaSession(binding.session) ?: return@current false
+            now.state()?.let { it.state == state.state && it.positionMs == state.positionMs && it.updatedAtMs == state.updatedAtMs } == true
         })
     }
 
@@ -558,9 +569,8 @@ internal class PhoneMediaExecutors(
         expectedState: Int,
     ): ToolResult {
         val binding = prepared.binding as? PhoneMediaBinding.Media ?: return unverified()
-        val session = binding.session
         binding.state ?: return unverified(ToolResult.Stage.READ)
-        if (!isBoundMediaSession(session, action)) return ToolResult.Ambiguous
+        val session = boundMediaSession(binding.session, action) ?: return ToolResult.Ambiguous
         return awaitMedia(session, { session.playOrPause(command.tool.id) }, { event, _ ->
             event.kind == PhoneMediaEventKind.PLAYBACK && event.state?.state == expectedState
         })
@@ -570,18 +580,23 @@ internal class PhoneMediaExecutors(
         if (id == "media.play") play() else pause()
     }
 
-    private fun isBoundMediaSession(session: PhoneMediaSession, requiredAction: Long): Boolean {
-        val sessions = activeMediaSessions() ?: return false
-        if (sessions.size != 1 || sessions.single().token !== session.token) return false
-        val current = session.state() ?: return false
-        return current.actions and requiredAction != 0L
+    private fun resolveMediaSession(session: PhoneMediaSession): PhoneMediaSession? {
+        val sessions = activeMediaSessions() ?: return null
+        if (sessions.size != 1) return null
+        val current = sessions.single()
+        return current.takeIf { sameMediaToken(it.token, session.token) }
+    }
+
+    private fun boundMediaSession(session: PhoneMediaSession, requiredAction: Long): PhoneMediaSession? {
+        val current = resolveMediaSession(session) ?: return null
+        val state = current.state() ?: return null
+        return current.takeIf { state.actions and requiredAction != 0L }
     }
 
     private suspend fun skipMedia(prepared: PreparedPhoneMediaCommand): ToolResult {
         val binding = prepared.binding as? PhoneMediaBinding.Media ?: return unverified()
-        val session = binding.session
         val before = binding.state ?: return unverified(ToolResult.Stage.READ)
-        if (!isBoundMediaSession(session, PlaybackState.ACTION_SKIP_TO_NEXT)) return ToolResult.Ambiguous
+        val session = boundMediaSession(binding.session, PlaybackState.ACTION_SKIP_TO_NEXT) ?: return ToolResult.Ambiguous
         if (session.metadataId() != binding.metadataId || session.state()?.queueItemId != before.queueItemId) {
             return ToolResult.Ambiguous
         }
@@ -598,9 +613,8 @@ internal class PhoneMediaExecutors(
 
     private suspend fun seekMedia(prepared: PreparedPhoneMediaCommand): ToolResult {
         val binding = prepared.binding as? PhoneMediaBinding.Media ?: return unverified()
-        val session = binding.session
         val before = binding.state ?: return unverified(ToolResult.Stage.READ)
-        if (!isBoundMediaSession(session, PlaybackState.ACTION_SEEK_TO)) return ToolResult.Ambiguous
+        val session = boundMediaSession(binding.session, PlaybackState.ACTION_SEEK_TO) ?: return ToolResult.Ambiguous
         if (session.metadataId() != binding.metadataId || session.state()?.queueItemId != before.queueItemId) {
             return ToolResult.Ambiguous
         }
@@ -623,11 +637,12 @@ internal class PhoneMediaExecutors(
         val dispatched = java.util.concurrent.atomic.AtomicBoolean(false)
         val dispatchedAt = clock()
         val registration = session.register { event ->
-            if (dispatched.get() && event.token === session.token && matches(event, dispatchedAt)) {
+            if (dispatched.get() && sameMediaToken(event.token, session.token) && matches(event, dispatchedAt)) {
                 matched.complete(event)
             }
         }
         try {
+            currentCoroutineContext().ensureActive()
             dispatched.set(true)
             try {
                 dispatch()
@@ -636,7 +651,8 @@ internal class PhoneMediaExecutors(
             }
             val event = withTimeoutOrNull(callbackTimeoutMs) { matched.await() }
                 ?: return unverified(ToolResult.Stage.VERIFY)
-            return if (event.token === session.token) {
+            val stillBound = resolveMediaSession(session) != null
+            return if (sameMediaToken(event.token, session.token) && stillBound) {
                 ToolResult.Verified(ToolResult.Evidence.CALLBACK)
             } else unverified()
         } finally {
@@ -653,7 +669,7 @@ internal class PhoneMediaExecutors(
         val name = (command.args as A.FileName).name
         if (!safeFileName(name, true)) return prepared(command, failure = ToolResult.Unavailable("Invalid private filename"))
         val target = backend.readFile(name) ?: return prepared(command, failure = unverified(ToolResult.Stage.READ))
-        return prepared(command, PhoneMediaBinding.File(target, immutable(backend.files())))
+        return prepared(command, PhoneMediaBinding.File(target, emptyList()))
     }
 
     private fun prepareFileWrite(command: PhoneCommand): PreparedPhoneMediaCommand {
@@ -687,13 +703,14 @@ internal class PhoneMediaExecutors(
         })
     }
 
-    private fun createFile(prepared: PreparedPhoneMediaCommand): ToolResult {
+    private suspend fun createFile(prepared: PreparedPhoneMediaCommand): ToolResult {
         val args = prepared.command.args as A.FileText
         val binding = prepared.binding as? PhoneMediaBinding.File ?: return unverified()
         val before = binding.files
         if (!safeFileName(args.name, true) || backend.readFile(args.name) != null ||
             before.any { it.name == args.name } || !sameFiles(immutable(backend.files()), before)
         ) return ToolResult.Ambiguous
+        currentCoroutineContext().ensureActive()
         if (!backend.createFile(args.name)) return unverified()
         val created = backend.readFile(args.name) ?: return unverified()
         val bytes = args.text.toByteArray(StandardCharsets.UTF_8)
@@ -709,7 +726,7 @@ internal class PhoneMediaExecutors(
         return ToolResult.Verified(ToolResult.Evidence.READBACK)
     }
 
-    private fun editFile(prepared: PreparedPhoneMediaCommand): ToolResult {
+    private suspend fun editFile(prepared: PreparedPhoneMediaCommand): ToolResult {
         val args = prepared.command.args as A.FileText
         val binding = prepared.binding as? PhoneMediaBinding.File ?: return unverified()
         val target = binding.target ?: return unverified(ToolResult.Stage.READ)
@@ -718,6 +735,7 @@ internal class PhoneMediaExecutors(
             !sameFile(current, target) || !sameFiles(immutable(backend.files()), binding.files)
         ) return ToolResult.Ambiguous
         val bytes = args.text.toByteArray(StandardCharsets.UTF_8)
+        currentCoroutineContext().ensureActive()
         if (!backend.writeFile(args.name, bytes)) return unverified()
         val after = backend.readFile(args.name) ?: return unverified()
         if (after.id != target.id || after.name != target.name || !after.bytes.contentEquals(bytes)) return unverified()
@@ -733,7 +751,7 @@ internal class PhoneMediaExecutors(
         return ToolResult.Verified(ToolResult.Evidence.READBACK)
     }
 
-    private fun deleteFile(prepared: PreparedPhoneMediaCommand): ToolResult {
+    private suspend fun deleteFile(prepared: PreparedPhoneMediaCommand): ToolResult {
         val name = (prepared.command.args as A.FileName).name
         val binding = prepared.binding as? PhoneMediaBinding.File ?: return unverified()
         val target = binding.target ?: return unverified(ToolResult.Stage.READ)
@@ -741,6 +759,7 @@ internal class PhoneMediaExecutors(
         if (!safeFileName(name, true) || name != target.name || current == null ||
             !sameFile(current, target) || !sameFiles(immutable(backend.files()), binding.files)
         ) return ToolResult.Ambiguous
+        currentCoroutineContext().ensureActive()
         if (!backend.deleteFile(name)) return unverified()
         val afterFiles = immutable(backend.files()).associateBy { it.id }
         val beforeFiles = binding.files.associateBy { it.id }
@@ -831,7 +850,7 @@ internal class PhoneMediaExecutors(
         })
     }
 
-    private fun createImage(prepared: PreparedPhoneMediaCommand): ToolResult {
+    private suspend fun createImage(prepared: PreparedPhoneMediaCommand): ToolResult {
         val args = prepared.command.args as A.CreateImage
         val binding = prepared.binding as? PhoneMediaBinding.Image ?: return unverified()
         val source = binding.bytes?.copyOf() ?: return unverified(ToolResult.Stage.READ)
@@ -840,27 +859,58 @@ internal class PhoneMediaExecutors(
             currentSource == null || !currentSource.contentEquals(source) ||
             !sameImages(ownedImages(), binding.images)
         ) return ToolResult.Ambiguous
+        currentCoroutineContext().ensureActive()
         val inserted = backend.insertImage(
             args.name, context.packageName, MediaStore.VOLUME_EXTERNAL_PRIMARY, "Pictures/Velody/", "image/jpeg",
         ) ?: return unverified()
-        if (inserted.id <= 0 || inserted.uri.isBlank() || inserted.name != args.name ||
-            !ownedImage(inserted) || !inserted.pending
-        ) return unverified()
-        if (!backend.writeImage(inserted.uri, source) || !backend.publishImage(inserted.uri)) return unverified()
-        val matches = ownedImages(args.name).filter { it.id == inserted.id && it.uri == inserted.uri }
-        if (matches.size != 1) return unverified()
-        val published = matches.single()
-        if (published.pending || published.name != args.name) return unverified()
-        val bytes = backend.readImage(published) ?: return unverified()
-        if (!bytes.contentEquals(source)) return unverified()
-        val after = immutable(ownedImages()).associateBy { it.uri }
-        val before = binding.images.associateBy { it.uri }
-        if (after.keys != before.keys + inserted.uri) return unverified()
-        if (before.any { (uri, image) -> after[uri] != image }) return unverified()
-        return ToolResult.Verified(ToolResult.Evidence.READBACK)
+        fun fail(): ToolResult {
+            rollbackPendingImage(inserted, binding.images)
+            return unverified()
+        }
+        try {
+            if (inserted.id <= 0 || inserted.uri.isBlank() || inserted.name != args.name ||
+                !ownedImage(inserted) || !inserted.pending
+            ) return fail()
+            currentCoroutineContext().ensureActive()
+            if (!backend.writeImage(inserted.uri, source)) return fail()
+            currentCoroutineContext().ensureActive()
+            if (!backend.publishImage(inserted.uri)) return fail()
+            val matches = ownedImages(args.name).filter { it.id == inserted.id && it.uri == inserted.uri }
+            if (matches.size != 1) return fail()
+            val published = matches.single()
+            if (published.pending || published.name != args.name) return fail()
+            val bytes = backend.readImage(published) ?: return fail()
+            if (!bytes.contentEquals(source)) return fail()
+            val after = immutable(ownedImages()).associateBy { it.uri }
+            val before = binding.images.associateBy { it.uri }
+            if (after.keys != before.keys + inserted.uri) return fail()
+            if (before.any { (uri, image) -> after[uri] != image }) return fail()
+            return ToolResult.Verified(ToolResult.Evidence.READBACK)
+        } catch (cancel: CancellationException) {
+            rollbackPendingImage(inserted, binding.images)
+            throw cancel
+        } catch (failure: Exception) {
+            rollbackPendingImage(inserted, binding.images)
+            throw failure
+        }
     }
 
-    private fun editImage(prepared: PreparedPhoneMediaCommand): ToolResult {
+    /** Only the exact, still-pending row returned by our insert may be rolled back. */
+    private fun rollbackPendingImage(inserted: PhoneMediaImage, before: List<PhoneMediaImage>) {
+        if (inserted.id <= 0 || inserted.uri.isBlank() ||
+            before.any { it.uri == inserted.uri || it.id == inserted.id }
+        ) return
+        try {
+            val current = ownedImages().singleOrNull { it.uri == inserted.uri } ?: return
+            if (current != inserted || !current.pending || !ownedImage(current)) return
+            backend.deleteImage(current.uri)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+        }
+    }
+
+    private suspend fun editImage(prepared: PreparedPhoneMediaCommand): ToolResult {
         val args = prepared.command.args as A.RenameImage
         val binding = prepared.binding as? PhoneMediaBinding.Image ?: return unverified()
         val target = binding.target ?: return unverified(ToolResult.Stage.READ)
@@ -874,6 +924,7 @@ internal class PhoneMediaExecutors(
             currentBytes == null || !currentBytes.contentEquals(oldBytes) ||
             !sameImages(ownedImages(), binding.images)
         ) return ToolResult.Ambiguous
+        currentCoroutineContext().ensureActive()
         if (backend.updateImage(target.uri, args.newName) != 1) return unverified()
         val matches = ownedImages(args.newName).filter { it.id == target.id && it.uri == target.uri }
         if (matches.size != 1) return unverified()
@@ -895,13 +946,14 @@ internal class PhoneMediaExecutors(
         return ToolResult.Verified(ToolResult.Evidence.READBACK)
     }
 
-    private fun deleteImage(prepared: PreparedPhoneMediaCommand): ToolResult {
+    private suspend fun deleteImage(prepared: PreparedPhoneMediaCommand): ToolResult {
         val binding = prepared.binding as? PhoneMediaBinding.Image ?: return unverified()
         val target = binding.target ?: return unverified(ToolResult.Stage.READ)
         val current = ownedImages(target.name).singleOrNull()
         if (current == null || current.id != target.id || current.uri != target.uri || current.pending ||
             imageExceptName(current) != imageExceptName(target) || !sameImages(ownedImages(), binding.images)
         ) return ToolResult.Ambiguous
+        currentCoroutineContext().ensureActive()
         if (backend.deleteImage(target.uri) != 1) return unverified()
         val before = binding.images.associateBy { it.uri }
         val after = immutable(ownedImages()).associateBy { it.uri }
@@ -964,7 +1016,7 @@ internal class PhoneMediaExecutors(
     private fun notificationKey(notification: PhoneNotification) =
         "${notification.packageName}/${notification.tag.orEmpty()}/${notification.id}"
 
-    private fun postNotification(prepared: PreparedPhoneMediaCommand): ToolResult {
+    private suspend fun postNotification(prepared: PreparedPhoneMediaCommand): ToolResult {
         val args = prepared.command.args as A.Post
         val binding = prepared.binding as? PhoneMediaBinding.Notifications ?: return unverified()
         val before = binding.items
@@ -974,6 +1026,7 @@ internal class PhoneMediaExecutors(
         ) return ToolResult.Unavailable("Notification permission is not granted")
         if (!backend.notificationsEnabled() || backend.channel(args.channel) != channel) return ToolResult.Ambiguous
         if (ownNotifications() != before) return ToolResult.Ambiguous
+        currentCoroutineContext().ensureActive()
         if (!backend.postNotification(args.channel, args.id, args.channel, args.text)) return unverified()
         val active = ownNotifications().filter { it.tag == args.channel && it.id == args.id }
         if (active.size != 1) return unverified()
@@ -984,11 +1037,12 @@ internal class PhoneMediaExecutors(
         return ToolResult.Verified(ToolResult.Evidence.READBACK)
     }
 
-    private fun cancelNotification(prepared: PreparedPhoneMediaCommand): ToolResult {
+    private suspend fun cancelNotification(prepared: PreparedPhoneMediaCommand): ToolResult {
         val args = prepared.command.args as A.NotificationId
         val binding = prepared.binding as? PhoneMediaBinding.Notifications ?: return unverified()
         val before = binding.items
         if (ownNotifications() != before) return ToolResult.Ambiguous
+        currentCoroutineContext().ensureActive()
         if (!backend.cancelNotification(A.Channel.channelId, args.id)) return unverified()
         val after = ownNotifications()
         if (after.any { it.tag == A.Channel.channelId && it.id == args.id }) return unverified()
@@ -1054,10 +1108,11 @@ internal class PhoneMediaExecutors(
         )
     }
 
-    private fun createChannel(prepared: PreparedPhoneMediaCommand): ToolResult {
+    private suspend fun createChannel(prepared: PreparedPhoneMediaCommand): ToolResult {
         val args = prepared.command.args as A.CreateChannel
         val binding = prepared.binding as? PhoneMediaBinding.Channels ?: return unverified()
         if (backend.channel(args.channelId) != null || backend.channels() != binding.items) return ToolResult.Ambiguous
+        currentCoroutineContext().ensureActive()
         if (!backend.createChannel(args.channelId, args.name, NotificationManager.IMPORTANCE_DEFAULT)) return unverified()
         val channel = backend.channel(args.channelId) ?: return unverified()
         if (channel.id != args.channelId || channel.name != args.name ||
@@ -1066,13 +1121,14 @@ internal class PhoneMediaExecutors(
         return ToolResult.Verified(ToolResult.Evidence.READBACK)
     }
 
-    private fun changeChannel(prepared: PreparedPhoneMediaCommand): ToolResult {
+    private suspend fun changeChannel(prepared: PreparedPhoneMediaCommand): ToolResult {
         val args = prepared.command.args as A.RenameChannel
         val binding = prepared.binding as? PhoneMediaBinding.Channels ?: return unverified()
         val before = binding.channel ?: return unverified(ToolResult.Stage.READ)
         if (backend.channel(args.channelId) != before || backend.channels() != binding.items ||
             args.name == before.name
         ) return ToolResult.Ambiguous
+        currentCoroutineContext().ensureActive()
         if (!backend.renameChannel(args.channelId, args.name)) return unverified()
         val after = backend.channel(args.channelId) ?: return unverified()
         if (after.id != before.id || after.name != args.name || after.copy(name = before.name) != before) {
@@ -1081,11 +1137,12 @@ internal class PhoneMediaExecutors(
         return ToolResult.Verified(ToolResult.Evidence.READBACK)
     }
 
-    private fun deleteChannel(prepared: PreparedPhoneMediaCommand): ToolResult {
+    private suspend fun deleteChannel(prepared: PreparedPhoneMediaCommand): ToolResult {
         val id = (prepared.command.args as A.Channel).channelId
         val binding = prepared.binding as? PhoneMediaBinding.Channels ?: return unverified()
         val before = binding.channel ?: return unverified(ToolResult.Stage.READ)
         if (backend.channel(id) != before || backend.channels() != binding.items) return ToolResult.Ambiguous
+        currentCoroutineContext().ensureActive()
         if (!backend.deleteChannel(id)) return unverified()
         val after = immutable(backend.channels())
         if (after.any { it.id == id }) return unverified()
@@ -1134,7 +1191,7 @@ internal class PhoneMediaExecutors(
         })
     }
 
-    private fun setWallpaper(prepared: PreparedPhoneMediaCommand): ToolResult {
+    private suspend fun setWallpaper(prepared: PreparedPhoneMediaCommand): ToolResult {
         val binding = prepared.binding as? PhoneMediaBinding.Wallpaper ?: return unverified()
         val args = prepared.command.args as A.WallpaperImage
         val source = binding.bytes?.copyOf() ?: return unverified(ToolResult.Stage.READ)
@@ -1148,6 +1205,7 @@ internal class PhoneMediaExecutors(
         if (!backend.wallpaperSupported() || !backend.wallpaperAllowed() ||
             backend.wallpaperId(WallpaperManager.FLAG_SYSTEM) != binding.id
         ) return ToolResult.Ambiguous
+        currentCoroutineContext().ensureActive()
         val returned = backend.setWallpaper(source, WallpaperManager.FLAG_SYSTEM)
         if (returned == 0) return unverified()
         val current = backend.wallpaperId(WallpaperManager.FLAG_SYSTEM)
@@ -1157,7 +1215,7 @@ internal class PhoneMediaExecutors(
         return ToolResult.Verified(ToolResult.Evidence.READBACK)
     }
 
-    private fun clearWallpaper(prepared: PreparedPhoneMediaCommand): ToolResult {
+    private suspend fun clearWallpaper(prepared: PreparedPhoneMediaCommand): ToolResult {
         val binding = prepared.binding as? PhoneMediaBinding.Wallpaper ?: return unverified()
         if (context.checkSelfPermission(Manifest.permission.SET_WALLPAPER) != PackageManager.PERMISSION_GRANTED) {
             return ToolResult.Unavailable("SET_WALLPAPER permission is not granted")
@@ -1165,6 +1223,7 @@ internal class PhoneMediaExecutors(
         if (!backend.wallpaperSupported() || !backend.wallpaperAllowed() ||
             backend.wallpaperId(WallpaperManager.FLAG_SYSTEM) != binding.id
         ) return ToolResult.Ambiguous
+        currentCoroutineContext().ensureActive()
         if (!backend.clearWallpaper(WallpaperManager.FLAG_SYSTEM)) return unverified()
         val current = backend.wallpaperId(WallpaperManager.FLAG_SYSTEM)
         if (current == 0 || current == binding.id || !backend.wallpaperSupported() || !backend.wallpaperAllowed()) {
@@ -1210,6 +1269,99 @@ private fun safeSourceName(name: String): Boolean =
     name.isNotEmpty() && name.length <= 255 && name != "." && name != ".." &&
         !name.contains("..") && !name.contains('/') && !name.contains('\\') && name.none { it.isISOControl() }
 
+private const val PRACTICE_IMAGE_SOURCE = "앱 예시 이미지"
+private const val MAX_PHONE_FILE_BYTES = 4 * 1024 * 1024
+private const val MAX_PHONE_IMAGE_BYTES = 8 * 1024 * 1024
+private const val MAX_PHONE_IMAGE_SIDE = 2048
+private const val MAX_PHONE_IMAGE_PIXELS = 4 * 1024 * 1024
+
+/** MediaSession.Token implementations may be distinct objects for the same underlying session. */
+private fun sameMediaToken(first: Any, second: Any): Boolean = first == second
+
+/** Read at most limit + 1 bytes, so an untrusted stream cannot drive an unbounded allocation. */
+private fun readBounded(input: InputStream, limit: Int): ByteArray? {
+    if (limit <= 0) return null
+    val output = ByteArrayOutputStream(minOf(limit, 8192))
+    val buffer = ByteArray(minOf(limit, 8192))
+    var total = 0
+    while (true) {
+        val count = input.read(buffer, 0, minOf(buffer.size, limit - total + 1))
+        if (count < 0) break
+        if (count == 0) {
+            val next = input.read()
+            if (next < 0) break
+            total += 1
+            if (total > limit) return null
+            output.write(next)
+            continue
+        }
+        total += count
+        if (total > limit) return null
+        output.write(buffer, 0, count)
+    }
+    return output.toByteArray()
+}
+
+/** The fixed practice source is drawn locally; it never selects a user photo or an asset. */
+private fun createPracticeImageJpeg(): ByteArray? {
+    val bitmap = try {
+        Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
+    } catch (_: Exception) {
+        return null
+    }
+    return try {
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.rgb(238, 242, 255))
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(37, 99, 235)
+            style = Paint.Style.FILL
+        }
+        canvas.drawCircle(64f, 64f, 42f, paint)
+        paint.color = Color.WHITE
+        paint.textAlign = Paint.Align.CENTER
+        paint.textSize = 22f
+        canvas.drawText("Velody", 64f, 71f, paint)
+        val output = ByteArrayOutputStream()
+        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 90, output)) return null
+        output.toByteArray().takeIf { it.isNotEmpty() && it.size <= MAX_PHONE_IMAGE_BYTES }
+    } catch (_: Exception) {
+        null
+    } finally {
+        bitmap.recycle()
+    }
+}
+
+/** Decode only after bounding both the encoded bytes and the sampled pixel allocation. */
+private fun decodeBoundedBitmap(bytes: ByteArray): Bitmap? {
+    if (bytes.isEmpty() || bytes.size > MAX_PHONE_IMAGE_BYTES) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sampleSize = 1
+    while (sampleSize < 1024) {
+        val width = (bounds.outWidth.toLong() + sampleSize - 1) / sampleSize
+        val height = (bounds.outHeight.toLong() + sampleSize - 1) / sampleSize
+        if (width <= MAX_PHONE_IMAGE_SIDE && height <= MAX_PHONE_IMAGE_SIDE &&
+            width * height <= MAX_PHONE_IMAGE_PIXELS
+        ) break
+        sampleSize *= 2
+    }
+    val width = (bounds.outWidth.toLong() + sampleSize - 1) / sampleSize
+    val height = (bounds.outHeight.toLong() + sampleSize - 1) / sampleSize
+    if (width <= 0 || height <= 0 || width > MAX_PHONE_IMAGE_SIDE || height > MAX_PHONE_IMAGE_SIDE ||
+        width * height > MAX_PHONE_IMAGE_PIXELS
+    ) return null
+    val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+    if (decoded.width > MAX_PHONE_IMAGE_SIDE || decoded.height > MAX_PHONE_IMAGE_SIDE ||
+        decoded.width.toLong() * decoded.height > MAX_PHONE_IMAGE_PIXELS
+    ) {
+        decoded.recycle()
+        return null
+    }
+    return decoded
+}
+
 private fun decodeUtf8(bytes: ByteArray): String? = try {
     StandardCharsets.UTF_8.newDecoder()
         .onMalformedInput(CodingErrorAction.REPORT)
@@ -1230,6 +1382,7 @@ internal class AndroidPhoneMediaBackend(
         get() = requireNotNull(context.getSystemService(NotificationManager::class.java))
     private val wallpaperManager: WallpaperManager
         get() = requireNotNull(WallpaperManager.getInstance(context))
+    private val practiceImageBytes: ByteArray? by lazy { createPracticeImageJpeg() }
 
     override fun mediaSessions(): List<PhoneMediaSession>? {
         val component = listenerComponent ?: listener?.let { ComponentName(context, it.javaClass) } ?: return null
@@ -1243,19 +1396,32 @@ internal class AndroidPhoneMediaBackend(
         }
     }
 
-    override fun files(): List<PhoneFileSnapshot> = context.fileList().mapNotNull { readFile(it) }
+    override fun files(): List<PhoneFileSnapshot> {
+        var remaining = MAX_PHONE_FILE_BYTES
+        return context.fileList().filter { safeFileName(it, true) }.map { name ->
+            val snapshot = checkNotNull(readFile(name))
+            remaining -= snapshot.bytes.size
+            check(remaining >= 0) { "Private file snapshot exceeds its limit" }
+            snapshot
+        }
+    }
 
     override fun readFile(name: String): PhoneFileSnapshot? {
         if (!safeFileName(name, false)) return null
         return try {
             val file = context.getFileStreamPath(name).canonicalFile
-            if (file.parentFile != context.filesDir.canonicalFile || !file.isFile) return null
+            if (file.parentFile != context.filesDir.canonicalFile || !file.isFile ||
+                file.length() > MAX_PHONE_FILE_BYTES
+            ) return null
             val fileKey = try {
                 Files.readAttributes(file.toPath(), BasicFileAttributes::class.java).fileKey()?.toString()
             } catch (_: Exception) {
                 null
             }
-            context.openFileInput(name).use { PhoneFileSnapshot(file.path, name, it.readBytes(), fileKey) }
+            context.openFileInput(name).use { input ->
+                val bytes = readBounded(input, MAX_PHONE_FILE_BYTES) ?: return null
+                PhoneFileSnapshot(file.path, name, bytes, fileKey)
+            }
         } catch (_: Exception) {
             null
         }
@@ -1274,13 +1440,26 @@ internal class AndroidPhoneMediaBackend(
     override fun writeFile(name: String, bytes: ByteArray): Boolean {
         if (!safeFileName(name, false)) return false
         return try {
+            val directory = context.filesDir.canonicalFile
             val file = context.getFileStreamPath(name).canonicalFile
-            if (file.parentFile != context.filesDir.canonicalFile || !file.isFile) return false
-            context.openFileOutput(name, Context.MODE_PRIVATE).use {
-                it.write(bytes)
-                it.flush()
+            if (file.parentFile != directory || !file.isFile) return false
+            val temporary = File.createTempFile(".velody-", ".tmp", directory)
+            try {
+                temporary.outputStream().use { output ->
+                    output.write(bytes)
+                    output.flush()
+                }
+                Files.move(
+                    temporary.toPath(), file.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING,
+                )
+                true
+            } finally {
+                try {
+                    temporary.delete()
+                } catch (_: Exception) {
+                }
             }
-            true
         } catch (_: Exception) {
             false
         }
@@ -1311,13 +1490,14 @@ internal class AndroidPhoneMediaBackend(
     private fun queryImages(selection: String, args: Array<String>): List<PhoneMediaImage> {
         val cursor = context.contentResolver.query(
             imageCollectionUri(), imageProjection(), selection, args, null,
-        ) ?: return emptyList()
+        ) ?: error("MediaStore query failed")
         return cursor.use { readImages(it) }
     }
 
     private fun readImages(cursor: Cursor): List<PhoneMediaImage> {
         val result = mutableListOf<PhoneMediaImage>()
         while (cursor.moveToNext()) {
+            check(result.size < 4096) { "Too many images to bind safely" }
             val id = cursor.getLong(cursor.getColumnIndexOrThrow(BaseColumns._ID))
             val name = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME))
             val pending = cursor.getInt(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.IS_PENDING)) != 0
@@ -1369,9 +1549,10 @@ internal class AndroidPhoneMediaBackend(
 
     override fun imageSource(source: String): ByteArray? {
         if (!safeSourceName(source)) return null
+        if (source == PRACTICE_IMAGE_SOURCE) return practiceImageBytes?.copyOf()
         if (context.fileList().contains(source)) return readFile(source)?.bytes
         try {
-            context.assets.open(source).use { return it.readBytes() }
+            context.assets.open(source).use { return readBounded(it, MAX_PHONE_IMAGE_BYTES) }
         } catch (_: Exception) {
         }
         return images(source).singleOrNull { !it.pending }?.let { readImage(it) }
@@ -1397,7 +1578,8 @@ internal class AndroidPhoneMediaBackend(
     }
 
     override fun writeImage(uri: String, bytes: ByteArray): Boolean {
-        if (imageByUri(uri) == null) return false
+        val image = imageByUri(uri) ?: return false
+        if (!image.pending || bytes.size > MAX_PHONE_IMAGE_BYTES) return false
         return try {
             context.contentResolver.openOutputStream(Uri.parse(uri), "w")?.use {
                 it.write(bytes)
@@ -1410,7 +1592,7 @@ internal class AndroidPhoneMediaBackend(
     }
 
     override fun publishImage(uri: String): Boolean {
-        if (imageByUri(uri) == null) return false
+        if (imageByUri(uri)?.pending != true) return false
         val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
         return try {
             context.contentResolver.update(Uri.parse(uri), values, null, null) == 1
@@ -1441,7 +1623,7 @@ internal class AndroidPhoneMediaBackend(
     override fun readImage(image: PhoneMediaImage): ByteArray? {
         if (imageByUri(image.uri)?.id != image.id) return null
         return try {
-            context.contentResolver.openInputStream(Uri.parse(image.uri))?.use { it.readBytes() }
+            context.contentResolver.openInputStream(Uri.parse(image.uri))?.use { readBounded(it, MAX_PHONE_IMAGE_BYTES) }
         } catch (_: Exception) {
             null
         }
@@ -1569,7 +1751,7 @@ internal class AndroidPhoneMediaBackend(
     override fun setWallpaper(bytes: ByteArray, which: Int): Int {
         if (which != WallpaperManager.FLAG_SYSTEM) return 0
         if (context.checkSelfPermission(Manifest.permission.SET_WALLPAPER) != PackageManager.PERMISSION_GRANTED) return 0
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return 0
+        val bitmap = decodeBoundedBitmap(bytes) ?: return 0
         return try {
             wallpaperManager.setBitmap(bitmap, null, true, which)
         } catch (_: Exception) {

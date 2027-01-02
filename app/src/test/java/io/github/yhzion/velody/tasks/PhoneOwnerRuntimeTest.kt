@@ -29,7 +29,9 @@ class PhoneOwnerRuntimeTest {
     private var now = 50_000L
     private var link = 8L
     private var allowed = true
-    private val offer = PhoneToolOffer("one", "challenge", PhoneToolMode.WRITE, link)
+    private val requests = mutableListOf<PhoneToolOffer>()
+    private val ordinary = mutableListOf<ShortArray>()
+    private val offer get() = requests.lastOrNull() ?: PhoneToolOffer("one", "challenge", PhoneToolMode.WRITE, link)
     private val original = "주소록의 예시 연락처 삭제해 줘"
     private var heard = PhoneFinal(original, Source.OWNER_HOLD, now - 80, now)
     private var opened = 0
@@ -52,6 +54,10 @@ class PhoneOwnerRuntimeTest {
             override fun close() { closed++ }
         }
     }
+    private val rejections = mutableListOf<PhoneTool?>()
+    private var failure: PhoneCommsResolution? = null
+    private var afterBlock: () -> Unit = {}
+    private fun ownerMonitor(): Any = owner
     private val backend = object : PhoneCommsBackend {
         var binding = PhoneCommsBinding(rawContactId = 19, version = 2, fields = mapOf("name" to "예시"))
         var prepares = 0
@@ -59,6 +65,7 @@ class PhoneOwnerRuntimeTest {
         val calls = mutableListOf<PreparedCommsCommand>()
         override suspend fun prepare(command: PhoneCommand): PhoneCommsResolution {
             prepares++
+            failure?.let { return it }
             return PhoneCommsResolution.Resolved(binding)
         }
         override fun current(prepared: PreparedCommsCommand): Boolean {
@@ -73,8 +80,25 @@ class PhoneOwnerRuntimeTest {
     }
     private val owner = PhoneOwnerRuntime(
         context, scope, voice, { link }, { allowed }, { results.add(it) }, { now }, comms = PhoneCommsExecutors(backend),
+        requestOffer = { origin, id, mode ->
+            assertFalse(Thread.holdsLock(ownerMonitor()))
+            requests.add(PhoneToolOffer(id, "challenge", mode, origin))
+        },
+        ordinary = { _, block ->
+            assertFalse(Thread.holdsLock(ownerMonitor()))
+            ordinary.add(block)
+            afterBlock()
+            true
+        },
+        rejected = { origin, tool, current ->
+            assertFalse(Thread.holdsLock(ownerMonitor()))
+            assertEquals(link, origin)
+            assertTrue(current())
+            rejections.add(tool)
+        },
     )
     private val pcm = ShortArray(2400) { 3 }
+    private suspend fun prepare(command: PhoneCommand) = owner.prepare(command) as PhoneRuntime.Prepared
     private fun drain() = dispatcher.scheduler.runCurrent()
     private fun hold() {
         owner.hold()
@@ -84,6 +108,97 @@ class PhoneOwnerRuntimeTest {
     }
 
     @After fun stop() { scope.cancel(); drain() }
+
+    @Test fun localRequestsNeverReachTheOrdinaryUplinkAndMustMatchTheOfferedId() {
+        hold()
+        assertEquals(PhoneToolMode.WRITE, requests.single().mode)
+        assertTrue(ordinary.isEmpty())
+        assertNull(owner.takeOriginal(offer.copy(id = "unrelated")))
+        assertSame(heard, owner.takeOriginal(offer))
+        heard = PhoneFinal("웹에서 서울 날씨 알려 줘", Source.OWNER_HOLD, now - 80, now)
+        hold()
+        assertSame(pcm, ordinary.single())
+        assertEquals(1, requests.size)
+        assertNull(owner.takeOriginal(offer))
+        heard = PhoneFinal("벨로디 미디어 음량 알려 줘", Source.OWNER_WAKE, now - 80, now)
+        owner.capture(pcm, true)
+        drain()
+        assertEquals(PhoneToolMode.READ, requests.last().mode)
+        assertTrue(requests.first().id != requests.last().id)
+        assertSame(heard, owner.takeOriginal(offer))
+        assertEquals(1, ordinary.size)
+    }
+
+    @Test fun ambiguousEffectsAndExcludedOperationsDoNotBecomePlannerRequests() {
+        for (request in listOf("손전등 켜 줘 그리고 문자 보내 줘", "오늘 25시 알람 설정해 줘", "와이파이 켜 줘")) {
+            heard = PhoneFinal(request, Source.OWNER_HOLD, now - 80, now)
+            hold()
+            assertTrue(request, ordinary.isEmpty())
+            assertTrue(request, requests.isEmpty())
+        }
+    }
+
+    @Test fun ordinaryRequestsKeepTheirOriginalAudioAndInvalidationStopsTheNextBlock() {
+        for (text in listOf("인터넷에서 손전등 찾아 주세요", "허용한 메일 읽어 줘", "연결한 캘린더 일정 확인해 줘",
+            "웹에서 손전등 검색해 줘", "구글 캘린더에서 내일 일정 알려 줘", "가까운 충전소 길 안내해 줘",
+            "역까지 길 안내해 줘", "다음 알람 언제야", "오늘 알람 언제야", "내일 알람 언제야", "배터리 몇 퍼센트야",
+            "충전 중이야", "저장 공간 얼마나 남았어", "내 작업 시작해 줘", "두 번째 선택할게", "답을 읽어 줘", "초대", "검토", "거절", "확인")) {
+            val count = ordinary.size
+            heard = PhoneFinal(text, Source.OWNER_HOLD, now - 80, now)
+            hold()
+            assertEquals(text, count + 1, ordinary.size)
+            assertSame(pcm, ordinary.last())
+        }
+        assertTrue(requests.isEmpty())
+        assertTrue(rejections.isEmpty())
+        val count = ordinary.size
+        afterBlock = { owner.invalidate() }
+        owner.hold()
+        owner.capture(pcm, false)
+        owner.capture(pcm.copyOf(), false)
+        owner.release()
+        drain()
+        assertEquals(count + 1, ordinary.size)
+    }
+
+    @Test fun everyPrivateRejectionUsesTheOriginalLinkWithoutCallingAnExecutor() {
+        for (text in listOf("웹에서 손전등 검색해 줘 그리고 수신 문자함 읽어 줘", "번호 2025550142로 전화하지 마",
+            "미디어 볼륨 5단계로 바꿔 주고 불 꺼 줘", "다음 알람 꺼 줘", "알람을 예약해 줘", "앱 전용 파일 private.txt 찾아봐 줘",
+            "이 앱의 비밀 알림 채널 삭제하지 마", "자료 제공자의 비밀 항목 삭제해", "신용카드로 결제한 체중 기록 취소해",
+            "방금 들은 작업을 승인해", "기본 시계 앱의 전체 알람 읽어 줘")) {
+            heard = PhoneFinal(text, Source.OWNER_HOLD, now - 80, now)
+            val count = rejections.size
+            hold()
+            assertEquals(text, count + 1, rejections.size)
+            assertNull(owner.takeOriginal(offer))
+        }
+        assertEquals("clock.list", rejections.last()?.id)
+        assertTrue(ordinary.isEmpty())
+        assertTrue(requests.isEmpty())
+        assertTrue(backend.calls.isEmpty())
+    }
+
+    @Test fun ambiguousAndUnavailablePreparationNeverConferAnExecutor() = kotlinx.coroutines.runBlocking {
+        val command = requireNotNull(PhoneCommandParser.parse(original))
+        failure = PhoneCommsResolution.Ambiguous
+        assertSame(PhoneRuntime.Refusal.AMBIGUOUS, owner.prepare(command))
+        failure = PhoneCommsResolution.Unavailable("private provider detail")
+        assertSame(PhoneRuntime.Refusal.UNAVAILABLE, owner.prepare(command))
+        assertSame(PhoneRuntime.Refusal.SCHEDULE, owner.prepare(requireNotNull(PhoneCommandParser.parse(
+            "이 앱의 요리 타이머 7번 10분으로 등록해 줘"))))
+        assertTrue(backend.calls.isEmpty())
+    }
+
+    @Test fun nonDisplayableReadsShowOnlyAPrivateNoticeAndPreserveFreshnessChecks() {
+        for (text in listOf("", "first\nsecond", "z".repeat(301))) {
+            var fresh = true
+            owner.localResult(ToolResult.Answer(text) { fresh })
+            val shown = results.last() as ToolResult.Answer
+            assertEquals("결과를 한 줄로 표시할 수 없어요.", shown.text)
+            fresh = false
+            assertFalse(shown.current())
+        }
+    }
 
     @Test fun onlyOneFreshFinalFromThisLinkAndHoldIsClaimable() {
         owner.capture(pcm, false)
@@ -185,7 +300,7 @@ class PhoneOwnerRuntimeTest {
     @Test fun preparedApprovalCannotResumeAfterVerifierLoss() {
         kotlinx.coroutines.runBlocking {
             val command = checkNotNull(PhoneCommandParser.parse(original))
-            val prepared = checkNotNull(owner.prepare(command))
+            val prepared = prepare(command)
             assertTrue(prepared.current())
             ready = false
             assertFalse(prepared.current())
@@ -258,7 +373,9 @@ class PhoneOwnerRuntimeTest {
     }
 
     @Test fun noVerifierOrSilentAudioCannotIssueOwnerEvidence() {
-        val unavailable = PhoneOwnerRuntime(context, scope, null, { link }, { true }, { error("result") }, { now })
+        val unavailable = PhoneOwnerRuntime(context, scope, null, { link }, { true }, { error("result") }, { now },
+            requestOffer = { _, _, _ -> error("no request") }, ordinary = { _, _ -> error("no uplink") },
+            rejected = { _, _, _ -> error("no local rejection") })
         unavailable.hold()
         unavailable.capture(pcm, false)
         unavailable.release()
@@ -275,7 +392,7 @@ class PhoneOwnerRuntimeTest {
     @Test fun systemReadUsesThePreparedTokenOnlyOnce() {
         val command = checkNotNull(PhoneCommandParser.parse("미디어 음량 알려 줘"))
         kotlinx.coroutines.runBlocking {
-            val prepared = checkNotNull(owner.prepare(command))
+            val prepared = prepare(command)
             assertSame(command, prepared.command)
             assertTrue(prepared.executor.execute(command) is ToolResult.Answer)
             assertFalse(prepared.current())
@@ -309,7 +426,7 @@ class PhoneOwnerRuntimeTest {
     @Test fun preparedTokenRejectsReplacementAndMutationsWithoutResolvingAgain() {
         val command = checkNotNull(PhoneCommandParser.parse(original))
         kotlinx.coroutines.runBlocking {
-            val replaced = checkNotNull(owner.prepare(command))
+            val replaced = prepare(command)
             assertSame(command, replaced.command)
             assertSame(ToolResult.Ambiguous, replaced.executor.execute(checkNotNull(PhoneCommandParser.parse(original))))
             val initial = backend.binding
@@ -317,7 +434,7 @@ class PhoneOwnerRuntimeTest {
                 initial.copy(rawContactId = 21), initial.copy(version = 3), initial.copy(fields = mapOf("name" to "다른")),
             )) {
                 backend.binding = initial
-                val bound = checkNotNull(owner.prepare(command))
+                val bound = prepare(command)
                 assertTrue(bound.current())
                 backend.binding = changed
                 assertFalse(bound.current())
@@ -336,12 +453,12 @@ class PhoneOwnerRuntimeTest {
         try {
             kotlinx.coroutines.runBlocking {
                 val command = checkNotNull(PhoneCommandParser.parse("앱 전용 파일 owner.txt 읽어 줘"))
-                val bound = checkNotNull(owner.prepare(command))
+                val bound = prepare(command)
                 assertTrue(bound.current())
                 file.writeText("second")
                 assertFalse(bound.current())
                 assertSame(ToolResult.Ambiguous, bound.executor.execute(command))
-                val fresh = checkNotNull(owner.prepare(checkNotNull(PhoneCommandParser.parse("앱 전용 파일 owner.txt 읽어 줘"))))
+                val fresh = prepare(checkNotNull(PhoneCommandParser.parse("앱 전용 파일 owner.txt 읽어 줘")))
                 assertEquals("second", (fresh.executor.execute(fresh.command) as ToolResult.Answer).text)
             }
         } finally { file.delete() }

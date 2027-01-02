@@ -1451,7 +1451,7 @@ fn exchange_over(phone: &PhoneRef, now: f64) -> bool {
     let (finished, until) = {
         let mut phone = phone.borrow_mut();
         let phone = &mut *phone;
-        phone.turn.busy = phone.busy_actions > 0 || phone.question.is_some(); // a waiting question keeps the turn
+        phone.turn.busy = phone.busy_actions > 0 || phone.question.is_some() || phone.android_tasks.deciding(now);
         if phone.turn.held == Some(false) {
             // What he has said is still being recognised, or put together; or she has something to say that does not
             // sound yet.

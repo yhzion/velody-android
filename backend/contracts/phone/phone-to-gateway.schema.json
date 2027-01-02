@@ -146,6 +146,25 @@
       },
       "additionalProperties": false
     },
+    "phone_request": {
+      "type": "object",
+      "required": ["type", "id", "authorization"],
+      "properties": {
+        "type": {"const": "phone_request"},
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "A fresh opaque ASCII identifier for one local owner-microphone final, on this socket only."
+        },
+        "authorization": {
+          "type": "string",
+          "enum": ["read", "write"],
+          "description": "Requests a challenge, never an approval. No action, transcript or arguments."
+        }
+      },
+      "additionalProperties": false
+    },
     "phone_ready": {
       "type": "object",
       "required": [
@@ -808,6 +827,9 @@
     },
     {
       "$ref": "#/$defs/answer"
+    },
+    {
+      "$ref": "#/$defs/phone_request"
     },
     {
       "$ref": "#/$defs/phone_ready"

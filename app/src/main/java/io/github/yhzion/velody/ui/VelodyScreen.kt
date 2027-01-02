@@ -191,10 +191,10 @@ internal fun VelodyRoot(
         val covered by rememberUpdatedState(stage.browsing || question != null || signIn != null)
         LifecycleResumeEffect(controller, activity) {
             synchronized(controller.tasks) {
-                controller.setLookupSurfaceReady(owner, true)
+                controller.setLookupSurfaceReady(owner, true, activity)
                 controller.setPhoneCovered(owner, covered)
             }
-            onPauseOrDispose { controller.setLookupSurfaceReady(owner, false) }
+            onPauseOrDispose { controller.setLookupSurfaceReady(owner, false, activity) }
         }
         SideEffect { controller.setPhoneCovered(owner, covered) }
     }

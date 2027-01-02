@@ -5,7 +5,9 @@ import android.os.Build
 import android.os.SystemClock
 import io.github.yhzion.velody.tasks.PhoneFinal.Source
 import io.github.yhzion.velody.voice.AudioMath
+import io.github.yhzion.velody.voice.PhoneToolMode
 import io.github.yhzion.velody.voice.ServerEvent.PhoneToolOffer
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -31,8 +33,8 @@ internal interface PhoneOwnerRecognizer {
     }
 }
 
-/** One recorder, two disjoint streams: normal uplink PCM for the local request and only
- * PhoneAudio's post-playback private PCM for the reply. Neither path accepts text input. */
+/** Keep a bounded local recording until the verifier classifies the entire utterance.
+ * Only ordinary requests may reach the original audio path. Replies are always private. */
 internal class PhoneOwnerRuntime(
     context: Context,
     private val scope: CoroutineScope,
@@ -44,6 +46,9 @@ internal class PhoneOwnerRuntime(
     private val system: PhoneSystemExecutors = PhoneSystemExecutors(context),
     private val media: PhoneMediaExecutors = PhoneMediaExecutors(context),
     private val comms: PhoneCommsExecutors = PhoneCommsExecutors(AndroidPhoneCommsBackend(context)),
+    private val requestOffer: (Long, String, PhoneToolMode) -> Boolean,
+    private val ordinary: (Long, ShortArray) -> Boolean,
+    private val rejected: (Long, PhoneTool?, () -> Boolean) -> Unit,
 ) : PhoneRuntime {
     // An observed outage invalidates old evidence even if the verifier recovers
     // before PhoneApproval's next guard tick.
@@ -69,6 +74,9 @@ internal class PhoneOwnerRuntime(
         val epoch = verifierEpoch.get()
         val blocks = Channel<Block>(8)
         var result: PhoneFinal? = null
+        var requestId: String? = null
+        val recording = ArrayList<ShortArray>()
+        private var recordedSamples = 0
         var expiry: Job? = null
         var discarded = false
         var offered = 0L
@@ -86,6 +94,11 @@ internal class PhoneOwnerRuntime(
                         currentCoroutineContext().ensureActive()
                         if (origin() != link || decision == null && !canCapture()) return@launch
                         if (!verified(epoch)) return@launch
+                        if (decision == null) {
+                            recordedSamples += block.samples.size
+                            if (recordedSamples > AudioMath.SAMPLE_RATE * 30) return@launch
+                            recording.add(block.samples)
+                        }
                         processed++
                         first = minOf(first, block.end - block.samples.size * 1000L / AudioMath.SAMPLE_RATE)
                         last = block.end
@@ -105,6 +118,10 @@ internal class PhoneOwnerRuntime(
                 // Never log a recognition error: it can include the private transcript.
                 synchronized(this@PhoneOwnerRuntime) { result = null }
             } finally {
+                recording.clear()
+                synchronized(this@PhoneOwnerRuntime) {
+                    if (result == null) discarded = true
+                }
                 blocks.cancel()
             }
         }
@@ -113,9 +130,12 @@ internal class PhoneOwnerRuntime(
             discarded = true
             expiry?.cancel()
             result = null
+            requestId = null
             blocks.cancel()
             job.cancel()
         }
+
+        fun discardSafely() = synchronized(this@PhoneOwnerRuntime) { discard() }
 
         fun offer(samples: ShortArray) {
             if (discarded) return
@@ -132,6 +152,8 @@ internal class PhoneOwnerRuntime(
     }
 
     private fun receive(capture: Capture, final: PhoneFinal) {
+        // Resolve relative dates once, at the end of the utterance, not when the echo arrives.
+        val command = if (capture.decision == null && final.eligible(capture.first, capture.last)) final.command else null
         val target = synchronized(this) {
             if (capture.discarded || capture.link != origin()) return
             if (!verified(capture.epoch)) return capture.discard()
@@ -142,19 +164,48 @@ internal class PhoneOwnerRuntime(
                 (capture.source != Source.OWNER_WAKE || wake.containsMatchIn(final.original.trimStart()))
             if (decision == null) {
                 capture.result = final.takeIf { valid }
-                if (valid) {
+                if (valid && command != null && command.tool.mode != PhoneTool.Mode.X) {
+                    capture.requestId = UUID.randomUUID().toString()
                     capture.expiry?.cancel()
                     capture.expiry = scope.launch {
                         delay(30_000 - (elapsed() - final.began))
                         synchronized(this@PhoneOwnerRuntime) {
-                            if (capture.result === final) capture.result = null
+                            if (capture.result === final) capture.discard()
                         }
                     }
                 }
-                return
+                return@synchronized null
             }
             reply = null
             decision.final to valid
+        }
+        if (target == null) {
+            // Never call TaskControl or the socket under the recorder lock. Revocation or
+            // a new hold stops an ordinary flush at the next block on the original link.
+            fun current() = synchronized(this) {
+                request === capture && !capture.discarded && capture.result === final &&
+                    capture.link == origin() && verified(capture.epoch) && final.began > elapsed() - 30_000
+            }
+            if (!canCapture() || !current()) return capture.discardSafely()
+            val mode = when (command?.tool?.mode) {
+                PhoneTool.Mode.R -> PhoneToolMode.READ
+                PhoneTool.Mode.W -> PhoneToolMode.WRITE
+                else -> null
+            }
+            if (mode != null) {
+                val id = synchronized(this) { capture.requestId } ?: return
+                if (!requestOffer(capture.link, id, mode)) capture.discardSafely()
+            } else {
+                if (command != null || PhoneCommandParser.reserved(final.original)) {
+                    rejected(capture.link, command?.tool, ::current)
+                } else {
+                    for (block in capture.recording) {
+                        if (!canCapture() || !current() || !ordinary(capture.link, block)) break
+                    }
+                }
+                capture.discardSafely()
+            }
+            return
         }
         // Never enter PhoneApproval while holding the capture lock (revoke closes the listener).
         target.first(if (target.second) final else PhoneFinal("", Source.UNVERIFIED, 0, 0))
@@ -169,10 +220,11 @@ internal class PhoneOwnerRuntime(
     }
 
     /** Called after VoiceController's recorder-tail delay, never on the first touch-up. */
-    @Synchronized fun release() {
+    @Synchronized fun release(): Job? {
         held = false
         request?.blocks?.close()
         reply?.capture?.blocks?.close()
+        return request?.job
     }
 
     /** The public chunker hands off an owned array. No work or buffering without a verifier. */
@@ -199,6 +251,7 @@ internal class PhoneOwnerRuntime(
 
     @Synchronized override fun takeOriginal(offer: PhoneToolOffer): PhoneFinal? {
         val capture = request ?: return null
+        if (capture.requestId != offer.id || offer.id == offer.nonce || offer.origin != capture.link) return null
         request = null
         val final = capture.result
         capture.discard()
@@ -236,37 +289,60 @@ internal class PhoneOwnerRuntime(
         return Reply(link, final).also { reply = it }
     }
 
-    override fun localResult(result: ToolResult) = publish(result)
+    override fun localResult(result: ToolResult) {
+        // Do not publish a partial private value, or silently lose a valid but undisplayable answer.
+        if (result is ToolResult.Answer && (result.text.length > 300 || '\n' in result.text || result.text.isBlank())) {
+            publish(ToolResult.Answer("결과를 한 줄로 표시할 수 없어요.", result.current))
+        } else publish(result)
+    }
 
     // PhoneApproval schedules prepare and consumption on TaskControl's IO dispatcher.
     // Keep the exact issued token alive; never repeat name resolution via execute(command).
-    override suspend fun prepare(command: PhoneCommand): PhoneRuntime.Prepared? {
+    override suspend fun prepare(command: PhoneCommand): PhoneRuntime.Preparation? {
         val tool = command.tool
         val epoch = verifierEpoch.get()
-        if (!verified(epoch)) return null
-        if (PhoneToolCatalog[tool.id] !== tool || tool.mode == PhoneTool.Mode.X || Build.VERSION.SDK_INT < tool.sdk) return null
-        return when (tool.id) {
-            in PhoneSystemExecutors.supportedIds -> {
-                val token = system.prepare(command) ?: return null
+        if (!verified(epoch) || PhoneToolCatalog[tool.id] !== tool || tool.mode == PhoneTool.Mode.X) return null
+        if (Build.VERSION.SDK_INT < tool.sdk) return PhoneRuntime.Refusal.SDK
+        var ambiguous = false
+        val prepared = when (tool.id) {
+            in PhoneSystemExecutors.supportedIds -> system.prepare(command)?.let { token ->
                 bind(token.command, { system.current(token) }) { system.dispatch(token) }
             }
-            in media.supportedIds -> {
-                val token = media.prepare(command) ?: return null
+            in media.supportedIds -> media.prepare(command) { ambiguous = it === ToolResult.Ambiguous }?.let { token ->
                 bind(token.command, { media.current(token) }) { media.dispatch(token) }
             }
-            in comms.supportedIds -> {
-                val token = comms.prepare(command) ?: return null
-                bind(token.command, { comms.current(token) }) { comms.dispatch(token) }
+            in comms.supportedIds -> comms.prepare(command) { ambiguous = it === ToolResult.Ambiguous }?.let { token ->
+                val slot = if (tool.id == "call.placeCall") token.binding.simSlot ?: return PhoneRuntime.Refusal.CALL else null
+                bind(token.command, { comms.current(token) }, slot) { comms.dispatch(token) }
             }
             else -> null
-        }?.takeIf { it.command === command && it.current() && verified(epoch) }
+        }
+        if (!verified(epoch)) return null
+        if (prepared != null) return prepared.takeIf { it.command === command && it.current() && verified(epoch) }
+        if (ambiguous) return PhoneRuntime.Refusal.AMBIGUOUS
+        return when (tool.id.substringBefore('.')) {
+            "alarm", "timer" -> if (tool.mode == PhoneTool.Mode.W && !system.hasScheduleReceiver()) {
+                PhoneRuntime.Refusal.SCHEDULE
+            } else PhoneRuntime.Refusal.UNAVAILABLE
+            "provider" -> PhoneRuntime.Refusal.PROVIDER
+            "account" -> if (tool.mode == PhoneTool.Mode.W) PhoneRuntime.Refusal.ACCOUNT else PhoneRuntime.Refusal.UNAVAILABLE
+            "call" -> PhoneRuntime.Refusal.CALL
+            "sms" -> PhoneRuntime.Refusal.SMS
+            "control" -> PhoneRuntime.Refusal.CONTROL
+            "widget" -> PhoneRuntime.Refusal.WIDGET
+            "listener" -> PhoneRuntime.Refusal.LISTENER
+            "function" -> PhoneRuntime.Refusal.FUNCTION
+            else -> PhoneRuntime.Refusal.UNAVAILABLE
+        }
     }
 
-    private fun bind(command: PhoneCommand, current: () -> Boolean, dispatch: suspend () -> ToolResult): PhoneRuntime.Prepared {
+    private fun bind(
+        command: PhoneCommand, current: () -> Boolean, callSlot: Int? = null, dispatch: suspend () -> ToolResult,
+    ): PhoneRuntime.Prepared {
         val unused = AtomicBoolean(true)
         val epoch = verifierEpoch.get()
         fun valid() = verified(epoch) && current() && verified(epoch)
-        return PhoneRuntime.Prepared(command, { unused.get() && valid() }) { approved ->
+        return PhoneRuntime.Prepared(command, { unused.get() && valid() }, callSlot) { approved ->
             if (!unused.compareAndSet(true, false) || approved !== command || !valid()) ToolResult.Ambiguous
             else {
                 currentCoroutineContext().ensureActive()

@@ -160,6 +160,8 @@ internal class PhoneSystemExecutors(
     // Identity keys prevent token substitution. Abandoned reviews need not retain handles.
     private val issued = Collections.synchronizedMap(java.util.WeakHashMap<PreparedSystemCommand, Any>())
 
+    fun hasScheduleReceiver() = SystemSchedules(context).declared()
+
     suspend fun prepare(command: PhoneCommand): PreparedSystemCommand? {
         val binding = withContext(dispatcher(command)) { snapshot(command) } ?: return null
         return PreparedSystemCommand(command).also { issued[it] = binding }
@@ -643,8 +645,16 @@ internal class PhoneSystemExecutors(
         if (am.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return ToolResult.Failed(Stage.DISPATCH)
         retainedFocus = request
         // A synchronous grant need not generate a gain callback. Keep the exact handle for release.
-        val matched = withTimeoutOrNull(WAIT_MS) { gained.await() } == true
-        return observed(matched && retainedFocus === request, Evidence.CALLBACK)
+        return try {
+            val matched = withTimeoutOrNull(WAIT_MS) { gained.await() } == true
+            observed(matched && retainedFocus === request, Evidence.CALLBACK)
+        } catch (cancel: CancellationException) {
+            if (retainedFocus === request) {
+                retainedFocus = null
+                am.abandonAudioFocusRequest(request)
+            }
+            throw cancel
+        }
     }
 
     private fun vibrator() = if (Build.VERSION.SDK_INT >= 31) service<VibratorManager>().defaultVibrator else service<Vibrator>()
@@ -872,7 +882,7 @@ private class SystemSchedules(private val context: Context) {
     private val database = "phone-schedules.db"
     private val boot get() = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT)
 
-    private fun declared(): Boolean = try {
+    fun declared(): Boolean = try {
         val info = context.packageManager.getReceiverInfo(receiver, 0)
         !info.exported && info.enabled && info.applicationInfo.uid == context.applicationInfo.uid
     } catch (_: PackageManager.NameNotFoundException) { false }

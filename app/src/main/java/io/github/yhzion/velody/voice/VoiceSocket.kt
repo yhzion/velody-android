@@ -93,6 +93,7 @@ interface VoiceLink {
     val origin: Long get() = if (isOnline) 1L else 0L
 
     fun sendFor(origin: Long, text: String): Boolean = origin != 0L && origin == this.origin && sendText(text)
+    fun sendBinaryFor(origin: Long, bytes: ByteArray): Boolean = origin != 0L && origin == this.origin && sendBinary(bytes)
 
     /** A missing private-speech end must never time out into a live cast on the same link. */
     fun revoke(origin: Long) {
@@ -140,6 +141,10 @@ class VoiceSocket(
     /** A reconnect cannot slip between checking the owner and queueing its state. */
     override fun sendFor(origin: Long, text: String): Boolean = synchronized(lock) {
         wanted && generation == origin && webSocket?.send(text) == true
+    }
+
+    override fun sendBinaryFor(origin: Long, bytes: ByteArray): Boolean = synchronized(lock) {
+        wanted && generation == origin && webSocket?.send(bytes.toByteString()) == true
     }
 
     override fun revoke(origin: Long) {

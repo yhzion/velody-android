@@ -38,13 +38,37 @@ internal object PhoneCommandParser {
     private val timeParts = Regex("($DATE) *(오전|오후)? *([0-9]{1,2})시(?: *([0-9]{1,2})분)?")
     private val seoul = ZoneId.of("Asia/Seoul")
 
-    private class Rule(val pattern: Regex, val match: (List<String>, ZonedDateTime) -> PhoneCommand?)
+    private class Rule(val pattern: Regex, val dateOnly: Boolean, val match: (List<String>, ZonedDateTime) -> PhoneCommand?)
     private val rules = buildList<Rule> {
         addControls()
         addSchedules()
         addRecords()
         addServices()
         addExclusions()
+    }
+
+    // A compound, negated or underspecified device action is not an ordinary planner request.
+    private val privateAction = Regex(
+        "연락처|주소록|손전등|앱전용파일|허용한폴더|자료제공자|수신문자|문자(?:를)?(?:보내|전송|작성)|" +
+            "전화(?:를)?(?:걸|해)|전화번호|긴급번호|[0-9]번회선|유심상태|이동통신회선|기상알람|타이머|" +
+            "알람(?:을)?(?:맞춰|설정|예약|등록|취소|변경|추가|삭제|해제|꺼|켜|지워|바꿔|미뤄|만들어)|" +
+            "기본시계앱|개인캘린더|일정의알림|반복일정인스턴스|" +
+            "하루동안의일정목록|화면자동꺼짐|화면밝기|접근성(?:사용|서비스)|비행기모드|기본네트워크|" +
+            "와이파이|블루투스|모바일데이터|NFC|핫스팟|미디어(?:음량|볼륨|음소거|세션)|재생세션|음량.*(?:설정|변경)|" +
+            "벨소리모드|방해금지|오디오포커스|진동장치|휴대전화진동|이앱의|이앱이|이앱에|현재앱창|" +
+            "체중기록|알림채널|알림접근|배경화면|밝기센서|대략적인위치|위젯|연습기록함수|기본앱역할|" +
+            "보안설정|전역설정|다른앱|문서선택창|저장위치선택창|기본문자앱|승인(?:해|합니다|한다고)|휴대폰작업승인"
+    )
+    private val search = Regex("^(?:웹|인터넷)에서(.+?)(?:검색해|찾아봐|찾아|알려)$PLEASE[.!?？！。]*$")
+    private val destination = Regex(NUMBER)
+
+    fun ordinaryNumber(number: String) = destination.matches(number)
+
+    fun reserved(original: String): Boolean {
+        val text = prefix.replaceFirst(original.trim(), "").filterNot { it.isWhitespace() }
+        val topic = search.matchEntire(text)?.groupValues?.get(1)
+        if (topic != null && !joined.containsMatchIn(topic) && !destination.containsMatchIn(topic)) return false
+        return privateAction.containsMatchIn(text) || destination.containsMatchIn(text)
     }
 
     fun parse(original: String, now: ZonedDateTime = ZonedDateTime.now()): PhoneCommand? {
@@ -56,15 +80,15 @@ internal object PhoneCommandParser {
             if (result != null) return null
             val groups = match.groupValues
             for (i in 1 until groups.size) {
-                if (joined.containsMatchIn(groups[i].replace(" ", ""))) return null
+                if (!rule.dateOnly && joined.containsMatchIn(groups[i].replace(" ", ""))) return null
             }
             result = rule.match(groups, now) ?: return null
         }
         return result
     }
 
-    private fun MutableList<Rule>.rule(pattern: String, match: (List<String>, ZonedDateTime) -> PhoneCommand?) {
-        add(Rule(Regex("$pattern$PLEASE"), match))
+    private fun MutableList<Rule>.rule(pattern: String, dateOnly: Boolean = false, match: (List<String>, ZonedDateTime) -> PhoneCommand?) {
+        add(Rule(Regex("$pattern$PLEASE"), dateOnly, match))
     }
 
     private fun command(id: String, target: String, args: A = A.None, action: String? = null) =
@@ -236,7 +260,7 @@ internal object PhoneCommandParser {
             if (start.offset != end.offset) return@rule null
             command("event.create", "개인 캘린더의 ${g[1]} 일정", A.CreateEvent(g[1], start, end), "${spoken(start)}부터 ${hours}시간 동안 등록합니다")
         }
-        rule("($DATE) *하루 *동안의 *일정 *목록$ASK") { g, now ->
+        rule("($DATE) *하루 *동안의 *일정 *목록$ASK", dateOnly = true) { g, now ->
             val date = day(g[1], now) ?: return@rule null
             val zone = zone(g[1], now)
             val start = date.atStartOfDay(zone)

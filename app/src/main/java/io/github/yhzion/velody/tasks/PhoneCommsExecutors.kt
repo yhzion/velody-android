@@ -1,15 +1,15 @@
 package io.github.yhzion.velody.tasks
 
+import androidx.annotation.RequiresApi
+import androidx.annotation.RequiresPermission
+import androidx.core.app.PendingIntentCompat
 import androidx.core.content.ContextCompat
-import androidx.core.net.toUri
-import android.annotation.SuppressLint
 import android.Manifest
 import android.accounts.AccountManager
 import android.app.Activity
 import android.app.PendingIntent
 import android.app.appfunctions.AppFunctionException
 import android.app.appfunctions.AppFunctionManager
-import android.app.appfunctions.AppFunctionName
 import android.app.appfunctions.ExecuteAppFunctionRequest
 import android.app.appfunctions.ExecuteAppFunctionResponse
 import android.app.appsearch.GenericDocument
@@ -17,12 +17,14 @@ import android.app.role.RoleManager
 import android.content.BroadcastReceiver
 import android.content.ContentProviderOperation
 import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.database.Cursor
+import android.database.SQLException
 import android.health.connect.HealthConnectManager
 import android.health.connect.HealthPermissions
 import android.health.connect.RecordIdFilter
@@ -34,18 +36,33 @@ import android.health.connect.datatypes.WeightRecord
 import android.health.connect.datatypes.units.Mass
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.OutcomeReceiver
 import android.provider.CalendarContract
+import android.provider.CalendarContract.Calendars
+import android.provider.CalendarContract.Events
+import android.provider.CalendarContract.Reminders
 import android.provider.ContactsContract
+import android.provider.ContactsContract.Contacts
+import android.provider.ContactsContract.Data
+import android.provider.ContactsContract.RawContacts
 import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
 import android.provider.Telephony
+import android.telecom.PhoneAccount
+import android.telecom.PhoneAccountHandle
+import android.telecom.TelecomManager
+import android.telephony.PhoneNumberUtils
 import android.telephony.SmsManager
+import android.telephony.SmsMessage
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import io.github.yhzion.velody.tasks.PhoneArgs as A
 import io.github.yhzion.velody.tasks.PhoneCommsResolution.Resolved
+import java.io.IOException
 import java.time.Instant
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Collections
@@ -53,7 +70,10 @@ import java.util.UUID
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -83,6 +103,7 @@ internal data class PhoneCommsBinding(
     val functionId: String? = null,
     val version: Long = 0,
     val fields: Map<String, Any?> = emptyMap(),
+    val phoneAccount: PhoneAccountHandle? = null,
 )
 
 /** The original command is retained by identity; it is never serialized or replaced. */
@@ -126,6 +147,7 @@ internal sealed interface PhoneCommsDispatchOutcome {
     ) : PhoneCommsDispatchOutcome
 
     data class Failed(val stage: ToolResult.Stage) : PhoneCommsDispatchOutcome
+    data class Unverified(val stage: ToolResult.Stage) : PhoneCommsDispatchOutcome
     data object Ambiguous : PhoneCommsDispatchOutcome
     data class Unavailable(val reason: String) : PhoneCommsDispatchOutcome
 }
@@ -148,10 +170,15 @@ internal class PhoneCommsExecutors(
     // Weak identity keys prevent an abandoned approval from retaining its private command.
     private val issued = Collections.synchronizedMap(WeakHashMap<PreparedCommsCommand, Boolean>())
 
-    suspend fun prepare(command: PhoneCommand): PreparedCommsCommand? {
-        val resolution = resolve(command)
-        val binding = (resolution as? PhoneCommsResolution.Resolved)?.binding ?: return null
-        return PreparedCommsCommand(command, binding).also { issued[it] = true }
+    suspend fun prepare(command: PhoneCommand, rejected: (ToolResult) -> Unit = {}): PreparedCommsCommand? {
+        val failure = when (val resolution = resolve(command)) {
+            is PhoneCommsResolution.Resolved -> return PreparedCommsCommand(command, resolution.binding).also { issued[it] = true }
+            PhoneCommsResolution.Missing -> ToolResult.Unavailable("Target not found")
+            PhoneCommsResolution.Ambiguous -> ToolResult.Ambiguous
+            is PhoneCommsResolution.Unavailable -> ToolResult.Unavailable(resolution.reason)
+        }
+        rejected(failure)
+        return null
     }
 
     /** True only for a live, unconsumed snapshot whose synchronous grant/binding checks pass. */
@@ -166,9 +193,11 @@ internal class PhoneCommsExecutors(
         return when (val recheck = backend.recheck(prepared)) {
             is PhoneCommsResolution.Resolved -> {
                 if (recheck.binding != prepared.binding) return ToolResult.Ambiguous
+                currentCoroutineContext().ensureActive()
                 when (val outcome = backend.dispatch(prepared)) {
                     is PhoneCommsDispatchOutcome.Observed -> verify(prepared, outcome)
                     is PhoneCommsDispatchOutcome.Failed -> ToolResult.Failed(outcome.stage)
+                    is PhoneCommsDispatchOutcome.Unverified -> ToolResult.Unverified(outcome.stage)
                     PhoneCommsDispatchOutcome.Ambiguous -> ToolResult.Ambiguous
                     is PhoneCommsDispatchOutcome.Unavailable -> ToolResult.Unavailable(outcome.reason)
                 }
@@ -183,15 +212,9 @@ internal class PhoneCommsExecutors(
         if (command.tool.id !in supportedIds) {
             return ToolResult.Unavailable("Unsupported phone operation")
         }
-        return when (val resolution = resolve(command)) {
-            is PhoneCommsResolution.Resolved -> {
-                val prepared = PreparedCommsCommand(command, resolution.binding).also { issued[it] = true }
-                dispatch(prepared)
-            }
-            PhoneCommsResolution.Missing -> ToolResult.Unavailable("Target not found")
-            PhoneCommsResolution.Ambiguous -> ToolResult.Ambiguous
-            is PhoneCommsResolution.Unavailable -> ToolResult.Unavailable(resolution.reason)
-        }
+        var failure: ToolResult = ToolResult.Ambiguous
+        val token = prepare(command) { failure = it } ?: return failure
+        return dispatch(token)
     }
 
     private suspend fun resolve(command: PhoneCommand): PhoneCommsResolution {
@@ -292,7 +315,10 @@ internal class PhoneCommsExecutors(
         val expectedParts = (1..partCount).toSet()
 
         val receipts = SmsReceipts.parse(observed.events)
-        if (receipts.duplicates) return ToolResult.Unverified(ToolResult.Stage.SEND)
+        if (receipts.duplicates || receipts.sent.any { it in receipts.sendFailed } ||
+            receipts.delivered.any { it in receipts.deliveryFailed } ||
+            (receipts.sent + receipts.sendFailed + receipts.delivered + receipts.deliveryFailed).any { it !in expectedParts }
+        ) return ToolResult.Unverified(ToolResult.Stage.SEND)
         val sendFailed = receipts.sendFailed.isNotEmpty()
         val sent = receipts.sent == expectedParts && !sendFailed
         if (sendFailed) return ToolResult.Failed(ToolResult.Stage.SEND)
@@ -323,12 +349,14 @@ internal class PhoneCommsExecutors(
                     longValue(value["calendarId"]) == binding.calendarId && value["title"] == args.title &&
                     sameInstant(value["start"], binding.fields["start"]) &&
                     sameInstant(value["end"], binding.fields["end"]) &&
-                    value["zone"] == binding.fields["zone"] && value["allDay"] is Boolean
+                    value["zone"] == binding.fields["zone"] && value["allDay"] is Boolean &&
+                    value["allDay"] == binding.fields["allDay"]
             }
             "reminder.read" -> {
                 longValue(value["eventId"]) == binding.eventId && binding.eventId != null &&
                     longValue(value["reminderId"]) == binding.reminderId && binding.reminderId != null &&
-                    value["method"] == "ALERT" && intValue(value["minutes"]) != null
+                    value["method"] == "ALERT" && intValue(value["minutes"]) != null &&
+                    intValue(value["minutes"]) == intValue(binding.fields["minutes"])
             }
             "document.read" -> {
                 val args = command.args as? A.Document ?: return false
@@ -354,7 +382,9 @@ internal class PhoneCommsExecutors(
             }
             "smsInbox.read" -> {
                 (command.args as? A.LatestSms)?.limit == 1 && intValue(value["rowCount"]) == 1 &&
-                    value["body"] is String && value["address"] is String && value["date"] != null
+                    value["body"] is String && value["address"] is String && value["date"] != null &&
+                    value["body"] == binding.fields["body"] && value["address"] == binding.fields["address"] &&
+                    value["date"] == binding.fields["date"]
             }
             "phone.sim" -> {
                 val args = command.args as? A.Sim ?: return false
@@ -433,7 +463,8 @@ internal class PhoneCommsExecutors(
                     value["othersUnchanged"] == true
             }
             "event.delete" -> {
-                binding.eventId != null && longIds(value["tombstones"], binding.eventId) &&
+                binding.eventId != null && (longIds(value["tombstones"], binding.eventId) ||
+                    longIds(value["removedIds"], binding.eventId)) &&
                     value["othersUnchanged"] == true
             }
             "reminder.create" -> {
@@ -698,18 +729,45 @@ internal class PhoneCommsExecutors(
     }
 }
 
-/** Real public-Android implementation. permissionReason guards every SDK- and permission-gated call. */
-@SuppressLint("NewApi", "InlinedApi", "MissingPermission")
+/** Null, incomplete or loading cursors are never evidence of an empty collection. */
+private class IncompleteQuery : RuntimeException()
+
+private inline fun <T> providerResult(onFailure: () -> T, operation: () -> T): T = try {
+    operation()
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: IncompleteQuery) {
+    onFailure()
+} catch (_: SecurityException) {
+    onFailure()
+} catch (_: SQLException) {
+    onFailure()
+} catch (_: IllegalArgumentException) {
+    onFailure()
+} catch (_: IllegalStateException) {
+    onFailure()
+} catch (_: UnsupportedOperationException) {
+    onFailure()
+} catch (_: IOException) {
+    onFailure()
+}
+
+private const val MAX_DOCUMENT_BYTES = 64 * 1024
+
 internal class AndroidPhoneCommsBackend(
     private val context: Context,
 ) : PhoneCommsBackend {
     private val resolver: ContentResolver = context.contentResolver
 
-    override suspend fun prepare(command: PhoneCommand): PhoneCommsResolution {
-        unavailableReason(command.tool.id)?.let { return PhoneCommsResolution.Unavailable(it) }
-        permissionReason(command.tool.id)?.let { return PhoneCommsResolution.Unavailable(it) }
-        return when (command.tool.id) {
+    override suspend fun prepare(command: PhoneCommand): PhoneCommsResolution = providerResult<PhoneCommsResolution>(
+        { PhoneCommsResolution.Unavailable("Provider data is unavailable") },
+    ) {
+        currentCoroutineContext().ensureActive()
+        unavailableReason(command.tool.id)?.let { return@providerResult PhoneCommsResolution.Unavailable(it) }
+        permissionReason(command.tool.id)?.let { return@providerResult PhoneCommsResolution.Unavailable(it) }
+        when (command.tool.id) {
             "emergency.check" -> Resolved(PhoneCommsBinding(number = (command.args as A.Number).number))
+            "call.placeCall" -> callBinding(command.args as A.Number)
             "account.visible" -> resolveAccounts()
             "role.held" -> resolveRole(command.args as A.Dialer)
             "function.metadata" -> Resolved(
@@ -719,7 +777,8 @@ internal class AndroidPhoneCommsBackend(
                     fields = mapOf("declared" to true),
                 )
             )
-            "function.execute" -> resolveFunctionExecute(command.args as A.RecordFunction)
+            "function.execute" -> if (Build.VERSION.SDK_INT >= 36) resolveFunctionExecute(command.args as A.RecordFunction)
+                else PhoneCommsResolution.Unavailable("App functions require API 36")
             "instances.read" -> {
                 val args = command.args as A.CalendarRange
                 Resolved(PhoneCommsBinding(fields = mapOf("start" to args.start, "end" to args.end)))
@@ -727,12 +786,15 @@ internal class AndroidPhoneCommsBackend(
             "smsInbox.read" -> resolveSmsInbox()
             "phone.sim" -> resolveSim(command.args as A.Sim)
             "phone.subscription" -> resolveSubscriptions()
-            "phone.number" -> resolvePhoneNumber(command.args as A.Line)
+            "phone.number" -> if (Build.VERSION.SDK_INT >= 33) resolvePhoneNumber(command.args as A.Line)
+                else PhoneCommsResolution.Unavailable("Subscription phone numbers require API 33")
             "document.read", "document.create", "document.edit", "document.delete" -> resolveDocument(command)
             "contact.read", "contact.create", "contact.edit", "contact.delete" -> resolveContact(command)
             "event.read", "event.create", "event.edit", "event.delete" -> resolveEvent(command)
             "reminder.read", "reminder.create", "reminder.edit", "reminder.delete" -> resolveReminder(command)
-            "health.read", "health.create", "health.edit", "health.delete" -> resolveHealth(command)
+            "health.read", "health.create", "health.edit", "health.delete" ->
+                if (Build.VERSION.SDK_INT >= 34) resolveHealth(command)
+                else PhoneCommsResolution.Unavailable("Health Connect records require API 34")
             "sms.send" -> resolveSms(command.args as A.Sms)
             else -> PhoneCommsResolution.Unavailable("Unsupported communication operation")
         }
@@ -741,14 +803,15 @@ internal class AndroidPhoneCommsBackend(
     override suspend fun recheck(prepared: PreparedCommsCommand): PhoneCommsResolution =
         prepare(prepared.command)
 
-    override fun current(prepared: PreparedCommsCommand): Boolean {
+    override fun current(prepared: PreparedCommsCommand): Boolean = providerResult({ false }) {
         val command = prepared.command
         val id = command.tool.id
-        if (unavailableReason(id) != null || permissionReason(id) != null) return false
+        if (unavailableReason(id) != null || permissionReason(id) != null) return@providerResult false
         fun matches(resolution: PhoneCommsResolution): Boolean =
             (resolution as? Resolved)?.binding == prepared.binding
-        return when (id) {
+        when (id) {
             "emergency.check" -> prepared.binding.number == (command.args as A.Number).number
+            "call.placeCall" -> matches(callBinding(command.args as A.Number))
             "account.visible" -> matches(resolveAccounts())
             "role.held" -> matches(resolveRole(command.args as A.Dialer))
             "function.metadata" -> prepared.binding.functionPackage == context.packageName &&
@@ -764,7 +827,7 @@ internal class AndroidPhoneCommsBackend(
             "smsInbox.read" -> matches(resolveSmsInbox())
             "phone.sim" -> matches(resolveSim(command.args as A.Sim))
             "phone.subscription" -> matches(resolveSubscriptions())
-            "phone.number" -> matches(resolvePhoneNumber(command.args as A.Line))
+            "phone.number" -> Build.VERSION.SDK_INT >= 33 && matches(resolvePhoneNumber(command.args as A.Line))
             "document.read", "document.create", "document.edit", "document.delete" -> matches(resolveDocument(command))
             "contact.read", "contact.create", "contact.edit", "contact.delete" -> matches(resolveContact(command))
             "event.read", "event.create", "event.edit", "event.delete" -> matches(resolveEvent(command))
@@ -782,26 +845,35 @@ internal class AndroidPhoneCommsBackend(
         }
     }
 
-    override suspend fun dispatch(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
+    override suspend fun dispatch(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome = providerResult<PhoneCommsDispatchOutcome>(
+        { PhoneCommsDispatchOutcome.Unverified(if (prepared.command.tool.mode == PhoneTool.Mode.R) ToolResult.Stage.READ else ToolResult.Stage.VERIFY) },
+    ) {
+        currentCoroutineContext().ensureActive()
         val id = prepared.command.tool.id
-        unavailableReason(id)?.let { return PhoneCommsDispatchOutcome.Unavailable(it) }
-        permissionReason(id)?.let { return PhoneCommsDispatchOutcome.Unavailable(it) }
-        return when (id) {
+        unavailableReason(id)?.let { return@providerResult PhoneCommsDispatchOutcome.Unavailable(it) }
+        permissionReason(id)?.let { return@providerResult PhoneCommsDispatchOutcome.Unavailable(it) }
+        when (id) {
             "emergency.check" -> dispatchEmergency(prepared)
+            "call.placeCall" -> dispatchCall(prepared)
             "account.visible" -> dispatchAccounts(prepared)
             "role.held" -> dispatchRole(prepared)
-            "function.metadata" -> dispatchFunctionMetadata(prepared)
-            "function.execute" -> dispatchFunctionExecute(prepared)
+            "function.metadata" -> if (Build.VERSION.SDK_INT >= 36) dispatchFunctionMetadata(prepared)
+                else PhoneCommsDispatchOutcome.Unavailable("App functions require API 36")
+            "function.execute" -> if (Build.VERSION.SDK_INT >= 36) dispatchFunctionExecute(prepared)
+                else PhoneCommsDispatchOutcome.Unavailable("App functions require API 36")
             "instances.read" -> dispatchInstances(prepared)
             "smsInbox.read" -> dispatchSmsInbox(prepared)
             "phone.sim" -> dispatchSim(prepared)
             "phone.subscription" -> dispatchSubscriptions(prepared)
-            "phone.number" -> dispatchPhoneNumber(prepared)
+            "phone.number" -> if (Build.VERSION.SDK_INT >= 33) dispatchPhoneNumber(prepared)
+                else PhoneCommsDispatchOutcome.Unavailable("Subscription phone numbers require API 33")
             "document.read", "document.create", "document.edit", "document.delete" -> dispatchDocument(prepared)
             "contact.read", "contact.create", "contact.edit", "contact.delete" -> dispatchContact(prepared)
             "event.read", "event.create", "event.edit", "event.delete" -> dispatchEvent(prepared)
             "reminder.read", "reminder.create", "reminder.edit", "reminder.delete" -> dispatchReminder(prepared)
-            "health.read", "health.create", "health.edit", "health.delete" -> dispatchHealth(prepared)
+            "health.read", "health.create", "health.edit", "health.delete" ->
+                if (Build.VERSION.SDK_INT >= 34) dispatchHealth(prepared)
+                else PhoneCommsDispatchOutcome.Unavailable("Health Connect records require API 34")
             "sms.send" -> dispatchSms(prepared)
             else -> PhoneCommsDispatchOutcome.Unavailable("Unsupported communication operation")
         }
@@ -811,13 +883,12 @@ internal class AndroidPhoneCommsBackend(
         id.startsWith("provider.") -> "No preconfigured provider contract is bound to this command"
         id == "account.add" || id == "account.change" || id == "account.remove" ->
             "Account mutation requires an installed own authenticator signature"
-        id == "call.placeCall" && !hasPermission(Manifest.permission.CALL_PHONE) ->
-            "CALL_PHONE is not granted"
-        id == "call.placeCall" -> "InCallService connection callback requires a declared dialer service"
         else -> null
     }
 
     private fun permissionReason(id: String): String? = when {
+        id == "call.placeCall" -> missingPermission(Manifest.permission.CALL_PHONE)
+            ?: missingPermission(Manifest.permission.READ_PHONE_STATE)
         id.startsWith("contact.") -> missingPermission(Manifest.permission.READ_CONTACTS)
             ?: if (id != "contact.read") missingPermission(Manifest.permission.WRITE_CONTACTS) else null
         id.startsWith("event.") || id.startsWith("reminder.") || id == "instances.read" ->
@@ -826,8 +897,7 @@ internal class AndroidPhoneCommsBackend(
                 else missingPermission(Manifest.permission.WRITE_CALENDAR)
         id == "smsInbox.read" -> missingPermission(Manifest.permission.READ_SMS)
         id == "sms.send" -> missingPermission(Manifest.permission.SEND_SMS)
-            ?: if (Build.VERSION.SDK_INT < 31) "Subscription-specific SMS requires API 31"
-            else missingPermission(Manifest.permission.READ_PHONE_STATE)
+            ?: missingPermission(Manifest.permission.READ_PHONE_STATE)
         id == "phone.sim" || id == "phone.subscription" -> missingPermission(Manifest.permission.READ_PHONE_STATE)
         id == "phone.number" -> when {
             Build.VERSION.SDK_INT < 33 -> "Subscription phone numbers require API 33"
@@ -837,20 +907,22 @@ internal class AndroidPhoneCommsBackend(
             else -> "READ_PHONE_NUMBERS or READ_PRIVILEGED_PHONE_STATE is required"
         }
         id.startsWith("health.") -> healthPermissionReason(id)
-        id == "function.execute" && Build.VERSION.SDK_INT < 37 -> "App function execution requires API 37"
         id.startsWith("function.") && Build.VERSION.SDK_INT < 36 -> "App functions require API 36"
-        id.startsWith("function.") && context.getSystemService(AppFunctionManager::class.java) == null ->
+        id.startsWith("function.") && Build.VERSION.SDK_INT >= 36 && context.getSystemService(AppFunctionManager::class.java) == null ->
             "AppFunctionManager is unavailable"
+        id == "function.execute" && Build.VERSION.SDK_INT >= 36 -> missingPermission(Manifest.permission.EXECUTE_APP_FUNCTIONS)
         else -> null
     }
 
-    private fun healthPermissionReason(id: String): String? = when {
-        Build.VERSION.SDK_INT < 34 -> "Health Connect records require API 34"
-        context.getSystemService(HealthConnectManager::class.java) == null -> "Health Connect is unavailable"
-        !hasPermission(HealthPermissions.READ_WEIGHT) -> "Health Connect read permission is not granted"
-        id != "health.read" && !hasPermission(HealthPermissions.WRITE_WEIGHT) ->
-            "Health Connect write permission is not granted"
-        else -> null
+    private fun healthPermissionReason(id: String): String? {
+        if (Build.VERSION.SDK_INT < 34) return "Health Connect records require API 34"
+        return when {
+            context.getSystemService(HealthConnectManager::class.java) == null -> "Health Connect is unavailable"
+            !hasPermission(HealthPermissions.READ_WEIGHT) -> "Health Connect read permission is not granted"
+            id != "health.read" && !hasPermission(HealthPermissions.WRITE_WEIGHT) ->
+                "Health Connect write permission is not granted"
+            else -> null
+        }
     }
 
     private fun hasPermission(permission: String): Boolean =
@@ -913,6 +985,7 @@ internal class AndroidPhoneCommsBackend(
         }
     }
 
+    @RequiresApi(36)
     private suspend fun resolveFunctionExecute(args: A.RecordFunction): PhoneCommsResolution {
         val enabled = functionEnabled(args.functionId) ?: return PhoneCommsResolution.Unavailable(
             "Declared app function state is unavailable"
@@ -927,6 +1000,7 @@ internal class AndroidPhoneCommsBackend(
         )
     }
 
+    @RequiresApi(36)
     private suspend fun dispatchFunctionMetadata(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
         val args = prepared.command.args as A.FunctionMetadata
         val manager = context.getSystemService(AppFunctionManager::class.java)
@@ -944,6 +1018,7 @@ internal class AndroidPhoneCommsBackend(
         }
     }
 
+    @RequiresApi(36)
     private suspend fun functionEnabled(functionId: String): Boolean? {
         val manager = context.getSystemService(AppFunctionManager::class.java) ?: return null
         return when (val result = functionEnabledOutcome(manager, functionId)) {
@@ -952,13 +1027,15 @@ internal class AndroidPhoneCommsBackend(
         }
     }
 
+    @RequiresApi(36)
     private suspend fun functionEnabledOutcome(
         manager: AppFunctionManager,
         functionId: String,
     ): AndroidOutcome<Boolean> = awaitOutcome { executor, receiver ->
-        manager.isAppFunctionEnabled(context.packageName, functionId, executor, receiver)
+        manager.isAppFunctionEnabled(functionId, executor, receiver)
     }
 
+    @RequiresApi(36)
     private suspend fun dispatchFunctionExecute(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
         val args = prepared.command.args as A.RecordFunction
         val manager = context.getSystemService(AppFunctionManager::class.java)
@@ -967,13 +1044,17 @@ internal class AndroidPhoneCommsBackend(
             return PhoneCommsDispatchOutcome.Unavailable("Declared app function is not enabled")
         }
         val parameters = GenericDocument.Builder<GenericDocument.Builder<*>>(
-            "record/v1", "record", UUID.randomUUID().toString(),
+            "record", UUID.randomUUID().toString(), "record/v1",
         ).setPropertyString("title", args.title).build()
-        val request = ExecuteAppFunctionRequest.Builder(AppFunctionName(context.packageName, args.functionId))
+        val request = ExecuteAppFunctionRequest.Builder(context.packageName, args.functionId)
             .setParameters(parameters)
             .build()
-        return when (val result = awaitOutcome<ExecuteAppFunctionResponse, AppFunctionException> { executor, receiver ->
-            manager.executeAppFunction(request, executor, CancellationSignal(), receiver)
+        if (context.checkSelfPermission(Manifest.permission.EXECUTE_APP_FUNCTIONS) != PackageManager.PERMISSION_GRANTED) {
+            return PhoneCommsDispatchOutcome.Unavailable("App function execution is not authorized")
+        }
+        val signal = CancellationSignal()
+        return when (val result = awaitOutcome<ExecuteAppFunctionResponse, AppFunctionException>(signal) { executor, receiver ->
+            manager.executeAppFunction(request, executor, signal, receiver)
         }) {
             is AndroidOutcome.Success -> {
                 val document = result.value.resultDocument
@@ -995,17 +1076,13 @@ internal class AndroidPhoneCommsBackend(
 
     private fun resolveSmsInbox(): PhoneCommsResolution {
         val row = latestSmsRow() ?: return PhoneCommsResolution.Missing
-        if (rowString(row, "body") == null || rowString(row, "address") == null || row["date"] == null) {
-            return PhoneCommsResolution.Unavailable("Latest SMS row is incomplete")
-        }
-        return Resolved(smsBinding(row))
+        val binding = smsBinding(row) ?: return PhoneCommsResolution.Unavailable("Latest SMS row is incomplete")
+        return Resolved(binding)
     }
 
     private fun dispatchSmsInbox(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
         val row = latestSmsRow() ?: return PhoneCommsDispatchOutcome.Unavailable("Latest SMS row disappeared")
-        if (rowString(row, "body") == null || rowString(row, "address") == null || row["date"] == null) {
-            return PhoneCommsDispatchOutcome.Unavailable("Latest SMS row is incomplete")
-        }
+        if (smsBinding(row) != prepared.binding) return PhoneCommsDispatchOutcome.Ambiguous
         return observed(
             prepared, ToolResult.Evidence.READBACK, listOf("query"),
             mapOf("rowCount" to 1, "body" to rowString(row, "body"), "address" to rowString(row, "address"), "date" to row["date"]),
@@ -1013,19 +1090,28 @@ internal class AndroidPhoneCommsBackend(
         )
     }
 
-    private fun latestSmsRow(): Map<String, Any?>? = query(
-        Telephony.Sms.Inbox.CONTENT_URI,
-        arrayOf("_id", "address", "body", "date", "subscription_id"),
-        sortOrder = "date DESC",
-    ).firstOrNull()
+    private fun latestSmsRow(): Map<String, Any?>? {
+        val projection = arrayOf(
+            Telephony.Sms._ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.SUBSCRIPTION_ID,
+        )
+        val options = Bundle().apply {
+            putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "${Telephony.Sms.DATE} DESC, ${Telephony.Sms._ID} DESC")
+            putInt(ContentResolver.QUERY_ARG_LIMIT, A.LatestSms.limit)
+        }
+        // Providers may ignore QUERY_ARG_LIMIT. Never visit or materialize the rest of the inbox.
+        return readRows(resolver.query(Telephony.Sms.Inbox.CONTENT_URI, projection, options, null), projection, 1).singleOrNull()
+    }
 
-    private fun smsBinding(row: Map<String, Any?>): PhoneCommsBinding = PhoneCommsBinding(
-        subscriptionId = rowLong(row, "subscription_id")?.toInt(),
-        fields = mapOf(
-            "smsId" to rowLong(row, "_id"), "date" to row["date"],
-            "address" to rowString(row, "address"), "body" to rowString(row, "body"),
-        ),
-    )
+    private fun smsBinding(row: Map<String, Any?>): PhoneCommsBinding? {
+        val id = rowLong(row, Telephony.Sms._ID) ?: return null
+        val date = rowLong(row, Telephony.Sms.DATE) ?: return null
+        val address = rowString(row, Telephony.Sms.ADDRESS) ?: return null
+        val body = rowString(row, Telephony.Sms.BODY) ?: return null
+        return PhoneCommsBinding(
+            subscriptionId = rowInt(row, Telephony.Sms.SUBSCRIPTION_ID),
+            fields = mapOf("smsId" to id, "date" to date, "address" to address, "body" to body),
+        )
+    }
 
     private fun resolveSim(args: A.Sim): PhoneCommsResolution {
         val manager = context.getSystemService(TelephonyManager::class.java)
@@ -1082,8 +1168,10 @@ internal class AndroidPhoneCommsBackend(
         )
     }
 
+    @RequiresPermission(value = Manifest.permission.READ_PHONE_STATE, conditional = true)
     private fun subscriptionSnapshot(): List<Map<String, Any>>? {
         val manager = context.getSystemService(SubscriptionManager::class.java) ?: return null
+        if (context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) return null
         return try {
             manager.activeSubscriptionInfoList?.map { info ->
                 mapOf<String, Any>("id" to info.subscriptionId, "slot" to info.simSlotIndex)
@@ -1093,6 +1181,8 @@ internal class AndroidPhoneCommsBackend(
         }
     }
 
+    @RequiresApi(33)
+    @RequiresPermission(anyOf = [Manifest.permission.READ_PHONE_NUMBERS, "android.permission.READ_PRIVILEGED_PHONE_STATE"], conditional = true)
     private fun resolvePhoneNumber(args: A.Line): PhoneCommsResolution {
         val manager = context.getSystemService(SubscriptionManager::class.java)
             ?: return PhoneCommsResolution.Unavailable("SubscriptionManager is unavailable")
@@ -1105,6 +1195,8 @@ internal class AndroidPhoneCommsBackend(
         }
     }
 
+    @RequiresApi(33)
+    @RequiresPermission(anyOf = [Manifest.permission.READ_PHONE_NUMBERS, "android.permission.READ_PRIVILEGED_PHONE_STATE"], conditional = true)
     private fun dispatchPhoneNumber(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
         val args = prepared.command.args as A.Line
         val manager = context.getSystemService(SubscriptionManager::class.java)
@@ -1112,6 +1204,7 @@ internal class AndroidPhoneCommsBackend(
         return try {
             val number = manager.getPhoneNumber(args.subscriptionId)
             if (number.isNullOrBlank()) return PhoneCommsDispatchOutcome.Unavailable("Carrier phone number is empty")
+            if (number != prepared.binding.number) return PhoneCommsDispatchOutcome.Ambiguous
             observed(
                 prepared, ToolResult.Evidence.READBACK, listOf("getPhoneNumber"),
                 mapOf("subscriptionId" to args.subscriptionId, "number" to number), number,
@@ -1119,6 +1212,53 @@ internal class AndroidPhoneCommsBackend(
         } catch (_: SecurityException) {
             PhoneCommsDispatchOutcome.Unavailable("Carrier phone number is not readable")
         }
+    }
+
+    @RequiresPermission(value = Manifest.permission.READ_PHONE_STATE, conditional = true)
+    private fun callBinding(args: A.Number): PhoneCommsResolution {
+        if (context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            return PhoneCommsResolution.Unavailable("Active phone account is not readable")
+        }
+        if (!PhoneCommandParser.ordinaryNumber(args.number)) {
+            return PhoneCommsResolution.Unavailable("Short and service codes are not ordinary calls")
+        }
+        val telecom = context.getSystemService(TelecomManager::class.java) ?: return PhoneCommsResolution.Missing
+        val phone = context.getSystemService(TelephonyManager::class.java) ?: return PhoneCommsResolution.Missing
+        if (telecom.isInCall || phone.isEmergencyNumber(args.number)) {
+            return PhoneCommsResolution.Unavailable("An existing call or emergency destination prevents dialing")
+        }
+        val accounts = telecom.callCapablePhoneAccounts
+        val handle = telecom.getDefaultOutgoingPhoneAccount(PhoneAccount.SCHEME_TEL)
+            ?: accounts.singleOrNull() ?: return PhoneCommsResolution.Ambiguous
+        if (handle.userHandle != android.os.Process.myUserHandle() || handle !in accounts) return PhoneCommsResolution.Missing
+        val account = telecom.getPhoneAccount(handle) ?: return PhoneCommsResolution.Missing
+        if (account.accountHandle != handle || !account.isEnabled || !account.supportsUriScheme(PhoneAccount.SCHEME_TEL) ||
+            !account.hasCapabilities(PhoneAccount.CAPABILITY_SIM_SUBSCRIPTION or PhoneAccount.CAPABILITY_CALL_PROVIDER)
+        ) return PhoneCommsResolution.Unavailable("The outgoing account is not an enabled SIM call provider")
+        val id = phone.getSubscriptionId(handle)
+        if (!SubscriptionManager.isUsableSubscriptionId(id)) return PhoneCommsResolution.Missing
+        val subscription = context.getSystemService(SubscriptionManager::class.java)?.getActiveSubscriptionInfo(id)
+            ?: return PhoneCommsResolution.Missing
+        if (subscription.subscriptionId != id || subscription.simSlotIndex < 0) return PhoneCommsResolution.Missing
+        return Resolved(PhoneCommsBinding(phoneAccount = handle, subscriptionId = id,
+            simSlot = subscription.simSlotIndex, number = args.number))
+    }
+
+    @RequiresPermission(value = Manifest.permission.CALL_PHONE, conditional = true)
+    private suspend fun dispatchCall(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
+        val telecom = context.getSystemService(TelecomManager::class.java) ?: return PhoneCommsDispatchOutcome.Ambiguous
+        val args = prepared.command.args as A.Number
+        val handle = prepared.binding.phoneAccount ?: return PhoneCommsDispatchOutcome.Ambiguous
+        val address = Uri.fromParts(PhoneAccount.SCHEME_TEL, args.number, null)
+        val extras = Bundle().apply { putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle) }
+        if ((callBinding(args) as? Resolved)?.binding != prepared.binding) return PhoneCommsDispatchOutcome.Ambiguous
+        if (context.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
+            return PhoneCommsDispatchOutcome.Unavailable("CALL_PHONE is not granted")
+        }
+        currentCoroutineContext().ensureActive()
+        telecom.placeCall(address, extras)
+        // A successful submission is not an ACTIVE callback from the dialer's InCallService.
+        return PhoneCommsDispatchOutcome.Unverified(ToolResult.Stage.CONNECTION)
     }
 
     private fun dispatchEmergency(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
@@ -1138,13 +1278,18 @@ internal class AndroidPhoneCommsBackend(
 
     private fun dispatchInstances(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
         val args = prepared.command.args as A.CalendarRange
+        val projection = arrayOf(Events._ID, CalendarContract.Instances.EVENT_ID, Events.CALENDAR_ID,
+            Events.TITLE, CalendarContract.Instances.BEGIN, CalendarContract.Instances.END, Events.EVENT_TIMEZONE, Events.ALL_DAY)
         val rows = readRows(
             CalendarContract.Instances.query(
-                resolver,
-                arrayOf("_id", "event_id", "title", "begin", "end", "eventTimezone", "allDay"),
+                resolver, projection,
                 args.start.toInstant().toEpochMilli(), args.end.toInstant().toEpochMilli(),
-            )
+            ), projection,
         )
+        if (rows.isNotEmpty()) {
+            val readable = calendars().filter { accessible(it, Calendars.CAL_ACCESS_READ) }.mapNotNull { it[Calendars._ID] }.toSet()
+            if (rows.any { it[Events.CALENDAR_ID] !in readable }) return PhoneCommsDispatchOutcome.Unverified(ToolResult.Stage.READ)
+        }
         return observed(
             prepared, ToolResult.Evidence.READBACK, listOf("query"),
             mapOf("start" to args.start, "end" to args.end, "instances" to rows),
@@ -1168,26 +1313,35 @@ internal class AndroidPhoneCommsBackend(
         selection: String? = null,
         selectionArgs: Array<String>? = null,
         sortOrder: String? = null,
-    ): List<Map<String, Any?>> = readRows(resolver.query(uri, projection, selection, selectionArgs, sortOrder))
+    ): List<Map<String, Any?>> = readRows(resolver.query(uri, projection, selection, selectionArgs, sortOrder), projection)
 
-    private fun readRows(cursor: Cursor?): List<Map<String, Any?>> {
-        if (cursor == null) return emptyList()
+    private fun readRows(cursor: Cursor?, projection: Array<String>, limit: Int = Int.MAX_VALUE): List<Map<String, Any?>> {
+        if (cursor == null) throw IncompleteQuery()
         return cursor.use { current ->
+            val extras = current.extras ?: throw IncompleteQuery()
+            if (extras.getBoolean(DocumentsContract.EXTRA_LOADING) || extras.getString(DocumentsContract.EXTRA_ERROR) != null) {
+                throw IncompleteQuery()
+            }
+            val indices = IntArray(projection.size) { current.getColumnIndexOrThrow(projection[it]) }
             val rows = mutableListOf<Map<String, Any?>>()
-            while (current.moveToNext()) {
+            while (rows.size < limit && current.moveToNext()) {
                 val row = LinkedHashMap<String, Any?>()
-                for (index in 0 until current.columnCount) {
+                for (column in projection.indices) {
+                    val index = indices[column]
                     val value = when (current.getType(index)) {
                         Cursor.FIELD_TYPE_NULL -> null
                         Cursor.FIELD_TYPE_INTEGER -> current.getLong(index)
                         Cursor.FIELD_TYPE_FLOAT -> current.getDouble(index)
-                        Cursor.FIELD_TYPE_BLOB -> current.getBlob(index)
+                        Cursor.FIELD_TYPE_BLOB -> throw IncompleteQuery()
                         else -> current.getString(index)
                     }
-                    row[current.getColumnName(index)] = value
+                    row[projection[column]] = value
                 }
                 rows += row
             }
+            if (rows.size < limit && (rows.size != current.count ||
+                    extras.getInt(ContentResolver.EXTRA_TOTAL_COUNT, -1) > rows.size)
+            ) throw IncompleteQuery()
             rows
         }
     }
@@ -1198,18 +1352,16 @@ internal class AndroidPhoneCommsBackend(
         else -> PhoneCommsResolution.Ambiguous
     }
 
-    private fun rowLong(row: Map<String, Any?>, key: String): Long? = when (val value = row[key]) {
-        is Number -> value.toLong()
-        is String -> value.toLongOrNull()
-        else -> null
-    }
+    private fun rowLong(row: Map<String, Any?>, key: String): Long? = row[key] as? Long
+
+    private fun rowInt(row: Map<String, Any?>, key: String): Int? =
+        rowLong(row, key)?.takeIf { it in Int.MIN_VALUE..Int.MAX_VALUE }?.toInt()
 
     private fun rowString(row: Map<String, Any?>, key: String): String? = row[key] as? String
 
-    private fun rowBoolean(row: Map<String, Any?>, key: String): Boolean? = when (val value = row[key]) {
-        is Boolean -> value
-        is Number -> value.toLong() != 0L
-        is String -> value == "1" || value.equals("true", ignoreCase = true)
+    private fun rowBoolean(row: Map<String, Any?>, key: String): Boolean? = when (rowLong(row, key)) {
+        0L -> false
+        1L -> true
         else -> null
     }
 
@@ -1223,7 +1375,9 @@ internal class AndroidPhoneCommsBackend(
         data object Timeout : AndroidOutcome<Nothing>
     }
 
+    @RequiresApi(31)
     private suspend fun <R, E : Throwable> awaitOutcome(
+        signal: CancellationSignal? = null,
         call: (Executor, OutcomeReceiver<R, E>) -> Unit,
     ): AndroidOutcome<R> = withTimeoutOrNull(5_000) {
         suspendCancellableCoroutine { continuation ->
@@ -1241,11 +1395,17 @@ internal class AndroidPhoneCommsBackend(
                     continuation.resume(AndroidOutcome.Failure(error))
                 }
             }
-            continuation.invokeOnCancellation { finished = true }
+            continuation.invokeOnCancellation {
+                finished = true
+                signal?.cancel()
+            }
             try {
+                continuation.context.ensureActive()
                 call(context.mainExecutor, receiver)
-            } catch (error: Throwable) {
-                if (continuation.isActive) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: RuntimeException) {
+                if (!finished && continuation.isActive) {
                     finished = true
                     continuation.resume(AndroidOutcome.Failure(error))
                 }
@@ -1253,265 +1413,238 @@ internal class AndroidPhoneCommsBackend(
         }
     } ?: AndroidOutcome.Timeout
 
-    private data class ContactSnapshot(
-        val raw: Map<String, Any?>,
-        val data: Map<String, Any?>,
-        val aggregate: Map<String, Any?>?,
+    private fun insertedId(uri: Uri?, collection: Uri): Long? {
+        val id = uri?.lastPathSegment?.toLongOrNull() ?: return null
+        return id.takeIf { it > 0 && uri == ContentUris.withAppendedId(collection, it) }
+    }
+
+    private val nameMime = ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE
+    private val nameColumns = arrayOf(
+        Data._ID, Data.RAW_CONTACT_ID, Data.CONTACT_ID, Data.DATA_VERSION, Data.DATA1, Data.MIMETYPE, Data.IS_READ_ONLY,
     )
 
+    private fun nameRows(name: String) = query(
+        Data.CONTENT_URI, nameColumns, "mimetype=? AND data1=?", arrayOf(nameMime, name),
+    )
+
+    private fun aggregateRows(column: String, value: String) = query(
+        Contacts.CONTENT_URI, arrayOf(Contacts._ID, Contacts.DISPLAY_NAME_PRIMARY), "$column=?", arrayOf(value),
+    )
+
+    private fun nameTaken(name: String): Boolean = nameRows(name).isNotEmpty() ||
+        aggregateRows(Contacts.DISPLAY_NAME_PRIMARY, name).isNotEmpty()
+
     private fun resolveContact(command: PhoneCommand): PhoneCommsResolution {
-        if (command.tool.id == "contact.create") {
-            val args = command.args as A.Contact
-            if (contactRows(args.displayName).isNotEmpty()) return PhoneCommsResolution.Ambiguous
-            return Resolved(
-                PhoneCommsBinding(fields = mapOf("displayName" to args.displayName, "contactAccount" to "local"))
-            )
-        }
         val name = when (val args = command.args) {
             is A.Contact -> args.displayName
             is A.RenameContact -> args.displayName
             else -> return PhoneCommsResolution.Unavailable("Contact selector is missing")
         }
-        val rows = contactRows(name)
-        single(rows)?.let { return it }
-        val data = rows.single()
-        val rawId = rowLong(data, "raw_contact_id") ?: return PhoneCommsResolution.Missing
-        val dataId = rowLong(data, "_id") ?: return PhoneCommsResolution.Missing
-        val aggregateId = rowLong(data, "contact_id")
-        val version = rowLong(data, "data_version") ?: fingerprint(data)
-        return Resolved(
-            PhoneCommsBinding(
-                rawContactId = rawId,
-                fields = mapOf(
-                    "dataId" to dataId, "aggregateId" to aggregateId,
-                    "displayName" to name, "version" to version,
-                ),
-            )
-        )
-    }
-
-    private fun contactRows(name: String): List<Map<String, Any?>> = query(
-        ContactsContract.Data.CONTENT_URI,
-        arrayOf("_id", "raw_contact_id", "contact_id", "data_version", "data1"),
-        "${ContactsContract.Data.MIMETYPE}=? AND ${ContactsContract.Data.DATA1}=?",
-        arrayOf(ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE, name),
-    )
-
-    private fun contactOtherData(rawId: Long, dataId: Long): List<Map<String, Any?>> = query(
-        ContactsContract.Data.CONTENT_URI,
-        arrayOf("_id", "raw_contact_id", "contact_id", "mimetype", "data1", "data_version"),
-        "raw_contact_id=? AND _id<>?", arrayOf(rawId.toString(), dataId.toString()),
-    )
-
-    private fun contactSnapshot(rawId: Long): ContactSnapshot? {
-        val raw = query(
-            ContactsContract.RawContacts.CONTENT_URI,
-            arrayOf("_id", "account_name", "account_type", "deleted"),
-            "_id=? AND deleted=0", arrayOf(rawId.toString()),
-        ).singleOrNull() ?: return null
-        val data = query(
-            ContactsContract.Data.CONTENT_URI,
-            arrayOf("_id", "raw_contact_id", "contact_id", "data_version", "data1", "mimetype"),
-            "raw_contact_id=? AND mimetype=?",
-            arrayOf(rawId.toString(), ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE),
-        ).singleOrNull() ?: return null
-        val aggregateId = rowLong(data, "contact_id")
-        val aggregate = aggregateId?.let { id ->
-            query(
-                ContactsContract.Contacts.CONTENT_URI,
-                arrayOf("_id", "display_name"), "_id=?", arrayOf(id.toString()),
-            ).singleOrNull()
-        }
-        return ContactSnapshot(raw, data, aggregate)
-    }
-
-    private fun contactMatches(binding: PhoneCommsBinding, snapshot: ContactSnapshot): Boolean {
-        val data = snapshot.data
-        return rowLong(snapshot.raw, "_id") == binding.rawContactId &&
-            rowLong(data, "_id") == binding.fields["dataId"] &&
-            rowLong(data, "contact_id") == binding.fields["aggregateId"] &&
-            rowString(data, "data1") == binding.fields["displayName"] &&
-            (rowLong(data, "data_version") ?: fingerprint(data)) == binding.version
-    }
-
-    private fun dispatchContact(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
-        val id = prepared.command.tool.id
-        if (id == "contact.create") return createContact(prepared)
-        val rawId = prepared.binding.rawContactId ?: return PhoneCommsDispatchOutcome.Unavailable("Contact ID is unresolved")
-        val before = contactSnapshot(rawId) ?: return PhoneCommsDispatchOutcome.Unavailable("Contact disappeared")
-        if (!contactMatches(prepared.binding, before)) return PhoneCommsDispatchOutcome.Ambiguous
-        return when (id) {
-            "contact.read" -> {
-                val data = before.data
-                observed(
-                    prepared, ToolResult.Evidence.READBACK,
-                    listOf("queryRaw", "queryData", "queryAggregate"),
-                    mapOf(
-                        "rawContactId" to rawId, "structuredName" to rowString(data, "data1"),
-                        "aggregateId" to rowLong(data, "contact_id"),
-                    ), rowString(data, "data1"),
-                )
+        if (command.tool.id == "contact.create") {
+            // On newer providers a null account can be redirected to the user's cloud default.
+            if (Build.VERSION.SDK_INT >= 36) {
+                val default = RawContacts.DefaultAccount.getDefaultAccountForNewContacts(resolver)
+                if (default.state != RawContacts.DefaultAccount.DefaultAccountAndState.DEFAULT_ACCOUNT_STATE_LOCAL) {
+                    return PhoneCommsResolution.Unavailable("No local contact default is selected")
+                }
             }
+            if (nameTaken(name)) return PhoneCommsResolution.Ambiguous
+            return Resolved(PhoneCommsBinding(fields = mapOf("displayName" to name, "contactAccount" to "local")))
+        }
+        if (command.args is A.RenameContact && nameTaken(command.args.newDisplayName)) return PhoneCommsResolution.Ambiguous
+        return resolveName(name, command.tool.mode == PhoneTool.Mode.W)
+    }
+
+    private fun resolveName(name: String, writing: Boolean): PhoneCommsResolution {
+        val named = nameRows(name)
+        single(named)?.let { return it }
+        val data = named.single()
+        val rawId = rowLong(data, Data.RAW_CONTACT_ID) ?: throw IncompleteQuery()
+        val dataId = rowLong(data, Data._ID) ?: throw IncompleteQuery()
+        val aggregateId = rowLong(data, Data.CONTACT_ID) ?: throw IncompleteQuery()
+        val version = rowLong(data, Data.DATA_VERSION) ?: throw IncompleteQuery()
+        if (data[Data.DATA1] != name || data[Data.MIMETYPE] != nameMime ||
+            query(Data.CONTENT_URI, nameColumns, "raw_contact_id=? AND mimetype=?", arrayOf(rawId.toString(), nameMime))
+                .singleOrNull() != data
+        ) return PhoneCommsResolution.Ambiguous
+        val raw = query(
+            RawContacts.CONTENT_URI,
+            arrayOf(RawContacts._ID, RawContacts.CONTACT_ID, RawContacts.ACCOUNT_NAME, RawContacts.ACCOUNT_TYPE,
+                RawContacts.VERSION, RawContacts.DELETED, RawContacts.RAW_CONTACT_IS_READ_ONLY),
+            "_id=?", arrayOf(rawId.toString()),
+        ).singleOrNull() ?: return PhoneCommsResolution.Missing
+        if (raw[RawContacts._ID] != rawId || raw[RawContacts.CONTACT_ID] != aggregateId ||
+            rowBoolean(raw, RawContacts.DELETED) != false
+        ) return PhoneCommsResolution.Ambiguous
+        if (writing && (rowBoolean(raw, RawContacts.RAW_CONTACT_IS_READ_ONLY) != false ||
+                rowBoolean(data, Data.IS_READ_ONLY) != false)
+        ) return PhoneCommsResolution.Unavailable("Contact is read-only")
+        val aggregate = aggregateRows(Contacts.DISPLAY_NAME_PRIMARY, name).singleOrNull()
+        if (aggregate == null || aggregate[Contacts._ID] != aggregateId || aggregate[Contacts.DISPLAY_NAME_PRIMARY] != name) {
+            return PhoneCommsResolution.Ambiguous
+        }
+        return Resolved(PhoneCommsBinding(
+            rawContactId = rawId, version = version,
+            accountName = rowString(raw, RawContacts.ACCOUNT_NAME), accountType = rowString(raw, RawContacts.ACCOUNT_TYPE),
+            fields = mapOf(
+                "dataId" to dataId, "aggregateId" to aggregateId, "displayName" to data[Data.DATA1],
+                "rawVersion" to (rowLong(raw, RawContacts.VERSION) ?: throw IncompleteQuery()),
+            ),
+        ))
+    }
+
+    private fun otherData(rawId: Long, dataId: Long) = query(
+        Data.CONTENT_URI, arrayOf(Data._ID, Data.RAW_CONTACT_ID, Data.CONTACT_ID, Data.MIMETYPE, Data.DATA_VERSION),
+        "raw_contact_id=? AND _id<>?", arrayOf(rawId.toString(), dataId.toString()), Data._ID,
+    )
+
+    private fun otherRawContacts(rawId: Long) = query(
+        RawContacts.CONTENT_URI, arrayOf(RawContacts._ID, RawContacts.CONTACT_ID, RawContacts.VERSION),
+        "_id<>? AND deleted=0", arrayOf(rawId.toString()), RawContacts._ID,
+    )
+
+    private suspend fun dispatchContact(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
+        val command = prepared.command
+        if (command.tool.id == "contact.create") return createContact(prepared)
+        val binding = prepared.binding
+        val rawId = binding.rawContactId ?: return PhoneCommsDispatchOutcome.Ambiguous
+        val dataId = binding.fields["dataId"] as? Long ?: return PhoneCommsDispatchOutcome.Ambiguous
+        val aggregateId = binding.fields["aggregateId"] as? Long ?: return PhoneCommsDispatchOutcome.Ambiguous
+        val others = if (command.tool.mode == PhoneTool.Mode.W) otherRawContacts(rawId) else emptyList()
+        val beforeData = if (command.tool.id == "contact.edit") otherData(rawId, dataId) else emptyList()
+        val live = (resolveContact(command) as? Resolved)?.binding ?: return PhoneCommsDispatchOutcome.Ambiguous
+        if (live != binding) return PhoneCommsDispatchOutcome.Ambiguous
+        return when (command.tool.id) {
+            "contact.read" -> observed(
+                prepared, ToolResult.Evidence.READBACK, listOf("queryRaw", "queryData", "queryAggregate"),
+                mapOf("rawContactId" to live.rawContactId, "structuredName" to live.fields["displayName"],
+                    "aggregateId" to live.fields["aggregateId"]), live.fields["displayName"] as? String,
+            )
             "contact.edit" -> {
-                val args = prepared.command.args as A.RenameContact
-                val dataId = prepared.binding.fields["dataId"] as? Long
-                    ?: return PhoneCommsDispatchOutcome.Unavailable("Contact data ID is unresolved")
-                val beforeOthers = contactOtherData(rawId, dataId)
-                val values = ContentValues().apply { put(ContactsContract.Data.DATA1, args.newDisplayName) }
+                val args = command.args as A.RenameContact
+                val values = ContentValues().apply { put(Data.DATA1, args.newDisplayName) }
+                currentCoroutineContext().ensureActive()
                 val changed = resolver.update(
-                    ContactsContract.Data.CONTENT_URI, values, "_id=?", arrayOf(dataId.toString()),
+                    Data.CONTENT_URI, values, "_id=? AND raw_contact_id=? AND data_version=? AND mimetype=? AND data1=?",
+                    arrayOf(dataId.toString(), rawId.toString(), binding.version.toString(), nameMime, args.displayName),
                 )
-                if (changed != 1) return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-                val after = contactSnapshot(rawId) ?: return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-                val afterOthers = contactOtherData(rawId, dataId)
-                val aggregateUnchanged = rowLong(after.data, "contact_id") == rowLong(before.data, "contact_id") &&
-                    after.aggregate?.let { rowLong(it, "_id") } == before.aggregate?.let { rowLong(it, "_id") }
+                if (changed != 1) return PhoneCommsDispatchOutcome.Ambiguous
+                val after = (resolveName(args.newDisplayName, writing = true) as? Resolved)?.binding
+                    ?: return PhoneCommsDispatchOutcome.Unverified(ToolResult.Stage.VERIFY)
+                val unchanged = after.fields["dataId"] == dataId && after.accountName == live.accountName &&
+                    after.accountType == live.accountType && beforeData == otherData(rawId, dataId) &&
+                    others == otherRawContacts(rawId) && !nameTaken(args.displayName)
                 observed(
-                    prepared, ToolResult.Evidence.READBACK,
-                    listOf("queryRaw", "queryUniqueWritableData", "queryAggregate"),
-                    mapOf(
-                        "rawId" to rawId, "dataId" to dataId,
-                        "structuredName" to rowString(after.data, "data1"),
-                        "aggregateId" to rowLong(after.data, "contact_id"),
-                        "othersUnchanged" to (beforeOthers == afterOthers && aggregateUnchanged),
-                    ),
+                    prepared, ToolResult.Evidence.READBACK, listOf("queryRaw", "queryUniqueWritableData", "queryAggregate"),
+                    mapOf("rawId" to after.rawContactId, "dataId" to after.fields["dataId"],
+                        "structuredName" to after.fields["displayName"], "aggregateId" to after.fields["aggregateId"],
+                        "othersUnchanged" to unchanged),
                 )
             }
             "contact.delete" -> {
-                val aggregateId = rowLong(before.data, "contact_id")
-                    ?: return PhoneCommsDispatchOutcome.Unavailable("Contact aggregate is unresolved")
-                val beforeOthers = query(
-                    ContactsContract.RawContacts.CONTENT_URI,
-                    arrayOf("_id", "account_name", "account_type"), "_id<>?", arrayOf(rawId.toString()),
-                )
+                currentCoroutineContext().ensureActive()
                 val changed = resolver.delete(
-                    ContactsContract.RawContacts.CONTENT_URI, "_id=?", arrayOf(rawId.toString()),
+                    RawContacts.CONTENT_URI, "_id=? AND contact_id=? AND version=? AND deleted=0",
+                    arrayOf(rawId.toString(), aggregateId.toString(), binding.fields["rawVersion"].toString()),
                 )
-                if (changed != 1) return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-                val rawAfter = query(
-                    ContactsContract.RawContacts.CONTENT_URI, arrayOf("_id"), "_id=?", arrayOf(rawId.toString()),
-                )
-                val afterOthers = query(
-                    ContactsContract.RawContacts.CONTENT_URI,
-                    arrayOf("_id", "account_name", "account_type"), "_id<>?", arrayOf(rawId.toString()),
-                )
-                val aggregateAfter = query(
-                    ContactsContract.Contacts.CONTENT_URI, arrayOf("_id", "display_name"),
-                    "_id=?", arrayOf(aggregateId.toString()),
-                ).singleOrNull()
+                if (changed != 1) return PhoneCommsDispatchOutcome.Ambiguous
+                val remaining = query(RawContacts.CONTENT_URI, arrayOf(RawContacts._ID, RawContacts.DELETED),
+                    "_id=?", arrayOf(rawId.toString()))
+                val removed = remaining.isEmpty() || remaining.singleOrNull()?.let {
+                    it[RawContacts._ID] == rawId && rowBoolean(it, RawContacts.DELETED) == true
+                } == true
+                val after = otherRawContacts(rawId)
+                val aggregate = aggregateRows(Contacts._ID, aggregateId.toString())
+                // Deleting the last constituent removes the aggregate. A linked sibling must retain it.
+                val aggregateCorrect = if (others.any { it[RawContacts.CONTACT_ID] == aggregateId }) {
+                    aggregate.singleOrNull()?.get(Contacts._ID) == aggregateId
+                } else aggregate.isEmpty()
                 observed(
                     prepared, ToolResult.Evidence.READBACK, listOf("queryRaw", "queryAggregate"),
-                    mapOf(
-                        "removedRawIds" to listOf(rawId),
-                        "othersUnchanged" to (rawAfter.isEmpty() && beforeOthers == afterOthers &&
-                            aggregateAfter?.let { rowLong(it, "_id") } == aggregateId),
-                    ),
+                    mapOf("removedRawIds" to if (removed) listOf(rawId) else emptyList(),
+                        "othersUnchanged" to (others == after && aggregateCorrect)),
                 )
             }
             else -> PhoneCommsDispatchOutcome.Unavailable("Unsupported contact operation")
         }
     }
 
-    private fun createContact(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
+    private suspend fun createContact(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
         val args = prepared.command.args as A.Contact
-        if (contactRows(args.displayName).isNotEmpty()) return PhoneCommsDispatchOutcome.Ambiguous
+        if ((resolveContact(prepared.command) as? Resolved)?.binding != prepared.binding) return PhoneCommsDispatchOutcome.Ambiguous
         val operations = arrayListOf(
-            ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI).build(),
-            ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
-                .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
-                .withValue(ContactsContract.Data.DATA1, args.displayName)
-                .build(),
+            ContentProviderOperation.newInsert(RawContacts.CONTENT_URI)
+                .withValue(RawContacts.ACCOUNT_NAME, null).withValue(RawContacts.ACCOUNT_TYPE, null).build(),
+            ContentProviderOperation.newInsert(Data.CONTENT_URI)
+                .withValueBackReference(Data.RAW_CONTACT_ID, 0)
+                .withValue(Data.MIMETYPE, nameMime).withValue(Data.DATA1, args.displayName).build(),
         )
-        try {
+        currentCoroutineContext().ensureActive()
+        val results = try {
             resolver.applyBatch(ContactsContract.AUTHORITY, operations)
-        } catch (_: Exception) {
+        } catch (_: android.content.OperationApplicationException) {
             return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.DISPATCH)
+        } catch (_: android.os.RemoteException) {
+            return PhoneCommsDispatchOutcome.Unverified(ToolResult.Stage.DISPATCH)
         }
-        val rows = contactRows(args.displayName)
-        if (rows.size != 1) return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-        val data = rows.single()
-        val rawId = rowLong(data, "raw_contact_id") ?: return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-        val snapshot = contactSnapshot(rawId) ?: return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-        if (snapshot.aggregate == null) return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
+        val rawId = insertedId(results.getOrNull(0)?.uri, RawContacts.CONTENT_URI)
+        val dataId = insertedId(results.getOrNull(1)?.uri, Data.CONTENT_URI)
+        val after = (resolveName(args.displayName, writing = false) as? Resolved)?.binding
+        if (rawId == null || dataId == null || after == null || after.rawContactId != rawId || after.fields["dataId"] != dataId ||
+            after.accountName != null || after.accountType != null
+        ) return PhoneCommsDispatchOutcome.Unverified(ToolResult.Stage.VERIFY)
         return observed(
-            prepared, ToolResult.Evidence.READBACK,
-            listOf("batchInsert", "queryRaw", "queryData", "queryAggregate"),
-            mapOf(
-                "newRawId" to rawId, "linkedDataId" to rowLong(snapshot.data, "_id"),
-                "structuredName" to rowString(snapshot.data, "data1"),
-                "aggregateId" to rowLong(snapshot.data, "contact_id"),
-            ),
+            prepared, ToolResult.Evidence.READBACK, listOf("batchInsert", "queryRaw", "queryData", "queryAggregate"),
+            mapOf("newRawId" to rawId, "linkedDataId" to dataId, "structuredName" to after.fields["displayName"],
+                "aggregateId" to after.fields["aggregateId"]),
         )
     }
 
-    private fun resolveEvent(command: PhoneCommand): PhoneCommsResolution {
-        if (command.tool.id == "event.create") {
-            val calendars = writableCalendars()
-            if (calendars.size != 1) {
-                return if (calendars.isEmpty()) PhoneCommsResolution.Missing else PhoneCommsResolution.Ambiguous
-            }
-            val calendar = calendars.single()
-            return Resolved(
-                PhoneCommsBinding(
-                    calendarId = rowLong(calendar, "_id"),
-                    fields = mapOf(
-                        "calendarAccount" to rowString(calendar, "account_name"),
-                        "calendarType" to rowString(calendar, "account_type"),
-                    ),
-                )
-            )
-        }
-        val title = when (val args = command.args) {
-            is A.Event -> args.title
-            is A.RenameEvent -> args.title
-            else -> return PhoneCommsResolution.Unavailable("Event selector is missing")
-        }
-        val rows = eventRows(title = title)
-        single(rows)?.let { return it }
-        val binding = eventBinding(rows.single()) ?: return PhoneCommsResolution.Missing
-        return Resolved(binding)
+    private fun calendars(reminderPolicy: Boolean = false): List<Map<String, Any?>> {
+        val columns = arrayOf(Calendars._ID, Calendars.ACCOUNT_NAME, Calendars.ACCOUNT_TYPE,
+            Calendars.CALENDAR_ACCESS_LEVEL, Calendars.SYNC_EVENTS, Calendars.VISIBLE)
+        return query(Calendars.CONTENT_URI, if (reminderPolicy) {
+            columns + arrayOf(Calendars.ALLOWED_REMINDERS, Calendars.MAX_REMINDERS)
+        } else columns)
     }
 
-    private fun writableCalendars(): List<Map<String, Any?>> = query(
-        CalendarContract.Calendars.CONTENT_URI,
-        arrayOf("_id", "account_name", "account_type", "access_level", "sync_events", "visible"),
-    ).filter {
-        rowLong(it, "sync_events") == 1L && rowBoolean(it, "visible") == true &&
-            rowString(it, "access_level") in setOf("owner", "editor", "contributor")
+    private fun accessible(calendar: Map<String, Any?>, minimum: Int): Boolean {
+        val access = rowInt(calendar, Calendars.CALENDAR_ACCESS_LEVEL) ?: return false
+        if (access < minimum || rowBoolean(calendar, Calendars.VISIBLE) != true ||
+            rowBoolean(calendar, Calendars.SYNC_EVENTS) != true
+        ) return false
+        return when (access) {
+            Calendars.CAL_ACCESS_READ, Calendars.CAL_ACCESS_RESPOND, Calendars.CAL_ACCESS_OVERRIDE,
+            Calendars.CAL_ACCESS_CONTRIBUTOR, Calendars.CAL_ACCESS_EDITOR, Calendars.CAL_ACCESS_OWNER,
+            Calendars.CAL_ACCESS_ROOT -> true
+            else -> false
+        }
     }
 
-    private fun eventRows(title: String? = null, eventId: Long? = null): List<Map<String, Any?>> {
-        val selection = when {
-            eventId != null -> "_id=?"
-            title != null -> "title=?"
-            else -> null
-        }
-        val args = when {
-            eventId != null -> arrayOf(eventId.toString())
-            title != null -> arrayOf(title)
-            else -> null
-        }
-        return query(
-            CalendarContract.Events.CONTENT_URI,
-            arrayOf("_id", "calendar_id", "title", "dtstart", "dtend", "eventTimezone", "allDay", "deleted"),
-            selection, args,
-        )
+    private fun eventRows(column: String? = null, value: String? = null) = query(
+        Events.CONTENT_URI,
+        arrayOf(Events._ID, Events.CALENDAR_ID, Events.TITLE, Events.DTSTART, Events.DTEND,
+            Events.EVENT_TIMEZONE, Events.ALL_DAY, Events.DELETED),
+        column?.let { "$it=?" }, value?.let { arrayOf(it) }, Events._ID,
+    )
+
+    private fun activeEvents(title: String) = eventRows(Events.TITLE, title).filter {
+        if (it[Events.TITLE] != title) throw IncompleteQuery()
+        !(rowBoolean(it, Events.DELETED) ?: throw IncompleteQuery())
     }
 
     private fun eventBinding(row: Map<String, Any?>): PhoneCommsBinding? {
-        val eventId = rowLong(row, "_id") ?: return null
-        val calendarId = rowLong(row, "calendar_id") ?: return null
-        val zone = rowString(row, "eventTimezone") ?: return null
-        val start = zoned(rowLong(row, "dtstart"), zone) ?: return null
-        val end = zoned(rowLong(row, "dtend"), zone) ?: return null
+        val eventId = rowLong(row, Events._ID) ?: return null
+        val calendarId = rowLong(row, Events.CALENDAR_ID) ?: return null
+        val zone = rowString(row, Events.EVENT_TIMEZONE) ?: return null
+        val start = zoned(rowLong(row, Events.DTSTART), zone) ?: return null
+        val end = zoned(rowLong(row, Events.DTEND), zone) ?: return null
+        val allDay = rowBoolean(row, Events.ALL_DAY) ?: return null
+        if (rowBoolean(row, Events.DELETED) != false || !end.isAfter(start)) return null
         return PhoneCommsBinding(
-            eventId = eventId, calendarId = calendarId,
-            fields = mapOf(
-                "title" to rowString(row, "title"), "start" to start, "end" to end,
-                "zone" to zone, "allDay" to (rowBoolean(row, "allDay") == true),
-                "version" to fingerprint(row),
-            ),
+            eventId = eventId, calendarId = calendarId, version = fingerprint(row),
+            fields = mapOf("title" to rowString(row, Events.TITLE), "start" to start, "end" to end,
+                "zone" to zone, "allDay" to allDay),
         )
     }
 
@@ -1519,266 +1652,249 @@ internal class AndroidPhoneCommsBackend(
         if (millis == null) return null
         return try {
             Instant.ofEpochMilli(millis).atZone(ZoneId.of(zone))
-        } catch (_: RuntimeException) {
+        } catch (_: java.time.DateTimeException) {
             null
         }
     }
 
-    private fun eventMatches(binding: PhoneCommsBinding, row: Map<String, Any?>): Boolean =
-        eventBinding(row) == binding
-
-    private fun eventValue(row: Map<String, Any?>): Map<String, Any?> {
-        val binding = eventBinding(row) ?: return emptyMap()
-        return mapOf(
-            "eventId" to binding.eventId, "calendarId" to binding.calendarId,
-            "title" to binding.fields["title"], "start" to binding.fields["start"],
-            "end" to binding.fields["end"], "zone" to binding.fields["zone"],
-            "allDay" to binding.fields["allDay"],
-        )
+    private fun resolveEvent(command: PhoneCommand): PhoneCommsResolution {
+        if (command.args is A.CreateEvent) {
+            val args = command.args
+            if (!args.end.isAfter(args.start) || args.start.zone != args.end.zone) return PhoneCommsResolution.Ambiguous
+            val writable = calendars().filter { accessible(it, Calendars.CAL_ACCESS_CONTRIBUTOR) }
+            single(writable)?.let { return it }
+            if (activeEvents(args.title).isNotEmpty()) return PhoneCommsResolution.Ambiguous
+            val calendar = writable.single()
+            return Resolved(PhoneCommsBinding(calendarId = rowLong(calendar, Calendars._ID) ?: throw IncompleteQuery(),
+                fields = mapOf("calendar" to calendar)))
+        }
+        val title = when (val args = command.args) {
+            is A.Event -> args.title
+            is A.RenameEvent -> {
+                if (activeEvents(args.newTitle).isNotEmpty()) return PhoneCommsResolution.Ambiguous
+                args.title
+            }
+            else -> return PhoneCommsResolution.Unavailable("Event selector is missing")
+        }
+        val rows = activeEvents(title)
+        single(rows)?.let { return it }
+        val binding = eventBinding(rows.single()) ?: return PhoneCommsResolution.Missing
+        val calendar = calendars().singleOrNull { it[Calendars._ID] == binding.calendarId }
+            ?: return PhoneCommsResolution.Missing
+        val minimum = if (command.tool.mode == PhoneTool.Mode.W) Calendars.CAL_ACCESS_EDITOR else Calendars.CAL_ACCESS_READ
+        if (!accessible(calendar, minimum)) return PhoneCommsResolution.Unavailable("Calendar access is insufficient")
+        return Resolved(binding.copy(fields = binding.fields + ("calendar" to calendar)))
     }
 
-    private fun dispatchEvent(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
-        if (prepared.command.tool.id == "event.create") return createEvent(prepared)
-        val eventId = prepared.binding.eventId ?: return PhoneCommsDispatchOutcome.Unavailable("Event ID is unresolved")
-        val before = eventRows(eventId = eventId).singleOrNull()
-            ?: return PhoneCommsDispatchOutcome.Unavailable("Event disappeared")
-        if (!eventMatches(prepared.binding, before)) return PhoneCommsDispatchOutcome.Ambiguous
-        return when (prepared.command.tool.id) {
-            "event.read" -> observed(
-                prepared, ToolResult.Evidence.READBACK, listOf("queryEvent"), eventValue(before),
-                rowString(before, "title"),
-            )
+    private suspend fun dispatchEvent(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
+        val command = prepared.command
+        val before = prepared.binding
+        val calendarId = before.calendarId ?: return PhoneCommsDispatchOutcome.Ambiguous
+        val others = if (command.tool.mode == PhoneTool.Mode.W && before.eventId != null) {
+            eventRows().filter { it[Events._ID] != before.eventId }
+        } else emptyList()
+        val live = (resolveEvent(command) as? Resolved)?.binding ?: return PhoneCommsDispatchOutcome.Ambiguous
+        if (live != before) return PhoneCommsDispatchOutcome.Ambiguous
+        if (command.args is A.CreateEvent) {
+            val args = command.args
+            val values = ContentValues().apply {
+                put(Events.CALENDAR_ID, calendarId)
+                put(Events.TITLE, args.title)
+                put(Events.DTSTART, args.start.toInstant().toEpochMilli())
+                put(Events.DTEND, args.end.toInstant().toEpochMilli())
+                put(Events.EVENT_TIMEZONE, args.start.zone.id)
+                put(Events.ALL_DAY, 0)
+            }
+            currentCoroutineContext().ensureActive()
+            val uri = resolver.insert(Events.CONTENT_URI, values)
+            val id = insertedId(uri, Events.CONTENT_URI) ?: return PhoneCommsDispatchOutcome.Unverified(ToolResult.Stage.DISPATCH)
+            val after = activeEvents(args.title).singleOrNull()?.let(::eventBinding)
+            if (after == null || after.eventId != id) return PhoneCommsDispatchOutcome.Unverified(ToolResult.Stage.VERIFY)
+            return observed(prepared, ToolResult.Evidence.READBACK, listOf("queryEvent"),
+                after.fields + mapOf("newId" to after.eventId, "calendarId" to after.calendarId))
+        }
+        val eventId = live.eventId ?: return PhoneCommsDispatchOutcome.Ambiguous
+        val title = live.fields["title"] as String
+        val selection = "_id=? AND calendar_id=? AND title=? AND dtstart=? AND dtend=? AND eventTimezone=? AND allDay=? AND deleted=0"
+        val where = arrayOf(eventId.toString(), calendarId.toString(), title,
+            (live.fields["start"] as ZonedDateTime).toInstant().toEpochMilli().toString(),
+            (live.fields["end"] as ZonedDateTime).toInstant().toEpochMilli().toString(), live.fields["zone"] as String,
+            if (live.fields["allDay"] == true) "1" else "0")
+        return when (command.tool.id) {
+            "event.read" -> observed(prepared, ToolResult.Evidence.READBACK, listOf("queryEvent"),
+                live.fields + mapOf("eventId" to eventId, "calendarId" to calendarId), title)
             "event.edit" -> {
-                val args = prepared.command.args as A.RenameEvent
-                val values = ContentValues().apply { put(CalendarContract.Events.TITLE, args.newTitle) }
-                val changed = resolver.update(
-                    CalendarContract.Events.CONTENT_URI, values, "_id=?", arrayOf(eventId.toString()),
-                )
-                if (changed != 1) return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-                val after = eventRows(eventId = eventId).singleOrNull()
-                    ?: return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-                val afterBinding = eventBinding(after) ?: return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-                val unchanged = afterBinding.calendarId == beforeBinding(before)?.calendarId &&
-                    afterBinding.fields["start"] == beforeBinding(before)?.fields?.get("start") &&
-                    afterBinding.fields["end"] == beforeBinding(before)?.fields?.get("end") &&
-                    afterBinding.fields["zone"] == beforeBinding(before)?.fields?.get("zone") &&
-                    afterBinding.fields["allDay"] == beforeBinding(before)?.fields?.get("allDay")
-                observed(
-                    prepared, ToolResult.Evidence.READBACK, listOf("queryUniqueEvent"),
-                    mapOf(
-                        "id" to eventId, "title" to rowString(after, "title"),
-                        "start" to afterBinding.fields["start"], "end" to afterBinding.fields["end"],
-                        "zone" to afterBinding.fields["zone"], "allDay" to afterBinding.fields["allDay"],
-                        "othersUnchanged" to unchanged,
-                    ),
-                )
+                val args = command.args as A.RenameEvent
+                val values = ContentValues().apply { put(Events.TITLE, args.newTitle) }
+                currentCoroutineContext().ensureActive()
+                if (resolver.update(Events.CONTENT_URI, values, selection, where) != 1) return PhoneCommsDispatchOutcome.Ambiguous
+                val after = activeEvents(args.newTitle).singleOrNull()?.let(::eventBinding)
+                    ?: return PhoneCommsDispatchOutcome.Unverified(ToolResult.Stage.VERIFY)
+                val unchanged = after.calendarId == calendarId && activeEvents(title).isEmpty() &&
+                    eventRows().filter { it[Events._ID] != eventId } == others
+                observed(prepared, ToolResult.Evidence.READBACK, listOf("queryUniqueEvent"),
+                    after.fields + mapOf("id" to after.eventId, "othersUnchanged" to unchanged))
             }
             "event.delete" -> {
-                val beforeOthers = eventRows().filter { rowLong(it, "_id") != eventId }
-                val changed = resolver.delete(
-                    CalendarContract.Events.CONTENT_URI, "_id=?", arrayOf(eventId.toString()),
-                )
-                if (changed != 1) return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-                val afterOthers = eventRows().filter { rowLong(it, "_id") != eventId }
-                val tombstones = eventRows(eventId = eventId)
-                    .filter { rowBoolean(it, "deleted") == true }
-                    .map { rowLong(it, "_id") }
-                observed(
-                    prepared, ToolResult.Evidence.READBACK, listOf("queryIncludingTombstones"),
-                    mapOf("tombstones" to tombstones, "othersUnchanged" to (beforeOthers == afterOthers)),
-                )
+                currentCoroutineContext().ensureActive()
+                if (resolver.delete(Events.CONTENT_URI, selection, where) != 1) return PhoneCommsDispatchOutcome.Ambiguous
+                val after = eventRows()
+                val target = after.filter { it[Events._ID] == eventId }
+                val tombstone = target.singleOrNull()?.takeIf {
+                    it[Events.CALENDAR_ID] == calendarId && rowBoolean(it, Events.DELETED) == true
+                }
+                observed(prepared, ToolResult.Evidence.READBACK, listOf("queryIncludingTombstones"), mapOf(
+                    "removedIds" to if (target.isEmpty()) listOf(eventId) else emptyList(),
+                    "tombstones" to listOfNotNull(tombstone?.get(Events._ID)),
+                    "othersUnchanged" to (others == after.filter { it[Events._ID] != eventId }),
+                ))
             }
             else -> PhoneCommsDispatchOutcome.Unavailable("Unsupported event operation")
         }
     }
 
-    private fun beforeBinding(row: Map<String, Any?>): PhoneCommsBinding? = eventBinding(row)
-
-    private fun createEvent(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
-        val args = prepared.command.args as A.CreateEvent
-        val calendarId = prepared.binding.calendarId ?: return PhoneCommsDispatchOutcome.Unavailable("Calendar ID is unresolved")
-        if (writableCalendars().none { rowLong(it, "_id") == calendarId }) {
-            return PhoneCommsDispatchOutcome.Unavailable("Calendar is not writable")
-        }
-        val values = ContentValues().apply {
-            put(CalendarContract.Events.CALENDAR_ID, calendarId)
-            put(CalendarContract.Events.TITLE, args.title)
-            put(CalendarContract.Events.DTSTART, args.start.toInstant().toEpochMilli())
-            put(CalendarContract.Events.DTEND, args.end.toInstant().toEpochMilli())
-            put(CalendarContract.Events.EVENT_TIMEZONE, args.start.zone.id)
-            put(CalendarContract.Events.ALL_DAY, 0)
-        }
-        val uri = try {
-            resolver.insert(CalendarContract.Events.CONTENT_URI, values)
-        } catch (_: Exception) {
-            return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.DISPATCH)
-        } ?: return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.DISPATCH)
-        val eventId = uri.lastPathSegment?.toLongOrNull()
-            ?: return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-        val row = eventRows(eventId = eventId).singleOrNull()
-            ?: return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-        val binding = eventBinding(row) ?: return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-        return observed(
-            prepared, ToolResult.Evidence.READBACK, listOf("queryEvent"),
-            mapOf(
-                "newId" to eventId, "calendarId" to binding.calendarId, "title" to binding.fields["title"],
-                "start" to binding.fields["start"], "end" to binding.fields["end"],
-                "zone" to binding.fields["zone"], "allDay" to binding.fields["allDay"],
-            ),
-        )
+    private fun reminderRows(eventId: Long) = query(
+        Reminders.CONTENT_URI, arrayOf(Reminders._ID, Reminders.EVENT_ID, Reminders.MINUTES, Reminders.METHOD),
+        "event_id=?", arrayOf(eventId.toString()), Reminders._ID,
+    ).also { rows ->
+        if (rows.any { it[Reminders.EVENT_ID] != eventId || rowLong(it, Reminders._ID) == null ||
+                rowInt(it, Reminders.METHOD) == null || rowInt(it, Reminders.MINUTES) == null }
+        ) throw IncompleteQuery()
     }
 
     private fun resolveReminder(command: PhoneCommand): PhoneCommsResolution {
-        val (eventTitle, newMinutes) = when (val args = command.args) {
-            is A.Reminder -> args.eventTitle to null
-            is A.ReminderTime -> args.eventTitle to args.minutes
+        val title = when (val args = command.args) {
+            is A.Reminder -> args.eventTitle
+            is A.ReminderTime -> args.eventTitle
             else -> return PhoneCommsResolution.Unavailable("Reminder selector is missing")
         }
-        val events = eventRows(title = eventTitle)
+        val events = activeEvents(title)
         single(events)?.let { return it }
-        val eventId = rowLong(events.single(), "_id") ?: return PhoneCommsResolution.Missing
-        val reminders = reminderRows(eventId).filter { reminderMethod(it) == "ALERT" }
-        if (command.tool.id == "reminder.create") {
-            if (reminders.any { rowLong(it, "minutes") == newMinutes?.toLong() }) {
-                return PhoneCommsResolution.Ambiguous
-            }
-            return Resolved(
-                PhoneCommsBinding(
-                    eventId = eventId,
-                    fields = mapOf("eventTitle" to eventTitle, "minutes" to newMinutes, "method" to "ALERT"),
-                )
-            )
-        }
-        single(reminders)?.let { return it }
-        val binding = reminderBinding(reminders.single(), eventTitle, newMinutes)
+        val event = events.single()
+        val eventId = rowLong(event, Events._ID) ?: throw IncompleteQuery()
+        val calendarId = rowLong(event, Events.CALENDAR_ID) ?: throw IncompleteQuery()
+        val writing = command.tool.mode == PhoneTool.Mode.W
+        val calendar = calendars(reminderPolicy = writing).singleOrNull { it[Calendars._ID] == calendarId }
             ?: return PhoneCommsResolution.Missing
-        return Resolved(binding)
+        val minimum = if (writing) Calendars.CAL_ACCESS_CONTRIBUTOR else Calendars.CAL_ACCESS_READ
+        if (!accessible(calendar, minimum)) return PhoneCommsResolution.Unavailable("Calendar access is insufficient")
+        val rows = reminderRows(eventId)
+        val alerts = rows.filter { rowInt(it, Reminders.METHOD) == Reminders.METHOD_ALERT }
+        val creating = command.tool.id == "reminder.create"
+        if (!creating) single(alerts)?.let { return it }
+        if (command.args is A.ReminderTime) {
+            val allowed = rowString(calendar, Calendars.ALLOWED_REMINDERS)?.split(',')
+            if (allowed?.any { it.trim().toIntOrNull() == Reminders.METHOD_ALERT } != true ||
+                (creating && rows.size >= (rowInt(calendar, Calendars.MAX_REMINDERS) ?: 0))
+            ) return PhoneCommsResolution.Unavailable("Calendar does not allow this alert")
+            if (alerts.any { rowInt(it, Reminders.MINUTES) == command.args.minutes }) return PhoneCommsResolution.Ambiguous
+        }
+        val alert = if (creating) null else alerts.single()
+        return Resolved(PhoneCommsBinding(
+            calendarId = calendarId, eventId = eventId, reminderId = alert?.let { rowLong(it, Reminders._ID) },
+            version = fingerprint(event, rows), fields = mapOf("event" to event, "calendar" to calendar,
+                "minutes" to alert?.let { rowInt(it, Reminders.MINUTES) }, "reminders" to rows),
+        ))
     }
 
-    private fun reminderRows(eventId: Long): List<Map<String, Any?>> = query(
-        CalendarContract.Reminders.CONTENT_URI,
-        arrayOf("_id", "event_id", "minutes", "method"), "event_id=?", arrayOf(eventId.toString()),
-    )
-
-    private fun reminderMethod(row: Map<String, Any?>): String? = when (rowLong(row, "method")?.toInt()) {
-        CalendarContract.Reminders.METHOD_ALERT -> "ALERT"
-        else -> rowString(row, "method")
-    }
-
-    private fun reminderBinding(
-        row: Map<String, Any?>,
-        eventTitle: String,
-        newMinutes: Int? = null,
-    ): PhoneCommsBinding? {
-        val reminderId = rowLong(row, "_id") ?: return null
-        val eventId = rowLong(row, "event_id") ?: return null
-        val minutes = rowLong(row, "minutes")?.toInt() ?: return null
-        val fields = mutableMapOf<String, Any?>(
-            "eventTitle" to eventTitle, "minutes" to minutes, "method" to "ALERT", "version" to fingerprint(row),
-        )
-        if (newMinutes != null) fields["newMinutes"] = newMinutes
-        return PhoneCommsBinding(eventId = eventId, reminderId = reminderId, fields = fields)
-    }
-
-    private fun reminderMatches(binding: PhoneCommsBinding, row: Map<String, Any?>): Boolean {
-        val eventTitle = binding.fields["eventTitle"] as? String ?: return false
-        val newMinutes = binding.fields["newMinutes"] as? Int
-        return reminderBinding(row, eventTitle, newMinutes) == binding
-    }
-
-    private fun reminderRow(eventId: Long, reminderId: Long): Map<String, Any?>? =
-        reminderRows(eventId).singleOrNull { rowLong(it, "_id") == reminderId }
-
-    private fun dispatchReminder(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
-        if (prepared.command.tool.id == "reminder.create") return createReminder(prepared)
-        val eventId = prepared.binding.eventId ?: return PhoneCommsDispatchOutcome.Unavailable("Event ID is unresolved")
-        val reminderId = prepared.binding.reminderId
-            ?: return PhoneCommsDispatchOutcome.Unavailable("Reminder ID is unresolved")
-        val before = reminderRow(eventId, reminderId)
-            ?: return PhoneCommsDispatchOutcome.Unavailable("Reminder disappeared")
-        if (!reminderMatches(prepared.binding, before)) return PhoneCommsDispatchOutcome.Ambiguous
-        return when (prepared.command.tool.id) {
-            "reminder.read" -> observed(
+    private suspend fun dispatchReminder(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
+        val command = prepared.command
+        val live = (resolveReminder(command) as? Resolved)?.binding ?: return PhoneCommsDispatchOutcome.Ambiguous
+        if (live != prepared.binding) return PhoneCommsDispatchOutcome.Ambiguous
+        val eventId = live.eventId ?: return PhoneCommsDispatchOutcome.Ambiguous
+        val rows = live.fields["reminders"] as List<*>
+        val creating = command.tool.id == "reminder.create"
+        val id: Long
+        if (creating) {
+            val values = ContentValues().apply {
+                put(Reminders.EVENT_ID, eventId)
+                put(Reminders.MINUTES, (command.args as A.ReminderTime).minutes)
+                put(Reminders.METHOD, Reminders.METHOD_ALERT)
+            }
+            currentCoroutineContext().ensureActive()
+            val uri = resolver.insert(Reminders.CONTENT_URI, values)
+            id = insertedId(uri, Reminders.CONTENT_URI) ?: return PhoneCommsDispatchOutcome.Unverified(ToolResult.Stage.DISPATCH)
+        } else {
+            id = live.reminderId ?: return PhoneCommsDispatchOutcome.Ambiguous
+            val minutes = live.fields["minutes"] as Int
+            if (command.tool.id == "reminder.read") return observed(
                 prepared, ToolResult.Evidence.READBACK, listOf("queryReminder"),
-                mapOf(
-                    "eventId" to eventId, "reminderId" to reminderId,
-                    "minutes" to rowLong(before, "minutes"), "method" to reminderMethod(before),
-                ), "${rowLong(before, "minutes")} minutes",
+                mapOf("eventId" to eventId, "reminderId" to id, "minutes" to minutes, "method" to "ALERT"), "$minutes minutes",
             )
-            "reminder.edit" -> {
-                val args = prepared.command.args as A.ReminderTime
-                val beforeOthers = reminderRows(eventId).filter { rowLong(it, "_id") != reminderId }
-                val values = ContentValues().apply { put(CalendarContract.Reminders.MINUTES, args.minutes) }
-                val changed = resolver.update(
-                    CalendarContract.Reminders.CONTENT_URI, values, "_id=? AND event_id=?",
-                    arrayOf(reminderId.toString(), eventId.toString()),
-                )
-                if (changed != 1) return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-                val after = reminderRow(eventId, reminderId)
-                    ?: return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-                val afterOthers = reminderRows(eventId).filter { rowLong(it, "_id") != reminderId }
-                val unchanged = beforeOthers == afterOthers && reminderMethod(after) == "ALERT" &&
-                    rowLong(after, "event_id") == eventId
-                observed(
-                    prepared, ToolResult.Evidence.READBACK,
-                    listOf("calendarPolicy:ALERT", "queryUniqueReminder"),
-                    mapOf(
-                        "id" to reminderId, "eventId" to eventId, "minutes" to rowLong(after, "minutes"),
-                        "method" to reminderMethod(after), "othersUnchanged" to unchanged,
-                    ),
-                )
+            val selection = "_id=? AND event_id=? AND method=? AND minutes=?"
+            val where = arrayOf(id.toString(), eventId.toString(), Reminders.METHOD_ALERT.toString(), minutes.toString())
+            val changed = when (command.tool.id) {
+                "reminder.edit" -> {
+                    val values = ContentValues().apply { put(Reminders.MINUTES, (command.args as A.ReminderTime).minutes) }
+                    currentCoroutineContext().ensureActive()
+                    resolver.update(Reminders.CONTENT_URI, values, selection, where)
+                }
+                "reminder.delete" -> {
+                    currentCoroutineContext().ensureActive()
+                    resolver.delete(Reminders.CONTENT_URI, selection, where)
+                }
+                else -> return PhoneCommsDispatchOutcome.Unavailable("Unsupported reminder operation")
             }
-            "reminder.delete" -> {
-                val beforeOthers = reminderRows(eventId).filter { rowLong(it, "_id") != reminderId }
-                val changed = resolver.delete(
-                    CalendarContract.Reminders.CONTENT_URI, "_id=? AND event_id=?",
-                    arrayOf(reminderId.toString(), eventId.toString()),
-                )
-                if (changed != 1) return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-                val afterOthers = reminderRows(eventId).filter { rowLong(it, "_id") != reminderId }
-                observed(
-                    prepared, ToolResult.Evidence.READBACK, listOf("queryEventReminders"),
-                    mapOf(
-                        "eventId" to eventId, "removedIds" to listOf(reminderId),
-                        "othersUnchanged" to (beforeOthers == afterOthers),
-                    ),
-                )
-            }
-            else -> PhoneCommsDispatchOutcome.Unavailable("Unsupported reminder operation")
+            if (changed != 1) return PhoneCommsDispatchOutcome.Ambiguous
         }
+        val after = reminderRows(eventId)
+        val others = if (creating) rows else rows.filter { (it as Map<*, *>)[Reminders._ID] != id }
+        val unchanged = after.filter { it[Reminders._ID] != id } == others &&
+            activeEvents((live.fields["event"] as Map<*, *>)[Events.TITLE] as String).singleOrNull() == live.fields["event"]
+        if (command.tool.id == "reminder.delete") {
+            val removed = after.none { it[Reminders._ID] == id } && query(
+                Reminders.CONTENT_URI, arrayOf(Reminders._ID), "_id=?", arrayOf(id.toString()),
+            ).isEmpty()
+            return observed(prepared, ToolResult.Evidence.READBACK, listOf("queryEventReminders"),
+                mapOf("eventId" to eventId, "removedIds" to if (removed) listOf(id) else emptyList(), "othersUnchanged" to unchanged))
+        }
+        val target = after.singleOrNull { it[Reminders._ID] == id }
+            ?: return PhoneCommsDispatchOutcome.Unverified(ToolResult.Stage.VERIFY)
+        if (!unchanged || rowInt(target, Reminders.METHOD) != Reminders.METHOD_ALERT) {
+            return PhoneCommsDispatchOutcome.Unverified(ToolResult.Stage.VERIFY)
+        }
+        return observed(prepared, ToolResult.Evidence.READBACK,
+            listOf("calendarPolicy:ALERT", if (creating) "queryReminder" else "queryUniqueReminder"),
+            mapOf((if (creating) "newId" else "id") to target[Reminders._ID], "eventId" to target[Reminders.EVENT_ID],
+                "minutes" to target[Reminders.MINUTES], "method" to "ALERT", "othersUnchanged" to unchanged))
     }
 
-    private fun createReminder(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
-        val args = prepared.command.args as A.ReminderTime
-        val eventId = prepared.binding.eventId ?: return PhoneCommsDispatchOutcome.Unavailable("Event ID is unresolved")
-        if (reminderRows(eventId).any {
-            reminderMethod(it) == "ALERT" && rowLong(it, "minutes") == args.minutes.toLong()
-        }) return PhoneCommsDispatchOutcome.Ambiguous
-        val values = ContentValues().apply {
-            put(CalendarContract.Reminders.EVENT_ID, eventId)
-            put(CalendarContract.Reminders.MINUTES, args.minutes)
-            put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
-        }
-        val uri = try {
-            resolver.insert(CalendarContract.Reminders.CONTENT_URI, values)
-        } catch (_: Exception) {
-            return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.DISPATCH)
-        } ?: return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.DISPATCH)
-        val reminderId = uri.lastPathSegment?.toLongOrNull()
-            ?: return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-        val row = reminderRow(eventId, reminderId)
-            ?: return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-        return observed(
-            prepared, ToolResult.Evidence.READBACK, listOf("calendarPolicy:ALERT", "queryReminder"),
-            mapOf(
-                "newId" to reminderId, "eventId" to eventId, "minutes" to rowLong(row, "minutes"),
-                "method" to reminderMethod(row),
-            ),
+    private data class DocumentTree(val uri: Uri, val documentId: String, val writable: Boolean) {
+        val parent: Uri get() = DocumentsContract.buildDocumentUriUsingTree(uri, documentId)
+    }
+
+    private fun grantedTrees(): List<DocumentTree> = resolver.persistedUriPermissions.mapNotNull { permission ->
+        val uri = permission.uri
+        if (!permission.isReadPermission || !DocumentsContract.isTreeUri(uri)) return@mapNotNull null
+        DocumentTree(uri, DocumentsContract.getTreeDocumentId(uri), permission.isWritePermission)
+    }.distinctBy { it.uri }
+
+    private fun documentChildren(tree: DocumentTree): Map<Uri, Map<String, Any?>> {
+        val rows = query(
+            DocumentsContract.buildChildDocumentsUriUsingTree(tree.uri, tree.documentId),
+            arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE,
+                Document.COLUMN_FLAGS, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_SIZE),
         )
+        val children = LinkedHashMap<Uri, Map<String, Any?>>()
+        for (row in rows) {
+            val id = rowString(row, Document.COLUMN_DOCUMENT_ID) ?: throw IncompleteQuery()
+            if (id.isBlank() || id == tree.documentId || rowString(row, Document.COLUMN_DISPLAY_NAME) == null ||
+                row[Document.COLUMN_SIZE] != null && rowLong(row, Document.COLUMN_SIZE) == null
+            ) throw IncompleteQuery()
+            val uri = DocumentsContract.buildDocumentUriUsingTree(tree.uri, id)
+            if (children.put(uri, row) != null) throw IncompleteQuery()
+        }
+        return children
     }
 
-    private data class DocumentTree(val uri: Uri, val documentId: String)
-    private data class FoundDocument(val tree: DocumentTree, val row: Map<String, Any?>, val uri: Uri)
+    private fun creatable(tree: DocumentTree): Boolean {
+        if (!tree.writable) return false
+        val parent = query(tree.parent, arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_MIME_TYPE,
+            Document.COLUMN_FLAGS)).singleOrNull() ?: return false
+        val flags = rowInt(parent, Document.COLUMN_FLAGS) ?: return false
+        return parent[Document.COLUMN_DOCUMENT_ID] == tree.documentId && parent[Document.COLUMN_MIME_TYPE] == Document.MIME_TYPE_DIR &&
+            flags and Document.FLAG_DIR_SUPPORTS_CREATE != 0
+    }
 
     private fun resolveDocument(command: PhoneCommand): PhoneCommsResolution {
         val name = when (val args = command.args) {
@@ -1787,192 +1903,134 @@ internal class AndroidPhoneCommsBackend(
             is A.RenameDocument -> args.name
             else -> return PhoneCommsResolution.Unavailable("Document selector is missing")
         }
-        return try {
-            val trees = grantedTrees()
-            if (command.tool.id == "document.create") {
-                if (trees.size != 1) {
-                    return if (trees.isEmpty()) PhoneCommsResolution.Missing else PhoneCommsResolution.Ambiguous
+        val trees = grantedTrees()
+        if (trees.isEmpty()) return PhoneCommsResolution.Missing
+        if (command.args is A.CreateDocument) {
+            val tree = trees.singleOrNull() ?: return PhoneCommsResolution.Ambiguous
+            if (!creatable(tree)) return PhoneCommsResolution.Unavailable("Document tree is not writable")
+            if (documentChildren(tree).values.any { it[Document.COLUMN_DISPLAY_NAME] == name }) return PhoneCommsResolution.Ambiguous
+            return Resolved(PhoneCommsBinding(documentId = tree.parent.toString(), fields = mapOf("tree" to tree, "name" to name)))
+        }
+        var found: PhoneCommsBinding? = null
+        for (tree in trees) {
+            for ((uri, row) in documentChildren(tree)) {
+                if (command.args is A.RenameDocument && row[Document.COLUMN_DISPLAY_NAME] == command.args.newName) {
+                    return PhoneCommsResolution.Ambiguous
                 }
-                val tree = trees.single()
-                return Resolved(
-                    PhoneCommsBinding(
-                        documentId = tree.documentId,
-                        fields = mapOf(
-                            "treeUri" to tree.uri.toString(), "treeDocumentId" to tree.documentId,
-                            "name" to name, "mime" to (command.args as A.CreateDocument).mime,
-                            "grantValid" to true,
-                        ),
-                    )
-                )
+                if (row[Document.COLUMN_DISPLAY_NAME] != name) continue
+                if (found != null) return PhoneCommsResolution.Ambiguous
+                val mime = rowString(row, Document.COLUMN_MIME_TYPE) ?: throw IncompleteQuery()
+                val flags = rowInt(row, Document.COLUMN_FLAGS) ?: throw IncompleteQuery()
+                val required = when (command.tool.id) {
+                    "document.edit" -> Document.FLAG_SUPPORTS_RENAME
+                    "document.delete" -> Document.FLAG_SUPPORTS_DELETE
+                    else -> 0
+                }
+                if (mime == Document.MIME_TYPE_DIR || flags and (Document.FLAG_VIRTUAL_DOCUMENT or Document.FLAG_PARTIAL) != 0 ||
+                    (required != 0 && (!tree.writable || flags and required == 0))
+                ) return PhoneCommsResolution.Unavailable("Document operation is not supported")
+                found = PhoneCommsBinding(documentId = uri.toString(), version = fingerprint(row),
+                    fields = mapOf("tree" to tree, "row" to row))
             }
-            val found = trees.flatMap { tree ->
-                documentChildren(tree)
-                    .filter { rowString(it, DocumentsContract.Document.COLUMN_DISPLAY_NAME) == name }
-                    .map { row -> FoundDocument(tree, row, documentUri(tree, row)) }
+        }
+        return found?.let(::Resolved) ?: PhoneCommsResolution.Missing
+    }
+
+    private suspend fun readDocument(uri: Uri, row: Map<String, Any?>, limit: Int = MAX_DOCUMENT_BYTES): ByteArray? {
+        val size = rowLong(row, Document.COLUMN_SIZE)
+        if (size != null && size !in 0L..limit.toLong()) return null
+        currentCoroutineContext().ensureActive()
+        return resolver.openInputStream(uri)?.use { stream ->
+            // Neither available() nor provider metadata is a trustworthy allocation bound.
+            val buffer = ByteArray(size?.toInt() ?: limit)
+            var length = 0
+            while (length < buffer.size) {
+                currentCoroutineContext().ensureActive()
+                val count = stream.read(buffer, length, buffer.size - length)
+                if (count == -1) break
+                if (count <= 0) return null
+                length += count
             }
-            if (found.size != 1) {
-                return if (found.isEmpty()) PhoneCommsResolution.Missing else PhoneCommsResolution.Ambiguous
-            }
-            Resolved(documentBinding(found.single()))
-        } catch (_: SecurityException) {
-            PhoneCommsResolution.Unavailable("Document grant is not readable")
+            if (length == buffer.size && stream.read() != -1) return null
+            if (size != null && size != length.toLong()) return null
+            if (length == buffer.size) buffer else buffer.copyOf(length)
         }
     }
 
-    private fun grantedTrees(): List<DocumentTree> = resolver.persistedUriPermissions.mapNotNull { permission ->
-        val uri = permission.uri
-        if (!DocumentsContract.isTreeUri(uri)) return@mapNotNull null
-        DocumentTree(uri, DocumentsContract.getTreeDocumentId(uri))
-    }.distinctBy { it.uri.toString() }
-
-    private fun documentChildren(tree: DocumentTree): List<Map<String, Any?>> = query(
-        DocumentsContract.buildChildDocumentsUriUsingTree(tree.uri, tree.documentId),
-        arrayOf(
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_FLAGS,
-            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
-        ),
-    )
-
-    private fun documentUri(tree: DocumentTree, row: Map<String, Any?>): Uri {
-        val id = rowString(row, DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-            ?: throw IllegalArgumentException("Document ID is missing")
-        return DocumentsContract.buildDocumentUriUsingTree(tree.uri, id)
-    }
-
-    private fun documentBinding(found: FoundDocument): PhoneCommsBinding {
-        val row = found.row
-        return PhoneCommsBinding(
-            documentId = found.uri.toString(),
-            fields = mapOf(
-                "treeUri" to found.tree.uri.toString(), "treeDocumentId" to found.tree.documentId,
-                "name" to rowString(row, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-                "mime" to rowString(row, DocumentsContract.Document.COLUMN_MIME_TYPE),
-                "flags" to rowLong(row, DocumentsContract.Document.COLUMN_FLAGS),
-                "lastModified" to rowLong(row, DocumentsContract.Document.COLUMN_LAST_MODIFIED),
-                "grantValid" to true, "version" to fingerprint(row),
-            ),
-        )
-    }
-
-    private fun documentMatches(binding: PhoneCommsBinding, found: FoundDocument): Boolean =
-        documentBinding(found) == binding
-
-    private fun findDocument(uri: String): FoundDocument? {
-        for (tree in grantedTrees()) {
-            for (row in documentChildren(tree)) {
-                val candidate = documentUri(tree, row)
-                if (candidate.toString() == uri) return FoundDocument(tree, row, candidate)
-            }
+    private suspend fun dispatchDocument(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
+        val command = prepared.command
+        val binding = prepared.binding
+        val tree = binding.fields["tree"] as? DocumentTree ?: return PhoneCommsDispatchOutcome.Ambiguous
+        if (tree !in grantedTrees()) return PhoneCommsDispatchOutcome.Unavailable("Document grant is no longer valid")
+        val children = documentChildren(tree)
+        val target = children.entries.singleOrNull { it.key.toString() == binding.documentId }
+        if (command.args !is A.CreateDocument && (target == null || target.value != binding.fields["row"])) {
+            return PhoneCommsDispatchOutcome.Ambiguous
         }
-        return null
-    }
-
-    private fun readDocument(uri: Uri): ByteArray? = try {
-        resolver.openInputStream(uri)?.use { it.readBytes() }
-    } catch (_: Exception) {
-        null
-    }
-
-    private fun dispatchDocument(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
-        if (prepared.command.tool.id == "document.create") return createDocument(prepared)
-        val oldUri = prepared.binding.documentId
-            ?: return PhoneCommsDispatchOutcome.Unavailable("Document URI is unresolved")
-        val before = try {
-            findDocument(oldUri)
-        } catch (_: SecurityException) {
-            return PhoneCommsDispatchOutcome.Unavailable("Document grant is not readable")
-        } ?: return PhoneCommsDispatchOutcome.Unavailable("Document disappeared")
-        if (!documentMatches(prepared.binding, before)) return PhoneCommsDispatchOutcome.Ambiguous
-        return when (prepared.command.tool.id) {
+        val oldBytes = if (command.args is A.RenameDocument && target != null) {
+            readDocument(target.key, target.value) ?: return PhoneCommsDispatchOutcome.Unavailable("Cannot verify original document")
+        } else null
+        if ((resolveDocument(command) as? Resolved)?.binding != binding) return PhoneCommsDispatchOutcome.Ambiguous
+        if (command.args is A.CreateDocument) {
+            val args = command.args
+            currentCoroutineContext().ensureActive()
+            val created = DocumentsContract.createDocument(resolver, tree.parent, args.mime, args.name)
+                ?: return PhoneCommsDispatchOutcome.Unverified(ToolResult.Stage.DISPATCH)
+            val after = documentChildren(tree)
+            val listed = after.entries.singleOrNull { it.key == created }
+            if (listed == null || listed.value[Document.COLUMN_DISPLAY_NAME] != args.name ||
+                listed.value[Document.COLUMN_MIME_TYPE] != args.mime || created in children ||
+                after - created != children || tree !in grantedTrees()
+            ) {
+                return PhoneCommsDispatchOutcome.Unverified(ToolResult.Stage.VERIFY)
+            }
+            val bytes = readDocument(created, listed.value, 0) ?: return PhoneCommsDispatchOutcome.Unverified(ToolResult.Stage.VERIFY)
+            return observed(prepared, ToolResult.Evidence.READBACK, listOf("flags:CREATE", "listParent", "openReturnedUri"),
+                mapOf("newUri" to created.toString(), "listedUri" to listed.key.toString(),
+                    "name" to listed.value[Document.COLUMN_DISPLAY_NAME], "mime" to listed.value[Document.COLUMN_MIME_TYPE],
+                    "bytes" to bytes.size))
+        }
+        if (target == null) return PhoneCommsDispatchOutcome.Ambiguous
+        val uri = target.key
+        return when (command.tool.id) {
             "document.read" -> {
-                val bytes = readDocument(before.uri)
-                    ?: return PhoneCommsDispatchOutcome.Unavailable("Document cannot be opened")
-                observed(
-                    prepared, ToolResult.Evidence.READBACK, listOf("openInputStream", "listParent"),
-                    mapOf(
-                        "documentId" to oldUri,
-                        "name" to rowString(before.row, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-                    ), String(bytes, Charsets.UTF_8),
-                )
+                val bytes = readDocument(uri, target.value) ?: return PhoneCommsDispatchOutcome.Unavailable("Cannot read bounded document")
+                observed(prepared, ToolResult.Evidence.READBACK, listOf("openInputStream", "listParent"),
+                    mapOf("documentId" to uri.toString(), "name" to target.value[Document.COLUMN_DISPLAY_NAME]),
+                    String(bytes, Charsets.UTF_8))
             }
             "document.edit" -> {
-                val args = prepared.command.args as A.RenameDocument
-                val oldBytes = readDocument(before.uri)
-                val returned = try {
-                    DocumentsContract.renameDocument(resolver, before.uri, args.newName)
-                } catch (_: Exception) {
-                    return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.DISPATCH)
-                } ?: return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.DISPATCH)
-                val after = findDocument(returned.toString())
-                    ?: return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-                val newBytes = readDocument(after.uri)
-                observed(
-                    prepared, ToolResult.Evidence.READBACK, listOf("flags:RENAME", "listParent"),
-                    mapOf(
-                        "oldUri" to oldUri, "returnedUri" to returned.toString(),
-                        "listedUri" to after.uri.toString(),
-                        "name" to rowString(after.row, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-                        "contentUnchanged" to (oldBytes != null && newBytes != null && oldBytes.contentEquals(newBytes)),
-                    ),
-                )
+                val args = command.args as A.RenameDocument
+                if (oldBytes == null) return PhoneCommsDispatchOutcome.Unavailable("Cannot verify original document")
+                currentCoroutineContext().ensureActive()
+                val returned = DocumentsContract.renameDocument(resolver, uri, args.newName)
+                    ?: return PhoneCommsDispatchOutcome.Unverified(ToolResult.Stage.DISPATCH)
+                val after = documentChildren(tree)
+                val listed = after.entries.singleOrNull { it.key == returned }
+                    ?: return PhoneCommsDispatchOutcome.Unverified(ToolResult.Stage.VERIFY)
+                if (tree !in grantedTrees() || after - returned != children - uri ||
+                    listed.value[Document.COLUMN_DISPLAY_NAME] != args.newName ||
+                    listed.value[Document.COLUMN_MIME_TYPE] != target.value[Document.COLUMN_MIME_TYPE]
+                ) return PhoneCommsDispatchOutcome.Unverified(ToolResult.Stage.VERIFY)
+                val newBytes = readDocument(returned, listed.value)
+                observed(prepared, ToolResult.Evidence.READBACK, listOf("flags:RENAME", "listParent"),
+                    mapOf("oldUri" to uri.toString(), "returnedUri" to returned.toString(), "listedUri" to listed.key.toString(),
+                        "name" to listed.value[Document.COLUMN_DISPLAY_NAME], "contentUnchanged" to oldBytes.contentEquals(newBytes)))
             }
             "document.delete" -> {
-                val beforeOthers = documentChildren(before.tree).filter {
-                    documentUri(before.tree, it).toString() != oldUri
-                }
-                val deleted = try {
-                    DocumentsContract.deleteDocument(resolver, before.uri)
-                } catch (_: Exception) {
-                    return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.DISPATCH)
-                }
-                val afterOthers = documentChildren(before.tree).filter {
-                    documentUri(before.tree, it).toString() != oldUri
-                }
-                val grantValid = resolver.persistedUriPermissions.any { it.uri == before.tree.uri }
-                val removed = if (deleted && findDocument(oldUri) == null) listOf(oldUri) else emptyList()
-                observed(
-                    prepared, ToolResult.Evidence.READBACK, listOf("flags:DELETE", "listParent"),
-                    mapOf(
-                        "grantValid" to grantValid, "removedUris" to removed,
-                        "othersUnchanged" to (beforeOthers == afterOthers),
-                    ),
-                )
+                currentCoroutineContext().ensureActive()
+                val deleted = DocumentsContract.deleteDocument(resolver, uri)
+                val after = documentChildren(tree)
+                observed(prepared, ToolResult.Evidence.READBACK, listOf("flags:DELETE", "listParent"),
+                    mapOf("grantValid" to (tree in grantedTrees()),
+                        "removedUris" to if (deleted && uri !in after) listOf(uri.toString()) else emptyList(),
+                        "othersUnchanged" to (children - uri == after)))
             }
             else -> PhoneCommsDispatchOutcome.Unavailable("Unsupported document operation")
         }
     }
 
-    private fun createDocument(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
-        val args = prepared.command.args as A.CreateDocument
-        val treeUri = prepared.binding.fields["treeUri"] as? String
-            ?: return PhoneCommsDispatchOutcome.Unavailable("Document tree is unresolved")
-        val treeDocumentId = prepared.binding.fields["treeDocumentId"] as? String
-            ?: return PhoneCommsDispatchOutcome.Unavailable("Document tree is unresolved")
-        val tree = DocumentTree(treeUri.toUri(), treeDocumentId)
-        if (grantedTrees().none { it.uri == tree.uri && it.documentId == tree.documentId }) {
-            return PhoneCommsDispatchOutcome.Unavailable("Document tree grant is not valid")
-        }
-        val created = try {
-            DocumentsContract.createDocument(resolver, tree.uri, args.mime, args.name)
-        } catch (_: Exception) {
-            return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.DISPATCH)
-        } ?: return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.DISPATCH)
-        val listed = findDocument(created.toString())
-            ?: return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-        val bytes = readDocument(listed.uri) ?: return PhoneCommsDispatchOutcome.Failed(ToolResult.Stage.VERIFY)
-        return observed(
-            prepared, ToolResult.Evidence.READBACK, listOf("flags:CREATE", "listParent", "openReturnedUri"),
-            mapOf(
-                "newUri" to created.toString(), "listedUri" to listed.uri.toString(),
-                "name" to rowString(listed.row, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-                "mime" to rowString(listed.row, DocumentsContract.Document.COLUMN_MIME_TYPE), "bytes" to bytes.size,
-            ),
-        )
-    }
-
+    @RequiresApi(34)
     private suspend fun readWeightRecords(
         clientRecordId: String? = null,
         metadataId: String? = null,
@@ -1992,18 +2050,21 @@ internal class AndroidPhoneCommsBackend(
         }
     }
 
+    @RequiresApi(34)
     private suspend fun insertWeight(record: WeightRecord): AndroidOutcome<InsertRecordsResponse> {
         val manager = context.getSystemService(HealthConnectManager::class.java)
             ?: return AndroidOutcome.Failure(IllegalStateException("Health Connect is unavailable"))
         return awaitOutcome { executor, receiver -> manager.insertRecords(listOf(record), executor, receiver) }
     }
 
+    @RequiresApi(34)
     private suspend fun updateWeight(record: WeightRecord): AndroidOutcome<Void> {
         val manager = context.getSystemService(HealthConnectManager::class.java)
             ?: return AndroidOutcome.Failure(IllegalStateException("Health Connect is unavailable"))
         return awaitOutcome { executor, receiver -> manager.updateRecords(listOf(record), executor, receiver) }
     }
 
+    @RequiresApi(34)
     private suspend fun deleteWeight(metadataId: String): AndroidOutcome<Void> {
         val manager = context.getSystemService(HealthConnectManager::class.java)
             ?: return AndroidOutcome.Failure(IllegalStateException("Health Connect is unavailable"))
@@ -2011,16 +2072,19 @@ internal class AndroidPhoneCommsBackend(
         return awaitOutcome { executor, receiver -> manager.deleteRecords(listOf(filter), executor, receiver) }
     }
 
+    @RequiresApi(34)
     private fun ownWeights(records: List<WeightRecord>, clientRecordId: String): List<WeightRecord> = records.filter {
         it.metadata.clientRecordId == clientRecordId && it.metadata.dataOrigin.packageName == context.packageName
     }
 
+    @RequiresApi(34)
     private fun weightKg(record: WeightRecord): Int? {
         val kg = record.weight.inGrams / 1000.0
         val rounded = kg.toInt()
         return if (kg == rounded.toDouble()) rounded else null
     }
 
+    @RequiresApi(34)
     private fun healthBinding(record: WeightRecord, clientRecordId: String, newKg: Int? = null): PhoneCommsBinding? {
         val metadataId = record.metadata.id.takeIf { it.isNotBlank() } ?: return null
         val kg = weightKg(record) ?: return null
@@ -2032,12 +2096,14 @@ internal class AndroidPhoneCommsBackend(
         return PhoneCommsBinding(recordId = metadataId, fields = fields)
     }
 
+    @RequiresApi(34)
     private fun healthMatches(binding: PhoneCommsBinding, record: WeightRecord): Boolean {
         val clientRecordId = binding.fields["clientRecordId"] as? String ?: return false
         val newKg = binding.fields["newKg"] as? Int
         return healthBinding(record, clientRecordId, newKg) == binding
     }
 
+    @RequiresApi(34)
     private suspend fun resolveHealth(command: PhoneCommand): PhoneCommsResolution {
         val (clientRecordId, newKg) = when (val args = command.args) {
             is A.CreateWeight -> args.name to null
@@ -2068,6 +2134,7 @@ internal class AndroidPhoneCommsBackend(
         return Resolved(binding)
     }
 
+    @RequiresApi(34)
     private suspend fun dispatchHealth(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
         if (prepared.command.tool.id == "health.create") return createHealth(prepared)
         val metadataId = prepared.binding.recordId
@@ -2120,7 +2187,7 @@ internal class AndroidPhoneCommsBackend(
                 observed(
                     prepared, ToolResult.Evidence.READBACK, listOf("OutcomeReceiver.onResult", "queryUniqueWeight"),
                     mapOf(
-                        "metadataId" to metadataId, "at" to after.time, "kg" to kg,
+                        "metadataId" to after.metadata.id, "at" to after.time, "kg" to kg,
                         "othersUnchanged" to (before.time == after.time &&
                             before.metadata.clientRecordId == after.metadata.clientRecordId &&
                             before.metadata.dataOrigin.packageName == after.metadata.dataOrigin.packageName),
@@ -2133,6 +2200,9 @@ internal class AndroidPhoneCommsBackend(
                     is AndroidOutcome.Success -> ownWeights(beforeResult.value, clientRecordId)
                     is AndroidOutcome.Failure -> return PhoneCommsDispatchOutcome.Unavailable("Health Connect read failed")
                     AndroidOutcome.Timeout -> return PhoneCommsDispatchOutcome.Unavailable("Health Connect read timed out")
+                }
+                if (beforeRecords.singleOrNull()?.let { healthMatches(prepared.binding, it) } != true) {
+                    return PhoneCommsDispatchOutcome.Ambiguous
                 }
                 val beforeOthers = beforeRecords.filter { it.metadata.id != metadataId }
                 when (val result = deleteWeight(metadataId)) {
@@ -2159,6 +2229,7 @@ internal class AndroidPhoneCommsBackend(
         }
     }
 
+    @RequiresApi(34)
     private suspend fun createHealth(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
         val args = prepared.command.args as A.CreateWeight
         val existingResult = readWeightRecords(clientRecordId = args.name)
@@ -2203,12 +2274,18 @@ internal class AndroidPhoneCommsBackend(
 
     private fun resolveSms(args: A.Sms): PhoneCommsResolution = smsBinding(args)
 
+    @RequiresPermission(value = Manifest.permission.READ_PHONE_STATE, conditional = true)
     private fun smsBinding(args: A.Sms): PhoneCommsResolution {
+        if (!SubscriptionManager.isUsableSubscriptionId(args.subscriptionId)) return PhoneCommsResolution.Missing
+        if (context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            return PhoneCommsResolution.Unavailable("Active SIM subscription is not readable")
+        }
         val subscription = try {
             context.getSystemService(SubscriptionManager::class.java)?.getActiveSubscriptionInfo(args.subscriptionId)
         } catch (_: SecurityException) {
             return PhoneCommsResolution.Unavailable("Active SIM subscription is not readable")
         } ?: return PhoneCommsResolution.Missing
+        if (subscription.subscriptionId != args.subscriptionId || subscription.simSlotIndex < 0) return PhoneCommsResolution.Missing
         val telephony = context.getSystemService(TelephonyManager::class.java)
             ?: return PhoneCommsResolution.Unavailable("TelephonyManager is unavailable")
         val emergency = try {
@@ -2230,119 +2307,150 @@ internal class AndroidPhoneCommsBackend(
 
     private suspend fun dispatchSms(prepared: PreparedCommsCommand): PhoneCommsDispatchOutcome {
         val args = prepared.command.args as A.Sms
-        when (val current = smsBinding(args)) {
-            is Resolved -> if (current.binding != prepared.binding) return PhoneCommsDispatchOutcome.Ambiguous
-            PhoneCommsResolution.Ambiguous -> return PhoneCommsDispatchOutcome.Ambiguous
-            PhoneCommsResolution.Missing -> return PhoneCommsDispatchOutcome.Unavailable("SIM subscription disappeared")
-            is PhoneCommsResolution.Unavailable -> return PhoneCommsDispatchOutcome.Unavailable(current.reason)
-        }
-        val defaultManager = context.getSystemService(SmsManager::class.java)
-            ?: return PhoneCommsDispatchOutcome.Unavailable("SmsManager is unavailable")
-        val parts = try {
-            defaultManager.divideMessage(args.text)
-        } catch (_: Exception) {
-            return PhoneCommsDispatchOutcome.Unavailable("SMS body cannot be divided")
-        }
-        if (parts.isEmpty() || parts.size > 8) return PhoneCommsDispatchOutcome.Unavailable("Unsupported SMS part count")
-        val manager = try {
-            defaultManager.createForSubscriptionId(args.subscriptionId)
-        } catch (_: Exception) {
+        val subId = prepared.binding.subscriptionId ?: return PhoneCommsDispatchOutcome.Ambiguous
+        @Suppress("DEPRECATION") // Subscription-specific factory for Android 11.
+        val manager = if (Build.VERSION.SDK_INT >= 31) {
+            context.getSystemService(SmsManager::class.java)?.createForSubscriptionId(subId)
+        } else SmsManager.getSmsManagerForSubscriptionId(subId)
+        if (manager == null || manager.subscriptionId != subId) {
             return PhoneCommsDispatchOutcome.Unavailable("Subscription SMS manager is unavailable")
         }
+        val parts = manager.divideMessage(args.text)
+        if (parts.size !in 1..8 || parts.any { it.isEmpty() } || parts.joinToString("") != args.text) {
+            return PhoneCommsDispatchOutcome.Unavailable("SMS body cannot be sent unchanged")
+        }
         val messageId = UUID.randomUUID().toString()
-        val action = "${context.packageName}.SMS_RECEIPT"
-        val expectedParts = parts.indices.map { it + 1 }.toSet()
+        val actions = mutableMapOf<String, Pair<Int, Boolean>>()
+        val filter = IntentFilter()
+        val sent = ArrayList<PendingIntent>(parts.size)
+        val delivery = ArrayList<PendingIntent>(parts.size)
         val receipts = ConcurrentLinkedQueue<String>()
         val complete = CompletableDeferred<Unit>()
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(receiverContext: Context?, intent: Intent?) {
-                if (intent?.action != action || intent.getStringExtra("message") != messageId) return
-                val part = intent.getIntExtra("part", -1)
-                if (part !in expectedParts) return
-                val event = when (intent.getStringExtra("kind")) {
-                    "sent" -> if (resultCode == Activity.RESULT_OK) "sent:$part" else "failed:$part"
-                    "delivery" -> if (resultCode == Activity.RESULT_OK) "delivered:$part" else "delivery-failed:$part"
+                if (intent == null || intent.`package` != context.packageName) return
+                val (part, isDelivery) = actions[intent.action] ?: return
+                if (intent.getIntExtra(SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX, subId) != subId ||
+                    intent.getIntExtra("subscription", subId) != subId
+                ) return
+                val event = when {
+                    isDelivery -> {
+                        if (resultCode != Activity.RESULT_OK) return
+                        deliveryReport(intent, args.number) ?: return
+                    }
+                    resultCode == Activity.RESULT_OK -> "sent"
+                    resultCode in SmsManager.RESULT_ERROR_GENERIC_FAILURE..SmsManager.RESULT_NO_DEFAULT_SMS_APP ||
+                        resultCode in SmsManager.RESULT_RIL_RADIO_NOT_AVAILABLE..SmsManager.RESULT_RIL_SIM_ABSENT ||
+                        Build.VERSION.SDK_INT >= 31 && resultCode in SmsManager.RESULT_RIL_SIMULTANEOUS_SMS_AND_CALL_NOT_ALLOWED..SmsManager.RESULT_RIL_BLOCKED_DUE_TO_CALL ||
+                        Build.VERSION.SDK_INT >= 33 && resultCode == SmsManager.RESULT_RIL_GENERIC_ERROR ||
+                        Build.VERSION.SDK_INT >= 34 && (resultCode == SmsManager.RESULT_USER_NOT_ALLOWED ||
+                            resultCode in SmsManager.RESULT_RIL_INVALID_RESPONSE..SmsManager.RESULT_RIL_ABORTED) -> "failed"
                     else -> return
                 }
-                receipts += event
-                if (receiptsComplete(receipts.toList(), expectedParts)) complete.complete(Unit)
+                receipts += "$event:$part"
+                if (event == "failed" || (1..parts.size).all { "sent:$it" in receipts } &&
+                    (receipts.any { it.startsWith("delivery-failed:") } || (1..parts.size).all { "delivered:$it" in receipts })
+                ) complete.complete(Unit)
             }
         }
-        val filter = IntentFilter(action)
-        var receiptIntents: List<Pair<PendingIntent, PendingIntent>> = emptyList()
+        fun receipt(part: Int, isDelivery: Boolean): PendingIntent {
+            // Filter identity (not replaceable extras or a truncated hash) binds message, part and kind.
+            val action = "${context.packageName}.SMS_RECEIPT.$messageId.$part.${if (isDelivery) "delivery" else "sent"}"
+            actions[action] = part to isDelivery
+            filter.addAction(action)
+            val intent = Intent(action).setPackage(context.packageName).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
+            // Only delivery needs telephony's fill-in PDU and format. Before S, mutable is the default.
+            return checkNotNull(PendingIntentCompat.getBroadcast(context, part, intent, PendingIntent.FLAG_ONE_SHOT, isDelivery))
+        }
+        var registered = false
         try {
+            for (part in 1..parts.size) {
+                sent.add(receipt(part, false))
+                delivery.add(receipt(part, true))
+            }
             registerSmsReceiptReceiver(context, receiver, filter)
-            receiptIntents = parts.indices.map { index ->
-                val part = index + 1
-                val requestCode = messageId.hashCode() * 31 + part
-                val sent = PendingIntent.getBroadcast(
-                    context, requestCode, receiptIntent(action, messageId, part, "sent"),
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT,
-                )
-                val delivery = PendingIntent.getBroadcast(
-                    context, requestCode + 100_000, receiptIntent(action, messageId, part, "delivery"),
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT,
-                )
-                sent to delivery
+            registered = true
+            if ((smsBinding(args) as? Resolved)?.binding != prepared.binding) return PhoneCommsDispatchOutcome.Ambiguous
+            currentCoroutineContext().ensureActive()
+            if (parts.size == 1) {
+                manager.sendTextMessage(args.number, null, parts.single(), sent.single(), delivery.single())
+            } else {
+                manager.sendMultipartTextMessage(args.number, null, parts, sent, delivery)
             }
-            var sendFailed = false
-            try {
-                for ((index, text) in parts.withIndex()) {
-                    val (sent, delivery) = receiptIntents[index]
-                    manager.sendTextMessage(args.number, null, text, sent, delivery)
-                }
-            } catch (_: Exception) {
-                sendFailed = true
-            }
-            if (!sendFailed) withTimeoutOrNull(10_000) { complete.await() }
-        } catch (_: Exception) {
-            return PhoneCommsDispatchOutcome.Unavailable("SMS receipt receiver could not be registered")
+            withTimeoutOrNull(10_000) { complete.await() }
         } finally {
             try {
-                context.unregisterReceiver(receiver)
-            } catch (_: Exception) {
-                // The receiver may already have been unregistered by the system.
+                if (registered) context.unregisterReceiver(receiver)
+            } finally {
+                sent.forEach { it.cancel() }
+                delivery.forEach { it.cancel() }
             }
         }
-        val partIntents = receiptIntents.indices.map { index -> "m$messageId:${index + 1}" }
-        return observed(
-            prepared, ToolResult.Evidence.CALLBACK, receipts.toList(),
-            mapOf(
-                "number" to args.number, "subscriptionId" to args.subscriptionId,
-                "text" to args.text, "partIntents" to partIntents,
-            ),
-        )
+        return observed(prepared, ToolResult.Evidence.CALLBACK, receipts.toList(), mapOf(
+            "number" to args.number, "subscriptionId" to subId, "text" to args.text,
+            "partIntents" to (1..parts.size).map { "$messageId:$it" },
+        ))
     }
 
-    private fun receiptIntent(action: String, messageId: String, part: Int, kind: String): Intent = Intent(action)
-        .setPackage(context.packageName)
-        .putExtra("message", messageId)
-        .putExtra("part", part)
-        .putExtra("kind", kind)
-
-    private fun receiptsComplete(events: List<String>, parts: Set<Int>): Boolean {
-        val sent = parts.all { part -> events.contains("sent:$part") || events.contains("failed:$part") }
-        val delivery = events.contains("unsupported") || parts.all { part ->
-            events.contains("delivered:$part") || events.contains("delivery-failed:$part")
+    // 3GPP TS 23.040 SMS-STATUS-REPORT. A successful PendingIntent invocation can carry a
+    // pending or negative TP-ST. CDMA has a different status layout and is not proof here.
+    private fun deliveryReport(intent: Intent, destination: String): String? {
+        val format = intent.getStringExtra("format") ?: return null
+        if (format != SmsMessage.FORMAT_3GPP) return null
+        val pdu = intent.getByteArrayExtra("pdu") ?: return null
+        if (pdu.size !in 20..256) return null
+        val smscLength = pdu[0].toInt() and 0xff
+        if (smscLength == 1 || smscLength > 12) return null
+        val tpdu = 1 + smscLength
+        // TP-MTI must be STATUS-REPORT and TP-SRQ must refer to SMS-SUBMIT, not a command.
+        if (pdu[tpdu].toInt() and 0xf3 != 0x02) return null
+        // SmsMessage.getRecipientAddress is public only since API 36. Match the exact numeric
+        // TP-RA (including TON, digit count and padding), never the service centre or a suffix.
+        val address = PhoneNumberUtils.numberToCalledPartyBCD(destination, PhoneNumberUtils.BCD_EXTENDED_TYPE_CALLED_PARTY)
+            ?: return null
+        val addressStart = tpdu + 3
+        val statusIndex = addressStart + address.size + 14 // TP-SCTS and TP-DT are seven octets each.
+        if (statusIndex != pdu.lastIndex || pdu[tpdu + 2].toInt() != destination.removePrefix("+").length ||
+            address.indices.any { pdu[addressStart + it] != address[it] }
+        ) return null
+        // No optional user data. Both timestamps in a basic report must be valid swapped BCD.
+        if (!validReportTime(pdu, statusIndex - 14) || !validReportTime(pdu, statusIndex - 7)) return null
+        val report = SmsMessage.createFromPdu(pdu, format) ?: return null
+        if (!report.isStatusReportMessage || report.status != (pdu[statusIndex].toInt() and 0xff)) return null
+        return when (report.status) {
+            Telephony.Sms.STATUS_COMPLETE -> "delivered"
+            in 0x40..0x48, in 0x60..0x65 -> "delivery-failed"
+            else -> null // Forwarded without confirmation, pending, reserved or unknown.
         }
-        return sent && delivery
     }
 
-
-
-
-
-
+    private fun validReportTime(pdu: ByteArray, offset: Int): Boolean {
+        fun field(i: Int): Int {
+            val octet = pdu[offset + i].toInt() and 0xff
+            val tens = octet and (if (i == 6) 7 else 15) // Time-zone bit 3 represents the sign.
+            val units = octet shr 4
+            return if (tens <= 9 && units <= 9) 10 * tens + units else -1
+        }
+        val year = field(0)
+        if (year < 0 || field(6) !in 0..56) return false
+        return try {
+            LocalDateTime.of(if (year >= 90) 1900 + year else 2000 + year, field(1), field(2), field(3), field(4), field(5))
+            true
+        } catch (_: java.time.DateTimeException) {
+            false
+        }
+    }
 }
+
 internal fun registerSmsReceiptReceiver(
     context: Context,
     receiver: BroadcastReceiver,
     filter: IntentFilter,
 ) {
-    ContextCompat.registerReceiver(
-        context, receiver, filter, Manifest.permission.BROADCAST_SMS, null,
-        ContextCompat.RECEIVER_NOT_EXPORTED,
-    )
+    // PendingIntent broadcasts run as their creator. A dynamic receiver's requiredPermission
+    // is checked with owningUid=-1, not the same-UID component exemption. Use AndroidX's
+    // existing signature restriction on API 30–32 and the platform private flag thereafter.
+    ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
 }
 
 private fun freezeFields(fields: Map<String, Any?>): Map<String, Any?> {

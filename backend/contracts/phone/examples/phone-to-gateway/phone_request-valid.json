@@ -1,0 +1,5 @@
+{
+  "type": "phone_request",
+  "id": "local",
+  "authorization": "write"
+}

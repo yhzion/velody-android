@@ -182,7 +182,10 @@ internal class TaskControl(
         live = { tools && it == conversation && live() }, device = phoneDevice,
         privateHost = privatePhoneHost,
         send, phoneRuntime, phoneAudio, phonePrompt,
-    )
+    ) { refusal ->
+        val owner = front
+        if (owner != null && captureEligible()) displayPhoneLine(conversation, owner, refusal.text)
+    }
 
     fun phoneOffer(event: ServerEvent.PhoneToolOffer) = phone.offer(event)
 
@@ -243,12 +246,12 @@ internal class TaskControl(
         val text = when (result) {
             is ToolResult.Answer -> {
                 if (result.text.length > 300 || '\n' in result.text || !WireCodec.taskText(result.text)) return
-                // Completion can synchronously change the binding after the status check.
-                if (!try { result.current() } catch (_: Exception) { false }) return
                 result.text
             }
             is ToolResult.Verified -> "요청한 작업을 확인했어요."
-            is ToolResult.Unverified -> "작업 결과를 확인하지 못했어요."
+            is ToolResult.Unverified -> if (result.stage == ToolResult.Stage.CONNECTION) {
+                "전화 연결 여부를 확인하지 못했어요."
+            } else "작업 결과를 확인하지 못했어요."
             is ToolResult.Failed -> "작업에 실패했어요."
             is ToolResult.Unavailable -> "지금은 이 작업을 할 수 없어요."
             ToolResult.Ambiguous -> "대상을 하나로 정할 수 없어요."
@@ -260,6 +263,19 @@ internal class TaskControl(
             }
         }
         if (link != conversation || owner != front || phone.state != PhoneApproval.State.CONSUMED || !captureEligible()) return
+        displayPhoneLine(link, owner, text)
+    }
+
+    @Synchronized
+    fun phoneRejected(link: Long, tool: PhoneTool?, stillCurrent: () -> Boolean) {
+        val owner = front ?: return
+        if (link != conversation || phone.busy || !captureEligible() || !stillCurrent()) return
+        val reason = if (tool == null) "한 번에 한 가지 작업만 정확히 말씀해 주세요. 실행하지 않았어요."
+            else PhoneToolCatalog[tool.id]?.takeIf { it.mode == PhoneTool.Mode.X }?.reason ?: return
+        displayPhoneLine(link, owner, reason)
+    }
+
+    private fun displayPhoneLine(link: Long, owner: Int, text: String) {
         val display = LookupSession(link, null, owner, PhoneQuery.UNSUPPORTED, false, elapsed)
         phoneDisplay = display
         lookupSession = display

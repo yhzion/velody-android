@@ -12,6 +12,8 @@ import android.os.Build
 import android.provider.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -103,6 +105,19 @@ class PhoneSystemExecutorsTest {
             readback(executor.execute(release))
             assertTrue(executor.execute(release) is ToolResult.Unavailable)
         }
+    }
+
+    @Test fun cancelledFocusRequestReleasesOnlyItsOwnGrant() = kotlinx.coroutines.test.runTest {
+        val audio = shadowOf(phone.baseContext.getSystemService(AudioManager::class.java)!!)
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        Dispatchers.setMain(kotlinx.coroutines.test.StandardTestDispatcher(testScheduler))
+        val request = parse("이 앱의 안내 음성용 오디오 포커스 일시적으로 요청해 줘")
+        val first = launch { executor.execute(request) }
+        testScheduler.runCurrent()
+        assertSame(ToolResult.Ambiguous, executor.execute(request))
+        first.cancelAndJoin()
+        assertTrue(executor.execute(request) is ToolResult.Unverified)
+        readback(executor.execute(parse("이 앱의 안내 음성용 오디오 포커스 반납해 줘")))
     }
 
     @Test fun settingsAreKeyScopedAndRequireLiveSpecialAccess() {

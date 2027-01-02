@@ -168,6 +168,11 @@ object WireCodec {
         return JSONObject().put("type", "android_task_answer").put("id", id).put("text", words).toString()
     }
 
+    internal fun phoneToolRequest(id: String, mode: PhoneToolMode): String {
+        require(taskId(id))
+        return JSONObject().put("type", "phone_request").put("id", id).put("authorization", mode.wire).toString()
+    }
+
     internal fun phoneToolReady(id: String, nonce: String, mode: PhoneToolMode): String =
         phoneToolFrame("phone_ready", id, nonce).put("authorization", mode.wire).toString()
 

@@ -1,0 +1,6 @@
+{
+  "type": "phone_request",
+  "id": "local",
+  "authorization": "write",
+  "text": "must not leave the phone"
+}

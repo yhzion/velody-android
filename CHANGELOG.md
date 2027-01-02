@@ -8,7 +8,7 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ### Added
 
-- Add a fail-closed native Android tool catalog and protocol. Native tool execution remains disabled until an enrolled owner/liveness verifier is available.
+- Velody can prepare phone actions without screen sharing. These new actions stay off until the phone can verify who is speaking and that the voice is live.
 
 ## [1.2.84] - 2027-01-02
 

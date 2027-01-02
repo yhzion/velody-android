@@ -16,9 +16,6 @@ use velody_logic::protocol::{CONNECTING, FEATURES, msg, server_version};
 
 const ANDROID_TOOLS: &str = "android_tools";
 
-/// Opaque phone-tool decisions stay separate from legacy Android task drafts.
-pub use crate::android_tasks::{ToolMode as PhoneToolMode, offer as phone_tool_offer};
-
 /// Of `Phone`, what only this file reads and writes.
 #[derive(Debug)]
 pub struct State {
@@ -102,11 +99,10 @@ async fn hang_up(phone: &PhoneRef) -> Result<(), Stop> {
 pub(crate) async fn welcome(phone: &PhoneRef) -> Result<(), Stop> {
     let welcome = {
         let phone = phone.borrow();
-        let features = FEATURES.iter().copied().filter(|feature| *feature != ANDROID_TOOLS).collect::<Vec<_>>();
         let fields = [
             ("session", json!(phone.id)),
             ("server_version", json!(server_version())),
-            ("features", json!(features)),
+            ("features", json!(FEATURES)),
             (ANDROID_TOOLS, Value::Bool(true)),
         ];
         let speech = phone.core.deps.synthesize_private.is_some().then(|| (velody_logic::protocol::ANDROID_TASK_SPEECH, Value::Bool(true)));
@@ -182,6 +178,11 @@ pub(crate) async fn on_control(phone: &PhoneRef, message: &str) -> Result<(), St
     }
     match kind {
         "hello" => return hello(phone, data).await,
+        "phone_request" => {
+            let mut fields = data;
+            fields.remove("type");
+            return android_tasks::requested_tool(phone, Value::Object(fields)).await;
+        }
         "phone_ready" | "phone_approval" | "phone_completion" => android_tasks::tool_frame(phone, Value::Object(data)),
         "android_task_state" => return android_tasks::reported(phone, Value::Object(data)).await,
         "android_lookup_done" => android_tasks::completed(phone, Value::Object(data)),

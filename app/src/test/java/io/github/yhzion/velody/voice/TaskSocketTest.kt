@@ -66,6 +66,7 @@ class TaskSocketTest {
             peer.listener.onMessage(first, offer)
             assertEquals(1, events.size)
             assertFalse(link.sendFor(old, WireCodec.androidLookupDone("turn")))
+            assertFalse(link.sendBinaryFor(old, byteArrayOf(1, 2)))
             assertTrue(peer.frames.isEmpty())
             peer.listener.onMessage(peer, offer)
             assertEquals(current, (events.last() as ServerEvent.AndroidLookup).origin)

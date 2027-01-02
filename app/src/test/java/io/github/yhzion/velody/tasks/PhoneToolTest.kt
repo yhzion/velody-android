@@ -11,7 +11,7 @@ class PhoneToolTest {
 
     @Test fun allSettledRequestsHaveOneLocalDispositionAndRejectSecondClauses() {
         val seen = mutableSetOf<String>()
-        for (line in examples.lines()) {
+        for (line in phoneToolRequests.lines()) {
             val (mode, id, request) = line.split(' ', limit = 3)
             assertTrue(id, seen.add(id))
             val command = requireNotNull(PhoneCommandParser.parse(request, now)) { request }
@@ -32,6 +32,9 @@ class PhoneToolTest {
             }
             assertNull(id, PhoneCommandParser.parse("$request 그리고 전화 걸어 줘", now))
             assertNull(id, PhoneCommandParser.parse("손전등 켜고 $request", now))
+            if (tool.mode != PhoneTool.Mode.R) {
+                assertTrue(id, PhoneCommandParser.reserved("$request 하지 마"))
+            }
         }
         assertEquals(145, seen.size)
         assertEquals(seen, PhoneToolCatalog.all.map { it.id }.toSet())
@@ -73,7 +76,18 @@ class PhoneToolTest {
         assertNull(PhoneToolCatalog["android.content.Intent"])
     }
 
-    private val examples = """
+    @Test fun relativeDaysAreDatesOnlyInTheCalendarRangeRule() {
+        for ((offset, day) in listOf("오늘", "내일").withIndex()) {
+            val range = requireNotNull(PhoneCommandParser.parse("$day 하루 동안의 일정 목록 알려 줘", now))
+            val start = now.toLocalDate().plusDays(offset.toLong()).atStartOfDay(now.zone)
+            assertEquals(PhoneArgs.CalendarRange(start, start.plusDays(1)), range.args)
+            assertNull(PhoneCommandParser.parse("주소록의 $day 연락처 삭제해 줘", now))
+        }
+        assertNull(PhoneCommandParser.parse("오늘 또는 내일 하루 동안의 일정 목록 알려 줘", now))
+    }
+}
+
+internal val phoneToolRequests = """
         R system.get 화면 자동 꺼짐 시간 알려 줘
         W system.put 화면 자동 꺼짐 시간 60초로 설정해 줘
         R brightness.read 시스템 화면 밝기 알려 줘
@@ -220,4 +234,3 @@ class PhoneToolTest {
         X clock.datedAlarm 기본 시계 앱에 특정 날짜 알람 추가해 줘
         X note.dump 다른 앱 비공개 메모 전체 읽어 줘
     """.trimIndent()
-}

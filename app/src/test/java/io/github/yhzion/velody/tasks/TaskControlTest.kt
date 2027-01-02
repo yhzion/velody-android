@@ -957,12 +957,46 @@ class TaskControlTest {
 
         override fun available() = granted
         override fun takeOriginal(offer: ServerEvent.PhoneToolOffer) = pending.also { pending = null }
-        override suspend fun prepare(command: PhoneCommand) = PhoneRuntime.Prepared(command, { true }) {
+        var refusal: PhoneRuntime.Refusal? = null
+        override suspend fun prepare(command: PhoneCommand): PhoneRuntime.Preparation = refusal ?: PhoneRuntime.Prepared(command, { true }) {
             executions++
             result
         }
         override fun listen(final: (PhoneFinal) -> Unit): PhoneListener = error("no approval for reads")
         override fun localResult(result: ToolResult) = control.phoneResult(result)
+    }
+
+    @Test
+    fun preparationRefusalIsPrivateAndCannotAuthorizeAnythingOrSurviveLossOfFocus() {
+        for (reason in PhoneRuntime.Refusal.entries) with(OwnerCapture(f.scope)) {
+            refusal = reason
+            capture()
+            offer()
+            assertEquals(reason.text, control.lookupAnswer.value)
+            assertFalse(control.speaking.value)
+            assertNull(control.panel.value)
+            assertEquals(0, executions)
+            assertEquals("revoked", frames.single().getString("authorization"))
+            assertFalse(frames.toString().contains(reason.text))
+            control.foreground(1, false)
+            assertNull(control.lookupAnswer.value)
+        }
+    }
+
+    @Test
+    fun onlyACurrentExcludedLocalRequestCanShowItsCatalogReason() = with(OwnerCapture(f.scope)) {
+        val excluded = requireNotNull(PhoneToolCatalog["clock.edit"])
+        control.phoneRejected(link + 1, excluded) { true }
+        control.phoneRejected(link, excluded) { false }
+        control.phoneRejected(link, PhoneToolCatalog["sms.send"]) { true }
+        assertNull(control.lookupAnswer.value)
+        control.phoneRejected(link, excluded) { true }
+        assertEquals(excluded.reason, control.lookupAnswer.value)
+        assertTrue(frames.isEmpty())
+        assertNull(control.panel.value)
+        assertFalse(control.speaking.value)
+        control.cancelPhone()
+        assertNull(control.lookupAnswer.value)
     }
 
     @Test
@@ -1079,6 +1113,7 @@ class TaskControlTest {
         val cases = listOf(
             ToolResult.Verified(ToolResult.Evidence.CALLBACK) to "작업을 확인",
             ToolResult.Unverified(ToolResult.Stage.DISPATCH) to "확인하지 못",
+            ToolResult.Unverified(ToolResult.Stage.CONNECTION) to "전화 연결 여부를 확인하지 못",
             ToolResult.Failed(ToolResult.Stage.READ) to "실패",
             ToolResult.Unavailable("private reason") to "할 수 없",
             ToolResult.Ambiguous to "하나로",

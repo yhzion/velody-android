@@ -327,7 +327,8 @@ class NativeGatewayTest(unittest.TestCase):
             ends[kind] = (greeting, code, cut.exception.rcvd, took)
         python, native = ends["gateway"], ends["native-gateway"]
         native_greeting = [dict(message) for message in native[0]]
-        self.assertTrue(native_greeting[0].pop("android_tools"))
+        self.assertIs(native_greeting[0].pop("android_tools"), True)
+        self.assertNotIn("android_tools", python[0][0])
         self.assertEqual(native_greeting, python[0])
         self.assertEqual(native[1:3], python[1:3])
         self.assertLess(native[3], python[3] + 1.0)
