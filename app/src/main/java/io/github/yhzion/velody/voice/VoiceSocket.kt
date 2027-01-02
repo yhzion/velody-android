@@ -139,13 +139,10 @@ class VoiceSocket(
         get() = synchronized(lock) { if (wanted && webSocket != null) generation else 0L }
 
     /** A reconnect cannot slip between checking the owner and queueing its state. */
-    override fun sendFor(origin: Long, text: String): Boolean = synchronized(lock) {
-        wanted && generation == origin && webSocket?.send(text) == true
-    }
+    override fun sendFor(origin: Long, text: String): Boolean = send(origin, text = text)
 
-    override fun sendBinaryFor(origin: Long, bytes: ByteArray): Boolean = synchronized(lock) {
-        wanted && generation == origin && webSocket?.send(bytes.toByteString()) == true
-    }
+    override fun sendBinaryFor(origin: Long, bytes: ByteArray): Boolean =
+        send(origin, bytes = bytes.toByteString())
 
     override fun revoke(origin: Long) {
         val stale = synchronized(lock) { webSocket?.takeIf { wanted && generation == origin } } ?: return
@@ -196,14 +193,24 @@ class VoiceSocket(
         onConnection(Connection.OFFLINE)
     }
 
-    override fun sendText(text: String): Boolean {
-        val ws = synchronized(lock) { webSocket }
-        return ws?.send(text) ?: false
-    }
+    override fun sendText(text: String): Boolean = send(null, text = text)
 
-    override fun sendBinary(bytes: ByteArray): Boolean {
-        val ws = synchronized(lock) { webSocket } ?: return false
-        return ws.send(bytes.toByteString())
+    override fun sendBinary(bytes: ByteArray): Boolean = send(null, bytes = bytes.toByteString())
+
+    private fun send(origin: Long?, text: String? = null, bytes: ByteString? = null): Boolean {
+        var lost: Pair<Long, WebSocket>? = null
+        val sent = synchronized(lock) {
+            if (origin != null && (!wanted || generation != origin)) return false
+            val ws = webSocket ?: return false
+            val ok = if (text != null) ws.send(text) else ws.send(bytes!!)
+            if (!ok) lost = generation to ws
+            ok
+        }
+        lost?.let { (gen, ws) ->
+            handleLost(gen, "send failed")
+            ws.cancel()
+        }
+        return sent
     }
 
     private fun openNow(retrying: Long? = null) {

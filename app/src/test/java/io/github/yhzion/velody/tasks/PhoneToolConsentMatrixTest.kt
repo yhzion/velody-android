@@ -18,6 +18,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -43,8 +44,9 @@ class PhoneToolConsentMatrixTest {
     private val offers = mutableListOf<PhoneToolOffer>()
     private val frames = mutableListOf<JSONObject>()
     private lateinit var control: TaskControl
+    private var verifierReady = true
     private val verifier = object : PhoneOwnerRecognizer {
-        override fun available() = true
+        override fun available() = verifierReady
         override fun open() = object : PhoneOwnerRecognizer.Stream {
             private var held: PhoneFinal? = null
             override fun accept(samples: ShortArray, ended: Long): PhoneFinal? {
@@ -148,6 +150,28 @@ class PhoneToolConsentMatrixTest {
             assertEquals("", proposal)
             assertEquals(listOf("phone_ready", "phone_completion"), frames.map { it.getString("type") })
             assertFalse("privateValue" in frames.toString() || "readable.txt" in frames.toString())
+        } finally {
+            scope.cancel()
+            file.delete()
+        }
+    }
+
+    @Test fun verifierOutageAfterOfferCannotExecuteStaleReadAfterRecovery() {
+        val file = app.getFileStreamPath("stale.txt")
+        try {
+            file.writeText("privateValue")
+            initialize()
+            wake = true
+            utter("앱 전용 파일 stale.txt 읽어 줘")
+            val offer = offers.single()
+            control.phoneOffer(offer)
+            verifierReady = false
+            assertFalse(owner.available())
+            verifierReady = true
+            dispatcher.scheduler.runCurrent()
+            assertNull(control.lookupAnswer.value)
+            assertEquals(listOf("phone_approval"), frames.map { it.getString("type") })
+            assertEquals("revoked", frames.single().getString("authorization"))
         } finally {
             scope.cancel()
             file.delete()

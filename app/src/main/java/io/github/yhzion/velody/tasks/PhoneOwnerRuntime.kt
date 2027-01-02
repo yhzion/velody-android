@@ -60,6 +60,8 @@ internal class PhoneOwnerRuntime(
         false
     }.also { if (!it) verifierEpoch.incrementAndGet() }
 
+    override fun verificationEpoch(): Long = verifierEpoch.get()
+
     private fun verified(epoch: Long) = available() && epoch == verifierEpoch.get()
 
     private class Block(val samples: ShortArray, val end: Long)

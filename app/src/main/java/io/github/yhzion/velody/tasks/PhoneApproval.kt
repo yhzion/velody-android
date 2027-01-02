@@ -53,6 +53,8 @@ internal interface PhoneListener {
  * The executor is bound to that resolution, not a fresh search by name. */
 internal interface PhoneRuntime {
     fun available(): Boolean
+    /** Changes whenever an owner-verifier outage is observed. */
+    fun verificationEpoch(): Long = 0L
     fun takeOriginal(offer: PhoneToolOffer): PhoneFinal?
     suspend fun prepare(command: PhoneCommand): Preparation?
     fun listen(final: (PhoneFinal) -> Unit): PhoneListener?
@@ -121,7 +123,9 @@ internal class PhoneApproval(
         val sent = CompletableDeferred<Boolean>()
     }
 
-    private class Decision(val offer: PhoneToolOffer, val device: String, val command: PhoneCommand, now: Long) {
+    private class Decision(
+        val offer: PhoneToolOffer, val device: String, val command: PhoneCommand, val verifierEpoch: Long, now: Long,
+    ) {
         val utterance = "${offer.nonce}:${UUID.randomUUID()}"
         var state = State.OFFERED
         var expires = now + 120_000
@@ -149,8 +153,10 @@ internal class PhoneApproval(
     /** Only cheap ownership/route checks belong here. In particular, prepared.current()
      * and PhonePrompt.valid() can call provider code and must be evaluated on IO. */
     private fun accepts(d: Decision): Boolean = try {
+        val runtime = runtime ?: return false
         active === d && d.state != State.REVOKED && live(d.offer.origin) &&
-            device() == d.device && privateHost() && runtime?.available() == true && privateHost() &&
+            device() == d.device && privateHost() && runtime.available() && privateHost() &&
+            runtime.verificationEpoch() == d.verifierEpoch &&
             elapsed() < d.expires && device() == d.device && live(d.offer.origin)
     } catch (_: Exception) {
         false
@@ -201,6 +207,7 @@ internal class PhoneApproval(
             // Only an exact retransmission of the current offer can safely go unanswered.
             // After a gateway restart, however, its replay registry may be younger than ours.
             if (event.id in reserved || event.nonce in reserved || reserved.size > 65_534) {
+                active?.let { if (!accepts(it)) revoke(it) }
                 refusal = event
             } else {
                 reserved.add(event.id)
@@ -220,7 +227,7 @@ internal class PhoneApproval(
                 if (runtime == null || command == null || command.tool.mode != expected || !live(event.origin)) {
                     refusal = event
                 } else {
-                    val d = Decision(event, owner, command, now)
+                    val d = Decision(event, owner, command, runtime.verificationEpoch(), now)
                     active = d
                     d.guard = scope.launch(timers) { guard(d) }
                     d.worker = scope.launch(io) { prepare(d) }
