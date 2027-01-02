@@ -4,6 +4,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.84] - 2027-01-02
+
+### Changed
+
+- CI uses a dedicated release runner and reuses successful checks only for identical code, scope and tool environment. Missing or stale evidence still runs the full checks.
+
 ## [1.2.83] - 2027-01-02
 
 ### Fixed
