@@ -434,7 +434,6 @@ jobs:
         run: |
           jq -n --argjson jobs "$JOBS" '{event: env.GITHUB_EVENT_NAME, base: env.CI_BASE, head: env.GITHUB_SHA,
             pr_head: env.PR_HEAD, run: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT, jobs: $jobs}' > "$RUNNER_TEMP/results.json"
-          python3 guards/ci_reuse.py --validate "$RUNNER_TEMP/results.json"
           jq -r '
             .jobs as $j | $j.guards.outputs as $g | $j.test.outputs as $t |
             "### CI: \(.event) at `\(.head)`",
@@ -457,6 +456,7 @@ jobs:
       - name: Require the general checks and every selected proof
         shell: bash
         run: |
+          python3 guards/ci_reuse.py --validate "$RUNNER_TEMP/results.json"
           jq -e '
             def proof($selected; $job):
               ($selected == "true" and $job.result == "success" and $job.outputs.replay == "success") or

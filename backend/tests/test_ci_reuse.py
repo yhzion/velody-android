@@ -67,6 +67,28 @@ class ReuseTest(unittest.TestCase):
         self.current["job"] = job
         return ci_reuse.valid_candidate(self.record, self.api_jobs, self.current, job, TREE)
 
+    def test_newest_run_wins_over_a_later_retry_of_an_older_run(self):
+        repo = self.current["repo"]
+        pr = {"head": {"sha": PR}}
+        older = {
+            "path": ci_reuse.CI_PATH,
+            "workflow_id": 1,
+            "head_repository": {"full_name": repo},
+            "head_sha": PR,
+            "id": 120,
+            "run_number": 20,
+            "run_attempt": 3,
+            "status": "completed",
+            "conclusion": "success",
+            "updated_at": "2026-12-21T17:00:00Z",
+        }
+        latest = dict(older, id=123, run_number=21, run_attempt=1, updated_at="2026-12-21T16:00:00Z")
+        for status, conclusion in [("queued", None), ("in_progress", None), ("completed", "failure"), ("completed", "success")]:
+            current = dict(latest, status=status, conclusion=conclusion)
+            for runs in ([older, current], [current, older]):
+                with self.subTest(status=status, conclusion=conclusion, first=runs[0]["id"]), patch.object(ci_reuse, "api", return_value={"workflow_runs": runs}):
+                    self.assertEqual(ci_reuse.candidate_runs(repo, pr, 1), [current] if conclusion == "success" else [])
+
     def test_same_tree_and_environment_are_reusable(self):
         decision = self.validate()
         self.assertEqual(decision["outputs"]["native"], "success")

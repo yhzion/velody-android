@@ -255,7 +255,8 @@ def candidate_runs(repo: str, pr: dict, workflow_id: int) -> list[dict]:
     runs = [run for run in runs.get("workflow_runs", []) if run.get("path") == CI_PATH and run.get("workflow_id") == workflow_id and (run.get("head_repository") or {}).get("full_name") == repo]
     if not runs:
         return []
-    latest = max(runs, key=lambda run: (run["run_attempt"], run["updated_at"]))
+    # A rerun changes updated_at and run_attempt, but never the workflow's run number.
+    latest = max(runs, key=lambda run: (run["run_number"], run["run_attempt"]))
     if latest.get("status") != "completed" or latest.get("conclusion") != "success":
         return []
     return [latest]
