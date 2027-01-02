@@ -1,4 +1,5 @@
 import contextlib
+import fcntl
 import http.client
 import importlib.util
 import io
@@ -9,9 +10,11 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,6 +22,9 @@ spec = importlib.util.spec_from_file_location("roll", ROOT / "deploy/roll.py")
 roll = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(roll)
 roll.UNITS = roll.STATE = Path("/nonexistent")  # no test reads or writes what is installed or noted on this machine
+sys.path.insert(0, str(ROOT / "backend"))
+import growth  # noqa: E402
+
 UNITS = roll.units(ROOT)
 STARTS = {name: roll.runs(file.read_text()) for name, file in UNITS.items()}
 
@@ -227,6 +233,151 @@ class MainTest(unittest.TestCase):
             code = roll.main()
         return code, json.loads(out.getvalue()), calls
 
+    def told_with(self, growth, rolls, *flags, state=None):
+        """Runs a roll that ends as ``rolls`` says, and returns its receipt; a dry one writes none."""
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            mock.patch.object(roll, "roll", side_effect=rolls),
+            mock.patch.object(roll, "run", lambda *argv, **more: ""),
+            mock.patch.object(roll, "STATE", state or Path(folder)),
+            mock.patch.dict(sys.modules, {"growth": growth}),
+            mock.patch.object(sys, "path", list(sys.path)),
+            mock.patch("sys.argv", ["roll.py", *(flags if "--back" in flags else ("--to", "origin/main", *flags))]),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            roll.main()
+            receipt = (state or Path(folder)) / "roll.json"
+            return json.loads(receipt.read_text()) if receipt.exists() else None
+
+    def told_and_proposed(self, rolls):
+        growth = mock.Mock()
+        receipt = self.told_with(growth, rolls)
+        return receipt, growth.Repairs.return_value.propose.call_count
+
+    ASKED = "서버에 새 버전이 제대로 적용됐는지 확인하지 못했어요. 원인을 찾아서 고쳐 볼까요?"
+
+    @staticmethod
+    def ends(to, ok=True, requested=None):
+        """A roll to ``to`` that ends so."""
+        result = {"ok": ok, "requested": to if requested is None else requested, "from": "f" * 40, "to": to, "services": []}
+        return lambda *_, **__: result | {"problem": "" if ok else "velody-stage does not come back"}
+
+    def test_a_roll_that_lands_withdraws_only_what_it_has_made_untrue(self):
+        history = new, later = "b" * 40, "c" * 40
+
+        def contains(commit, earlier):
+            if earlier not in history:
+                raise RuntimeError("git rev-list: unknown revision")
+            return history.index(earlier) <= history.index(commit)
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(roll, "contains", contains):
+            repairs = growth.Repairs(Path(folder) / "growth.json")
+            kept = SimpleNamespace(Repairs=lambda **_: repairs)
+
+            def waiting():
+                return [one.get("about", one["order"]) for one in json.loads(repairs.path.read_text())["waiting"]]
+
+            repairs.propose("something else", "?", "another mistake")
+            # From before proposals named their commit: nothing tells whether theirs has landed, unless the same failure names it later.
+            repairs.propose("roll of before", self.ASKED, "older, of an unknown commit", now=growth.AGAIN_S)  # long enough ago to be proposed again
+            repairs.propose(f"roll {later}", self.ASKED, "older, of the same commit", now=growth.AGAIN_S)  # long enough ago to be proposed again
+            before = ["another mistake", "older, of an unknown commit", "older, of the same commit"]
+            self.told_with(kept, self.ends("v9.9.9", ok=False))
+            self.told_with(kept, self.ends(later, ok=False))
+            self.told_with(kept, self.ends(new))
+            self.assertEqual(waiting(), [*before, "v9.9.9", later], "what has not landed is still asked about")
+            self.told_with(kept, self.ends(later), "--dry")
+            self.told_with(kept, self.ends(later), "--back")
+            self.assertEqual(waiting(), [*before, "v9.9.9", later], "nothing was applied")
+            self.told_with(kept, self.ends(later))
+            self.assertEqual(waiting(), [*before[:2], "v9.9.9"], "only what is shown to have landed is taken back")
+            self.told_with(kept, self.ends(later, ok=False))
+            self.assertEqual(waiting(), [*before[:2], "v9.9.9", later], "a new failure of what was withdrawn is lost")
+
+    def test_a_repair_order_names_the_receipt_of_its_own_roll(self):
+        failed, unrelated = "a" * 40, "c" * 40
+        for requested, name in ((failed, f"rolls/{failed}.json"), ("", "roll.json")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder, mock.patch.object(roll, "contains", str.__eq__):
+                repairs = growth.Repairs(Path(folder) / "growth.json")
+                kept = SimpleNamespace(Repairs=lambda **_: repairs)
+                self.told_with(kept, self.ends(failed, ok=False, requested=requested), state=Path(folder))
+                if requested:
+                    self.told_with(kept, self.ends(unrelated), state=Path(folder))
+                order = json.loads(repairs.path.read_text())["waiting"][0]["order"]
+                self.assertIn(f"{Path(folder) / name}에 있어", order)
+                self.assertEqual(json.loads((Path(folder) / name).read_text())["to"], failed, "the order sends him to another roll's receipt")
+
+    def test_the_proposals_are_kept_by_the_growth_py_of_the_running_roll(self):
+        older = "class Repairs:\n    def __init__(self, **_):\n        pass\n\n    def propose(self, what, text, order):\n        pass\n"
+        commit = "a" * 40
+        for case in ("run from another checkout", "the checkout goes back under it"):
+            with self.subTest(case), tempfile.TemporaryDirectory() as folder:
+                live, source = Path(folder) / "live", ROOT
+                (live / "backend").mkdir(parents=True)
+                (live / "backend/growth.py").write_text(older)
+                if case == "the checkout goes back under it":
+                    source = live
+                    shutil.copy(ROOT / "backend/growth.py", live / "backend/growth.py")
+
+                def ends(ok, live=live):
+                    def rolled(*args, **more):
+                        (live / "backend/growth.py").write_text(older)
+                        return self.ends(commit, ok)()
+
+                    return rolled
+
+                with (
+                    mock.patch.dict(os.environ, {"HOME": folder}),  # the proposals are kept under it
+                    mock.patch.dict(sys.modules),
+                    mock.patch.object(roll, "LIVE", live),
+                    mock.patch.object(roll, "SOURCE", source),
+                    mock.patch.object(roll, "STATE", Path(folder)),
+                    mock.patch.object(roll, "contains", str.__eq__),
+                    mock.patch.object(roll, "run", lambda *argv, **more: ""),
+                    mock.patch.object(sys, "path", [at for at in sys.path if at != str(ROOT / "backend")]),
+                    mock.patch("sys.argv", ["roll.py", "--to", "origin/main"]),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    for ok, waiting in ((False, [commit]), (True, [])):
+                        sys.modules.pop("growth", None)  # each roll is a process of its own
+                        if source == live:
+                            shutil.copy(ROOT / "backend/growth.py", live / "backend/growth.py")
+                        with mock.patch.object(roll, "roll", side_effect=ends(ok)):
+                            self.assertEqual(roll.main(), 0 if ok else 1)
+                        kept = json.loads((Path(folder) / ".local/state/velody/growth.json").read_text())
+                        self.assertEqual([one["about"] for one in kept["waiting"]], waiting)
+
+    def test_a_roll_does_not_wait_for_ever_for_the_proposals(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(roll, "REPAIRS_S", 0.2, create=True):
+            path = Path(folder) / "growth.json"
+            kept = SimpleNamespace(Repairs=lambda **how: growth.Repairs(path, **how))
+            with path.with_suffix(".lock").open("w") as held:
+                for ok in (True, False):
+                    with self.subTest(ok=ok), contextlib.redirect_stderr(io.StringIO()) as said:
+                        fcntl.flock(held, fcntl.LOCK_EX)
+                        release = threading.Timer(5.0, fcntl.flock, (held, fcntl.LOCK_UN))
+                        release.start()
+                        self.assertEqual(self.told_with(kept, self.ends("a" * 40, ok))["ok"], ok)
+                        self.assertTrue(release.is_alive(), "the roll waited for as long as another one held the lock")
+                        release.cancel()
+                        self.assertIn("could not bring the proposed repairs up to date", said.getvalue())
+            self.assertFalse(path.exists())
+
+    def test_a_roll_that_somebody_stopped_proposes_no_repair(self):
+        child_probe(type(self).__name__, "probe_stopped_roll")
+
+    def probe_stopped_roll(self):
+        for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, signal.SIG_DFL)
+            receipt, proposed = self.told_and_proposed(lambda *_, **__: signal.raise_signal(sig))
+            self.assertEqual((receipt["ok"], receipt["exit"], receipt["problem"], proposed), (False, 1, f"interrupted by {sig.name}", 0), "a stopped roll is proposed for repair")
+
+    def test_what_went_wrong_besides_a_stop_is_still_proposed_for_repair(self):
+        for problem in ("velody-gateway does not come back", "interrupted by SIGTERM; velody-stage does not come back"):
+            with self.subTest(problem=problem):
+                result = {"ok": False, "requested": "", "from": "", "to": "new", "services": [], "problem": problem}
+                self.assertEqual(self.told_and_proposed(lambda *_, **__: result)[1], 1)
+
     def test_a_failure_names_the_commit_it_was_asked_for(self):
         for rev_parse, wanted in (("c" * 40, "c" * 40), ("", "origin/main")):
             with self.subTest(rev_parse=rev_parse):
@@ -246,6 +397,7 @@ class MainTest(unittest.TestCase):
             tempfile.TemporaryDirectory() as folder,
             mock.patch.object(roll, "STATE", Path(folder)),
             mock.patch.object(roll, "roll", return_value=result),
+            mock.patch.dict(sys.modules, {"growth": mock.Mock()}),
             mock.patch("sys.argv", ["roll.py", "--to", asked]),
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
@@ -321,8 +473,6 @@ class BackRefusalsTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, r"1 job\(s\).*--drop-newer"):
                 roll.refuse_loss(roll.forgotten(live, copy), False)
             roll.refuse_loss(roll.forgotten(live, copy), True)
-
-
 
 
 class RunTest(unittest.TestCase):

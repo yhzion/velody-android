@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import json
 import sys
+import itertools
 import tempfile
 import time
 import unittest
@@ -96,6 +97,7 @@ class FaultSetting:
     """The gateway and its phones, with everything around them played."""
 
     clip_s = 0.3
+    device = "fold"  # the phone that ``phone`` connects
     aecho = True  # the phone cancels Velody's own voice with its playback reference (#90), as the Fold8 does
 
     def shorten(self):
@@ -134,7 +136,7 @@ class FaultSetting:
     async def phone(self, mode="continuous"):
         port = self.server.sockets[0].getsockname()[1]
         phone = Phone(await websockets.connect(f"ws://127.0.0.1:{port}/v1/voice?token=secret"))
-        await phone.send(type="hello", device="fold", mode=mode, wake=False, aecho=self.aecho)
+        await phone.send(type="hello", device=self.device, mode=mode, wake=False, aecho=self.aecho)
         await asyncio.sleep(0.05)
         return phone
 
@@ -353,13 +355,10 @@ class SpeakingTest(FaultCase):
 class OrderQuestionTest(FaultCase):
     QUESTION = "'테스트 돌려' 이렇게 할까요?"
 
+    devices = itertools.count(1)
     async def ordered(self, mode="continuous"):
         """He has pointed at something, and what would be done waits for his yes. The agent is played."""
-        await asyncio.sleep(0.1)
-        self.actions.phones.clear()  # nothing of an earlier case comes along
-        self.actions._late.clear()
-        for waiting in (self.actions._line, self.actions._asker, self.actions._kept):
-            waiting.clear()
+        self.device = f"fold-{next(self.devices)}"  # a phone of its own: what an earlier case has not heard yet is told to that one
         self.orders = []
         self.actions.agent = FakeAgent(heard=self.orders)
         self.mind(template="agent", action={"order": "테스트 돌려"}, say="네, 전할게요.")
@@ -592,7 +591,7 @@ class OrderQuestionTest(FaultCase):
         self.actions.devloop = devloop = FakeDevLoop()
         self.actions.watch_dev = lambda: None
         self.actions.roles.text = "노래 카드를 없앴어요. 적용할까요?"
-        await self.actions.announce_dev("fold", devloop.task)
+        await self.actions.announce_dev(session.device, devloop.task)
         await settled(0.4)
         self.assertEqual((phone.said(), session.question.text), ([self.QUESTION], self.QUESTION), "the order still waits")
         await self.press(phone, actions.NO["answer"])

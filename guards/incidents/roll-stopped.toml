@@ -1,0 +1,39 @@
+# What a server rollout wrongly left asking for repair: one that somebody stopped, and one whose version has since landed.
+
+[[incident]]
+id = "rust-later-roll-stopped"
+fixed = "1.2.83"
+says = "적용하던 일을 중간에 멈춰도"
+cause = "a roll that somebody stopped while it only waited for quiet ended like a failed one and proposed its own repair; he was asked a day later, when a second roll of the same commit had long succeeded and had written over the receipt the order points to"
+kind = "release"
+guards = ["test:test_roll.MainTest.test_a_roll_that_somebody_stopped_proposes_no_repair"]
+[incident.replant]
+file = "deploy/roll.py"
+old = 'if repairs and told["problem"] not in STOPPED:'
+new = 'if repairs:'
+[incident.rust]
+guards = ["cargo:velody-work::roll::a_roll_that_somebody_stopped_proposes_no_repair"]
+marker = "a stopped roll is proposed for repair"
+[incident.rust.replant]
+file = "backend/native/velody-work/src/roll.rs"
+old = '!options.undo() && !stopped {'
+new = '!options.undo() {'
+
+[[incident]]
+id = "rust-later-roll-landed"
+fixed = "1.2.83"
+says = "앞서 실패한 배포를 고쳐 볼지"
+cause = "a repair proposed by a roll that failed went on waiting after a later roll had applied the same commit, and he would still be asked whether the new version had reached the server"
+kind = "order"
+guards = ["test:test_roll.MainTest.test_a_roll_that_lands_withdraws_only_what_it_has_made_untrue"]
+[incident.replant]
+file = "deploy/roll.py"
+old = 'repairs.withdraw(ASK, lambda commit: landed(told["to"], commit))'
+new = 'pass'
+[incident.rust]
+guards = ["cargo:velody-work::roll::a_roll_that_lands_withdraws_only_what_it_has_made_untrue"]
+marker = "only what is shown to have landed is taken back"
+[incident.rust.replant]
+file = "backend/native/velody-work/src/roll.rs"
+old = 'repairs.withdraw(ASK, |commit| ctl.contains(&told.to, commit).unwrap_or(false))'
+new = 'Ok(())'

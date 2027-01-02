@@ -285,6 +285,9 @@ impl Receipt {
     }
 }
 
+/// How long a roll waits for the proposals while another process has them.
+const REPAIRS_WAIT: Duration = Duration::from_secs(5);
+
 fn lock(state: &Path) -> io::Result<Option<File>> {
     fs::create_dir_all(state)?;
     let file = File::create(state.join("roll.lock"))?;
@@ -319,24 +322,32 @@ pub(crate) fn report(paths: &Paths, runner: &mut dyn Runner, options: &Options) 
         }
     };
     if !options.dry() {
-        let now = runner.wall();
+        let now = ctl.runner.wall();
         told.at = Some(now);
         told.exit = Some(told.code());
         if told.write(&paths.state).is_err() {
-            runner.notice("could not write the roll's receipt");
+            ctl.runner.notice("could not write the roll's receipt");
         }
-        if !told.ok && !options.undo() {
-            let repair = Repairs::new(paths.state.join("growth.json")).propose(
-                &format!("roll {}", told.to),
-                "서버에 새 버전이 제대로 적용됐는지 확인하지 못했어요. 원인을 찾아서 고쳐 볼까요?",
-                &format!(
+        // A roll that somebody stopped, and that has nothing else to tell of, leaves nothing to repair.
+        let stopped = matches!(told.problem.as_str(), "interrupted by SIGHUP" | "interrupted by SIGINT" | "interrupted by SIGTERM");
+        if !options.undo() && !stopped {
+            const ASK: &str = "서버에 새 버전이 제대로 적용됐는지 확인하지 못했어요. 원인을 찾아서 고쳐 볼까요?";
+            ctl.interruptible = false;
+            let repairs = Repairs::new(paths.state.join("growth.json")).patient_for(REPAIRS_WAIT);
+            let kept = if told.ok {
+                // A roll that lands takes back what it has made untrue; a name git cannot tell of has not landed.
+                repairs.withdraw(ASK, |commit| ctl.contains(&told.to, commit).unwrap_or(false))
+            } else {
+                // its own receipt, where it has one: the next roll writes over roll.json
+                let receipt = if told.requested.is_empty() { "roll.json".to_owned() } else { format!("rolls/{}.json", told.requested) };
+                let order = format!(
                     "벨로디 서버를 새 버전으로 바꾸는 deploy/roll.py가 실패했어. 원인을 찾아서 고쳐 줘. 결과는 이 컴퓨터의 {}에 있어.",
-                    paths.state.join("roll.json").display()
-                ),
-                now,
-            );
-            if repair.is_err() {
-                runner.notice("could not propose a repair");
+                    paths.state.join(receipt).display()
+                );
+                repairs.propose_about(&format!("roll {}", told.to), ASK, &order, &told.to, now).map(drop)
+            };
+            if kept.is_err() {
+                ctl.runner.notice("could not bring the proposed repairs up to date");
             }
         }
     }
