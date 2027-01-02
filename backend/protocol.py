@@ -11,12 +11,14 @@ Phone -> gateway
   binary   PCM16 little-endian, mono, 24 kHz microphone audio, any chunk size
            (the app sends 3200-sample chunks).
   hello    {"type":"hello","device":str,"app_version":str,"mode":Mode,
-            "wake":bool,"location":Location|null,"aecho":bool,"navigation":true?,"navigating":bool?,"android_tasks":true?,"android_lookups":true?}
+            "wake":bool,"location":Location|null,"aecho":bool,"navigation":true?,"navigating":bool?,"android_tasks":true?,"android_lookups":true?,"android_tools":true?}
            android_tasks: the phone can review Android task drafts on this connection; absent means unavailable.
            android_lookups: with android_tasks and an identified phone, accept read-only questions without opening another app.
+           android_tools: with top-level welcome.android_tools true, the first identified hello with literal true enables opaque phone-tool decisions independently of android_tasks and android_lookups.
            navigation: the phone can follow a way (below); navigating: it still is
            aecho: the phone cancels Velody's own voice with its playback reference (the call
            audio mode's echo canceller fed by her voice track). Private readback always discards microphone input through its echo tail.
+
   android_lookup_done {"type":"android_lookup_done","id":str,"speak":true?}
            Close the matching lookup silently on this line. No facts or status. Only an opted-in answer may request speech.
   android_task_state {"type":"android_task_state","id":str,"state":"active"|"verified"|"reply"|"blocked"|"uncertain"|"cancelled"|"declined"}
@@ -26,6 +28,15 @@ Phone -> gateway
   android_task_answer {"type":"android_task_answer","id":str,"text":str}
            Once within 10 s of an approved reply or an opted-in lookup completion on the same line, only with welcome.android_task_speech true.
            Nonblank, at most 300 UTF-16 units. Never for manual invitations or remote tasks.
+  phone_request {"type":"phone_request","id":str,"authorization":"read"|"write"}
+           Only after mutual negotiation and a verified local microphone final. A fresh opaque id requests an offer. No text or command. Never grants consent.
+  phone_ready {"type":"phone_ready","id":str,"nonce":str,"authorization":"read"|"write"}
+           Match the phone_offer on this socket. Reads have 120 seconds to complete. Writes require fresh approval within 30 seconds, then have 120 seconds to complete.
+  phone_approval {"type":"phone_approval","id":str,"nonce":str,"authorization":"approved"|"declined"|"revoked"}
+           approved and declined are valid only in Ready(Write). revoked is valid in Offered and Ready for both read and write; after Approved, revoked must not change state. approved is consumed once. No proposal, action or arguments.
+  phone_completion {"type":"phone_completion","id":str,"nonce":str,"result":"verified"|"unverified"|"failed"|"denied"|"unavailable"|"ambiguous"|"cancelled"}
+           After phone_ready for read, or phone_approval approved for write. Result status only; never the result value or private payload.
+
   set_mode {"type":"set_mode","mode":Mode,"reason":str,"aecho":bool}   aecho: for the mode asked for.
            reason "orb_hold" (tap): the phone is muted and he holds the screen to talk; the exchange stays open until ``release``.
            reason "mute" (tap): he has muted a continuous conversation; what is under way is finished, then it is idle
@@ -54,12 +65,13 @@ Phone -> gateway
   disconnect {"type":"disconnect","id":str}
   signed_in {"type":"signed_in","state":str,"code":str?,"error":str?,"error_description":str?}
            what the page has sent back to the phone, as it came. The code is a key: it is written nowhere
+
   ping     {"type":"ping","t":int}
 
 Gateway -> phone
   binary   PCM16 little-endian, mono, 24 kHz assistant audio.
-  welcome  {"type":"welcome","session":str,"server_version":str,"features":[str],"android_task_speech":true?}
-           Rust only: the optional flag requires confirmed private synthesis on this machine. Absent means screen only.
+  welcome  {"type":"welcome","session":str,"server_version":str,"features":[str],"android_task_speech":true?,"android_tools":true?}
+           Rust only: the optional private-synthesis flag requires confirmed local voice support. The optional android_tools boolean is a top-level capability, not a features entry; absent means no native phone-tool frames.
   mode     {"type":"mode","mode":Mode,"reason":str}       authoritative mode
   state    {"type":"state","state":State}
   assistant_text {"type":"assistant_text","delta":str}
@@ -71,6 +83,9 @@ Gateway -> phone
   android_task_speech_end {"type":"android_task_speech_end","id":str}
            Only on the submitting line, after the last audio frame or when the matching answer could not be spoken.
            The phone keeps casting off until playback drains or the line ends.
+  phone_offer {"type":"phone_offer","id":str,"nonce":str,"authorization":"read"|"write"}
+           Echo the phone_request id and mode with a fresh gateway nonce on this line only. Expire after 120 seconds without readiness. Never a proposal, action, argument, Intent, URI, class or shell command.
+
   user_text {"type":"user_text","text":str,"final":bool,"seq":int}  the same seq again corrects the words in place
   models   {"type":"models","items":[{"id":str,"name":str,"provider":str}],"roles":[{"id":str,"title":str,"about":str}],
             "current":{role id: model id},"error":str|null}  what each model may be chosen for, in this order; error: why the choice was refused
@@ -113,7 +128,7 @@ import json
 
 SAMPLE_RATE = 24_000
 GATEWAY_PORT = 8121
-SERVER_VERSION = "1.2.84"
+SERVER_VERSION = "1.2.85"
 TAP_IDLE_SECONDS = 2.5
 MODES = ("idle", "tap", "continuous")
 STATES = ("idle", "listening", "thinking", "speaking")

@@ -409,3 +409,474 @@ async fn strict_status_frames_do_not_cross_reconnects_or_become_commands() {
         })
         .await;
 }
+
+use crate::android_tasks::{ToolMode, ToolPhase};
+
+fn tool_hello(device: &str, tools: Option<Value>, legacy: Option<Value>) -> Value {
+    let mut hello =
+        json!({"type":"hello", "device":device, "app_version":"test", "wake":false, "aecho":true, "mode":"idle", "location":null});
+    if let Some(value) = legacy {
+        hello["android_tasks"] = value;
+    }
+    if let Some(value) = tools {
+        hello["android_tools"] = value;
+    }
+    hello
+}
+
+async fn open_tools(rig: &Rig, device: &str, tools: Option<Value>, legacy: Option<Value>) -> Client {
+    let client = rig.connect(device).await;
+    client.control(&tool_hello(device, tools, legacy)).await;
+    client.phone.borrow_mut().mode = Mode::Tap;
+    client
+}
+
+async fn tool_offer(client: &Client, id: &str, nonce: &str, mode: crate::android_tasks::ToolMode) -> bool {
+    crate::android_tasks::offer(&client.phone, id, nonce, mode).await.unwrap()
+}
+
+async fn drain(client: &mut Client, observed: &mut Vec<Value>) {
+    observed.extend(client.messages().await);
+}
+
+fn mode_wire(mode: ToolMode) -> &'static str {
+    match mode {
+        ToolMode::Read => "read",
+        ToolMode::Write => "write",
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn phone_decision_requires_first_identified_mutual_hello() {
+    LocalSet::new()
+        .run_until(async {
+            let rig = Rig::new();
+            let mut enabled = open_tools(&rig, "enabled", Some(json!(true)), None).await;
+            assert!(tool_offer(&enabled, "D", "N", crate::android_tasks::ToolMode::Write).await);
+            assert_eq!(enabled.messages().await, [json!({"type":"phone_offer", "id":"D", "nonce":"N", "authorization":"write"})]);
+
+            for tools in [None, Some(json!(false)), Some(json!("true")), Some(json!(1))] {
+                let rig = Rig::new();
+                let mut old = open_tools(&rig, "old", tools, None).await;
+                assert!(!tool_offer(&old, "D", "N", crate::android_tasks::ToolMode::Write).await);
+                assert!(old.messages().await.is_empty());
+            }
+            let rig = Rig::new();
+            let mut anonymous = open_tools(&rig, "", Some(json!(true)), None).await;
+            assert!(!tool_offer(&anonymous, "D", "N", crate::android_tasks::ToolMode::Write).await);
+            assert!(anonymous.messages().await.is_empty());
+
+            let rig = Rig::new();
+            let mut late = open_tools(&rig, "late", None, None).await;
+            late.control(&tool_hello("late", Some(json!(true)), None)).await;
+            assert!(!tool_offer(&late, "D", "N", crate::android_tasks::ToolMode::Write).await);
+            assert!(late.messages().await.is_empty());
+
+            let rig = Rig::new();
+            let mut old = open_tools(&rig, "legacy", Some(json!(false)), Some(json!(true))).await;
+            assert!(!tool_offer(&old, "D", "N", crate::android_tasks::ToolMode::Write).await);
+            old.report(MANUAL, "active").await;
+            old.report(MANUAL, "verified").await;
+            assert_eq!(old.messages().await, [json!({"type":"assistant_text", "delta":"휴대폰에서 작업 완료를 확인했어요."})]);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn phone_decision_rejects_replay_mismatch_and_injection() {
+    LocalSet::new()
+        .run_until(async {
+            let rig = Rig::new();
+            let mut client = open_tools(&rig, "tools", Some(json!(true)), None).await;
+            let mut observed = Vec::new();
+            assert!(tool_offer(&client, "D", "N", ToolMode::Write).await);
+            drain(&mut client, &mut observed).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Write)));
+
+            for raw in [
+                r#"{"type":"phone_ready","id":"D","nonce":"N","authorization":"write","intent":"x"}"#,
+                r#"{"type":"phone_ready","id":"D","id":"E","nonce":"N","authorization":"write"}"#,
+                r#"{"type":"phone_ready","id":"D","nonce":"N","authorization":"read"}"#,
+                r#"{"type":"phone_ready","id":"D","nonce":"N","authorization":1}"#,
+                r#"{"type":"phone_ready","id":"D","nonce":"N","authorization":{"write":true}}"#,
+                r#"{"type":"phone_ready","id":"D","nonce":"N","authorization":{"write":null}}"#,
+            ] {
+                line::on_control(&client.phone, raw).await.unwrap();
+                assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Write)), "{raw}");
+            }
+            client.control(&json!({"type":"phone_approval", "id":"D", "nonce":"N", "authorization":"approved"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Write)));
+            client.control(&json!({"type":"phone_approval", "id":"D", "nonce":"N", "authorization":"declined"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Write)));
+
+            client.control(&json!({"type":"phone_ready", "id":"D", "nonce":"X", "authorization":"write"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Write)));
+            client.control(&json!({"type":"phone_completion", "id":"D", "nonce":"N", "result":"verified"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Write)));
+
+            client.control(&json!({"type":"phone_ready", "id":"D", "nonce":"N", "authorization":"write"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Ready(ToolMode::Write)));
+            client.control(&json!({"type":"phone_completion", "id":"D", "nonce":"N", "result":"verified"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Ready(ToolMode::Write)));
+            client.control(&json!({"type":"phone_approval", "id":"X", "nonce":"N", "authorization":"approved"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Ready(ToolMode::Write)));
+            client.control(&json!({"type":"phone_approval", "id":"D", "nonce":"N", "authorization":{"approved":true}})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Ready(ToolMode::Write)));
+            client.control(&json!({"type":"phone_approval", "id":"D", "nonce":"N", "authorization":{"approved":null}})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Ready(ToolMode::Write)));
+
+            client.control(&json!({"type":"phone_approval", "id":"D", "nonce":"N", "authorization":"approved"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Approved));
+            client.control(&json!({"type":"phone_approval", "id":"D", "nonce":"N", "authorization":"approved"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Approved));
+            client.control(&json!({"type":"phone_approval", "id":"D", "nonce":"N", "authorization":"revoked"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Approved));
+
+            client.control(&json!({"type":"phone_completion", "id":"D", "nonce":"N", "result":{"verified":true}})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Approved));
+            client.control(&json!({"type":"phone_completion", "id":"D", "nonce":"N", "result":{"verified":null}})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Approved));
+
+            client.control(&json!({"type":"phone_completion", "id":"D", "nonce":"N", "result":"verified"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), None);
+            client.control(&json!({"type":"phone_completion", "id":"D", "nonce":"N", "result":"verified"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), None);
+
+            assert!(!tool_offer(&client, "D", "N", ToolMode::Write).await);
+            assert!(!tool_offer(&client, "D", "N2", ToolMode::Write).await);
+            assert!(!tool_offer(&client, "D2", "N", ToolMode::Write).await);
+            assert!(tool_offer(&client, "D2", "N2", ToolMode::Write).await);
+            drain(&mut client, &mut observed).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Write)));
+            client.control(&json!({"type":"phone_approval", "id":"D2", "nonce":"N2", "authorization":"revoked"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), None);
+            client.control(&json!({"type":"phone_ready", "id":"D2", "nonce":"N2", "authorization":"write"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), None);
+
+            assert!(tool_offer(&client, "R", "M", ToolMode::Read).await);
+            drain(&mut client, &mut observed).await;
+            client.control(&json!({"type":"phone_approval", "id":"R", "nonce":"M", "authorization":"approved"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Read)));
+            client.control(&json!({"type":"phone_ready", "id":"R", "nonce":"M", "authorization":"read"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Ready(ToolMode::Read)));
+            client.control(&json!({"type":"phone_approval", "id":"R", "nonce":"M", "authorization":"approved"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Ready(ToolMode::Read)));
+            client.control(&json!({"type":"phone_approval", "id":"R", "nonce":"M", "authorization":"declined"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Ready(ToolMode::Read)));
+
+            client.control(&json!({"type":"phone_completion", "id":"R", "nonce":"M", "result":"unverified"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), None);
+
+            assert!(tool_offer(&client, "D3", "N3", ToolMode::Write).await);
+            drain(&mut client, &mut observed).await;
+            client.control(&json!({"type":"phone_ready", "id":"D3", "nonce":"N3", "authorization":"write"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Ready(ToolMode::Write)));
+            client.control(&json!({"type":"phone_approval", "id":"D3", "nonce":"N3", "authorization":"declined"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), None);
+            client.control(&json!({"type":"phone_completion", "id":"D3", "nonce":"N3", "result":"verified"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), None);
+
+            assert!(tool_offer(&client, "D4", "N4", ToolMode::Write).await);
+            drain(&mut client, &mut observed).await;
+            drain(&mut client, &mut observed).await;
+            assert_eq!(
+                observed,
+                [
+                    json!({"type":"phone_offer", "id":"D", "nonce":"N", "authorization":"write"}),
+                    json!({"type":"phone_offer", "id":"D2", "nonce":"N2", "authorization":"write"}),
+                    json!({"type":"phone_offer", "id":"R", "nonce":"M", "authorization":"read"}),
+                    json!({"type":"phone_offer", "id":"D3", "nonce":"N3", "authorization":"write"}),
+                    json!({"type":"phone_offer", "id":"D4", "nonce":"N4", "authorization":"write"}),
+                ]
+            );
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn phone_decision_revokes_in_offered_and_ready_for_both_modes() {
+    LocalSet::new()
+        .run_until(async {
+            let rig = Rig::new();
+            let mut client = open_tools(&rig, "tools", Some(json!(true)), None).await;
+            let mut observed = Vec::new();
+            for (index, mode) in [ToolMode::Read, ToolMode::Write].into_iter().enumerate() {
+                for ready in [false, true] {
+                    let id = format!("R{index}{}", if ready { "R" } else { "O" });
+                    let nonce = format!("N{index}{}", if ready { "R" } else { "O" });
+                    assert!(tool_offer(&client, &id, &nonce, mode).await);
+                    drain(&mut client, &mut observed).await;
+                    assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(mode)));
+                    if ready {
+                        client
+                            .control(
+                                &json!({"type":"phone_ready", "id":id.as_str(), "nonce":nonce.as_str(), "authorization":mode_wire(mode)}),
+                            )
+                            .await;
+                        assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Ready(mode)));
+                    }
+                    client
+                        .control(&json!({"type":"phone_approval", "id":id.as_str(), "nonce":nonce.as_str(), "authorization":"revoked"}))
+                        .await;
+                    assert_eq!(crate::android_tasks::decision_phase(&client.phone), None);
+                    client
+                        .control(&json!({"type":"phone_completion", "id":id.as_str(), "nonce":nonce.as_str(), "result":"verified"}))
+                        .await;
+                    assert_eq!(crate::android_tasks::decision_phase(&client.phone), None);
+                    assert!(client.messages().await.is_empty());
+                }
+            }
+            assert_eq!(observed.len(), 4);
+            assert!(observed.iter().all(|frame| frame["type"] == "phone_offer"));
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn phone_decision_expiry_allows_fresh_pair_without_response() {
+    LocalSet::new()
+        .run_until(async {
+            let rig = Rig::new();
+            let mut client = open_tools(&rig, "offer", Some(json!(true)), None).await;
+            let mut observed = Vec::new();
+            assert!(tool_offer(&client, "D", "N", ToolMode::Write).await);
+            drain(&mut client, &mut observed).await;
+            tokio::time::advance(Duration::from_secs(119)).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Write)));
+            assert!(!tool_offer(&client, "F", "G", ToolMode::Write).await);
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Write)));
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(tool_offer(&client, "F", "G", ToolMode::Write).await);
+            drain(&mut client, &mut observed).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Write)));
+            client.control(&json!({"type":"phone_ready", "id":"D", "nonce":"N", "authorization":"write"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Write)));
+            client.control(&json!({"type":"phone_completion", "id":"D", "nonce":"N", "result":"verified"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Write)));
+            client.control(&json!({"type":"phone_ready", "id":"F", "nonce":"G", "authorization":"write"})).await;
+            client.control(&json!({"type":"phone_approval", "id":"F", "nonce":"G", "authorization":"approved"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Approved));
+            client.control(&json!({"type":"phone_completion", "id":"F", "nonce":"G", "result":"verified"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), None);
+            assert!(tool_offer(&client, "H", "I", ToolMode::Write).await);
+            drain(&mut client, &mut observed).await;
+            assert_eq!(
+                observed,
+                [
+                    json!({"type":"phone_offer", "id":"D", "nonce":"N", "authorization":"write"}),
+                    json!({"type":"phone_offer", "id":"F", "nonce":"G", "authorization":"write"}),
+                    json!({"type":"phone_offer", "id":"H", "nonce":"I", "authorization":"write"}),
+                ]
+            );
+
+            let rig = Rig::new();
+            let mut client = open_tools(&rig, "ready", Some(json!(true)), None).await;
+            let mut observed = Vec::new();
+            assert!(tool_offer(&client, "A", "B", ToolMode::Write).await);
+            drain(&mut client, &mut observed).await;
+            client.control(&json!({"type":"phone_ready", "id":"A", "nonce":"B", "authorization":"write"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Ready(ToolMode::Write)));
+            tokio::time::advance(Duration::from_secs(29)).await;
+            assert!(!tool_offer(&client, "C", "D", ToolMode::Write).await);
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Ready(ToolMode::Write)));
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(tool_offer(&client, "C", "D", ToolMode::Write).await);
+            drain(&mut client, &mut observed).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Write)));
+            client.control(&json!({"type":"phone_approval", "id":"A", "nonce":"B", "authorization":"approved"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Write)));
+            assert_eq!(
+                observed,
+                [
+                    json!({"type":"phone_offer", "id":"A", "nonce":"B", "authorization":"write"}),
+                    json!({"type":"phone_offer", "id":"C", "nonce":"D", "authorization":"write"}),
+                ]
+            );
+
+            let rig = Rig::new();
+            let mut client = open_tools(&rig, "approved", Some(json!(true)), None).await;
+            let mut observed = Vec::new();
+            assert!(tool_offer(&client, "E", "F", ToolMode::Write).await);
+            drain(&mut client, &mut observed).await;
+            client.control(&json!({"type":"phone_ready", "id":"E", "nonce":"F", "authorization":"write"})).await;
+            client.control(&json!({"type":"phone_approval", "id":"E", "nonce":"F", "authorization":"approved"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Approved));
+            tokio::time::advance(Duration::from_secs(119)).await;
+            assert!(!tool_offer(&client, "G", "H", ToolMode::Write).await);
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Approved));
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(tool_offer(&client, "G", "H", ToolMode::Write).await);
+            drain(&mut client, &mut observed).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Write)));
+            client.control(&json!({"type":"phone_completion", "id":"E", "nonce":"F", "result":"verified"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Write)));
+            assert_eq!(
+                observed,
+                [
+                    json!({"type":"phone_offer", "id":"E", "nonce":"F", "authorization":"write"}),
+                    json!({"type":"phone_offer", "id":"G", "nonce":"H", "authorization":"write"}),
+                ]
+            );
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn phone_decision_starts_only_from_a_negotiated_private_request_and_keeps_the_turn() {
+    LocalSet::new()
+        .run_until(async {
+            let rig = Rig::new();
+            let mut client = open_tools(&rig, "owner", Some(json!(true)), Some(json!(true))).await;
+            let request = json!({"type":"phone_request", "id":"local", "authorization":"read"});
+            let mut old = open_tools(&rig, "old", None, Some(json!(true))).await;
+            old.control(&request).await;
+            assert!(old.messages().await.is_empty());
+            for bad in [
+                json!({"type":"phone_request","id":"local","authorization":"read","text":"private"}),
+                json!({"type":"phone_request","id":"local","authorization":{"read":null}}),
+                json!({"type":"phone_request","id":"local","authorization":"approved"}),
+                json!({"type":"phone_request","id":"bad id","authorization":"write"}),
+            ] {
+                client.control(&bad).await;
+            }
+            client.phone.borrow_mut().clip_playing = true;
+            client.control(&request).await;
+            client.phone.borrow_mut().clip_playing = false;
+            assert!(client.messages().await.is_empty());
+            client.control(&request).await;
+            let frames = client.messages().await;
+            let [offer] = frames.as_slice() else { panic!("expected one opaque read offer") };
+            let nonce = offer["nonce"].as_str().unwrap();
+            assert!(!nonce.is_empty() && nonce != "local");
+            assert_eq!(offer, &json!({"type":"phone_offer", "id":"local", "nonce":nonce, "authorization":"read"}));
+            client.control(&json!({"type":"phone_ready", "id":"local", "nonce":nonce, "authorization":"read"})).await;
+            let write = json!({"type":"phone_request", "id":"next", "authorization":"write"});
+            tokio::time::advance(Duration::from_secs(119)).await;
+            assert!(!super::exchange_over(&client.phone, rig.core.clock.mono()));
+            client.control(&write).await;
+            assert!(client.messages().await.is_empty());
+            tokio::time::advance(Duration::from_secs(1)).await;
+            client.control(&request).await;
+            client.control(&write).await;
+            let frames = client.messages().await;
+            let [next] = frames.as_slice() else { panic!("expected only a fresh write offer") };
+            assert_eq!(next["id"], "next");
+            assert_ne!(next["nonce"], nonce);
+            client.control(&json!({"type":"phone_completion","id":"local","nonce":nonce,"result":"verified"})).await;
+            assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Write)));
+            assert!(client.phone.borrow().transcript.is_empty());
+            assert!(rig.planned.borrow().is_empty());
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn released_private_hold_ends_only_after_completion_or_revocation() {
+    LocalSet::new()
+        .run_until(async {
+            for mode in ["read", "write"] {
+                let rig = Rig::new();
+                let mut client = rig.connect("owner").await;
+                client.control(&tool_hello("owner", Some(json!(true)), Some(json!(true)))).await;
+                let hold = json!({"type":"set_mode","mode":"tap","reason":"orb_hold"});
+                client.control(&hold).await;
+                assert!(client.messages().await.contains(&json!({"type":"mode","mode":"tap","reason":"orb_hold"})));
+                client.control(&json!({"type":"phone_request","id":"local","authorization":mode})).await;
+                client.control(&json!({"type":"release"})).await;
+                let frames = client.messages().await;
+                let [offer] = frames.as_slice() else { panic!("missing private offer") };
+                let nonce = &offer["nonce"];
+                let ticker = crate::phone::spawn(&client.phone, "test ticker", super::ticker);
+                tokio::task::yield_now().await;
+                tokio::time::advance(Duration::from_secs(2)).await;
+                tokio::task::yield_now().await;
+                assert_eq!(client.phone.borrow().turn.held, Some(false));
+                assert_eq!(client.phone.borrow().mode, Mode::Tap);
+                assert!(client.messages().await.is_empty());
+                if mode == "read" {
+                    client.control(&json!({"type":"phone_ready","id":"local","nonce":nonce,"authorization":mode})).await;
+                    client.control(&json!({"type":"phone_completion","id":"local","nonce":nonce,"result":"verified"})).await;
+                } else {
+                    client.control(&json!({"type":"phone_approval","id":"local","nonce":nonce,"authorization":"revoked"})).await;
+                }
+                tokio::time::advance(Duration::from_millis(500)).await;
+                tokio::task::yield_now().await;
+                assert!(client.messages().await.contains(&json!({"type":"mode","mode":"idle","reason":"turn_end"})));
+                assert_eq!(client.phone.borrow().mode, Mode::Idle);
+                assert!(rig.planned.borrow().is_empty());
+                ticker.cancel();
+                ticker.done().await;
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancelled_tool_frames_never_reopen_or_block_a_new_hold() {
+    LocalSet::new()
+        .run_until(async {
+            for reason in ["orb_tap_cancel", "mute", "orb_tap", "orb_unmute", "stop_phrase", "support"] {
+                let rig = Rig::new();
+                let mut client = rig.connect("owner").await;
+                client.control(&tool_hello("owner", Some(json!(true)), None)).await;
+                let hold = json!({"type":"set_mode","mode":"tap","reason":"orb_hold"});
+                client.control(&hold).await;
+                assert!(tool_offer(&client, "old", "first", ToolMode::Write).await);
+                client.control(&json!({"type":"release"})).await;
+                let ready = json!({"type":"phone_ready","id":"old","nonce":"first","authorization":"write"});
+                let approved = json!({"type":"phone_approval","id":"old","nonce":"first","authorization":"approved"});
+                if reason != "orb_tap_cancel" {
+                    client.control(&ready).await;
+                    client.control(&hold).await;
+                    client.control(&json!({"type":"release"})).await;
+                    assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Ready(ToolMode::Write)));
+                    client.control(&approved).await;
+                    assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Approved));
+                }
+                if reason == "support" {
+                    crate::modes::goes_silent(&client.phone).await.unwrap();
+                } else if reason == "stop_phrase" {
+                    crate::modes::set_mode(&client.phone, Mode::Idle, reason).await.unwrap();
+                } else {
+                    let mode = match reason {
+                        "orb_tap_cancel" => "idle",
+                        "mute" => "tap",
+                        _ => "continuous",
+                    };
+                    client.control(&json!({"type":"set_mode","mode":mode,"reason":reason})).await;
+                }
+                client.control(&ready).await;
+                client.control(&approved).await;
+                assert_eq!(crate::android_tasks::decision_phase(&client.phone), None, "stale decision after {reason}");
+                client.control(&hold).await;
+                client.messages().await;
+                client.control(&json!({"type":"phone_request","id":"old","authorization":"read"})).await;
+                client.control(&json!({"type":"phone_request","id":"new","authorization":"read"})).await;
+                let frames = client.messages().await;
+                let [next] = frames.as_slice() else { panic!("fresh offer blocked after {reason}") };
+                assert_eq!(next["id"], "new");
+                client.control(&ready).await;
+                assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Read)));
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn welcome_advertises_android_tools_as_top_level_boolean() {
+    LocalSet::new()
+        .run_until(async {
+            let rig = Rig::new();
+            let mut client = rig.connect("owner").await;
+            line::welcome(&client.phone).await.unwrap();
+            let frames = client.messages().await;
+            assert_eq!(frames.len(), 1);
+            let welcome = &frames[0];
+            assert_eq!(welcome["android_tools"], json!(true));
+            assert_eq!(
+                welcome["features"],
+                json!(["wake", "stop_phrase", "stage", "music", "memory", "models", "question", "connectors", "android_task_press"])
+            );
+        })
+        .await;
+}

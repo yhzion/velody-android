@@ -9,6 +9,8 @@ import android.location.Location
 import android.location.LocationManager
 import android.os.SystemClock
 import io.github.yhzion.velody.VelodyService
+import io.github.yhzion.velody.tasks.PhoneFinal
+import io.github.yhzion.velody.tasks.PhoneOwnerRecognizer
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.audiofx.AcousticEchoCanceler
@@ -34,6 +36,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowApplication
+import org.robolectric.shadows.ShadowAudioRecord
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowMediaPlayer
 import java.time.Duration
@@ -127,6 +130,8 @@ class VoiceControllerTest {
         idle()
     }
 
+    private fun receive(event: ServerEvent) = hooks.onEvent(link.origin, event)
+
     /** Waits until the audio thread has done what it was asked for. */
     private fun idle() = shadowOf(controller.audioThread.looper).idle()
 
@@ -152,6 +157,308 @@ class VoiceControllerTest {
 
     private fun isService(intent: Intent?) = intent?.component?.className == VelodyService::class.java.name
 
+    private class NegotiationVerifier(var ready: Boolean = true) : PhoneOwnerRecognizer {
+        override fun available() = ready
+        override fun open(): PhoneOwnerRecognizer.Stream = error("Negotiation must not open a microphone stream")
+    }
+
+    private fun withVerifier(verifier: PhoneOwnerRecognizer) {
+        controller.stopFromService()
+        idle()
+        controller = VoiceController(context, verifier) { h ->
+            hooks = h
+            FakeLink(h).also { link = it }
+        }
+    }
+
+    @Test
+    fun absentOrUnavailableVerifierKeepsLegacyHelloAndIgnoresOffersUntilReconnect() {
+        fun greet() {
+            link.isOnline = true
+            hooks.onConnection(Connection.ONLINE)
+            receive(ServerEvent.Welcome("session", "new", emptyList(), androidTools = true, origin = link.origin))
+
+            hooks.onOpen()
+        }
+        fun assertLegacy() {
+            val hello = link.sent("hello").single()
+            assertFalse(hello.has("android_tools"))
+            assertTrue(hello.getBoolean("android_tasks"))
+            assertTrue(hello.getBoolean("android_lookups"))
+            receive(ServerEvent.PhoneToolOffer("id", "nonce", PhoneToolMode.WRITE, link.origin))
+            assertTrue(link.sent.none { it.optString("type").startsWith("phone_") })
+        }
+        greet() // Production constructor, no verifier installed.
+        assertLegacy()
+        val verifier = NegotiationVerifier(false)
+        withVerifier(verifier)
+        greet()
+        verifier.ready = true
+        assertLegacy() // Becoming available cannot change the already negotiated capability.
+        link.isOnline = false
+        hooks.onConnection(Connection.OFFLINE)
+        link.epoch++
+        greet()
+        assertTrue(link.sent("hello").last().getBoolean("android_tools"))
+        val session = link.origin
+        receive(ServerEvent.Question("other", "Other question", emptyList(), false))
+        verifier.ready = false
+        receive(ServerEvent.PhoneToolOffer("new", "second", PhoneToolMode.READ, link.origin))
+        assertTrue("verifier loss must not disconnect the conversation", link.isOnline)
+        assertEquals(session, link.origin)
+        val refusal = link.sent.filter { it.getString("type").startsWith("phone_") }.single()
+        assertEquals("phone_approval", refusal.getString("type"))
+        assertEquals("new", refusal.getString("id"))
+        assertEquals("second", refusal.getString("nonce"))
+        assertEquals("revoked", refusal.getString("authorization"))
+        assertEquals("other", controller.ui.value.question?.id)
+        controller.answer("other", "later")
+        val reply = link.sent("answer").single()
+        assertEquals("other", reply.getString("id"))
+        assertEquals("later", reply.getString("answer"))
+        receive(ServerEvent.Question("other", "", emptyList(), true))
+        assertNull(controller.ui.value.question)
+        assertEquals(2, link.sent("hello").size)
+    }
+
+    @Test
+    fun onlyAnInitialMatchingWelcomeNegotiatesAndAnOfferAloneCanNeverApprove() {
+        withVerifier(NegotiationVerifier())
+        link.isOnline = true
+        hooks.onConnection(Connection.ONLINE)
+        receive(ServerEvent.Welcome("session", "new", emptyList(), androidTools = true, origin = link.origin))
+
+        hooks.onOpen()
+        val hello = link.sent("hello").single()
+        assertTrue(hello.getBoolean("android_tools"))
+        assertTrue(hello.getBoolean("android_lookups"))
+        controller.tasks.foreground(1, true)
+        controller.setLookupSurfaceReady(1, true)
+        receive(ServerEvent.UserText("손전등 켜 줘", 1))
+        val offer = ServerEvent.PhoneToolOffer("id", "nonce", PhoneToolMode.WRITE, link.origin)
+        receive(offer)
+        receive(ServerEvent.UserText("승인합니다", 2))
+        receive(ServerEvent.UserText("방금 들은 작업을 승인해", 3))
+        receive(offer)
+        assertEquals(listOf("revoked", "revoked"), link.sent("phone_approval").map { it.getString("authorization") })
+        assertTrue(link.sent("phone_ready").isEmpty())
+        assertTrue(link.sent("phone_completion").isEmpty())
+        link.isOnline = false
+        hooks.onConnection(Connection.OFFLINE)
+        link.epoch++
+        goOnline()
+        receive(ServerEvent.Welcome("late", "new", emptyList(), androidTools = true, origin = link.origin))
+
+        receive(offer.copy(id = "next", nonce = "other", origin = link.origin))
+        assertEquals(2, link.sent("hello").size)
+        assertFalse(link.sent("hello").last().has("android_tools"))
+        assertEquals(2, link.sent("phone_approval").size)
+    }
+
+    @Test
+    fun negotiatedHoldReadsTheLocalOriginalButCannotReuseItAfterFocusLoss() {
+        val finished = AtomicInteger()
+        val sampled = AtomicInteger()
+        val verifier = object : PhoneOwnerRecognizer {
+            override fun available() = true
+            override fun open() = object : PhoneOwnerRecognizer.Stream {
+                private var last: Long? = null
+                override fun accept(samples: ShortArray, ended: Long): PhoneFinal? {
+                    if (samples.any { it != 0.toShort() }) {
+                        last = ended
+                        sampled.incrementAndGet()
+                    }
+                    return null
+                }
+                override fun finish() = last?.let {
+                    PhoneFinal("앱 전용 파일 local.txt 읽어 줘", PhoneFinal.Source.OWNER_HOLD, it, it)
+                }
+                override fun close() { finished.incrementAndGet() }
+            }
+        }
+        val file = context.getFileStreamPath("local.txt")
+        file.writeText("localSecret")
+        ShadowAudioRecord.setSource(object : ShadowAudioRecord.AudioRecordSource {
+            override fun readInShortArray(dest: ShortArray, offset: Int, size: Int, blocking: Boolean): Int {
+                Thread.sleep(size * 1000L / AudioMath.SAMPLE_RATE)
+                dest.fill(5000, offset, offset + size)
+                return size
+            }
+        })
+        try {
+            withVerifier(verifier)
+            controller.updateSettings(controller.ui.value.settings.copy(serverHost = "127.0.0.1", token = "test-owner"))
+            link.isOnline = true
+            hooks.onConnection(Connection.ONLINE)
+            receive(ServerEvent.Welcome("session", "new", emptyList(), androidTools = true, origin = link.origin))
+
+            hooks.onOpen()
+            controller.tasks.foreground(1, true)
+            controller.setLookupSurfaceReady(1, true)
+            fun request(changeSpelling: Boolean = false): String {
+                val count = link.sent("phone_request").size
+                val releases = link.sent("release").size
+                val before = sampled.get()
+                val closed = finished.get()
+                controller.onHold()
+                answered()
+                waitFor("the verifier received real recorder chunks") { sampled.get() > before }
+                if (changeSpelling) {
+                    val connections = link.connections
+                    val settings = controller.ui.value.settings
+                    controller.updateSettings(settings.copy(serverHost = "ws://${settings.serverHost}/"))
+                    assertEquals(connections, link.connections)
+                    assertTrue(link.isOnline)
+                    val afterEdit = sampled.get()
+                    waitFor("the same private hold continues") { sampled.get() > afterEdit }
+                }
+                controller.onRelease()
+                passOnMain(200)
+                assertEquals(closed, finished.get())
+                passOnMain(100)
+                waitFor("the delayed release finalized the local stream") { finished.get() > closed }
+                waitFor("release follows classification on the same link") { link.sent("release").size == releases + 1 }
+                assertEquals(0, link.loud)
+                val requests = link.sent("phone_request")
+                assertEquals(count + 1, requests.size)
+                val last = requests.last()
+                assertEquals("read", last.getString("authorization"))
+                val id = last.getString("id")
+                assertTrue(id.isNotBlank() && requests.dropLast(1).none { it.getString("id") == id })
+                return id
+            }
+            fun assertRejected(id: String, nonce: String) {
+                receive(ServerEvent.PhoneToolOffer(id, nonce, PhoneToolMode.READ, link.origin))
+                val response = link.sent("phone_approval").single { it.getString("id") == id }
+                assertEquals(nonce, response.getString("nonce"))
+                assertEquals("revoked", response.getString("authorization"))
+                assertTrue(link.sent("phone_ready").isEmpty())
+                assertTrue(link.sent("phone_completion").isEmpty())
+                assertNull(controller.tasks.lookupAnswer.value)
+            }
+            val lostFocus = request()
+            controller.tasks.foreground(1, false)
+            controller.tasks.foreground(1, true)
+            assertRejected(lostFocus, "first")
+            val covered = request()
+            controller.setPhoneCovered(1, true)
+            controller.setPhoneCovered(2, false)
+            assertFalse(controller.tasks.canCapturePhone())
+            controller.setPhoneCovered(1, false)
+            assertTrue(controller.tasks.canCapturePhone())
+            assertRejected(covered, "third")
+            controller.setPhoneCovered(1, true)
+            controller.setLookupSurfaceReady(1, false)
+            controller.setLookupSurfaceReady(1, true)
+            assertTrue(controller.tasks.canCapturePhone())
+            val id = request(changeSpelling = true)
+            receive(ServerEvent.UserText("미디어 음량 알려 줘", 1))
+            receive(ServerEvent.PhoneToolOffer("unrelated", "foreign", PhoneToolMode.READ, link.origin))
+            assertEquals("revoked", link.sent("phone_approval").last().getString("authorization"))
+            receive(ServerEvent.PhoneToolOffer(id, "second", PhoneToolMode.READ, link.origin))
+            waitFor("only the private display receives the local read") { controller.tasks.lookupAnswer.value != null }
+            assertEquals("localSecret", controller.tasks.lookupAnswer.value)
+            assertEquals(id, link.sent("phone_ready").single().getString("id"))
+            assertEquals("verified", link.sent("phone_completion").single().getString("result"))
+            assertFalse(link.sent.any { "localSecret" in it.toString() || "local.txt" in it.toString() })
+            receive(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
+            idle()
+            assertEquals(Mode.IDLE, controller.ui.value.mode)
+            assertTrue(controller.tasks.lookupVisible(1, "localSecret"))
+            receive(ServerEvent.ModeChanged(Mode.IDLE, "stop_phrase"))
+            assertNull(controller.tasks.lookupAnswer.value)
+        } finally {
+            controller.stopFromService()
+            idle()
+            ShadowAudioRecord.clearSource()
+            file.delete()
+        }
+    }
+
+    @Test
+    fun realSocketWaitsForWelcomeButFallsBackOnAnotherFirstMessageAndNeverUpgrades() {
+        class Peer(private val request: okhttp3.Request, val events: okhttp3.WebSocketListener) : okhttp3.WebSocket {
+            val frames = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
+            override fun request() = request
+            override fun queueSize() = 0L
+            override fun send(text: String) = frames.add(JSONObject(text))
+            override fun send(bytes: okio.ByteString): Boolean = error("Idle microphone")
+            override fun close(code: Int, reason: String?) = true
+            override fun cancel() = Unit
+            fun open() = events.onOpen(this, okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(101).message("Switching Protocols").build())
+            fun receive(text: String) = events.onMessage(this, text)
+        }
+        lateinit var peer: Peer
+        val client = object : okhttp3.WebSocket.Factory {
+            override fun newWebSocket(request: okhttp3.Request, listener: okhttp3.WebSocketListener): okhttp3.WebSocket =
+                Peer(request, listener).also { peer = it }
+        }
+        lateinit var transport: VoiceSocket
+        val delayed = mutableListOf<() -> Unit>()
+        var delayEvents = false
+        val owner = VoiceController(context, NegotiationVerifier()) { h ->
+            VoiceSocket({ origin, event ->
+                if (delayEvents) delayed.add { h.onEvent(origin, event) } else h.onEvent(origin, event)
+            }, h.onAudio, h.onOpen, h.onConnection, h.onFailure, client).also { transport = it }
+        }
+        val welcome = """{"type":"welcome","session":"s","features":[],"android_tools":true}"""
+        try {
+            peer.open()
+            assertTrue(peer.frames.isEmpty())
+            peer.receive(welcome)
+            assertTrue(peer.frames.single { it.getString("type") == "hello" }.getBoolean("android_tools"))
+            val initial = peer
+            val settings = owner.ui.value.settings
+            owner.updateSettings(settings.copy(serverHost = "ws://${settings.serverHost}/"))
+            assertTrue(peer === initial && transport.isOnline)
+            delayEvents = true
+            peer.receive("""{"type":"phone_offer","id":"old","nonce":"late","authorization":"read"}""")
+            peer.receive("""{"type":"mode","mode":"continuous","reason":"wake"}""")
+            delayEvents = false
+            assertEquals(2, delayed.size)
+            val previous = transport.origin
+            owner.updateSettings(owner.ui.value.settings.copy(serverHost = "127.0.0.1", token = "replacement"))
+            assertEquals(0L, transport.origin)
+            assertFalse(transport.sendBinaryFor(previous, byteArrayOf(1)))
+            peer.open()
+            delayed.forEach { it() }
+            assertTrue("old events cannot commit the new greeting", peer.frames.isEmpty())
+            assertEquals(Mode.IDLE, owner.ui.value.mode)
+            peer.receive(welcome)
+            assertTrue(peer.frames.single { it.getString("type") == "hello" }.getBoolean("android_tools"))
+            transport.connect("127.0.0.1", "legacy")
+            peer.open()
+            peer.receive("""{"type":"welcome","session":"s","features":["android_tools"]}""")
+            assertFalse(peer.frames.single { it.getString("type") == "hello" }.has("android_tools"))
+            transport.connect("127.0.0.1", "other")
+            peer.open()
+            peer.receive("""{"type":"state","state":"idle"}""")
+            peer.receive(welcome)
+            assertFalse(peer.frames.single { it.getString("type") == "hello" }.has("android_tools"))
+            transport.connect("127.0.0.1", "last")
+            peer.open()
+            waitFor("A legacy gateway may wait for hello") { peer.frames.any { it.optString("type") == "hello" } }
+            peer.receive(welcome)
+            assertFalse(peer.frames.single { it.getString("type") == "hello" }.has("android_tools"))
+            transport.connect("127.0.0.1", "press")
+            peer.open()
+            owner.onHold()
+            val first = peer.frames.filter { it.getString("type") in setOf("hello", "set_mode") }
+            assertEquals(listOf("hello", "set_mode"), first.map { it.getString("type") })
+            assertFalse(first.first().has("android_tools"))
+            assertEquals("orb_hold", first.last().getString("reason"))
+            peer.receive(welcome)
+            assertEquals(1, peer.frames.count { it.getString("type") == "hello" })
+            owner.onRelease()
+            passOnMain(300)
+            assertEquals(1, peer.frames.count { it.getString("type") == "release" })
+        } finally {
+            transport.disconnect()
+            owner.stopFromService()
+        }
+    }
+
     @Test
     fun phoneLookupStaysOnThisScreenWithoutStartingAnActivityOrService() {
         goOnline()
@@ -163,7 +470,7 @@ class VoiceControllerTest {
         val before = controller.ui.value
         val msg = """{"type":"android_lookup","id":"free","text":"저장 공간 얼마나 남았어?"}"""
         val event = checkNotNull(WireCodec.decodeServerEvent(msg, link.origin))
-        hooks.onEvent(event)
+        receive(event)
         waitFor("the phone answers without a handoff") { link.sent("android_lookup_done").isNotEmpty() }
         val answer = checkNotNull(controller.tasks.lookupAnswer.value)
         assertTrue(answer, answer.contains("GB") || answer.contains("MB"))
@@ -177,7 +484,7 @@ class VoiceControllerTest {
         controller.onAir(true)
         assertNull(controller.tasks.lookupAnswer.value)
         controller.onAir(false)
-        hooks.onEvent(event)
+        receive(event)
         assertEquals(1, link.sent("android_lookup_done").size)
         assertTrue(link.sent("android_task_answer").isEmpty())
         assertTrue(link.sent("android_task_state").isEmpty())
@@ -189,7 +496,7 @@ class VoiceControllerTest {
         controller.tasks.foreground(1, true)
         controller.setLookupSurfaceReady(1, true)
         fun ask(id: String) {
-            hooks.onEvent(ServerEvent.AndroidLookup(id, "다음 알람 언제야?", link.origin))
+            receive(ServerEvent.AndroidLookup(id, "다음 알람 언제야?", link.origin))
             waitFor("answer for $id") { link.sent("android_lookup_done").any { it.getString("id") == id } }
             assertNotNull(controller.tasks.lookupAnswer.value)
         }
@@ -205,19 +512,19 @@ class VoiceControllerTest {
     fun aLockedOrCastingPhoneDropsLookupsWithoutDeferringUntilItsPrivateAgain() {
         goOnline()
         controller.tasks.foreground(1, true)
-        hooks.onEvent(ServerEvent.AndroidLookup("covered", "다음 알람 언제야?", link.origin))
+        receive(ServerEvent.AndroidLookup("covered", "다음 알람 언제야?", link.origin))
         assertNull(controller.tasks.lookupAnswer.value)
         controller.setLookupSurfaceReady(1, true)
         val keyguard = shadowOf(context.getSystemService(KeyguardManager::class.java))
         keyguard.setKeyguardLocked(true)
         try {
-            hooks.onEvent(ServerEvent.AndroidLookup("locked", "다음 알람 언제야?", link.origin))
+            receive(ServerEvent.AndroidLookup("locked", "다음 알람 언제야?", link.origin))
             assertNull(controller.tasks.lookupAnswer.value)
         } finally {
             keyguard.setKeyguardLocked(false)
         }
         controller.sharing(true, null)
-        hooks.onEvent(ServerEvent.AndroidLookup("shared", "충전 중이야?", link.origin))
+        receive(ServerEvent.AndroidLookup("shared", "충전 중이야?", link.origin))
         controller.sharing(false, null)
         assertEquals(listOf("covered", "locked", "shared"), link.sent("android_lookup_done").map { it.getString("id") })
         assertNull(controller.tasks.lookupAnswer.value)
@@ -249,7 +556,7 @@ class VoiceControllerTest {
         assertTrue(link.sent("hello").single().getBoolean("android_tasks"))
         val message = """{"type":"android_task","action":"start","id":"turn","text":"이름 확인"}"""
         val first = checkNotNull(WireCodec.decodeServerEvent(message, link.origin))
-        hooks.onEvent(first)
+        receive(first)
         val stale = checkNotNull(controller.tasks.panel.value)
         assertEquals("이름 확인", stale.goal)
         link.isOnline = false
@@ -259,9 +566,9 @@ class VoiceControllerTest {
         hooks.onFailure("lost again")
         link.epoch++
         goOnline()
-        hooks.onEvent(first)
+        receive(first)
         assertNull(controller.tasks.panel.value)
-        hooks.onEvent(checkNotNull(WireCodec.decodeServerEvent(message, link.origin)))
+        receive(checkNotNull(WireCodec.decodeServerEvent(message, link.origin)))
         controller.tasks.dismiss(stale)
         assertTrue(link.sent("android_task_state").isEmpty())
         val fresh = checkNotNull(controller.tasks.panel.value)
@@ -362,7 +669,7 @@ class VoiceControllerTest {
     /** The gateway answers what it was asked last. */
     private fun answered() {
         val (mode, reason) = lastMode()
-        hooks.onEvent(ServerEvent.ModeChanged(Mode.of(mode), reason))
+        receive(ServerEvent.ModeChanged(Mode.of(mode), reason))
         idle()
     }
 
@@ -396,7 +703,7 @@ class VoiceControllerTest {
         assertOnlySilenceIsSent()
         assertEquals("she has still to answer", AudioManager.MODE_IN_COMMUNICATION, manager.mode)
         answered()
-        hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
+        receive(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
         idle()
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
@@ -405,7 +712,7 @@ class VoiceControllerTest {
     fun aHoldThatCrossesTheEndOfTheLastExchangeIsHeardAndItsReleaseIsTold() = whileHeSpeaks {
         goOnline()
         controller.onHold()
-        hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "turn_end")) // sent before the gateway knew of the hold
+        receive(ServerEvent.ModeChanged(Mode.IDLE, "turn_end")) // sent before the gateway knew of the hold
         idle()
         assertEquals(Mode.TAP, controller.ui.value.mode)
         waitFor("he is heard before the answer comes") { link.loud > 3 && controller.ui.value.hearing }
@@ -413,7 +720,7 @@ class VoiceControllerTest {
         assertEquals("the gateway would wait for him for ever", 1, link.sent("release").size)
         answered()
         assertOnlySilenceIsSent()
-        hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
+        receive(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
         idle()
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
@@ -423,7 +730,7 @@ class VoiceControllerTest {
         goOnline()
         controller.onHold()
         answered()
-        hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "stop_phrase"))
+        receive(ServerEvent.ModeChanged(Mode.IDLE, "stop_phrase"))
         assertEquals(Mode.IDLE, controller.ui.value.mode)
         letGo()
         assertEquals(1, link.sent("release").size)
@@ -443,7 +750,7 @@ class VoiceControllerTest {
         assertEquals("idle" to "service_stop", lastMode())
         assertEquals(Mode.IDLE, controller.ui.value.mode)
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
-        hooks.onEvent(ServerEvent.ModeChanged(Mode.TAP, "orb_hold"))
+        receive(ServerEvent.ModeChanged(Mode.TAP, "orb_hold"))
         idle()
         assertEquals("the answer to the hold comes too late to open it again", Mode.IDLE, controller.ui.value.mode)
     }
@@ -661,7 +968,7 @@ class VoiceControllerTest {
         locations.setProviderEnabled(LocationManager.GPS_PROVIDER, true)
         goOnline()
         drainStarted()
-        hooks.onEvent(ServerEvent.Navigation(true))
+        receive(ServerEvent.Navigation(true))
         passOnMain(10)
         assertTrue(controller.ui.value.navigating)
         val service = Robolectric.buildService(VelodyService::class.java, app.nextStartedService).create().startCommand(0, 1)
@@ -675,7 +982,7 @@ class VoiceControllerTest {
         assertEquals(90.0, moved.getDouble("heading"), 1e-9)
         assertEquals(10.0, moved.getDouble("speed"), 1e-9)
 
-        hooks.onEvent(ServerEvent.Navigation(false))
+        receive(ServerEvent.Navigation(false))
         val told = link.sent("location").size
         locations.simulateLocation(fix(37.6))
         passOnMain(10)
@@ -691,7 +998,7 @@ class VoiceControllerTest {
         locations.setLocationEnabled(true)
         locations.setProviderEnabled(LocationManager.GPS_PROVIDER, true)
         goOnline()
-        hooks.onEvent(ServerEvent.Navigation(true))
+        receive(ServerEvent.Navigation(true))
         controller.stopFromService()
         assertFalse(link.sent("navigation").single().getBoolean("on"))
         assertFalse(controller.ui.value.navigating)
@@ -700,7 +1007,7 @@ class VoiceControllerTest {
     @Test
     fun withoutThePermissionToKnowWhereHeIsNoWayIsFollowed() {
         goOnline()
-        hooks.onEvent(ServerEvent.Navigation(true))
+        receive(ServerEvent.Navigation(true))
         assertFalse(controller.ui.value.navigating)
         assertTrue(link.sent("location").last().getBoolean("off"))
     }
@@ -787,11 +1094,11 @@ class VoiceControllerTest {
         fun company(mail: Boolean) = Connector("company", "회사", "", "", "on", "Connected", "", "", listOf(ConnectorRead("mail", "메일", mail), ConnectorRead("calendar", "일정", true)))
         fun shown() = controller.ui.value.connectors.single().reads.map { it.on }
         goOnline()
-        hooks.onEvent(ServerEvent.Connectors(listOf(company(mail = false))))
+        receive(ServerEvent.Connectors(listOf(company(mail = false))))
         controller.switchConnector("company", "mail", true)
         assertEquals("mail", link.sent("set_connector").single().getString("name"))
         assertEquals(listOf(true, true), shown())
-        hooks.onEvent(ServerEvent.Connectors(listOf(company(mail = false))))
+        receive(ServerEvent.Connectors(listOf(company(mail = false))))
         assertEquals(listOf(false, true), shown())
         link.isOnline = false
         controller.switchConnector("company", "mail", true)
@@ -823,11 +1130,11 @@ class VoiceControllerTest {
     fun repeatAndShuffleKeepThePlaylistUntilExplicitStop() {
         goOnline()
         val first = playSong()
-        hooks.onEvent(ServerEvent.Music("queue", Track("old", playlist = "stale"), emptyList()))
+        receive(ServerEvent.Music("queue", Track("old", playlist = "stale"), emptyList()))
         idle()
         assertFalse(controller.ui.value.music.next)
         val next = Track("t2", 200_000, "http://bridge/media/t2")
-        hooks.onEvent(ServerEvent.Music("queue", next, listOf(next)))
+        receive(ServerEvent.Music("queue", next, listOf(next)))
         pass(100)
         controller.music("shuffle")
         controller.music("repeat_one")
@@ -852,7 +1159,7 @@ class VoiceControllerTest {
         pass(200)
         assertEquals("t2", controller.ui.value.music.current?.id)
         controller.music("stop")
-        hooks.onEvent(ServerEvent.Music("queue", next, emptyList()))
+        receive(ServerEvent.Music("queue", next, emptyList()))
         pass(100)
         assertEquals(MusicState(), controller.ui.value.music)
     }
@@ -862,7 +1169,7 @@ class VoiceControllerTest {
         goOnline()
         playSong()
         val tracks = listOf("t2", "t3").map { Track(it, 200_000, "http://bridge/media/$it") }
-        hooks.onEvent(ServerEvent.Music("queue", null, tracks))
+        receive(ServerEvent.Music("queue", null, tracks))
         pass(100)
         val list = controller.ui.value.music.playlist!!
         controller.selectTrack(list.current, list.entries.last().key)
@@ -887,7 +1194,7 @@ class VoiceControllerTest {
         controller.power(false)
         idle()
         val afterOff = link.sent.size
-        hooks.onEvent(ServerEvent.Music("play", Track("late", 2000, "http://bridge/media/late"), emptyList()))
+        receive(ServerEvent.Music("play", Track("late", 2000, "http://bridge/media/late"), emptyList()))
         hooks.onOpen()
         controller.onHold()
         controller.onRelease()
@@ -915,7 +1222,7 @@ class VoiceControllerTest {
     fun aSongPausedWhileItIsStillBeingPreparedIsNoLongerLoading() {
         goOnline()
         ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(200_000, 5_000) }
-        hooks.onEvent(ServerEvent.Music("play", Track("t1", 200_000, "http://bridge/media/t1"), emptyList()))
+        receive(ServerEvent.Music("play", Track("t1", 200_000, "http://bridge/media/t1"), emptyList()))
         pass(100)
         idle()
         assertTrue(controller.ui.value.music.loading)
@@ -942,7 +1249,7 @@ class VoiceControllerTest {
         lateinit var song: ShadowMediaPlayer
         ShadowMediaPlayer.setCreateListener { _, shadow -> song = shadow }
         ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(200_000, 0) }
-        hooks.onEvent(ServerEvent.Music("play", Track("t1", 200_000, "http://bridge/media/t1"), emptyList()))
+        receive(ServerEvent.Music("play", Track("t1", 200_000, "http://bridge/media/t1"), emptyList()))
         pass(1_100)
         assertTrue(controller.ui.value.music.playing)
         return song
@@ -960,7 +1267,7 @@ class VoiceControllerTest {
         pass(30_000)
         assertEquals("for as long as the turn lasts", 0.15f, song.leftVolume)
         answered()
-        hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
+        receive(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
         idle()
         pass(900)
         assertEquals(0.15f, song.leftVolume)
@@ -972,12 +1279,12 @@ class VoiceControllerTest {
     fun unmutingLowersTheMusicTooAndMutingLeavesItAlone() {
         goOnline()
         val song = playSong()
-        for (open in listOf({ controller.toggleMute() }, { hooks.onEvent(ServerEvent.ModeChanged(Mode.CONTINUOUS, "wake")) })) {
+        for (open in listOf({ controller.toggleMute() }, { receive(ServerEvent.ModeChanged(Mode.CONTINUOUS, "wake")) })) {
             open()
             idle()
             assertEquals(0.15f, song.leftVolume)
             pass(8_000)
-            hooks.onEvent(ServerEvent.UserText("가사를 번역해 줘", 1)) // he was heard: his turn goes on
+            receive(ServerEvent.UserText("가사를 번역해 줘", 1)) // he was heard: his turn goes on
             idle()
             pass(8_000)
             assertEquals(0.15f, song.leftVolume)
@@ -987,7 +1294,7 @@ class VoiceControllerTest {
             idle()
             assertEquals("he only wants to be left alone with it", 1f, song.leftVolume)
             answered()
-            hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
+            receive(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
             idle()
             pass(1_100)
         }
@@ -1015,7 +1322,7 @@ class VoiceControllerTest {
             assertEquals(0.15f, song.leftVolume)
         } finally {
             DuplexAudio.debugCapture = null
-            hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "stop_phrase"))
+            receive(ServerEvent.ModeChanged(Mode.IDLE, "stop_phrase"))
             idle()
         }
     }
@@ -1047,7 +1354,7 @@ class VoiceControllerTest {
         idle()
         letGo()
         val song = playSong() // the answer to his turn; checks the volume a second after it began
-        hooks.onEvent(ServerEvent.UserText("노래 틀어 줘", 1)) // the corrected words come late
+        receive(ServerEvent.UserText("노래 틀어 줘", 1)) // the corrected words come late
         idle()
         assertEquals(1f, song.leftVolume)
     }
@@ -1060,7 +1367,7 @@ class VoiceControllerTest {
         val song = playSong() // he asked for it before, and is saying something new now
         assertEquals("not over his words", 0.15f, song.leftVolume)
         letGo()
-        hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
+        receive(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
         idle()
         pass(1_100)
         assertEquals(1f, song.leftVolume)
@@ -1096,7 +1403,7 @@ class VoiceControllerTest {
     fun mediaButtonsUseLocalControlsWithoutGatewayMusicCommands() {
         goOnline()
         playSong()
-        hooks.onEvent(
+        receive(
             ServerEvent.Music(
                 "queue",
                 null,
@@ -1133,7 +1440,7 @@ class VoiceControllerTest {
         goOnline()
         ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(200_000, 1_000) }
         val first = Track("t1", 200_000, "http://bridge/media/t1")
-        hooks.onEvent(ServerEvent.Music("play", first, listOf(first, Track("t2", 200_000, "http://bridge/media/t2"))))
+        receive(ServerEvent.Music("play", first, listOf(first, Track("t2", 200_000, "http://bridge/media/t2"))))
         idle()
         controller.media("seek", 50_000)
         idle()
@@ -1279,7 +1586,7 @@ class VoiceControllerTest {
     fun theKeysOfACarAndTheButtonsOfTheShadeSteerThePlayer() = withMusicService { service ->
         val manager = shadowOf(context.getSystemService(NotificationManager::class.java))
         val first = Track("t1", 200_000, "http://bridge/media/t1")
-        hooks.onEvent(ServerEvent.Music("play", first, listOf(first, Track("t2", 200_000, "http://bridge/media/t2"))))
+        receive(ServerEvent.Music("play", first, listOf(first, Track("t2", 200_000, "http://bridge/media/t2"))))
         settle()
         fun now() = controller.ui.value.music
         fun press(callback: android.media.session.MediaSession.Callback.() -> Unit) {
@@ -1360,7 +1667,7 @@ class VoiceControllerTest {
     @Test
     fun aSongStillOnItsWaySaysItPlaysAndCanBeStopped() = withMusicService { service ->
         ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(200_000, 5_000) }
-        hooks.onEvent(ServerEvent.Music("play", Track("t9", 200_000, "http://bridge/media/t9"), emptyList()))
+        receive(ServerEvent.Music("play", Track("t9", 200_000, "http://bridge/media/t9"), emptyList()))
         idle()
         idleMain()
         fun published() = checkNotNull(CapturingMediaSession.playbackStateByToken[checkNotNull(service.mediaSession).sessionToken])
@@ -1393,7 +1700,7 @@ class VoiceControllerTest {
                 fun shown() = CapturingMediaSession.metadataByToken[checkNotNull(service.mediaSession).sessionToken]
                 fun play(id: String, cover: String) {
                     val song = Track(id, 200_000, "http://bridge/media/$id", title = "Song $id", artist = "Singer", thumbnail = cover)
-                    hooks.onEvent(ServerEvent.Music("play", song, emptyList()))
+                    receive(ServerEvent.Music("play", song, emptyList()))
                     pass(1_100)
                     idleMain()
                 }

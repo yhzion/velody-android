@@ -21,9 +21,10 @@ import org.robolectric.annotation.Config
 class TaskSocketTest {
     private class Peer(private val request: Request, val listener: WebSocketListener) : WebSocket {
         val frames = mutableListOf<String>()
+        var acceptSend = true
         override fun request() = request
         override fun queueSize() = 0L
-        override fun send(text: String) = frames.add(text)
+        override fun send(text: String) = acceptSend && frames.add(text)
         override fun send(bytes: ByteString): Boolean = error("No audio expected")
         override fun close(code: Int, reason: String?) = true
         override fun cancel() = Unit
@@ -38,7 +39,7 @@ class TaskSocketTest {
         val events = mutableListOf<ServerEvent>()
         lateinit var peer: Peer
         val link = VoiceSocket(
-            onEvent = { events.add(it) }, onAudio = { heard++ }, onOpen = {},
+            onEvent = { _, event -> events.add(event) }, onAudio = { heard++ }, onOpen = {},
             onConnection = { if (it == Connection.OFFLINE) losses++ }, onFailure = {},
             client = object : WebSocket.Factory {
                 override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket =
@@ -66,6 +67,7 @@ class TaskSocketTest {
             peer.listener.onMessage(first, offer)
             assertEquals(1, events.size)
             assertFalse(link.sendFor(old, WireCodec.androidLookupDone("turn")))
+            assertFalse(link.sendBinaryFor(old, byteArrayOf(1, 2)))
             assertTrue(peer.frames.isEmpty())
             peer.listener.onMessage(peer, offer)
             assertEquals(current, (events.last() as ServerEvent.AndroidLookup).origin)
@@ -92,7 +94,7 @@ class TaskSocketTest {
         val connections = mutableListOf<Connection>()
         lateinit var peer: Peer
         val link = VoiceSocket(
-            onEvent = { drafts.add(it) }, onAudio = {}, onOpen = {},
+            onEvent = { _, event -> drafts.add(event) }, onAudio = {}, onOpen = {},
             onConnection = { connections.add(it) }, onFailure = { failures.add(it) },
             client = object : WebSocket.Factory {
                 override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket =
@@ -126,6 +128,37 @@ class TaskSocketTest {
             assertFalse(link.sendFor(current, decline))
             assertEquals(1, connections.count { it == Connection.OFFLINE })
             assertEquals("closed (1001)", failures.single())
+        } finally {
+            link.disconnect()
+        }
+    }
+
+    @Test
+    fun aFailedSendMarksTheLiveSocketLost() {
+        var offline = 0
+        val failures = mutableListOf<String?>()
+        lateinit var peer: Peer
+        val link = VoiceSocket(
+            onEvent = { _, _ -> }, onAudio = {}, onOpen = {},
+            onConnection = { if (it == Connection.OFFLINE) offline++ }, onFailure = { failures.add(it) },
+            client = object : WebSocket.Factory {
+                override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket =
+                    Peer(request, listener).also { peer = it }
+            },
+        )
+        try {
+            link.connect("127.0.0.1", "one")
+            peer.open()
+            val origin = link.origin
+            peer.acceptSend = false
+            val frame = WireCodec.phoneToolApproval("id", "nonce", PhoneToolApproval.REVOKED)
+            assertFalse(link.sendFor(origin, frame))
+            assertFalse(link.isOnline)
+            assertEquals(0L, link.origin)
+            assertEquals(1, offline)
+            assertEquals(listOf<String?>("send failed"), failures)
+            assertFalse(link.sendFor(origin, frame))
+            assertEquals(1, failures.size)
         } finally {
             link.disconnect()
         }

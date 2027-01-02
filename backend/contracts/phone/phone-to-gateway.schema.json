@@ -146,6 +146,137 @@
       },
       "additionalProperties": false
     },
+    "phone_request": {
+      "type": "object",
+      "required": ["type", "id", "authorization"],
+      "properties": {
+        "type": {"const": "phone_request"},
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "A fresh opaque ASCII identifier for one local owner-microphone final, on this socket only."
+        },
+        "authorization": {
+          "type": "string",
+          "enum": ["read", "write"],
+          "description": "Requests a challenge, never an approval. No action, transcript or arguments."
+        }
+      },
+      "additionalProperties": false
+    },
+    "phone_ready": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "nonce",
+        "authorization"
+      ],
+      "properties": {
+        "type": {
+          "const": "phone_ready"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Opaque decision id from phone_offer on this socket. Endpoints require graphic ASCII (U+0021 through U+007E)."
+        },
+        "nonce": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Fresh opaque nonce from phone_offer on this socket. Endpoints require graphic ASCII (U+0021 through U+007E)."
+        },
+        "authorization": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write"
+          ],
+          "description": "The offer's authorization mode. read needs no approval; write requires phone_approval."
+        }
+      },
+      "additionalProperties": false
+    },
+    "phone_approval": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "nonce",
+        "authorization"
+      ],
+      "properties": {
+        "type": {
+          "const": "phone_approval"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Opaque decision id from phone_offer on this socket. Endpoints require graphic ASCII (U+0021 through U+007E)."
+        },
+        "nonce": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Fresh opaque nonce from phone_offer on this socket. Endpoints require graphic ASCII (U+0021 through U+007E)."
+        },
+        "authorization": {
+          "type": "string",
+          "enum": [
+            "approved",
+            "declined",
+            "revoked"
+          ],
+          "description": "approved and declined are valid only in Ready(Write). revoked is valid in Offered and Ready for both read and write; after Approved, revoked must not change state. approved is consumed once."
+        }
+      },
+      "additionalProperties": false
+    },
+    "phone_completion": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "nonce",
+        "result"
+      ],
+      "properties": {
+        "type": {
+          "const": "phone_completion"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Opaque decision id from phone_offer on this socket. Endpoints require graphic ASCII (U+0021 through U+007E)."
+        },
+        "nonce": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Fresh opaque nonce from phone_offer on this socket. Endpoints require graphic ASCII (U+0021 through U+007E)."
+        },
+        "result": {
+          "type": "string",
+          "enum": [
+            "verified",
+            "unverified",
+            "failed",
+            "denied",
+            "unavailable",
+            "ambiguous",
+            "cancelled"
+          ],
+          "description": "Result status only. Never the result value, proposal, action, argument, Intent, URI, class name or shell command."
+        }
+      },
+      "additionalProperties": false
+    },
+
     "answer": {
       "type": "object",
       "required": [
@@ -238,6 +369,12 @@
           "const": true,
           "description": "Absent on phones without owner-reviewed Android tasks; the gateway then sends no drafts and does not delegate through a connector instead."
         },
+        "android_tools": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent on older phones and when welcome.android_tools is not true. Only the first identified hello with this literal true and the mutual welcome boolean enables opaque phone-tool frames independently of android_tasks and android_lookups."
+        },
+
         "app_version": {
           "type": "string"
         },
@@ -691,6 +828,19 @@
     {
       "$ref": "#/$defs/answer"
     },
+    {
+      "$ref": "#/$defs/phone_request"
+    },
+    {
+      "$ref": "#/$defs/phone_ready"
+    },
+    {
+      "$ref": "#/$defs/phone_approval"
+    },
+    {
+      "$ref": "#/$defs/phone_completion"
+    },
+
     {
       "$ref": "#/$defs/connect"
     },

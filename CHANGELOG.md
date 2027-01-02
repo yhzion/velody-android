@@ -4,6 +4,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.85] - 2027-01-02
+
+### Added
+
+- Velody can prepare phone actions without screen sharing. These new actions stay off until the phone can verify who is speaking and that the voice is live.
+
 ## [1.2.84] - 2027-01-02
 
 ### Changed

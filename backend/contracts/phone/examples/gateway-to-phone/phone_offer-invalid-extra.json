@@ -1,0 +1,7 @@
+{
+  "type": "phone_offer",
+  "id": "D",
+  "nonce": "N",
+  "authorization": "read",
+  "extra": "가상"
+}

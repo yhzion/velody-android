@@ -51,12 +51,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,6 +74,10 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
@@ -99,6 +105,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.collectAsState
+import io.github.yhzion.velody.tasks.TaskControl
 import io.github.yhzion.velody.eyes.RoadEyes
 import io.github.yhzion.velody.ui.orb.Orb
 import io.github.yhzion.velody.voice.Connection
@@ -165,6 +172,7 @@ internal fun VelodyRoot(
     val context = LocalContext.current
     LaunchedEffect(signIn) {
         val page = signIn ?: return@LaunchedEffect
+        tasks?.cancelPhone()
         controller.signInOpened() // before it opens: an activity made anew meanwhile does not open it twice
         context.openInBrowser(page)
     }
@@ -178,13 +186,20 @@ internal fun VelodyRoot(
 
     val activity = LocalActivity.current
     if (controller is VoiceController && activity != null && !showPermissionIntro && !showSettings) {
+        val owner = activity.taskId
+        // These overlays cover a voice decision, but do not retire a legacy lookup or its speech.
+        val covered by rememberUpdatedState(stage.browsing || question != null || signIn != null)
         LifecycleResumeEffect(controller, activity) {
-            val owner = activity.taskId
-            controller.setLookupSurfaceReady(owner, true)
-            onPauseOrDispose { controller.setLookupSurfaceReady(owner, false) }
+            synchronized(controller.tasks) {
+                controller.setLookupSurfaceReady(owner, true, activity)
+                controller.setPhoneCovered(owner, covered)
+            }
+            onPauseOrDispose { controller.setLookupSurfaceReady(owner, false, activity) }
         }
+        SideEffect { controller.setPhoneCovered(owner, covered) }
     }
     BackHandler(enabled = stage.ready && !showPermissionIntro) {
+        tasks?.cancelPhone()
         stage.back(unused = { activity?.moveTaskToBack(true) })
     }
 
@@ -218,7 +233,10 @@ internal fun VelodyRoot(
         }
         // While the microphone is muted, all of this is one button to talk, the mute button too: a short tap on it still
         // unmutes. What lies above keeps its touches.
-        val held = if (muted && !stage.browsing && !showPermissionIntro && !showSettings) Modifier.holdToTalk(controller) else Modifier
+        val held = if (muted && !stage.browsing && !showPermissionIntro && !showSettings) {
+            val guard = if (tasks == null) Modifier else PhoneTouch(tasks)
+            guard.holdToTalk(controller)
+        } else Modifier
         if (navigating && address != null && !showPermissionIntro) RoadEyes(address.eyes)
         val player = withMusic && stage.ready
         Box(Modifier.fillMaxSize().then(held)) {
@@ -272,7 +290,10 @@ internal fun VelodyRoot(
                 needsPermission = needsPermission && !showPermissionIntro,
                 update = update,
                 unreachable = !online && !stage.ready, // the page has its own way to show it
-                onRequestPermissions = onRequestPermissions,
+                onRequestPermissions = {
+                    tasks?.cancelPhone()
+                    onRequestPermissions()
+                },
                 onSettings = {
                     tasks?.invalidateLookup()
                     showSettings = true
@@ -307,7 +328,14 @@ internal fun VelodyRoot(
             caster.broadcast(address != null && stage.ready)
         } else stage.broadcast
         fun cast(on: Boolean) {
-            if (on && tasks?.blocksCast == true) return
+            if (on && tasks != null) {
+                synchronized(tasks) {
+                    // Revoking a decision must not turn the same tap into permission to cast.
+                    val blocked = tasks.blocksCast
+                    tasks.cancelPhone()
+                    if (blocked) return
+                }
+            }
             if (android.os.Build.VERSION.SDK_INT >= 37 && caster != null) caster.toggle(on, address)
             else if (!on || tasks?.casting(stage, true) != false) stage.broadcastTo(on)
         }
@@ -335,6 +363,18 @@ internal fun VelodyRoot(
             )
         }
         if (tasks != null && !showPermissionIntro) TaskDialog(tasks)
+    }
+}
+
+/** holdToTalk releases the ordinary microphone on both UP and CANCEL. Only UP may finish
+ * an owner utterance. Observe cancellation without intercepting a tap or consuming a move. */
+private data class PhoneTouch(val tasks: TaskControl) : ModifierNodeElement<PhoneTouch.Node>() {
+    override fun create() = Node(tasks)
+    override fun update(node: Node) { node.tasks = tasks }
+
+    class Node(var tasks: TaskControl) : Modifier.Node(), PointerInputModifierNode {
+        override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) = Unit
+        override fun onCancelPointerInput() = tasks.cancelPhone()
     }
 }
 

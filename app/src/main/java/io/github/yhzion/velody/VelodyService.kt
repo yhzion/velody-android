@@ -150,7 +150,8 @@ class VelodyService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            (VelodyRuntime.controller(applicationContext) as? VoiceController)?.stopFromService()
+            // An old notification must never construct a controller or reopen a voice link.
+            (VelodyRuntime.instance as? VoiceController)?.stopFromService()
             // An Android task goes on without his microphone and music. The start that says so is on its way.
             if (gate.isWanted()) return START_NOT_STICKY
             foregroundShown = false // the last word of the song must not put the notification back
@@ -181,7 +182,9 @@ class VelodyService : Service() {
             (if (navigating) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0) or
             (if (following) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0)
         // Android lets no microphone be opened from the background. On a way the rest goes on without it: she still says the turns.
-        if (!show(notification, types) && !(navigating && listening && show(notification, types and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE.inv()))) {
+        val promoted = show(notification, types)
+        if (!promoted) phoneTasks?.cancelPhone() else if (!listening) phoneTasks?.endPhoneTurn()
+        if (!promoted && !(navigating && listening && show(notification, types and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE.inv()))) {
             foregroundShown = false
             gate.failed(requestId)
             releaseWakeLock()
@@ -211,9 +214,15 @@ class VelodyService : Service() {
         false
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (runningService === this) phoneTasks?.cancelPhone()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         foregroundShown = false
         if (runningService === this) {
+            if (gate.isWanted()) phoneTasks?.cancelPhone() else phoneTasks?.endPhoneTurn()
             gate.failed(requestId)
             runningService = null
         }
@@ -465,6 +474,9 @@ class VelodyService : Service() {
         private val gate = ServiceGate()
         @Volatile private var runningService: VelodyService? = null
 
+        // No phone action is a background task. Leave the independent Veloride ticket alone.
+        private val phoneTasks get() = (VelodyRuntime.instance as? VoiceController)?.tasks
+
         /** The audio thread reports every music state; service and notification work stays on the main thread. */
         fun onMusicState(state: MusicState) {
             val service = runningService ?: return
@@ -487,6 +499,7 @@ class VelodyService : Service() {
                 checkNotNull(started) { "Foreground service start refused" }
             } catch (e: Exception) {
                 gate.refused(wasShown)
+                phoneTasks?.cancelPhone()
                 throw e
             }
         }

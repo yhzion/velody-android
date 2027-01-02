@@ -152,14 +152,14 @@ class HeadsetVoiceTest {
         idle()
         controller.toggleMute()
         idle()
-        hooks.onEvent(ServerEvent.StateChanged(VoiceState.SPEAKING))
+        hooks.onEvent(1L, ServerEvent.StateChanged(VoiceState.SPEAKING))
     }
 
     private val headset by lazy {
         bluetooth(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET)
     }
 
-    private fun says(text: String) = hooks.onEvent(ServerEvent.AssistantText(text))
+    private fun says(text: String) = hooks.onEvent(1L, ServerEvent.AssistantText(text))
 
     /** The gateway sends more of her voice, and the playback thread has written some of it, or silence for it. */
     private fun sounds() {

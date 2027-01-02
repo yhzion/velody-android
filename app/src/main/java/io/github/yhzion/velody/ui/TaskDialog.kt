@@ -1,6 +1,10 @@
 package io.github.yhzion.velody.ui
 
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
@@ -44,7 +48,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import io.github.yhzion.velody.tasks.Handoff
@@ -62,6 +68,19 @@ internal fun TaskDialog(tasks: TaskControl) {
     val answer by tasks.lookupAnswer.collectAsState()
     val view = snapshot?.takeIf { it.visible && !it.pending }
     val activity = LocalActivity.current
+    // Lock can arrive without a focus change and end between two privacy checks. Listen even
+    // before an answer exists: a pending capture or approval must not survive that interval.
+    if (activity != null) LifecycleResumeEffect(activity, tasks) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                synchronized(tasks) {
+                    if (tasks.ownsForeground(activity.taskId)) tasks.cancelPhone()
+                }
+            }
+        }
+        ContextCompat.registerReceiver(activity, receiver, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
+        onPauseOrDispose { activity.unregisterReceiver(receiver) }
+    }
     val line = answer?.takeIf {
         activity != null && LocalLifecycleOwner.current.lifecycle.currentStateAsState().value == Lifecycle.State.RESUMED &&
             tasks.lookupVisible(activity.taskId, it)

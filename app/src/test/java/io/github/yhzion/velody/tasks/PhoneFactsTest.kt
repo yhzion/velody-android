@@ -103,6 +103,12 @@ class PhoneFactsTest {
             "  월요일만\n확인  ", "제목도 알려 줘", "철자만 바꿔 줘", "")
     }
 
+    @Test fun nativeWritesNeverSelectALegacySample() {
+        expect(null, "내일 오전 7시 알람 맞춰 줘", "후면 손전등 켜 줘", "와이파이 켜 줘")
+        expect(UNSUPPORTED, "다음 알람 시각 알려 주고 후면 손전등 켜 줘",
+            "충전 중이야? 미디어 음량 5단계로 설정해 줘")
+    }
+
     @Test fun decimalUnitsDoNotTurnSmallNonzeroVolumesIntoZero() {
         assertEquals("내부 저장 공간이 1.5 GB 남았어요.", storageText(1_500_000_000))
         assertEquals("내부 저장 공간이 15 MB 남았어요.", storageText(15_000_000))

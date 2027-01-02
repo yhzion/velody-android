@@ -96,7 +96,7 @@ async fn only_positive_local_health_enables_readback_and_private_refusals_never_
                     assert!(deps.synthesize_private.is_none());
                     assert_eq!(service.calls.take(), [probe()]);
                 }
-                let mut welcome = json!({"type":"welcome", "session":"owner", "server_version":server_version(), "features":FEATURES});
+                let mut welcome = json!({"type":"welcome", "session":"owner", "server_version":server_version(), "features":FEATURES, "android_tools":true});
                 let rig = Rig::with(crate::server::make_deps(&config).await);
                 let mut old = rig.open("owner", Some(json!(true))).await;
                 line::welcome(&old.phone).await.unwrap();

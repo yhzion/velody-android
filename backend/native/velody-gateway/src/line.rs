@@ -14,6 +14,8 @@ use crate::spawn::{self, Tasks};
 use crate::{android_tasks, hearing, log, modes, question, speak, support};
 use velody_logic::protocol::{CONNECTING, FEATURES, msg, server_version};
 
+const ANDROID_TOOLS: &str = "android_tools";
+
 /// Of `Phone`, what only this file reads and writes.
 #[derive(Debug)]
 pub struct State {
@@ -97,7 +99,12 @@ async fn hang_up(phone: &PhoneRef) -> Result<(), Stop> {
 pub(crate) async fn welcome(phone: &PhoneRef) -> Result<(), Stop> {
     let welcome = {
         let phone = phone.borrow();
-        let fields = [("session", json!(phone.id)), ("server_version", json!(server_version())), ("features", json!(FEATURES))];
+        let fields = [
+            ("session", json!(phone.id)),
+            ("server_version", json!(server_version())),
+            ("features", json!(FEATURES)),
+            (ANDROID_TOOLS, Value::Bool(true)),
+        ];
         let speech = phone.core.deps.synthesize_private.is_some().then(|| (velody_logic::protocol::ANDROID_TASK_SPEECH, Value::Bool(true)));
         msg("welcome", fields.into_iter().chain(speech))
     };
@@ -171,6 +178,12 @@ pub(crate) async fn on_control(phone: &PhoneRef, message: &str) -> Result<(), St
     }
     match kind {
         "hello" => return hello(phone, data).await,
+        "phone_request" => {
+            let mut fields = data;
+            fields.remove("type");
+            return android_tasks::requested_tool(phone, Value::Object(fields)).await;
+        }
+        "phone_ready" | "phone_approval" | "phone_completion" => android_tasks::tool_frame(phone, Value::Object(data)),
         "android_task_state" => return android_tasks::reported(phone, Value::Object(data)).await,
         "android_lookup_done" => android_tasks::completed(phone, Value::Object(data)),
         "android_task_answer" => return android_tasks::answer(phone, Value::Object(data)).await,
@@ -235,7 +248,8 @@ async fn hello(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop> {
         (true, false) => android_tasks::Capability::Tasks,
         (true, true) => android_tasks::Capability::Lookups,
     };
-    android_tasks::hello(phone, device, capability);
+    let tools = enabled(ANDROID_TOOLS);
+    android_tasks::hello(phone, device, capability, tools);
     let support = {
         let mut phone = phone.borrow_mut();
         phone.device = value::str_or(data.get("device"), "");
@@ -266,10 +280,15 @@ async fn hello(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop> {
 
 async fn set_mode(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop> {
     let Some(mode) = mode_of(&value::str_or(data.get("mode"), "idle")) else { return Ok(()) };
-    phone.borrow().android_tasks.interrupt();
+    let reason = value::str_or(data.get("reason"), "phone");
     // the noise of the microphone (`mic_noise`), which the phone sends too, is read by nobody
     let changed = {
         let mut phone = phone.borrow_mut();
+        phone.android_tasks.interrupt();
+        // A fresh hold can be the private answer to a write proposal, not a cancellation.
+        if mode == Mode::Idle || matches!(reason.as_str(), "mute" | "orb_unmute" | "orb_tap") {
+            phone.android_tasks.cancel_tool();
+        }
         if let Some(aecho) = data.get("aecho")
             && phone.line.aecho_declared
         {
@@ -277,7 +296,6 @@ async fn set_mode(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop
         }
         mode != phone.mode
     };
-    let reason = value::str_or(data.get("reason"), "phone");
     if mode == Mode::Idle {
         let cancel = Map::from_iter([("type".to_owned(), Value::from("cancel"))]);
         tell_actions(phone, cancel).await?;
