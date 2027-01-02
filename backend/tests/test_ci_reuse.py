@@ -90,6 +90,17 @@ class ReuseTest(unittest.TestCase):
                 with self.subTest(status=status, conclusion=conclusion, first=runs[0]["id"]), patch.object(ci_reuse, "api", return_value={"workflow_runs": runs}):
                     self.assertEqual(ci_reuse.candidate_runs(repo, pr, 1), [current] if conclusion == "success" else [])
 
+    def test_a_missing_standalone_tool_disallows_reuse(self):
+        with patch.object(ci_reuse, "python_packages", return_value=[]), patch.object(ci_reuse, "version", return_value="1") as probe:
+            recorded = ci_reuse.environment()
+            for tool, job in [("uv", "test"), ("uvx", "guards"), ("npx", "guards")]:
+                with self.subTest(tool=tool):
+                    probe.side_effect = lambda command, missing=tool: None if command[0] == missing else "1"
+                    self.current["environment"] = ci_reuse.environment()
+                    self.record["jobs"][job]["outputs"]["environment"] = json.dumps(recorded)
+                    with self.assertRaisesRegex(ValueError, "tool environment changed"):
+                        self.validate(job)
+
     def test_same_tree_and_environment_are_reusable(self):
         decision = self.validate()
         self.assertEqual(decision["outputs"]["native"], "success")
