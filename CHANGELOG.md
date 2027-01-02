@@ -4,6 +4,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.86] - 2027-01-03
+
+### Changed
+
+- One internal server test no longer fails by chance when tests run side by side. Nothing changes in how Velody works.
+
 ## [1.2.85] - 2027-01-02
 
 ### Added

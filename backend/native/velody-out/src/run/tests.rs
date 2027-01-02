@@ -29,9 +29,13 @@ async fn line_limit_rejects_one_frame_without_losing_the_next() -> std::io::Resu
 #[tokio::test]
 async fn invalid_executable_format_is_never_interpreted_as_shell() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::temp_dir().join(format!("velody-out-test-exec-{}", std::process::id()));
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&path)?;
+    // A shell writes the file: a write descriptor of ours would also be held by any program that another test starts at that
+    // moment, and until that one runs the file is busy (ETXTBSY) and not malformed.
+    let script = r#"set -C && echo "printf 'wrong interpreter'" >"$0" && chmod 700 "$0""#;
+    let mut argv: Vec<OsString> = ["/bin/sh", "-c", script].map(OsString::from).into();
+    argv.push(path.clone().into_os_string());
+    let written = collect(&CollectSpec { command: CommandSpec { argv, ..CommandSpec::default() }, ..CollectSpec::default() }).await?;
+    assert!(written.exit.ok());
     struct Remove(std::path::PathBuf);
     impl Drop for Remove {
         fn drop(&mut self) {
@@ -41,8 +45,6 @@ async fn invalid_executable_format_is_never_interpreted_as_shell() -> Result<(),
         }
     }
     let _remove = Remove(path.clone());
-    file.write_all(b"printf 'wrong interpreter'\n")?;
-    drop(file);
     let result = collect(&CollectSpec {
         command: CommandSpec { argv: vec![path.into_os_string()], ..CommandSpec::default() },
         ..CollectSpec::default()
