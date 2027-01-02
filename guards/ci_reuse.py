@@ -185,6 +185,12 @@ def valid_test_outputs(outputs: dict) -> None:
         raise ValueError("missing compatibility evidence")
     if not ((outputs.get("release") == "success" and outputs.get("fixture") == "skipped") or (outputs.get("release") == "skipped" and outputs.get("fixture") == "success")):
         raise ValueError("ambiguous compatibility evidence")
+    # Tags may have changed since the PR even when its tree and base are identical.
+    with tempfile.TemporaryDirectory(prefix="reuse-baseline-") as folder:
+        tag, revision, released = ci_scope.previous(ROOT, Path(folder))
+    baseline = "release" if released is not None else "fixture"
+    if (outputs["tag"], outputs["revision"]) != (tag, revision) or outputs[baseline] != "success":
+        raise ValueError("compatibility baseline changed")
 
 
 def valid_candidate(record: dict, api_jobs: list[dict], current: dict, job: str, record_tree: str) -> dict:

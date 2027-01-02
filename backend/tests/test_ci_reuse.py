@@ -36,6 +36,7 @@ def outputs(name: str, fingerprint: str = FINGERPRINT) -> dict:
 
 class ReuseTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(ci_reuse.ci_scope, "previous", return_value=("v1.2.80", "7a678cdd", ROOT)))
         self.current = {
             "repo": "yhzion/velody-android",
             "run": {"head_sha": MERGE},
@@ -142,6 +143,14 @@ class ReuseTest(unittest.TestCase):
         self.record["jobs"]["test"]["outputs"]["environment"] = json.dumps({"fingerprint": "2" * 64, "tools": {}})
         with self.assertRaises(ValueError):
             self.validate("release")
+
+    def test_same_tree_and_base_do_not_authorize_an_old_compatibility_check(self):
+        for job in ("test", "release"):
+            for current in [("v1.2.81", "7a678cdd", ROOT), ("v1.2.80", "fedcba98", ROOT), ("v1.2.80", "7a678cdd", None)]:
+                with self.subTest(job=job, current=current), patch.object(ci_reuse.ci_scope, "previous", return_value=current):
+                    with self.assertRaisesRegex(ValueError, "compatibility baseline changed"):
+                        self.validate(job)
+            self.assertEqual(self.validate(job)["reused_from"]["job"], "test")
 
     def test_result_validation_checks_provenance(self):
         record = {"jobs": {name: {"result": "success", "outputs": outputs(name)} for name in ("guards", "test", "prove", "prove-rust", "prove_app")}}
