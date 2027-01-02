@@ -14,6 +14,11 @@ use crate::spawn::{self, Tasks};
 use crate::{android_tasks, hearing, log, modes, question, speak, support};
 use velody_logic::protocol::{CONNECTING, FEATURES, msg, server_version};
 
+const ANDROID_TOOLS: &str = "android_tools";
+
+/// Opaque phone-tool decisions stay separate from legacy Android task drafts.
+pub use crate::android_tasks::{ToolMode as PhoneToolMode, offer as phone_tool_offer};
+
 /// Of `Phone`, what only this file reads and writes.
 #[derive(Debug)]
 pub struct State {
@@ -97,7 +102,13 @@ async fn hang_up(phone: &PhoneRef) -> Result<(), Stop> {
 pub(crate) async fn welcome(phone: &PhoneRef) -> Result<(), Stop> {
     let welcome = {
         let phone = phone.borrow();
-        let fields = [("session", json!(phone.id)), ("server_version", json!(server_version())), ("features", json!(FEATURES))];
+        let features = FEATURES.iter().copied().filter(|feature| *feature != ANDROID_TOOLS).collect::<Vec<_>>();
+        let fields = [
+            ("session", json!(phone.id)),
+            ("server_version", json!(server_version())),
+            ("features", json!(features)),
+            (ANDROID_TOOLS, Value::Bool(true)),
+        ];
         let speech = phone.core.deps.synthesize_private.is_some().then(|| (velody_logic::protocol::ANDROID_TASK_SPEECH, Value::Bool(true)));
         msg("welcome", fields.into_iter().chain(speech))
     };
@@ -171,6 +182,7 @@ pub(crate) async fn on_control(phone: &PhoneRef, message: &str) -> Result<(), St
     }
     match kind {
         "hello" => return hello(phone, data).await,
+        "phone_ready" | "phone_approval" | "phone_completion" => android_tasks::tool_frame(phone, Value::Object(data)),
         "android_task_state" => return android_tasks::reported(phone, Value::Object(data)).await,
         "android_lookup_done" => android_tasks::completed(phone, Value::Object(data)),
         "android_task_answer" => return android_tasks::answer(phone, Value::Object(data)).await,
@@ -235,7 +247,8 @@ async fn hello(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop> {
         (true, false) => android_tasks::Capability::Tasks,
         (true, true) => android_tasks::Capability::Lookups,
     };
-    android_tasks::hello(phone, device, capability);
+    let tools = enabled(ANDROID_TOOLS);
+    android_tasks::hello(phone, device, capability, tools);
     let support = {
         let mut phone = phone.borrow_mut();
         phone.device = value::str_or(data.get("device"), "");

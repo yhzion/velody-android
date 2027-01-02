@@ -4,6 +4,12 @@ This file follows the [Keep a Changelog](https://keepachangelog.com/) format, an
 
 ## [Unreleased]
 
+## [1.2.85] - 2027-01-02
+
+### Added
+
+- Add a fail-closed native Android tool catalog and protocol. Native tool execution remains disabled until an enrolled owner/liveness verifier is available.
+
 ## [1.2.84] - 2027-01-02
 
 ### Changed

@@ -91,18 +91,25 @@ class WireCodecTest {
             """{"type":"welcome","features":["android_task_speech"]$field}""", 17,
         ) as ServerEvent.Welcome
         assertFalse(welcome("").taskSpeech)
+        assertFalse(welcome("").androidTools)
         for (bad in listOf("false", "1", "null", "\"true\"", "[true]")) {
             assertFalse(welcome(",\"android_task_speech\":$bad").taskSpeech)
+            assertFalse(welcome(",\"android_tools\":$bad").androidTools)
         }
-        val enabled = welcome(",\"android_task_speech\":true")
+        val enabled = welcome(",\"android_task_speech\":true,\"android_tools\":true")
         assertTrue(enabled.taskSpeech)
+        assertTrue(enabled.androidTools)
         assertEquals(17L, enabled.origin)
+        val featureOnly = WireCodec.decodeServerEvent("""{"type":"welcome","features":["android_tools"]}""", 18) as ServerEvent.Welcome
+        assertFalse("a features entry is not the welcome capability", featureOnly.androidTools)
+        assertEquals(listOf("android_tools"), featureOnly.features)
         fun end(fields: String) = WireCodec.decodeServerEvent("""{"type":"android_task_speech_end",$fields}""", 28)
         val ack = end(""""id":"t1"""") as ServerEvent.TaskSpeechEnd
         assertEquals("t1", ack.id)
         assertEquals(28L, ack.origin)
         for (bad in listOf("\"id\":4", "\"id\":\"\"", "\"id\":\"bad id\"", "\"id\":\"t1\",\"text\":\"x\"")) assertNull(end(bad))
     }
+
 
     @Test
     fun privateAnswerIsSeparateBoundedAtASentenceAndNeverSplitsASurrogate() {
@@ -376,4 +383,77 @@ class WireCodecTest {
         assertNull(WireCodec.parseTrack(JSONObject("""{"id":"tr2"}"""))?.thumbnail)
         assertNull(WireCodec.parseTrack(JSONObject("""{"id":"tr3","thumbnail":7}"""))?.thumbnail)
     }
+    @Test
+    fun helloOptsIntoAndroidToolsOnlyFromTheWelcomeBoolean() {
+        val legacy = JSONObject(WireCodec.hello("d", "1", Mode.IDLE, null))
+        assertFalse(legacy.has("android_tools"))
+        assertEquals(true, legacy.get("android_tasks"))
+        assertEquals(true, legacy.get("android_lookups"))
+
+        val featureOnly = JSONObject(WireCodec.hello("d", "1", Mode.IDLE, null, features = listOf("android_tools")))
+        assertFalse("a legacy features entry cannot enable native tools", featureOnly.has("android_tools"))
+        val enabled = JSONObject(
+            WireCodec.hello("d", "1", Mode.IDLE, null, features = listOf("android_task_press"), androidTools = true),
+        )
+        assertEquals(true, enabled.get("android_tools"))
+        assertEquals(true, enabled.get("android_tasks"))
+        assertEquals(true, enabled.get("android_lookups"))
+    }
+
+
+    @Test
+    fun phoneToolOfferIsClosedOpaqueAndStrict() {
+        fun offer(raw: String) = WireCodec.decodeServerEvent(raw, 51)
+        val read = offer("""{"type":"phone_offer","id":"D","nonce":"N","authorization":"read"}""")
+                as ServerEvent.PhoneToolOffer
+        assertEquals("D", read.id)
+        assertEquals("N", read.nonce)
+        assertEquals(PhoneToolMode.READ, read.mode)
+        assertEquals(51L, read.origin)
+        val write = offer("""{"type":"phone_offer","id":"%2F+./!","nonce":"~","authorization":"write"}""")
+                as ServerEvent.PhoneToolOffer
+        assertEquals(PhoneToolMode.WRITE, write.mode)
+        val max = offer("""{"type":"phone_offer","id":"${"x".repeat(64)}","nonce":"!","authorization":"read"}""")
+        assertNotNull(max)
+
+        for (id in listOf("", "a b", "한", "x".repeat(65), "\u007f")) {
+            assertNull(offer("""{"type":"phone_offer","id":"$id","nonce":"N","authorization":"read"}"""))
+            assertNull(offer("""{"type":"phone_offer","id":"D","nonce":"$id","authorization":"read"}"""))
+        }
+        for (field in listOf("proposal", "action", "arguments", "intent", "uri", "class", "shell", "text", "extra")) {
+            assertNull(offer("""{"type":"phone_offer","id":"D","nonce":"N","authorization":"read","$field":"가상"}"""))
+        }
+        assertNull(offer("""{"type":"phone_offer","id":"D","id":"E","nonce":"N","authorization":"read"}"""))
+        assertNull(offer("""{"type":"phone_offer","id":"D","nonce":"N","nonce":"M","authorization":"read"}"""))
+        assertNull(offer("""{'type':'phone_offer','id':'D','nonce':'N','authorization':'read'}"""))
+        assertNull(offer("""{"type":"phone_offer","id":"D","nonce":"N","authorization":"approved"}"""))
+        assertNull(offer("""{"type":"phone_offer","id":"D","nonce":"N","authorization":1}"""))
+    }
+
+    @Test
+    fun phoneToolResponsesCarryOnlyDecisionState() {
+        val ready = JSONObject(WireCodec.phoneToolReady("D", "N", PhoneToolMode.WRITE))
+        assertEquals(setOf("type", "id", "nonce", "authorization"), ready.keys().asSequence().toSet())
+        assertEquals("phone_ready", ready.getString("type"))
+        assertEquals("write", ready.getString("authorization"))
+
+        for (approval in PhoneToolApproval.values()) {
+            val frame = JSONObject(WireCodec.phoneToolApproval("D", "N", approval))
+            assertEquals(setOf("type", "id", "nonce", "authorization"), frame.keys().asSequence().toSet())
+            assertEquals("phone_approval", frame.getString("type"))
+            assertEquals(approval.wire, frame.getString("authorization"))
+        }
+        for (result in PhoneToolResult.values()) {
+            val frame = JSONObject(WireCodec.phoneToolCompletion("D", "N", result))
+            assertEquals(setOf("type", "id", "nonce", "result"), frame.keys().asSequence().toSet())
+            assertEquals("phone_completion", frame.getString("type"))
+            assertEquals(result.wire, frame.getString("result"))
+        }
+        for (bad in listOf("", "a b", "한", "x".repeat(65), "\u007f")) {
+            assertTrue(runCatching { WireCodec.phoneToolReady(bad, "N", PhoneToolMode.READ) }.isFailure)
+            assertTrue(runCatching { WireCodec.phoneToolApproval("D", bad, PhoneToolApproval.APPROVED) }.isFailure)
+            assertTrue(runCatching { WireCodec.phoneToolCompletion("D", bad, PhoneToolResult.VERIFIED) }.isFailure)
+        }
+    }
+
 }

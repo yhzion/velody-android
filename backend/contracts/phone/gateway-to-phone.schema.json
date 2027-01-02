@@ -82,6 +82,42 @@
       },
       "additionalProperties": false
     },
+    "phone_offer": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "nonce",
+        "authorization"
+      ],
+      "properties": {
+        "type": {
+          "const": "phone_offer"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Fresh opaque decision id on this mutually negotiated line. Endpoints require graphic ASCII (U+0021 through U+007E)."
+        },
+        "nonce": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Fresh opaque nonce bound to this decision on this socket. Endpoints require graphic ASCII (U+0021 through U+007E)."
+        },
+        "authorization": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write"
+          ],
+          "description": "read needs no approval; write requires a separate fresh phone_approval. Never a proposal, action, argument, Intent, URI, class name or shell command."
+        }
+      },
+      "additionalProperties": false
+    },
+
     "app_update": {
       "type": "object",
       "required": [
@@ -915,6 +951,11 @@
           "const": true,
           "description": "Absent unless the local voice service confirms private synthesis. With no flag the phone shows answers only and sends no answer text."
         },
+        "android_tools": {
+          "type": "boolean",
+          "const": true,
+          "description": "Absent on gateways without native phone-tool support. When true, the phone may send hello.android_tools and opaque phone-tool frames on the first identified hello."
+        },
         "server_version": {
           "type": "string"
         },
@@ -935,6 +976,10 @@
     {
       "$ref": "#/$defs/android_task_speech_end"
     },
+    {
+      "$ref": "#/$defs/phone_offer"
+    },
+
     {
       "$ref": "#/$defs/app_update"
     },

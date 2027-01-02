@@ -134,6 +134,12 @@ internal class TaskControl(
     private val elapsed: () -> Long = SystemClock::elapsedRealtime,
     private val lookupIo: CoroutineDispatcher = Dispatchers.IO,
     private val lookupTimers: CoroutineDispatcher = Dispatchers.Default,
+    phoneRuntime: PhoneRuntime? = null,
+    phoneAudio: PhoneAudio? = null,
+    phonePrompt: (() -> PhonePrompt)? = null,
+    phoneDevice: () -> String = { "" },
+    phoneEligible: () -> Boolean = { false },
+    private val invalidateCapture: () -> Unit = {},
 ) {
     private val current = MutableStateFlow<TaskPanel?>(null)
     val panel: StateFlow<TaskPanel?> = current
@@ -164,12 +170,117 @@ internal class TaskControl(
     private var lookupSpeech: LookupSession? = null
     private var attached = 0
     @Volatile private var visualHold = false
+    private var tools = false
+    private var captureGuard: Job? = null
+    private var phoneDisplay: LookupSession? = null
+    private val privatePhoneHost = {
+        focused && front != null && current.value == null && casts.isEmpty() && lookupSession == null &&
+            !sampling && !reading.value && !visualHold && attached == 0 && lookupReady() && privateRoute() && phoneEligible()
+    }
+    private val phone = PhoneApproval(
+        this, scope, io, lookupTimers, elapsed,
+        live = { tools && it == conversation && live() }, device = phoneDevice,
+        privateHost = privatePhoneHost,
+        send, phoneRuntime, phoneAudio, phonePrompt,
+    )
+
+    fun phoneOffer(event: ServerEvent.PhoneToolOffer) = phone.offer(event)
+
+    /** Only the off-recorder owner recognizer calls this. Guard pending work even when no
+     * new samples arrive: the keyguard and private route can change without a focus event. */
+    @Synchronized
+    fun canCapturePhone(): Boolean {
+        if (phone.busy) return false // PhoneApproval owns its own listener and guard.
+        if (!captureEligible()) {
+            if (captureGuard != null) discardCapture()
+            return false
+        }
+        if (captureGuard == null) captureGuard = scope.launch(lookupTimers) {
+            while (true) {
+                delay(100)
+                synchronized(this@TaskControl) {
+                    if (captureGuard !== coroutineContext[Job]) return@launch
+                    // takeOriginal has consumed the capture. Never reset the fresh approval
+                    // listener while PhoneApproval is guarding it.
+                    if (phone.busy) {
+                        captureGuard = null
+                        return@launch
+                    }
+                    if (!captureEligible()) {
+                        discardCapture()
+                        return@launch
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private fun captureEligible() = tools && live() && privatePhoneHost()
+
+    private fun discardCapture() {
+        captureGuard?.cancel()
+        captureGuard = null
+        invalidateCapture()
+    }
+
+    @Synchronized
+    fun cancelPhone() = cancelPhone(notify = true)
+
+    private fun cancelPhone(notify: Boolean) {
+        discardCapture()
+        if (phoneDisplay != null) retireLookup()
+        phone.revoke(notify)
+    }
+
+    /** Inline PhoneRuntime.localResult sink, before the consumed decision retires. Only
+     * the secure, expiring lookup surface gets text. No wire ID, sample or speech grant. */
+    @Synchronized
+    fun phoneResult(result: ToolResult) {
+        if (phone.state != PhoneApproval.State.CONSUMED || !captureEligible()) return
+        val owner = front ?: return
+        val link = conversation
+        val text = when (result) {
+            is ToolResult.Answer -> {
+                if (result.text.length > 300 || '\n' in result.text || !WireCodec.taskText(result.text)) return
+                // Completion can synchronously change the binding after the status check.
+                if (!try { result.current() } catch (_: Exception) { false }) return
+                result.text
+            }
+            is ToolResult.Verified -> "요청한 작업을 확인했어요."
+            is ToolResult.Unverified -> "작업 결과를 확인하지 못했어요."
+            is ToolResult.Failed -> "작업에 실패했어요."
+            is ToolResult.Unavailable -> "지금은 이 작업을 할 수 없어요."
+            ToolResult.Ambiguous -> "대상을 하나로 정할 수 없어요."
+            is ToolResult.Sent -> when (result.delivery) {
+                ToolResult.Delivery.DELIVERED -> "문자 전달을 확인했어요."
+                ToolResult.Delivery.FAILED -> "문자를 보냈지만 전달에 실패했어요."
+                ToolResult.Delivery.NO_REPORT -> "문자를 보냈지만 전달 여부는 확인되지 않았어요."
+                ToolResult.Delivery.UNSUPPORTED -> "문자를 보냈지만 전달 확인은 지원되지 않아요."
+            }
+        }
+        if (link != conversation || owner != front || phone.state != PhoneApproval.State.CONSUMED || !captureEligible()) return
+        val display = LookupSession(link, null, owner, PhoneQuery.UNSUPPORTED, false, elapsed)
+        phoneDisplay = display
+        lookupSession = display
+        publish(display, PhoneFact(text, false))
+    }
+
+    @Synchronized
+    fun disablePhone() {
+        tools = false
+        cancelPhone(notify = false)
+    }
 
     /** Recheck at capture startup and each outgoing packet, independently of Compose. */
-    val blocksCast get() = current.value != null || reading.value || visualHold
+    val blocksCast get() = current.value != null || reading.value || visualHold || phone.busy
 
     @Synchronized
     fun casting(source: Any, on: Boolean): Boolean {
+        if (on && phone.busy) {
+            cancelPhone()
+            return false
+        }
         if (!on) casts.remove(source)
         else if (blocksCast) return false
         else if (casts.add(source)) invalidateLookup() // A cast wins against a read still on IO.
@@ -213,8 +324,9 @@ internal class TaskControl(
     /** Binding happens only after hello. A closed or superseded socket cannot come back to life.
      * A result is only read. It has no device and no say in a conversation, so it waits for the owner through a reconnect. */
     @Synchronized
-    fun bind(link: Long) {
+    fun bind(link: Long, phoneTools: Boolean = false) {
         if (link == conversation || link != 0L && link != origin()) return
+        disablePhone()
         retireLookup(notify = false)
         interruptLookupSpeech(disconnected = true)
         speaks = false
@@ -225,6 +337,7 @@ internal class TaskControl(
         if (current.value?.finished != true) release()
         used.clear()
         conversation = link
+        tools = link != 0L && phoneTools
         val goal = interruptedGoal
         if (goal != null && live()) {
             interruptedGoal = null
@@ -235,6 +348,7 @@ internal class TaskControl(
     /** Velody is turned off. Nothing stays, not even a result. */
     @Synchronized
     fun close() {
+        disablePhone()
         retireLookup(notify = false)
         interruptLookupSpeech(disconnected = true)
         interruptedGoal = null
@@ -291,6 +405,7 @@ internal class TaskControl(
     fun lookup(event: ServerEvent.AndroidLookup) {
         val request = synchronized(this) {
             if (!live() || event.origin != conversation || !used.add(event.id)) return
+            cancelPhone()
             val query = phoneQuery(event.text)
             if (query == null || current.value != null || !focused || !reserveLookup(query, event.id)) {
                 done(event.origin, event.id)
@@ -324,7 +439,8 @@ internal class TaskControl(
     }
 
     private fun privateHost(request: LookupSession) = request.origin == conversation && live() && front == request.owner &&
-        focused && current.value == null && casts.isEmpty() && lookupReady()
+        focused && current.value == null && casts.isEmpty() && lookupReady() &&
+        (request !== phoneDisplay || tools && privateRoute())
 
     private fun displayable(request: LookupSession) = lookupSession === request && privateHost(request) && !request.expired
 
@@ -394,6 +510,7 @@ internal class TaskControl(
     private fun retireLookup(notify: Boolean = true) {
         val old = lookupSession ?: return
         lookupSession = null
+        if (old === phoneDisplay) phoneDisplay = null
         old.disarm()
         if (old.showing) {
             answer.value = null
@@ -417,6 +534,7 @@ internal class TaskControl(
 
     @Synchronized
     fun invalidateLookup() {
+        cancelPhone()
         interruptLookupSpeech()
         retireLookup()
     }
@@ -578,6 +696,7 @@ internal class TaskControl(
         val view = current.value
         if (event.action == "start") {
             if (!used.add(event.id)) return
+            cancelPhone()
             if (lookupSession?.showing == false || supportsLookups && phoneQuery(event.text) != null) {
                 report(TaskTicket(event.origin, event.id, null), "declined")
                 return

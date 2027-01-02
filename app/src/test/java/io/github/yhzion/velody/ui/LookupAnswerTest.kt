@@ -1,5 +1,6 @@
 package io.github.yhzion.velody.ui
 
+import android.content.Intent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.clickable
@@ -40,10 +41,13 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
+import io.github.yhzion.velody.PhoneSession
 import io.github.yhzion.velody.tasks.PhoneFact
 import io.github.yhzion.velody.tasks.PhoneQuery
 import io.github.yhzion.velody.tasks.TaskFixture
+import io.github.yhzion.velody.voice.Canceller
 import io.github.yhzion.velody.voice.Connection
+import io.github.yhzion.velody.voice.EffectSwitch
 import io.github.yhzion.velody.voice.PreviewVoiceController
 import io.github.yhzion.velody.voice.UiState
 import kotlinx.coroutines.cancel
@@ -58,6 +62,7 @@ import org.junit.Test
 import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -93,6 +98,46 @@ class LookupAnswerTest {
 
     @After
     fun close() = f.scope.cancel()
+
+    @Test
+    @Config(shadows = [Canceller::class, EffectSwitch::class])
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun lockingBetweenPrivacyChecksRevokesCaptureAndRemovesOnlyTheSecureLocalLine() {
+        PhoneSession().use { phone ->
+            val controller = phone.controller
+            controller.tasks.foreground(owner, true)
+            controller.setLookupSurfaceReady(owner, true)
+            lateinit var registry: SaveableStateRegistry
+            compose.setContent {
+                registry = checkNotNull(LocalSaveableStateRegistry.current)
+                VelodyTheme { TaskDialog(controller.tasks) }
+            }
+            fun lock() {
+                phone.app.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF))
+                shadowOf(android.os.Looper.getMainLooper()).idle()
+            }
+            phone.capture()
+            lock()
+            phone.offer("while-locked")
+            phone.capture()
+            phone.offer("fresh", accepted = true)
+            val line = compose.onNodeWithText(phone.secret).assertIsDisplayed().assertHasNoClickAction()
+            compose.runOnIdle {
+                assertTrue(secure())
+                assertFalse(registry.performSave().toString().contains(phone.secret))
+                assertFalse(controller.tasks.speaking.value)
+                assertNull(controller.tasks.panel.value)
+                assertFalse(controller.tasks.casting(this, true))
+            }
+            lock()
+            line.assertDoesNotExist()
+            compose.runOnIdle {
+                assertNull(controller.tasks.lookupAnswer.value)
+                assertFalse(secure())
+                assertFalse(controller.tasks.blocksCast)
+            }
+        }
+    }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test

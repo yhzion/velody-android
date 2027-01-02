@@ -18,6 +18,10 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import io.github.yhzion.velody.AppUpdater
 import io.github.yhzion.velody.VelodyService
+import io.github.yhzion.velody.tasks.OfflinePhonePrompt
+import io.github.yhzion.velody.tasks.PhoneOwnerRecognizer
+import io.github.yhzion.velody.tasks.PhoneOwnerRuntime
+import io.github.yhzion.velody.tasks.ToolResult
 import io.github.yhzion.velody.tasks.TaskControl
 import io.github.yhzion.velody.tasks.TaskDevice
 import io.github.yhzion.velody.tasks.VeloridePeer
@@ -54,12 +58,17 @@ object UpdateLock {
 }
 
 /** Native full-duplex voice controller: owns the gateway link, audio, interaction machine and music. */
-class VoiceController(
+class VoiceController internal constructor(
     context: Context,
-    private val linkFactory: (VoiceLinkHooks) -> VoiceLink = { hooks ->
-        VoiceSocket(hooks.onEvent, hooks.onAudio, hooks.onOpen, hooks.onConnection, hooks.onFailure)
-    },
+    recognizer: PhoneOwnerRecognizer?,
+    private val linkFactory: (VoiceLinkHooks) -> VoiceLink,
 ) : VoiceControllerApi {
+    // This build has no enrolled offline speaker verifier. Fail closed rather than
+    // promote a platform transcript, a hold, or a gateway event to owner evidence.
+    constructor(context: Context, linkFactory: (VoiceLinkHooks) -> VoiceLink = { hooks ->
+        VoiceSocket(hooks.onEvent, hooks.onAudio, hooks.onOpen, hooks.onConnection, hooks.onFailure)
+    }) : this(context, null, linkFactory)
+
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -84,7 +93,19 @@ class VoiceController(
     /** What the gateway of this link has said it can do. */
     @Volatile
     private var features = emptySet<String>()
-    internal val tasks = TaskControl(
+    @Volatile private var awaitingWelcome = 0L
+    @Volatile private var binaryFirst = 0L
+    private var welcomeTimeout: Job? = null
+    private var earlyWelcome: ServerEvent.Welcome? = null
+    private var greetedOrigin = 0L
+    private val phoneOwner: PhoneOwnerRuntime = PhoneOwnerRuntime(
+        appContext, scope, recognizer, origin = { if (powered) socket.origin else 0L },
+        canCapture = ::canCapturePhone, publish = ::phoneResult,
+    )
+    private fun canCapturePhone(): Boolean = tasks.canCapturePhone()
+    private fun phoneResult(result: ToolResult): Unit = tasks.phoneResult(result)
+
+    internal val tasks: TaskControl = TaskControl(
         scope, origin = { if (powered) socket.origin else 0L },
         send = { link, text -> powered && socket.sendFor(link, text) }, vpn = appContext::hasTaskVpn,
         parse = { invitation, remote -> TaskDevice.parse(appContext, invitation, remote) },
@@ -99,6 +120,16 @@ class VoiceController(
         readFact = { readPhoneFact(appContext, it) },
         lookupReady = ::canShowLookup,
         readAloud = { settings.readPhoneAnswers && audio.privateRoute },
+        phoneAudio = audio,
+        phoneRuntime = phoneOwner,
+        invalidateCapture = phoneOwner::invalidate,
+        phonePrompt = { OfflinePhonePrompt(appContext) },
+        phoneDevice = { DEVICE_NAME },
+        phoneEligible = {
+            !phoneCovered && phoneOwner.available() && settings.token.isNotBlank() &&
+                powered && hasMicPermission() && !videoPlaying && !ui.value.music.playing &&
+                !heSings && audio.decisionEligible && DuplexAudio.debugCapture == null && !DuplexAudio.debugMute
+        },
     )
 
     @Volatile
@@ -146,11 +177,25 @@ class VoiceController(
         socket = linkFactory(
             VoiceLinkHooks(
                 onEvent = { event -> handleServerEvent(event) },
-                onAudio = { bytes -> if (powered) audio.enqueuePlayback(bytes) },
+                onAudio = { bytes ->
+                    if (powered) {
+                        // VoiceSocket delivers binary data under its own lock. Never enter
+                        // the controller monitor here; a pending greeting owns this origin.
+                        val waiting = awaitingWelcome
+                        if (waiting != 0L) {
+                            binaryFirst = waiting
+                            scope.launch { greet(waiting, null) }
+                        }
+                        audio.enqueuePlayback(bytes)
+                    }
+                },
                 onOpen = { handleConnected() },
                 onConnection = { connection ->
                     if (!powered) return@VoiceLinkHooks
-                    if (connection != Connection.ONLINE) tasks.linkLost()
+                    if (connection != Connection.ONLINE) {
+                        forgetGreeting()
+                        tasks.linkLost()
+                    }
                     _ui.update { it.linked(connection) }
                     main.removeCallbacks(giveUpWay)
                     if (connection != Connection.ONLINE) main.postDelayed(giveUpWay, WAY_LOST_MS)
@@ -195,6 +240,7 @@ class VoiceController(
             heSpeaks = { audio.heSpeaks && !heSings },
             onState = { musicState ->
                 if (!powered) return@MusicPlayer
+                if (musicState.playing && !ui.value.music.playing) tasks.cancelPhone()
                 audio.setOwnSound(musicState.playing || videoPlaying)
                 _ui.update { it.copy(music = musicState) }
                 VelodyService.onMusicState(musicState)
@@ -210,12 +256,19 @@ class VoiceController(
             }
 
             override fun onHeardNow(heard: Boolean) {
+                if (!heard) {
+                    phoneOwner.invalidate()
+                    scope.launch { tasks.cancelPhone() } // Never take the task monitor under the audio lock.
+                }
                 val quiet = quietMs()
                 _ui.update { it.copy(heardNow = heard, words = if (heard) it.words else it.words.unheard(quiet)) }
             }
 
             override fun onCapture(samples: ShortArray) {
-                if (!powered || !socket.isOnline) return
+                if (!powered || awaitingWelcome != 0L || !socket.isOnline) return
+                if (DuplexAudio.debugCapture == null && !DuplexAudio.debugMute &&
+                    (machine.talking || machine.mode == Mode.CONTINUOUS)
+                ) phoneOwner.capture(samples, continuous = machine.mode == Mode.CONTINUOUS)
                 socket.sendBinary(AudioMath.shortBytes(samples))
             }
 
@@ -273,6 +326,7 @@ class VoiceController(
             start()
             return
         }
+        forgetGreeting()
         main.removeCallbacks(letGo)
         navigate(false)
         locating?.cancel()
@@ -302,6 +356,7 @@ class VoiceController(
 
     @Synchronized
     override fun nextVoiceMode() {
+        tasks.cancelPhone()
         val mode = _ui.value.voiceMode.next()
         prefs.edit().putString(KEY_VOICE_MODE, mode.name).apply()
         _ui.update { it.copy(voiceMode = mode) }
@@ -334,9 +389,14 @@ class VoiceController(
     @Synchronized
     private fun changeMode(event: InteractionMachine.Event) {
         if (!powered) return
+        if (event == InteractionMachine.Event.OrbTap || event == InteractionMachine.Event.MuteToggle ||
+            event == InteractionMachine.Event.Stop || event is InteractionMachine.Event.ServerMode && event.mode == Mode.IDLE
+        ) tasks.cancelPhone()
         val before = machine.mode
         val transition = machine.onEvent(event)
         val begins = event == InteractionMachine.Event.Hold && machine.talking
+        if (begins) phoneOwner.hold()
+        if (event == InteractionMachine.Event.Release) phoneOwner.release()
         if (transition.mode != before || begins) when (transition.mode) {
             Mode.IDLE -> musicPlayer.endTurn()
             // The gateway ends it with the idle mode. Muting begins nothing: the music stays as it is.
@@ -347,32 +407,45 @@ class VoiceController(
     }
 
     override fun say(text: String) {
+        tasks.cancelPhone()
         socket.sendText(WireCodec.say(text))
     }
 
     override fun answer(id: String, answer: String) {
+        tasks.cancelPhone()
         socket.sendText(WireCodec.answer(id, answer))
     }
 
     override fun video(playing: Boolean) {
         if (!powered || playing == videoPlaying) return
+        if (playing) tasks.cancelPhone()
         videoPlaying = playing
         audio.setOwnSound(playing || _ui.value.music.playing)
         socket.sendText(WireCodec.video(playing))
     }
 
     override fun sing(on: Boolean) {
-        if (powered) heSings = on
+        if (!powered) return
+        if (on) tasks.cancelPhone()
+        heSings = on
     }
 
     @Volatile private var watched = false
     @Volatile private var sharing = false
     @Volatile private var lookupSurface: Int? = null
+    private var phoneCovered = false // Guarded by tasks; unrelated to legacy lookup eligibility.
+
+    internal fun setPhoneCovered(owner: Int, covered: Boolean) = synchronized(tasks) {
+        if (lookupSurface != owner || phoneCovered == covered) return@synchronized
+        phoneCovered = covered
+        if (covered) tasks.cancelPhone()
+    }
 
     internal fun setLookupSurfaceReady(owner: Int, ready: Boolean) = synchronized(tasks) {
         val previous = lookupSurface
         if (!ready && previous != owner) return@synchronized
         lookupSurface = if (ready) owner else null
+        if (previous != lookupSurface) phoneCovered = false
         if (previous != null && previous != lookupSurface) tasks.invalidateLookup()
     }
 
@@ -448,6 +521,7 @@ class VoiceController(
     }
 
     override fun music(action: String) {
+        tasks.cancelPhone()
         if (!powered || action !in MUSIC_ACTIONS) return
         socket.sendText(WireCodec.music(action))
         when (action) {
@@ -464,6 +538,7 @@ class VoiceController(
      * song's stage. [ms] is where to seek to, or by how much.
      */
     internal fun media(action: String, ms: Long = -1) {
+        tasks.cancelPhone()
         if (!powered) return
         when (action) {
             "play" -> musicPlayer.resume()
@@ -495,6 +570,10 @@ class VoiceController(
         val old = this.settings
         val changedServer = settings.serverHost != old.serverHost || settings.token != old.token
         val saved = if (changedServer) settings.copy(readPhoneAnswers = false) else settings
+        if (changedServer) {
+            forgetGreeting()
+            tasks.disablePhone()
+        }
         this.settings = saved
         if (changedServer || old.readPhoneAnswers && !saved.readPhoneAnswers) tasks.invalidateLookup()
         prefs.edit()
@@ -510,6 +589,7 @@ class VoiceController(
 
     override fun onPermissionsChanged() {
         if (!powered) return
+        tasks.cancelPhone()
         val granted = hasMicPermission()
         _ui.update { it.copy(needsPermission = !granted) }
         audio.lookForHeadset() // without the Bluetooth permission none is known
@@ -519,6 +599,7 @@ class VoiceController(
 
     /** Called by the foreground service stop action: stop listening and return to idle. */
     fun stopFromService() {
+        tasks.cancelPhone()
         if (follow != null) {
             socket.sendText(WireCodec.endNavigation())
             navigate(false)
@@ -601,12 +682,42 @@ class VoiceController(
     @Synchronized
     private fun handleConnected() {
         if (!powered) return
+        val link = socket.origin
+        if (link == 0L || awaitingWelcome == link || greetedOrigin == link) return
+        awaitingWelcome = link
+        val welcome = earlyWelcome?.takeIf { it.origin == link }
+        earlyWelcome = null
+        // Rust writes Welcome before reading hello. Older links (and synchronous
+        // transports) need not send one; a late Welcome never upgrades this socket.
+        if (welcome != null || socket !is VoiceSocket) return greet(link, welcome)
+        welcomeTimeout = scope.launch {
+            delay(1_000)
+            greet(link, null)
+        }
+    }
+
+    @Synchronized
+    private fun forgetGreeting() {
+        welcomeTimeout?.cancel()
+        awaitingWelcome = 0L
+        binaryFirst = 0L
+        earlyWelcome = null
+        greetedOrigin = 0L
+    }
+
+    @Synchronized
+    private fun greet(link: Long, welcome: ServerEvent.Welcome?) {
+        if (!powered || link == 0L || link != socket.origin || awaitingWelcome != link) return
+        welcomeTimeout?.cancel()
+        earlyWelcome = null
+        greetedOrigin = link
+        val androidTools = binaryFirst != link && welcome?.androidTools == true && phoneOwner.available()
+        // Bind exactly what we advertise. A later Welcome cannot upgrade this socket.
         machine.onEvent(InteractionMachine.Event.Connected)
         val loc = if (locationManager()?.isLocationEnabled == true) lastKnownLocationNow() else null
         val payload = loc?.let { LocationPayload(it.latitude, it.longitude, it.accuracy.toDouble()) }
         // Hello first: it declares the reference a conversation would have. The audio session that starts next
         // reports what the phone really has, and that must come after the declaration, not before it.
-        val link = socket.origin
         val greeted = socket.sendFor(
             link,
             WireCodec.hello(
@@ -616,9 +727,12 @@ class VoiceController(
                 location = payload,
                 aecho = audio.declaredEchoReference, // the conversation the gateway may open from here
                 navigating = follow != null,
+                androidTools = androidTools,
             ),
         )
-        tasks.bind(if (greeted) link else 0L)
+        awaitingWelcome = 0L
+        tasks.bind(if (greeted) link else 0L, phoneTools = greeted && androidTools)
+        if (greeted && welcome != null) tasks.welcome(welcome)
         synchronized(this) {
             signedIn?.let { (answer, at) ->
                 if (SystemClock.elapsedRealtime() - at < SIGNED_IN_KEPT_MS) socket.sendText(WireCodec.signedIn(answer))
@@ -634,10 +748,20 @@ class VoiceController(
     @Synchronized
     private fun handleServerEvent(event: ServerEvent) {
         if (!powered) return
+        val waiting = awaitingWelcome
+        if (waiting != 0L && event !is ServerEvent.Welcome) greet(waiting, null)
         when (event) {
             is ServerEvent.Welcome -> if (event.origin == socket.origin) {
                 features = event.features.toSet()
+                if (event.origin != 0L && greetedOrigin != event.origin) {
+                    if (waiting == event.origin) greet(waiting, event)
+                    else if (earlyWelcome == null) earlyWelcome = event
+                }
                 tasks.welcome(event)
+            }
+
+            is ServerEvent.PhoneToolOffer -> if (event.origin == socket.origin) {
+                if (phoneOwner.available()) tasks.phoneOffer(event) else tasks.disablePhone()
             }
 
             is ServerEvent.TaskSpeechEnd -> tasks.speechEnd(event)

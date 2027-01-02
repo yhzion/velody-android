@@ -1,8 +1,38 @@
 package io.github.yhzion.velody
 
+import android.Manifest
+import android.app.Application
+import android.app.Notification
+import android.content.Context
+import android.content.Intent
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import io.github.yhzion.velody.tasks.PhoneFinal
+import io.github.yhzion.velody.tasks.PhoneOwnerRecognizer
+import io.github.yhzion.velody.voice.AudioMath
+import io.github.yhzion.velody.voice.Canceller
+import io.github.yhzion.velody.voice.Connection
+import io.github.yhzion.velody.voice.EffectSwitch
+import io.github.yhzion.velody.voice.PhoneToolMode
+import io.github.yhzion.velody.voice.ServerEvent
+import io.github.yhzion.velody.voice.VoiceController
+import io.github.yhzion.velody.voice.VoiceLink
+import io.github.yhzion.velody.voice.VoiceLinkHooks
+import java.time.Duration
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAudioRecord
 
 class ServiceGateTest {
     @Test
@@ -76,5 +106,177 @@ class ServiceGateTest {
         assertTrue(gate.enter())
         gate.refused(gate.open())
         assertTrue("the start was not taken: it can be stopped as before", gate.close())
+    }
+}
+
+/** Real controller, recorder path and local file read. Only the gateway, PCM source and
+ * owner evidence are synthetic. A fresh hold is the positive control for each interruption. */
+internal class PhoneSession : VoiceLink, AutoCloseable {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val secret = "privateReadMarker"
+    private val file = app.getFileStreamPath("local.txt")
+    private val sampled = AtomicInteger()
+    private val finished = AtomicInteger()
+    private val frames = CopyOnWriteArrayList<JSONObject>()
+    private lateinit var hooks: VoiceLinkHooks
+    private var generation = 0L
+    override var isOnline = false
+    override val origin get() = if (isOnline) generation else 0L
+    override fun connect(host: String, token: String) = Unit
+    override fun disconnect() { isOnline = false }
+    private val packets = AtomicInteger()
+    override fun sendBinary(bytes: ByteArray): Boolean {
+        if (bytes.any { it != 0.toByte() }) packets.incrementAndGet()
+        return isOnline
+    }
+    override fun sendText(text: String): Boolean {
+        frames.add(JSONObject(text))
+        return isOnline
+    }
+
+    private val verifier = object : PhoneOwnerRecognizer {
+        override fun available() = true
+        override fun open() = object : PhoneOwnerRecognizer.Stream {
+            private var last: Long? = null
+            override fun accept(samples: ShortArray, ended: Long): PhoneFinal? {
+                if (samples.any { it != 0.toShort() }) {
+                    last = ended
+                    sampled.incrementAndGet()
+                }
+                return null
+            }
+            override fun finish() = last?.let {
+                PhoneFinal("앱 전용 파일 local.txt 읽어 줘", PhoneFinal.Source.OWNER_HOLD, it, it)
+            }
+            override fun close() { finished.incrementAndGet() }
+        }
+    }
+    val controller: VoiceController
+    init {
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        // No stage URL or real voice endpoint in this test.
+        app.getSharedPreferences(VoiceController.PREFS, Context.MODE_PRIVATE).edit()
+            .putString("server_host", "invalid host").putString("token", "test-owner").apply()
+        file.writeText(secret)
+        ShadowAudioRecord.setSource(object : ShadowAudioRecord.AudioRecordSource {
+            override fun readInShortArray(dest: ShortArray, offset: Int, size: Int, blocking: Boolean): Int {
+                // Each read represents 100 ms, not 10 ms. Don't overrun the bounded owner
+                // queue during cold startup: a dropped chunk correctly invalidates the hold.
+                Thread.sleep(size * 1000L / AudioMath.SAMPLE_RATE)
+                dest.fill(5000, offset, offset + size)
+                return size
+            }
+        })
+        controller = VoiceController(app, verifier) { hooks = it; this }
+        reconnect()
+    }
+
+    fun reconnect() {
+        if (isOnline) {
+            disconnect()
+            hooks.onConnection(Connection.OFFLINE)
+        }
+        generation++
+        isOnline = true
+        hooks.onConnection(Connection.ONLINE)
+        hooks.onEvent(ServerEvent.Welcome("session", "test", emptyList(), origin = origin, androidTools = true))
+        hooks.onOpen()
+        assertTrue(frames.last { it.optString("type") == "hello" }.getBoolean("android_tools"))
+    }
+
+    fun question(done: Boolean) = hooks.onEvent(ServerEvent.Question("q", "Other question", emptyList(), done))
+
+    private fun until(message: String, condition: () -> Boolean) {
+        val end = System.nanoTime() + 5_000_000_000L
+        while (!condition() && System.nanoTime() < end) {
+            shadowOf(controller.audioThread.looper).idleFor(Duration.ofMillis(40))
+            Thread.sleep(5)
+        }
+        if (!condition()) {
+            val ui = controller.ui.value
+            throw AssertionError("$message: heard=${ui.heardNow}, mode=${ui.mode}, hearing=${ui.hearing}, " +
+                "packets=${packets.get()}, closed=${finished.get()}, eligible=${controller.tasks.canCapturePhone()}")
+        }
+    }
+
+    fun capture(down: () -> Unit = controller::onHold, up: () -> Unit = controller::onRelease) {
+        val samples = sampled.get()
+        val closed = finished.get()
+        fun releases() = frames.count { it.optString("type") == "release" }
+        val before = releases()
+        val lock = checkNotNull(app.getSystemService(android.app.KeyguardManager::class.java))
+        val power = checkNotNull(app.getSystemService(android.os.PowerManager::class.java))
+        assertTrue(power.isInteractive)
+        assertFalse(lock.isKeyguardLocked || lock.isDeviceLocked)
+        assertTrue("focused owner, private route and live phone link", controller.tasks.canCapturePhone())
+        down()
+        until("verifier received microphone audio") { sampled.get() > samples }
+        up()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
+        until("capture closed") { finished.get() > closed }
+        assertEquals(before + 1, releases())
+    }
+
+    fun offer(id: String, accepted: Boolean = false) {
+        hooks.onEvent(ServerEvent.PhoneToolOffer(id, "nonce-$id", PhoneToolMode.READ, origin))
+        if (accepted) until("secure result published") { controller.tasks.lookupAnswer.value == secret }
+        val responses = frames.filter { it.optString("id") == id }
+        if (accepted) {
+            assertEquals(listOf("phone_ready", "phone_completion"), responses.map { it.getString("type") })
+            assertEquals("verified", responses.last().getString("result"))
+        } else {
+            assertEquals("revoked", responses.single().getString("authorization"))
+            assertNull(controller.tasks.lookupAnswer.value)
+        }
+        assertFalse(frames.any { secret in it.toString() || file.name in it.toString() })
+    }
+
+    override fun close() {
+        controller.power(false)
+        shadowOf(controller.audioThread.looper).idle()
+        ShadowAudioRecord.clearSource()
+        file.delete()
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], shadows = [Canceller::class, EffectSwitch::class])
+class PhoneServiceTest {
+    @Test fun serviceLossDiscardsOwnerAudioAndTheNotificationNeverCarriesThePrivateResult() {
+        PhoneSession().use { phone ->
+            VelodyRuntime.instance = phone.controller
+            try {
+                phone.controller.tasks.foreground(1, true)
+                phone.controller.setLookupSurfaceReady(1, true)
+                phone.capture()
+                val service = Robolectric.buildService(VelodyService::class.java, shadowOf(phone.app).nextStartedService)
+                    .create().startCommand(0, 1)
+                service.get().onTaskRemoved(Intent())
+                phone.offer("removed")
+                phone.capture()
+                service.destroy()
+                phone.offer("destroyed")
+                VelodyService.start(phone.app, listening = true, songOn = false, navigating = false)
+                val next = Robolectric.buildService(VelodyService::class.java, shadowOf(phone.app).nextStartedService)
+                    .create().startCommand(0, 2)
+                try {
+                    phone.capture()
+                    phone.offer("new", accepted = true)
+                    // Build the notification while the answer is actually on screen.
+                    VelodyService.start(phone.app, listening = true, songOn = false, navigating = false)
+                    next.get().onStartCommand(shadowOf(phone.app).nextStartedService, 0, 3)
+                    val notice = shadowOf(next.get()).lastForegroundNotification
+                    assertEquals("Talking with Velody", notice.extras.getCharSequence(Notification.EXTRA_TITLE))
+                    assertFalse(notice.extras.toString().contains(phone.secret))
+                    checkNotNull(notice.actions.single().actionIntent).send()
+                    next.get().onStartCommand(shadowOf(phone.app).nextStartedService, 0, 4)
+                    assertNull(phone.controller.tasks.lookupAnswer.value)
+                } finally {
+                    next.destroy()
+                }
+            } finally {
+                VelodyRuntime.instance = null
+            }
+        }
     }
 }

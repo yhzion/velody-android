@@ -9,6 +9,8 @@ import android.location.Location
 import android.location.LocationManager
 import android.os.SystemClock
 import io.github.yhzion.velody.VelodyService
+import io.github.yhzion.velody.tasks.PhoneFinal
+import io.github.yhzion.velody.tasks.PhoneOwnerRecognizer
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.audiofx.AcousticEchoCanceler
@@ -34,6 +36,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowApplication
+import org.robolectric.shadows.ShadowAudioRecord
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowMediaPlayer
 import java.time.Duration
@@ -151,6 +154,221 @@ class VoiceControllerTest {
     }
 
     private fun isService(intent: Intent?) = intent?.component?.className == VelodyService::class.java.name
+
+    private class NegotiationVerifier(var ready: Boolean = true) : PhoneOwnerRecognizer {
+        override fun available() = ready
+        override fun open(): PhoneOwnerRecognizer.Stream = error("Negotiation must not open a microphone stream")
+    }
+
+    private fun withVerifier(verifier: PhoneOwnerRecognizer) {
+        controller.stopFromService()
+        idle()
+        controller = VoiceController(context, verifier) { h ->
+            hooks = h
+            FakeLink(h).also { link = it }
+        }
+    }
+
+    @Test
+    fun absentOrUnavailableVerifierKeepsLegacyHelloAndIgnoresOffersUntilReconnect() {
+        fun greet() {
+            link.isOnline = true
+            hooks.onConnection(Connection.ONLINE)
+            hooks.onEvent(ServerEvent.Welcome("session", "new", emptyList(), androidTools = true, origin = link.origin))
+
+            hooks.onOpen()
+        }
+        fun assertLegacy() {
+            val hello = link.sent("hello").single()
+            assertFalse(hello.has("android_tools"))
+            assertTrue(hello.getBoolean("android_tasks"))
+            assertTrue(hello.getBoolean("android_lookups"))
+            hooks.onEvent(ServerEvent.PhoneToolOffer("id", "nonce", PhoneToolMode.WRITE, link.origin))
+            assertTrue(link.sent.none { it.optString("type").startsWith("phone_") })
+        }
+        greet() // Production constructor, no verifier installed.
+        assertLegacy()
+        val verifier = NegotiationVerifier(false)
+        withVerifier(verifier)
+        greet()
+        verifier.ready = true
+        assertLegacy() // Becoming available cannot change the already negotiated capability.
+        link.isOnline = false
+        hooks.onConnection(Connection.OFFLINE)
+        link.epoch++
+        greet()
+        assertTrue(link.sent("hello").last().getBoolean("android_tools"))
+        verifier.ready = false
+        hooks.onEvent(ServerEvent.PhoneToolOffer("new", "second", PhoneToolMode.READ, link.origin))
+        assertTrue(link.sent.none { it.optString("type").startsWith("phone_") })
+    }
+
+    @Test
+    fun onlyAnInitialMatchingWelcomeNegotiatesAndAnOfferAloneCanNeverApprove() {
+        withVerifier(NegotiationVerifier())
+        link.isOnline = true
+        hooks.onConnection(Connection.ONLINE)
+        hooks.onEvent(ServerEvent.Welcome("session", "new", emptyList(), androidTools = true, origin = link.origin))
+
+        hooks.onOpen()
+        val hello = link.sent("hello").single()
+        assertTrue(hello.getBoolean("android_tools"))
+        assertTrue(hello.getBoolean("android_lookups"))
+        controller.tasks.foreground(1, true)
+        controller.setLookupSurfaceReady(1, true)
+        hooks.onEvent(ServerEvent.UserText("손전등 켜 줘", 1))
+        val offer = ServerEvent.PhoneToolOffer("id", "nonce", PhoneToolMode.WRITE, link.origin)
+        hooks.onEvent(offer)
+        hooks.onEvent(ServerEvent.UserText("승인합니다", 2))
+        hooks.onEvent(offer)
+        assertEquals(listOf("revoked", "revoked"), link.sent("phone_approval").map { it.getString("authorization") })
+        assertTrue(link.sent("phone_ready").isEmpty())
+        assertTrue(link.sent("phone_completion").isEmpty())
+        link.isOnline = false
+        hooks.onConnection(Connection.OFFLINE)
+        link.epoch++
+        goOnline()
+        hooks.onEvent(ServerEvent.Welcome("late", "new", emptyList(), androidTools = true, origin = link.origin))
+
+        hooks.onEvent(offer.copy(id = "next", nonce = "other", origin = link.origin))
+        assertEquals(2, link.sent("hello").size)
+        assertFalse(link.sent("hello").last().has("android_tools"))
+        assertEquals(2, link.sent("phone_approval").size)
+    }
+
+    @Test
+    fun negotiatedHoldReadsTheLocalOriginalButCannotReuseItAfterFocusLoss() {
+        val finished = AtomicInteger()
+        val sampled = AtomicInteger()
+        val verifier = object : PhoneOwnerRecognizer {
+            override fun available() = true
+            override fun open() = object : PhoneOwnerRecognizer.Stream {
+                private var last: Long? = null
+                override fun accept(samples: ShortArray, ended: Long): PhoneFinal? {
+                    if (samples.any { it != 0.toShort() }) {
+                        last = ended
+                        sampled.incrementAndGet()
+                    }
+                    return null
+                }
+                override fun finish() = last?.let {
+                    PhoneFinal("앱 전용 파일 local.txt 읽어 줘", PhoneFinal.Source.OWNER_HOLD, it, it)
+                }
+                override fun close() { finished.incrementAndGet() }
+            }
+        }
+        val file = context.getFileStreamPath("local.txt")
+        file.writeText("localSecret")
+        ShadowAudioRecord.setSource(object : ShadowAudioRecord.AudioRecordSource {
+            override fun readInShortArray(dest: ShortArray, offset: Int, size: Int, blocking: Boolean): Int {
+                Thread.sleep(10)
+                dest.fill(5000, offset, offset + size)
+                return size
+            }
+        })
+        try {
+            withVerifier(verifier)
+            controller.updateSettings(controller.ui.value.settings.copy(token = "test-owner"))
+            link.isOnline = true
+            hooks.onConnection(Connection.ONLINE)
+            hooks.onEvent(ServerEvent.Welcome("session", "new", emptyList(), androidTools = true, origin = link.origin))
+
+            hooks.onOpen()
+            controller.tasks.foreground(1, true)
+            controller.setLookupSurfaceReady(1, true)
+            fun request() {
+                val before = sampled.get()
+                val closed = finished.get()
+                controller.onHold()
+                idle()
+                waitFor("the verifier received real recorder chunks") { sampled.get() > before }
+                controller.onRelease()
+                passOnMain(200)
+                assertEquals(closed, finished.get())
+                passOnMain(100)
+                waitFor("the delayed release finalized the local stream") { finished.get() > closed }
+            }
+            request()
+            controller.tasks.foreground(1, false)
+            controller.tasks.foreground(1, true)
+            hooks.onEvent(ServerEvent.PhoneToolOffer("old", "first", PhoneToolMode.READ, link.origin))
+            assertEquals("revoked", link.sent("phone_approval").single().getString("authorization"))
+            request()
+            controller.setPhoneCovered(1, true)
+            controller.setPhoneCovered(2, false)
+            assertFalse(controller.tasks.canCapturePhone())
+            controller.setPhoneCovered(1, false)
+            assertTrue(controller.tasks.canCapturePhone())
+            hooks.onEvent(ServerEvent.PhoneToolOffer("covered", "third", PhoneToolMode.READ, link.origin))
+            assertEquals("covered", link.sent("phone_approval").last().getString("id"))
+            controller.setPhoneCovered(1, true)
+            controller.setLookupSurfaceReady(1, false)
+            controller.setLookupSurfaceReady(1, true)
+            assertTrue(controller.tasks.canCapturePhone())
+            request()
+            hooks.onEvent(ServerEvent.UserText("미디어 음량 알려 줘", 1))
+            hooks.onEvent(ServerEvent.PhoneToolOffer("new", "second", PhoneToolMode.READ, link.origin))
+            waitFor("only the private display receives the local read") { controller.tasks.lookupAnswer.value != null }
+            assertEquals("localSecret", controller.tasks.lookupAnswer.value)
+            assertEquals("new", link.sent("phone_ready").single().getString("id"))
+            assertEquals("verified", link.sent("phone_completion").single().getString("result"))
+            assertFalse(link.sent.any { "localSecret" in it.toString() || "local.txt" in it.toString() })
+        } finally {
+            controller.stopFromService()
+            idle()
+            ShadowAudioRecord.clearSource()
+            file.delete()
+        }
+    }
+
+    @Test
+    fun realSocketWaitsForWelcomeButFallsBackOnAnotherFirstMessageAndNeverUpgrades() {
+        class Peer(private val request: okhttp3.Request, val events: okhttp3.WebSocketListener) : okhttp3.WebSocket {
+            val frames = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
+            override fun request() = request
+            override fun queueSize() = 0L
+            override fun send(text: String) = frames.add(JSONObject(text))
+            override fun send(bytes: okio.ByteString): Boolean = error("Idle microphone")
+            override fun close(code: Int, reason: String?) = true
+            override fun cancel() = Unit
+            fun open() = events.onOpen(this, okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(101).message("Switching Protocols").build())
+            fun receive(text: String) = events.onMessage(this, text)
+        }
+        lateinit var peer: Peer
+        val client = object : okhttp3.WebSocket.Factory {
+            override fun newWebSocket(request: okhttp3.Request, listener: okhttp3.WebSocketListener): okhttp3.WebSocket =
+                Peer(request, listener).also { peer = it }
+        }
+        lateinit var transport: VoiceSocket
+        val owner = VoiceController(context, NegotiationVerifier()) { h ->
+            VoiceSocket(h.onEvent, h.onAudio, h.onOpen, h.onConnection, h.onFailure, client).also { transport = it }
+        }
+        val welcome = """{"type":"welcome","session":"s","features":[],"android_tools":true}"""
+        try {
+            peer.open()
+            assertTrue(peer.frames.isEmpty())
+            peer.receive(welcome)
+            assertTrue(peer.frames.single { it.getString("type") == "hello" }.getBoolean("android_tools"))
+            transport.connect("127.0.0.1", "legacy")
+            peer.open()
+            peer.receive("""{"type":"welcome","session":"s","features":["android_tools"]}""")
+            assertFalse(peer.frames.single { it.getString("type") == "hello" }.has("android_tools"))
+            transport.connect("127.0.0.1", "other")
+            peer.open()
+            peer.receive("""{"type":"state","state":"idle"}""")
+            peer.receive(welcome)
+            assertFalse(peer.frames.single { it.getString("type") == "hello" }.has("android_tools"))
+            transport.connect("127.0.0.1", "last")
+            peer.open()
+            waitFor("A legacy gateway may wait for hello") { peer.frames.any { it.optString("type") == "hello" } }
+            peer.receive(welcome)
+            assertFalse(peer.frames.single { it.getString("type") == "hello" }.has("android_tools"))
+        } finally {
+            transport.disconnect()
+            owner.stopFromService()
+        }
+    }
 
     @Test
     fun phoneLookupStaysOnThisScreenWithoutStartingAnActivityOrService() {

@@ -53,6 +53,16 @@ impl Registry {
         used.len() < 65_536 && used.insert(id.clone())
     }
 
+    fn reserve_pair(&self, id: &Id, nonce: &Id) -> bool {
+        let mut used = self.used.borrow_mut();
+        if used.contains(id) || used.contains(nonce) || used.len() > 65_534 {
+            return false;
+        }
+        used.insert(id.clone());
+        used.insert(nonce.clone());
+        true
+    }
+
     fn fresh(&self) -> Option<Id> {
         let mut bytes = [0; 16];
         getrandom::fill(&mut bytes).ok()?;
@@ -84,11 +94,72 @@ impl Binding {
 
 const LOOKUP_S: f64 = 10.0;
 const ANSWER_S: f64 = 10.0;
+const TOOL_OFFER_S: f64 = 120.0;
+const TOOL_READY_S: f64 = 30.0;
+const TOOL_APPROVED_S: f64 = 120.0;
 
 pub(crate) enum Capability {
     None,
     Tasks,
     Lookups,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolMode {
+    Read,
+    Write,
+}
+
+impl ToolMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum ToolApproval {
+    Approved,
+    Declined,
+    Revoked,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum ToolResult {
+    Verified,
+    Unverified,
+    Failed,
+    Denied,
+    Unavailable,
+    Ambiguous,
+    Cancelled,
+}
+
+#[derive(Default, PartialEq)]
+enum Tools {
+    #[default]
+    BeforeHello,
+    Enabled,
+    Revoked,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ToolPhase {
+    Offered(ToolMode),
+    Ready(ToolMode),
+    Approved,
+}
+
+struct ToolDecision {
+    id: Id,
+    nonce: Id,
+    phase: ToolPhase,
+    expires_at: f64,
 }
 
 /// Loss is final. Do not let a second greeting turn a reserved question back into a task or a planner request.
@@ -156,11 +227,16 @@ pub(crate) struct Session {
     lookups: Lookups,
     readback: Readback,
     microphone: Microphone,
+    tools: Tools,
+    decision: Option<ToolDecision>,
 }
 
-pub(crate) fn hello(phone: &PhoneRef, device: &str, capability: Capability) {
+pub(crate) fn hello(phone: &PhoneRef, device: &str, capability: Capability, tools: bool) {
     let mut here = phone.borrow_mut();
     let identified = !device.trim().is_empty() && !here.closed;
+    let first = matches!(here.android_tasks.binding, Binding::BeforeHello);
+    here.android_tasks.tools = if first && identified && tools { Tools::Enabled } else { Tools::Revoked };
+    here.android_tasks.decision = None;
     let enabled = identified && !matches!(capability, Capability::None);
     let lookups = identified && matches!(capability, Capability::Lookups);
     if here.android_tasks.binding != Binding::BeforeHello {
@@ -267,6 +343,8 @@ pub(crate) fn disconnect(phone: &mut Phone) {
     }
     phone.android_tasks.revoke_lookups();
     phone.android_tasks.bind(Binding::Unavailable);
+    phone.android_tasks.tools = Tools::Revoked;
+    phone.android_tasks.decision = None;
 }
 
 #[derive(Deserialize)]
@@ -321,6 +399,17 @@ enum Completion {
     },
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum ToolFrame {
+    #[serde(rename = "phone_ready")]
+    Ready { id: String, nonce: String, authorization: ToolMode },
+    #[serde(rename = "phone_approval")]
+    Approval { id: String, nonce: String, authorization: ToolApproval },
+    #[serde(rename = "phone_completion")]
+    Completion { id: String, nonce: String, result: ToolResult },
+}
+
 impl Session {
     pub(crate) fn expire_opening(&mut self, now: f64) -> bool {
         if matches!(self.microphone, Microphone::Held { until, .. } if now > until) {
@@ -361,6 +450,12 @@ impl Session {
             // Admission already changed the generation and revoked any preceding readback. Merely let
             // the same expired slot appear free to both a borrowed snapshot and its subsequent send.
             self.binding = Binding::Free;
+        }
+    }
+
+    fn expire_tool_decision(&mut self, now: f64) {
+        if self.decision.as_ref().is_some_and(|decision| now >= decision.expires_at) {
+            self.decision = None;
         }
     }
 
@@ -418,6 +513,109 @@ impl Session {
         self.binding = Binding::Free;
         Some(words)
     }
+}
+/// Offer one opaque decision on a mutually negotiated line. The payload stays on the phone.
+pub async fn offer(phone: &PhoneRef, id: &str, nonce: &str, mode: ToolMode) -> Result<bool, Stop> {
+    let Some(id) = Id::parse(id) else { return Ok(false) };
+    let Some(nonce) = Id::parse(nonce) else { return Ok(false) };
+    let message = {
+        let mut here = phone.borrow_mut();
+        if here.closed || here.android_tasks.tools != Tools::Enabled {
+            return Ok(false);
+        }
+        let core = Rc::clone(&here.core);
+        let now = core.clock.mono();
+        here.android_tasks.expire_tool_decision(now);
+        if here.android_tasks.decision.is_some() {
+            return Ok(false);
+        }
+        if !core.android_tasks.reserve_pair(&id, &nonce) {
+            return Ok(false);
+        }
+        here.android_tasks.decision =
+            Some(ToolDecision { id: id.clone(), nonce: nonce.clone(), phase: ToolPhase::Offered(mode), expires_at: now + TOOL_OFFER_S });
+        msg(
+            "phone_offer",
+            [("id", Value::from(id.0.as_ref())), ("nonce", Value::from(nonce.0.as_ref())), ("authorization", Value::from(mode.as_str()))],
+        )
+    };
+    let sent = line::send_json(phone, message).await;
+    if !matches!(&sent, Ok(true)) {
+        let mut here = phone.borrow_mut();
+        disconnect(&mut here);
+        here.line.socket.abort();
+    }
+    sent
+}
+
+/// Apply only a closed frame that matches the current decision on this socket. Invalid or replayed frames change nothing.
+pub(crate) fn tool_frame(phone: &PhoneRef, message: Value) {
+    let mut here = phone.borrow_mut();
+    if here.closed || here.android_tasks.tools != Tools::Enabled {
+        return;
+    }
+    let core = Rc::clone(&here.core);
+    let now = core.clock.mono();
+    here.android_tasks.expire_tool_decision(now);
+    let Some(object) = message.as_object() else { return };
+    match object.get("type").and_then(Value::as_str) {
+        Some("phone_ready") | Some("phone_approval") => {
+            if !object.get("authorization").is_some_and(Value::is_string) {
+                return;
+            }
+        }
+        Some("phone_completion") => {
+            if !object.get("result").is_some_and(Value::is_string) {
+                return;
+            }
+        }
+        _ => return,
+    }
+    let Ok(frame) = serde_json::from_value::<ToolFrame>(message) else { return };
+    let (id, nonce) = match &frame {
+        ToolFrame::Ready { id, nonce, .. } | ToolFrame::Approval { id, nonce, .. } | ToolFrame::Completion { id, nonce, .. } => (id, nonce),
+    };
+    let (Some(id), Some(nonce)) = (Id::parse(id), Id::parse(nonce)) else { return };
+    let next = {
+        let Some(decision) = &here.android_tasks.decision else { return };
+        if decision.id != id || decision.nonce != nonce {
+            return;
+        }
+        match (&decision.phase, frame) {
+            (ToolPhase::Offered(expected), ToolFrame::Ready { authorization, .. }) if *expected == authorization => {
+                Some(Some(ToolDecision {
+                    id: decision.id.clone(),
+                    nonce: decision.nonce.clone(),
+                    phase: ToolPhase::Ready(authorization),
+                    expires_at: now + TOOL_READY_S,
+                }))
+            }
+            (ToolPhase::Ready(ToolMode::Write), ToolFrame::Approval { authorization: ToolApproval::Approved, .. }) => {
+                Some(Some(ToolDecision {
+                    id: decision.id.clone(),
+                    nonce: decision.nonce.clone(),
+                    phase: ToolPhase::Approved,
+                    expires_at: now + TOOL_APPROVED_S,
+                }))
+            }
+            (ToolPhase::Offered(_) | ToolPhase::Ready(_), ToolFrame::Approval { authorization: ToolApproval::Revoked, .. }) => Some(None),
+            (ToolPhase::Ready(ToolMode::Write), ToolFrame::Approval { authorization: ToolApproval::Declined, .. }) => Some(None),
+            (ToolPhase::Ready(ToolMode::Read), ToolFrame::Completion { result, .. })
+            | (ToolPhase::Approved, ToolFrame::Completion { result, .. }) => {
+                let _ = result;
+                Some(None)
+            }
+            _ => None,
+        }
+    };
+    if let Some(next) = next {
+        here.android_tasks.decision = next;
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn decision_phase(phone: &PhoneRef) -> Option<ToolPhase> {
+    phone.borrow().android_tasks.decision.as_ref().map(|decision| decision.phase)
 }
 
 /// No transcript, speech synthesis, tools, turn handling or inferred answer for a status report.

@@ -1,6 +1,7 @@
 package io.github.yhzion.velody.tasks
 
 import io.github.yhzion.velody.ServiceGate
+import io.github.yhzion.velody.voice.PhoneToolMode
 import io.github.yhzion.velody.voice.ServerEvent
 import io.github.yhzion.velody.voice.WireCodec
 import java.io.IOException
@@ -912,5 +913,190 @@ class TaskControlTest {
         assertEquals(listOf("close"), calls)
         assertEquals("blocked", view.progress?.state)
         assertFalse(view.active)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private class OwnerCapture(scope: CoroutineScope) : PhoneRuntime {
+        val clock = TestCoroutineScheduler()
+        private val dispatcher = StandardTestDispatcher(clock)
+        var link = 8L
+        var unlocked = true
+        var routed = true
+        var granted = true
+        var pending: PhoneFinal? = null
+        var result: ToolResult = ToolResult.Answer("비공개 음량")
+        var onCompletion: () -> Unit = {}
+        val frames = mutableListOf<JSONObject>()
+        var executions = 0
+        val control = TaskControl(
+            scope, { link }, send = { _, text ->
+                val frame = JSONObject(text)
+                frames.add(frame)
+                if (frame.getString("type") == "phone_completion") onCompletion()
+                true
+            }, vpn = { false }, parse = { _, _ -> error("no delegation") },
+            io = dispatcher, lookupTimers = dispatcher, elapsed = { clock.currentTime },
+            lookupReady = { unlocked }, privateRoute = { routed }, phoneEligible = { granted },
+            phoneDevice = { "owner" }, phoneRuntime = this, invalidateCapture = { pending = null },
+            readAloud = { true }, beginReading = { error("no ordinary speech") },
+        ).apply {
+            bind(link, phoneTools = true)
+            foreground(1, true)
+            welcome(ServerEvent.Welcome("", "", emptyList(), true, link))
+        }
+
+        fun capture() {
+            assertTrue(control.canCapturePhone())
+            pending = PhoneFinal("미디어 음량 알려 줘", PhoneFinal.Source.OWNER_HOLD, clock.currentTime, clock.currentTime)
+        }
+
+        fun offer() {
+            control.phoneOffer(ServerEvent.PhoneToolOffer("read", "nonce", PhoneToolMode.READ, link))
+            clock.runCurrent()
+        }
+
+        override fun available() = granted
+        override fun takeOriginal(offer: ServerEvent.PhoneToolOffer) = pending.also { pending = null }
+        override suspend fun prepare(command: PhoneCommand) = PhoneRuntime.Prepared(command, { true }) {
+            executions++
+            result
+        }
+        override fun listen(final: (PhoneFinal) -> Unit): PhoneListener = error("no approval for reads")
+        override fun localResult(result: ToolResult) = control.phoneResult(result)
+    }
+
+    @Test
+    fun ownerCaptureIsLostBeforeAnOfferEvenIfThePrivateHostRecovers() {
+        for (edge in listOf("pause", "covered", "owner", "cast", "manual", "cancel", "disable", "close", "disconnect", "replace")) {
+            with(OwnerCapture(f.scope)) {
+                capture()
+                when (edge) {
+                    "pause" -> control.pause(1)
+                    "covered" -> control.foreground(1, false)
+                    "owner" -> control.foreground(2, true)
+                    "cast" -> { assertTrue(control.casting(this, true)); control.casting(this, false) }
+                    "manual" -> { control.open(); control.dismiss(checkNotNull(control.panel.value)) }
+                    "cancel" -> control.cancelPhone()
+                    "disable" -> control.disablePhone()
+                    "close" -> control.close()
+                    "disconnect" -> { link = 0; control.linkLost() }
+                    "replace" -> control.bind(++link, phoneTools = true)
+                }
+                assertNull(edge, pending)
+                if (edge in listOf("disable", "close", "disconnect")) {
+                    assertFalse(control.canCapturePhone())
+                    control.bind(++link, phoneTools = true)
+                }
+                control.foreground(1, true)
+                assertTrue(edge, control.canCapturePhone())
+                offer()
+                assertEquals(edge, "revoked", frames.single().getString("authorization"))
+                assertEquals(edge, 0, executions)
+            }
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun lockRouteAndPermissionLossDiscardRecognitionWithoutAnotherMicPacket() {
+        for (edge in listOf("lock", "route", "permission")) with(OwnerCapture(f.scope)) {
+            capture()
+            unlocked = edge != "lock"
+            routed = edge != "route"
+            granted = edge != "permission"
+            clock.advanceTimeBy(101)
+            assertNull(edge, pending)
+            assertFalse(control.canCapturePhone())
+            unlocked = true; routed = true; granted = true
+            offer()
+            assertEquals(edge, "revoked", frames.single().getString("authorization"))
+            assertEquals(0, executions)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun phoneAnswersUseOnlyTheSecureTimedSurfaceEvenWithSpeechEnabled() = with(OwnerCapture(f.scope)) {
+        capture()
+        offer()
+        assertEquals(1, executions)
+        assertEquals(listOf("phone_ready", "phone_completion"), frames.map { it.getString("type") })
+        assertFalse(frames.toString().contains("비공개 음량"))
+        assertFalse(frames.toString().contains("미디어 음량"))
+        assertNull(control.panel.value)
+        assertFalse(control.speaking.value)
+        assertEquals("비공개 음량", control.lookupAnswer.value)
+        assertFalse(control.canCapturePhone())
+        control.lookupAttached()
+        assertFalse(control.casting(this, true))
+        assertFalse(control.lookupVisible(2, "비공개 음량"))
+        clock.advanceTimeBy(7_999)
+        assertTrue(control.lookupVisible(1, "비공개 음량"))
+        clock.advanceTimeBy(1)
+        clock.runCurrent()
+        assertNull(control.lookupAnswer.value)
+        assertTrue(control.blocksCast)
+        control.lookupDetached()
+        assertFalse(control.blocksCast)
+        assertEquals(2, frames.size)
+    }
+
+    @Test
+    fun staleOrUnsafePhoneAnswersCannotPublishOrFollowAnotherLink() {
+        for (edge in listOf("stale", "throw", "multiline", "long", "invalid", "focus", "link")) with(OwnerCapture(f.scope)) {
+            var current = true
+            val marker = when (edge) {
+                "multiline" -> "one\ntwo"
+                "long" -> "x".repeat(301)
+                "invalid" -> "vr1:private"
+                else -> "secret"
+            }
+            result = ToolResult.Answer(marker) {
+                if (!current && edge == "throw") throw SecurityException()
+                current
+            }
+            onCompletion = {
+                when (edge) {
+                    "stale", "throw" -> current = false
+                    "focus" -> control.foreground(1, false)
+                    "link" -> control.bind(++link, phoneTools = true)
+                }
+            }
+            capture()
+            offer()
+            // The fault fires during the verified completion, not the earlier status check.
+            val completion = frames.first { it.getString("type") == "phone_completion" }
+            assertEquals(edge, "verified", completion.getString("result"))
+            assertNull(edge, control.lookupAnswer.value)
+            assertFalse(control.blocksCast)
+            control.phoneResult(ToolResult.Answer("late"))
+            assertNull(control.lookupAnswer.value)
+        }
+    }
+
+    @Test
+    fun localOutcomeNeverDisplaysProviderDetailsOrConfusesSentWithDelivered() {
+        val cases = listOf(
+            ToolResult.Verified(ToolResult.Evidence.CALLBACK) to "작업을 확인",
+            ToolResult.Unverified(ToolResult.Stage.DISPATCH) to "확인하지 못",
+            ToolResult.Failed(ToolResult.Stage.READ) to "실패",
+            ToolResult.Unavailable("private reason") to "할 수 없",
+            ToolResult.Ambiguous to "하나로",
+            ToolResult.Sent(ToolResult.Delivery.DELIVERED) to "전달을 확인했",
+            ToolResult.Sent(ToolResult.Delivery.FAILED) to "전달에 실패",
+            ToolResult.Sent(ToolResult.Delivery.NO_REPORT) to "확인되지 않",
+            ToolResult.Sent(ToolResult.Delivery.UNSUPPORTED) to "지원되지 않",
+        )
+        for ((outcome, expected) in cases) with(OwnerCapture(f.scope)) {
+            result = outcome
+            capture()
+            offer()
+            val text = checkNotNull(control.lookupAnswer.value)
+            assertTrue(expected in text)
+            assertFalse("private reason" in text || "private reason" in frames.toString() || text in frames.toString())
+            control.bind(++link, phoneTools = true)
+            assertNull(control.lookupAnswer.value)
+            assertFalse(control.blocksCast)
+        }
     }
 }

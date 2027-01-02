@@ -5,11 +5,39 @@ import org.json.JSONObject
 
 data class LocationPayload(val lat: Double, val lon: Double, val accuracy: Double)
 
+enum class PhoneToolMode(val wire: String) {
+    READ("read"),
+    WRITE("write"),
+    ;
+
+    companion object {
+        fun of(wire: String): PhoneToolMode? = values().firstOrNull { it.wire == wire }
+    }
+}
+
+enum class PhoneToolApproval(val wire: String) {
+    APPROVED("approved"),
+    DECLINED("declined"),
+    REVOKED("revoked"),
+}
+
+enum class PhoneToolResult(val wire: String) {
+    VERIFIED("verified"),
+    UNVERIFIED("unverified"),
+    FAILED("failed"),
+    DENIED("denied"),
+    UNAVAILABLE("unavailable"),
+    AMBIGUOUS("ambiguous"),
+    CANCELLED("cancelled"),
+}
+
+
 /** Everything the gateway can send over the text channel. Unknown types are dropped. */
 sealed interface ServerEvent {
     data class Welcome(
         val session: String, val serverVersion: String, val features: List<String>,
-        val taskSpeech: Boolean = false, val origin: Long = 0L,
+        val taskSpeech: Boolean = false, val origin: Long = 0L, val androidTools: Boolean = false,
+
     ) : ServerEvent
     data class ModeChanged(val mode: Mode, val reason: String) : ServerEvent
     data class StateChanged(val state: VoiceState) : ServerEvent
@@ -37,6 +65,11 @@ sealed interface ServerEvent {
     /** Not speech or an instruction. Only the phone owner can turn this draft into a request. */
     class AndroidTask(val id: String, val action: String, val text: String, val origin: Long) : ServerEvent
     class TaskSpeechEnd(val id: String, val origin: Long) : ServerEvent
+    /** An opaque phone-tool decision offered on a mutually negotiated line. */
+    data class PhoneToolOffer(
+        val id: String, val nonce: String, val mode: PhoneToolMode, val origin: Long,
+    ) : ServerEvent
+
 }
 
 /** Phone <-> gateway JSON wire codec. Mirrors backend/protocol.py. */
@@ -54,6 +87,9 @@ object WireCodec {
         location: LocationPayload?,
         aecho: Boolean = false,
         navigating: Boolean = false,
+        // Retained for callers of the earlier feature-list API; native tools require the explicit welcome boolean.
+        features: List<String> = emptyList(),
+        androidTools: Boolean = false,
     ): String {
         val obj = JSONObject()
             .put("type", "hello")
@@ -65,6 +101,8 @@ object WireCodec {
             .put("navigation", true) // this phone can report where it is as it moves
             .put("android_tasks", true)
             .put("android_lookups", true)
+            .apply { if (androidTools) put("android_tools", true) }
+
             .put("navigating", navigating)
             .put(
                 "location",
@@ -129,6 +167,21 @@ object WireCodec {
         }
         return JSONObject().put("type", "android_task_answer").put("id", id).put("text", words).toString()
     }
+
+    internal fun phoneToolReady(id: String, nonce: String, mode: PhoneToolMode): String =
+        phoneToolFrame("phone_ready", id, nonce).put("authorization", mode.wire).toString()
+
+    internal fun phoneToolApproval(id: String, nonce: String, approval: PhoneToolApproval): String =
+        phoneToolFrame("phone_approval", id, nonce).put("authorization", approval.wire).toString()
+
+    internal fun phoneToolCompletion(id: String, nonce: String, result: PhoneToolResult): String =
+        phoneToolFrame("phone_completion", id, nonce).put("result", result.wire).toString()
+
+    private fun phoneToolFrame(kind: String, id: String, nonce: String): JSONObject {
+        require(taskId(id) && taskId(nonce))
+        return JSONObject().put("type", kind).put("id", id).put("nonce", nonce)
+    }
+
 
     internal val taskOutcomes = setOf("verified", "reply", "blocked", "uncertain", "cancelled", "declined")
 
@@ -218,11 +271,22 @@ object WireCodec {
                 if (obj.length() == 2 && id is String && taskId(id)) ServerEvent.TaskSpeechEnd(id, origin) else null
             }
 
+            "phone_offer" -> {
+                val fields = strictStringObject(text)
+                val id = fields?.get("id")
+                val nonce = fields?.get("nonce")
+                val mode = fields?.get("authorization")?.let(PhoneToolMode::of)
+                if (fields != null && fields.get("type") == "phone_offer" && fields.size == 4 &&
+                    id != null && nonce != null && mode != null && taskId(id) && taskId(nonce)
+                ) ServerEvent.PhoneToolOffer(id, nonce, mode, origin) else null
+            }
+
             "welcome" -> ServerEvent.Welcome(
                 session = obj.optText("session"),
                 serverVersion = obj.optText("server_version"),
                 features = obj.optJSONArray("features").stringList(),
                 taskSpeech = obj.opt("android_task_speech") == true,
+                androidTools = obj.opt("android_tools") == true,
                 origin = origin,
             )
 
@@ -313,6 +377,72 @@ object WireCodec {
         val raw = s.toLongOrNull(16) ?: return null
         return if (s.length == 6) 0xFF000000L or raw else raw
     }
+}
+
+/** Strict flat JSON object with string values, used where duplicate keys and non-JSON quoting must fail closed. */
+private fun strictStringObject(text: String): Map<String, String>? {
+    var at = 0
+
+    fun whitespace() {
+        while (at < text.length && text[at] in " \t\r\n") at++
+    }
+
+    fun string(): String? {
+        if (at >= text.length || text[at] != '"') return null
+        val start = at++
+        var escaped = false
+        while (at < text.length) {
+            val c = text[at++]
+            if (c < ' ') return null
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (c == '\\') {
+                escaped = true
+                continue
+            }
+            if (c == '"') {
+                val token = text.substring(start, at)
+                return try {
+                    JSONObject("{\"value\":$token}").getString("value")
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+        return null
+    }
+
+    whitespace()
+    if (at >= text.length || text[at++] != '{') return null
+    whitespace()
+    val fields = mutableMapOf<String, String>()
+    if (at < text.length && text[at] == '}') {
+        at++
+        whitespace()
+        return if (at == text.length) fields else null
+    }
+    while (at < text.length) {
+        whitespace()
+        val key = string() ?: return null
+        whitespace()
+        if (at >= text.length || text[at++] != ':') return null
+        whitespace()
+        val value = string() ?: return null
+        if (fields.put(key, value) != null) return null
+        whitespace()
+        if (at >= text.length) return null
+        when (text[at++]) {
+            ',' -> {}
+            '}' -> {
+                whitespace()
+                return if (at == text.length) fields else null
+            }
+            else -> return null
+        }
+    }
+    return null
 }
 
 /** String getter that behaves the same on Android's org.json and the JVM org.json for JSON null. */

@@ -18,14 +18,19 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import io.github.yhzion.velody.PhoneSession
 import io.github.yhzion.velody.tasks.RideStatus
 import io.github.yhzion.velody.tasks.TaskFixture
 import io.github.yhzion.velody.tasks.TaskReturn
+import io.github.yhzion.velody.voice.Canceller
 import io.github.yhzion.velody.voice.Connection
+import io.github.yhzion.velody.voice.EffectSwitch
 import io.github.yhzion.velody.voice.PreviewVoiceController
 import io.github.yhzion.velody.voice.UiState
 import kotlinx.coroutines.cancel
@@ -66,6 +71,55 @@ class TaskDialogTest {
 
     @After
     fun close() = f.scope.cancel()
+
+    @Test
+    @Config(shadows = [Canceller::class, EffectSwitch::class])
+    fun cancelledHoldQuestionCoverCastAndReconnectCannotSupplyTheNextOffer() {
+        compose.mainClock.autoAdvance = false
+        PhoneSession().use { phone ->
+            val controller = phone.controller
+            val tasks = controller.tasks
+            tasks.foreground(compose.activity.taskId, true)
+            compose.setContent { VelodyTheme { VelodyRoot(controller, false, {}, {}) } }
+            compose.mainClock.advanceTimeBy(500)
+            fun hold(cancelled: Boolean = false) = phone.capture(
+                down = {
+                    compose.onRoot().performTouchInput { down(center) }
+                    compose.mainClock.advanceTimeBy(HOLD_MS + 50)
+                },
+                up = { compose.onRoot().performTouchInput { if (cancelled) cancel() else up() } },
+            )
+            hold(cancelled = true)
+            phone.offer("cancelled")
+            hold()
+            phone.question(done = false)
+            compose.mainClock.advanceTimeBy(100)
+            compose.onNodeWithText("Other question").assertIsDisplayed()
+            assertFalse(tasks.canCapturePhone())
+            phone.question(done = true)
+            compose.mainClock.advanceTimeBy(100)
+            phone.offer("covered")
+            hold()
+            assertTrue(tasks.casting(this, true))
+            assertTrue(tasks.casting(this, false))
+            phone.offer("cast")
+            hold()
+            tasks.foreground(compose.activity.taskId, false)
+            tasks.foreground(compose.activity.taskId, true)
+            phone.offer("focus")
+            hold()
+            phone.reconnect()
+            phone.offer("reconnected")
+            hold()
+            phone.offer("fresh", accepted = true)
+            compose.mainClock.advanceTimeBy(100)
+            compose.onNodeWithText(phone.secret).assertIsDisplayed()
+            compose.onNodeWithContentDescription("Settings").performClick()
+            compose.mainClock.advanceTimeBy(500)
+            compose.onNodeWithText(phone.secret).assertDoesNotExist()
+            assertNull(tasks.lookupAnswer.value)
+        }
+    }
 
     private fun noSetup() {
         password.assertDoesNotExist()
