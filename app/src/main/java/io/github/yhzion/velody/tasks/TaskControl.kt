@@ -227,6 +227,13 @@ internal class TaskControl(
         invalidateCapture()
     }
 
+    /** A normal turn end stops pending work, not the private display's own clock. */
+    @Synchronized
+    fun endPhoneTurn() {
+        discardCapture()
+        phone.endTurn()
+    }
+
     @Synchronized
     fun cancelPhone() = cancelPhone(notify = true)
 

@@ -79,7 +79,7 @@ object VoiceEndpoint {
 
 /** What the gateway link tells its owner; a test link answers the same calls. */
 class VoiceLinkHooks(
-    val onEvent: (ServerEvent) -> Unit,
+    val onEvent: (Long, ServerEvent) -> Unit,
     val onAudio: (ByteArray) -> Unit,
     val onOpen: () -> Unit,
     val onConnection: (Connection) -> Unit,
@@ -113,7 +113,7 @@ interface VoiceLink {
  * the app wants a connection. All callbacks run on background threads.
  */
 class VoiceSocket(
-    private val onEvent: (ServerEvent) -> Unit,
+    private val onEvent: (Long, ServerEvent) -> Unit,
     private val onAudio: (ByteArray) -> Unit,
     private val onOpen: () -> Unit,
     private val onConnection: (Connection) -> Unit,
@@ -239,7 +239,7 @@ class VoiceSocket(
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (!isCurrent(gen, webSocket)) return
-                WireCodec.decodeServerEvent(text, gen)?.let { onEvent(it) }
+                WireCodec.decodeServerEvent(text, gen)?.let { onEvent(gen, it) }
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {

@@ -770,6 +770,98 @@ async fn phone_decision_starts_only_from_a_negotiated_private_request_and_keeps_
         .await;
 }
 
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn released_private_hold_ends_only_after_completion_or_revocation() {
+    LocalSet::new()
+        .run_until(async {
+            for mode in ["read", "write"] {
+                let rig = Rig::new();
+                let mut client = rig.connect("owner").await;
+                client.control(&tool_hello("owner", Some(json!(true)), Some(json!(true)))).await;
+                let hold = json!({"type":"set_mode","mode":"tap","reason":"orb_hold"});
+                client.control(&hold).await;
+                assert!(client.messages().await.contains(&json!({"type":"mode","mode":"tap","reason":"orb_hold"})));
+                client.control(&json!({"type":"phone_request","id":"local","authorization":mode})).await;
+                client.control(&json!({"type":"release"})).await;
+                let frames = client.messages().await;
+                let [offer] = frames.as_slice() else { panic!("missing private offer") };
+                let nonce = &offer["nonce"];
+                let ticker = crate::phone::spawn(&client.phone, "test ticker", super::ticker);
+                tokio::task::yield_now().await;
+                tokio::time::advance(Duration::from_secs(2)).await;
+                tokio::task::yield_now().await;
+                assert_eq!(client.phone.borrow().turn.held, Some(false));
+                assert_eq!(client.phone.borrow().mode, Mode::Tap);
+                assert!(client.messages().await.is_empty());
+                if mode == "read" {
+                    client.control(&json!({"type":"phone_ready","id":"local","nonce":nonce,"authorization":mode})).await;
+                    client.control(&json!({"type":"phone_completion","id":"local","nonce":nonce,"result":"verified"})).await;
+                } else {
+                    client.control(&json!({"type":"phone_approval","id":"local","nonce":nonce,"authorization":"revoked"})).await;
+                }
+                tokio::time::advance(Duration::from_millis(500)).await;
+                tokio::task::yield_now().await;
+                assert!(client.messages().await.contains(&json!({"type":"mode","mode":"idle","reason":"turn_end"})));
+                assert_eq!(client.phone.borrow().mode, Mode::Idle);
+                assert!(rig.planned.borrow().is_empty());
+                ticker.cancel();
+                ticker.done().await;
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancelled_tool_frames_never_reopen_or_block_a_new_hold() {
+    LocalSet::new()
+        .run_until(async {
+            for reason in ["orb_tap_cancel", "mute", "orb_tap", "orb_unmute", "stop_phrase", "support"] {
+                let rig = Rig::new();
+                let mut client = rig.connect("owner").await;
+                client.control(&tool_hello("owner", Some(json!(true)), None)).await;
+                let hold = json!({"type":"set_mode","mode":"tap","reason":"orb_hold"});
+                client.control(&hold).await;
+                assert!(tool_offer(&client, "old", "first", ToolMode::Write).await);
+                client.control(&json!({"type":"release"})).await;
+                let ready = json!({"type":"phone_ready","id":"old","nonce":"first","authorization":"write"});
+                let approved = json!({"type":"phone_approval","id":"old","nonce":"first","authorization":"approved"});
+                if reason != "orb_tap_cancel" {
+                    client.control(&ready).await;
+                    client.control(&hold).await;
+                    client.control(&json!({"type":"release"})).await;
+                    assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Ready(ToolMode::Write)));
+                    client.control(&approved).await;
+                    assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Approved));
+                }
+                if reason == "support" {
+                    crate::modes::goes_silent(&client.phone).await.unwrap();
+                } else if reason == "stop_phrase" {
+                    crate::modes::set_mode(&client.phone, Mode::Idle, reason).await.unwrap();
+                } else {
+                    let mode = match reason {
+                        "orb_tap_cancel" => "idle",
+                        "mute" => "tap",
+                        _ => "continuous",
+                    };
+                    client.control(&json!({"type":"set_mode","mode":mode,"reason":reason})).await;
+                }
+                client.control(&ready).await;
+                client.control(&approved).await;
+                assert_eq!(crate::android_tasks::decision_phase(&client.phone), None, "stale decision after {reason}");
+                client.control(&hold).await;
+                client.messages().await;
+                client.control(&json!({"type":"phone_request","id":"old","authorization":"read"})).await;
+                client.control(&json!({"type":"phone_request","id":"new","authorization":"read"})).await;
+                let frames = client.messages().await;
+                let [next] = frames.as_slice() else { panic!("fresh offer blocked after {reason}") };
+                assert_eq!(next["id"], "new");
+                client.control(&ready).await;
+                assert_eq!(crate::android_tasks::decision_phase(&client.phone), Some(ToolPhase::Offered(ToolMode::Read)));
+            }
+        })
+        .await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn welcome_advertises_android_tools_as_top_level_boolean() {
     LocalSet::new()

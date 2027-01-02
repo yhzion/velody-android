@@ -49,6 +49,8 @@ class PhoneApprovalTest {
         var prepared: PhoneCommand? = null
         var replace: ((PhoneCommand) -> PhoneCommand)? = null
         var sent: (JSONObject) -> Boolean = { true }
+        var onRecheck: () -> Unit = {}
+        var onExecute: () -> Unit = {}
         var result: ToolResult = ToolResult.Sent(ToolResult.Delivery.NO_REPORT)
         val event = PhoneToolOffer("opaque", "challenge", PhoneToolMode.WRITE, link)
         val control = TaskControl(
@@ -78,8 +80,9 @@ class PhoneApprovalTest {
         override fun takeOriginal(offer: PhoneToolOffer) = PhoneFinal(request, source, now - 500, now - 10)
         override suspend fun prepare(command: PhoneCommand): PhoneRuntime.Prepared {
             prepared = command
-            return PhoneRuntime.Prepared(replace?.invoke(command) ?: command, { targetMatches }) {
+            return PhoneRuntime.Prepared(replace?.invoke(command) ?: command, { onRecheck(); targetMatches }) {
                 calls.add(it)
+                onExecute()
                 result
             }
         }
@@ -97,7 +100,7 @@ class PhoneApprovalTest {
         override suspend fun clearEcho() = quiet.await()
         override fun listen(listener: PhoneListener): Boolean { input = listener; return true }
         override fun release() { protected = false }
-        fun approval(text: String = "승인합니다", from: PhoneFinal.Source = source, start: Long = now) =
+        fun approval(text: String = "방금 들은 작업을 승인해", from: PhoneFinal.Source = source, start: Long = now) =
             PhoneFinal(text, from, start, now)
         fun run() = clock.runCurrent()
         fun start() { control.phoneOffer(event); run() }
@@ -263,7 +266,7 @@ class PhoneApprovalTest {
     }
 
     @Test fun explicitApprovalRefersOnlyToTheJustHeardAction() {
-        for (phrase in listOf("방금 들은 작업을 승인해", "벨로디 방금 들은 작업을 승인해")) withRig {
+        for (phrase in listOf("방금 들은 작업을 승인해", "벨로디 방금 들은 작업을 승인해", "헤이 벨로디 방금 들은 작업을 승인해")) withRig {
             open()
             callbacks.single()(approval(phrase))
             callbacks.single()(approval(phrase))
@@ -328,7 +331,10 @@ class PhoneApprovalTest {
     }
 
     @Test fun denialQuotedAsideGenericYesUntrustedAndPrePromptFinalNeverAuthorize() {
-        for (text in listOf("네", "응", "취소", "승인", "‘승인해’", "승인해 라고 말했어", "손전등 켜 줘", "거절합니다")) withRig {
+        for (text in listOf(
+            "네", "응", "취소", "승인", "‘승인해’", "승인해 라고 말했어", "손전등 켜 줘", "거절합니다",
+            "승인해", "승인해 줘", "승인합니다", "벨로디 승인해", "헤이 벨로디 승인해",
+        )) withRig {
             open()
             callbacks.single()(approval(text))
             callbacks.single()(approval())
@@ -404,6 +410,68 @@ class PhoneApprovalTest {
         run()
         assertTrue(calls.isEmpty())
         assertEquals("cancelled", frames.last().getString("result"))
+    }
+
+    @Test fun cancellationCannotOvertakeAnInFlightReadReadyOrWriteApproval() {
+        for (mode in PhoneToolMode.entries) for (outcome in listOf("sent", "refused", "exception")) withRig {
+            val wire = mutableListOf<String>()
+            val read = mode == PhoneToolMode.READ
+            if (read) request = "미디어 음량 알려 줘" else open()
+            val boundary = if (read) "read" else "approved"
+            sent = { frame ->
+                val value = frame.optString("authorization", frame.optString("result"))
+                if (value == boundary) {
+                    control.foreground(1, false)
+                    run() // Let cancellation and cleanup run before this enqueue returns.
+                    assertTrue("no terminal before $boundary", wire.isEmpty())
+                    if (outcome == "exception") throw IllegalStateException("not queued")
+                }
+                if (value == boundary && outcome == "refused") false else wire.add(value)
+            }
+            if (read) control.phoneOffer(event.copy(mode = mode)) else callbacks.single()(approval())
+            run()
+            val expected = if (outcome == "sent") listOf(boundary, "cancelled") else listOf("revoked")
+            assertEquals("$mode $outcome", expected, wire)
+            assertTrue(calls.isEmpty())
+            assertTrue(answers.isEmpty())
+            assertFalse(control.blocksCast)
+        }
+    }
+
+    @Test fun theExecutionClockIncludesThePostFrameRecheckForBothModes() {
+        for (mode in PhoneToolMode.entries) for (duration in listOf(99_999L, 100_000L, 110_000L)) withRig {
+            val read = mode == PhoneToolMode.READ
+            if (read) request = "미디어 음량 알려 줘" else open()
+            result = if (read) ToolResult.Answer("private") else ToolResult.Verified(ToolResult.Evidence.CALLBACK)
+            sent = {
+                if (it.optString("authorization") == (if (read) "read" else "approved")) {
+                    onRecheck = { now += 20_000; onRecheck = {} }
+                }
+                true
+            }
+            onExecute = { now += duration }
+            if (read) control.phoneOffer(event.copy(mode = mode)) else callbacks.single()(approval())
+            run()
+            assertSame(prepared, calls.single())
+            val timely = duration < 100_000L
+            val completion = frames.single { it.getString("type") == "phone_completion" }
+            assertEquals("$mode $duration", if (timely) "verified" else "unverified", completion.getString("result"))
+            assertEquals(if (timely) listOf(result) else emptyList(), answers)
+        }
+    }
+
+    @Test fun approvalDoesNotExtendConsentWhileTheTargetIsRechecked() = withRig {
+        open()
+        now += 29_999
+        sent = {
+            if (it.optString("authorization") == "approved") onRecheck = { now++ }
+            true
+        }
+        callbacks.single()(approval())
+        run()
+        assertEquals("approved", frames[1].getString("authorization"))
+        assertEquals("cancelled", frames.last().getString("result"))
+        assertTrue(calls.isEmpty())
     }
 
     @Test fun substitutedBoundCommandAndPlaybackFailureRevokeBeforeReadiness() {

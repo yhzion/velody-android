@@ -1075,6 +1075,39 @@ class TaskControlTest {
         assertEquals(2, frames.size)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun normalTurnEndKeepsTheSecureAnswerClockButNotAnUnfinishedRequest() {
+        with(OwnerCapture(f.scope)) {
+            capture()
+            control.endPhoneTurn()
+            offer()
+            assertEquals("revoked", frames.single().getString("authorization"))
+            assertEquals(0, executions)
+        }
+        with(OwnerCapture(f.scope)) {
+            onCompletion = { control.endPhoneTurn() }
+            capture()
+            offer()
+            assertEquals("비공개 음량", control.lookupAnswer.value)
+            clock.advanceTimeBy(4_000)
+            control.endPhoneTurn()
+            clock.advanceTimeBy(3_999)
+            assertTrue(control.lookupVisible(1, "비공개 음량"))
+            clock.advanceTimeBy(1)
+            clock.runCurrent()
+            assertNull(control.lookupAnswer.value)
+            assertEquals(1, executions)
+        }
+        with(OwnerCapture(f.scope)) {
+            onCompletion = { control.cancelPhone() }
+            capture()
+            offer()
+            assertEquals("verified", frames.last().getString("result"))
+            assertNull(control.lookupAnswer.value)
+        }
+    }
+
     @Test
     fun staleOrUnsafePhoneAnswersCannotPublishOrFollowAnotherLink() {
         for (edge in listOf("stale", "throw", "multiline", "long", "invalid", "focus", "link")) with(OwnerCapture(f.scope)) {

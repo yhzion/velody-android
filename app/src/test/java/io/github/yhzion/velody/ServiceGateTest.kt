@@ -13,6 +13,7 @@ import io.github.yhzion.velody.voice.AudioMath
 import io.github.yhzion.velody.voice.Canceller
 import io.github.yhzion.velody.voice.Connection
 import io.github.yhzion.velody.voice.EffectSwitch
+import io.github.yhzion.velody.voice.Mode
 import io.github.yhzion.velody.voice.PhoneToolMode
 import io.github.yhzion.velody.voice.ServerEvent
 import io.github.yhzion.velody.voice.VoiceController
@@ -134,8 +135,10 @@ internal class PhoneSession : VoiceLink, AutoCloseable {
         return isOnline
     }
 
+    @Volatile private var verified = true
+    private var lastRequest: String? = null
     private val verifier = object : PhoneOwnerRecognizer {
-        override fun available() = true
+        override fun available() = verified
         override fun open() = object : PhoneOwnerRecognizer.Stream {
             private var last: Long? = null
             override fun accept(samples: ShortArray, ended: Long): PhoneFinal? {
@@ -179,12 +182,12 @@ internal class PhoneSession : VoiceLink, AutoCloseable {
         generation++
         isOnline = true
         hooks.onConnection(Connection.ONLINE)
-        hooks.onEvent(ServerEvent.Welcome("session", "test", emptyList(), origin = origin, androidTools = true))
+        hooks.onEvent(origin, ServerEvent.Welcome("session", "test", emptyList(), origin = origin, androidTools = true))
         hooks.onOpen()
         assertTrue(frames.last { it.optString("type") == "hello" }.getBoolean("android_tools"))
     }
 
-    fun question(done: Boolean) = hooks.onEvent(ServerEvent.Question("q", "Other question", emptyList(), done))
+    fun question(done: Boolean) = hooks.onEvent(origin, ServerEvent.Question("q", "Other question", emptyList(), done))
 
     private fun until(message: String, condition: () -> Boolean) {
         val end = System.nanoTime() + 5_000_000_000L
@@ -199,7 +202,8 @@ internal class PhoneSession : VoiceLink, AutoCloseable {
         }
     }
 
-    fun capture(down: () -> Unit = controller::onHold, up: () -> Unit = controller::onRelease) {
+    fun capture(down: () -> Unit = controller::onHold, up: () -> Unit = controller::onRelease, cancelled: Boolean = false) {
+        val start = frames.size
         val samples = sampled.get()
         val closed = finished.get()
         fun releases() = frames.count { it.optString("type") == "release" }
@@ -210,17 +214,38 @@ internal class PhoneSession : VoiceLink, AutoCloseable {
         assertFalse(lock.isKeyguardLocked || lock.isDeviceLocked)
         assertTrue("focused owner, private route and live phone link", controller.tasks.canCapturePhone())
         down()
+        hooks.onEvent(origin, ServerEvent.ModeChanged(Mode.TAP, "orb_hold"))
         until("verifier received microphone audio") { sampled.get() > samples }
         up()
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
         until("capture closed and release delivered") { finished.get() > closed && releases() > before }
         assertEquals(before + 1, releases())
+        val requests = frames.drop(start).filter { it.optString("type") == "phone_request" }
+        if (cancelled) assertTrue(requests.isEmpty()) else assertEquals(1, requests.size)
+        lastRequest = requests.singleOrNull()?.getString("id")
         assertEquals("no private microphone recording goes to the planner", 0, packets.get())
     }
 
+    fun startSupport() = hooks.onEvent(origin, ServerEvent.ModeChanged(Mode.CONTINUOUS, "support"))
+
+    fun endTurn() {
+        hooks.onEvent(origin, ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
+        shadowOf(controller.audioThread.looper).idle()
+        assertEquals(Mode.IDLE, controller.ui.value.mode)
+    }
+
+    fun loseVerifierDuringOffer() {
+        val id = requireNotNull(lastRequest)
+        verified = false
+        hooks.onEvent(origin, ServerEvent.PhoneToolOffer(id, "lost", PhoneToolMode.READ, origin))
+        assertTrue(frames.none { it.optString("id") == id && it.optString("type") != "phone_request" })
+        verified = true
+    }
+
     fun offer(id: String, accepted: Boolean = false) {
-        val decision = if (accepted) frames.last { it.optString("type") == "phone_request" }.getString("id") else id
-        hooks.onEvent(ServerEvent.PhoneToolOffer(decision, "nonce-$id", PhoneToolMode.READ, origin))
+        val decision = lastRequest ?: id
+        if (accepted) checkNotNull(lastRequest)
+        hooks.onEvent(origin, ServerEvent.PhoneToolOffer(decision, "nonce-$id", PhoneToolMode.READ, origin))
         if (accepted) until("secure result published") { controller.tasks.lookupAnswer.value == secret }
         val responses = frames.filter { it.optString("id") == decision && it.optString("type") != "phone_request" }
         if (accepted) {
@@ -244,6 +269,56 @@ internal class PhoneSession : VoiceLink, AutoCloseable {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], shadows = [Canceller::class, EffectSwitch::class])
 class PhoneServiceTest {
+    @Test fun conversationSupportCancelsThePendingPrivateRequest() {
+        PhoneSession().use { phone ->
+            phone.controller.tasks.foreground(1, true)
+            phone.controller.setLookupSurfaceReady(1, true)
+            phone.capture()
+            phone.startSupport()
+            assertEquals(Mode.CONTINUOUS, phone.controller.ui.value.mode)
+            phone.offer("support")
+        }
+    }
+
+    @Test fun normalTurnAndMicrophoneServiceStopKeepOnlyTheTimedAnswer() {
+        PhoneSession().use { phone ->
+            VelodyRuntime.instance = phone.controller
+            try {
+                val tasks = phone.controller.tasks
+                tasks.foreground(1, true)
+                phone.controller.setLookupSurfaceReady(1, true)
+                phone.capture()
+                val service = Robolectric.buildService(VelodyService::class.java, shadowOf(phone.app).nextStartedService)
+                    .create().startCommand(0, 1)
+                phone.offer("turn", accepted = true)
+                phone.endTurn()
+                assertNull(VelodyService.request)
+                service.destroy()
+                assertTrue(tasks.lookupVisible(1, phone.secret))
+                phone.controller.stopFromService()
+                assertNull(tasks.lookupAnswer.value)
+            } finally {
+                VelodyRuntime.instance = null
+            }
+        }
+    }
+
+    @Test fun verifierLossBetweenPrivateRequestAndOfferRetiresOnlyItsLink() {
+        PhoneSession().use { phone ->
+            val tasks = phone.controller.tasks
+            tasks.foreground(1, true)
+            phone.controller.setLookupSurfaceReady(1, true)
+            phone.capture()
+            phone.loseVerifierDuringOffer()
+            assertFalse(phone.isOnline)
+            assertNull(tasks.lookupAnswer.value)
+            assertFalse(tasks.canCapturePhone())
+            phone.reconnect()
+            phone.capture()
+            phone.offer("replacement", accepted = true)
+        }
+    }
+
     @Test fun serviceLossDiscardsOwnerAudioAndTheNotificationNeverCarriesThePrivateResult() {
         PhoneSession().use { phone ->
             VelodyRuntime.instance = phone.controller

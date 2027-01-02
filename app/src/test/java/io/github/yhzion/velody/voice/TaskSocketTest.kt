@@ -38,7 +38,7 @@ class TaskSocketTest {
         val events = mutableListOf<ServerEvent>()
         lateinit var peer: Peer
         val link = VoiceSocket(
-            onEvent = { events.add(it) }, onAudio = { heard++ }, onOpen = {},
+            onEvent = { _, event -> events.add(event) }, onAudio = { heard++ }, onOpen = {},
             onConnection = { if (it == Connection.OFFLINE) losses++ }, onFailure = {},
             client = object : WebSocket.Factory {
                 override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket =
@@ -93,7 +93,7 @@ class TaskSocketTest {
         val connections = mutableListOf<Connection>()
         lateinit var peer: Peer
         val link = VoiceSocket(
-            onEvent = { drafts.add(it) }, onAudio = {}, onOpen = {},
+            onEvent = { _, event -> drafts.add(event) }, onAudio = {}, onOpen = {},
             onConnection = { connections.add(it) }, onFailure = { failures.add(it) },
             client = object : WebSocket.Factory {
                 override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket =

@@ -101,8 +101,9 @@ class VoiceController internal constructor(
     @Volatile private var binaryFirst = 0L
     private var welcomeTimeout: Job? = null
     private var earlyWelcome: ServerEvent.Welcome? = null
-    private var greetedOrigin = 0L
-    @Volatile private var toolsOrigin = 0L
+    private data class Greeting(val link: Long, val tools: Boolean)
+    @Volatile private var greeting: Greeting? = null
+    private val toolsOrigin get() = greeting?.takeIf { it.tools }?.link
     @Volatile private var phoneActivity: WeakReference<Activity>? = null
     private val phoneOwner: PhoneOwnerRuntime = PhoneOwnerRuntime(
         appContext, scope, recognizer, origin = { if (powered) socket.origin else 0L },
@@ -193,7 +194,7 @@ class VoiceController internal constructor(
 
         socket = linkFactory(
             VoiceLinkHooks(
-                onEvent = { event -> handleServerEvent(event) },
+                onEvent = ::handleServerEvent,
                 onAudio = { bytes ->
                     if (powered) {
                         // VoiceSocket delivers binary data under its own lock. Never enter
@@ -282,9 +283,11 @@ class VoiceController internal constructor(
             }
 
             override fun onCapture(samples: ShortArray) {
-                if (!powered || awaitingWelcome != 0L) return
-                val link = socket.origin.takeIf { it != 0L } ?: return
-                if (link == toolsOrigin && DuplexAudio.debugCapture == null && !DuplexAudio.debugMute) {
+                val route = greeting ?: return
+                val link = route.link
+                if (!powered || link != socket.origin) return
+                if (route.tools) {
+                    if (DuplexAudio.debugCapture != null || DuplexAudio.debugMute) return
                     if (machine.talking || machine.mode == Mode.CONTINUOUS) {
                         phoneOwner.capture(samples, continuous = machine.mode == Mode.CONTINUOUS)
                         return
@@ -420,11 +423,14 @@ class VoiceController internal constructor(
                 greet(socket.origin, null)
             }
         }
-        if (event == InteractionMachine.Event.OrbTap || event == InteractionMachine.Event.MuteToggle ||
-            event == InteractionMachine.Event.Stop || event is InteractionMachine.Event.ServerMode && event.mode == Mode.IDLE
-        ) tasks.cancelPhone()
         val before = machine.mode
         val transition = machine.onEvent(event)
+        if (event is InteractionMachine.Event.ServerMode && event.mode == Mode.IDLE && event.reason == "turn_end") {
+            // A turn end crossing a newer hold does not apply to its microphone.
+            if (transition.mode == Mode.IDLE) tasks.endPhoneTurn()
+        } else if (event == InteractionMachine.Event.OrbTap || event == InteractionMachine.Event.MuteToggle ||
+            event == InteractionMachine.Event.Stop || event is InteractionMachine.Event.ServerMode && event.mode == Mode.IDLE
+        ) tasks.cancelPhone()
         val begins = event == InteractionMachine.Event.Hold && machine.talking
         if (begins) {
             holdEpoch++
@@ -613,17 +619,18 @@ class VoiceController internal constructor(
         if (powered) musicPlayer.select(current, entry)
     }
 
+    @Synchronized
     override fun updateSettings(settings: Settings) {
-        if (settings.serverHost.isNotBlank() &&
-            VoiceEndpoint.buildUrl(settings.serverHost, settings.token) == null
-        ) {
+        val target = VoiceEndpoint.buildUrl(settings.serverHost.ifBlank { DEFAULT_HOST }, settings.token)
+        if (target == null) {
             _ui.update { it.copy(error = INVALID_ADDRESS_MESSAGE) }
             return
         }
         val old = this.settings
-        val changedServer = settings.serverHost != old.serverHost || settings.token != old.token
+        val changedServer = target != VoiceEndpoint.buildUrl(old.serverHost.ifBlank { DEFAULT_HOST }, old.token)
         val saved = if (changedServer) settings.copy(readPhoneAnswers = false) else settings
         if (changedServer) {
+            if (powered) socket.disconnect()
             forgetGreeting()
             tasks.disablePhone()
         }
@@ -736,7 +743,7 @@ class VoiceController internal constructor(
     private fun handleConnected() {
         if (!powered) return
         val link = socket.origin
-        if (link == 0L || awaitingWelcome == link || greetedOrigin == link) return
+        if (link == 0L || awaitingWelcome == link || greeting?.link == link) return
         awaitingWelcome = link
         val welcome = earlyWelcome?.takeIf { it.origin == link }
         earlyWelcome = null
@@ -755,10 +762,9 @@ class VoiceController internal constructor(
         heldLink = 0L
         holdEpoch++
         awaitingWelcome = 0L
-        toolsOrigin = 0L
+        greeting = null
         binaryFirst = 0L
         earlyWelcome = null
-        greetedOrigin = 0L
     }
 
     @Synchronized
@@ -766,7 +772,6 @@ class VoiceController internal constructor(
         if (!powered || link == 0L || link != socket.origin || awaitingWelcome != link) return
         welcomeTimeout?.cancel()
         earlyWelcome = null
-        greetedOrigin = link
         val androidTools = binaryFirst != link && welcome?.androidTools == true && phoneOwner.available()
         // Bind exactly what we advertise. A later Welcome cannot upgrade this socket.
         machine.onEvent(InteractionMachine.Event.Connected)
@@ -787,7 +792,7 @@ class VoiceController internal constructor(
             ),
         )
         tasks.bind(if (greeted) link else 0L, phoneTools = greeted && androidTools)
-        toolsOrigin = if (greeted && androidTools) link else 0L
+        greeting = if (greeted) Greeting(link, androidTools) else null
         awaitingWelcome = 0L
         if (greeted && welcome != null) tasks.welcome(welcome)
         synchronized(this) {
@@ -803,22 +808,27 @@ class VoiceController internal constructor(
     }
 
     @Synchronized
-    private fun handleServerEvent(event: ServerEvent) {
-        if (!powered) return
+    private fun handleServerEvent(source: Long, event: ServerEvent) {
+        // Decoding can straddle a reconnect. Even a non-Welcome first frame commits
+        // negotiation, so reject old callbacks before inspecting the new handshake.
+        if (!powered || source == 0L || source != socket.origin) return
         val waiting = awaitingWelcome
-        if (waiting != 0L && event !is ServerEvent.Welcome) greet(waiting, null)
+        if (waiting == source && event !is ServerEvent.Welcome) greet(source, null)
         when (event) {
             is ServerEvent.Welcome -> if (event.origin == socket.origin) {
                 features = event.features.toSet()
-                if (event.origin != 0L && greetedOrigin != event.origin) {
+                if (greeting?.link != event.origin) {
                     if (waiting == event.origin) greet(waiting, event)
                     else if (earlyWelcome == null) earlyWelcome = event
                 }
                 tasks.welcome(event)
             }
 
-            is ServerEvent.PhoneToolOffer -> if (event.origin == socket.origin) {
-                if (phoneOwner.available()) tasks.phoneOffer(event) else tasks.disablePhone()
+            is ServerEvent.PhoneToolOffer -> if (event.origin == source && source == toolsOrigin) {
+                if (phoneOwner.available()) tasks.phoneOffer(event) else {
+                    socket.revoke(source)
+                    tasks.linkLost()
+                }
             }
 
             is ServerEvent.TaskSpeechEnd -> tasks.speechEnd(event)
@@ -827,8 +837,10 @@ class VoiceController internal constructor(
 
             is ServerEvent.AndroidTask -> tasks.draft(event)
 
-            is ServerEvent.ModeChanged ->
+            is ServerEvent.ModeChanged -> {
+                if (event.mode == Mode.CONTINUOUS && event.reason == "support") tasks.cancelPhone()
                 changeMode(InteractionMachine.Event.ServerMode(event.mode, event.reason))
+            }
 
             is ServerEvent.Music -> {
                 // The song is the answer: it is not played low, unless he is saying something new already.

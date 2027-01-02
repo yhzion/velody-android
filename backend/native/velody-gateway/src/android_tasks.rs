@@ -457,6 +457,10 @@ impl Session {
         }
     }
 
+    pub(crate) fn cancel_tool(&mut self) {
+        self.decision = None;
+    }
+
     fn expire_tool_decision(&mut self, now: f64) {
         if self.decision.as_ref().is_some_and(|decision| now >= decision.expires_at) {
             self.decision = None;

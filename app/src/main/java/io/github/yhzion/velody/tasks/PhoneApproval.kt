@@ -117,6 +117,10 @@ internal class PhoneApproval(
 ) {
     enum class State { OFFERED, SPEAKING, LISTENING, CONSUMED, REVOKED }
 
+    private class Execution(val until: Long) {
+        val sent = CompletableDeferred<Boolean>()
+    }
+
     private class Decision(val offer: PhoneToolOffer, val device: String, val command: PhoneCommand, now: Long) {
         val utterance = "${offer.nonce}:${UUID.randomUUID()}"
         var state = State.OFFERED
@@ -127,7 +131,7 @@ internal class PhoneApproval(
         @Volatile var protected = false
         @Volatile var listener: PhoneListener? = null
         @Volatile var received = false
-        var approved = false
+        var execution: Execution? = null
         var worker: Job? = null
         var guard: Job? = null
         var dispatched = false
@@ -328,11 +332,6 @@ internal class PhoneApproval(
                 return
             }
             synchronized(lock) { d.listener = listener }
-            val readyAt = elapsed()
-            synchronized(lock) {
-                if (!checkCurrent(d)) return
-                d.expires = readyAt + 30_000
-            }
             if (!ready(d)) return
             val input = object : PhoneListener by listener {
                 override fun push(samples: ShortArray, count: Int) {
@@ -368,10 +367,38 @@ internal class PhoneApproval(
     }
 
     private fun ready(d: Decision): Boolean {
-        if (!checkCurrent(d)) return false
         val e = d.offer
-        // Transport may synchronously revoke; never call it under TaskControl's monitor.
-        if (!send(e.origin, WireCodec.phoneToolReady(e.id, e.nonce, e.mode))) {
+        val frame = WireCodec.phoneToolReady(e.id, e.nonce, e.mode)
+        if (e.mode == PhoneToolMode.READ) return beginExecution(d, frame)
+        synchronized(lock) {
+            if (!checkCurrent(d)) return false
+            d.expires = elapsed() + 30_000
+        }
+        if (!send(e.origin, frame)) {
+            revoke(d)
+            return false
+        }
+        return checkCurrent(d)
+    }
+
+    // The gateway starts its execution clock on read readiness or write approval.
+    // A cancellation may retire the decision during send, but cannot overtake it.
+    private fun beginExecution(d: Decision, frame: String): Boolean {
+        val execution = synchronized(lock) {
+            if (!checkCurrent(d)) return false
+            val window = Execution(elapsed() + 120_000)
+            d.execution = window
+            // Keep the shorter consent deadline for writes until actual dispatch.
+            if (d.offer.mode == PhoneToolMode.READ) d.expires = window.until
+            window
+        }
+        var sent = false
+        try {
+            sent = send(d.offer.origin, frame)
+        } finally {
+            execution.sent.complete(sent)
+        }
+        if (!sent) {
             revoke(d)
             return false
         }
@@ -392,8 +419,8 @@ internal class PhoneApproval(
             return
         }
         when (final.original.trim().trimEnd('.', '!')) {
-            "방금 들은 작업을 승인해", "벨로디 방금 들은 작업을 승인해", "헤이 벨로디 방금 들은 작업을 승인해",
-            "승인해", "승인해 줘", "승인합니다", "벨로디 승인해", "헤이 벨로디 승인해" -> consume(d, requireListening = true)
+            "방금 들은 작업을 승인해", "벨로디 방금 들은 작업을 승인해", "헤이 벨로디 방금 들은 작업을 승인해" ->
+                consume(d, requireListening = true)
             else -> revokeIfListening(d, declined = true)
         }
     }
@@ -433,34 +460,21 @@ internal class PhoneApproval(
                     revoke(d)
                     return
                 }
-                val approved = synchronized(lock) {
-                    if (active !== d || d.state != State.CONSUMED || !accepts(d)) false
-                    else {
-                        d.approved = true // Transport can synchronously call back and revoke.
-                        true
-                    }
-                }
-                if (!approved) {
-                    revoke(d)
-                    return
-                }
-                if (!send(e.origin, WireCodec.phoneToolApproval(e.id, e.nonce, PhoneToolApproval.APPROVED))) {
-                    synchronized(lock) { if (active === d) d.approved = false }
-                    revoke(d)
-                    return
-                }
+                val approval = WireCodec.phoneToolApproval(e.id, e.nonce, PhoneToolApproval.APPROVED)
+                if (!beginExecution(d, approval)) return
             }
             if (!slowAccepts(d)) {
                 revoke(d)
                 return
             }
             val dispatch = synchronized(lock) {
+                val execution = d.execution
                 if (active !== d || d.state != State.CONSUMED || d.dispatched ||
                     d.bound !== bound || d.bound?.command !== d.command ||
-                    e.mode == PhoneToolMode.WRITE && !d.approved || !accepts(d) || elapsed() >= d.expires
+                    execution == null || !accepts(d) || elapsed() >= execution.until
                 ) false else {
                     d.dispatched = true
-                    d.expires = elapsed() + 120_000
+                    d.expires = execution.until
                     true
                 }
             }
@@ -514,6 +528,12 @@ internal class PhoneApproval(
         ToolResult.Ambiguous -> PhoneToolResult.AMBIGUOUS
     }
 
+    fun endTurn() = synchronized(lock) {
+        // The gateway can end the turn as soon as completion is queued, while the
+        // local answer is still undergoing its last privacy and freshness checks.
+        active?.let { if (!it.terminalNotified) revoke(it) }
+    }
+
     fun revoke(notify: Boolean = true, declined: Boolean = false) {
         synchronized(lock) {
             val d = active
@@ -525,27 +545,18 @@ internal class PhoneApproval(
         synchronized(lock) {
             if (active !== d) return@synchronized
             val e = d.offer
-            val consumed = d.state == State.CONSUMED
             val shouldNotify = notify && live(e.origin) && !d.terminalNotified
             if (shouldNotify) d.terminalNotified = true
             d.state = State.REVOKED
             d.worker?.cancel()
-            val note = if (!shouldNotify) null else if (d.dispatched || d.approved ||
-                consumed && e.mode == PhoneToolMode.READ
-            ) {
-                val status = if (d.dispatched) PhoneToolResult.UNVERIFIED else PhoneToolResult.CANCELLED
-                Pair(e.origin, WireCodec.phoneToolCompletion(e.id, e.nonce, status))
-            } else {
-                val reason = if (declined) PhoneToolApproval.DECLINED else PhoneToolApproval.REVOKED
-                Pair(e.origin, WireCodec.phoneToolApproval(e.id, e.nonce, reason))
-            }
-            retire(d, note)
+            val reason = if (declined) PhoneToolApproval.DECLINED else PhoneToolApproval.REVOKED
+            retire(d, if (shouldNotify) reason else null)
         }
     }
 
     /** Called with TaskControl's monitor held only to publish the retirement. All listener,
      * prompt and audio callbacks, and any terminal frame, run later on IO. */
-    private fun retire(d: Decision, notification: Pair<Long, String>? = null) {
+    private fun retire(d: Decision, cancellation: PhoneToolApproval? = null) {
         active = null
         d.guard?.cancel()
         retiring++
@@ -564,7 +575,14 @@ internal class PhoneApproval(
                             }
                         }
                     } finally {
-                        if (notification != null) send(notification.first, notification.second)
+                        if (cancellation != null) {
+                            val e = d.offer
+                            val frame = if (d.execution?.sent?.await() == true) {
+                                val status = if (d.dispatched) PhoneToolResult.UNVERIFIED else PhoneToolResult.CANCELLED
+                                WireCodec.phoneToolCompletion(e.id, e.nonce, status)
+                            } else WireCodec.phoneToolApproval(e.id, e.nonce, cancellation)
+                            send(e.origin, frame)
+                        }
                     }
                 } finally {
                     resources.unlock()

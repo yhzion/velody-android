@@ -350,7 +350,7 @@ class PhoneOwnerRuntimeTest {
         val review = checkNotNull(backend.approved)
         assertEquals(review.command.proposal, spoken)
         now += 200
-        heard = PhoneFinal("승인합니다", Source.OWNER_HOLD, now - 80, now)
+        heard = PhoneFinal("방금 들은 작업을 승인해", Source.OWNER_HOLD, now - 80, now)
         val listener = checkNotNull(input)
         owner.hold()
         listener.push(pcm, pcm.size)

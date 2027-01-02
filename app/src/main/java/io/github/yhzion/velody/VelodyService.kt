@@ -183,7 +183,7 @@ class VelodyService : Service() {
             (if (following) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0)
         // Android lets no microphone be opened from the background. On a way the rest goes on without it: she still says the turns.
         val promoted = show(notification, types)
-        if (!promoted || !listening) cancelPhone()
+        if (!promoted) phoneTasks?.cancelPhone() else if (!listening) phoneTasks?.endPhoneTurn()
         if (!promoted && !(navigating && listening && show(notification, types and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE.inv()))) {
             foregroundShown = false
             gate.failed(requestId)
@@ -215,14 +215,14 @@ class VelodyService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (runningService === this) cancelPhone()
+        if (runningService === this) phoneTasks?.cancelPhone()
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
         foregroundShown = false
         if (runningService === this) {
-            cancelPhone()
+            if (gate.isWanted()) phoneTasks?.cancelPhone() else phoneTasks?.endPhoneTurn()
             gate.failed(requestId)
             runningService = null
         }
@@ -475,7 +475,7 @@ class VelodyService : Service() {
         @Volatile private var runningService: VelodyService? = null
 
         // No phone action is a background task. Leave the independent Veloride ticket alone.
-        private fun cancelPhone() = (VelodyRuntime.instance as? VoiceController)?.tasks?.cancelPhone()
+        private val phoneTasks get() = (VelodyRuntime.instance as? VoiceController)?.tasks
 
         /** The audio thread reports every music state; service and notification work stays on the main thread. */
         fun onMusicState(state: MusicState) {
@@ -499,7 +499,7 @@ class VelodyService : Service() {
                 checkNotNull(started) { "Foreground service start refused" }
             } catch (e: Exception) {
                 gate.refused(wasShown)
-                cancelPhone()
+                phoneTasks?.cancelPhone()
                 throw e
             }
         }

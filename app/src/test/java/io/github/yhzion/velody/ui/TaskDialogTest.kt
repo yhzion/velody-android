@@ -88,6 +88,7 @@ class TaskDialogTest {
                     compose.mainClock.advanceTimeBy(HOLD_MS + 50)
                 },
                 up = { compose.onRoot().performTouchInput { if (cancelled) cancel() else up() } },
+                cancelled = cancelled,
             )
             hold(cancelled = true)
             phone.offer("cancelled")

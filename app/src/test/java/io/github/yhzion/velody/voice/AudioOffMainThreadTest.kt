@@ -259,7 +259,7 @@ class AudioOffMainThreadTest {
             online = true
             hooks.onConnection(Connection.ONLINE)
             hooks.onOpen()
-            hooks.onEvent(ServerEvent.Music("play", Track("t1", 200_000, "http://bridge/media/t1"), emptyList()))
+            hooks.onEvent(1L, ServerEvent.Music("play", Track("t1", 200_000, "http://bridge/media/t1"), emptyList()))
             controller.pass(1_000)
             controller.onHold()
             controller.pass(1_000)
@@ -273,7 +273,7 @@ class AudioOffMainThreadTest {
             controller.pass(1_000)
             phone.removeOutputDevice(loudspeaker, true)
             controller.pass(1_000)
-            hooks.onEvent(ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
+            hooks.onEvent(1L, ServerEvent.ModeChanged(Mode.IDLE, "turn_end"))
             controller.pass(1_500)
             hooks.onConnection(Connection.OFFLINE)
             controller.music("stop")

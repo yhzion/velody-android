@@ -41,6 +41,7 @@ pub async fn goes_silent(phone: &PhoneRef) -> Result<(), Stop> {
     let speech = {
         let mut phone = phone.borrow_mut();
         phone.android_tasks.interrupt();
+        phone.android_tasks.cancel_tool();
         phone.modes.open_before = phone.mode == Mode::Continuous;
         phone.speech.clone()
     };
@@ -151,6 +152,9 @@ pub async fn set_mode(phone: &PhoneRef, mode: Mode, reason: &str) -> Result<(), 
         let mut phone = phone.borrow_mut();
         let previous = phone.mode;
         let muted = phone.turn.held == Some(false);
+        if mode == Mode::Idle {
+            phone.android_tasks.cancel_tool();
+        }
         phone.mode = mode;
         phone.turn.held = held;
         (previous, muted, phone.speech.clone())

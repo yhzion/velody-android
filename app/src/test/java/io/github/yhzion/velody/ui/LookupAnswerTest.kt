@@ -121,6 +121,7 @@ class LookupAnswerTest {
             phone.offer("while-locked")
             phone.capture()
             phone.offer("fresh", accepted = true)
+            phone.endTurn()
             val line = compose.onNodeWithText(phone.secret).assertIsDisplayed().assertHasNoClickAction()
             compose.runOnIdle {
                 assertTrue(secure())

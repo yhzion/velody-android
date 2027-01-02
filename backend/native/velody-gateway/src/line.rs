@@ -280,10 +280,15 @@ async fn hello(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop> {
 
 async fn set_mode(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop> {
     let Some(mode) = mode_of(&value::str_or(data.get("mode"), "idle")) else { return Ok(()) };
-    phone.borrow().android_tasks.interrupt();
+    let reason = value::str_or(data.get("reason"), "phone");
     // the noise of the microphone (`mic_noise`), which the phone sends too, is read by nobody
     let changed = {
         let mut phone = phone.borrow_mut();
+        phone.android_tasks.interrupt();
+        // A fresh hold can be the private answer to a write proposal, not a cancellation.
+        if mode == Mode::Idle || matches!(reason.as_str(), "mute" | "orb_unmute" | "orb_tap") {
+            phone.android_tasks.cancel_tool();
+        }
         if let Some(aecho) = data.get("aecho")
             && phone.line.aecho_declared
         {
@@ -291,7 +296,6 @@ async fn set_mode(phone: &PhoneRef, data: Map<String, Value>) -> Result<(), Stop
         }
         mode != phone.mode
     };
-    let reason = value::str_or(data.get("reason"), "phone");
     if mode == Mode::Idle {
         let cancel = Map::from_iter([("type".to_owned(), Value::from("cancel"))]);
         tell_actions(phone, cancel).await?;
